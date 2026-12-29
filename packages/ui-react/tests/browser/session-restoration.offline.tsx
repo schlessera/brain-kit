@@ -1,4 +1,4 @@
-import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
+import { PROTOCOL_REV, type SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { expect, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
@@ -32,7 +32,7 @@ interface Scene {
 async function scene(
   ctx: { onTestFinished(fn: () => unknown): void },
   width: number,
-  paging = false,
+  paging: boolean | "retry" = false,
   withRestore = false,
 ): Promise<Scene> {
   const before = { width: innerWidth, height: innerHeight };
@@ -44,14 +44,18 @@ async function scene(
         socket.deliver({
           type: "server_hello",
           protocolRev: PROTOCOL_REV,
-          capabilities: { historyPaging: true, handoffAttachments: true },
+          capabilities: {
+            historyPaging: true,
+            handoffAttachments: true,
+            handoffRetry: paging === "retry",
+          },
         });
     },
     routes: () =>
       Response.json({
         entries: [],
-        providers: [],
-        backends: {},
+        providers: paging === "retry" ? profiles.available : [],
+        backends: paging === "retry" ? profiles.backends : {},
         slugs: {},
         models: [],
         sessions: [],
@@ -679,6 +683,25 @@ const voyage = {
   sha256: "a".repeat(64),
   kind: "archive",
   reader: "none",
+} as const;
+
+const profiles = {
+  available: [
+    { id: "claude", label: "Claude", backendId: "claude" },
+    { id: "codex", label: "Codex", backendId: "pi" },
+  ],
+  backends: {
+    claude: {
+      id: "claude",
+      capabilities: { concurrentSessions: true, followUp: false, autonomous: true },
+    },
+    pi: {
+      id: "pi",
+      capabilities: { concurrentSessions: true, followUp: true, autonomous: false },
+    },
+  },
+  pinnedId: "claude",
+  loaded: true,
 };
 
 for (const failure of ["SESSION_LOAD_ERROR", "timeout", "timeout with late reply"] as const) {
@@ -687,24 +710,7 @@ for (const failure of ["SESSION_LOAD_ERROR", "timeout", "timeout with late reply
     const socket = s.net.socket()!;
     flushSync(() => deliverPage(s, 200));
     await revealTail(s);
-    s.ui.stores.provider.setState({
-      available: [
-        { id: "claude", label: "Claude", backendId: "claude" },
-        { id: "codex", label: "Codex", backendId: "pi" },
-      ],
-      backends: {
-        claude: {
-          id: "claude",
-          capabilities: { concurrentSessions: true, followUp: false, autonomous: true },
-        },
-        pi: {
-          id: "pi",
-          capabilities: { concurrentSessions: true, followUp: true, autonomous: false },
-        },
-      },
-      pinnedId: "claude",
-      loaded: true,
-    });
+    s.ui.stores.provider.setState(profiles);
     s.ui.stores.chat.getState().setSessionBackend(OGYGIA, "claude");
     const earlier = page
       .getByRole("button", { name: "Show earlier messages" })
@@ -792,3 +798,298 @@ for (const failure of ["SESSION_LOAD_ERROR", "timeout", "timeout with late reply
     ]);
   });
 }
+
+// Pi keeps one assistant row per step. A tail can show the failed turn's
+// only visible prompt, or omit it altogether, despite earlier answered turns.
+function failedVoyage(steps: number, first = false): SessionHistoryMessage[] {
+  const assistant = (i: number): SessionHistoryMessage => ({
+    role: "assistant",
+    content: `Checking the rigging ${i}`,
+    toolCalls: [],
+  });
+  return [
+    ...(first
+      ? []
+      : [
+          { role: "user" as const, content: "Where is the raft?", toolCalls: [] },
+          ...Array.from({ length: steps === 60 ? 250 : 150 }, (_, i) => assistant(i)),
+        ]),
+    { role: "user", content: DRAFT, toolCalls: [], attachmentFiles: [voyage] },
+    ...Array.from({ length: steps }, (_, i) => assistant(i)),
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [],
+      failure: { errorClass: "rate_limit", message: "Limit reached" },
+      retryOfTurnId: "crossing",
+      turnId: "crossing",
+    },
+  ];
+}
+
+function failedPage(
+  s: Scene,
+  rows: SessionHistoryMessage[],
+  read = resumes(s).at(-1)!,
+  replace = false,
+) {
+  const end = replace ? rows.length : Number(read.beforeIndex ?? rows.length);
+  const start = replace ? 0 : Math.max(0, end - 100);
+  s.net.socket()!.deliver({
+    type: "session_history",
+    sessionId: OGYGIA,
+    pageId: read.pageId,
+    mode: replace || !read.beforeIndex ? "replace" : "prepend",
+    startIndex: start,
+    chunkIndex: start,
+    totalMessages: rows.length,
+    hasMore: start > 0,
+    ...(start ? { rangeDigest: "a".repeat(64) } : {}),
+    messages: rows.slice(start, end),
+  });
+}
+
+async function openFailure(s: Scene, rows: SessionHistoryMessage[], paged = true) {
+  const socket = s.net.socket()!;
+  flushSync(() => {
+    s.ui.stores.provider.setState(profiles);
+    s.ui.stores.chat.getState().setSessionBackend(OGYGIA, "pi");
+    if (paged) failedPage(s, rows);
+    else socket.deliver({ type: "session_history", sessionId: OGYGIA, messages: rows });
+    socket.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
+  });
+  await expect.element(page.getByRole("region", { name: "Turn failed" }).last()).toBeVisible();
+  await paint();
+  return socket;
+}
+
+function finishFailurePages(s: Scene, rows: SessionHistoryMessage[]) {
+  for (let before = rows.length - 100; before > 0; before -= 100) {
+    const read = resumes(s).at(-1)!;
+    expect(read.beforeIndex, "READ_FAILURE_CONTEXT").toBe(before);
+    flushSync(() => failedPage(s, rows));
+  }
+  expect(resumes(s)).toHaveLength(Math.ceil(rows.length / 100));
+}
+
+for (const width of [390, 1280]) {
+  for (const steps of [60, 150]) {
+    for (const paged of [false, true]) {
+      test(`${width}: Retry on another profile reviews a later ask after ${steps} steps (${paged ? "paged" : "full"})`, async (ctx) => {
+        const s = await scene(ctx, width, "retry");
+        const rows = failedVoyage(steps);
+        const socket = await openFailure(s, rows, paged);
+        const retry = page.getByRole("button", { name: "Retry on Claude", exact: true });
+        expect(retry.query(), "RETRY_FOR_OLDER_ASK").toBeTruthy();
+        if (paged) {
+          // A partial page cannot prove that the request was first.
+          (retry.element() as HTMLElement).click();
+          await paint();
+          expect(s.ui.stores.handoff.getState().sheet, "NO_BLIND_RETRY").toBeNull();
+          expect(chatMessages(s), "NO_BLIND_RETRY").toEqual([]);
+          finishFailurePages(s, rows);
+        }
+        expect(chatMessages(s)).toEqual([]);
+        await retry.click();
+        const dialog = page.getByRole("dialog", { name: "Retry on another profile" });
+        await expect.element(dialog).toBeVisible();
+        expect(dialog.element().querySelector("[data-retried-message]")?.textContent).toContain(
+          DRAFT,
+        );
+        expect(dialog.element().querySelector("textarea")!.value).not.toContain(DRAFT);
+        expect(dialog.element().textContent).toContain(voyage.name);
+        expect(socket.frames("handoff_prepare")).toHaveLength(0);
+        expect(chatMessages(s), "NO_SEND_BEFORE_REVIEW").toEqual([]);
+        await dialog.getByRole("button", { name: /Start new chat on Claude/ }).click();
+        expect(socket.frames("chat_message")).toMatchObject([
+          {
+            providerId: "claude",
+            source: "handoff",
+            handoff: { sourceSessionId: OGYGIA, retryOfTurnId: "crossing" },
+          },
+        ]);
+        expect(socket.frames("retry_turn")).toHaveLength(0);
+      });
+    }
+  }
+}
+
+for (const repeated of [false, true]) {
+  test(`390: paged first request still takes one click (repeated failure: ${repeated})`, async (ctx) => {
+    const s = await scene(ctx, 390, "retry");
+    const rows = failedVoyage(298, true);
+    if (repeated) {
+      rows[145] = { ...rows[145]!, failure: rows.at(-1)!.failure };
+      rows[146] = { ...rows[0]! };
+    }
+    const socket = await openFailure(s, rows);
+    finishFailurePages(s, rows);
+    expect(chatMessages(s)).toEqual([]);
+    await page.getByRole("button", { name: "Retry on Claude", exact: true }).click();
+    await expect
+      .poll(() => socket.frames("chat_message"))
+      .toMatchObject([
+        {
+          text: "",
+          providerId: "claude",
+          source: "handoff",
+          handoff: { sourceSessionId: OGYGIA, retryOfTurnId: "crossing" },
+        },
+      ]);
+    expect(page.getByRole("dialog").query()).toBeNull();
+    expect(socket.frames("handoff_prepare")).toHaveLength(0);
+  });
+}
+
+for (const previous of [99, 261, "different", "none"] as const) {
+  test(`390: Report a bug needs a second server error (previous: ${previous})`, async (ctx) => {
+    const s = await scene(ctx, 390, "retry");
+    const rows = failedVoyage(298, true);
+    const failure = { errorClass: "server_error", message: "Cannot reach the harbour" } as const;
+    if (typeof previous === "number") rows[previous] = { ...rows[previous]!, failure };
+    if (previous === "different") rows[99] = { ...rows[99]!, failure: rows[299]!.failure };
+    rows[299] = { ...rows[299]!, failure };
+    delete rows[299]!.retryOfTurnId;
+    await openFailure(s, rows);
+    const report = page
+      .getByRole("region", { name: "Turn failed" })
+      .last()
+      .getByRole("button", { name: "Report a bug" });
+    if (previous !== 261) {
+      expect(report.query()).toBeNull();
+      expect(resumes(s).at(-1)?.beforeIndex, "READ_FOR_REPEATED_FAILURE").toBe(200);
+      finishFailurePages(s, rows);
+    } else {
+      expect(resumes(s)).toHaveLength(1);
+    }
+    if (typeof previous === "number") await expect.element(report).toBeVisible();
+    else expect(report.query()).toBeNull();
+    expect(chatMessages(s)).toEqual([]);
+  });
+}
+
+test("390: a proven later ask needs no more pages until review", async (ctx) => {
+  const s = await scene(ctx, 390, "retry");
+  const rows = failedVoyage(60);
+  rows[121] = { role: "user", content: "Where is the mast?", toolCalls: [] };
+  await openFailure(s, rows);
+  expect(resumes(s).at(-1)?.beforeIndex).toBe(213);
+  flushSync(() => failedPage(s, rows));
+  await paint();
+  expect(resumes(s)).toHaveLength(2);
+  await page.getByRole("button", { name: "Retry on Claude", exact: true }).click();
+  expect(s.ui.stores.handoff.getState().sheet?.retry?.verbatim).toBe(false);
+  expect(resumes(s).at(-1)?.beforeIndex).toBe(113);
+  expect(chatMessages(s)).toEqual([]);
+});
+
+test("390: an unretained limit leaves the ordinary tail alone", async (ctx) => {
+  const s = await scene(ctx, 390, "retry");
+  const rows = failedVoyage(60);
+  delete rows.at(-1)!.retryOfTurnId;
+  await openFailure(s, rows);
+  expect(resumes(s)).toHaveLength(1);
+  expect(page.getByRole("button", { name: "Retry on Claude" }).query()).toBeNull();
+  expect(chatMessages(s)).toEqual([]);
+});
+
+for (const late of [false, true]) {
+  test(`390: a failed read blocks Retry on until a replacement arrives (late: ${late})`, async (ctx) => {
+    const s = await scene(ctx, 390, "retry");
+    const rows = failedVoyage(150);
+    const socket = s.net.socket()!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await openFailure(s, rows);
+      if (late) flushSync(() => vi.advanceTimersByTime(21_000));
+      else
+        flushSync(() =>
+          socket.deliver({
+            type: "error",
+            code: "SESSION_LOAD_ERROR",
+            sessionId: OGYGIA,
+            message: "Cannot load",
+          }),
+        );
+      flushSync(() => vi.advanceTimersByTime(60_000));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const read = resumes(s)[1]!;
+    expect(read.beforeIndex).toBe(203);
+    const card = page.getByRole("region", { name: "Turn failed" });
+    const retry = card.getByRole("button", { name: "Retry on Claude" });
+    expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.status).toBe("failed");
+    expect(resumes(s)).toHaveLength(2);
+    if (!late) {
+      await card.getByRole("button", { name: "Retry earlier messages" }).click();
+      expect(resumes(s)).toHaveLength(3);
+      expect(resumes(s).at(-1)?.pageId).not.toBe(read.pageId);
+      flushSync(() => failedPage(s, rows, read, true));
+      expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.status).toBe("loading");
+    }
+    (retry.element() as HTMLElement).click();
+    expect(s.ui.stores.handoff.getState().sheet).toBeNull();
+    // A changed range can replace the whole history with a newer failed turn.
+    delete rows.at(-1)!.retryOfTurnId;
+    const replacement: SessionHistoryMessage[] = [
+      ...rows,
+      { role: "user", content: "Where is the mast?", toolCalls: [] },
+      { ...rows.at(-1)!, turnId: "mast", retryOfTurnId: "mast" },
+    ];
+    flushSync(() => failedPage(s, replacement, resumes(s).at(-1)!, true));
+    expect(chatMessages(s)).toEqual([]);
+    await page.getByRole("button", { name: "Retry on Claude", exact: true }).click();
+    expect(s.ui.stores.handoff.getState().sheet?.retry?.failedTurnId).toBe("mast");
+    await expect
+      .poll(() => document.querySelector("[data-retried-message]")?.textContent)
+      .toContain("Where is the mast?");
+    expect(chatMessages(s)).toEqual([]);
+    expect(socket.frames("handoff_prepare")).toHaveLength(0);
+  });
+}
+
+test("390: a late failure page cannot offer a retry in the next chat", async (ctx) => {
+  const s = await scene(ctx, 390, "retry");
+  const rows = failedVoyage(298, true);
+  const socket = await openFailure(s, rows);
+  const read = resumes(s)[1]!;
+  expect(read.beforeIndex).toBe(200);
+  flushSync(() => s.ui.stores.chat.getState().setActiveSession("aeaea-circe"));
+  flushSync(() => failedPage(s, rows, read, true));
+  await paint();
+  expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.startIndex).toBe(200);
+  expect(page.getByRole("button", { name: "Retry on Claude" }).query()).toBeNull();
+  expect(socket.frames("handoff_prepare")).toHaveLength(0);
+  expect(chatMessages(s)).toEqual([]);
+});
+
+test("390: Retry keeps the older request's original attachments without an alternate profile", async (ctx) => {
+  const s = await scene(ctx, 390, true);
+  const rows = failedVoyage(150);
+  const socket = await openFailure(s, rows);
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  const click = () => flushSync(() => (retry.element() as HTMLElement).click());
+  click();
+  expect(socket.frames("retry_turn"), "NO_INCOMPLETE_RETRY").toEqual([]);
+  expect(resumes(s).at(-1)?.beforeIndex).toBe(203);
+  flushSync(() => failedPage(s, rows));
+  expect(resumes(s)).toHaveLength(2);
+  click();
+  const sent = socket.frames("retry_turn");
+  expect(sent).toMatchObject([{ sessionId: OGYGIA, failedTurnId: "crossing" }]);
+  flushSync(() =>
+    socket.deliver({
+      type: "retry_receipt",
+      sessionId: OGYGIA,
+      requestId: sent[0]!.requestId,
+      state: "accepted",
+      text: DRAFT,
+    }),
+  );
+  const retried = s.ui.stores.chat.getState().buffers[OGYGIA]?.messages.at(-2);
+  expect(retried?.content).toBe(DRAFT);
+  expect(retried?.attachmentFiles, "RETRY_ORIGINALS").toEqual([voyage]);
+  expect(chatMessages(s)).toEqual([]);
+});
