@@ -2123,7 +2123,7 @@ backend durations and costs remain unchanged. Envelope-only attempts are in
 `lifecycles`, never disguised as backend runs. `GET /api/activity/runs/:runId`
 adds optional `lifecycle` plus its `lifecycleSeq` high-water, also on its rollup, and resolves an envelope-only
 turn with no spans/rollup and `detailPruned: false`. Historical records omit
-it. The agent Activity query returns the same envelope on run/recent reads.
+both. The agent Activity query returns the same envelope on run/recent reads.
 See [host turn lifecycle](wire.md#host-turn-lifecycle-additive) for timestamp,
 terminal, missing-phase and historical semantics. No inference aggregation
 includes envelope records.

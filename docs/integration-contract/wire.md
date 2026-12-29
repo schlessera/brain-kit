@@ -1195,7 +1195,7 @@ shared pump cursor; then it stops immediately before that pending change.
 Previously delivered live deltas therefore do not make a reconnect discard a
 current root. Legacy lifecycle stores read the sequence before the row, so
 concurrent writes can advance the row without acknowledging unseen data.
-REST also returns that conservative `lifecycleSeq` when a legacy store lacks
+REST also returns that conservative `lifecycleSeq` beside a lifecycle when a legacy store lacks
 both atomic lifecycle readers, reading the sequence before the row.
 
 **Who receives a run's Activity (#5933).** A run's snapshot rows and deltas
