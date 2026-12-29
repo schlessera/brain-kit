@@ -52,7 +52,7 @@ export function options(data: ChartData) {
     for (const m of r.metrics) {
       if (m.value === null || r.kind === "reused" || choices.some((o) => matches(r, m, o)))
         continue;
-      const { value, ...meta } = m;
+      const { value: _value, ...meta } = m;
       const nth = choices.filter((o) => o.id === m.id).length + 1;
       choices.push({
         ...meta,

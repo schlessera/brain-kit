@@ -11,7 +11,7 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
   const selected = current(source);
   const chosen = new Set(selected.map((r) => r.id));
   const runs: DisplayRun[] = source.map((run) => {
-    const { observations, ...data } = run;
+    const { observations: _observations, ...data } = run;
     const key = groupKey(run);
     return {
       ...data,
