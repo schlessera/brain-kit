@@ -19,6 +19,7 @@ import { queuedBytes } from "../src/ws/turns";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -49,6 +50,7 @@ function setup({ activity = false } = {}) {
   });
   const store = createActivityStore(db);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     ...(activity ? { activity: { store, stream: createActivityStream(store) } } : {}),

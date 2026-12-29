@@ -17,6 +17,7 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { installNativeBrainClientFixtures } from "./helpers/native-brain-client-fixture.js";
 import { installFakeBrain } from "./helpers/fake-brain-cli";
+import { privateMaintenanceTest } from "./helpers/private-maintenance-test.js";
 const { createFixtureBrainClient: createBrainClient } = installNativeBrainClientFixtures();
 
 const roots: string[] = [];
@@ -70,7 +71,28 @@ ${afterMs === null ? "setInterval(() => {}, 1000);" : `await Bun.sleep(${afterMs
         return false;
       }
     });
-  return { root, started: () => until(running, `${command} started`, 15_000) };
+  /** Fails at once, with the response, if `request` settles while its command never ran (#3019). */
+  const started = async (request?: Promise<Response>) => {
+    let answered: string | undefined;
+    void request?.then(
+      async (response) => {
+        answered = `${response.status} ${await response.clone().text()}`;
+      },
+      (error) => {
+        answered = String(error);
+      },
+    );
+    await until(
+      () => {
+        if (running()) return true;
+        if (answered === undefined) return false;
+        throw new Error(`REQUEST_SETTLED_BEFORE_${command.toUpperCase()}_STARTED: ${answered}`);
+      },
+      `${command} started`,
+      15_000,
+    );
+  };
+  return { root, started };
 }
 
 async function appFor(root: string) {
@@ -103,10 +125,18 @@ async function closeWithin(app: { close(): Promise<void> }, ms: number) {
 }
 
 test("close cancels a read that never exits once the grace period ends", async () => {
+  if (
+    await privateMaintenanceTest(
+      import.meta.path,
+      "close cancels a read that never exits once the grace period ends",
+      45_000,
+    )
+  )
+    return;
   const cli = brainAnswering("stats", STATS, null);
   const app = await appFor(cli.root);
   const stats = Promise.resolve(app.fetch(new Request("http://localhost/api/brain/stats")));
-  await cli.started();
+  await cli.started(stats);
   const begun = performance.now();
   const outcome = app.close().then(
     () => "resolved",
@@ -129,16 +159,32 @@ test("close cancels a read that never exits once the grace period ends", async (
 }, 45_000);
 
 test("a read that finishes within the grace period is answered", async () => {
+  if (
+    await privateMaintenanceTest(
+      import.meta.path,
+      "a read that finishes within the grace period is answered",
+      45_000,
+    )
+  )
+    return;
   const cli = brainAnswering("stats", STATS, 500);
   const app = await appFor(cli.root);
   const stats = Promise.resolve(app.fetch(new Request("http://localhost/api/brain/stats")));
-  await cli.started();
+  await cli.started(stats);
   const closed = closeWithin(app, 10_000);
   expect((await stats).status, "SHARED_RUN_WITHIN_GRACE_IS_UNAFFECTED").toBe(200);
   expect(await closed).toBe("closed");
 }, 45_000);
 
 test("close lets a writer that outlasts the grace period finish", async () => {
+  if (
+    await privateMaintenanceTest(
+      import.meta.path,
+      "close lets a writer that outlasts the grace period finish",
+      45_000,
+    )
+  )
+    return;
   const cli = brainAnswering("add", ADDED, 11_000);
   const app = await appFor(cli.root);
   const add = Promise.resolve(
@@ -150,7 +196,7 @@ test("close lets a writer that outlasts the grace period finish", async () => {
       }),
     ),
   );
-  await cli.started();
+  await cli.started(add);
   const outcome = app.close().then(
     () => "resolved",
     (error) => error,

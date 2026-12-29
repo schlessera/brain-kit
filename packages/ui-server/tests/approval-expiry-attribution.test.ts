@@ -19,6 +19,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 let cleanup: (() => void) | null = null;
 afterEach(() => {
@@ -74,6 +75,7 @@ function setup(options: { turnTimeoutMs?: number; emitLateError?: boolean } = {}
   });
 
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => true,

@@ -12,6 +12,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bundledClaudeBinary } from "../packages/ui-server/tests/helpers/claude-binary";
+import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const chromium = process.env.PUPPETEER_EXECUTABLE_PATH ?? CHROME_PATHS.find(existsSync);
@@ -30,15 +31,7 @@ async function workloads() {
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...offlineClaudeSandbox(root),
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),

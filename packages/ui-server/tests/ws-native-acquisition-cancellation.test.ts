@@ -7,6 +7,7 @@ import { runSession } from "../src/ws/run-session.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { hostBrain } from "./helpers/host-brain.js";
 
 for (const kind of [
   "cancel",
@@ -49,6 +50,7 @@ for (const kind of [
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
     });

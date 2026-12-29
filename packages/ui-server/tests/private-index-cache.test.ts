@@ -39,6 +39,7 @@ import * as startup from "../../host-runtime/src/server/worker-startup-view";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture";
 import { createUiDb } from "../src/db/client";
 import { createHostExecution } from "../src/brain/host-execution";
+import { operationalStateMasks } from "../src/brain/operational-state";
 import {
   createGovernedTurns,
   type GovernedTurnHold,
@@ -185,7 +186,8 @@ function fixture(
       brainPath: brain,
       execution,
       profile: "governed",
-      maskPaths: [],
+      // As the app does, so the checkout's location decides nothing (#6784).
+      maskPaths: operationalStateMasks({ brainPath: brain, dbPath }),
       index: async () => {},
       report: (message) => reports.push(message),
       privateIndexCommand: CLI,

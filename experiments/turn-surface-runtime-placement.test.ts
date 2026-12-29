@@ -1,6 +1,9 @@
 /** The installed CLI runs only inside a kernel-enforced offline namespace. */
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { offlineClaudeSandbox } from "../tests/helpers/provider-history.ts";
 
 test("a refused nested worker host reports its first cause before runtime capture", async () => {
   const script = [
@@ -46,17 +49,10 @@ test("a refused nested worker host reports its first cause before runtime captur
 });
 
 test("same installed Claude runtime under /tmp retains the measured request and private worker", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "odysseus-runtime-placement-"));
   const child = Bun.spawn(
     [
-      "bwrap",
-      "--unshare-net",
-      "--bind",
-      "/",
-      "/",
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
+      ...offlineClaudeSandbox(scratch),
       process.execPath,
       join(import.meta.dir, "fixtures/runtime-placement-probe.ts"),
     ],
@@ -66,7 +62,7 @@ test("same installed Claude runtime under /tmp retains the measured request and 
     child.exited,
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
-  ]);
+  ]).finally(() => rmSync(scratch, { recursive: true, force: true }));
   expect(code, `OWNED_CLAUDE_OFFLINE_RUNTIME_PROOF: ${errors}`).toBe(0);
   const receipt = JSON.parse(output);
   console.log(`OWNED_RUNTIME_RECEIPT ${JSON.stringify(receipt)}`);

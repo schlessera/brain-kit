@@ -40,6 +40,7 @@ import { GOOGLE_WITHHELD_MARK_LINES } from "../src/activity/google-call-marks";
 import { recordGovernanceEvent } from "../src/governance/events";
 import { createRecordingObservability } from "../src/observability/index";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 let root: string;
 let database: string;
@@ -316,6 +317,7 @@ function auditedHost() {
   const store = createActivityStore(db, { writer: "withheld-replay", pricing });
   const observability = createRecordingObservability();
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([voyageBackend()], "claude"),
     googleOwner: (principal) => principal.kind === "owner",
     catalog: createSessionCatalog(() => db),

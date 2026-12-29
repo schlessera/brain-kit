@@ -3,21 +3,14 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { offlineClaudeSandbox } from "../../../tests/helpers/provider-history.ts";
 const root = resolve(import.meta.dir, "../../..");
 test("interactive git context stays absent across changed repository and resumed turns for both billing modes", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "interactive-git-prompt-"));
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...offlineClaudeSandbox(scratch),
         process.execPath,
         "--preload",
         join(root, "scripts/test-network-child-preload.ts"),
