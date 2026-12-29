@@ -3120,6 +3120,7 @@ const activityTurnLifecycleSchema = /* @__PURE__ */ lazySchema(() =>
     firstFrameAt: z.number().nullable(),
     failureObservedAt: z.number().nullable(),
     endedAt: z.number().nullable(),
+    endedAtLowerBound: z.literal(true).optional(),
     totalElapsedMs: z.number().nullable(),
     timeToFirstFrameMs: z.number().nullable(),
     queueWaitMs: z.number().nullable(),

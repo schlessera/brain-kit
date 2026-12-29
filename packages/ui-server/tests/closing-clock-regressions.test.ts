@@ -1109,6 +1109,58 @@ test("a throwing lifecycle clock leaves marks missing without escaping its callb
   }
 });
 
+test("an unreadable end clock keeps the known outcome and ends at the latest mark", () => {
+  const f = fixture();
+  let now = 1000,
+    fail = false;
+  const at = (turnId: string) =>
+    createTurnLifecycle(
+      f.store,
+      turnId,
+      "ithaca",
+      1000,
+      () => {},
+      () => {
+        if (fail) {
+          fail = false;
+          throw Error("clock failed once");
+        }
+        return now;
+      },
+    );
+  try {
+    const lifecycle = at("turn-loom");
+    now = 1400;
+    lifecycle.mark("failureObservedAt");
+    now = 2000;
+    fail = true;
+    expect(
+      () => lifecycle.finish("error", "loom_broke"),
+      "CLOCK_FAILURE_NEVER_ESCAPES_FINISH",
+    ).not.toThrow();
+    const ended = {
+      endedAt: 1400,
+      endedAtLowerBound: true,
+      totalElapsedMs: 400,
+      outcome: "error",
+      reason: "loom_broke",
+    } as const;
+    expect(f.store.lifecycle("turn-loom"), "KNOWN_OUTCOME_SURVIVES_THE_CLOCK").toMatchObject(ended);
+    lifecycle.finish("success");
+    f.store.sweepOwnOrphans();
+    expect(f.store.lifecycle("turn-loom"), "ENDED_TURN_IS_NOT_INTERRUPTED").toMatchObject(ended);
+
+    const normal = at("turn-shuttle");
+    normal.finish("success");
+    expect(f.store.lifecycle("turn-shuttle"), "NORMAL_END_IS_UNMARKED").not.toHaveProperty(
+      "endedAtLowerBound",
+    );
+    expect(f.store.lifecycle("turn-shuttle")!.endedAt).toBe(2000);
+  } finally {
+    f.close();
+  }
+});
+
 test("a diagnostic-only egress failure probe cannot fail teardown", async () => {
   const f = fixture();
   f.run.held.turnEgress = {

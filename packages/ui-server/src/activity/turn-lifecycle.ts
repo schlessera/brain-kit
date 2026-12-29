@@ -590,8 +590,10 @@ export function createTurnLifecycle(
       if (record.endedAt !== null) return;
       stopAdmission();
       const at = observedClock();
-      if (at === undefined) return;
-      record.endedAt = at;
+      // The outcome is known even when the clock is not: end at the latest mark
+      // this same clock gave, as the orphan sweep does, and say it is a bound.
+      record.endedAt = at ?? lastLifecycleObservation(record);
+      if (at === undefined) record.endedAtLowerBound = true;
       record.outcome = outcome;
       record.reason = reason;
       persist("immediate");

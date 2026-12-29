@@ -5201,6 +5201,8 @@ export interface ActivityTurnLifecycle {
   firstFrameAt: number | null;
   failureObservedAt: number | null;
   endedAt: number | null;
+  /** The end clock was unreadable: `endedAt` is the latest earlier mark and `totalElapsedMs` a lower bound. */
+  endedAtLowerBound?: true;
   outcome: ActivitySpanOutcome | null;
   reason: string | null;
   totalElapsedMs: number | null;

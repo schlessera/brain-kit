@@ -887,7 +887,11 @@ retains at most 192 encoded bytes of names, with a counted remainder. No mark
 is invented for an omitted observation, and original governed/journal steps
 and other open phases remain intact.
 
-`totalElapsedMs` measures acceptance to `endedAt`; `timeToFirstFrameMs` measures
+`totalElapsedMs` measures acceptance to `endedAt`. Optional
+`endedAtLowerBound: true` (additive, #4338) means the host could not read its
+clock when the turn ended: the outcome and reason are known, `endedAt` is the
+latest mark already observed on the same clock, and `totalElapsedMs` is a lower
+bound. It is absent on a normal end. `timeToFirstFrameMs` measures
 acceptance to the first observed backend frame/Activity event or backend bridge
 operation that opens its root. Host cancellation/revocation/follow-up decisions
 do not count as backend observations. Governed, budget and journal
