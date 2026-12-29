@@ -35,20 +35,37 @@ function stopped(entry: Member): boolean {
  * that was listed but had gone when it was read may have left a child behind
  * the listing, so such a scan is not complete. One an earlier scan of the same
  * stop read as an outsider does not count: only its own exit is new.
+ *
+ * Known outsiders are read last, and the members found before them are stopped
+ * first. Otherwise a process that hands over to a successor and exits lives
+ * shorter than the read of a busy host, and outruns every scan. The order
+ * proves nothing by itself: every process is still read after the one listing.
  */
 function treeScan<T extends Member>(
   read: (pid: number) => T | undefined,
   select: (processes: T[]) => T[],
+  stop: (members: T[]) => void,
 ) {
   let outsiders = new Set<number>();
   return () => {
     let complete = true;
     const processes: T[] = [];
-    for (const name of readdirSync("/proc")) {
-      if (!/^\d+$/.test(name)) continue;
-      const value = read(Number(name));
+    const listed = readdirSync("/proc")
+      .filter((name) => /^\d+$/.test(name))
+      .map(Number);
+    for (const pid of listed) {
+      if (outsiders.has(pid)) continue;
+      const value = read(pid);
       if (value) processes.push(value);
-      else if (!outsiders.has(Number(name)) && !readProcStat(Number(name))) complete = false;
+      else if (!readProcStat(pid)) complete = false;
+    }
+    if (outsiders.size > 0) {
+      const found = select(processes);
+      if (!found.every(stopped)) stop(found);
+    }
+    for (const pid of listed) {
+      const value = outsiders.has(pid) ? read(pid) : undefined;
+      if (value) processes.push(value);
     }
     const members = select(processes);
     outsiders = new Set(processes.map((entry) => entry.pid));
@@ -118,6 +135,7 @@ export function createBrokerFreezer(pid: number, signal: (name: "STOP" | "CONT")
         return;
       }
       if (!alive()) return false;
+      const stop = () => signal("STOP");
       return settleTree({
         alive,
         scan: treeScan(
@@ -134,8 +152,9 @@ export function createBrokerFreezer(pid: number, signal: (name: "STOP" | "CONT")
             }
             return processes.filter((entry) => entry.pid !== pid && tree.has(entry.pid));
           },
+          stop,
         ),
-        stop: () => signal("STOP"),
+        stop,
       });
     },
     resume(): boolean {
@@ -221,16 +240,17 @@ export function createWorkerFreezer(pid: number) {
   }
   return {
     freeze() {
+      const stop = (seen: Member[]) => {
+        for (const entry of seen as Task[]) {
+          if (!frozen.some((prior) => prior.pid === entry.pid && prior.start === entry.start))
+            frozen.push(entry);
+          signal(entry, "SIGSTOP");
+        }
+      };
       return settleTree({
         alive: () => current(root!) !== undefined,
-        scan: treeScan(task, members),
-        stop(seen) {
-          for (const entry of seen as Task[]) {
-            if (!frozen.some((prior) => prior.pid === entry.pid && prior.start === entry.start))
-              frozen.push(entry);
-            signal(entry, "SIGSTOP");
-          }
-        },
+        scan: treeScan(task, members, stop),
+        stop,
       });
     },
     resume() {
