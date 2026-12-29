@@ -1,4 +1,5 @@
-import { readdirSync, unlinkSync, statfsSync } from "node:fs";
+import { readdirSync, realpathSync, statfsSync, statSync, unlinkSync } from "node:fs";
+import { dirname } from "node:path";
 import { workerOutputAllowance } from "../config/env.js";
 
 /**
@@ -30,7 +31,11 @@ export function isNoSpaceFailure(text: string): boolean {
   return /ENOSPC|EDQUOT|No space left on device|Out of diskspace|Disk quota exceeded/i.test(text);
 }
 
-function git(root: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
+function git(
+  root: string,
+  args: string[],
+  raw = false,
+): { ok: boolean; stdout: string; stderr: string } {
   let proc;
   try {
     proc = Bun.spawnSync(["git", "-C", root, ...args], { stdout: "pipe", stderr: "pipe" });
@@ -39,9 +44,18 @@ function git(root: string, args: string[]): { ok: boolean; stdout: string; stder
   }
   return {
     ok: proc.exitCode === 0,
-    stdout: new TextDecoder().decode(proc.stdout).trim(),
+    stdout: raw
+      ? new TextDecoder().decode(proc.stdout)
+      : new TextDecoder().decode(proc.stdout).trim(),
     stderr: new TextDecoder().decode(proc.stderr).trim(),
   };
+}
+
+/** One absolute path Git prints. Only its line ending goes: a name may end in a space. */
+function gitPath(root: string, args: string[]): string {
+  const out = git(root, ["rev-parse", "--path-format=absolute", ...args], true);
+  if (!out.ok) throw new GitStorageError("Git object store unavailable");
+  return out.stdout.replace(/\n$/, "");
 }
 
 function firstLine(text: string, fallback: string): string {
@@ -141,9 +155,7 @@ export function packRepository(
     throw new GitPackingSkipped(
       `packing_headroom — requires ${headroom.packingRequiredBytes} bytes; available ${headroom.availableBytes ?? "unknown"}`,
     );
-  const objects = git(root, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
-  if (!objects.ok) throw new GitStorageError("Git object store unavailable");
-  const pack = `${objects.stdout}/pack`;
+  const pack = `${gitPath(root, ["--git-path", "objects"])}/pack`;
   const packNames = () => {
     try {
       const entries = readdirSync(pack, { withFileTypes: true }),
@@ -186,15 +198,31 @@ export function originalRefs(root: string): string[] {
   return out.stdout ? out.stdout.split("\n") : [];
 }
 
-/** Capacity of the Git object store, resolved inside the caller's execution boundary. */
+/** Where Git writes `path`: through the link it may be, or beside it when it is absent. */
+function writtenIn(path: string, kind: "directory" | "file"): string {
+  let real = path;
+  try {
+    real = realpathSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return dirname(path);
+  }
+  return kind === "directory" ? real : dirname(real);
+}
+
+/**
+ * Capacity where packing writes, resolved inside the caller's execution
+ * boundary: the object store, and for `pack-refs` the common directory. A
+ * filesystem that only takes refs limits packing only when the refs do not fit.
+ */
 export function gitPackingHeadroom(root: string): {
   availableBytes: number | null;
   requiredBytes: null;
   packingRequiredBytes: number;
   reason: string;
 } {
-  const objects = git(root, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
-  if (!objects.ok) throw new GitStorageError("Git object store unavailable");
+  const objects = gitPath(root, ["--git-path", "objects"]),
+    common = gitPath(root, ["--git-common-dir"]);
   // Raw object sizes avoid treating highly compressible loose data as cheap.
   // Three copies cover both maintenance passes, indexes and auxiliary files;
   // 16 MiB covers fixed Git overhead. Existing packs remain alongside output.
@@ -211,16 +239,31 @@ export function gitPackingHeadroom(root: string): {
   // Include their text plus room for one peeled object line per reference.
   const refBytes =
     Buffer.byteLength(refs.stdout) + refs.stdout.split("\n").filter(Boolean).length * 128;
-  const requiredBytes = Math.ceil((3 * (raw + refBytes) + 16 * 1024 ** 2) / 4096) * 4096;
+  const need = (bytes: number) => Math.ceil((3 * bytes + 16 * 1024 ** 2) / 4096) * 4096;
+  const requiredBytes = need(raw + refBytes);
   if (!Number.isSafeInteger(requiredBytes))
     throw new GitStorageError("Git packing size exceeds safe accounting");
   let availableBytes: number | null = null;
   try {
-    const info = statfsSync(objects.stdout, { bigint: true }),
-      bytes = info.bavail * info.bsize;
-    if (bytes >= 0n && bytes <= BigInt(Number.MAX_SAFE_INTEGER)) availableBytes = Number(bytes);
+    const measured = new Set<number>();
+    for (const [path, needed] of [
+      [objects, requiredBytes],
+      [writtenIn(`${objects}/pack`, "directory"), requiredBytes],
+      [common, need(refBytes)],
+      [writtenIn(`${common}/packed-refs`, "file"), need(refBytes)],
+    ] as const) {
+      const { dev } = statSync(path);
+      if (measured.has(dev)) continue;
+      measured.add(dev);
+      const info = statfsSync(path, { bigint: true }),
+        bytes = info.bavail * info.bsize;
+      if (bytes < 0n || bytes > BigInt(Number.MAX_SAFE_INTEGER))
+        throw new GitStorageError("Git storage capacity unavailable");
+      if (availableBytes === null || (bytes < needed && bytes < availableBytes))
+        availableBytes = Number(bytes);
+    }
   } catch {
-    /* Unknown capacity skips packing. */
+    availableBytes = null; // Unknown capacity skips packing.
   }
   return {
     availableBytes,
