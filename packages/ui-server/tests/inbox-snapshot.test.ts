@@ -56,6 +56,7 @@ import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
+import { DEADLINE_FACTOR_ENV } from "../../../scripts/test-deadlines";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { autonomousCapabilities, makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
@@ -1340,11 +1341,17 @@ const crashPublications = crashBoundaries.flatMap((mode) =>
   ["complete", "empty", "partial"].map((publication) => [mode, publication] as const),
 );
 
+/**
+ * Hang bound for the whole handshake: the child's start and work up to the
+ * boundary, then the acknowledgement of incomplete bytes. `until` scales it for
+ * a run under load. The child ends its own wait for that acknowledgement
+ * first, after 30 seconds, and the case's cap stays above both.
+ */
 async function waitForCrashBoundary(
   child: Bun.Subprocess<"ignore", "pipe", "pipe">,
   ready: string,
   mode: string,
-  timeoutMs = 10_000,
+  timeoutMs = 60_000,
   observed?: string,
 ) {
   const incomplete = new Set<string>();
@@ -1382,8 +1389,11 @@ async function waitForCrashBoundary(
   const reason = exited ? "child exited" : "deadline exceeded";
   if (!exited) child.kill("SIGKILL");
   const exit = await child.exited;
+  // Which half of the handshake was pending: a child that never got to the
+  // boundary, or one that published something else and never the full token.
+  const phase = token === undefined && !incomplete.size ? "first publication" : "complete token";
   throw new Error(
-    `Crash boundary ${mode} not reached (${reason}; token=${JSON.stringify(token) ?? "missing"}; exit=${exit}; signal=${child.signalCode}): ${await new Response(child.stderr).text()}`,
+    `Crash boundary ${mode} not reached (${reason}; token=${JSON.stringify(token) ?? "missing"}; waiting for ${phase}; exit=${exit}; signal=${child.signalCode}): ${await new Response(child.stderr).text()}`,
   );
 }
 
@@ -1415,7 +1425,7 @@ test.each(["empty", "wrong", "missing"])(
     );
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(
-      `Crash boundary reconcile not reached (deadline exceeded; token=${publication === "missing" ? "missing" : JSON.stringify(publication === "empty" ? "" : "export")}`,
+      `Crash boundary reconcile not reached (deadline exceeded; token=${publication === "missing" ? "missing" : JSON.stringify(publication === "empty" ? "" : "export")}; waiting for ${publication === "missing" ? "first publication" : "complete token"}; `,
     );
     expect((error as Error).message).toContain("exit=137; signal=SIGKILL): readiness-control");
     expect(await child.exited).toBe(137);
@@ -1441,10 +1451,57 @@ test.each(["exit", "signal"])(
     const exit = failure === "exit" ? 23 : 137,
       signal = failure === "exit" ? "null" : "SIGKILL";
     await expect(waitForCrashBoundary(child, ready, "reconcile")).rejects.toThrow(
-      `Crash boundary reconcile not reached (child exited; token="reconcile"; exit=${exit}; signal=${signal}): boundary child failed`,
+      `Crash boundary reconcile not reached (child exited; token="reconcile"; waiting for complete token; exit=${exit}; signal=${signal}): boundary child failed`,
     );
     expect(await child.exited).toBe(exit);
   },
+);
+
+test.each([1, 3])(
+  "a crash child whose incomplete bytes are never acknowledged stops by itself (load factor %i)",
+  async (factor) => {
+    const f = await world(),
+      target = directory(),
+      ready = join(target, "ready");
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "fixtures/inbox-snapshot-worker.ts"),
+        "export",
+        f.path,
+        f.root,
+        join(target, "backup.json"),
+        ready,
+        String(AT),
+        "partial",
+        "200",
+      ],
+      {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, [DEADLINE_FACTOR_ENV]: String(factor) },
+      },
+    );
+    cleanup.push(async () => {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+    });
+    // No `observed` file: the parent sees the bytes and never acknowledges them.
+    const error = await waitForCrashBoundary(child, ready, "export").then(
+      () => undefined,
+      (error: unknown) => error as Error,
+    );
+    expect(error?.message, "THE_PENDING_PHASE_IS_NAMED").toContain(
+      'Crash boundary export not reached (child exited; token="expor"; waiting for complete token; exit=1; signal=null)',
+    );
+    expect(error?.message, "THE_LOAD_FACTOR_APPLIES_ONCE").toContain(
+      `Parent did not observe incomplete export readiness within ${200 * factor} ms`,
+    );
+    expect(await child.exited).toBe(1);
+    expect(readFileSync(ready, "utf8"), "NO_COMPLETE_TOKEN_WITHOUT_ACKNOWLEDGEMENT").toBe("expor");
+  },
+  120_000,
 );
 
 test.each(crashPublications)(
@@ -1481,10 +1538,10 @@ test.each(crashPublications)(
       child,
       ready,
       mode,
-      10_000,
+      60_000,
       publication === "complete" ? undefined : `${ready}.observed`,
     );
-    expect(readFileSync(ready, "utf8")).toBe(mode);
+    expect(readFileSync(ready, "utf8"), "ONLY_THE_COMPLETE_TOKEN_PERMITS_THE_KILL").toBe(mode);
     if (publication !== "complete")
       expect(incomplete.has(publication === "empty" ? "" : mode.slice(0, -1))).toBe(true);
     child.kill("SIGKILL");
