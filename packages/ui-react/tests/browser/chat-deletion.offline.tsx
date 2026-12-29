@@ -98,6 +98,8 @@ async function scene(ctx: TestContext, width = 1280) {
     signedOut: false,
     /** An older host names the login without offering chat deletion. */
     capable: true,
+    /** Holds the first frame of the sockets that open until it resolves. */
+    greeting: null as null | Promise<void>,
     saves: [] as string[],
     account: null as null | (() => Response | Promise<Response>),
     principals: null as null | ((init: RequestInit) => Promise<Response>),
@@ -126,14 +128,18 @@ async function scene(ctx: TestContext, width = 1280) {
     ] as const
   ).map(([object, key]) => ({ object, key, own: Object.getOwnPropertyDescriptor(object, key) }));
   const net = installFaultNetwork({
-    onOpen: (socket) =>
-      socket.deliver(
-        model.voice
-          ? voiceHello()
-          : model.capable
-            ? hello(model.login)
-            : { ...hello(model.login), capabilities: { askReceipts: true } },
-      ),
+    onOpen: (socket) => {
+      const greet = () =>
+        socket.deliver(
+          model.voice
+            ? voiceHello()
+            : model.capable
+              ? hello(model.login)
+              : { ...hello(model.login), capabilities: { askReceipts: true } },
+        );
+      if (model.greeting) void model.greeting.then(greet);
+      else greet();
+    },
     routes: (url, init) => {
       const path = url.pathname;
       if (path.includes("/drafts/") && init.method === "PUT") model.saves.push(String(init.body));
@@ -1863,20 +1869,24 @@ for (const slow of [false, true])
       s.model.rows = [row(control, "Telemachus returns")];
       const history = Promise.withResolvers<Response>();
       s.model.history = () => history.promise;
-      const tab = await s.tab(async (ui) => {
-        if (slow) {
-          await expect
-            .poll(() => ui.stores.deletions.getState().validating.has(control))
-            .toBe(true);
-          s.model.list = null;
-        } else await ui.answers.start();
-        expect(ui.answers.held()).toEqual([]);
-        expect(ui.stores.chat.getState().deliveries.sail).toBeUndefined();
-        expect(await store.load()).toHaveLength(slow ? 2 : 1);
-      });
-      const { ui, socket } = tab;
+      const greeting = Promise.withResolvers<void>();
+      s.model.greeting = greeting.promise;
+      const made = Promise.withResolvers<typeof s.ui>();
+      const opening = s.tab(async (ui) => made.resolve(ui));
+      const ui = await made.promise;
+      if (slow) {
+        // The device's last login is restored while no host has named one.
+        await expect.poll(() => ui.stores.deletions.getState().validating.has(control)).toBe(true);
+        s.model.list = null;
+      } else await ui.answers.start();
+      expect(ui.answers.held()).toEqual([]);
+      expect(ui.stores.chat.getState().deliveries.sail).toBeUndefined();
+      expect(await store.load()).toHaveLength(slow ? 2 : 1);
+      greeting.resolve();
+      await expect.poll(() => ui.stores.deletions.getState().principal).toBe(owner);
+      // The other login's answer arrives after the switch.
       earlier.resolve(Response.json({ sessions: s.model.rows }));
-      await ui.answers.start();
+      const { socket } = await opening;
       await expect
         .poll(() => ui.stores.deletions.getState().validating.has(target), {
           message: "first live hello must validate the skipped queue",

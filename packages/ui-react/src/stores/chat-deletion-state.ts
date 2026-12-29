@@ -68,7 +68,7 @@ type Hooks = {
   resume(key: string): void;
   readOwner(key: string, replace: boolean): void;
   /** The chats a list read just named for this proved login, else null. */
-  listed(): Promise<Set<string> | null>;
+  listed(): Set<string> | null | Promise<Set<string> | null>;
 };
 export interface DeletionState {
   /** A replacement login can have the same key as an earlier login. */
@@ -789,7 +789,9 @@ export function createChatDeletions(env: StoreEnvironment) {
     // The page opens with one list read (#6276). While its first connection
     // lasts, every later retirement arrives as a frame, so that read answers
     // here too. After an interruption only a new read can.
-    const near = interrupted ? null : await hooks?.listed();
+    let near = interrupted ? null : hooks?.listed();
+    // Without one, this read goes out before anything else can ask.
+    if (near instanceof Promise) near = await near;
     if (near && !interrupted) return near;
     const keys = new Set<string>();
     if (listing.aborted) return keys;

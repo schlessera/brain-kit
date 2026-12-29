@@ -163,11 +163,13 @@ export function createSessionListStore(
     /**
      * The chats the host just listed for the page's verified login, read or
      * being read. Null when that read failed, is older than `PROOF_MS`, or
-     * proved no login: the caller then asks the host itself.
+     * proved no login: the caller then asks the host itself. Only a read
+     * still on its way makes the caller wait.
      */
-    async proven(): Promise<Set<string> | null> {
-      if (proving && inFlight) await inFlight;
-      return proof?.current() && Date.now() - proof.at <= PROOF_MS ? proof.rows : null;
+    proven(): Set<string> | null | Promise<Set<string> | null> {
+      const named = () =>
+        proof?.current() && Date.now() - proof.at <= PROOF_MS ? proof.rows : null;
+      return proving && inFlight ? inFlight.then(named) : named();
     },
     reset() {
       ++latest;
