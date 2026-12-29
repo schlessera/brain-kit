@@ -54,6 +54,7 @@ import {
 } from "./assess.js";
 import {
   applyCommitPlan,
+  refusePlan,
   bumpUpdated,
   planCommits,
   type CommitPlan,
@@ -257,7 +258,8 @@ export function planTracked(env: SyncEnv, files: AssessedFile[]): CommitPlan {
 }
 
 /**
- * Take the mechanical-edit checkpoint out of `plan`. Committing its bytes as
+ * Take the mechanical-edit checkpoint out of a `plan` that `refusePlan`
+ * accepted: a group that named only it is dropped here. Committing its bytes as
  * given could drop operations, so `commit` commits their union with what is
  * committed, and nothing when that adds none. It reads no database: pending
  * operations are a full sync's to publish.
@@ -265,10 +267,9 @@ export function planTracked(env: SyncEnv, files: AssessedFile[]): CommitPlan {
 function checkpointCommit(
   root: string,
   plan: CommitPlan,
-  allowed: ReadonlySet<string>,
 ): { rest: CommitPlan; commit?: () => CommitResult[] } {
   const named = plan.commits.some((commit) => commit.files.some((f) => f.path === MTIME_FILE));
-  if (!named || !allowed.has(MTIME_FILE)) return { rest: plan };
+  if (!named) return { rest: plan };
   const commits = plan.commits
     .map((commit) => ({ ...commit, files: commit.files.filter((f) => f.path !== MTIME_FILE) }))
     .filter((commit) => commit.files.length > 0);
@@ -291,7 +292,8 @@ function checkpointCommit(
  * Commit the TRACK files of `files`: `updated` bumped to today where the body
  * changed, then one commit per domain (`planCommits`). With `plan`, that plan
  * is applied instead, its messages as given and its files checked against the
- * TRACK set; `updated` is bumped only when every file it names is in that set.
+ * TRACK set. One that is refused in any part changes nothing, `updated` and the
+ * checkpoint included.
  * A file holding conflict markers is left out of the TRACK set (`trackedGroups`).
  */
 export function commitTracked(
@@ -300,13 +302,13 @@ export function commitTracked(
   plan?: CommitPlan,
 ): CommitEnvelope {
   const { groups, allowed, conflicted } = trackedGroups(env, files);
-  const checkpoint = checkpointCommit(env.root, plan ?? planCommits(env.root, groups), allowed);
-  plan = checkpoint.rest;
-  const planned = plan.commits.flatMap((commit) => commit.files);
-  const bump = planned.every((file) => allowed.has(file.path))
-    ? bumpUpdated(env.root, planned, env.today)
-    : { bumped: [], refused: [] };
-  const commits = applyCommitPlan(env.root, plan, allowed);
+  plan ??= planCommits(env.root, groups);
+  const refused = refusePlan(plan, allowed);
+  if (refused) return { commits: refused, bumped: [], refused: [], conflicted };
+  const checkpoint = checkpointCommit(env.root, plan);
+  const planned = checkpoint.rest.commits.flatMap((commit) => commit.files);
+  const bump = bumpUpdated(env.root, planned, env.today);
+  const commits = applyCommitPlan(env.root, checkpoint.rest, allowed);
   if (checkpoint.commit) commits.push(...checkpoint.commit());
   return { commits, bumped: bump.bumped, refused: bump.refused, conflicted };
 }

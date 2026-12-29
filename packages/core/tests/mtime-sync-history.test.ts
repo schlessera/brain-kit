@@ -214,6 +214,101 @@ for (const planned of [false, true]) {
   });
 }
 
+/** A clone with an edited checkpoint, script and note, and how to apply a plan to them. */
+async function plannedCheckpoint() {
+  const { brain, stale, valid } = await revokedHistory();
+  const root = clone(brain, "unindexed");
+  const extra = {
+    ...parseCheckpoint(stale)[0]!,
+    id: "00000000-0000-4000-8000-000000000001",
+    path: other,
+  };
+  write(root, file, encode([...parseCheckpoint(stale), extra]));
+  write(root, SCRIPT, "#!/bin/sh\necho mast\n");
+  // Its body changed, so applying a plan that names it also bumps `updated`.
+  write(root, FIELD_NOTE, readFileSync(join(root, FIELD_NOTE), "utf8") + "\nTie the rope.\n");
+  const apply = (commits: { subject: string; files: string[] }[]) => {
+    const plan = commits.map(({ subject, files }) => ({
+      subject,
+      domains: ["note"],
+      files: files.map((path) => ({ path, status: "M" })),
+      body: "",
+    }));
+    write(root, ".git/plan.json", JSON.stringify({ commits: plan }));
+    return syncJson(root, "commit", "--plan-file", join(root, ".git/plan.json"));
+  };
+  const seen = () => ({
+    head: git(root, "rev-parse", "HEAD"),
+    status: git(root, "status", "--porcelain"),
+    staged: git(root, "ls-files", "--stage"),
+    files: [file, SCRIPT, FIELD_NOTE].map((path) => readFileSync(join(root, path), "utf8")),
+  });
+  return { root, apply, seen, operations: ids([...parseCheckpoint(valid), extra]) };
+}
+
+const good = { subject: "Record the mast", files: [file] };
+const rest = { subject: "Tie the rope", files: [FIELD_NOTE, SCRIPT] };
+const missing = "notes/missing.md";
+const REFUSED = {
+  "an outside path beside the checkpoint": [rest, { ...good, files: [file, missing] }],
+  "an outside path in another group": [{ ...rest, files: [missing] }, good],
+  "an outside path in a later group": [good, { ...rest, files: [missing] }],
+  "a blank subject on the checkpoint": [rest, { ...good, subject: " " }],
+  "a blank subject on another group": [{ ...rest, subject: "" }, good],
+  "the checkpoint in two groups": [good, good, rest],
+  "the checkpoint beside others in two groups": [{ ...rest, files: [file, SCRIPT] }, good],
+  "an empty group": [rest, { ...good, files: [] }, good],
+  "another path in two groups": [rest, { ...rest, files: [SCRIPT] }, good],
+};
+for (const [name, commits] of Object.entries(REFUSED))
+  test(`a plan with ${name} is refused whole`, async () => {
+    const { apply, seen } = await plannedCheckpoint();
+    const before = seen();
+    const { code, body } = await apply(commits);
+    expect(seen()).toEqual(before);
+    expect(code).toBe(1);
+    // One answer for each group as given, the checkpoint's too.
+    expect(body.commits.map((commit: { subject: string }) => commit.subject)).toEqual(
+      commits.map((commit) => commit.subject),
+    );
+    const errors = body.commits.map((commit: { error?: string }) => commit.error);
+    expect(errors.filter((error?: string) => error?.startsWith("refused: "))).toHaveLength(1);
+    expect(errors.filter((error?: string) => error?.startsWith("not applied: "))).toHaveLength(
+      commits.length - 1,
+    );
+    expect(body.bumped).toEqual([]);
+  });
+
+for (const [name, commits, made] of [
+  ["only the checkpoint", [good], 1],
+  ["the checkpoint beside other files", [{ ...rest, files: [file, FIELD_NOTE, SCRIPT] }], 2],
+  ["the checkpoint and other groups", [good, rest], 2],
+] as const)
+  test(`a plan with ${name} commits the union`, async () => {
+    const { root, apply, operations } = await plannedCheckpoint();
+    const { code, body } = await apply(commits.map((c) => ({ ...c, files: [...c.files] })));
+    expect(code, JSON.stringify(body)).toBe(0);
+    expect(body.commits).toHaveLength(made);
+    expect(body.bumped).toEqual(made === 1 ? [] : [FIELD_NOTE]);
+    expect(ids(headOps(root))).toEqual(operations);
+    expect(git(root, "status", "--porcelain") === "").toBe(made === 2);
+  });
+
+test("a planned commit that Git refuses does not hold back the checkpoint", async () => {
+  const { root, apply, operations } = await plannedCheckpoint();
+  hook(
+    root,
+    "commit-msg",
+    'read -r line < "$1"; [ "$line" != "Tie the rope" ] || { echo "no rope" >&2; exit 1; }',
+  );
+  const { code, body } = await apply([rest, good]);
+  expect(code).toBe(1);
+  expect(body.commits[0].error).toContain("no rope");
+  expect(body.commits[1].sha).toBe(git(root, "rev-parse", "HEAD"));
+  expect(ids(headOps(root))).toEqual(operations);
+  expect(git(root, "status", "--porcelain")).toContain(`M ${SCRIPT}`);
+});
+
 test("standalone sync commit restores an omission-only edit and refuses an invalid one", async () => {
   const { brain, stale, valid } = await revokedHistory();
   const root = clone(brain, "unindexed");

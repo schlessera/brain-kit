@@ -1655,7 +1655,10 @@ whatever their JSON formatting or the owner's Git diff settings. An invalid or c
 later commit replaced loses only what is invalid or contradicts the heads. `brain sync commit` commits the union of
 the edited file and those versions, without pending database operations, and
 only restores the file when the edit adds nothing. An invalid edit fails
-that commit. No sync verb pushes a `main` that lacks an operation its history
+that commit. `brain sync commit --plan-file` checks the whole plan first,
+before it takes out the checkpoint. A path outside the tracked set, a file in
+two commits, an empty subject or an empty commit refuses every commit and
+changes nothing. A commit that Git rejects fails alone. No sync verb pushes a `main` that lacks an operation its history
 holds: `brain sync push` reports `rejected` with the reason in `detail`, and
 a full sync repairs `main` first. Nor does one push a `main` that gives an
 ID another meaning than the remote does. The check reads `main`, the branch

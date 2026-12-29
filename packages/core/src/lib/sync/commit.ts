@@ -266,6 +266,17 @@ function refusals(plan: CommitPlan, allowed: ReadonlySet<string>): (string | nul
   });
 }
 
+/** What applying `plan` reports when any of its commits is refused, or null when
+ * all can be applied. Changes nothing, so a caller asks before it acts. */
+export function refusePlan(plan: CommitPlan, allowed: ReadonlySet<string>): CommitResult[] | null {
+  const refused = refusals(plan, allowed);
+  if (refused.every((reason) => reason === null)) return null;
+  return plan.commits.map((commit, i) => ({
+    subject: commit.subject,
+    error: refused[i] ?? "not applied: another commit in the plan was refused",
+  }));
+}
+
 /** One commit of exactly its files, with the message as given. */
 function applyCommit(root: string, commit: PlannedCommit): CommitResult {
   const subject = commit.subject;
@@ -310,14 +321,7 @@ export function applyCommitPlan(
   plan: CommitPlan,
   allowed: ReadonlySet<string>,
 ): CommitResult[] {
-  const refused = refusals(plan, allowed);
-  if (refused.some((reason) => reason !== null)) {
-    return plan.commits.map((commit, i) => ({
-      subject: commit.subject,
-      error: refused[i] ?? "not applied: another commit in the plan was refused",
-    }));
-  }
-  return plan.commits.map((commit) => applyCommit(root, commit));
+  return refusePlan(plan, allowed) ?? plan.commits.map((commit) => applyCommit(root, commit));
 }
 
 const planSchema = z.object({
