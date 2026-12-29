@@ -193,6 +193,7 @@ const line = (page: Page) => screen(page).locator(".bk-photo-status");
 const item = (page: Page) => page.locator("[data-photo-set-item]");
 const set = (page: Page) => page.evaluate(() => photosPage.set());
 const cameras = (page: Page) => page.evaluate(() => photosPage.cameras());
+const photosHeld = (page: Page) => page.evaluate(() => photosPage.photosHeld());
 /** The notice that the camera's code could not be loaded. */
 const noCode = (page: Page) => page.locator('[data-lazy-chunk-error="photo-capture"]');
 /** Capture mode did not open, and asked for no camera, though its code has run. */
@@ -298,6 +299,80 @@ describe.skipIf(!executablePath)("a message with photos", () => {
   }, 60_000);
 });
 
+describe.skipIf(!executablePath)("photos and the first frame of a connection (#6276)", () => {
+  test("Send waits for both after a reconnect, and the message goes out once with every photo", async () => {
+    await withPhone(async ({ page, hold, release }) => {
+      // A host that names no login with its probe: its socket counts as connected before the first frame.
+      await page.route("**/api/vpn-check", async (route) => {
+        const response = await route.fetch();
+        const headers = response.headers();
+        delete headers["x-brain-principal"];
+        await route.fulfill({ response, headers });
+      });
+      await page.addInitScript(() => {
+        const pending: (() => void)[] = [];
+        let held = false;
+        const sockets = {
+          drop: () => {},
+          hold: () => {
+            held = true;
+          },
+          release() {
+            held = false;
+            for (const deliver of pending.splice(0)) deliver();
+          },
+        };
+        Object.assign(window, { sockets });
+        window.WebSocket = class extends WebSocket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols);
+            sockets.drop = () => this.close();
+            this.addEventListener("message", (event) => {
+              if (!event.isTrusted || !held) return;
+              event.stopImmediatePropagation();
+              pending.push(() =>
+                this.dispatchEvent(new MessageEvent("message", { data: event.data })),
+              );
+            });
+          }
+        };
+      });
+      await page.reload();
+      await page.waitForFunction(() => photosPage.ready());
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · all stored").waitFor();
+      hold(/PUT .*\/photos\/2$/);
+      await take(page, 2);
+      await finish(page).click();
+      const before = turns.length;
+      await field(page).fill("Which jars");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await page.getByText("sends when 1 photo is stored").waitFor();
+
+      await page.evaluate("sockets.hold(); sockets.drop()");
+      await page.waitForFunction(() => photosPage.unsettled());
+      release();
+      await page.waitForFunction(() => photosPage.photosReady());
+      expect(await field(page).inputValue(), "the message is still in the field").toBe(
+        "Which jars",
+      );
+      expect(turns.length).toBe(before);
+      await field(page).fill("Which jars are cracked?");
+      // Pressing Enter does not get past the connection either.
+      await field(page).press("Enter");
+      expect(await photosHeld(page)).toBe(true);
+
+      await page.evaluate("sockets.release()");
+      await until(() => turns.length > before, "the agent's turn", 20_000);
+      expect(turns[before]!.prompt).toContain("Which jars are cracked?");
+      expect(given(turns[before]!)).toEqual([expect.objectContaining({ photos: 2 })]);
+      await page.waitForFunction(() => !photosPage.hasDraft());
+      expect(turns.length, "sent once").toBe(before + 1);
+    });
+  }, 60_000);
+});
+
 describe.skipIf(!executablePath)("a photo that can't be processed", () => {
   test("is named in the message when it was the only one and Finish came first", async () => {
     await withPhone(async (scene) => {
@@ -387,26 +462,63 @@ describe.skipIf(!executablePath)("taking photos", () => {
   }, 60_000);
 
   test("the shutter stops at the set's size limit, and every photo it took is stored", async () => {
-    await withPhone(async (scene) => {
-      const { page } = scene;
-      // The first photo's size is a guess of 1.5 MB, so no set is smaller than that.
-      await page.evaluate(() => photosPage.limit(1_500_000));
-      await openCamera(page);
-      let taken = 1;
-      await take(page, 1);
-      await line(page).getByText("1 photo · all stored").waitFor();
-      while (taken < 150 && (await shutter(page).getAttribute("aria-disabled")) !== "true")
-        await take(page, ++taken);
-      await screen(page)
-        .getByText("These photos have reached 150 MB, the most one set can hold.")
-        .first()
-        .waitFor();
-      await shutter(page).click({ force: true });
-      await line(page).getByText(`${taken} photos · all stored`).waitFor();
-      const { fileId, bytes } = (await set(page))!;
-      expect((await onHost(page, fileId)).photos.map((p) => p.number)).toEqual(upTo(taken));
-      expect(bytes).toBeLessThanOrEqual(1_500_000);
-    });
+    // Two stored photos and two reservations of 1.25 need 4.5 photos'
+    // worth of space. After measuring the third, one more needs only 4.25.
+    for (const [capacity, taken] of [
+      [4.375, 4],
+      [4.125, 3],
+    ] as const) {
+      await withPhone(async (scene) => {
+        const { page } = scene;
+        const size = await page.evaluate(() => photosPage.fixedPhotos());
+        const limit = Math.floor(size * capacity);
+        expect(limit).toBeGreaterThanOrEqual(1_500_000);
+        await page.evaluate((bytes) => photosPage.limit(bytes), limit);
+        await openCamera(page);
+        await take(page, 1);
+        await line(page).getByText("1 photo · all stored").waitFor();
+        await take(page, 2);
+        await line(page).getByText("2 photos · all stored").waitFor();
+        await take(page, 3);
+        const full = screen(page)
+          .getByText("These photos have reached 150 MB, the most one set can hold.")
+          .first();
+        await full.waitFor();
+        expect(await shutter(page).isDisabled(), "third photo still processing").toBe(true);
+        await page.evaluate(() => photosPage.releaseRead());
+        await line(page).getByText("3 photos · all stored").waitFor();
+        if (taken === 4) {
+          expect(await shutter(page).isEnabled(), "measurement freed space").toBe(true);
+          await take(page, 4);
+          await line(page).getByText("4 photos · all stored").waitFor();
+        }
+
+        await full.waitFor();
+        expect(await shutter(page).isDisabled(), "settled size limit").toBe(true);
+        await shutter(page).evaluate((button) =>
+          button.addEventListener("click", () => button.setAttribute("data-pressed", ""), {
+            once: true,
+          }),
+        );
+        await shutter(page).click({ force: true });
+        expect(
+          await shutter(page).getAttribute("data-pressed"),
+          "forced press reached the shutter",
+        ).toBe("");
+        // A press starts the camera synchronously. A stale "all stored" label
+        // or a host read could miss an extra photo still in the camera.
+        expect(
+          await page.evaluate(() => photosPage.exposures()),
+          "no extra exposure at the settled limit",
+        ).toBe(taken);
+        expect(stored(scene), "one upload per press, in order").toEqual(upTo(taken));
+        const { fileId, bytes } = (await set(page))!;
+        const { photos } = await onHost(page, fileId);
+        expect(photos.map((p) => p.number)).toEqual(upTo(taken));
+        expect(photos.reduce((sum, p) => sum + p.bytes, 0)).toBe(bytes);
+        expect(bytes).toBeLessThanOrEqual(limit);
+      });
+    }
   }, 120_000);
 
   test("across sixty photos the page holds full-size pictures only of those that are not stored", async () => {

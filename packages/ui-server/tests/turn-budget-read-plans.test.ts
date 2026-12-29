@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { createUiDb } from "../src/db/client.js";
+import { legacyBudget } from "../src/brain/budget-coverage.js";
 import { budgetLedger } from "../src/brain/turn-budgets.js";
 import {
   budgetPolicy,
@@ -15,7 +16,6 @@ import {
 } from "./helpers/turn-budget-history.js";
 import { queryPlan, recordStatements } from "./helpers/statement-recorder.js";
 
-const BUDGET_TABLES = ["activity_run_rollups", "turn_budget_usage", "turn_budget_days"];
 const GOLDEN = JSON.parse(
   readFileSync(new URL("./fixtures/turn-budget-history.golden.json", import.meta.url), "utf8"),
 );
@@ -42,10 +42,30 @@ function seedUnrelated(db: Database, turns: number) {
   })();
 }
 
-test("every receipt and day observation matches the receipts captured before the indexed reads (#4799)", () => {
+test("compute coverage preserves every original receipt and day observation for legacy clients (#4799, #3349)", () => {
   const db = createUiDb(":memory:");
   try {
-    expect(readBudgetHistory(db, seedBudgetHistory(db))).toEqual(GOLDEN);
+    // Every receipt is read on a day with both active and settled compute.
+    // Keep the original golden intact, including every price and scope.
+    const { receipts, apify, day } = readBudgetHistory(db, seedBudgetHistory(db));
+    for (const receipt of Object.values(receipts)) {
+      expect(receipt.coverage, "COMPUTE_DAY_COVERAGE").toBe(
+        "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered",
+      );
+    }
+    expect(apify.coverage, "COMPUTE_APIFY_COVERAGE").toBe(
+      "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered",
+    );
+    expect(
+      {
+        receipts: Object.fromEntries(
+          Object.entries(receipts).map(([id, receipt]) => [id, legacyBudget(receipt)]),
+        ),
+        apify: legacyBudget(apify),
+        day,
+      },
+      "LEGACY_COMPUTE_HISTORY",
+    ).toEqual(GOLDEN);
   } finally {
     db.close();
   }
@@ -71,30 +91,44 @@ test("one read returns each UTC day's slices and their all-day totals together",
   }
 });
 
-test("every budget read of a receipt and a day observation searches an index, never scans a budget table (#4799)", () => {
+/** Every distinct SELECT behind two receipts and a day observation. */
+function budgetReads(db: Database) {
+  seedBudgetHistory(db);
+  seedUnrelated(db, 20);
+  const recorded = recordStatements(db),
+    ledger = budgetLedger(recorded.db),
+    policy = budgetPolicy();
+  for (const id of ["telemachus", "eumaeus"]) ledger.receipt(id, policy, READ_AT, null);
+  ledger.dayObservation(policy, READ_AT, null);
+  return [
+    ...new Map(
+      recorded.statements.filter((s) => /^\s*SELECT/i.test(s.sql)).map((s) => [s.sql, s]),
+    ).values(),
+  ];
+}
+
+/**
+ * Every step that reads a table. A plan names an aliased table by its alias,
+ * so matching table names would miss it. Only a subquery's own rows, which
+ * SQLite shows in parentheses, are not a table.
+ */
+const tableSteps = (db: Database, reads: ReturnType<typeof budgetReads>) =>
+  reads.flatMap((read) =>
+    queryPlan(db, read)
+      .filter((step) => /^(SCAN|SEARCH) (?!\(subquery-\d+\)$)/.test(step))
+      .map((step) => ({ sql: read.sql.replace(/\s+/g, " ").slice(0, 80), step })),
+  );
+const unindexed = (steps: ReturnType<typeof tableSteps>) =>
+  steps
+    .map(({ step }) => step)
+    .filter((step) => !/^SEARCH \w+ USING (COVERING )?INDEX /.test(step));
+
+test("every budget read of a receipt and a day observation searches an index, never scans a table (#4799)", () => {
   const db = createUiDb(":memory:");
   try {
-    seedBudgetHistory(db);
-    seedUnrelated(db, 20);
-    const recorded = recordStatements(db),
-      ledger = budgetLedger(recorded.db),
-      policy = budgetPolicy();
-    for (const id of ["telemachus", "eumaeus"]) ledger.receipt(id, policy, READ_AT, null);
-    ledger.dayObservation(policy, READ_AT, null);
-    const reads = [
-      ...new Map(
-        recorded.statements.filter((s) => /^\s*SELECT/i.test(s.sql)).map((s) => [s.sql, s]),
-      ).values(),
-    ];
+    const reads = budgetReads(db);
     expect(reads.length).toBeGreaterThanOrEqual(5);
-    const steps = reads
-      .flatMap((read) =>
-        queryPlan(db, read).map((step) => ({
-          sql: read.sql.replace(/\s+/g, " ").slice(0, 80),
-          step,
-        })),
-      )
-      .filter(({ step }) => BUDGET_TABLES.some((table) => new RegExp(`\\b${table}\\b`).test(step)));
+    const steps = tableSteps(db, reads);
     // The day's turn ids, the session's rows and the day's per-turn totals each have their own index.
     expect(steps.some(({ step }) => step.includes("turn_budget_days_day (day_start=?)"))).toBe(
       true,
@@ -107,13 +141,48 @@ test("every budget read of a receipt and a day observation searches an index, ne
         step.includes("turn_budget_usage_started (started_at>? AND started_at<?)"),
       ),
     ).toBe(true);
-    expect(steps.filter(({ step }) => !/^SEARCH \w+ USING (COVERING )?INDEX /.test(step))).toEqual(
-      [],
-    );
+    expect(unindexed(steps), "BUDGET_READS_INDEXED").toEqual([]);
   } finally {
     db.close();
   }
 });
+
+/** Each index a budget read needs, and the name its table has in that read's plan. */
+const READ_INDEXES = [
+  ["compute_budget_charges_turn", "compute_budget_charges"],
+  ["compute_budget_charges_session", "compute_budget_charges"],
+  ["compute_budget_charges_day", "compute_budget_charges"],
+  ["compute_budget_reservations_turn", "r"],
+  ["compute_budget_reservations_session", "r"],
+  ["compute_budget_reservations_day", "r"],
+  ["provider_relay_usage_turn", "provider_relay_usage"],
+  ["provider_relay_usage_day", "provider_relay_usage"],
+  ["turn_budget_usage_session", "turn_budget_usage"],
+  ["turn_budget_usage_started", "turn_budget_usage"],
+  ["turn_budget_days_day", "d"],
+  ["idx_activity_rollups_session", "activity_run_rollups"],
+  ["idx_activity_rollups_started", "activity_run_rollups"],
+] as const;
+
+for (const [index, name] of READ_INDEXES)
+  test(`the budget read check catches a missing ${index} (#3347)`, () => {
+    const db = createUiDb(":memory:");
+    try {
+      const reads = budgetReads(db);
+      const { sql } = db
+        .query("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get(index) as { sql: string };
+      db.exec(`DROP INDEX ${index}`);
+      expect(
+        unindexed(tableSteps(db, reads)).filter((step) => step.split(" ")[1] === name),
+        "MISSING_INDEX_CAUGHT",
+      ).not.toEqual([]);
+      db.exec(sql);
+      expect(unindexed(tableSteps(db, reads)), "RESTORED_INDEX_SEARCHED").toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
 
 test("one completed response runs the same statements however much unrelated history the host holds (#4799)", () => {
   const count = (unrelated: number, sameDay: number) => {

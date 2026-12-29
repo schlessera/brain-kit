@@ -7,7 +7,7 @@
 import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
-import { photoSetOf } from "../../src/lib/draft-photos.ts";
+import { photoSetOf, photosFor } from "../../src/lib/draft-photos.ts";
 
 const cameras: MediaStreamTrack[] = [];
 const urls = new Set<string>();
@@ -61,6 +61,9 @@ URL.revokeObjectURL = (url) => {
   revokeUrl(url);
 };
 const takePhoto = ImageCapture.prototype.takePhoto;
+let exposures = 0;
+let fixedPicture: Blob | undefined;
+let releaseRead: (() => void) | undefined;
 /** The camera takes a still and has no picture yet. */
 let slow = false;
 /** The next pictures are none, which shows once `go` is called. */
@@ -75,7 +78,23 @@ ImageCapture.prototype.takePhoto = async function (...how) {
       Object.assign(new Blob(), { arrayBuffer: () => wait.then(() => new ArrayBuffer(0)) });
     return noPicture;
   }
-  return seen(await takePhoto.apply(this, how));
+  const number = ++exposures;
+  const still = await takePhoto.apply(this, how);
+  if (!fixedPicture) return seen(still);
+  // Keep the real camera and substitute only the pixels. Hold the third
+  // photo's first read so its number is visible before its size is known.
+  const picture = new Blob([fixedPicture], { type: fixedPicture.type });
+  if (number === 3) {
+    const held = new Promise<void>((resolve) => (releaseRead = resolve));
+    const slice = picture.slice.bind(picture);
+    picture.slice = (...args) => {
+      const head = slice(...args);
+      const read = head.arrayBuffer.bind(head);
+      head.arrayBuffer = () => held.then(read);
+      return head;
+    };
+  }
+  return seen(picture);
 };
 // What the camera did when the page went: read by the next page.
 addEventListener("pagehide", () => {
@@ -97,6 +116,10 @@ createRoot(document.getElementById("app")!).render(
   createElement(BrainUiProvider, { root, children: chat }),
 );
 
+const photosOnScreen = () =>
+  photosFor(root, root.stores.drafts.getState().idFor(root.stores.chat.getState().activeSessionId))
+    ?.summary;
+
 /** Needs `--expose-gc`. */
 async function collectGarbage() {
   for (let i = 0; i < 3; i++) {
@@ -109,6 +132,14 @@ const photosPage = {
   ready: () =>
     root.stores.connection.getState().wsStatus === "connected" &&
     root.stores.drafts.getState().fileLimits?.maxPhotoSetBytes !== undefined,
+  /** The socket is open and its first frame has not arrived. */
+  unsettled: () => {
+    const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+    return wsStatus === "connected" && awaitingFirstFrame === true;
+  },
+  /** Nothing of the photos is waited for any more: they are ready, or left with their message. */
+  photosReady: () => (photosOnScreen()?.send ?? "ready") === "ready",
+  photosHeld: () => photosOnScreen()?.held === true,
   cameras: () => cameras.map((track) => track.readyState),
   camerasAtExit: () => JSON.parse(sessionStorage.getItem("cameras-at-exit") ?? "[]") as string[],
   asked: () => asked,
@@ -117,6 +148,25 @@ const photosPage = {
   },
   refuse: (name: string) => {
     refusal = name;
+  },
+  exposures: () => exposures,
+  releaseRead: () => releaseRead!(),
+  /** A repeatable, detailed image large enough to clear the first 1.5 MB reservation in a four-photo set. */
+  async fixedPhotos() {
+    const context = new OffscreenCanvas(1024, 1024).getContext("2d")!;
+    const image = context.createImageData(1024, 1024);
+    let seed = 924;
+    for (let i = 0; i < image.data.length; i += 4) {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      image.data[i] = seed & 255;
+      image.data[i + 1] = (seed >>> 8) & 255;
+      image.data[i + 2] = (seed >>> 16) & 255;
+      image.data[i + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+    fixedPicture = await context.canvas.convertToBlob({ type: "image/jpeg", quality: 0.91 });
+    const { reducePhoto } = await import("../../src/lib/photo-reduce.js");
+    return (await reducePhoto(fixedPicture)).bytes;
   },
   slowCamera: () => {
     slow = true;

@@ -136,6 +136,12 @@ async function mount(width: number, height: number, theme: "dark" | "light") {
   const socket = FixtureSocket.last!;
   socket.readyState = 1;
   socket.onopen?.();
+  // Its first frame settles what it can do. Nothing is sent before that.
+  socket.onmessage?.(
+    new MessageEvent("message", {
+      data: JSON.stringify({ type: "server_hello", protocolRev: 5, capabilities: {} }),
+    }),
+  );
   await nextFrame();
   const opener = document.createElement("button");
   host.append(opener);
