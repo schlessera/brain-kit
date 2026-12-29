@@ -397,7 +397,7 @@ export function createNativeJournalCapture(
                   )
                 : undefined;
             },
-            steeringOptions,
+            { location: policy.location, ...steeringOptions },
           );
           for (const item of observation.unreadable)
             if (item.kind === "directory" || item.bytes === null)

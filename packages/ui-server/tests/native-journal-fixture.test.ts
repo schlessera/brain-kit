@@ -310,6 +310,46 @@ test("overlapping ordinary and checkout policies keep independent steering refer
   }
 });
 
+test("a root reference into an absent-at-admission workspaces/ classifies like one into notes/", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-ordinary-steering-")),
+    brain = join(root, "brain");
+  mkdirSync(join(brain, "notes"), { recursive: true });
+  writeFileSync(join(brain, "notes/guide.md"), "Athena guides the voyage.");
+  writeFileSync(join(brain, "AGENTS.md"), "Before\n");
+  const native = createNativeJournalFixture(brain, root),
+    capture = createNativeJournalCapture(native.manager, async () => "retained");
+  try {
+    await capture.initialize(undefined, { workspaces: false });
+    const ordinary = await capture.policy([], { ordinaryWorkspaces: true });
+    mkdirSync(join(brain, "workspaces/ithaca"), { recursive: true });
+    writeFileSync(join(brain, "workspaces/ithaca/guide.md"), "Penelope guides Ithaca.");
+    writeFileSync(join(brain, "AGENTS.md"), "@notes/guide.md\n@workspaces/ithaca/guide.md\n");
+    const observation = await capture.observe(new Map([["ordinary", ordinary]]));
+    const steering = observation.steering.get("ordinary")!;
+    expect(steering.paths.has("notes/guide.md"), "NOTES_REFERENCE_CLASSIFIED").toBe(true);
+    expect(
+      steering.paths.has("workspaces/ithaca/guide.md"),
+      "ORDINARY_WORKSPACES_REFERENCE_CLASSIFIED",
+    ).toBe(true);
+    expect(steering.unavailable, "ORDINARY_REFERENCE_IS_AVAILABLE").not.toContain("AGENTS.md");
+    await observation.commit();
+    // The same reference in a turn that inspects the checkout stays out of root scope.
+    const inspected = await capture.policy();
+    writeFileSync(join(brain, "AGENTS.md"), "@workspaces/ithaca/guide.md\nOdysseus follows.\n");
+    const checkout = await capture.observe(new Map([["checkout", inspected]]));
+    expect(
+      checkout.steering.get("checkout")!.paths.has("workspaces/ithaca/guide.md"),
+      "CHECKOUT_REFERENCE_STAYS_OUT_OF_ROOT_SCOPE",
+    ).toBe(false);
+    expect(checkout.steering.get("checkout")!.unavailable).toContain("AGENTS.md");
+    await checkout.commit();
+  } finally {
+    await capture.close();
+    await native.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("absent-area content captures root scope and ordinary Git exclusions", async () => {
   const root = mkdtempSync(join(tmpdir(), "odysseus-ordinary-scope-")),
     brain = join(root, "brain");
