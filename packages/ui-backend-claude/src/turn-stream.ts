@@ -8,7 +8,7 @@ import { isMcpTimingServerName } from "@schlessera/brain-ui-sdk/internal";
 import { safeStartupTiming } from "@schlessera/brain-ui-sdk/server";
 
 import type { StreamAdapter } from "./stream-adapter.js";
-import type { BackendLogFn } from "./options.js";
+import type { BackendLogFn, TurnTimers } from "./options.js";
 import { requestSessionTitle, settleSessionTitle } from "./session-title.js";
 import type { TurnInput } from "./turn-input.js";
 import type { TurnLockBinding } from "./turn-lock.js";
@@ -47,7 +47,7 @@ export interface TurnStreamInputs {
   observeAnswerText: ((text: string) => void) | undefined;
   abortController: AbortController;
   /** Bounds how long a held result waits for a follow-up's read report; cleared at turn end. */
-  ackGrace: { timer?: ReturnType<typeof setTimeout> };
+  ackGrace: { timers?: TurnTimers; timer?: ReturnType<typeof setTimeout> };
   /** A new session's SDK-minted id: re-key the turn's slot and retain its observations. */
   adoptSessionId(sessionId: string): void;
   /**
@@ -333,8 +333,9 @@ export async function runTurnStream(inputs: TurnStreamInputs): Promise<void> {
           // and the CLI drains it before it exits. It waits a moment first,
           // because closing also refuses any later follow-up of this turn.
           if (unacknowledged) {
-            clearTimeout(inputs.ackGrace.timer);
-            inputs.ackGrace.timer = setTimeout(() => {
+            const timers = inputs.ackGrace.timers ?? globalThis;
+            timers.clearTimeout(inputs.ackGrace.timer);
+            inputs.ackGrace.timer = timers.setTimeout(() => {
               if (input.unacknowledged()) input.close();
             }, FOLLOW_UP_ACK_GRACE_MS);
           }
