@@ -150,14 +150,15 @@ for (const [file, value] of Object.entries(index.files) as [
     `Wrong binary MIME: ${file}`,
   );
 }
-// New snapshots also bind the complete set of requested keys, formats and
-// binary path mappings. The original catalogue predates this receipt.
-if (fresh || provenance.catalogueSha256 !== undefined)
-  assert.equal(
-    provenance.catalogueSha256,
-    createHash("sha256").update(JSON.stringify(index)).digest("hex"),
-    "Snapshot catalogue differs from recorded inputs",
-  );
+// The original 0.43.1 snapshot predates catalogue receipts. Pin just that
+// index, including its binary viewer paths, until the first release refresh.
+// Dropping a receipt must never turn another catalogue into a legacy one.
+const originalIndex = "7eb7164fe731c94ba7a18b7130824ece39488e5bbf99f530b5798d9f45cbc076";
+assert.equal(
+  !fresh && provenance.catalogueSha256 === undefined ? originalIndex : provenance.catalogueSha256,
+  createHash("sha256").update(JSON.stringify(index)).digest("hex"),
+  "Snapshot catalogue differs from recorded inputs",
+);
 for (const record of demoDocuments) {
   for (const link of record.links)
     assert(

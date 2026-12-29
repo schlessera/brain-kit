@@ -44,6 +44,14 @@ try {
   });
   await check(historical);
   await check(historical, "Demo exports are stale", true);
+  const missingBinary = structuredClone(index);
+  const paths = Object.keys(missingBinary.files);
+  assert(paths.length > 1, "The mapping mutation needs two distinct binary paths");
+  delete missingBinary.files[paths[0]];
+  const noDigest = structuredClone(receipt);
+  delete noDigest.catalogueSha256;
+  await save(noDigest);
+  await check(missingBinary, "Snapshot catalogue differs from recorded inputs");
   const damaged = structuredClone(receipt);
   damaged.assets[Object.keys(damaged.assets)[0]].sha256 = "0".repeat(64);
   await save(damaged);

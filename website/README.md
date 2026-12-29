@@ -110,8 +110,10 @@ lock, and accompanied by their license notices.
 Ordinary builds validate the committed release snapshot against its own
 catalogue and receipts. The two recipe hashes must agree. Each key and format
 must map to the right file with the recorded size, signature and digest. New
-snapshots also record a digest of the complete catalogue. The live workspace
-has separate checks for the corpus, links, metadata, graph and search.
+snapshots also record a digest of the complete catalogue. The original
+0.43.1 catalogue predates that receipt, so the checker pins its digest
+directly. The live workspace has separate checks for the corpus, links,
+metadata, graph and search.
 
 A changed workspace can produce new export keys (for example, when a diagram
 changes). For local `website:check` only, the real renderer prepares missing
