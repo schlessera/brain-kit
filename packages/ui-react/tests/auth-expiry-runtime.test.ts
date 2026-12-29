@@ -1396,8 +1396,11 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
         release = r;
       });
       let catalog = 0;
+      let opening = 0;
       page.on("request", (r) => {
-        if (r.url().includes("/api/sessions?")) catalog++;
+        if (!r.url().includes("/api/sessions?")) return;
+        catalog++;
+        if (r.headers()["x-brain-startup"]) opening++;
       });
       await page.route("**/api/vpn-check", async (route) => {
         const response = await route.fetch();
@@ -1421,7 +1424,11 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
         expect(
           await page.evaluate<unknown>("[__wire.opened,__local.opens(),__local.observed()]"),
         ).toEqual([1, 1, ["ITHACA_ONE", "ITHACA_TWO"]]);
-        expect(catalog).toBe(1);
+        expect(opening, "ONE_OPENING_READ").toBe(1);
+        // A chat listed before the hello may be deleted by the time deletions
+        // are announced here, so one more read checks every chat shown (#3231).
+        if (order === "probe") expect(catalog, "ONE_CHECK_AFTER_THE_HELLO").toBe(2);
+        else expect(catalog).toBeLessThanOrEqual(2);
       } finally {
         release();
         await page.close();

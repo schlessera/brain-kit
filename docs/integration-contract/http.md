@@ -873,8 +873,10 @@ field. The unqualified list is unchanged.
 
 The browser client accepts an optional abort signal as the second argument
 to `sessions(retainedAfter?, signal?)`. Revalidation bounds a complete list
-read, including its cursor pages, to ten seconds. Check again starts a fresh
-read for pending chats and ignores superseded replies. A missing row or a
+read, including its cursor pages, to ten seconds. The first check after the
+host names the login, and Check again, each start one fresh read for every
+pending chat and ignore superseded replies. A list the page read earlier
+answers neither, however recent it is. A missing row or a
 timeout alone proves neither retirement nor ownership. The browser client
 also accepts `principals(signal?)`. Each deletion review, including the final
 check before submission, allows ten seconds for both reads together. An

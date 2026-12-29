@@ -3449,6 +3449,13 @@ ServerChatRetired = {
 };
 ```
 
+A connection that is open but has not sent its `client_hello` yet gets the
+frame as it declares the flag, and none if it leaves the flag out. A
+connection that declares nothing while more than 100 deletions wait for it is
+closed with code 1013. A list read before `client_hello` can therefore miss
+only what was deleted before the connection opened, so a client lists its
+chats again once the host has named the login on it.
+
 The close frame precedes `chat_retired`. A capable client must not
 automatically start another epoch on `stopped`. Retirement also releases
 a pending opening for that chat, even if its refusal never arrives.

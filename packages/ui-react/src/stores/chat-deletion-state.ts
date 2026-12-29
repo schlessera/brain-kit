@@ -67,8 +67,6 @@ type Hooks = {
   refresh(switched?: boolean): void;
   resume(key: string): void;
   readOwner(key: string, replace: boolean): void;
-  /** The chats a list read just named for this proved login, else null. */
-  listed(): Set<string> | null | Promise<Set<string> | null>;
 };
 export interface DeletionState {
   /** A replacement login can have the same key as an earlier login. */
@@ -621,8 +619,6 @@ export function createChatDeletions(env: StoreEnvironment) {
   // Boot cannot wait for the socket. Hold restored work by key until the
   // first frame establishes whether this host supports deletion.
   let handshake = false;
-  /** A connection was lost since this page opened, and its frames with it. */
-  let interrupted = false;
   // The login the last hello named. An older host names it without offering
   // deletion, so its unanswered requests are shown with no way to ask again.
   let login: string | null = null;
@@ -784,18 +780,12 @@ export function createChatDeletions(env: StoreEnvironment) {
   // A fresh owned listing is positive lifecycle evidence for retained work.
   // It can never lift an operation fence. Only an absent backend session
   // needs a history read, whose specific error distinguishes retirement.
+  // The host must be asked here and now. The list the page opened with, and
+  // any other recent one, may predate the hello from which on this page is
+  // told of deletions, so a chat deleted in between would pass as live.
   async function liveSessions() {
-    const listing = listings.signal;
-    // The page opens with one list read (#6276). While its first connection
-    // lasts, every later retirement arrives as a frame, so that read answers
-    // here too. After an interruption only a new read can.
-    let near = interrupted ? null : hooks?.listed();
-    // Without one, this read goes out before anything else can ask.
-    if (near instanceof Promise) near = await near;
-    if (near && !interrupted) return near;
     const keys = new Set<string>();
-    if (listing.aborted) return keys;
-    const read = sessionPageReader(env.api, listing);
+    const read = sessionPageReader(env.api, listings.signal);
     let cursor: string | undefined;
     const visited = new Set<string>();
     try {
@@ -874,14 +864,11 @@ export function createChatDeletions(env: StoreEnvironment) {
     socketDown() {
       // Until a first handshake, failed socket attempts have no authority
       // over an offline restore checking the host independently over HTTP.
-      if (!handshake) return;
-      interrupted = true;
-      resetChecks();
+      if (handshake) resetChecks();
     },
     beforeLock,
     drop() {
       handshake = false;
-      interrupted = true;
       epoch++;
       resetChecks();
       pending.clear();

@@ -52,6 +52,8 @@ const SESSION = "odysseus-ithaca";
 const SECOND_SESSION = "odysseus-pylos";
 const RETIRING = "odysseus-aeaea";
 const removals: string[] = [];
+/** Chats one test adds to the host, each to be deleted by that test. */
+const added: string[] = [];
 const DRAFT = "Penelope weaves the shroud by day and unpicks it by night";
 let browser: Browser | undefined;
 let scratch: string | undefined;
@@ -132,7 +134,7 @@ async function startHost(db: string): Promise<Host> {
       return { outcome: "removed" };
     },
     listSessions: async () =>
-      [SESSION, SECOND_SESSION, RETIRING].map((id) => ({
+      [SESSION, SECOND_SESSION, RETIRING, ...added].map((id) => ({
         id,
         title:
           id === RETIRING
@@ -176,7 +178,10 @@ async function startHost(db: string): Promise<Host> {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
-    fetch: app.fetch,
+    async fetch(req, server) {
+      if (req.headers.has("upgrade")) await holdUpgrades;
+      return app.fetch(req, server);
+    },
     websocket: {
       ...app.websocket,
       open(ws) {
@@ -197,6 +202,8 @@ async function startHost(db: string): Promise<Host> {
 /** Open connections of the host in use, so a test can drop them as a network would. */
 const hostSockets = new Set<{ terminate(): void }>();
 let socketOpens = 0;
+/** While set, no new connection reaches the host. */
+let holdUpgrades: Promise<void> | undefined;
 async function stopHost(h: Host | undefined) {
   if (!h) return;
   h.server.stop(true);
@@ -1526,6 +1533,149 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       expect(await page.locator(".bk-status-indicator-btn").count()).toBe(0);
     } finally {
       await context.close();
+    }
+  }, 60_000);
+
+  /** A page about to reload onto one chat, with an unsent message kept for another one behind it.
+   * The chat in view is resumed, which the host refuses. Only a check or a frame reaches the other. */
+  async function reopening(id: string) {
+    const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    added.push(id);
+    host!.app.wsHost.catalog.persistSessionStub(id, "Calypso's island", null, "local-scripted");
+    await host!.app.wsHost.catalog.settled!();
+    await signIn(page);
+    await page.goto(origin);
+    await until(page, "f.connected() && f.accountKey() !== null");
+    for (const [chat, text] of [
+      [id, DRAFT],
+      [SECOND_SESSION, KEPT],
+    ] as const) {
+      await page.locator(`[data-session="${chat}"] [data-session-main] [role=button]`).click();
+      await until(page, `f.activeSessionId() === "${chat}" && f.messages() === 24`);
+      await field(page).fill(text);
+      await committed(page);
+    }
+    /** Frames of the deletion this page receives after its reload. */
+    let frames = 0;
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        if (String(payload).includes('"type":"chat_retired"')) frames++;
+      }),
+    );
+    let reads = 0;
+    page.on("request", (request) => {
+      if (request.url().includes("/api/sessions?")) reads++;
+    });
+    return {
+      context,
+      page,
+      frames: () => frames,
+      reads: () => reads,
+      /** The same login deletes the chat with no page of this browser involved. Its cookie is
+       * `Secure`, so asking for the cookies of a plain HTTP origin would leave it out. */
+      async remove() {
+        const cookies = await context.cookies();
+        const reply = await fetch(`${origin}/api/chat-deletions`, {
+          method: "POST",
+          headers: {
+            origin,
+            "content-type": "application/json",
+            cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; "),
+          },
+          body: JSON.stringify({
+            operationId: crypto.randomUUID(),
+            target: { sessionId: id },
+            expected: { backendId: "local-scripted", generation: 1 },
+          }),
+        });
+        expect([reply.status, (await reply.json()).status]).toEqual([200, "removed"]);
+      },
+      /** The deleted chat and its message are gone from the page and the device; other work stays. */
+      async closed() {
+        await until(page, `!f.texts().includes(${JSON.stringify(DRAFT)})`, watchdogMs(10_000));
+        await page.locator(`[data-session="${id}"]`).waitFor({ state: "detached" });
+        await committed(page);
+        const device = JSON.stringify(await fixture(page, (f) => f.list(f.accountKey()!)));
+        expect(device, "ITS_MESSAGE_IS_GONE").not.toContain(DRAFT);
+        expect(await fixture(page, (f) => f.activeSessionId())).toBe(SECOND_SESSION);
+        expect(await field(page).inputValue(), "OTHER_WORK_IS_KEPT").toBe(KEPT);
+      },
+    };
+  }
+  const KEPT = "Nestor's ships wait at the harbour";
+
+  for (const first of ["is answered", "fails, and Check again asks anew"] as const)
+    test(`a chat deleted elsewhere after the page listed it and before it connected closes when the first check ${first}`, async () => {
+      const t = await reopening(first === "is answered" ? "odysseus-ogygia" : "odysseus-scheria");
+      const connecting = Promise.withResolvers<void>();
+      const { page } = t;
+      try {
+        holdUpgrades = connecting.promise;
+        await page.reload();
+        // The page shows its list and the chat it kept, and is not connected.
+        await page.locator('[data-session="odysseus-pylos"]').waitFor();
+        await until(page, `f.text() === ${JSON.stringify(KEPT)}`);
+        await fixture(page, (f) => f.restoring());
+        await page.waitForLoadState("networkidle");
+        expect(await fixture(page, (f) => f.connected())).toBe(false);
+        await t.remove();
+        // The saved draft list would drop the message too. Leave it to the check.
+        await page.route("**/api/drafts**", (route) => route.fulfill({ status: 503 }));
+        if (first !== "is answered")
+          await page.route("**/api/sessions**", (route) => route.fulfill({ status: 503 }));
+        const before = t.reads();
+        connecting.resolve();
+        await until(page, "f.connected()");
+        if (first !== "is answered") {
+          const again = page.getByRole("button", { name: "Check again" });
+          await again.waitFor();
+          expect(await fixture(page, (f) => f.texts()), "UNPROVEN_IS_KEPT").toContain(DRAFT);
+          await page.unroute("**/api/sessions**");
+          await again.click();
+        }
+        await t.closed();
+        expect(t.reads(), "THE_HOST_WAS_ASKED_AGAIN").toBeGreaterThan(before);
+        expect(t.frames(), "NO_FRAME_TOLD_IT").toBe(0);
+      } finally {
+        connecting.resolve();
+        holdUpgrades = undefined;
+        await t.context.close();
+      }
+    }, 60_000);
+
+  test("a chat deleted elsewhere after the socket opened and before the page spoke on it closes by its frame", async () => {
+    const t = await reopening("odysseus-aeolia");
+    const { page } = t;
+    const probe = Promise.withResolvers<void>();
+    try {
+      await page.route("**/api/vpn-check", async (route) => {
+        const response = await route.fetch();
+        await probe.promise;
+        await route.fulfill({ response });
+      });
+      const listed = page.waitForResponse((r) => r.url().includes("/api/sessions?"));
+      const opens = socketOpens;
+      await page.reload();
+      await (await listed).finished();
+      await waitFor(() => socketOpens > opens, "the opening page's socket");
+      await t.remove();
+      expect(t.frames(), "NOT_BEFORE_IT_DECLARES").toBe(0);
+      // Only the frame is left to say so.
+      await page.route("**/api/sessions**", (route) => route.fulfill({ status: 503 }));
+      await page.route("**/api/drafts**", (route) => route.fulfill({ status: 503 }));
+      probe.resolve();
+      await until(page, "f.connected()");
+      await waitFor(() => t.frames() > 0, "the frame held for this socket");
+      await until(page, `!f.texts().includes(${JSON.stringify(DRAFT)})`);
+      await page.unroute("**/api/sessions**");
+      await page.getByRole("button", { name: "Check again" }).click();
+      await until(page, `f.text() === ${JSON.stringify(KEPT)}`);
+      await t.closed();
+      expect(t.frames(), "TOLD_ONCE").toBe(1);
+    } finally {
+      probe.resolve();
+      await t.context.close();
     }
   }, 60_000);
 });

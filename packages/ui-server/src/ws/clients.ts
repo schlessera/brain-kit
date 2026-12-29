@@ -19,7 +19,13 @@ interface AttachedClient {
   onRemove?: () => void;
   /** Opt-in flags this connection declared in `client_hello`. */
   capabilities?: Readonly<Record<string, boolean>>;
+  /** Frames for a capability this connection has not declared or left out yet. */
+  held?: { msg: ServerMessage; capability: string }[];
 }
+
+/** More than this, and the connection is closed: its next one reads everything afresh. */
+const MAX_HELD_FRAMES = 100;
+const HELD_FRAMES_CLOSE_CODE = 1013;
 
 function canSendRaw(raw: unknown): raw is { send: (data: string, compress: boolean) => unknown } {
   return typeof raw === "object" && raw !== null && "send" in raw && typeof raw.send === "function";
@@ -126,14 +132,20 @@ export class ClientSet {
 
   /**
    * Record what a connection declared in `client_hello`. Negotiated frames
-   * (`tool_resolution`) go only to connections that asked for them.
+   * (`tool_resolution`) go only to connections that asked for them. Frames
+   * held for this declaration are sent now, or dropped when it leaves them out.
    */
   setCapabilities(
     ws: WSContext,
     capabilities: Readonly<Record<string, boolean>> | undefined,
   ): void {
     const client = this.clients.get(ws.raw ?? ws);
-    if (client) client.capabilities = { ...(capabilities ?? {}) };
+    if (!client) return;
+    client.capabilities = { ...(capabilities ?? {}) };
+    const held = client.held ?? [];
+    client.held = undefined;
+    for (const { msg, capability } of held)
+      if (client.capabilities[capability] === true) this.send(ws, msg);
   }
 
   /** Whether this socket declared one opt-in capability. */
@@ -237,15 +249,31 @@ export class ClientSet {
       onSendError?: (err: unknown) => void;
       /** Only connections that declared this `client_hello` capability. */
       requiredCapability?: string;
+      /**
+       * Keep the frame for a connection whose `client_hello` has not arrived.
+       * For a fact the client would otherwise learn only by reconnecting: what
+       * it read before that hello may already be out of date.
+       */
+      holdUntilDeclared?: boolean;
     } = {},
   ): void {
     if (this.clients.size === 0) return;
-    const { onSendError, requiredCapability } = options;
+    const { onSendError, requiredCapability, holdUntilDeclared } = options;
     let legacy: ServerMessage | undefined;
     let current: ReturnType<typeof shrinkAndSerialize> | undefined;
     let fallback: ReturnType<typeof shrinkAndSerialize> | undefined;
-    for (const { ws, capabilities, principalId } of this.clients.values()) {
+    for (const client of this.clients.values()) {
+      const { ws, capabilities, principalId } = client;
       if (!admits(audience, principalId)) continue;
+      if (holdUntilDeclared && requiredCapability !== undefined && !capabilities) {
+        const held = (client.held ??= []);
+        if (held.length < MAX_HELD_FRAMES) held.push({ msg, capability: requiredCapability });
+        else {
+          this.remove(ws);
+          ws.close?.(HELD_FRAMES_CLOSE_CODE, "Reconnect to refresh");
+        }
+        continue;
+      }
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
       if (
         msg.type === "dialogue_history" &&

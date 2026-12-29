@@ -1,6 +1,6 @@
 // What ends a verified login, and which refresh may use the list read at boot
 // (#6276). The real root, stores and lock run against a stub socket and fetch.
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import type { LocalWork } from "../src/lib/local-work.js";
 import type { VpnStatus } from "../src/stores/connection-store.js";
@@ -45,6 +45,7 @@ class StubSocket {
 let saved: [string, PropertyDescriptor | undefined][] = [];
 let reads: { startup: boolean; login: boolean; signal?: AbortSignal | null }[] = [];
 let pages: ((cursor: string | null) => object | Promise<object>) | undefined;
+let histories: Record<string, { status: number; body: object }> = {};
 let draftHost: ReturnType<typeof snapshotHost> | undefined;
 let saveAnswer: Promise<void> | undefined;
 let title: string;
@@ -63,6 +64,7 @@ beforeEach(() => {
   reads = [];
   bootRead = undefined;
   pages = undefined;
+  histories = {};
   draftHost = undefined;
   saveAnswer = undefined;
   StubSocket.all = [];
@@ -82,6 +84,8 @@ beforeEach(() => {
       answer.headers.set("X-Brain-Principal", login);
       return answer;
     }
+    const history = histories[url.pathname.replace("/api/sessions/", "")];
+    if (history) return Response.json(history.body, { status: history.status });
     if (url.pathname !== "/api/sessions") return Response.json({ contentRenderers: [] });
     const startup = new Headers(init?.headers).has("x-brain-startup");
     const named = new Headers(init?.headers).has("x-brain-login");
@@ -100,7 +104,6 @@ beforeEach(() => {
   root = createBrainUiRoot({ storage: null });
 });
 afterEach(() => {
-  setSystemTime();
   root.dispose();
   for (const [name, before] of saved.reverse())
     if (before) Object.defineProperty(globalThis, name, before);
@@ -257,11 +260,11 @@ describe("chat deletion on a verified login", () => {
   }
 
   /** The boot list is read and shown, then the first socket names the login. */
-  async function firstCheck(between = () => {}) {
+  async function firstCheck(between: () => void | Promise<void> = () => {}) {
     open();
     await refresh();
     reads = [];
-    between();
+    await between();
     root.connection.connect();
     last().open();
     last().deliver(hello(LOGIN));
@@ -274,9 +277,104 @@ describe("chat deletion on a verified login", () => {
   const settled = () =>
     until(() => !root.stores.deletions.getState().validating.size, "every chat checked");
 
-  test("the list read at boot answers the first check, and only that one", async () => {
+  const DELETED = { status: 404, body: { error: "SESSION_NOT_FOUND" } };
+  /** Another device deletes s2: no frame, and the host stops naming it. */
+  function deleteElsewhere() {
+    pages = () => ({ sessions: [{ id: "s1", title }], retainedConversations: [] });
+    histories.s2 = DELETED;
+  }
+  const bothChats = () => {
+    pages = () => ({ sessions: [{ id: "s1", title }, { id: "s2" }], retainedConversations: [] });
+  };
+  const draftFor = (key: string, text: string) => {
+    const drafts = root.stores.drafts.getState();
+    drafts.edit(drafts.idFor(key), key, { text });
+  };
+  const draftTexts = () =>
+    Object.values(root.stores.drafts.getState().drafts)
+      .map((d) => d.text)
+      .filter(Boolean);
+
+  test("a chat deleted on another device between the boot list and the hello is closed by the first check", async () => {
+    bothChats();
+    await firstCheck(() => {
+      draftFor("s1", "Stop at Pylos.");
+      draftFor("s2", DUE);
+      deleteElsewhere();
+    });
+    expect(reads.length, "ONE_FRESH_READ_FOR_EVERY_CHAT").toBe(1);
+    expect(root.stores.deletions.known("s2"), "DELETED_CHAT_IS_CLOSED").toBe(true);
+    expect(root.stores.deletions.known("s1"), "OTHER_CHAT_IS_KEPT").toBe(false);
+    expect(draftTexts(), "ONLY_ITS_LOCAL_WORK_GOES").toEqual(["Stop at Pylos."]);
+  });
+
+  test("a boot list still on its way does not answer the first check either", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    bothChats();
+    await firstCheck(async () => {
+      draftFor("s2", DUE);
+      // The host read this list before the deletion, and it arrives after the check.
+      const before = pages!(null);
+      pages = async () => {
+        await held;
+        return before;
+      };
+      void refresh();
+      await until(() => reads.length === 1, "the late list's request");
+      deleteElsewhere();
+    });
+    answer();
+    expect(root.stores.deletions.known("s2"), "DELETED_CHAT_IS_CLOSED").toBe(true);
+    expect(draftTexts()).toEqual([]);
+    await until(() => !root.stores.sessions.getState().loading, "the late list");
+    expect(titles(), "THE_LATE_LIST_DOES_NOT_BRING_IT_BACK").toEqual([title]);
+  });
+
+  test("Check again reads the host again, however recent the last list is", async () => {
+    // The first check learns nothing about s2, so it stays open to a check.
+    pages = () => ({ sessions: [{ id: "s1", title }], retainedConversations: [] });
+    histories.s2 = { status: 503, body: {} };
+    open();
+    await refresh();
+    draftFor("s2", DUE);
+    root.connection.connect();
+    last().open();
+    last().deliver(hello(LOGIN));
+    const { deletions } = root.stores;
+    const validating = () => [...deletions.getState().validating];
+    await until(() => validating().join() === "s2", "only the unproven chat waits");
+    await task();
+    // A list that still names it, then the deletion.
+    bothChats();
+    await refresh();
+    deleteElsewhere();
+    reads = [];
+    await deletions.recheck();
+    expect(reads.length, "CHECK_AGAIN_READS").toBe(1);
+    expect(deletions.known("s2"), "DELETED_CHAT_IS_CLOSED").toBe(true);
+    expect(deletions.known("s1")).toBe(false);
+  });
+
+  test("a chat missing from the fresh list is not closed without the host's own answer about it", async () => {
+    bothChats();
+    open();
+    await refresh();
+    draftFor("s2", DUE);
+    deleteElsewhere();
+    histories.s2 = { status: 200, body: { id: "s2", messages: [] } };
+    root.connection.connect();
+    last().open();
+    last().deliver(hello(LOGIN));
+    const { deletions } = root.stores;
+    await until(() => [...deletions.getState().validating].join() === "s2", "it stays unproven");
+    for (let i = 0; i < 5; i++) await task();
+    expect(deletions.known("s2"), "MISSING_IS_NOT_DELETED").toBe(false);
+    expect(draftTexts()).toEqual([DUE]);
+  });
+
+  test("a check after a lost connection waits for its own read", async () => {
     await firstCheck();
-    expect(reads, "NO_SECOND_READ").toEqual([]);
     await refresh();
     // A chat closed during the outage sent no frame, so only a new answer counts.
     let answer = () => {};
@@ -294,25 +392,6 @@ describe("chat deletion on a verified login", () => {
     ).toEqual(["s1"]);
     answer();
     await settled();
-  });
-
-  test("a boot list still on its way answers the first check when it arrives", async () => {
-    let answer = () => {};
-    const held = new Promise<void>((resolve) => (answer = resolve));
-    await firstCheck(() => {
-      pages = async () => {
-        await held;
-        return { sessions: [{ id: "s1", title }], retainedConversations: [] };
-      };
-      void refresh();
-      setTimeout(answer, 20);
-    });
-    expect(reads.length, "ONE_READ_FOR_BOTH").toBe(1);
-  });
-
-  test("a list read long before the first connection does not answer its check", async () => {
-    await firstCheck(() => setSystemTime(Date.now() + 10_001));
-    expect(reads.length, "AN_OLD_LIST_ASKS_AGAIN").toBe(1);
   });
 
   test("a replacement socket is counted once and checks chats only once it names the login", async () => {
