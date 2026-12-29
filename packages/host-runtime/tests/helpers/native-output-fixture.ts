@@ -14,8 +14,11 @@ export async function nativeOutputFixture(
    * with a separate worker identity, and answers the worker-identity stage
    * reads with an empty stage. The output's native maintenance owner is then
    * protected, as a separate-identity host's is.
+   *
+   * `keeper`: another process holds the stage's namespaces, as the manager's
+   * keeper does, so a real worker can be launched onto the stage.
    */
-  options: { attested?: boolean } = {},
+  options: { attested?: boolean; areas?: readonly string[]; keeper?: boolean } = {},
 ) {
   const actualStat = fs.statfsSync,
     stat = spyOn(fs, "statfsSync").mockImplementation(((...args: any[]) => {
@@ -27,8 +30,29 @@ export async function nativeOutputFixture(
     sourceUuid = "b".repeat(32);
   let stageRoot = "",
     lowerId = "";
+  const keeper = options.keeper
+    ? Bun.spawn(
+        [
+          "unshare",
+          "--user",
+          "--map-current-user",
+          "--mount",
+          "/bin/sh",
+          "-c",
+          "echo ready; read -r end",
+        ],
+        { env: { PATH: "/usr/bin:/bin" }, stdin: "pipe", stdout: "pipe", stderr: "inherit" },
+      )
+    : undefined;
+  if (keeper) {
+    const reader = keeper.stdout.getReader(),
+      first = await reader.read();
+    reader.releaseLock();
+    if (first.done) throw new Error("The fixture's namespace keeper did not start");
+  }
+  const namespacePid = keeper?.pid ?? process.pid;
   const start = fs
-    .readFileSync(`/proc/${process.pid}/stat`, "utf8")
+    .readFileSync(`/proc/${namespacePid}/stat`, "utf8")
     .replace(/^.*\) /s, "")
     .split(" ")[19]!;
   const files = (directory: string, prefix = ""): string[] =>
@@ -68,7 +92,7 @@ export async function nativeOutputFixture(
         checkpointUuid: uuid,
         sourceUuid,
         allowanceBytes,
-        namespacePid: process.pid,
+        namespacePid,
         namespaceStart: start,
         appUid: process.getuid!(),
         appGid: process.getgid!(),
@@ -120,11 +144,12 @@ export async function nativeOutputFixture(
     view = await prepareNativeWorkerStartupView(brain, manager);
     output = await prepareNativeWorkerOutput(brain, {
       startupView: view,
-      areas: [".git", ".brain-index", "registry.md", ".brain/scratch"],
+      areas: options.areas ?? [".git", ".brain-index", "registry.md", ".brain/scratch"],
     });
   } catch (error) {
     // A refused preparation must not leave the spy for the next fixture to wrap.
     stat.mockRestore();
+    keeper?.kill();
     throw error;
   }
   return {
@@ -138,6 +163,8 @@ export async function nativeOutputFixture(
       } finally {
         // A refused cleanup must not leave the spy for the next fixture to wrap.
         stat.mockRestore();
+        keeper?.kill();
+        await keeper?.exited;
       }
     },
   };

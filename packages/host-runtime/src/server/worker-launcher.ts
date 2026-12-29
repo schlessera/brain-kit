@@ -106,6 +106,7 @@ import {
   transferNativeMaintenanceMasks,
   bindNativeMaintenanceExit,
   bindPreparedWorkerOutputExit,
+  bindPreparedWorkerOutputMasks,
   type PreparedWorkerOutput,
   type WorkerEndConfirmation,
   type WorkerOutputStorage,
@@ -3014,6 +3015,8 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       ...(areaOutput ? { areaOutput: areaOutput.output } : {}),
     };
     transferNativeMaintenanceMasks(input, resolvedInput);
+    if (areaOutput)
+      bindPreparedWorkerOutputMasks(areaOutput, input.sandbox?.providerMasks?.folders ?? []);
     input = resolvedInput;
     const brain = realpathSync(input.brainPath);
     const observeFile = createWorkerFileObserver({
