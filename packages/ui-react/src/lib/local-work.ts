@@ -154,6 +154,8 @@ export interface LocalWork {
   changed(): void;
   /** Resolves once a restore for the held account has finished, if one is under way. */
   restoring(): Promise<void>;
+  /** @internal The chats a draft kept on this device waits for, before it can be shown. */
+  deferred?(draftId: string): readonly string[];
   /** Pause writes and drop the in-memory account payload after the gate unmounts. */
   lock(): void;
   /** @internal Stop scheduling writes and wait for every started write before sign-out clearing. */
@@ -1844,6 +1846,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     },
     changed,
     restoring: () => restoreDone,
+    deferred: (draftId) => deferredDrafts.get(draftId) ?? [],
     lock() {
       generation++;
       for (const controller of finalizing) controller.abort();

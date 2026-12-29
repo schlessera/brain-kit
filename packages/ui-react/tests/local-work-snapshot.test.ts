@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { until } from "../../../tests/helpers/until.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { createOutgoing } from "../src/lib/composer-send.js";
 import {
@@ -970,6 +971,105 @@ for (const outcome of ["live", "navigated", "edited", "retired", "login change"]
         expect(JSON.stringify(data.get(SCOPE + "/context"))).not.toContain(reviewText);
     }
   });
+
+// The save of an accepted first message reached the host before its bind did,
+// so only this device knows which chat the draft now belongs to.
+test.each(["kept", "deleted"] as const)(
+  "the host's unbound copy waits for the device copy whose chat is being checked: %s",
+  async (outcome) => {
+    const draftId = "d-ithaca";
+    const sessionId = "ithaca";
+    const remote = {
+      draftId,
+      sessionId: null,
+      text: "The harbour fees",
+      revision: 2,
+      updatedAt: 2,
+      attachments: [],
+    };
+    const check = Promise.withResolvers<Response>();
+    const saved: string[] = [];
+    let lists = 0;
+    const r = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        if (url.includes("/sessions?")) return check.promise;
+        if (url.includes("/drafts") && (!init?.method || init.method === "GET")) {
+          lists++;
+          const { text, attachments: _none, ...summary } = remote;
+          return Response.json({
+            drafts: [{ ...summary, preview: text, attachmentCount: 0 }],
+            draftCount: 1,
+            bodies: [remote],
+            omittedDraftIds: [],
+          });
+        }
+        if (init?.method === "PUT") saved.push(url);
+        return new Response(null, { status: 503 });
+      },
+    });
+    roots.push(r);
+    r.stores.connection.setState({ accountKey: "odysseus" });
+    const { partitions } = partitionsDouble({
+      [draftKey(draftId)]: {
+        v: 1,
+        sessionId,
+        draftId,
+        text: "The harbour fees",
+        attachments: [],
+        editedAt: 2,
+        host: { revision: 1, updatedAt: 1, clean: false },
+        bind: { sessionId, requestId: "r-harbour" },
+        deviceRevision: 1,
+      },
+    });
+    r.localWork = createLocalWork({
+      stores: r.stores,
+      partitions,
+      scope: SCOPE,
+      tracks: () => [],
+      watchTracks: () => () => {},
+    });
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const held = () => r.stores.drafts.getState().drafts[draftId];
+    try {
+      await r.localWork.restoring();
+      r.stores.connection.setState({ wsStatus: "connected" });
+      r.connection.handleServerMessage({
+        type: "server_hello",
+        protocolRev: 5,
+        principalKey: "odysseus",
+        capabilities: { chatDeletion: true, sessionDrafts: true },
+      });
+      await settled();
+      expect(lists, "the host's copy was read").toBe(1);
+      expect(held(), "HOST_COPY_WAITS").toBeUndefined();
+      if (outcome === "kept") {
+        check.resolve(Response.json({ sessions: [{ id: sessionId }] }));
+        await settled();
+        expect(held(), "OWED_BIND_KEPT").toMatchObject({ sessionId, bind: { sessionId } });
+        expect(Object.keys(r.stores.drafts.getState().drafts)).toEqual([draftId]);
+        return;
+      }
+      r.connection.handleServerMessage({
+        type: "chat_retired",
+        sessionId,
+        historyOwnerIds: [],
+        generation: 2,
+      });
+      await settled();
+      // The host never tied this copy to the chat, so its words stay.
+      expect(held(), "HOST_COPY_RETURNS").toMatchObject({
+        sessionId: null,
+        text: "The harbour fees",
+      });
+      r.stores.drafts.getState().edit(draftId, null, { text: "The harbour fees at dawn" });
+      await until(() => saved.length > 0, "SAVED_AGAIN");
+    } finally {
+      check.resolve(Response.json({ sessions: [] }));
+    }
+  },
+);
 
 test.each([
   ["read on its own", "read"],

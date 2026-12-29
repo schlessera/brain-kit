@@ -479,6 +479,18 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (!deletions.known(key) || drafts.getState().drafts[draftId]) deferredReads.set(draftId, key);
     return true;
   }
+  /** The chat was answered for: the host reads that waited for it are taken again. */
+  function releaseReads(key: string) {
+    let held = false;
+    for (const [id, session] of deferredReads)
+      if (session === key) {
+        deferredReads.delete(id);
+        held = true;
+      }
+    if (!held) return;
+    if (listing) refreshAgain = true;
+    else void refresh();
+  }
   const leaving = new Set<string>();
   async function missing(draftId: string) {
     const active = watchLogin();
@@ -1362,13 +1374,13 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (!out) continue;
         const { draftId, seq } = out;
         const full = await out.full;
-        // A lifecycle check can release this device's newer draft while
-        // the host read is in flight. Let its serialized read finish first.
-        if (full.ok && active()) await root.localWork?.restoring();
         if (!active()) return;
         // Only a replacement for the same chat needs to wait for the missing draft.
         if (full.ok && full.value.sessionId && absent.has(full.value.sessionId))
           await absent.get(full.value.sessionId);
+        // A lifecycle check can release this device's newer draft while
+        // the host read is in flight. Let its serialized read finish first.
+        if (full.ok && active()) await root.localWork?.restoring();
         if (!active() || !visible()) return;
         // Something here changed what the host holds while the read was out
         // (a save, a delete, a send that consumed it): the read is stale.
@@ -1384,6 +1396,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           if (
             heldRead(draftId, summaries[i]?.sessionId) ||
             heldRead(draftId, full.value.sessionId) ||
+            // This device's copy knows the chat it was sent to. The host's
+            // may not yet, so it cannot stand in while that chat is checked.
+            root.localWork?.deferred?.(draftId).some((key) => heldRead(draftId, key)) ||
             (local && draftSessionIds(local).some((key) => heldRead(draftId, key)))
           )
             continue;
@@ -1850,16 +1865,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   return {
     validated(key: string) {
-      let refreshHeld = false;
-      for (const [id, session] of deferredReads)
-        if (session === key) {
-          deferredReads.delete(id);
-          refreshHeld = true;
-        }
-      if (refreshHeld) {
-        if (listing) refreshAgain = true;
-        else void refresh();
-      }
+      releaseReads(key);
       for (const d of Object.values(drafts.getState().drafts))
         if ([...draftSessionIds(d), ...spokenChats(d)].includes(key)) {
           if (owed(d)) schedule(d.draftId, 0);
@@ -1876,6 +1882,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         endReconcile(id);
         for (const map of [failures, refusals, recoveries, saveKeys, unanswered]) map.delete(id);
       }
+      // Only this device tied these to the chat. The host's copies are not part of it.
+      releaseReads(key);
     },
     /** Whether a host has named a login here: a later socket may be another one's. */
     named: () => named,
