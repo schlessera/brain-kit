@@ -138,8 +138,6 @@ const photosPage = {
     // once the first frame has named a login it must wait for.
     return root.stores.connection.getState().awaitingFirstFrame === true;
   },
-  /** Nothing of the photos is waited for any more: they are ready, or left with their message. */
-  photosReady: () => (photosOnScreen()?.send ?? "ready") === "ready",
   photosHeld: () => photosOnScreen()?.held === true,
   cameras: () => cameras.map((track) => track.readyState),
   camerasAtExit: () => JSON.parse(sessionStorage.getItem("cameras-at-exit") ?? "[]") as string[],

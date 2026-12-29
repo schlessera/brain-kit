@@ -317,8 +317,8 @@ describe.skipIf(!executablePath)("a message with photos", () => {
 
 describe.skipIf(!executablePath)("photos and the first frame of a connection (#6276)", () => {
   test("Send waits for both after a reconnect, and the message goes out once with every photo", async () => {
-    await withPhone(async ({ page, hold, release }) => {
-      // A host that names no login with its probe: its socket counts as connected before the first frame.
+    await withPhone(async ({ page, calls, hold, waiting, release }) => {
+      // A host that names no login with its probe: only its socket's first frame says whose page this is.
       await page.route("**/api/vpn-check", async (route) => {
         const response = await route.fetch();
         const headers = response.headers();
@@ -365,11 +365,14 @@ describe.skipIf(!executablePath)("photos and the first frame of a connection (#6
       await field(page).fill("Which jars");
       await page.getByRole("button", { name: "Send", exact: true }).click();
       await page.getByText("sends when 1 photo is stored").waitFor();
+      await until(() => waiting() === 1, "the second photo on its way");
 
       await page.evaluate("sockets.hold(); sockets.drop()");
       await page.waitForFunction(() => photosPage.unsettled());
+      const answered = page.waitForResponse((r) => r.request().method() === "PUT");
+      const asked = calls.length;
       release();
-      await page.waitForFunction(() => photosPage.photosReady());
+      await answered;
       expect(await field(page).inputValue(), "the message is still in the field").toBe(
         "Which jars",
       );
@@ -378,6 +381,9 @@ describe.skipIf(!executablePath)("photos and the first frame of a connection (#6
       // Pressing Enter does not get past the connection either.
       await field(page).press("Enter");
       expect(await photosHeld(page)).toBe(true);
+      expect(turns.length).toBe(before);
+      // The login may be another one now, so the photos' next call waits too.
+      expect(calls.slice(asked), "no call for the photos before the first frame").toEqual([]);
 
       await page.evaluate("sockets.release()");
       await until(() => turns.length > before, "the agent's turn", 20_000);
