@@ -1655,10 +1655,12 @@ the same, without a card. Hosted runs accept only built-in providers and
 credentials the operator bound on the host; a provider value or an unbound
 `apiKeyEnv` is `provider_unavailable`. A `.env*` file, a Tier A protected
 path, and a source or `cwd` hidden by the turn's provider masks are
-`source_refused`. A job outlives a turn that ends normally; a cancelled,
-timed-out, budget-stopped or revoked turn cancels its jobs, including one it
-was still starting, before anything is allocated. The rules and
-their reasons are in [the compute decision](../decisions/external-compute.md#settled-by-3108).
+`source_refused`. A bound credential name that would reach a worker refuses
+health, plan and run with `compute_disabled`. Status, cancel and collect
+refuse only for a job admitted under that name (#3347). A job outlives a turn
+that ends normally; a cancelled, timed-out, budget-stopped or revoked turn
+cancels its jobs, including one it was still starting, before anything is
+allocated. The rules and their reasons are in [the compute decision](../decisions/external-compute.md#settled-by-3108).
 
 ## `read_attachment` (additive, 0.45.0, #3154)
 

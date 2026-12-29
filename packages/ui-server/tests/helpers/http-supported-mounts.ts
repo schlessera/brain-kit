@@ -63,6 +63,20 @@ const unavailableSafetyReview: NonNullable<Check["verify"]> = async (response, t
 // More detailed existing behavior checks are linked by the coverage matrix;
 // this map is cross-checked with the spec and the actual Hono mounts.
 export const checks: Record<string, Check> = {
+  "GET /api/bootstrap": {
+    path: "/api/bootstrap?include=drafts",
+    body: {
+      sections: {
+        drafts: {
+          status: 200,
+          body: { drafts: [], draftCount: 0, bodies: [], omittedDraftIds: [] },
+        },
+      },
+    },
+    verify: async (r) => {
+      expect(r.headers.get("cache-control")).toBe("private, no-store");
+    },
+  },
   "GET /api/storage/history": { body: { version: 1, state: "available", observations: [] } },
   "GET /api/storage/guidance": {
     body: { version: 1, state: "unknown", severity: null, capacities: [] },
@@ -612,6 +626,12 @@ export const checks: Record<string, Check> = {
     path: "/api/sessions/fixture-session/turns/unknown/revert/odysseus_unknown",
     status: 404,
     body: { error: "Original operation receipt unavailable; no effect was retried." },
+  },
+  "POST /api/compute/jobs/:id/abandon": {
+    path: "/api/compute/jobs/missing/abandon",
+    init: json("POST", { reason: "The voyage ended" }),
+    status: 404,
+    body: { error: "COMPUTE_JOB_UNKNOWN" },
   },
   "POST /api/chat-deletions": {
     init: json("POST", {

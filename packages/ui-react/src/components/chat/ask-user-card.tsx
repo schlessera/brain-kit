@@ -4,6 +4,7 @@
  * Dismissed requests reopen locally and send a normal composer reask message.
  */
 
+import { useAskDraft } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -34,6 +35,8 @@ interface PerQuestionState {
    * ↑↓ over the options shows each one's preview before anything is picked. */
   focused: string | null;
 }
+
+const drafts = new WeakMap<object, PerQuestionState[]>();
 
 function defaultState(): PerQuestionState {
   return { selected: [], otherOpen: false, otherText: "", focused: null };
@@ -149,12 +152,12 @@ export function AskUserCard({
    * composer message, because the server already resolved the request.
    * Absent, the dismissed card offers no "Ask again".
    */
-  onReask?: (text: string) => void;
+  onReask?: (text: string) => unknown;
 }) {
   const root = useBrainUiRoot();
   const prompt = endedPrompt ?? `${root.config.assistantName} needs your input`;
 
-  const [state, setState] = useState<PerQuestionState[]>(() => questions.map(() => defaultState()));
+  const [state, setState] = useAskDraft(drafts, () => questions.map(() => defaultState()));
   // "Ask again" on a dismissed card: pending again, locally.
   const [reopened, setReopened] = useState(false);
 
@@ -166,7 +169,7 @@ export function AskUserCard({
       setState(questions.map(() => defaultState()));
       setReopened(false);
     }
-  }, [requestId, questions]);
+  }, [requestId, questions, setState]);
 
   const dismissed = !!cancelled && !answered && !reopened;
   const isLocked = !!answered || dismissed;
@@ -244,7 +247,7 @@ export function AskUserCard({
     if (reopened) {
       // The request is gone server-side; the answer is a message now — and
       // the card closes again, or Submit would send it twice.
-      onReask?.(reaskMessage(questions, answers));
+      if (onReask?.(reaskMessage(questions, answers)) === false) return;
       setReopened(false);
       return;
     }
@@ -365,7 +368,7 @@ export function AskUserCard({
         lapsedNote={lapsedNote ?? DISMISSED_NOTE}
         onSubmit={(answers, annotations) => {
           if (reopened) {
-            onReask?.(reaskMessage(questions, answers));
+            if (onReask?.(reaskMessage(questions, answers)) === false) return;
             setReopened(false);
           } else onSubmit(requestId, answers, annotations);
         }}

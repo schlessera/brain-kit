@@ -78,8 +78,12 @@ export async function startAccountHost(options: {
   passwordHash: string;
   cookieSecret: string;
   sessions: readonly string[];
+  sessionTitle?: () => string;
+  listedAt?: number;
+  history?: SessionHistoryMessage[];
+  afterFetch?: (req: Request, response: Response) => Promise<Response>;
 }): Promise<Host> {
-  const { brain, db, assets, port, passwordHash, cookieSecret, sessions } = options;
+  const { brain, db, assets, port, passwordHash, cookieSecret, sessions, afterFetch } = options;
   const backend: AgentBackend = {
     id: "local-scripted",
     capabilities: {
@@ -96,13 +100,13 @@ export async function startAccountHost(options: {
     listSessions: async () =>
       sessions.map((id) => ({
         id,
-        title: id === SESSION ? "Winds of Aeolus" : "The harbour at Pylos",
+        title: id === SESSION ? (options.sessionTitle?.() ?? "Winds of Aeolus") : "The harbour at Pylos",
         createdAt: 1,
-        lastActiveAt: Date.now(),
+        lastActiveAt: options.listedAt ?? Date.now(),
         totalCostUsd: 0,
         numTurns: 12,
       })),
-    getHistory: async () => structuredClone(transcript),
+    getHistory: async () => structuredClone(options.history ?? transcript),
     async startTurn({ bridge, sessionId }) {
       bridge.emit({ type: "session_info", sessionId: sessionId ?? SESSION, isNew: false });
       bridge.emit({
@@ -134,7 +138,12 @@ export async function startAccountHost(options: {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port,
-      fetch: app.fetch,
+      fetch: afterFetch
+        ? async (req, server) => {
+            const response = await app.fetch(req, server);
+            return response ? afterFetch(req, response) : response;
+          }
+        : app.fetch,
       websocket: app.websocket,
     });
     return { app, server };

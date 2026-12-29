@@ -46,6 +46,12 @@ const repo = resolve(import.meta.dir, "../../..");
 let browser: Browser | undefined;
 let app: Awaited<ReturnType<typeof createApp>> | undefined;
 let server: ReturnType<typeof Bun.serve> | undefined;
+type HostSocket = Bun.ServerWebSocket<
+  Awaited<ReturnType<typeof createApp>>["websocket"] extends Bun.WebSocketHandler<infer Data>
+    ? Data
+    : never
+>;
+const hostSockets = new Set<HostSocket>();
 let scratch: string | undefined;
 let port = 0;
 let origin = "";
@@ -313,7 +319,23 @@ let backend: AgentBackend | undefined;
 let config: ReturnType<typeof testServerConfig> | undefined;
 
 function listen() {
-  server = Bun.serve({ hostname: "127.0.0.1", port, fetch: app!.fetch, websocket: app!.websocket });
+  const handlers = app!.websocket;
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port,
+    fetch: app!.fetch,
+    websocket: {
+      ...handlers,
+      open(ws) {
+        hostSockets.add(ws);
+        return handlers.open?.(ws);
+      },
+      close(ws, code, reason) {
+        hostSockets.delete(ws);
+        return handlers.close?.(ws, code, reason);
+      },
+    },
+  });
   port = server.port!;
   origin = `http://127.0.0.1:${port}`;
 }
@@ -421,6 +443,8 @@ afterAll(async () => {
 type Probe = {
   backoff: ReturnType<typeof import("./fixtures/reconnect-clock").reconnectClock>;
   connectionAttempts(): number;
+  sinceHello(): number;
+  lastCloseCode(): number | null;
   handshakeFailures(): number;
   connected(): boolean;
   received(type: string, sessionId: string): number;
@@ -863,7 +887,15 @@ async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene>
   // The reader scrolls up, away from both ends, with the mouse wheel.
   const box = await page.locator("[data-reading-column]").evaluate((el) => {
     const r = el.parentElement!.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    // On the narrow phone the queued upload can cover the centre of
+    // this short viewport. Aim the wheel at visible transcript content.
+    for (const y of [0.5, 0.2, 0.8]) {
+      for (const x of [0.5, 0.2, 0.8]) {
+        const point = { x: r.left + r.width * x, y: r.top + r.height * y };
+        if (el.parentElement!.contains(document.elementFromPoint(point.x, point.y))) return point;
+      }
+    }
+    throw new Error("No visible transcript for the wheel");
   });
   await page.mouse.move(box.x, box.y);
   const scrollBefore = await page
@@ -1036,7 +1068,14 @@ async function drop(
             ?.getAttribute("aria-label") ?? "",
         ),
     );
+  // Each cycle here is an independent outage. The SDK clock suite also
+  // covers replacement sockets that die immediately after their hello.
+  if (await probe(s.page, (p) => p.backoff.snapshot().timers.length > 0))
+    await until(s.page, "p.sinceHello() >= 1000");
   await probe(s.page, (p) => p.backoff.pause());
+  // An abnormal close, which the client retries fast. `stop(true)` alone sends a
+  // normal close (1001) from Bun 1.4.4 on.
+  for (const socket of [...hostSockets]) socket.terminate();
   server!.stop(true);
   const beforeOffline = await connectivity(s.page);
   await s.context.setOffline(true);
@@ -1047,11 +1086,12 @@ async function drop(
     await untilDrop(
       "p.wsStatus() !== 'connected' && !p.backoff.snapshot().delivering && p.backoff.snapshot().pending.length > 0",
     );
+    expect(await probe(s.page, (p) => p.lastCloseCode()), "an abnormal close").toBe(1006);
     const attempts = await probe(s.page, (p) => p.connectionAttempts());
-    // Independent policy expectations: the real client registers 1s/2s/4s
+    // Independent policy expectations: the real client registers 150ms/1s/2s/4s
     // backoffs. Await each native failed handshake before advancing again.
     // Date, Motion, storage/media timers and every native horizon stay real.
-    for (const [index, delay] of [1_000, 2_000, 4_000].entries()) {
+    for (const [index, delay] of [150, 1_000, 2_000, 4_000].entries()) {
       const registered = await probe(s.page, (p) => p.backoff.snapshot());
       expect(registered.errors).toBe(0);
       expect(registered.pending, "one unambiguous socket-close backoff").toHaveLength(1);

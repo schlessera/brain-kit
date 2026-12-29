@@ -14,6 +14,7 @@ interface OutboundDeps {
   historyOwnerFor: (sessionId: string) => string | undefined;
   /** Read a voice-owned session's dialogue instead of its transcript. */
   loadDialogue: (sessionId: string) => void;
+  resumeHistory?: (msg: Extract<ClientMessage, { type: "session_resume" }>) => boolean;
   restoration: Pick<RestorationDriver, "resume">;
 }
 
@@ -32,6 +33,8 @@ export function createOutbound(
     if (root.authLock.state.getState().phase !== "active") return false;
     const socket = deps.socket();
     if (!socket) return false;
+    if (msg.type === "chat_message" && root.stores.connection.getState().awaitingFirstFrame)
+      return false;
     if (root.stores.connection.getState().wsStatus !== "connected") return false;
     // Nothing goes into a selected session whose history the reader has not
     // seen (#1328), whichever surface sends it.
@@ -47,7 +50,10 @@ export function createOutbound(
       return true;
     }
     if (msg.type === "session_resume")
-      return deps.restoration.resume(msg, (message) => socket.send(message));
+      return deps.restoration.resume(
+        msg,
+        deps.resumeHistory ?? ((message) => socket.send(message)),
+      );
     // A message that starts a conversation takes the draft's local exchanges
     // with it (#582), whichever surface sent it, so /stats run before the
     // first message becomes part of the session that message creates.

@@ -88,6 +88,7 @@ row's real mounting check. They do not establish mounting by themselves.
 | `POST /api/auth/principals/:id/reference-grants` | `mounted supported handler: POST /api/auth/principals/:id/reference-grants` | RG, O, Z |
 | `DELETE /api/auth/principals/:id/reference-grants/:grantId` | `mounted supported handler: DELETE /api/auth/principals/:id/reference-grants/:grantId` | RG, O |
 | `POST /api/brain/add` | `mounted supported handler: POST /api/brain/add` | B, C, Z |
+| `GET /api/bootstrap` | `mounted supported handler: GET /api/bootstrap` | X, R |
 | `GET /api/brain/briefing` | `mounted supported handler: GET /api/brain/briefing` | B |
 | `POST /api/brain/index` | `mounted supported handler: POST /api/brain/index` | B, C |
 | `GET /api/brain/list` | `mounted supported handler: GET /api/brain/list` | B |
@@ -136,6 +137,7 @@ row's real mounting check. They do not establish mounting by themselves.
 | `GET /api/sessions/:sessionId/turns/:turnId/revert/plan` | `mounted supported handler: GET /api/sessions/:sessionId/turns/:turnId/revert/plan` | RV |
 | `GET /api/sessions/:sessionId/turns/:turnId/revert` | `mounted supported handler: GET /api/sessions/:sessionId/turns/:turnId/revert` | RV |
 | `GET /api/sessions/:sessionId/turns/:turnId/revert/:operationId` | `mounted supported handler: GET /api/sessions/:sessionId/turns/:turnId/revert/:operationId` | RV |
+| `POST /api/compute/jobs/:id/abandon` | `mounted supported handler: POST /api/compute/jobs/:id/abandon` | CA |
 | `POST /api/chat-deletions` | `mounted supported handler: POST /api/chat-deletions` | CD |
 | `GET /api/chat-deletions/:operationId` | `mounted supported handler: GET /api/chat-deletions/:operationId` | CD |
 | `GET /api/google/disconnect` | `mounted supported handler: GET /api/google/disconnect` | GD |
@@ -608,6 +610,9 @@ the mounted absent, delegated and revoked callers, invalid queries, per-principa
 maintenance receipts, identity filtering and `since` paging, and drives real
 history flushes and maintenance runs for episode times, restart durability,
 per-kind limits and the worst-case response size.
+
+CA is covered by [hosted job decisions](../packages/ui-server/tests/ws-compute.test.ts)
+and [release retries and tool refusal](../packages/ui-server/tests/compute-host.test.ts).
 
 CD: [Chat deletion on a real file-backed writer](../packages/ui-server/tests/chat-deletion.test.ts)
 covers per-store removal against a whole-database marker scan, unrelated chat and

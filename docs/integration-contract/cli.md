@@ -502,7 +502,8 @@ does not take is a usage error, and no flag names a caller: the caller is
 only by the caller kind and principal that started it, so a job started
 through MCP is `job_unknown` here and the reverse.
 
-`abandon` and `reconcile` are CLI-only operator verbs. `abandon` accepts an
+Neither operator verb is an MCP tool. Hosted jobs have a separate
+[owner route](http.md#hosted-compute-abandonment). The CLI's `abandon` accepts an
 unresolved `uncertain` outcome and needs `--confirm`; `reconcile` visits every
 unfinished job of this brain that no live process holds.
 

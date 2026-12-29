@@ -67,7 +67,7 @@ export function reconnectClock() {
             finally {
               scope = previous;
               // The installed client schedules its reconnect LAST, after all
-              // synchronous status callbacks. Default 1s/2s/4s registrations
+              // synchronous status callbacks. Initial fast retry and 1s/2s/4s registrations
               // are asserted independently at every native failed handshake.
               const timer = current.timers.at(-1);
               if (timer && !timer.cleared && !timer.fired) {

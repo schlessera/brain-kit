@@ -81,6 +81,7 @@ test("google_call omission diagnostics retain bounded codes and reasons without 
 
 /** One valid v1 payload per kind, in the Odysseus world. */
 const SAMPLE_PAYLOADS: { [K in GovernanceEventKind]: GovernanceEventPayload<K> } = {
+  compute_abandon: { jobId: "ithaca", principalId: "odysseus", reason: "The ship has left" },
   safety_admission_expired: {
     toolUseId: "ithaca-card",
     evidenceRevision: "1",

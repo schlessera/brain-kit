@@ -14,13 +14,20 @@ let releasePrincipalRead!: () => void;
 const principalReadGate = new Promise<void>((resolve) => { releasePrincipalRead = resolve; });
 let principalReadWaiting = false;
 let storedPrincipal: string | null | undefined;
+let principalReads = 0;
+let laterPrincipalRead = false;
 const answerStorage = holdPrincipalRead ? {
   ...storage,
   async getPrincipalKey() {
-    storedPrincipal = await storage.getPrincipalKey();
-    principalReadWaiting = true;
+    // Only the first read is the startup read. A hello leads to later ones.
+    const startup = principalReads++ === 0;
+    const key = await storage.getPrincipalKey();
+    if (startup) {
+      storedPrincipal = key;
+      principalReadWaiting = true;
+    } else if (key !== null) laterPrincipalRead = true;
     await principalReadGate;
-    return storedPrincipal;
+    return key;
   },
 } : storage;
 
@@ -76,6 +83,8 @@ Object.assign(window, {
     held: () => root.answers.held(),
     activeSession: () => root.stores.chat.getState().activeSessionId,
     principalReadWaiting: () => principalReadWaiting,
+    // A read after the hello has seen the login that the hello recorded.
+    laterPrincipalRead: () => laterPrincipalRead,
     storedPrincipal: () => storedPrincipal,
     async finishPrincipalRead() {
       releasePrincipalRead();

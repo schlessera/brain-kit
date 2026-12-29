@@ -879,13 +879,18 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     return false;
   }
 
+  function readyToSend(): boolean {
+    const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+    return (
+      wsStatus === "connected" &&
+      !awaitingFirstFrame &&
+      root.authLock.state.getState().phase === "active"
+    );
+  }
+
   /** Whether a snapshot of this draft may send now: connected, and a new chat's only from its own view. */
   function canDispatch(d: ComposerDraft): boolean {
-    if (
-      root.stores.connection.getState().wsStatus !== "connected" ||
-      root.authLock.state.getState().phase !== "active"
-    )
-      return false;
+    if (!readyToSend()) return false;
     // A conversation still being restored takes no message yet (#1328): it waits, never fails.
     if (d.sessionId !== null && restorationOf(chat.getState())?.sessionId === d.sessionId)
       return false;
@@ -1122,7 +1127,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const before = new Map(hostSeq);
     try {
-      const result = await api.list();
+      // Warm lists already know most revisions. Do not send unchanged
+      // image bodies again just to find out which drafts changed.
+      const cold = !Object.values(drafts.getState().drafts).some((draft) => draft.host);
+      const result = await api.list(cold);
       if (disposed || !visible()) return;
       if (!result.ok) {
         if (transient(result.status)) retryRefresh();
@@ -1143,6 +1151,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Each read starts once the drafts before it are within reach, and is
       // applied in the host's order, as a read one at a time would be.
       const summaries = result.value.drafts;
+      const bodies = new Map(result.value.bodies?.map((body) => [body.draftId, body]));
       const reads: Array<{
         draftId: string;
         seq: number;
@@ -1154,10 +1163,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (local?.conflict?.sameId && local.conflict.other.revision >= summary.revision)
           return null;
         if (busy.has(summary.draftId) || deleting.has(summary.draftId)) return null;
+        const body = bodies.get(summary.draftId);
         return {
           draftId: summary.draftId,
           seq: hostSeq.get(summary.draftId) ?? 0,
-          full: api.get(summary.draftId),
+          full:
+            body && body.revision === summary.revision && body.sessionId === summary.sessionId
+              ? Promise.resolve({ ok: true as const, value: body })
+              : api.get(summary.draftId),
         };
       };
       for (let i = 0; i < summaries.length; i++) {
@@ -1392,7 +1405,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const unsubscribeConnection = root.stores.connection.subscribe((state, prev) => {
     if (prev.wsStatus === "connected" && state.wsStatus !== "connected")
       holdPending("disconnected");
-    if (prev.wsStatus !== "connected" && state.wsStatus === "connected") advanceAll();
+    if (
+      (prev.wsStatus !== "connected" || prev.awaitingFirstFrame) &&
+      state.wsStatus === "connected" &&
+      !state.awaitingFirstFrame
+    )
+      advanceAll();
   });
   // A new chat's snapshot sends only from its own view: it waits until shown.
   const unsubscribeView = chat.subscribe((state, prev) => {
@@ -1606,6 +1624,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
     /** Send again: the same snapshot, under a new request id. */
     resend(requestId: string): boolean {
+      if (!readyToSend()) return false;
       const store = drafts.getState();
       const nextRequestId = crypto.randomUUID();
       const held = store.sends[requestId];
@@ -1701,6 +1720,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
      * so the swap never needs a free slot; only then is the new one sent.
      */
     resendSnapshot(requestId: string): boolean {
+      if (!readyToSend()) return false;
       const store = drafts.getState();
       const send = store.sends[requestId];
       if (!send?.snapshotId || send.state !== "unconfirmed") return false;
@@ -1793,6 +1813,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
     /** Send on a paused snapshot (a hold restored after reload): only now, and only by this tap. */
     sendPaused(draftId: string, snapshotId: string): void {
+      if (!readyToSend()) return;
       const d = drafts.getState().drafts[draftId];
       const s = d && draftSnapshots(d).find((x) => x.snapshotId === snapshotId);
       if (!d || !s || s.state !== "held" || !s.paused) return;

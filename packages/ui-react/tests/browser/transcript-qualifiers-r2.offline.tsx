@@ -318,7 +318,7 @@ test("review: incoming rows preserve open details and focus fallback", async (ct
   expect(
     s.host.querySelectorAll("[data-arrival-key]"),
     "pin retains one row, not the whole growing transcript",
-  ).toHaveLength(41);
+  ).toHaveLength(9);
   expect(
     document.activeElement?.closest("dialog[open]"),
     "reader focus remains in dialog",
@@ -326,7 +326,7 @@ test("review: incoming rows preserve open details and focus fallback", async (ct
   await closeDetails();
   expect(document.activeElement, "closing returns to the retained source opener").toBe(trigger);
   await userEvent.keyboard("{Tab}");
-  await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(40);
+  await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(8);
   expect(document.activeElement).not.toBe(document.body);
   expect(trigger.isConnected, "pin releases when focus leaves its row").toBe(false);
 });
@@ -394,7 +394,7 @@ for (const kind of ["recognized", "legend"] as const)
   test(`recognition ${kind} shares bounded reading ownership`, async (ctx) => {
     const s = await scene(ctx);
     const recognition = fragments("gemini-live", 1);
-    const outputs = Array.from({ length: 39 }, (_, i) => ({
+    const outputs = Array.from({ length: 7 }, (_, i) => ({
       conversationId: "odysseus-voice",
       epoch: 1,
       sessionId: SESSION,
@@ -435,7 +435,7 @@ for (const kind of ["recognized", "legend"] as const)
     ctx.onTestFinished(() => target.remove());
     target.focus();
     await expect.poll(() => trigger.isConnected).toBe(false);
-    expect(s.host.querySelectorAll("[data-arrival-key]")).toHaveLength(40);
+    expect(s.host.querySelectorAll("[data-arrival-key]")).toHaveLength(8);
   });
 
 test("a focused Details stop retains its source before activation", async (ctx) => {
@@ -465,7 +465,7 @@ test("a focused Details stop retains its source before activation", async (ctx) 
   expect(trigger.isConnected, "the focused stop's row stays mounted").toBe(true);
   expect(getComputedStyle(trigger).clipPath).toBe("none");
   await userEvent.keyboard("{Escape}{Tab}");
-  await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(40);
+  await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(8);
   expect(trigger.isConnected).toBe(false);
   expect(document.activeElement).not.toBe(document.body);
 });

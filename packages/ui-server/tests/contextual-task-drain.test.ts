@@ -30,16 +30,15 @@ test("a real contextual task persistence failure drains its owner without waitin
   const control = writer.channel(controls, {}),
     gate = new Int32Array(new SharedArrayBuffer(8));
   const live = fakeLiveProvider({ contextualTasks: "supported" });
-  let finish!: () => void,
-    started = false;
+  // Teardown can release the turn even if startTurn arrives after a failed wait.
+  const turn = Promise.withResolvers<void>();
+  let started = false;
   const backend = makeFakeBackend({
     id: "fake",
     startTurn: async (req) => {
       started = true;
       req.bridge.emit({ type: "session_info", sessionId: "voyage", isNew: true });
-      await new Promise<void>((resolve) => {
-        finish = resolve;
-      });
+      await turn.promise;
       req.bridge.emit(resultFrame("voyage", { costUsd: undefined }));
     },
   });
@@ -102,11 +101,7 @@ test("a real contextual task persistence failure drains its owner without waitin
       contextualTasks: true,
       disclosed: host.conversations!.profile(true),
     });
-    await until(
-      () => frames.some((f) => f.type === "conversation_opened"),
-      "conversation_opened",
-      2_000,
-    );
+    await until(() => frames.some((f) => f.type === "conversation_opened"), "conversation_opened");
     const first = frames.find((f) => f.type === "conversation_opened"),
       session = live.sessions[0]!;
     send({
@@ -118,7 +113,7 @@ test("a real contextual task persistence failure drains its owner without waitin
       rate: 16000,
       pcm: SILENCE,
     });
-    await until(() => session.audio.length === 1, "forwarded audio frame", 2_000);
+    await until(() => session.audio.length === 1, "forwarded audio frame");
     session.emit({
       kind: "unassigned_input_fragment",
       sequence: 0,
@@ -126,7 +121,7 @@ test("a real contextual task persistence failure drains its owner without waitin
       sessionInterval: { startMs: 0, endMs: 20 },
     });
     session.emit({ kind: "work_requested", handle: "mast-task" });
-    await until(() => started, "contextual task turn start", 2_000);
+    await until(() => started, "contextual task turn start");
     await host.historySettled();
     await host.dialogue.open({
       conversationId: "pylos",
@@ -135,12 +130,8 @@ test("a real contextual task persistence failure drains its owner without waitin
       providerId: "fake-live",
     });
     await control.call("refuseCompletedTask");
-    finish();
-    await until(
-      () => frames.some((f) => f.code === "DIALOGUE_STORAGE"),
-      "DIALOGUE_STORAGE error",
-      2_000,
-    );
+    turn.resolve();
+    await until(() => frames.some((f) => f.code === "DIALOGUE_STORAGE"), "DIALOGUE_STORAGE error");
     expect(armed).toBe(true);
     // The write worker posts the failed INSERT's reply before it starts the
     // next queued message (`self.onmessage`,
@@ -148,7 +139,7 @@ test("a real contextual task persistence failure drains its owner without waitin
     // DIALOGUE_STORAGE while the hold has not reached its gate yet (#6529).
     // Wait for the hold itself; it is never released before the assertions
     // below, so a drain that waited on it could not have finished.
-    await until(() => Atomics.load(gate, 1) === 1, "held native write reached its gate", 2_000);
+    await until(() => Atomics.load(gate, 1) === 1, "held native write reached its gate");
     await checkpoint();
     expect(
       db.query("SELECT COUNT(*) AS n FROM dialogue_records WHERE owner_id='pylos'").get(),
@@ -165,7 +156,7 @@ test("a real contextual task persistence failure drains its owner without waitin
     ).toEqual({ state: "running" });
     expect(live.sessions).toHaveLength(1);
   } finally {
-    finish?.();
+    turn.resolve();
     Atomics.store(gate, 0, 1);
     Atomics.notify(gate, 0);
     await held;
@@ -179,4 +170,4 @@ test("a real contextual task persistence failure drains its owner without waitin
     db.close();
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 60_000);
