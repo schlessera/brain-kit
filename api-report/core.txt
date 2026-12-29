@@ -498,6 +498,7 @@ signatures (every public export and the types it is made of)
         config: C;
         taxonomy: import("./taxonomy.js").Taxonomy;
         completions?: BrainConfig["completions"];
+        geoConfig?(): import("@schlessera/brain-geo").GeoConfig;
         stateDir?(): string;
     }
   CommandHandle (packages/core/src/lib/seams.ts)
