@@ -37,6 +37,7 @@ import {
 } from "react";
 import { TranscriptReadingScope } from "@schlessera/brain-ui-kit/internal";
 import { Button } from "@schlessera/brain-ui-kit";
+import { lastAssistantIndices } from "../../stores/chat-slices/buffers.js";
 import { useChatStore, activeChat, restorationOf, type ToolCall } from "../../stores/chat-store.js";
 import type { AskUserAnnotation } from "@schlessera/brain-ui-sdk/protocol";
 import type { AnswerPayload } from "../../lib/answer-delivery/types.js";
@@ -1239,16 +1240,7 @@ export function ChatPage() {
   ]);
 
   // Last assistant message index per turn id, avoiding an O(N²) forward scan per row.
-  const lastAssistantByTurn = useMemo(() => {
-    const map = new Map<string, number>();
-    for (let i = 0; i < messages.length; i++) {
-      const m = messages[i]!;
-      if (m.role !== "assistant") continue;
-      const tid = m.turnId ?? m.streamTurnId;
-      if (tid) map.set(tid, i);
-    }
-    return map;
-  }, [messages]);
+  const lastAssistantByTurn = useMemo(() => lastAssistantIndices(messages), [messages]);
 
   // Auto-scroll on new content when tailing is active.
   useEffect(() => {

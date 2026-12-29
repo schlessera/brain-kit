@@ -482,7 +482,7 @@ export const chatFrameHandlers = {
       context.state.stampToolTurn(context.key, msg.toolUseId, context.frameTurnId);
   },
   tool_input_delta: (msg, context) => {
-    context.state.appendToolInput(context.key, msg.partialJson);
+    context.enqueueDelta(context.key, "tool", msg.partialJson);
   },
   tool_use_complete: (msg, context) => {
     // Subagent tool calls render nested (activity stream), and the flat

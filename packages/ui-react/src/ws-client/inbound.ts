@@ -549,7 +549,12 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     // applied: the demux below reads buffer state, and the store records parts in
     // arrival order, so a tool call landing ahead of buffered text would reorder
     // the message.
-    if (msg.type !== "text_delta" && msg.type !== "thinking_delta") deps.deltas.flush();
+    if (
+      msg.type !== "text_delta" &&
+      msg.type !== "thinking_delta" &&
+      msg.type !== "tool_input_delta"
+    )
+      deps.deltas.flush();
     if (CONNECTION_WIDE.has(msg.type)) {
       dispatchConnectionWide(msg);
       return;

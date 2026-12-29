@@ -1,9 +1,10 @@
-// Text and thinking deltas are coalesced into one store write per animation
+// Text, thinking and tool input deltas are coalesced into one store write per animation
 // frame. These tests pin the two properties that makes safe: a burst becomes a
 // single write, and nothing ever reorders.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { useChatStore, activeChat } from "../src/stores/chat-store";
+import { lastAssistantIndices } from "../src/stores/chat-slices/buffers";
 import { defaultRoot } from "../src/default-root";
 import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -11,8 +12,7 @@ const { handleServerMessage, flushChatDeltas } = defaultRoot.connection;
 
 /** Frame callbacks the handler queued, run only when a test says to. */
 let frames: FrameRequestCallback[] = [];
-const hadRaf = "requestAnimationFrame" in globalThis;
-const originalRaf = globalThis.requestAnimationFrame;
+const originalRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
 
 function paint(): void {
   const due = frames;
@@ -36,7 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (hadRaf) globalThis.requestAnimationFrame = originalRaf;
+  if (originalRaf) Object.defineProperty(globalThis, "requestAnimationFrame", originalRaf);
   else delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
 });
 
@@ -153,6 +153,39 @@ describe("writes that change nothing", () => {
     return count;
   }
 
+  test("tool input coalesces into one write and stays with its own call across flushes", () => {
+    delta("Ithaca");
+    const start = (toolUseId: string) =>
+      handleServerMessage({ type: "tool_use_start", toolUseId, toolName: "Read" } as ServerMessage);
+    const input = (partialJson: string) =>
+      handleServerMessage({ type: "tool_input_delta", partialJson } as ServerMessage);
+    const message = () => activeChat(useChatStore.getState()).messages[0]!;
+    start("a");
+    const chunks = Array.from({ length: 50 }, (_, i) => String(i));
+    expect(notifications(() => chunks.forEach(input))).toBe(0);
+    expect(notifications(paint)).toBe(1);
+    expect(message().toolCalls[0]!.inputJson).toBe(chunks.join(""));
+    input("!");
+    handleServerMessage({
+      type: "tool_use_complete",
+      toolUseId: "a",
+      toolName: "Read",
+      input: {},
+    } as ServerMessage);
+    expect(message().toolCalls[0]!.inputJson).toBe(chunks.join("") + "!");
+    delta("Home");
+    start("b");
+    input("[]");
+    flushChatDeltas();
+    expect(message().toolCalls.map((t) => t.inputJson)).toEqual([chunks.join("") + "!", "[]"]);
+    expect(message().parts).toEqual([
+      { kind: "text", text: "Ithaca" },
+      { kind: "tool", toolIndex: 0 },
+      { kind: "text", text: "Home" },
+      { kind: "tool", toolIndex: 1 },
+    ]);
+  });
+
   function stampedDelta(text: string): void {
     handleServerMessage({
       type: "text_delta",
@@ -212,5 +245,31 @@ describe("writes that change nothing", () => {
     expect(msg.journalLive).toBe(true);
     // Stamped now, so the same call is a no-op again.
     expect(notifications(() => store.setRetry("A", null))).toBe(0);
+  });
+});
+
+test("the journal index agrees with the forward scan for replay and retry", () => {
+  const store = useChatStore.getState();
+  store.setMessages("A", []);
+  store.startAssistantMessage("A");
+  const base = useChatStore.getState().buffers.A!.messages[0]!;
+  const messages = [
+    { ...base, turnId: "a" },
+    { ...base, streamTurnId: "b" },
+    { ...base, streamTurnId: "a" },
+    { ...base, turnId: "b", streamTurnId: "a" },
+    base,
+  ];
+  const last = lastAssistantIndices(messages);
+  messages.forEach((message, index) => {
+    const turn = message.turnId ?? message.streamTurnId;
+    const visible =
+      !turn ||
+      !messages
+        .slice(index + 1)
+        .some(
+          (later) => later.role === "assistant" && (later.turnId ?? later.streamTurnId) === turn,
+        );
+    expect(!turn || last.get(turn) === index).toBe(visible);
   });
 });

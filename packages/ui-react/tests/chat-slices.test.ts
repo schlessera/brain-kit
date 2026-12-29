@@ -748,3 +748,33 @@ describe("composition", () => {
     expect([...owners.keys()].sort()).toEqual(Object.keys(store.getState()).sort());
   });
 });
+
+test("journal takeover and new receipts restamp, streaming edits skip older messages", () => {
+  const chat = createChatStore(environment(), provider().store);
+  const store = chat.getState();
+  store.setMessages("A", []);
+  store.startAssistantMessage("A", "turn");
+  const receipt = { state: "complete", changedFiles: 1 } as unknown as TurnJournalSummary;
+  store.setTurnJournal("A", "turn", receipt);
+  const rows = () => chat.getState().buffers.A!.messages;
+  expect(rows()[0]!.journal).toBe(receipt);
+  store.startAssistantMessage("A");
+  store.stampTurn("A", "turn");
+  expect(rows()[1]!.journal).toBe(receipt);
+  const replacement = { ...receipt, changedFiles: 2 };
+  store.setTurnJournal("A", "turn", replacement);
+  expect(rows()[1]!.journal).toBe(replacement);
+  let reads = 0;
+  Object.defineProperty(rows()[0]!, "turnId", {
+    get() {
+      reads++;
+      return "turn";
+    },
+  });
+  store.appendText("A", "Ithaca");
+  store.appendThinking("A", "Home");
+  store.startToolCall("A", "a", "Read");
+  store.appendToolInput("A", "[]");
+  expect(reads).toBe(0);
+  expect(rows()[1]!.journal).toBe(replacement);
+});

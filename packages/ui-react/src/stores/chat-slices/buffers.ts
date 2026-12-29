@@ -84,8 +84,37 @@ export function evictStale(
   return next;
 }
 
+/** Retry and replay can give several assistant messages the same turn. */
+export function lastAssistantIndices(messages: ChatMessage[]): Map<string, number> {
+  const last = new Map<string, number>();
+  messages.forEach((message, index) => {
+    const id = message.turnId ?? message.streamTurnId;
+    if (message.role === "assistant" && id) last.set(id, index);
+  });
+  return last;
+}
+
 /** The shared buffer mutators of one store, over its `set`. */
 export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceContext {
+  // Only a checked (messages, journals) pair can skip the pass. Replay can
+  // replace either directly, bypassing mutateBuffer, even before a no-op.
+  const stamped = new WeakMap<ChatMessage[], NonNullable<SessionChat["journals"]>>();
+  function replaceMessage(chat: SessionChat, index: number, message: ChatMessage) {
+    const previous = chat.messages[index]!;
+    const messages = [...chat.messages];
+    messages[index] = message;
+    if (
+      chat.journals &&
+      stamped.get(chat.messages) === chat.journals &&
+      previous.role === message.role &&
+      previous.journal === message.journal &&
+      (previous.turnId ?? previous.streamTurnId) === (message.turnId ?? message.streamTurnId)
+    ) {
+      stamped.set(messages, chat.journals);
+    }
+    return messages;
+  }
+
   let messageCounter = 0;
   function nextId() {
     return `msg-${++messageCounter}-${Date.now()}`;
@@ -111,12 +140,8 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
         (field) => !Object.is(patch[field], chat[field]),
       );
       const next = { ...chat, ...patch };
-      if (next.journals) {
-        const last = new Map<string, number>();
-        next.messages.forEach((message, index) => {
-          const id = message.turnId ?? message.streamTurnId;
-          if (message.role === "assistant" && id) last.set(id, index);
-        });
+      if (next.journals && stamped.get(next.messages) !== next.journals) {
+        const last = lastAssistantIndices(next.messages);
         let restamped = false;
         const messages = next.messages.map((message, index) => {
           const id = message.turnId ?? message.streamTurnId,
@@ -129,6 +154,7 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
           next.messages = messages;
           changed = true;
         }
+        stamped.set(next.messages, next.journals);
       }
       if (!changed) return null;
       next.lastTouched = Date.now();
@@ -175,9 +201,7 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
       if (index === -1) return {};
       const message = fn(chat.messages[index]!);
       if (message === chat.messages[index]) return {};
-      const msgs = [...chat.messages];
-      msgs[index] = message;
-      return { messages: msgs };
+      return { messages: replaceMessage(chat, index, message) };
     });
   }
 
@@ -209,9 +233,7 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
       const message = index === -1 ? undefined : fn(msgs[index]);
       // Copied only once a message changed (#4739).
       if (message && message !== msgs[index]) {
-        const next = [...msgs];
-        next[index] = message;
-        out = { messages: next };
+        out = { messages: replaceMessage(chat, index, message) };
       }
       return extra ? { ...out, ...extra(chat) } : out;
     });

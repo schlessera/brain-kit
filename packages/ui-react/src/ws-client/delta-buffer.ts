@@ -1,7 +1,7 @@
 import type { ChatKey } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
 
-type DeltaKind = "text" | "thinking";
+type DeltaKind = "text" | "thinking" | "tool";
 
 export interface DeltaBuffer {
   /** Queue a delta for the next frame; consecutive same-kind deltas merge. */
@@ -13,7 +13,7 @@ export interface DeltaBuffer {
 type PendingDelta = { kind: DeltaKind; text: string };
 
 /**
- * Text and thinking deltas waiting to be applied, per buffer.
+ * Text, thinking and tool-input deltas waiting to be applied, per buffer.
  *
  * A model streams tokens far faster than the display refreshes, and each socket
  * frame arrives in its own macrotask, so React cannot batch them: one token was
@@ -42,6 +42,7 @@ export function createDeltaBuffer(chat: BrainUiServices["stores"]["chat"]): Delt
     for (const [key, chunks] of batches) {
       for (const chunk of chunks) {
         if (chunk.kind === "text") state.appendText(key, chunk.text);
+        else if (chunk.kind === "tool") state.appendToolInput(key, chunk.text);
         else state.appendThinking(key, chunk.text);
       }
     }
