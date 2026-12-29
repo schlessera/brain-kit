@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
+import { offlineClaudeSandbox, privateTmp } from "./helpers/provider-history.ts";
 const ROOT = resolve(import.meta.dir, "..");
 const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
 
@@ -16,7 +16,8 @@ async function runProbe(scenario: string) {
   try {
     const child = Bun.spawn(
       [
-        ...OUTER_SANDBOX,
+        ...offlineClaudeSandbox(root),
+        ...privateTmp(root),
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),

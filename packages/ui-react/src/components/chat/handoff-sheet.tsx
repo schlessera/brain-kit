@@ -148,7 +148,7 @@ function RetryOnSend({
 }) {
   const root = useBrainUiRoot();
   const handoff = useHandoffStore((s) => s);
-  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const connected = useConnectionStore((s) => s.wsStatus === "connected" && !s.awaitingFirstFrame);
   const providers = useProviderStore((s) => s.available);
   const sourceBackendId = useChatStore((s) => s.backendIds[sourceSessionId]);
   const source = useChatStore((s) => s.buffers[sourceSessionId]);
@@ -156,7 +156,7 @@ function RetryOnSend({
   const sent = useRef(false);
 
   useEffect(() => {
-    if (sent.current) return;
+    if (!connected || sent.current || root.stores.connection.getState().awaitingFirstFrame) return;
     sent.current = true;
     const store = root.stores.handoff.getState();
     // Sent once per click: a remount while it is answered (or after) never sends it again (#5692).
@@ -200,7 +200,7 @@ function RetryOnSend({
       },
     });
     if (ok === false) store.setPhase({ kind: "uncertain" });
-  }, [root, handoffId, retry, send, sourceSessionId]);
+  }, [root, handoffId, retry, send, sourceSessionId, connected]);
 
   // An unacknowledged send turns uncertain when the socket drops or the ack never comes.
   const phase = handoff.phase;
@@ -295,7 +295,7 @@ function HandoffReview({
   const toRef = useRef<HTMLSelectElement>(null);
 
   const handoff = useHandoffStore((s) => s);
-  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const connected = useConnectionStore((s) => s.wsStatus === "connected" && !s.awaitingFirstFrame);
   const providers = useProviderStore((s) => s.available);
   const backends = useProviderStore((s) => s.backends);
   const pinnedId = useProviderStore((s) => s.pinnedId);
@@ -374,7 +374,8 @@ function HandoffReview({
   const historySettled = useChatStore((s) => s.historySettles[sourceSessionId] ?? 0);
   const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
   const [settlesAtOpen] = useState(() => initialSettlesProp ?? historySettled);
-  const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
+  const earlier = source?.historyPage;
+  const ready = !earlier && !replaying && (!awaitHistory || historySettled > settlesAtOpen);
   const lateAfterTyping = useRef(false);
   // Read at the moment a late replay lands, without restarting the history wait on every keystroke.
   const typed = useRef(false);
@@ -394,10 +395,16 @@ function HandoffReview({
       setSnapshot(take(source));
       return;
     }
+    // A known partial chat has its own deadline and retry. The fallback
+    // for missing history must never silently omit its earlier attachments.
+    if (earlier) {
+      setHistoryError(false);
+      return;
+    }
     if (historyError) return;
     const timer = setTimeout(() => setHistoryError(true), HISTORY_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [source, snapshot, historyError, ready, awaitHistory, runState, reviewing, take]);
+  }, [source, snapshot, historyError, earlier, ready, reviewing, take]);
 
   function checkReference(path: string) {
     const clean = path.trim().replace(/^\.?\/+/, "");
@@ -569,10 +576,10 @@ function HandoffReview({
   }
 
   // --- New content during review (§3).
-  const settledNow = source ? take(source).messages.length : 0;
+  const settledNow = ready && source ? take(source).messages.length : 0;
   const newSince = snapshot ? Math.max(0, settledNow - snapshot.messages.length) : 0;
   function refreshDraft() {
-    if (!source) return;
+    if (!ready || !source) return;
     stopSummary();
     setSnapshot(take(source));
   }
@@ -592,8 +599,8 @@ function HandoffReview({
   // one's ask included: its originals are already the source's, and a running state that is only a reconnect's
   // first frame must not hide them. Nothing is listed mid-replay.
   const sourceFiles = useMemo(
-    () => (snapshot && !replaying && source ? sourceAttachments(source.messages) : []),
-    [snapshot, replaying, source],
+    () => (snapshot && ready && source ? sourceAttachments(source.messages) : []),
+    [snapshot, ready, source],
   );
   // A Retry-on's own originals always go with the message they belong to (#5692); they are not offered to uncheck.
   const attachable = (attachmentsSupported === true ? sourceFiles : []).filter(
@@ -604,7 +611,7 @@ function HandoffReview({
   // Nor before the snapshot lists them: a source still replaying would send none the owner reviewed. A history that
   // never arrives is written by hand, as before (#5708).
   const awaitingSource =
-    attachmentsSupported !== false && (replaying || (!snapshot && !historyError));
+    attachmentsSupported !== false && (replaying || !!earlier || (!snapshot && !historyError));
   const carried = attachable.filter((file) => !unchecked.includes(file.fileId));
   const left = attachable.filter((file) => unchecked.includes(file.fileId));
   const readable = references.filter((r) => r.state === "readable");
@@ -633,7 +640,7 @@ function HandoffReview({
                     : undefined));
 
   function start() {
-    if (why || busy || !destination) return;
+    if (why || busy || !destination || root.stores.connection.getState().awaitingFirstFrame) return;
     const store = root.stores.handoff.getState();
     stopSummary();
     const requestId = crypto.randomUUID();
@@ -701,16 +708,19 @@ function HandoffReview({
     root.stores.handoff.getState().close();
   }
 
-  const draftLabel =
-    historyError && !snapshot
-      ? "Couldn't load this chat's history. Write the handoff yourself."
-      : draft.state === "running"
-        ? `Drafting a summary with ${sourceName} · spends`
-        : origin === "model"
-          ? `summarized by ${sourceName} · ${draft.costUsd !== undefined ? `$${draft.costUsd.toFixed(2)}` : "cost unknown"}`
-          : origin === "user"
-            ? "your text"
-            : `drafted from the last ${HANDOFF_DRAFT_MESSAGES} messages · no model`;
+  function draftLabel() {
+    if (earlier?.status === "failed") return "Couldn't load earlier messages.";
+    if (earlier) return "Loading earlier messages…";
+    if (historyError && !snapshot)
+      return "Couldn't load this chat's history. Write the handoff yourself.";
+    if (draft.state === "running") return `Drafting a summary with ${sourceName} · spends`;
+    if (origin === "model")
+      return `summarized by ${sourceName} · ${draft.costUsd !== undefined ? `$${draft.costUsd.toFixed(2)}` : "cost unknown"}`;
+    if (origin === "user") return "your text";
+    return snapshot
+      ? `drafted from the last ${HANDOFF_DRAFT_MESSAGES} messages · no model`
+      : "Loading this chat…";
+  }
   const draftNote =
     draft.state === "failed" && draft.message && origin !== "model"
       ? `No summary: ${draft.message}`
@@ -795,8 +805,23 @@ function HandoffReview({
             aria-live="polite"
           >
             <span className={cn("font-mono", draft.state === "running" && "animate-pulse")}>
-              {draftLabel}
+              {draftLabel()}
             </span>
+            {earlier?.status === "failed" ? (
+              <TextButton
+                tone="link"
+                label="Retry earlier messages"
+                disabled={!connected || busy || replaying || activeSessionId !== sourceSessionId}
+                onClick={() =>
+                  send({
+                    type: "session_resume",
+                    sessionId: sourceSessionId,
+                    beforeIndex: earlier.startIndex,
+                    limit: 100,
+                  })
+                }
+              />
+            ) : null}
             {draft.state === "running" ? (
               <TextButton tone="link" label="Stop" style={{ minWidth: 44 }} onClick={stopSummary} />
             ) : null}
@@ -1007,8 +1032,10 @@ function HandoffReview({
           <Label text="Not carried over" />
           <ul className="list-inside list-disc text-xs text-muted-foreground">
             <li>
-              the rest of this chat ({snapshot?.messages.length ?? 0}{" "}
-              {(snapshot?.messages.length ?? 0) === 1 ? "message" : "messages"})
+              the rest of this chat
+              {snapshot
+                ? ` (${snapshot.messages.length} ${snapshot.messages.length === 1 ? "message" : "messages"})`
+                : null}
             </li>
             {snapshot && snapshot.pendingApprovals > 0 ? (
               <li className="text-destructive">

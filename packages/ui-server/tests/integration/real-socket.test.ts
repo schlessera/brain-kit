@@ -20,11 +20,13 @@ import { join } from "path";
 import { BrainUiClient, PROTOCOL_REV, type ServerMessage } from "@schlessera/brain-ui-sdk/client";
 
 import { createFixtureApp as createApp } from "../helpers/native-app-fixture.js";
+import { sendTo, EVERY_CONNECTION } from "../../src/ws/clients";
 import { createRecordingObservability } from "../../src/observability/index";
 import { testServerConfig } from "../helpers/test-config";
 import { createStaticBackendRegistry } from "../../src/agent/backend";
 import { makeFakeBackend } from "../helpers/fake-backend";
 import { until } from "../../../../tests/helpers/until";
+import { rawWebSocketPeer } from "../helpers/raw-websocket-peer";
 
 interface Running {
   server: ReturnType<typeof Bun.serve>;
@@ -232,4 +234,65 @@ describe("rev-3 negotiation end to end", () => {
       client.close();
     }
   });
+});
+
+// Observe the RFC 6455 header and actual payload, before any client transparently
+// inflates it. Both peers are admitted through the app's normal upgrade.
+test("stateless deflate negotiates per peer, by UTF-8 bytes, for direct sends and broadcasts", async () => {
+  const { server, app } = await start();
+  const clients = app.wsHost.clients;
+  const admitted = spyOn(clients, "add");
+  const peers = [rawWebSocketPeer(server.port!, true), rawWebSocketPeer(server.port!, false)];
+  try {
+    for (const [index, p] of peers.entries()) {
+      const headers = await p.upgrade();
+      expect(headers).toStartWith("http/1.1 101");
+      if (index === 0)
+        expect(headers).toMatch(
+          /sec-websocket-extensions: permessage-deflate;[^\r]*server_no_context_takeover/,
+        );
+      else expect(headers).not.toContain("permessage-deflate");
+      expect(JSON.parse((await p.take()).json).type).toBe("server_hello");
+      expect(JSON.parse((await p.take()).json).type).toBe("status");
+    }
+    const failures: unknown[] = [];
+    for (const status of [0, -1, "throw"])
+      clients.add(
+        {
+          send() {
+            throw Error("wrong adapter");
+          },
+          raw: {
+            send() {
+              if (status === "throw") throw Error("ended");
+              return status;
+            },
+          },
+        },
+        "other",
+      );
+    for (const size of [255, 256, 257, 60000]) {
+      const frame: ServerMessage = {
+        type: "session_history",
+        sessionId: "ithaca",
+        messages: [{ role: "user", content: "π".repeat(64), toolCalls: [] }],
+      };
+      frame.messages[0]!.content += "a".repeat(size - Buffer.byteLength(JSON.stringify(frame)));
+      for (const [client] of admitted.mock.calls.slice(0, 2)) sendTo(client, frame);
+      clients.broadcast(frame, EVERY_CONNECTION, { onSendError: (err) => failures.push(err) });
+      for (const [index, p] of peers.entries()) {
+        for (let i = 0; i < 2; i++) {
+          const wire = await p.take();
+          expect(wire.json).toBe(JSON.stringify(frame));
+          expect(wire.compressed).toBe(index === 0 && size >= 256);
+          if (wire.compressed) expect(wire.bytes).toBeLessThan(size);
+          else expect(wire.bytes).toBe(size);
+        }
+      }
+    }
+    expect(failures).toHaveLength(8);
+  } finally {
+    admitted.mockRestore();
+    for (const p of peers) p.socket.destroy();
+  }
 });

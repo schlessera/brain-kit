@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
-import { offlineIsolation } from "./helpers/provider-history";
+import { offlineClaudeSandbox, offlineIsolation, privateTmp } from "./helpers/provider-history";
 
 /** Every mount at or below /proc, with its options, in one process's view. */
 const procMounts = (mountinfo: string) =>
@@ -28,6 +28,10 @@ async function inside(sandbox: readonly string[], ...command: string[]) {
 for (const [name, sandbox] of [
   ["OUTER_SANDBOX", () => OUTER_SANDBOX],
   ["captureOffline's isolation", (scratch: string) => offlineIsolation(scratch)],
+  [
+    "the Claude CLI's sandbox with a private /tmp",
+    (scratch: string) => [...offlineClaudeSandbox(scratch), ...privateTmp(scratch)],
+  ],
 ] as const)
   test(`${name} adds no mount over /proc, and a nested sandbox gets a fresh one`, async () => {
     const scratch = mkdtempSync(join(tmpdir(), "odysseus-outer-sandbox-"));

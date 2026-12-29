@@ -17,6 +17,7 @@ import { outputSpeedBilling } from "../src/ws/session-run/billing";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const AUTHORIZATION = testAuthorization();
 
@@ -48,6 +49,7 @@ function setup(backend: AgentBackend, catalog: SessionCatalog) {
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog,
     observability: createRecordingObservability(),
@@ -467,6 +469,7 @@ test("a fast turn whose provider roster cannot be read is still accounted at the
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: broken as never,
     catalog,
     observability: createRecordingObservability(),
@@ -504,6 +507,7 @@ test("a failed stored-speed read on resume settles queued follow-ups and release
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: slow as never,
     catalog,
     observability: createRecordingObservability(),

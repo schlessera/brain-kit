@@ -28,7 +28,7 @@ export function AskUserRankExchangeCard(p: {
   answeredAt?: number;
   onSubmit?: (requestId: string, order: string[], unchanged: boolean) => void;
   onCancel: (requestId: string) => void;
-  onReask?: (text: string) => void;
+  onReask?: (text: string) => unknown;
 }) {
   const root = useBrainUiRoot();
   const singleKeys = useUIStore((state) => state.singleKeyShortcuts);
@@ -81,8 +81,8 @@ export function AskUserRankExchangeCard(p: {
       onSubmit={({ order, unchanged }) => {
         if (reopened) {
           // A reask is a new message: the reader continues in the composer.
+          if (p.onReask?.(rankReaskMessage(p.rank, order)) === false) return;
           document.querySelector<HTMLElement>("textarea[data-composer]")?.focus();
-          p.onReask?.(rankReaskMessage(p.rank, order));
           setReopened(false);
           // An answer: focus moves to its delivery status (#910, design §6).
         } else p.onSubmit?.(p.requestId, order, unchanged);

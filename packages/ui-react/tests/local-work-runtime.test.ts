@@ -2,22 +2,25 @@ import { expectReadingPositionSaved } from "./fixtures/reading-position-proof.ts
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { deflateSync } from "node:zlib";
 import { chromium, type Browser, type Page } from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
-import {
-  createRecordingObservability,
-  createStaticBackendRegistry,
-} from "@schlessera/brain-ui-server";
-import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
-import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
-import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
-import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import { chromePath } from "./fixtures/runtime-host";
+import {
+  type Host,
+  PASSWORD,
+  DRAFT,
+  SESSION,
+  SECOND_SESSION,
+  transcript,
+  startAccountHost,
+  stopHost,
+  signInToHost,
+  writeAccountAssets,
+} from "./fixtures/account-host";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
 // The work context kept on this device (#1014), end to end: the real app in
@@ -28,28 +31,9 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 // read, written or shown without holding its key; a snapshot resolves only
 // once its transaction has committed; and a write the browser refuses is
 // said, never shown as kept. Keyless: the backend is scripted.
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Local work runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING local work runtime proof: no Chrome; device-local drafts are unverified in a browser locally.",
-  );
+const executablePath = chromePath("local-work-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
-const PASSWORD = "the bow only Odysseus can string";
-const SESSION = "odysseus-ithaca";
-const SECOND_SESSION = "odysseus-pylos";
-const DRAFT = "Penelope weaves the shroud by day and unpicks it by night";
 let browser: Browser | undefined;
 let scratch: string | undefined;
 let brain = "";
@@ -57,124 +41,21 @@ let assets = "";
 let passwordHash = "";
 let port = 0;
 let origin = "";
-type Host = { app: Awaited<ReturnType<typeof createApp>>; server: ReturnType<typeof Bun.serve> };
 let host: Host | undefined;
 
-// A long conversation, so the transcript scrolls and its place means something.
-const transcript: SessionHistoryMessage[] = Array.from({ length: 24 }, (_, i) => ({
-  role: i % 2 === 0 ? "user" : "assistant",
-  content:
-    i % 2 === 0
-      ? `Question ${i / 2 + 1}: which harbour after Aeolus' island?`
-      : `Answer ${(i + 1) / 2}. ${"The winds were loosed from the bag, and the ships were driven back past every headland they had rounded. ".repeat(6)}`,
-  toolCalls: [],
-}));
-
-/** A 64×64 PNG, so the composer's decoder takes it (32px is its floor). */
-function png(rgb: [number, number, number]): Buffer {
-  const size = 64;
-  const crcTable = Array.from({ length: 256 }, (_, n) => {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    return c >>> 0;
-  });
-  const crc = (buf: Buffer) => {
-    let c = 0xffffffff;
-    for (const b of buf) c = crcTable[(c ^ b) & 0xff]! ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const chunk = (type: string, data: Buffer) => {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length);
-    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    const sum = Buffer.alloc(4);
-    sum.writeUInt32BE(crc(body));
-    return Buffer.concat([len, body, sum]);
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(size, 0);
-  header.writeUInt32BE(size, 4);
-  header[8] = 8;
-  header[9] = 2;
-  const rows = Buffer.alloc((size * 3 + 1) * size);
-  for (let y = 0; y < size; y++)
-    for (let x = 0; x < size; x++) rows.set(rgb, y * (size * 3 + 1) + 1 + x * 3);
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", header),
-    chunk("IDAT", deflateSync(rows)),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-const SHROUD = png([200, 180, 120]);
-
-/** One host: its own UI database, so its own account partition key. */
-async function startHost(db: string): Promise<Host> {
-  const backend: AgentBackend = {
-    id: "local-scripted",
-    capabilities: {
-      resume: true,
-      permissions: false,
-      thinking: false,
-      attachments: true,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
-    listProfiles: () => [{ id: "local-scripted", label: "Local fixture" }],
-    listSessions: async () =>
-      [SESSION, SECOND_SESSION].map((id) => ({
-        id,
-        title: id === SESSION ? "Winds of Aeolus" : "The harbour at Pylos",
-        createdAt: 1,
-        lastActiveAt: Date.now(),
-        totalCostUsd: 0,
-        numTurns: 12,
-      })),
-    getHistory: async () => structuredClone(transcript),
-    async startTurn({ bridge, sessionId }) {
-      bridge.emit({ type: "session_info", sessionId: sessionId ?? SESSION, isNew: false });
-      bridge.emit({
-        type: "result",
-        sessionId: sessionId ?? SESSION,
-        outcome: "success",
-        durationMs: 0,
-        numTurns: 1,
-        isError: false,
-      });
-    },
-  };
-  const app = await createApp({
-    config: testServerConfig(
-      { brain, db: resolve(scratch!, db) },
-      {
-        AUTH_MODE: "password",
-        BRAIN_UI_PASSWORD_HASH: passwordHash,
-        COOKIE_SECRET: "odysseus-local-work-cookie-secret-0123456789",
-      },
-    ),
-    staticRoot: assets,
-    registry: createStaticBackendRegistry([backend], backend.id),
-    observability: createRecordingObservability(),
-    turnTimeoutMs: 60_000,
-  });
-  // The same port every time: one origin, so one IndexedDB, as one browser sees one host replaced by another.
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
+async function startHost(db: string) {
+  const next = await startAccountHost({
+    brain,
+    assets,
+    db: resolve(scratch!, db),
     port,
-    fetch: app.fetch,
-    websocket: app.websocket,
+    passwordHash,
+    cookieSecret: "odysseus-local-work-cookie-secret-0123456789",
+    sessions: [SESSION, SECOND_SESSION],
   });
-  port = server.port!;
+  port = next.server.port!;
   origin = `http://127.0.0.1:${port}`;
-  return { app, server };
-}
-async function stopHost(h: Host | undefined) {
-  if (!h) return;
-  h.server.stop(true);
-  h.app.cancelActiveTurns();
-  await h.app.close();
+  return next;
 }
 
 const hook = runtimeHookPhases("local-work-runtime");
@@ -202,20 +83,7 @@ beforeAll(async () => {
   const [bundleOut, bundleErr, bundleCode] = await hook.child("client-build", bundle);
   if (bundleCode !== 0)
     throw new Error(`Local work client build failed (${bundleCode}): ${bundleOut}\n${bundleErr}`);
-  await writeFile(
-    resolve(assets, "index.html"),
-    '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
-  );
-  for (const [file, pkg] of [
-    ["kit.css", "ui-kit"],
-    ["app.css", "ui-react"],
-  ]) {
-    await writeFile(
-      resolve(assets, file!),
-      await readFile(resolve(repo, `packages/${pkg}/dist/styles.css`)),
-    );
-  }
-  await writeFile(resolve(scratch, "shroud.png"), SHROUD);
+  await writeAccountAssets(repo, assets, scratch);
   passwordHash = await Bun.password.hash(PASSWORD);
   host = await hook.phase("host-start", () => startHost("ithaca.db"));
   browser = await hook.phase("chrome-launch", () =>
@@ -230,9 +98,15 @@ beforeAll(async () => {
 
 afterAll(() =>
   hook.phase("cleanup", async () => {
-    await browser?.close();
-    await stopHost(host);
-    if (scratch) await rm(scratch, { recursive: true, force: true });
+    try {
+      await browser?.close();
+    } finally {
+      try {
+        await stopHost(host);
+      } finally {
+        if (scratch) await rm(scratch, { recursive: true, force: true });
+      }
+    }
   }),
 );
 
@@ -282,22 +156,7 @@ async function until(page: Page, predicate: string, timeout = 15_000) {
   );
 }
 
-/** Signs in from the page itself, so the browser keeps the cookie as it would after the login form. */
-async function signIn(page: Page) {
-  if (!page.url().startsWith(origin)) await page.goto(`${origin}/api/health`);
-  const status = await page.evaluate(
-    async (password) =>
-      (
-        await fetch("/api/auth/login", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ password }),
-        })
-      ).status,
-    PASSWORD,
-  );
-  expect(status).toBe(200);
-}
+const signIn = (page: Page) => signInToHost(page, origin);
 
 /** Booted, authenticated, connected, and the conversation replayed. */
 async function ready(page: Page) {
@@ -419,6 +278,8 @@ describe.skipIf(!executablePath)("device-local work context (#1014)", () => {
       await fixture(page, (f) => f.resume("odysseus-ithaca"));
       await ready(page);
 
+      // Save a row outside the initial eight. Restoration must widen the window.
+      await page.getByRole("button", { name: /16 hidden/ }).click();
       await fixture(page, (f) => f.scrollTo(900));
       await field(page).click();
       await field(page).fill(DRAFT);
@@ -453,6 +314,7 @@ describe.skipIf(!executablePath)("device-local work context (#1014)", () => {
       expect(before.place, "the fixture measures an actual visible message shell").not.toBeNull();
       await expectReadingPositionSaved(page, before.place, SESSION, "root:odysseus-local");
       expect(Number(before.place.anchor)).toBeGreaterThan(0);
+      expect(Number(before.place.anchor)).toBeLessThan(16);
       expect(before.place.scrollTop).toBeGreaterThan(0);
 
       await page.reload();

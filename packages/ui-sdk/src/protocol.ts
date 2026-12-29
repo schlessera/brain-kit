@@ -210,6 +210,9 @@ export const FOLLOW_UP_EDIT_HOLD_MS = 120_000;
  */
 export const ACTIVITY_COMPUTE_CAPABILITY = "activityCompute";
 
+/** `client_hello` opt-in to budget coverage naming hosted compute, independent of Activity (#3349). */
+export const BUDGET_COMPUTE_CAPABILITY = "budgetCompute";
+
 /**
  * `server_hello` capability (additive, #4966): the host updates pending
  * Network taint approval cards in place under the same `toolUseId` with a new
@@ -1033,6 +1036,10 @@ export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt">;
 export interface DraftListResponse {
   /** Every live draft, newest change first; bounded by `maxDrafts`. */
   drafts: DraftSummary[];
+  /** With include=body, the full list count and whole records at the listed revisions. */
+  draftCount?: number;
+  bodies?: Draft[];
+  omittedDraftIds?: string[];
 }
 
 /** Body of `PUT /api/drafts/:draftId` (headers `If-Match`, `Idempotency-Key`). */
@@ -1394,7 +1401,16 @@ export interface ClientFollowUpMove {
   to: FollowUpPosition;
 }
 
+/** Optional transcript windows, independent of byte chunking (#6706). */
+export const HISTORY_PAGING_CAPABILITY = "historyPaging";
+
 export interface ClientSessionResume {
+  /** Opt in with a unique pageId and a size from 1 to 100. */
+  limit?: number;
+  pageId?: string;
+  /** Exclusive absolute end of an older page and the host's proof for the loaded suffix. */
+  beforeIndex?: number;
+  rangeDigest?: string;
   type: "session_resume";
   sessionId: string;
 }
@@ -1609,6 +1625,16 @@ export interface ServerHello {
 }
 
 export interface ServerSessionHistory extends SessionScoped {
+  /** Present on every frame of a negotiated page. Offsets count messages from zero. */
+  pageId?: string;
+  mode?: "replace" | "prepend";
+  startIndex?: number;
+  totalMessages?: number;
+  hasMore?: boolean;
+  /** Absolute offset of this transport chunk within the complete transcript. */
+  chunkIndex?: number;
+  /** Opaque proof for [startIndex, totalMessages), never proof of a prefix. */
+  rangeDigest?: string;
   type: "session_history";
   messages: SessionHistoryMessage[];
   /** Latest retained admission observation; replay is historical, not a new measurement. */
@@ -2718,6 +2744,20 @@ export interface JournalRecoveryStatus {
 }
 
 export interface SystemStatus {
+  /** Host owner only. Jobs and orphan reservations in slow reconciliation after repeated failures. */
+  computeRecovery?: {
+    unresolvedJobs: number;
+    firstCause: {
+      jobId: string;
+      at: number;
+      site: "budget" | "activity" | "host" | "publication" | "observation" | "visit";
+      /** The kind of failure, from a fixed set, else `unknown`. */
+      errorClass: string;
+      /** A system or SQLite code from a fixed set, or null. */
+      errorCode?: string | null;
+      message: string;
+    } | null;
+  };
   /** Journal I/O recovery refreshed at startup and by idle maintenance; only on authenticated status. */
   journalRecovery?: JournalRecoveryStatus;
   /** Native quarantine reported at server boot; only on authenticated status. */
@@ -4896,6 +4936,14 @@ export interface ClientActivitySubscribe {
   sessionId?: string;
   /** Required when `view` is "run". */
   runId?: string;
+  /** Session view only. Both default to true. */
+  includePayloads?: boolean;
+  includeLifecycleSubPhases?: boolean;
+  /** Index view only. Omit live child spans and events when true. */
+  rootsOnly?: boolean;
+  /** Index only. Include open runs' child spans, without span events.
+   *  rootsOnly takes precedence when both are true. */
+  spansOnly?: boolean;
 }
 
 export interface ClientActivityUnsubscribe {
@@ -5018,7 +5066,7 @@ export interface ServerActivitySnapshot {
   append?: boolean;
 }
 
-/** One committed change. Exactly one of `span`, `event`, `lifecycle` is present. */
+/** One committed change. Exactly one of `span`, `event`, `payloadSpanId`, `lifecycle` is present. */
 export interface ServerActivityDelta {
   lifecycle?: ActivityTurnLifecycle;
   type: "activity_delta";
@@ -5026,6 +5074,8 @@ export interface ServerActivityDelta {
   seq: number;
   span?: ActivitySpan;
   event?: ActivitySpanEvent;
+  /** A slim session omitted this span's tool payload. */
+  payloadSpanId?: string;
 }
 
 // ============================================================
@@ -5334,6 +5384,38 @@ export interface ActivityRunDetail {
   events?: ActivitySpanEvent[];
   highWaterSeq?: number;
   rollup?: ActivityRunRollup;
+}
+
+/** Optional non-payload detail on the run list. */
+export interface ActivityRunList {
+  live: ActivityRunSummary[];
+  history: ActivityRunSummary[];
+  lifecycles?: ActivityTurnLifecycle[];
+  details?: ActivityRunDetail[];
+  omittedRunIds?: string[];
+}
+
+/** Fields the session history mirror consumes from a batched detail. */
+export type ActivityRunSpans = Required<
+  Pick<ActivityRunDetail, "runId" | "spans" | "events" | "highWaterSeq" | "detailPruned">
+>;
+
+export type BootstrapSection =
+  | "sessions"
+  | "voiceProviders"
+  | "providers"
+  | "storage"
+  | "wikilinks"
+  | "drafts"
+  | "inbox"
+  | "digest"
+  | "attachments"
+  | "grants"
+  | "runs";
+
+/** Each body is decoded by the caller of the corresponding individual route. */
+export interface BootstrapResponse {
+  sections: Partial<Record<BootstrapSection, { status: number; body: unknown }>>;
 }
 
 export interface ActivityAggregate {

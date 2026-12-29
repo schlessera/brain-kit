@@ -13,6 +13,7 @@ export "." (./src/index.ts)
   type BrowserSession
   type BrowserSessionOptions
   type CheerioAPI
+  type ContentSignals
   ENV_VARS
   type EnvVarSpec
   type FeedItem
@@ -110,6 +111,13 @@ signatures (every public export and the types it is made of)
         lookup?: AddressLookup;
     }
   CheerioAPI re-exported from cheerio
+  ContentSignals (packages/scrape/src/politeness/robots.ts)
+    export interface ContentSignals {
+        readonly search?: "yes" | "no";
+        readonly "ai-input"?: "yes" | "no";
+        readonly "ai-train"?: "yes" | "no";
+        readonly [name: string]: "yes" | "no" | undefined;
+    }
   ENV_VARS (packages/scrape/src/config/env.ts)
     const ENV_VARS: readonly EnvVarSpec[];
   EnvVarSpec (packages/scrape/src/config/env.ts)
@@ -125,6 +133,7 @@ signatures (every public export and the types it is made of)
     export interface FetchOptions {
         proxy?: string;
         timeoutMs?: number;
+        followRedirects?: boolean;
         retries?: number;
         retryDelayMs?: number;
         headers?: Record<string, string>;
@@ -154,7 +163,7 @@ signatures (every public export and the types it is made of)
     export type JsonLdNode = Record<string, unknown>;
   NonPublicAddressError (packages/scrape/src/politeness/address.ts)
     export class NonPublicAddressError extends Error {
-        constructor(readonly url: string, reason?: string);
+        constructor(readonly url: string, reason?: string, options?: ErrorOptions);
     }
   PageRequest (packages/scrape/src/browser/session.ts)
     export interface PageRequest<T> {
@@ -218,6 +227,8 @@ signatures (every public export and the types it is made of)
     export interface RobotsRules {
         loaded: boolean;
         isAllowed(url: string, userAgent: string): boolean;
+        recognized?: boolean;
+        contentSignals?(url: string, userAgent: string): ContentSignals;
         crawlDelayMs(userAgent: string): number | undefined;
     }
   RunAdaptersOptions (packages/scrape/src/adapter/runner.ts)

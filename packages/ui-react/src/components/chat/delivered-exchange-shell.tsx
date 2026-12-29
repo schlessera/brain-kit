@@ -1,7 +1,9 @@
 import { useState, type ComponentType } from "react";
 import type { AskUserAnnotation, AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
+import { AskDraftOwner } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useChatStore, type AskUserExchange } from "../../stores/chat-store.js";
+import { currentAsk } from "../../lib/ask-exchanges.js";
+import { activeChat, useChatStore, type AskUserExchange } from "../../stores/chat-store.js";
 import { isRefusedAdmission, type AnswerPayload } from "../../lib/answer-delivery/types.js";
 import type { AskUserCard } from "./ask-user-card.js";
 import type { AskUserRankExchangeCard } from "./ask-user-rank-card.js";
@@ -25,7 +27,7 @@ export interface DeliveredExchangeProps {
     annotations?: Record<string, AskUserAnnotation>,
   ) => void;
   onAskUserCancel: (requestId: string) => void;
-  onAskUserReask?: (text: string) => void;
+  onAskUserReask?: (text: string) => unknown;
   onAskUserFormSubmit?: (
     requestId: string,
     answers: AskUserFormAnswers,
@@ -52,7 +54,13 @@ export function DeliveredExchangeShell({
 }: DeliveredExchangeProps & { cards: DeliveredExchangeCards; cardReady?: boolean }) {
   const root = useBrainUiRoot();
   const sessionId = useChatStore((s) => s.activeSessionId);
-  const delivery = useChatStore((s) => s.deliveries[exchange.requestId]);
+  const delivery = useChatStore((s) => {
+    const receipt = s.deliveries[exchange.requestId];
+    if (!receipt || receipt.sessionId !== s.activeSessionId) return undefined;
+    return currentAsk(activeChat(s), exchange.requestId).exchange === exchange
+      ? receipt
+      : undefined;
+  });
   const [endedDismissed, setEndedDismissed] = useState(false);
   const ended =
     exchange.terminal === true &&
@@ -188,7 +196,9 @@ export function DeliveredExchangeShell({
       data-ask-ended={ended ? "" : undefined}
       data-ask-awaiting={awaiting ? "" : undefined}
     >
-      {card}
+      <AskDraftOwner.Provider value={waiting && exchange.turnId && !ended ? exchange : null}>
+        {card}
+      </AskDraftOwner.Provider>
       {delivery ? (
         <AnswerDeliveryStatus
           delivery={delivery}

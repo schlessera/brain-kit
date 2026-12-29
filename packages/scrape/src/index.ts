@@ -24,7 +24,12 @@ export type { ScrapeClientOptions, FetchOptions, FetchedPage } from "./fetch/htt
 export { RateLimiter } from "./politeness/rate-limit.js";
 export type { RateLimiterOptions, RateLimiterClock } from "./politeness/rate-limit.js";
 export { RobotsCache, RobotsDisallowedError } from "./politeness/robots.js";
-export type { RobotsRules, RobotsCacheOptions, RobotsFetcher } from "./politeness/robots.js";
+export type {
+  ContentSignals,
+  RobotsRules,
+  RobotsCacheOptions,
+  RobotsFetcher,
+} from "./politeness/robots.js";
 export { NonPublicAddressError } from "./politeness/address.js";
 export type { AddressLookup, AddressPolicy, ResolvedAddress } from "./politeness/address.js";
 

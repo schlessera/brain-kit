@@ -1,3 +1,4 @@
+import { readBatch } from "./read-batch.js";
 import { Hono, type Context } from "hono";
 import { readBodyBytes } from "../middleware/body-limit.js";
 import {
@@ -162,7 +163,26 @@ export function createDraftRoutes(store: AwaitableDraftStore): Hono<AppEnv> {
     "/drafts",
     run(async (c, principalId) => {
       await store.settled?.();
-      return c.json(store.list(principalId));
+      const list = store.list(principalId);
+      if (c.req.query("include") !== "body") return c.json(list);
+      const revisions = new Map(list.drafts.map((draft) => [draft.draftId, draft.revision]));
+      const { values, omitted } = readBatch([...revisions.keys()], (draftId) => {
+        try {
+          const body = store.get(principalId, draftId);
+          return body.revision === revisions.get(draftId) ? body : undefined;
+        } catch (error) {
+          if (error instanceof DraftAuthError) throw error;
+          // Deleted, replaced or unavailable during the read. The summary
+          // remains authoritative for the instant at which it was listed.
+          return;
+        }
+      });
+      return c.json({
+        ...list,
+        bodies: values,
+        omittedDraftIds: omitted,
+        draftCount: list.drafts.length,
+      });
     }),
   );
 

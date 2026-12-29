@@ -16,10 +16,11 @@ import { WsHost } from "../src/ws/host";
 import { CONVERSATION_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { ConversationHost } from "../src/ws/conversation";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE, type FakeLiveSession } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -66,18 +67,12 @@ function setup(
         turns.push({ req, sessionId, answer: resolve, fail: reject }),
       );
       req.bridge.emit({ type: "text_delta", text });
-      req.bridge.emit({
-        type: "result",
-        sessionId,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
     },
   });
   if (options.listProfiles) backend.listProfiles = options.listProfiles;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     ...(options.authorized ? { isPrincipalAuthorized: () => true } : {}),
@@ -263,7 +258,9 @@ describe("semantic commit is the only admission", () => {
     const conversation = await client.open();
     await client.speak(conversation, "u1", "Draft the night-watch rota for the palace");
     conversation.session.emit({ kind: "work_requested", handle: "native-1", utteranceId: "u1" });
+    // A native request must not queue or start work before the client commits.
     await settle();
+    expect(client.frames("conversation_work")).toHaveLength(0);
     expect(s.turns).toHaveLength(0);
 
     client.commit(conversation, "u1", "r1", "Draft the night-watch rota for the palace");
@@ -310,6 +307,7 @@ describe("semantic commit is the only admission", () => {
     client.commit(conversation, "u-echo", "r-echo", "no, stop");
     await until(() => client.receipts("r-echo").length > 0);
     expect(client.last("r-echo")).toMatchObject({ state: "refused", delivery: "discarded" });
+    // A refused echo must not reach the backend.
     await settle();
     expect(s.turns).toHaveLength(0);
   });
@@ -321,6 +319,7 @@ describe("semantic commit is the only admission", () => {
     client.commit(conversation, "u-unheard", "r-unheard", "Sail for Pylos");
     await until(() => client.receipts("r-unheard").length > 0);
     expect(client.last("r-unheard").state).toBe("refused");
+    // An unheard utterance must not start a turn after refusal.
     await settle();
     expect(s.turns).toHaveLength(0);
   });
@@ -342,6 +341,7 @@ describe("pending work and continued input", () => {
     await until(() => client.receipts("r2").length > 0);
     const admitted = Date.now();
     expect(client.last("r2").state).toBe("queued");
+    // The queued request must not start while the first answer is held.
     await settle();
     expect(s.turns).toHaveLength(1);
 
@@ -383,6 +383,7 @@ describe("pending work and continued input", () => {
     client.commit(conversation, "u1", "r1", "Who is at the gate?");
     client.commit(conversation, "u2", "r2", "Is it the beggar again?");
     await until(() => s.turns.length >= 1);
+    // The second prompt must not run ahead of the first answer.
     await settle();
     expect(s.turns.map((turn) => turn.req.prompt)).toEqual(["Who is at the gate?"]);
     s.turns[0]!.answer("A beggar.");
@@ -417,6 +418,7 @@ describe("pending work and continued input", () => {
     await until(() => s.turns.length === 1);
     client.commit(conversation, "u1", "r1", "Weigh the grain for the feast");
     await until(() => client.receipts("r1").length >= 3);
+    // Replaying the commit must not launch another turn.
     await settle();
     expect(s.turns).toHaveLength(1);
   });
@@ -436,6 +438,7 @@ describe("no stale result is published", () => {
     await until(() => s.turns[0]!.req.signal.aborted);
     s.turns[0]!.answer("The shroud is half woven.");
     await until(() => client.last("r1").state !== "running");
+    // A late answer must not undo cancellation or reach the provider.
     await settle();
     expect(client.last("r1")).toMatchObject({ state: "cancelled", delivery: "discarded" });
     expect(conversation.session.returned).toEqual([]);
@@ -454,10 +457,11 @@ describe("no stale result is published", () => {
       handle: "native-1",
       reason: "interrupted",
     });
-    await settle();
+    await until(() => client.last("r1").delivery === "discarded");
 
     s.turns[0]!.answer("The bow hangs in the storeroom.");
     await until(() => client.last("r1").state === "completed");
+    // The withdrawn handle must not receive the completed result.
     await settle();
     expect(conversation.session.returned).toEqual([]);
     // The host outcome survives the discarded narration.
@@ -490,6 +494,7 @@ describe("no stale result is published", () => {
 
     s.turns[0]!.answer("Mentor has a ship ready at dawn.");
     await until(() => client.last("r1").state === "completed");
+    // Neither epoch may receive the old result or resubmit the turn.
     await settle();
     expect(first.session.returned).toEqual([]);
     expect(second.session.returned).toEqual([]);
@@ -515,6 +520,7 @@ describe("no stale result is published", () => {
     client.commit(first, "u1", "r-stale", "Ready the boat");
     await until(() => client.receipts("r-stale").length > 0);
     expect(client.last("r-stale").state).toBe("refused");
+    // Stale audio and commits must not reach the replacement epoch.
     await settle();
     expect(second.session.audio).toEqual([]);
     expect(s.turns).toHaveLength(0);
@@ -537,6 +543,7 @@ describe("no stale result is published", () => {
     s.turns[0]!.answer("The gates are barred.");
     // The submitted turn finishes as an ordinary chat turn.
     await until(() => client.frames("result").length === 1);
+    // Stopping must prevent queued work, narration and late receipts.
     await settle();
     expect(s.turns).toHaveLength(1);
     expect(conversation.session.returned).toEqual([]);
@@ -556,6 +563,7 @@ describe("every exit settles, and nothing outgrows its bound", () => {
     await until(() => s.turns[0]!.req.signal.aborted);
     s.turns[0]!.answer("Forty jars.");
     await until(() => client.last("r1").state !== "running");
+    // A late answer after timeout must not be narrated.
     await settle();
     expect(conversation.session.returned).toEqual([]);
     expect(client.last("r1")).toMatchObject({
@@ -589,7 +597,7 @@ describe("every exit settles, and nothing outgrows its bound", () => {
     expect(client.last("r1").state).toBe("queued");
     failRouting!(new Error("Routing failed for the fixture"));
     await until(() => client.frames("error").length > 0);
-    await settle();
+    await until(() => client.last("r1").state === "error");
     expect(client.last("r1")).toMatchObject({ state: "error", delivery: "discarded" });
 
     await client.speak(conversation, "u2", "Then check the oars");
@@ -625,6 +633,7 @@ describe("every exit settles, and nothing outgrows its bound", () => {
       playback: "played",
       playedSamples: { start: 0, end: 4800 },
     });
+    // Stale playback must not change either output before resync.
     await settle();
     const third = await client.open({ conversationId: first.id });
     expect(third.opened.resync).toEqual({ work: 0, outputs: 2 });
@@ -664,6 +673,7 @@ describe("every exit settles, and nothing outgrows its bound", () => {
     client.commit(conversation, "u-over", "r-over", "Count one more");
     await until(() => client.receipts("r-over").length > 0);
     expect(client.last("r-over")).toMatchObject({ state: "refused", delivery: "discarded" });
+    // Refusal at capacity must not let an extra turn run.
     await settle();
     expect(s.turns).toHaveLength(64);
   }, 20_000);
@@ -709,6 +719,7 @@ describe("second review pass: identity, resync and retry", () => {
       state: "refused",
       reason: "That request id was already used in this conversation.",
     });
+    // Reusing an evicted request ID must not run the work again.
     await settle();
     expect(s.turns).toHaveLength(64 + 1);
   }, 60_000);
@@ -737,7 +748,7 @@ describe("second review pass: identity, resync and retry", () => {
     const resumed = { id: first.id, epoch: 2, session: s.live.sessions.at(-1)! };
     await client.speak(resumed, "u-over", "One more character");
     client.commit(resumed, "u-over", "r-over", "ἀ".repeat(8_001));
-    await settle();
+    await until(() => client.frames("error").at(-1)?.code === "PARSE_ERROR");
     expect(client.frames("error").at(-1)?.code).toBe("PARSE_ERROR");
     expect(s.turns).toHaveLength(12);
   }, 20_000);
@@ -758,6 +769,12 @@ describe("second review pass: identity, resync and retry", () => {
         origin: "user",
       });
     }
+    await until(
+      () =>
+        client.frames("conversation_event").filter((f) => f.event.kind === "input_fragment")
+          .length >= 9,
+    );
+    // Exceeding the review bound must not close capture.
     await settle();
     expect(client.frames("conversation_closed")).toEqual([]);
     expect(
@@ -794,6 +811,7 @@ describe("second review pass: identity, resync and retry", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -877,6 +895,7 @@ describe("third review pass: failure, metering and teardown", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -935,7 +954,7 @@ describe("third review pass: failure, metering and teardown", () => {
     await until(() =>
       frames("conversation_work").some((f) => f.state !== "queued" && f.state !== "running"),
     );
-    await settle();
+    await until(() => live.sessions[0]!.returned.length > 0);
     const last = frames("conversation_work").at(-1);
     expect(last).toMatchObject({
       state: "error",
@@ -961,7 +980,7 @@ describe("third review pass: failure, metering and teardown", () => {
     client.send(chunk(1));
     // Chunk 2 never arrives (metered away on a congested connection).
     client.send(chunk(3));
-    await settle();
+    await until(() => client.frames("conversation_closed").length > 0);
     expect(conversation.session.audio.map((a) => a.sequence)).toEqual([0, 1]);
     expect(client.frames("conversation_closed")[0]).toMatchObject({ reason: "correlation" });
   });
@@ -972,7 +991,7 @@ describe("third review pass: failure, metering and teardown", () => {
     const conversation = await client.open();
     expect(conversation.session.closed).toBe(false);
     await s.host.close();
-    await settle();
+    await until(() => conversation.session.closed);
     expect(conversation.session.closed).toBe(true);
     expect(conversation.session.options.signal.aborted).toBe(true);
   });
@@ -997,7 +1016,7 @@ describe("fourth review pass: identities outlive retention", () => {
       rate: 16_000,
       pcm: SILENCE,
     });
-    await settle();
+    await until(() => client.frames("conversation_closed").length > 0);
     expect(client.frames("conversation_closed")).toEqual([
       expect.objectContaining({ reason: "backpressure" }),
     ]);
@@ -1025,7 +1044,7 @@ describe("fourth review pass: identities outlive retention", () => {
       rate: 16_000,
       pcm: SILENCE,
     });
-    await settle();
+    await until(() => client.frames("conversation_closed").length > 0);
     expect(client.frames("conversation_closed")[0]).toMatchObject({ reason: "correlation" });
     expect(s.turns).toHaveLength(16 + 1);
   }, 20_000);
@@ -1042,7 +1061,7 @@ describe("fourth review pass: identities outlive retention", () => {
     expect(conversation.session.returned.map(({ ref }) => ref.nativeHandle)).toEqual([undefined]);
 
     conversation.session.emit({ kind: "work_requested", handle: "native-late", utteranceId: "u1" });
-    await settle();
+    await until(() => conversation.session.returned.length >= 2);
     expect(conversation.session.returned[1]).toEqual({
       ref: { ...conversation.session.returned[0]!.ref, nativeHandle: "native-late" },
       result: { outcome: "completed", facts: "At dawn.", delivery: "when-idle" },
@@ -1059,6 +1078,7 @@ describe("fourth review pass: identities outlive retention", () => {
     s.turns[0]!.answer("It is.");
     await until(() => client.last("r1").delivery === "returned");
     conversation.session.emit({ kind: "work_requested", handle: "native-next" });
+    // An unkeyed request must not replay the previous result.
     await settle();
     expect(conversation.session.returned).toHaveLength(1);
     // An unkeyed advisory never borrows the next commit either.
@@ -1087,6 +1107,8 @@ describe("fifth review pass: cancellation and follow-up boundaries", () => {
     client.send({ type: "cancel", sessionId: "sess-ithaca-1" });
     await until(() => s.turns[0]!.req.signal.aborted);
     s.turns[0]!.answer("Too late.");
+    await until(() => client.last("r2").state === "cancelled");
+    // The cancelled backlog must not start after the late answer.
     await settle();
     expect(client.last("r2")).toMatchObject({ state: "cancelled", reason: "Cancelled by user" });
     expect(s.turns).toHaveLength(1);
@@ -1111,17 +1133,11 @@ describe("fifth review pass: cancellation and follow-up boundaries", () => {
         });
         const text = await new Promise<string>((resolve) => turns.push({ req, answer: resolve }));
         req.bridge.emit({ type: "text_delta", text });
-        req.bridge.emit({
-          type: "result",
-          sessionId: "sess-hall",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        req.bridge.emit(resultFrame("sess-hall", { costUsd: undefined }));
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -1181,6 +1197,7 @@ describe("fifth review pass: cancellation and follow-up boundaries", () => {
     await until(() => turns.length === 1);
 
     send({ type: "chat_message", text: "typed aside", sessionId: "sess-hall" });
+    // The typed aside must not join the running voice turn.
     await settle();
     expect(followUps).toEqual([]);
     turns[0]!.answer("Eurycleia keeps them.");
@@ -1206,6 +1223,8 @@ describe("sixth review pass: cancellation without a session id, metering", () =>
 
     s.host.coordinator.cancelAll("Server shutting down");
     s.turns[0]!.answer("Lowered.");
+    await until(() => client.last("r2").state === "cancelled");
+    // The shutdown must not let the queued request start.
     await settle();
     expect(client.last("r2")).toMatchObject({
       state: "cancelled",
@@ -1229,7 +1248,11 @@ describe("sixth review pass: cancellation without a session id, metering", () =>
         pcm: SILENCE,
       });
     }
-    await settle();
+    await until(
+      () =>
+        client.frames("error").some((f) => f.code === "RATE_LIMITED") &&
+        client.frames("conversation_closed").length > 0,
+    );
     expect(client.frames("error").some((f) => f.code === "RATE_LIMITED")).toBe(true);
     expect(client.frames("conversation_closed")[0]).toMatchObject({ reason: "backpressure" });
   });
@@ -1243,7 +1266,9 @@ describe("seventh review pass: extra native requests and shutdown during routing
     await client.speak(conversation, "u1", "Who mends the sails?");
     conversation.session.emit({ kind: "work_requested", handle: "native-1", utteranceId: "u1" });
     conversation.session.emit({ kind: "work_requested", handle: "native-2", utteranceId: "u1" });
+    // Neither native handle may queue work before the commit.
     await settle();
+    expect(client.frames("conversation_work")).toHaveLength(0);
     client.commit(conversation, "u1", "r1", "Who mends the sails?");
     await until(() => s.turns.length === 1);
     for (let i = 3; i < 3 + CONVERSATION_LIMITS.maxPendingNativeRequests + 1; i++) {
@@ -1253,6 +1278,7 @@ describe("seventh review pass: extra native requests and shutdown during routing
         utteranceId: "u1",
       });
     }
+    // Dropped handles must not fill the pending queue and close capture.
     await settle();
     expect(client.frames("conversation_closed")).toEqual([]);
     s.turns[0]!.answer("Mentor's crew.");
@@ -1283,7 +1309,7 @@ describe("seventh review pass: extra native requests and shutdown during routing
     expect(client.last("r1").state).toBe("queued");
 
     s.host.coordinator.cancelAll("Server shutting down");
-    await settle();
+    await until(() => client.last("r1").state === "cancelled");
     expect(client.last("r1")).toMatchObject({ state: "cancelled" });
     releaseRouting!();
   });
@@ -1339,6 +1365,7 @@ describe("correlation across conversations and scopes", () => {
       sequence: 0,
       text: "stale",
     });
+    // An event from an old epoch must not reach the client.
     await settle();
     expect(client.frames("conversation_event").length).toBe(seen);
 
@@ -1385,17 +1412,11 @@ describe("permission authority stays with the host", () => {
           toolName: "Write",
           input: { path: "notes/bow.md" },
         });
-        req.bridge.emit({
-          type: "result",
-          sessionId: "sess-hall",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        req.bridge.emit(resultFrame("sess-hall", { costUsd: undefined }));
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -1459,6 +1480,7 @@ describe("permission authority stays with the host", () => {
       certainty: "unknown",
       origin: "user",
     });
+    // Spoken approval must not decide the pending permission.
     await settle();
     expect(decided).toBeNull();
     expect(host.coordinator.pendingApprovals.has("tool-bow")).toBe(true);
@@ -1486,6 +1508,7 @@ describe("permission authority stays with the host", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -1569,7 +1592,7 @@ test("a resumable pause closes capture but retains the conversation for an expli
   client.send({ type: "conversation_stop", conversationId: conversation.id, resumable: true });
   await until(() => client.frames("conversation_closed").length === 1);
   client.send({ type: "conversation_start", conversationId: conversation.id });
-  await settle();
+  await until(() => client.frames("conversation_opened").length >= 2, "second conversation_opened");
   expect(
     client.frames("conversation_opened"),
     "pause retains the identity instead of reporting CONVERSATION_UNKNOWN",
@@ -1870,6 +1893,7 @@ for (const ending of ["withdraw", "cancel", "replace", "revoke"] as const)
     if (ending === "revoke") await client.close();
     s.turns[0]!.answer("The note was found.");
     await until(() => s.host.coordinator.running.size === 0);
+    // Late work must not be narrated or run again.
     await settle();
     expect(c.session.returned).toHaveLength(0);
     expect(s.turns).toHaveLength(1);
@@ -2423,6 +2447,7 @@ test("a connection leaving while catalog validation waits cannot open a live pro
   await until(() => entered);
   client.close();
   release();
+  // Released validation must not open a session after disconnect.
   await settle();
   expect(s.live.sessions, "CLOSED_CONNECTION_CANNOT_FINISH_CHAT_VALIDATION").toHaveLength(0);
 });
@@ -2456,6 +2481,7 @@ test("principal revocation while known-chat validation waits cannot open a live 
   await until(() => entered);
   await s.host.revokePrincipals([testPrincipal().id], 1008, "Odysseus access was revoked");
   release();
+  // Released validation must not open a session after revocation.
   await settle();
   expect(s.live.sessions, "REVOKED_PRINCIPAL_CANNOT_FINISH_CHAT_VALIDATION").toHaveLength(0);
   expect(client.frames("conversation_opened")).toHaveLength(0);
@@ -2478,6 +2504,7 @@ test("host shutdown while catalog validation waits cannot open a late live provi
   await until(() => entered);
   s.host.close();
   release();
+  // Released validation must not open a session during shutdown.
   await settle();
   expect(s.live.sessions, "HOST_SHUTDOWN_FENCES_PENDING_CHAT_VALIDATION").toHaveLength(0);
   expect(client.frames("conversation_opened")).toHaveLength(0);
@@ -2580,7 +2607,7 @@ test("a history failure retires the late host opening before explicit retry", as
     releaseOpen();
     await until(() => client.frames("conversation_opened").length === 1);
     socket!.deliver(client.frames("conversation_opened")[0]);
-    await settle();
+    await until(() => s.live.sessions[0]!.closed);
     const closedBeforeRetry = s.live.sessions[0]!.closed;
     root.connection.conversation.enter();
     root.connection.conversation.start();
@@ -2690,7 +2717,7 @@ test("a host rejection of the retired chat unblocks explicit new conversation", 
       .frames("error")
       .find((f) => f.code === "SESSION_NOT_FOUND" && f.requestId);
     socket!.deliver(rejection);
-    await settle();
+    await until(() => sent.filter((f) => f.type === "conversation_start").length >= 2);
     console.log(
       "HOST_RETIRED_REJECTION_EVIDENCE",
       JSON.stringify({
@@ -2706,6 +2733,7 @@ test("a host rejection of the retired chat unblocks explicit new conversation", 
       "ACTUAL_RETIRED_HOST_REJECTION_MUST_RELEASE_NEW_ENTRY",
     ).toHaveLength(2);
     await until(() => s.live.sessions.length === 1);
+    await until(() => client.frames("conversation_opened").length > 0);
     socket!.deliver(client.frames("conversation_opened")[0]);
     expect(root.connection.conversation.state.getState().active).toBe(true);
     expect(root.connection.conversation.state.getState().disclosureOpen).toBe(false);
@@ -2732,6 +2760,7 @@ test("a drained storage failure cannot close a replacement epoch for the same ow
   const second = await client.open({ conversationId: first.id });
   expect(second.epoch).toBe(2);
   finish("Earlier storage drain completed.");
+  // Finishing the old drain must not close the replacement epoch.
   await settle();
   expect(
     client.frames("conversation_closed").filter((f) => f.epoch === second.epoch),
@@ -2934,6 +2963,7 @@ test("connection teardown during canonical startup read fences a stale snapshot 
   await until(() => entered);
   client.close();
   release();
+  // The released snapshot must not open a provider or dispatch work.
   await settle();
   expect(s.live.sessions, "STALE_CANONICAL_SNAPSHOT_NEVER_REACHES_PROVIDER").toHaveLength(0);
   expect(s.turns).toHaveLength(0);
@@ -3173,7 +3203,8 @@ for (const pending of ["running", "failed"] as const)
     s.turns[0]!.answer("First typed answer.");
     await until(() => !s.host.coordinator.isTurnActive());
     const c = await client.open({ sessionId });
-    for (let i = 0; i < 60; i++)
+    const replyCount = 60;
+    for (let i = 0; i < replyCount; i++)
       c.session.emit({
         kind: "output_transcript",
         outputId: `mixed-voice-${i}`,
@@ -3183,7 +3214,11 @@ for (const pending of ["running", "failed"] as const)
             ? "The mast is ready."
             : `Earlier spoken reply ${i}. ${"Ithaca harbour notes. ".repeat(25)}`,
       });
-    await settle();
+    await until(() =>
+      client
+        .frames("conversation_event")
+        .some((f) => f.event.outputId === `mixed-voice-${replyCount - 1}`),
+    );
     client.send({ type: "chat_message", sessionId, text: "NEWEST unanswered typed question?" });
     await until(() => s.turns.length === 2);
     native.push({ role: "user", content: "NEWEST unanswered typed question?", toolCalls: [] });
@@ -3202,7 +3237,7 @@ for (const pending of ["running", "failed"] as const)
         content: "Final native failure explanation.",
         toolCalls: [],
       });
-      await settle();
+      await until(() => client.frames("result").some((f) => f.isError));
     }
     await s.host.historySettled();
     const env = (await readLiveHistory(s.host, testPrincipal().id, { sessionId }, () => true))!;
@@ -3301,7 +3336,7 @@ for (const outcome of ["failed", "empty-completed"] as const)
       reasons: expect.arrayContaining(["source_unavailable"]),
     });
     client.send({ type: "conversation_stop", conversationId: c.id });
-    await settle();
+    await until(() => c.session.closed);
     client.send({
       type: "conversation_start",
       sessionId,
@@ -3355,7 +3390,7 @@ test("carrier classification survives bounded journal page eviction", async () =
   );
   expect(initial!.items.some((i) => "text" in i && i.text === carrier)).toBe(false);
   client.send({ type: "conversation_stop", conversationId: c.id });
-  await settle();
+  await until(() => c.session.closed);
   const native: any[] = [{ role: "user", content: carrier, toolCalls: [] }];
   s.backend.getHistory = async () => native;
   for (let k = 0; k < 3; k++) {
@@ -3370,7 +3405,7 @@ test("carrier classification survives bounded journal page eviction", async () =
     s.turns[1 + k]!.answer(a);
     await until(() => !s.host.coordinator.isTurnActive());
   }
-  await settle();
+  // The last turn has released its slot. Drain its writes before reading the page.
   await s.host.historySettled();
   const page = await s.host.catalog.dialogueRead!(testPrincipal().id, { sessionId });
   expect(
@@ -3455,7 +3490,7 @@ test("contradictory positive typed source with exact retained contextual turn re
   await s.host.historySettled();
   s.db.prepare("UPDATE message_sources SET source='typed' WHERE session_id=?").run(sessionId);
   client.send({ type: "conversation_stop", conversationId: c.id });
-  await settle();
+  await until(() => c.session.closed);
   client.send({ type: "conversation_start", sessionId, requestId: "contradictory" });
   await until(
     () =>
@@ -3503,6 +3538,8 @@ test("an observed barge-in and the operator's final stop are retained; a resumab
     outputId: "raft-reply",
   });
   client.send({ type: "conversation_stop", conversationId: c.id, resumable: true });
+  await until(() => c.session.closed);
+  // A resumable pause must not record a final end.
   await settle();
   expect(
     (await read("after-pause")).filter((e: any) => e.kind === "voice_end"),
@@ -3511,7 +3548,8 @@ test("an observed barge-in and the operator's final stop are retained; a resumab
   const resumed = await client.open({ conversationId: c.id });
   expect(resumed.epoch).toBe(2);
   client.send({ type: "conversation_stop", conversationId: c.id });
-  await settle();
+  await until(() => resumed.session.closed);
+  await s.host.dialogue.settled();
   const ends = (await read("after-end")).filter((e: any) => e.kind === "voice_end");
   expect(ends, "ONE_RETAINED_END_FOR_THE_OPERATOR_STOP").toHaveLength(1);
   expect(ends[0]).toMatchObject({
@@ -3542,7 +3580,7 @@ test("an interruption without an output identity is retained without one", async
   await until(() =>
     client.frames("conversation_event").some((f) => f.event.kind === "interrupted"),
   );
-  await settle();
+  await s.host.dialogue.settled();
   const rows = () =>
     (s.db.query("SELECT payload FROM dialogue_records").all() as { payload: string }[]).map((r) =>
       JSON.parse(r.payload),
@@ -3554,7 +3592,8 @@ test("an interruption without an output identity is retained without one", async
     { kind: "voice_interruption", conversationId: c.id, epoch: 1, providerId: c.opened.providerId },
   ]);
   client.send({ type: "conversation_stop", conversationId: c.id });
-  await settle();
+  await until(() => c.session.closed);
+  await s.host.dialogue.settled();
   expect(rows().filter((e) => e.kind === "voice_end")).toHaveLength(1);
 });
 
@@ -3564,8 +3603,9 @@ test("a conversation whose storage failed retains no end at the operator's final
   const c = await client.open();
   const finish = s.host.conversations!.storageFailing(c.id);
   finish("Storage drain completed.");
-  await settle();
+  await until(() => client.frames("conversation_closed").length > 0);
   client.send({ type: "conversation_stop", conversationId: c.id });
+  // A stop after storage failure must not write an end record.
   await settle();
   await s.host.dialogue.settled();
   const ends = (s.db.query("SELECT payload FROM dialogue_records").all() as { payload: string }[])

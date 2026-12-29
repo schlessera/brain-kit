@@ -1261,7 +1261,7 @@ relay with a placeholder in its environment while the host resolves stored OAuth
 for each dispatch. The offline control composes the existing resolver and relay
 directly; it adds no production factory or ordinary-worker activation
 (`const relay = startInferenceRelay`,
-`packages/ui-backend-claude/tests/fixtures/host-relay-probe.ts`).
+`packages/ui-backend-claude/tests/fixtures/host-relay-setup.ts`).
 The test verifies the selected binary's checksum and every actual native
 process's executable, and runs the entire fixture with an empty ambient
 environment in fresh network and PID namespaces. Native inference and refresh

@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 255 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, hosted compute abandonment, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 257 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -26,6 +26,7 @@ client code has a gap. Source owners are listed after the table.
 
 | Method | Path | Class | Purpose | Consumers, existing promise and reason |
 | --- | --- | --- | --- | --- |
+| GET | `/api/bootstrap` | S | Combine selected independent startup reads | Independent clients can request each section under its own visibility rules. |
 | GET | `/api/storage/removals` | S | Read removal capability and latest receipt | Current human-owner authority; exact canonical attachments only. |
 | POST | `/api/storage/removals/inspection` | S | Inspect current attachment facts | Read bounded eligibility and consequences without allocating a durable operation. |
 | POST | `/api/storage/removals/reviews` | S | Review exact attachment paths | Bound versions, consequences and recovery coverage before confirmation. |
@@ -168,6 +169,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/sessions/:sessionId/turns/:turnId/revert/plan` | S | Review eligible and excluded history paths | Current human principal; exact session/turn; optional action revert/restore. |
 | GET | `/api/sessions/:sessionId/turns/:turnId/revert` | S | Read latest original history receipt | Bound to current principal/session/source turn; never retries effects. |
 | GET | `/api/sessions/:sessionId/turns/:turnId/revert/:operationId` | S | Reconcile one original operation | Same bound identity; missing receipt stays unavailable. |
+| POST | `/api/compute/jobs/:id/abandon` | S | Accept an uncertain hosted compute outcome | Authenticated owner only. [Contract](integration-contract/http.md#hosted-compute-abandonment). |
 | POST | `/api/chat-deletions` | S | Delete the caller's own chat's local history | Authenticated owner only; stable caller operation identity; content-free per-store outcomes (#3230). |
 | GET | `/api/chat-deletions/:operationId` | S | Read one deletion operation's current receipt | Read-only and owner-scoped; one content-free `not_admitted` for every miss (#3455). |
 | POST | `/api/sessions/:sessionId/turns/:turnId/revert` | S | Start a user-only journaled revert or restoration | Stable caller operation identity; raw stale-state comparison; gate and shared server locks. |
@@ -288,7 +290,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 255 declared endpoints are mounted regardless of backend, renderer or
+All 257 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -296,7 +298,9 @@ below rather than removing their handlers. Only static serving is conditional.
 
 Hono dispatches **HEAD through GET**, preserving response status/headers and
 removing the body. This applies to each GET row and the conditional fallback;
-it does not create another payload contract. Middleware still sees the original
+it does not create another payload contract. HEAD states the same `Vary` and
+`Cache-Control` as GET, but negotiated reads omit the content coding and weak
+ETag they would compute from the body. Middleware still sees the original
 HEAD method, so the non-GET origin policy also applies. Raw-file HEAD ignores
 Range. WebSocket upgrade requires an actual GET.
 
@@ -326,6 +330,40 @@ no `ETag` or `Last-Modified` validators. That fallback can
 also answer an unmatched authenticated GET API path with HTML; clients must
 check status and content type. Without static serving, unmatched paths use
 Hono's 404. Wildcard middleware is not an additional independent resource API.
+
+### Response negotiation and conditional requests
+
+Eligible GET responses vary on `Accept-Encoding`. For bounded JSON, text,
+JavaScript and SVG responses of 512 bytes through 4 MiB, the host may use
+zstd, gzip or deflate in that tie order, subject to the offered qualities,
+wildcards and exclusions. The host tries acceptable codings in order until one
+reduces the byte count. An explicit higher quality for identity takes priority
+over lower-quality codings. Compression also applies to buffered reads such
+as `/api/brain/stats/history` that do not support conditional requests.
+Without an offer the host sends the original bytes. If the client rules out
+identity and the host cannot supply an acceptable encoding for a negotiated
+response, it returns an empty 406 with `Cache-Control: no-store`. This check
+precedes any conditional 304, including for a body below the coding threshold.
+
+After authentication, authorization and generation of a successful response,
+the host may send a weak `ETag` over the complete unencoded bytes, and over
+the login when the response names one in `X-Brain-Principal`, with
+`Cache-Control: private, no-cache` for the following bounded reads.
+
+- `/api/sessions` and `/api/providers`
+- `/api/files/wikilinks`, `/api/files/tree` and non-raw `/api/files/content`
+- Activity inbox, rollups, runs, individual runs, stats and turn timing summary
+
+`If-None-Match` accepts a list of entity tags or `*`. A weak match or wildcard
+returns an empty 304 with the same validator, cache policy and `Vary`. A stale
+tag returns the current 200 representation. A client without a usable local body
+can retry without the condition. These rules add no independent support for
+internal routes and do not change CORS permissions.
+
+The host skips revalidation on `no-store` reads and `/api/status`, whose uptime
+stays current. Authentication, principal management, reachability, cookies,
+secrets, streaming and raw or ranged transfers bypass these transformations.
+Route-specific validators and `If-Match` write semantics remain unchanged.
 
 ### Supported SDK and React dependencies
 
@@ -780,7 +818,42 @@ So does every other route that names a session (additive, #5939): another
 account's chat gets what an unknown id gets on that route
 ([contract](integration-contract/http.md#every-session-route-answers-only-the-chats-account-additive-5939)).
 
-**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
+### Startup and bounded details
+
+**GET /api/bootstrap** returns `{ sections: { [name]: { status, body } } }`.
+Each body is the JSON response of the corresponding GET, including its
+ordinary failures. An unavailable route may have a null body. Section failures
+are independent. Loss of authentication refuses the whole read. Every response
+carries `Cache-Control: private, no-store`. There is no conditional reuse.
+Compression follows the usual response limits.
+
+`include` selects comma-separated names. The default reads `sessions` (including
+the first page of retained histories), `providers`, `voiceProviders`, `storage` (guidance),
+`wikilinks`, `drafts` (with bodies) and `inbox` (Activity). With `session`, the
+default also reads `attachments` (attachment reads), `grants` (network grants)
+and `runs` (the session's latest ten Activity runs with spans, forwarding
+`activityCompute`). Each keeps its own unknown-session response. Unsupported
+names or session sections without a session return 400. The optional session ID
+is nonempty, at most 2048 characters and cannot be a dot segment.
+
+Only explicit `digest` inclusion visits the Activity digest and forwards
+`client` for the separate Actions summary. Report the browser's notification
+zone first. The paired client keeps this visit separate. Status and the
+authenticated connectivity probe remain separate reads. The PWA also fetches
+the session list independently so that a slow provider or wikilink lookup
+cannot delay the list.
+
+**GET /api/activity/runs?include=spans** adds `details` for unpruned finished
+runs, as on individual reads without payloads, and `omittedRunIds` for skipped
+details. **GET /api/drafts?include=body** adds `draftCount`, `bodies` and
+`omittedDraftIds` to the complete ordered summary list. A body must match its
+listed revision. Both options attempt the first ten eligible records in order
+and cap each additional detail array at 256 KiB serialized UTF-8, including
+brackets and separators, also within bootstrap. Neither truncates a record.
+Read missing details individually as needed. A summary-only host accepts the
+original reads. Discard inconsistent counts before inferring draft deletion.
+
+**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. With `includeRetainedConversations=true`, add `retainedOnly=true` to skip native scans and receive `sessions: []` on continuations. Without that include option the flag returns 400. Fully retired batches are skipped internally and cursors name only visible rows. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
 unavailableBackends?: string[] }`, newest lastActiveAt first. Each session has
 id, nullable title, createdAt, lastActiveAt, totalCostUsd, numTurns and
 backendId. Stored nonzero accounting supplements a backend's zero figures.
@@ -928,7 +1001,7 @@ empty directory metadata is not invented.
 | Supported operation | Inputs/defaults | Success and observable behavior | Errors |
 | --- | --- | --- | --- |
 | GET `/api/activity/runs` | Optional origin/job/session/status strings; `activityCompute=1` declares the client parses `compute`-origin runs, which are omitted otherwise (#3108); limit defaults 50, Number-converted and clamped 1–200 (zero/NaN → 50); before Number-converted, default now+1 (zero/NaN → default) | `{ live: ActivityRunSummary[], history: ActivityRunSummary[] }`. Live open roots match origin/job/session, are not limited/paginated or filtered by before/status. History is newest-first rollups strictly before before, with all filters and limit; live IDs excluded. SDK summary preserves unknown/null accounting. Live, history and `lifecycles` hold only the runs the caller may read, chosen before limit: its account's, and host material for the host's owner ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)). | Read failures 500 `{ error }`; filters are not enum-validated by the route. |
-| GET `/api/activity/runs/:runId` | Run ID; `include=payloads` opts into tool_input/tool_output events (a host Google tool's two events hold only its operation and sizes, never its input or output; #5125; in a chat that holds Google data, a subagent's transcript events, description and summary and a subagent call's input and output hold only their sizes, and a failed subagent call and a run whose runtime reported a failure keep fixed reasons, the run's `auth_failure` event only its class; #5537); a `compute:` run needs `activityCompute=1` and is an unknown run without it (#3108) | `ActivityRunDetail`: retained `{ runId, detailPruned:false, spans, events, highWaterSeq, rollup? }`; after pruning `{ runId, detailPruned:true, rollup }`. The hourly Activity prune deletes a host Google tool span and its events once the span started more than 30 days ago, up to 1,000 spans a pass, so a retained run can still show one until a later pass deletes it ([Activity](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207)). Same wire mappers and accounting semantics as activity WS frames. | Never-existed run 404 `{ error: "Unknown run" }`, and so is a run the caller may not read ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)); read failures 500 `{ error }`. Pruned detail is a successful resolution, not a missing run. |
+| GET `/api/activity/runs/:runId` | Run ID; `include=payloads` opts into tool_input/tool_output events, optionally limited to one span by `payloadSpanId` (a host Google tool's two events hold only its operation and sizes, never its input or output; #5125; in a chat that holds Google data, a subagent's transcript events, description and summary and a subagent call's input and output hold only their sizes, and a failed subagent call and a run whose runtime reported a failure keep fixed reasons, the run's `auth_failure` event only its class; #5537); a `compute:` run needs `activityCompute=1` and is an unknown run without it (#3108) | `ActivityRunDetail`: retained `{ runId, detailPruned:false, spans, events, highWaterSeq, rollup? }`; after pruning `{ runId, detailPruned:true, rollup }`. The hourly Activity prune deletes a host Google tool span and its events once the span started more than 30 days ago, up to 1,000 spans a pass, so a retained run can still show one until a later pass deletes it ([Activity](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207)). Same wire mappers and accounting semantics as activity WS frames. | Never-existed run 404 `{ error: "Unknown run" }`, and so is a run the caller may not read ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)); read failures 500 `{ error }`. Pruned detail is a successful resolution, not a missing run. |
 | GET `/api/activity/rollups` | days: truncate Number, zero/NaN/absent → 7, clamp 1–90 | `ActivityRollups`: `{ timeZone, days, jobs, sessions }`, aggregates over runs started at/after now−days. Days newest-first, in configured timezone (default UTC); invalid timezone grouping degrades to UTC. Root-only sums; unknown list cost is a floor, unknown effective cost is counted by unpricedRuns. Every group counts only the runs the caller may read ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)). | Read failures 500 `{ error }`. No upper bound is applied by this older aggregate route. Both cost axes round each completed group sum to four decimals at the response boundary; stored costs retain their original precision. |
 | GET `/api/activity/stats` | days: truncate Number, zero/NaN/absent → 30, clamp 1–90 | Full `ActivityRuntimeStats`, specified in the [runtime-stats contract](integration-contract/http.md#runtime-stats-get-apiactivitystats-additive-in-0370). Closed window, labeled coverage, raw sums, independent unpriced counters and nullable incomplete averages. | Read/computation failures 500 `{ error }`. Does not read brain.db. Answers the host's owner only: any other principal gets 403 `{ error: "Owner access required" }` ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)). |
 | GET `/api/activity/turn-timings/summary` | Positive integer `limit` (default 100, capped at 200), epoch-millisecond bounds `since` and `before`, optional `origin` and `outcome` | Returns `{ limit, groups }` with per-build timings and counts of open and absent observations. See the [turn timing summary contract](integration-contract/wire.md#turn-timing-summary). | Invalid limit or window returns 400. Anyone but the host's owner gets 403 (#5945). |
@@ -2448,6 +2521,7 @@ read by any authenticated principal.
 | `google_availability` | 1 | `state`, `reason`, `previous` | Additively since #5612 item 60: the host's Google availability changed into, between or out of a refusal by the Google home's check, a `home_*` reason other than `home_unset` (no home is configured, so no check ran; a host that does not use Google records nothing) (`GET /api/status`'s [Google availability](integration-contract/http.md#google-status)). `state` (`available` or `unavailable`) and `reason` are what it changed to, `reason` `null` when available and otherwise the reason `/api/status` reports, a home reason or, where the refusal ended while Google stays unavailable for another reason, that one (for example `token_missing`); `previous` is the home reason it left, or `null` when it entered one. One event per change: the host compares each change with the last one this brain recorded, so a restart that finds the home as it was records nothing, and one that finds it fixed records the refusal's end. `actor` `server`, no session or turn, so it is kept for the unbound retention, except that the newest one stays past it as that comparison's baseline (#5612 item 67); the event's `at` is when the change was seen. The host-log WARN for the change stays, and a failure to record the event is a host-log WARN of its own, once per change. Since #5612 item 67 a change that could not be recorded stays queued in the host's memory and is tried again, in the order the changes were seen and before any later one, at the next change or after a growing wait of at most five minutes; a restart drops what is still queued, which the host log holds. Since #5612 item 72 a retry whose dedupe key already holds another change, or the same change with another `at`, is refused as a conflict and recorded under a fresh key; a retry of the same change stays one row. Since #5612 item 74 a last recorded change that cannot be read is read again at each later change and after a growing wait, never taken as none: until it is, a change into a refusal is recorded with `previous` `null` (which may repeat a begin recorded before the start) and any other change waits for the read, with one host-log WARN when the last change becomes unreadable and one when it is known again. Since #5612 item 80 at most 32 changes stay queued, the one that cannot be recorded included: past that, those between it and the newest are collapsed into one change from it to the newest (`previous` its home reason, or nothing at all where the newest leaves Google as it does), with one WARN, and a stop that drops queued changes logs a WARN naming them. |
 | `provider_unavailable` | 1 | `provider`, `capability`, `command`, `degradedTo` | A worker command needed a provider whose key the host withheld from the worker. Recorded from the token the CLI prints ([CLI contract](integration-contract/cli.md#withheld-provider-keys-additive-0440-1666)), one event per distinct token in a tool result and at most 20 per turn. `capability` is `embeddings`, `completions`, `reranking` or `image`; `command` is the shell command, or the tool's name for any other tool; `degradedTo` names the fallback used (`keyword_search`, `keyword_index`, `lifecycle_order`) or is `null`. The token is text in tool output, so the event is a diagnostic, not proof. |
 | `resource_limit` | 1 | `limits`, `fatal` | A worker hit a resource limit. Each limit is `{ limit, source, value, events }`: `limit` is `processes`, `memory`, `pids`, `file_size`, `data`, `cpu` or `open_files`; `source` is `rlimit` or `cgroup`; `value` is the configured limit; `events` counts the hits the source reported, or is `null`. `fatal` says whether the worker died of it. |
+| `compute_abandon` | 1 | `jobId`, `principalId`, `reason`, `lostRecord` (optional) | The authenticated owner's decision to accept an uncertain job, or with `lostRecord: true` a job whose record is permanently lost. The host records it outside the turn before acting. Activity reports the actual cleanup outcome. |
 | `roadblock` | 1 | `category`, `family`, `signature`, `failures`, `resolution`, `remedy`, `waste`, `eventIds` | One classified roadblock episode, written when its turn ends ([classification](decisions/governed-writable-workers.md#roadblocks)). An episode opens at a failed step and closes at the next successful call of the same `family`, or at turn end. `family` is the tool family: `shell:<program>` (with the subcommand for multi-command programs, such as `shell:git push`), `file_write`, `file_read`, `search`, `web`, `brain_write`, `subagent`, `mcp:<server>:<tool>` or `tool:<name>`; a governance event with no call has `budget`, `scope`, `network`, `policy` or `outward`. `category` is `tool_error`, `shell_nonzero`, `fs_denied`, `permission_denied`, `policy_block`, `budget`, `scope_cap`, `network_refused` or `retry`. It is `retry` when the episode repeated a near-identical failed input, and otherwise the first failure's category. `signature` is the grouping key `<family>\|<target>\|<category> <detail>` of the first failure, for example `file_write\|.brain/*\|fs_denied EROFS .brain/*`. The target is the command's program and, for multi-command programs, its subcommand (`<script>` for a program run by path); the directory a path sits in, by its last name, when that is one of the brain's structural or write areas (`<dir>` otherwise); or a URL's scheme (`https-url`). A signature therefore never carries file names, arguments, hosts, user-chosen directory names or absolute roots. The detail after the category is the error code and target area, `exit <code>`, or the deciding rule or limit, so equal signatures mean the same roadblock. A denied call's detail is `denied`, or `safety <cause>` when it was a safety admission refusal, naming its `SafetyAdmissionCause` (additive in 0.46.0, #5711); a governance record attached to such a call adds its event id without replacing that detail. Each failure is `{ toolCallId, signature, category }`, where `toolCallId` is `null` for a governance event with no call. `resolution` is `{ toolCallId, signature }` or `null`. `remedy` is `guidance` when a call the turn could already make resolved the episode. It is `abandoned` for exactly one unresolved failure with no retry followed by an eligible later success; repeated unresolved failures or turn-temp workarounds remain `capability`. `waste` is `{ tokens, costUsd, ms }`, measured from the first failed call's start to the resolving call's start; unresolved waste stops at the first successful call starting strictly after the last failure was known, otherwise at turn end. That accounting boundary does not create semantic resolution. Usage is sampled at that boundary; final usage cannot fill an earlier bound. Unknown tokens or cost are `null`, never 0. `eventIds` names the governance events the episode drew on. |
 
 ## Policy proposal receipts (additive, #1662)

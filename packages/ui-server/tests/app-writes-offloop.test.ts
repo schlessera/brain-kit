@@ -29,6 +29,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { acceptRequest } from "../src/ws/recovery.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { WsHost } from "../src/ws/host.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "app-writes-odysseus-")),
@@ -701,6 +702,7 @@ test("a replayed history joins the catalog rows submitted before it was read", a
       histories: { troy: [{ role: "user", content: "Sail for Troy", toolCalls: [] }] },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "claude"),
       catalog,
       maxConcurrentSessions: () => 3,
@@ -1027,6 +1029,7 @@ test("a replayed history waits for the classified blocks submitted before it (#2
       attach: (_sessionId: string, messages: never[]) => messages,
     } as never;
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
       catalog,
       classifier,

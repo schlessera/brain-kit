@@ -24,7 +24,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { GOVERNANCE_EVENT_SCHEMAS, queryGovernanceEvents } from "../src/governance/events.js";
 import { pruneSafetyDetail, safetyProjection } from "../src/governance/safety-store.js";
@@ -71,14 +71,7 @@ async function hostedTurn(
         scriptError = error;
         throw error;
       } finally {
-        bridge.emit({
-          type: "result",
-          sessionId: "sess-ithaca-apify",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        bridge.emit(resultFrame("sess-ithaca-apify", { costUsd: undefined }));
         finished = true;
       }
     },

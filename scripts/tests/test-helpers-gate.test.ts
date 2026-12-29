@@ -451,6 +451,42 @@ describe("the tmp-path rule", () => {
     ).toHaveLength(1);
   });
 
+  test("interpolated /tmp paths fail with file and line in every test root", () => {
+    const files = [
+      "packages/core/tests/fixtures/ithaca.ts",
+      "scripts/tests/ithaca.test.ts",
+      "tests/ithaca.test.tsx",
+    ];
+    const text = 'const root = "x";\nconst db = `/tmp/x-${process.pid}.db`;\n';
+    const root = tree(Object.fromEntries(files.map((file) => [file, text])));
+    expect(scanTree(root).findings).toEqual(
+      files.map((file) => ({ rule: "tmp-path", file, line: 2, name: "`/tmp/" })),
+    );
+    const gate = runGate(root);
+    expect(gate.code).toBe(1);
+    for (const file of files) expect(gate.stderr).toContain(file + ":2: `/tmp/");
+  });
+
+  test("only a raw interpolated /tmp head needs a marker, including inert data", () => {
+    const path = "`/tmp/${name}`";
+    const file = "tests/ithaca.test.ts";
+    for (const text of [
+      'const inert = "/tmp/should-not-open.db";',
+      "const inert = `/tmp/plain`;",
+      "const inert = `/tmp/\\${name}`;",
+      "const inert = `\\x2ftmp/${name}`;",
+      "const inert = `prefix/tmp/${name}`;",
+      `const inert = "${path}";`,
+      `// ${path}`,
+      `const inert = ${path}; // tmp-path: worker fixture data`,
+      `// tmp-path: worker fixture data\nconst inert = ${path};`,
+      `const root = mkdtempSync(${path});`,
+      `const root = await mkdtemp(${path});`,
+    ])
+      expect({ text, sites: scanSource(file, text) }).toEqual({ text, sites: [] });
+    expect(scanSource(file, `// tmp-path:\nconst inert = ${path};`)).toHaveLength(1);
+  });
+
   test("a marked line, a marker on the line above and a mkdtemp argument pass", () => {
     for (const text of [
       `const missing = join(${TMP}, "no-such-chrome"); // tmp-path: an executable that must not exist\n`,
