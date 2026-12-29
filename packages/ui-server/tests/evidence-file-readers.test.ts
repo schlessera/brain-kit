@@ -3,6 +3,7 @@
  * runtimes really register: a reader the rules do not know would put a
  * settings file into the export.
  */
+import type { SettingsPlaces } from "../src/session-evidence/settings-places.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,11 +16,17 @@ import { createActivityStore } from "../src/activity/store.js";
 import { readBrainApplicationBase } from "../src/brain/application-target.js";
 import { fileUse } from "../src/session-evidence/config-paths.js";
 import {
+  type Call,
+  outcomes,
+  recordCalls,
+  type Runtime,
+  type Spelling,
+  transcriptOf,
+} from "./helpers/evidence-calls.js";
+import {
   claudeLine,
   EvidenceHost,
   lines,
-  piHeader,
-  piMessage,
   toolResult,
   toolUse,
   type EvidenceRun,
@@ -30,89 +37,20 @@ let host: EvidenceHost;
 beforeEach(() => (host = new EvidenceHost()));
 afterEach(() => host.close());
 
-interface Call {
-  readonly name: string;
-  readonly input: Record<string, unknown>;
-  readonly output: string;
-}
-
 /** The calls as one runtime stores them, and as the recorder stores them beside it. */
 async function exported(
-  runtime: "claude" | "pi",
+  runtime: Runtime,
   calls: readonly Call[],
-  {
-    settingsFiles,
-    spell = (json) => json,
-    input: spellInput = (json) => json,
-  }: {
-    settingsFiles?: readonly string[];
-    /** Another spelling of the same stored JSON, and of an input's own inside Activity's. */
-    spell?: (json: string) => string;
-    input?: (json: string) => string;
-  } = {},
+  { settings, spell, input }: { settings?: SettingsPlaces } & Spelling = {},
 ): Promise<EvidenceRun> {
   host.root();
-  const store = createActivityStore(host.db);
-  calls.forEach(({ name, input, output }, index) => {
-    const id = `span-${index}`;
-    host.span({
-      span_id: id,
-      run_id: "run-1",
-      parent_span_id: "run-1-root",
-      name: `execute_tool ${name}`,
-      started_at: Date.parse("2026-07-12T08:01:00Z") + index,
-      outcome: "error",
-      outcome_reason: output,
-    });
-    store.appendEvent(id, "tool_input", spellInput(JSON.stringify(input)), undefined, 4096);
-    store.appendEvent(id, "tool_output", output, undefined, 4096);
-    const stored = host.db
-      .query("SELECT payload FROM activity_events WHERE span_id = ? AND event_type = 'tool_input'")
-      .get(id) as { payload: string };
-    host.db
-      .query(
-        "UPDATE activity_events SET payload = ? WHERE span_id = ? AND event_type = 'tool_input'",
-      )
-      .run(spell(stored.payload), id);
-  });
-  const entries =
-    runtime === "claude"
-      ? calls.flatMap(({ name, input, output }, index) => [
-          claudeLine("assistant", `a${index}`, null, index, [toolUse(`c${index}`, name, input)]),
-          claudeLine("user", `u${index}`, `a${index}`, index, [toolResult(`c${index}`, output)]),
-        ])
-      : [
-          piHeader(),
-          ...calls.flatMap(({ name, input, output }, index) => [
-            piMessage(`a${index}`, null, index, {
-              role: "assistant",
-              content: [{ type: "toolCall", id: `c${index}`, name, arguments: input }],
-            }),
-            piMessage(`u${index}`, `a${index}`, index, {
-              role: "toolResult",
-              toolCallId: `c${index}`,
-              toolName: name,
-              isError: false,
-              content: [{ type: "text", text: output }],
-            }),
-          ]),
-        ];
-  return host.prepare(spell(lines(entries)), {
+  recordCalls(host.db, calls, { spell, input });
+  return host.prepare(transcriptOf(runtime, calls, spell), {
     kind: runtime === "pi" ? "pi-jsonl" : "claude-jsonl",
-    ...(settingsFiles ? { settingsFiles } : {}),
+    ...(settings ? { settings } : {}),
   });
 }
 
-/** What became of each call's output: in the transcript, in the span's reason and in its event. */
-function outcomes({ records }: EvidenceRun): string[][] {
-  const mark = (value: unknown) => (value as { excluded?: string } | undefined)?.excluded ?? "kept";
-  const transcript = records.filter(({ type }) => type === "tool_result");
-  const spans = records.filter(({ kind }) => kind === "tool");
-  const events = records.filter(({ dir }) => dir === "output");
-  return transcript.map(({ content }, index) =>
-    [content, spans[index]!.outcomeReason, events[index]!.payload].map(mark),
-  );
-}
 const everywhere = (mark: string) => [mark, mark, mark];
 
 describe("the tools the runtimes register", () => {
@@ -364,10 +302,52 @@ describe("what a call must show before its result is exported", () => {
         claudeLine("user", `u${index}`, `a${index}`, 2, [toolResult(`c${index}`, SECRET)]),
       ]),
     );
-    const run = await host.prepare(source, { settingsFiles: ["/etc/ithaca/host.json"] });
+    const run = await host.prepare(source, { settings: { files: ["/etc/ithaca/host.json"] } });
     expect(
       run.records.filter(({ type }) => type === "tool_result").map(({ content }) => content),
     ).toEqual([...paths.map(() => ({ excluded: "config-path", bytes: SECRET.length })), SECRET]);
+  });
+
+  test("everything in a settings folder of this host is known, and a folder of the brain with its name is not", async () => {
+    const settings: SettingsPlaces = {
+      root: "/srv/ithaca/brain",
+      files: ["/srv/ithaca/keep/harbour.txt"],
+      directories: ["/srv/ithaca/keep/claude", "/srv/ithaca/brain/harbour/runtime"],
+      homes: ["/srv/ithaca"],
+    };
+    const cases: [string, string][] = [
+      ["/srv/ithaca/keep/claude", "config-path"],
+      ["/srv/ithaca/keep/claude/a/b.json", "config-path"],
+      ["/srv/ithaca/brain/../keep/claude/b.json", "config-path"],
+      ["../keep/claude/b.json", "config-path"],
+      ["~/keep/claude/b.json", "config-path"],
+      ["~/keep/harbour.txt", "config-path"],
+      // From a copy of the brain that lies elsewhere.
+      ["../../../../srv/ithaca/keep/claude/b.json", "config-path"],
+      ["../claude/b.json", "config-path"],
+      ["harbour/runtime/b.json", "config-path"],
+      ["./ships/../harbour/runtime/b.json", "config-path"],
+      ["harbour/../.mcp.json", "config-path"],
+      ["harbour/.credentials.json", "config-path"],
+      ["claude/b.json", "kept"],
+      ["keep/claude/b.json", "kept"],
+      ["runtime/b.json", "kept"],
+      ["harbour/runtime.md", "kept"],
+      ["/srv/ithaca/keep/claude.md", "kept"],
+      ["/srv/ithaca/keep/board.md", "kept"],
+      ["../keep/board.md", "kept"],
+      ["../../../../srv/ithaca/keep/board.md", "kept"],
+      ["~/claude/b.json", "kept"],
+    ];
+    const calls = cases.map(([path]) => ({
+      name: "Read",
+      input: { file_path: path },
+      output: SECRET,
+    }));
+    const run = await exported("claude", calls, { settings });
+    expect(outcomes(run).map((found, index) => [cases[index]![0], ...found])).toEqual(
+      cases.map(([path, mark]) => [path, ...everywhere(mark)]),
+    );
   });
 
   describe("a settings file whose path is not ASCII", () => {
@@ -403,7 +383,7 @@ describe("what a call must show before its result is exported", () => {
             runtime,
             cases.map(([name, input]) => ({ name, input, output: SECRET })),
             {
-              settingsFiles: [FILE],
+              settings: { files: [FILE] },
               ...(spelled === "raw" ? {} : { spell: escape }),
               ...(spelled === "escaped twice" ? { input: escape } : {}),
             },
@@ -415,7 +395,7 @@ describe("what a call must show before its result is exported", () => {
 
     test("is known when the configured path is the decomposed one", async () => {
       const calls = [{ name: "Read", input: { file_path: FILE }, output: SECRET }];
-      const run = await exported("claude", calls, { settingsFiles: [FILE.normalize("NFD")] });
+      const run = await exported("claude", calls, { settings: { files: [FILE.normalize("NFD")] } });
       expect(outcomes(run)).toEqual([everywhere("config-path")]);
     });
   });

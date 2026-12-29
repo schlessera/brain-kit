@@ -2005,6 +2005,14 @@ export function resolveWebSearchEnv(
   return Object.fromEntries(names.map((name) => [name, env[name]]));
 }
 
+/** The variables that say where the runtimes keep their settings and logins; never a value kept there. */
+export function resolveRuntimeSettingsEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string | undefined> {
+  const { HOME, XDG_CONFIG_HOME, CLAUDE_CONFIG_DIR, PI_CODING_AGENT_DIR } = env;
+  return { HOME, XDG_CONFIG_HOME, CLAUDE_CONFIG_DIR, PI_CODING_AGENT_DIR };
+}
+
 /** @internal Documentation-generator metadata; not a package entry-point API. */
 export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
   {

@@ -1,3 +1,4 @@
+import type { SettingsPlaces } from "./settings-places.js";
 import { CallLookup } from "../db/evidence-workspace.js";
 import { PathVerdict, TOOL_NAME, type CallVerdict } from "./config-paths.js";
 import { JsonCopier } from "./json-copier.js";
@@ -11,7 +12,7 @@ const NAME = 256;
 interface EntryContext {
   readonly records: RecordWriter;
   readonly lookup: CallLookup;
-  readonly settingsFiles: readonly string[];
+  readonly settings: SettingsPlaces;
   readonly index?: PiBranchIndex;
 }
 
@@ -59,7 +60,7 @@ abstract class EntryMapper {
   private verdict(name: Span, input: Span): CallVerdict {
     const tool = this.view.string(name, TOOL_NAME);
     if (tool === undefined) return "unverifiable-call";
-    const paths = new PathVerdict(tool, this.context.settingsFiles);
+    const paths = new PathVerdict(tool, this.context.settings);
     if (input.start >= 0)
       new JsonCopier(null, { onString: paths.onString }).push(this.bytes, input.start, input.end);
     return paths.result(input.start >= 0);

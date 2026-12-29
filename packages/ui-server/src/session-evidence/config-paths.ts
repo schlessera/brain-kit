@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import type { JsonMachineOptions } from "./json-machine.js";
+import type { SettingsPlaces } from "./settings-places.js";
 
 /** How a tool's result can hold a file's content, whatever server offers it. */
 const FILE_USES: readonly (readonly [RegExp, "content" | "search" | "edit"])[] = [
@@ -32,7 +33,7 @@ const PATH_KEY = /^(?:file_path|filePath|notebook_path|path|paths|uri)(?:\[\])?$
 /** Path items one call may name before its result cannot be checked. */
 const PATH_ITEMS = 64;
 const CONFIG_NAME =
-  /^(?:\.env(?:\..*)?|.*\.key|.*\.pem|auth\.json|credentials.*|brain\.config\..*)$/is;
+  /^(?:\.env(?:\..*)?|.*\.key|.*\.pem|auth\.json|\.?credentials.*|\.claude\.json.*|\.mcp\.json|brain\.config\..*)$/is;
 const CONFIG_DIRECTORY = /^\.(?:claude|pi)$/i;
 
 const partsOf = (path: string) =>
@@ -53,19 +54,53 @@ function filePath(written: string): string {
   }
 }
 
+const isWithin = (path: string, directory: string): boolean =>
+  path === directory || path.startsWith(directory.endsWith("/") ? directory : `${directory}/`);
+
+/** Whether a path that climbs out of an unknown folder could come down inside this directory. */
+function couldEnter(parts: readonly string[], directory: string): boolean {
+  const target = partsOf(directory);
+  return parts.some(
+    (_, index) =>
+      index < target.length &&
+      target.slice(-1 - index).every((part, offset) => part === parts[offset]),
+  );
+}
+
+/** Whether a path leads to one of the places settings are kept, whatever its name. */
+function isSettingsPlace(
+  written: string,
+  parts: readonly string[],
+  { files = [], directories = [], root = "/", homes = [] }: SettingsPlaces,
+): boolean {
+  if (parts.length === 0) return false;
+  const known = (path: string) => posix.normalize(comparable(path));
+  // A relative path is not resolved for a file: any that could end at one counts.
+  if (files.some((file) => known(file).endsWith(`/${parts.join("/")}`))) return true;
+  const starts = /^~(?:\/|$)/.test(written)
+    ? homes.map((home) => `${comparable(home)}/${written.slice(1)}`)
+    : [written.startsWith("/") ? written : `${comparable(root)}/${written}`];
+  const paths = starts.map((path) => posix.normalize(path));
+  if (
+    [...files, ...directories].some((place) => paths.some((path) => isWithin(path, known(place))))
+  )
+    return true;
+  // The brain a worker sees can be a copy elsewhere, so how far a climb reaches is not known.
+  return (
+    posix.normalize(written).startsWith("../") &&
+    directories.some((place) => couldEnter(parts, known(place)))
+  );
+}
+
 /** Whether a path names a credential, runtime or settings file (exclusion rule 2). */
-function isConfigPath(stored: string, settingsFiles: readonly string[] = []): boolean {
+function isConfigPath(stored: string, settings: SettingsPlaces): boolean {
   // Pi takes a leading `@` for the mark of a mentioned file.
   const written = comparable(filePath(stored.trim().replace(/^@/, ""))),
     parts = partsOf(posix.normalize(written));
   return (
     CONFIG_NAME.test((parts.at(-1) ?? "").trim()) ||
     partsOf(written).some((part) => CONFIG_DIRECTORY.test(part)) ||
-    // A relative path is not resolved: any that could end at the settings file counts.
-    (parts.length > 0 &&
-      settingsFiles.some((file) =>
-        posix.normalize(comparable(file)).endsWith(`/${parts.join("/")}`),
-      ))
+    isSettingsPlace(written, parts, settings)
   );
 }
 
@@ -90,7 +125,7 @@ export class PathVerdict {
 
   constructor(
     private readonly tool: string,
-    private readonly settingsFiles: readonly string[],
+    private readonly settings: SettingsPlaces,
   ) {
     this.use = fileUse(tool);
   }
@@ -100,7 +135,7 @@ export class PathVerdict {
     if (key === "output_mode") this.outputMode = value;
     if (!PATH_KEY.test(key)) return;
     if (value === null || ++this.paths > PATH_ITEMS) this.unknown = true;
-    else if (isConfigPath(value, this.settingsFiles)) this.config = true;
+    else if (isConfigPath(value, this.settings)) this.config = true;
   };
 
   /** `whole`: the arguments were seen to their end. */

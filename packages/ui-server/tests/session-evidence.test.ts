@@ -241,7 +241,7 @@ describe("what a source line becomes", () => {
         claudeLine("user", `u${index}`, `a${index}`, 2, [toolResult(`call-${index}`, "contents")]),
       ]),
     );
-    const run = await host.prepare(source, { settingsFiles: ["/etc/ithaca/host.json"] });
+    const run = await host.prepare(source, { settings: { files: ["/etc/ithaca/host.json"] } });
     expect(
       ofType(run, "tool_result").map(({ content }) =>
         typeof content === "string" ? "safe" : (content as { excluded: string }).excluded,

@@ -1,3 +1,4 @@
+import type { SettingsPlaces } from "./settings-places.js";
 import { isUtf8 } from "node:buffer";
 import { createGunzip } from "node:zlib";
 import { EVIDENCE_CHUNK_BYTES, type EvidenceStream } from "@schlessera/brain-ui-sdk/server";
@@ -39,13 +40,13 @@ export class TranscriptPass {
     private readonly stream: EvidenceStream,
     lookup: CallLookup,
     index: PiBranchIndex | undefined,
-    settingsFiles: readonly string[],
+    settings: SettingsPlaces,
   ) {
     this.buffer = new Uint8Array(context.policy.recordBytes);
     const entries = {
       records: context.records,
       lookup,
-      settingsFiles,
+      settings,
       ...(index ? { index } : {}),
     };
     this.mapper =

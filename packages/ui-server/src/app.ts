@@ -8,6 +8,7 @@ import {
   sqliteStatus,
 } from "./session-evidence/capability.js";
 import { SessionExports } from "./session-evidence/exports.js";
+import { settingsPlaces } from "./session-evidence/settings-places.js";
 import { parseSessionExportSettings } from "./config/session-exports.js";
 import { createGoogleApprovalRoutes } from "./routes/google-approvals.js";
 import {
@@ -142,6 +143,7 @@ import {
   referenceCredentialValues,
   resolveComputeConfig,
   resolveServerConfig,
+  resolveRuntimeSettingsEnv,
   resolveWebSearchEnv,
   subprocessEnv,
   type ServerConfig,
@@ -2201,7 +2203,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         return registry.getBackendForSession(stored?.backendId ?? null);
       },
       sqlite: () => sqliteStatus(sqlite, sqliteCheckedAt),
-      settingsFiles: config.inbox?.pokeTokenFile ? [config.inbox.pokeTokenFile] : [],
+      settingsPlaces: settingsPlaces({
+        brainPath: config.brainPath,
+        env: resolveRuntimeSettingsEnv(),
+        files: [config.inbox?.pokeTokenFile ?? undefined],
+        directories: [webExecutorRoot, googleEnv.home, secretsEnv.home],
+      }),
       log: (body) => exportLog.emit({ severityText: "WARN", body }),
     });
     disposal.own("session-exports", () => sessionExports.close());

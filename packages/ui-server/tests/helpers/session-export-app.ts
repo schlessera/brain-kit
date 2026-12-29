@@ -44,7 +44,10 @@ export class SessionExportApp {
     readonly agent: string,
   ) {}
 
-  static async start(source: Pick<AgentBackend, "id" | "openEvidence">): Promise<SessionExportApp> {
+  static async start(
+    source: Pick<AgentBackend, "id" | "openEvidence">,
+    env: Record<string, string> = {},
+  ): Promise<SessionExportApp> {
     const backend = {
       ...makeFakeBackend({
         id: source.id,
@@ -70,6 +73,7 @@ export class SessionExportApp {
         BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
         COOKIE_SECRET: SECRET,
         BRAIN_UI_ALLOW_LOOPBACK_ORIGIN: "1",
+        ...env,
       },
     });
     const app = seedServingDb(t.app.db, (db) => {

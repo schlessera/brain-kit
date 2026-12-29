@@ -1,3 +1,4 @@
+import type { SettingsPlaces } from "./settings-places.js";
 import { randomBytes } from "node:crypto";
 import { constants, ftruncateSync, writeSync } from "node:fs";
 import { open, rename, type FileHandle } from "node:fs/promises";
@@ -78,7 +79,8 @@ export interface SessionExportsOptions {
   ) => Promise<Pick<AgentBackend, "id" | "openEvidence"> | null>;
   /** What startup found. The result of each export replaces it. */
   readonly sqlite: () => SessionExportSqlite;
-  readonly settingsFiles?: readonly string[];
+  /** Where settings and logins are kept, for exclusion rule 2. */
+  readonly settingsPlaces?: SettingsPlaces;
   readonly clock?: ExportClock;
   readonly prepare?: typeof prepareEvidence;
   readonly log?: (message: string) => void;
@@ -483,7 +485,7 @@ export class SessionExports {
         backend: backend ?? { id: "unknown" },
         dbPath: this.options.dbPath,
         policy,
-        settingsFiles: this.options.settingsFiles,
+        settings: this.options.settingsPlaces,
         workspace: {
           path: this.ledger.path(id, "work"),
           grant: (bytes) => this.ledger.grant(id, epoch, bytes, poolBytes),

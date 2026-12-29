@@ -64,8 +64,9 @@ Exclusion rules, version 1:
    `{"excluded":"credential-field"}` at any depth. The key stays.
 2. **Credential and settings files.** The result of any tool call that names one
    becomes `{"excluded":"config-path","bytes":n}`. These are `.env`, `.env.*`,
-   `*.key`, `*.pem`, `auth.json`, `credentials*`, `brain.config.*`, anything
-   under `.claude/` or `.pi/`, and a settings file of this host. Names are
+   `*.key`, `*.pem`, `auth.json`, `credentials*`, `.credentials*`,
+   `.claude.json`, `.mcp.json`, `brain.config.*`, anything under `.claude/` or
+   `.pi/`, and the [settings places of this host](#settings-places). Names are
    compared without regard to case or to how an accented letter is composed. The
    arguments that count are `path`, `paths`, `file_path`, `filePath`,
    `notebook_path` and `uri`, at any depth. A `file:` address counts as the path
@@ -95,8 +96,33 @@ Exclusion rules, version 1:
 6. **Images and other binary attachments** are counted with their size.
 7. **Principals.** Activity's account columns are never read into the file.
 
+### Settings places
+
+The server works these out when it starts. For a folder, everything in it
+counts. A place reached through a link counts under both paths.
+
+| Place | Where |
+| --- | --- |
+| Web-search settings | `web-search.json` in `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME/pi` or `~/.pi` |
+| Pi's home | the folder `PI_CODING_AGENT_DIR` names, and `~/.pi` |
+| Claude's home | the folder `CLAUDE_CONFIG_DIR` names, and `~/.claude` |
+| Claude's managed settings | `/etc/claude-code` |
+| The inbox token | the file `BRAIN_UI_INBOX_POKE_TOKEN_FILE` names |
+| Module settings | the brain's `settings/` folder, whose values override `brain.config.*` |
+| Credential homes | the folders `BRAIN_UI_GOOGLE_HOME` and `BRAIN_UI_SECRETS_HOME` name, and `~/.local/share/brain/google` |
+| Copies made for a turn | the module settings in a worker's data tree, a worker's own Claude and Pi folders, its `XDG_CONFIG_HOME`, and the web-search process's folder |
+
+Claude's home also holds its auto-memory and saved tool output, so results that
+read those are left out too. A saved output can repeat a file rule 2 withheld.
+
+A relative path starts from the brain. One that climbs out of it with `..`
+counts when it could enter a settings folder, because a turn can run in a copy
+of the brain elsewhere. For a settings file, any path that could end at it counts.
+
 What these rules do not cover:
 
+- A link inside the brain that leads to a settings file under another name. Paths
+  are compared as they are written; the export opens none of them.
 - A shell command can print a secret, for example `env` or `cat .env`. Rules 2
   and 3 look at named paths, not at commands.
 - A brain search or briefing can quote an indexed document, whatever its name.

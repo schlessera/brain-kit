@@ -1,3 +1,4 @@
+import type { SettingsPlaces } from "./settings-places.js";
 import type { SessionExportCoverage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, EvidenceStream } from "@schlessera/brain-ui-sdk/server";
 import {
@@ -39,7 +40,7 @@ export interface EvidenceJob {
   readonly sink: EvidenceSink;
   readonly signal: AbortSignal;
   /** Settings files of this host, for exclusion rule 2. */
-  readonly settingsFiles?: readonly string[];
+  readonly settings?: SettingsPlaces;
   readonly onProgress?: (inspectedBytes: number) => void;
   /** What this export found of SQLite, also when it is refused for that. */
   readonly onSqlite?: (sqlite: SqliteCapability) => void;
@@ -119,7 +120,7 @@ export async function prepareEvidence(
         job.onProgress?.(observedBytes);
       },
     };
-    const settingsFiles = job.settingsFiles ?? [];
+    const settings = job.settings ?? {};
     writeHeader(out, job, stream);
     ledger.set("tok", SLOT_BYTES.tokenizer);
     ledger.set("cov", SLOT_BYTES.coverage);
@@ -130,11 +131,7 @@ export async function prepareEvidence(
       ledger.set("index", index.arena.byteLength);
     }
     lookup = new CallLookup(workspace);
-    await transcript(
-      new TranscriptPass(context, stream, lookup, index, settingsFiles),
-      context,
-      ledger,
-    );
+    await transcript(new TranscriptPass(context, stream, lookup, index, settings), context, ledger);
     const afterTranscript = records.seq + 1;
     coverage.lookupKeys = lookup.keys;
     lookup.finish();
@@ -144,7 +141,7 @@ export async function prepareEvidence(
     phase = "activity";
     if (!activity.open(workspace, lookup.grantedBytes))
       refuse("activity-snapshot-unavailable", { source: "activity" });
-    await new ActivityPass(context, activity, ledger, settingsFiles).run(job.sessionId);
+    await new ActivityPass(context, activity, ledger, settings).run(job.sessionId);
 
     if (index) {
       const branches = index.finish(afterTranscript, (seq) => coverage.gap("broken-parent", seq));

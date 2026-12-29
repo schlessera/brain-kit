@@ -3,6 +3,7 @@
  * about the fleet at Ithaca, in both runtimes' stored formats, and Activity
  * rows for the same turns. Everything is written, never captured.
  */
+import type { SettingsPlaces } from "../../src/session-evidence/settings-places.js";
 import type { SessionExportRefusal } from "@schlessera/brain-ui-sdk/protocol";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -229,7 +230,7 @@ export class EvidenceHost extends ActivityRows {
       sink?: MemorySink;
       instruments?: EvidenceInstruments;
       signal?: AbortSignal;
-      settingsFiles?: readonly string[];
+      settings?: SettingsPlaces;
       backend?: Pick<AgentBackend, "id" | "openEvidence">;
       sessionId?: string;
       collect?: boolean;
@@ -249,7 +250,7 @@ export class EvidenceHost extends ActivityRows {
         workspace: this.workspace(),
         sink,
         signal: options.signal ?? new AbortController().signal,
-        ...(options.settingsFiles ? { settingsFiles: options.settingsFiles } : {}),
+        ...(options.settings ? { settings: options.settings } : {}),
       },
       // A forced collection per checkpoint is what the memory proofs measure, not these.
       { ...(options.collect ? {} : { collect: () => {} }), ...options.instruments },

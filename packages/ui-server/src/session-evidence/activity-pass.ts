@@ -1,3 +1,4 @@
+import type { SettingsPlaces } from "./settings-places.js";
 import {
   INLINE_BYTES,
   VALUE_CHUNK_BYTES,
@@ -37,7 +38,7 @@ export class ActivityPass {
     private readonly context: PassContext,
     private readonly activity: ActivityEvidence,
     private readonly ledger: MemoryLedger,
-    private readonly settingsFiles: readonly string[],
+    private readonly settings: SettingsPlaces,
   ) {}
 
   async run(sessionId: string): Promise<void> {
@@ -100,13 +101,13 @@ export class ActivityPass {
     let verdict: CallVerdict | undefined;
     for (let first = true; ; first = false) {
       const input = this.activity.toolInput(first);
-      if (!input) return verdict ?? new PathVerdict(tool, this.settingsFiles).result(false);
+      if (!input) return verdict ?? new PathVerdict(tool, this.settings).result(false);
       verdict = moreCareful(verdict ?? "safe", this.inputVerdict(tool, input));
     }
   }
 
   private inputVerdict(tool: string, input: EvidenceRow): CallVerdict {
-    const paths = new PathVerdict(tool, this.settingsFiles);
+    const paths = new PathVerdict(tool, this.settings);
     let clipped = false;
     const copier = new JsonCopier(null, {
       nestedKey: "v",
