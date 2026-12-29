@@ -1694,6 +1694,12 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   the remote does not have, so in that case content waits too.
 - An edit of the working file that is invalid, not a regular file, or staged
   in another version. It stays uncommitted, and stays yours: see below.
+- A checkpoint that sync cannot read or write, for example in a read-only
+  `.brain-cache`. The operations stay in the index, and the next sync after
+  you correct the permissions publishes them. Content waits too when the
+  pull itself must write the checkpoint, when `main` lacks an operation that
+  sync cannot restore, and when Git refuses the commit or a failed write
+  changed the file.
 - A link or a file at `.brain-cache` where a directory belongs. Sync never
   reads or writes behind it. Without an operation to publish or a committed
   checkpoint it makes no difference, and the run can complete.

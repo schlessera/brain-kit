@@ -36,7 +36,8 @@ const operation = z
   );
 const schema = z.object({ version: z.literal(1), operations: z.array(operation) }).strict();
 
-/** The checkpoint itself is unusable, as opposed to a Git command that failed. */
+/** The checkpoint itself is unusable, or cannot be read or written, as opposed
+ * to a Git command that failed. */
 export class InvalidCheckpoint extends Error {}
 
 /**

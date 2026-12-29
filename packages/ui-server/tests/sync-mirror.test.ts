@@ -1475,6 +1475,38 @@ for (const how of [
     }
   }, 180_000);
 
+test("hosted sync publishes notes past a checkpoint it cannot write", async () => {
+  const f = conflictFixture();
+  const cache = join(f.brain, ".brain-cache");
+  try {
+    f.settle();
+    const { operations } = JSON.parse(readFileSync(join(f.brain, checkpointFile), "utf8"));
+    git(f.brain, "commit", "-qm", "Move the mast");
+    git(f.brain, "pull", "-q", "--no-rebase", "--no-edit", "-X", "ours", f.remote, "main");
+    const added = { ...operations[0], id: "00000000-0000-4000-8000-000000000005" };
+    const edited = JSON.stringify({ version: 1, operations: [...operations, added] }, null, 1);
+    writeFileSync(join(f.brain, checkpointFile), edited);
+    writeFileSync(join(f.brain, "notes/sail.ts"), "export const sail = 1;\n");
+    f.push("notes/oar.ts", "export const oar = 1;\n");
+    chmodSync(cache, 0o555);
+    const held = await f.sync();
+    expect<unknown>(held.checkpoint?.contentSynced, held.reason).toBe(true);
+    expect(held.status).toBe("failed");
+    expect(held.reason).toContain("Cannot write");
+    expect(git(f.remote, "show", "main:notes/sail.ts")).toBe("export const sail = 1;");
+    expect(existsSync(join(f.brain, "notes/oar.ts"))).toBe(true);
+    expect(readFileSync(join(f.brain, checkpointFile), "utf8")).toBe(edited);
+    expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toHaveLength(1);
+    chmodSync(cache, 0o755);
+    const recovered = await f.sync();
+    expect<unknown>(recovered.status, recovered.reason).toBe("complete");
+    expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toHaveLength(2);
+  } finally {
+    chmodSync(cache, 0o755);
+    f.stop();
+  }
+}, 180_000);
+
 test("an incoming policy edit still pauses for review past a damaged checkpoint", async () => {
   const f = fixture();
   seedCheckpoint(f.brain);

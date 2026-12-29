@@ -2,7 +2,9 @@
  * content, also once the remote has moved, and none of it is lost. */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
+import * as safePath from "../src/lib/safe-path";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -11,6 +13,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -1025,6 +1028,168 @@ describe("an older version of what the owner left", () => {
     noLinks(root);
     expect(recorded(root).links).toEqual({ "charts/latest": "../log.txt" });
     expect(existsSync(join(record(root), "working/log.txt"))).toBe(true);
+  });
+});
+
+// ---- F45: a checkpoint that cannot be written -------------------------------
+
+describe("a checkpoint that cannot be written or read", () => {
+  const HINDERED = {
+    "read-only directory": [".brain-cache", 0o555],
+    "closed directory": [".brain-cache", 0o000],
+    "unreadable file": [file, 0o000],
+  } as const;
+  for (const [name, [path, mode]] of Object.entries(HINDERED))
+    for (const pending of ["accept", "revoke", "edit"] as const)
+      for (const moved of [false, true])
+        // Root ignores permissions.
+        test.skipIf(process.getuid!() === 0)(
+          `holds back acknowledgements only (${name}, ${pending}, remote moved: ${moved})`,
+          async () => {
+            const { brain, peer, valid } = await revokedHistory();
+            const { root, remote } = brain;
+            if (pending === "edit") write(root, file, BAD);
+            else if (pending === "accept") await cli(root, "accept-mtime", other);
+            else {
+              await cli(root, "accept-mtime", other);
+              await sync(root);
+              await cli(root, "accept-mtime", "--revoke", other);
+            }
+            const published = remoteText(remote);
+            const count = pending === "edit" ? 2 : pending === "accept" ? 3 : 4;
+            if (moved) {
+              git(peer, "pull", "-q", "--ff-only");
+              commitAndPush(peer, { [PEER]: note("Oar") }, "Describe the oar");
+            }
+            write(root, LOCAL, note("Raft"));
+            const before = readFileSync(join(root, file), "utf8");
+            const known = state(root).operations;
+            const was = statSync(join(root, path)).mode & 0o777;
+            chmodSync(join(root, path), mode);
+            try {
+              const { code, body } = await syncJson(root, "run");
+              expect(code).toBe(1);
+              expect<unknown>(body.checkpoint?.contentSynced, body.reason).toBe(true);
+              expect(body.checkpoint.boundary).toBe(pending === "edit" ? "remote" : "none");
+              expect(body.reason).toContain(".brain-cache");
+              expect(holds(remote, LOCAL)).toBe(true);
+              if (moved) expect(existsSync(join(root, PEER))).toBe(true);
+              expect(remoteText(remote)).toBe(published);
+            } finally {
+              chmodSync(join(root, path), was);
+            }
+            expect(readFileSync(join(root, file), "utf8")).toBe(before);
+            expect(asides(root)).toEqual([]);
+            for (const op of known) expect(state(root).operations).toContainEqual(op);
+            if (pending === "edit") write(root, file, valid);
+            await sync(root);
+            const after = remoteText(remote);
+            expect(parseCheckpoint(after)).toHaveLength(count);
+            await sync(root);
+            expect(remoteText(remote)).toBe(after);
+          },
+        );
+
+  test.skipIf(process.getuid!() === 0)(
+    "still stops a pull that must write there, and loses nothing",
+    async () => {
+      const { brain, peer, valid } = await revokedHistory();
+      const { root, remote } = brain;
+      commitAndPush(peer, { [file]: extended(valid) }, "Revoke another");
+      const head = git(root, "rev-parse", "HEAD");
+      chmodSync(join(root, ".brain-cache"), 0o555);
+      try {
+        const { code, body } = await syncJson(root, "run");
+        expect(code).toBe(1);
+        expect<unknown>(body.checkpoint?.contentSynced).toBeUndefined();
+        expect(git(root, "rev-parse", "HEAD")).toBe(head);
+      } finally {
+        chmodSync(join(root, ".brain-cache"), 0o755);
+      }
+      await sync(root);
+      expect(parseCheckpoint(remoteText(remote))).toHaveLength(3);
+      expect(readFileSync(join(root, file), "utf8")).toBe(extended(valid));
+    },
+  );
+
+  for (const moved of [false, true])
+    test.skipIf(process.getuid!() === 0)(
+      `never publishes a main that lacks a revocation it cannot restore (remote moved: ${moved})`,
+      async () => {
+        const { brain, peer, stale, valid } = await revokedHistory();
+        const { root, remote } = brain;
+        write(root, file, stale);
+        git(root, "commit", "-qam", "Omit the revocation");
+        if (moved) {
+          git(peer, "pull", "-q", "--ff-only");
+          commitAndPush(peer, { [PEER]: note("Oar") }, "Describe the oar");
+        }
+        write(root, LOCAL, note("Raft"));
+        chmodSync(join(root, ".brain-cache"), 0o555);
+        try {
+          const { code, body } = await syncJson(root, "run");
+          expect(code).toBe(1);
+          expect(body.reason).toContain("Cannot write");
+          expect<unknown>(body.checkpoint.contentSynced).toBeUndefined();
+          if (moved) {
+            // The merge waits: only a commit with the union may finish it.
+            expect(existsSync(join(root, PEER))).toBe(true);
+            expect(gitMayFail(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")).toBe(0);
+          } else {
+            const pulled = await syncJson(root, "pull");
+            expect(pulled.code, pulled.body.reason).toBe(0);
+            expect(pulled.body.reason).toContain("Cannot write");
+          }
+          expect(holds(remote, LOCAL)).toBe(false);
+          expect(remoteText(remote)).toBe(valid.trim());
+        } finally {
+          chmodSync(join(root, ".brain-cache"), 0o755);
+        }
+        await sync(root);
+        expect(holds(remote, LOCAL)).toBe(true);
+        expect(remoteText(remote)).toBe(valid.trim());
+      },
+    );
+
+  test("a write that failed after it changed the file still stops the run", async () => {
+    const { brain, valid } = await revokedHistory();
+    const { root, remote } = brain;
+    await cli(root, "accept-mtime", other);
+    write(root, LOCAL, note("Raft"));
+    const writeSafely = safePath.writeFileSafely;
+    const spy = spyOn(safePath, "writeFileSafely").mockImplementation((path, ...rest) => {
+      writeSafely(path, ...rest);
+      if (path.endsWith(file)) throw new Error("EIO: the disk is gone");
+    });
+    try {
+      const { code, stdout } = await runCliInProcess(root, ["sync", "run", "--json"]);
+      const body = JSON.parse(stdout);
+      expect(spy.mock.calls.some(([path]) => path.endsWith(file))).toBe(true);
+      expect(code).toBe(1);
+      expect(body.reason).toContain("EIO");
+      expect<unknown>(body.checkpoint.contentSynced).toBeUndefined();
+      expect(holds(remote, LOCAL)).toBe(false);
+      expect(remoteText(remote)).toBe(valid.trim());
+    } finally {
+      spy.mockRestore();
+    }
+    await sync(root);
+    expect(holds(remote, LOCAL)).toBe(true);
+    expect(parseCheckpoint(remoteText(remote))).toHaveLength(3);
+  });
+
+  test("a refused checkpoint commit still stops the run", async () => {
+    const { brain, valid } = await revokedHistory();
+    await cli(brain.root, "accept-mtime", other);
+    write(brain.root, LOCAL, note("Raft"));
+    writeFileSync(join(brain.root, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o755,
+    });
+    const { code, body } = await syncJson(brain.root, "run");
+    expect(code).toBe(1);
+    expect(body.reason).toContain("Checkpoint commit failed");
+    expect<unknown>(body.checkpoint.contentSynced).toBeUndefined();
+    expect(remoteText(brain.remote)).toBe(valid.trim());
   });
 });
 

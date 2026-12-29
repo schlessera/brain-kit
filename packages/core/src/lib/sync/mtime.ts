@@ -47,10 +47,15 @@ function workingFile(root: string): string | null {
   const problem = cacheDirProblem(root);
   if (problem) throw new InvalidCheckpoint(problem);
   const path = join(root, MTIME_FILE);
-  const entry = lstatSync(path, { throwIfNoEntry: false });
-  if (!entry) return null;
-  if (!entry.isFile()) throw new InvalidCheckpoint(`${MTIME_FILE} must be a regular file`);
-  const bytes = readFileSync(path);
+  let bytes: Uint8Array;
+  try {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry) return null;
+    if (!entry.isFile()) throw new Error("it must be a regular file");
+    bytes = readFileSync(path);
+  } catch (error) {
+    throw new InvalidCheckpoint(`Cannot read ${MTIME_FILE}: ${(error as Error).message}`);
+  }
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     return text.replaceAll("\r\n", "\n");
@@ -642,14 +647,21 @@ export function importPulledOperations(root: string, before: string): string | n
   const local = optedOut(root, "HEAD");
   const operations = operationsAcross(root, [ORIGIN_MAIN, before]);
   if (!operations.length) return null;
+  let unrestored: string | null = null;
   if (!local && operations.length !== committed(root, "HEAD").length) {
-    if (workingFile(root) !== checkpointAt(root, "HEAD"))
-      throw new Error(`Cannot replace local changes to ${MTIME_FILE}`);
-    commitCheckpoint(root, operations, { operations: 0, boundary: "none" }, true);
+    try {
+      if (workingFile(root) !== checkpointAt(root, "HEAD"))
+        throw new Error(`Cannot replace local changes to ${MTIME_FILE}`);
+      commitCheckpoint(root, operations, { operations: 0, boundary: "none" }, true);
+    } catch (error) {
+      // The content is integrated. A push waits until main has them again.
+      if (!(error instanceof InvalidCheckpoint)) throw error;
+      unrestored = error.message;
+    }
   }
   try {
     importOperations(root, operations);
-    return null;
+    return unrestored;
   } catch (error) {
     // The commits stand, and an index rebuild imports them.
     return `acknowledgements were not imported into the index: ${(error as Error).message}`;
@@ -708,6 +720,26 @@ export function resolveCheckpoint(root: string, unmerged: string[], resuming = f
   return true;
 }
 
+/** Write the export, and return its path. A file that cannot be written, and is
+ * still as it was, holds back only acknowledgements. */
+function exportCheckpoint(root: string, bytes: string, old: string | null): string {
+  try {
+    ensureCacheDir(root);
+    const path = inCanonicalDir(join(root, MTIME_FILE));
+    writeFileSafely(path, bytes);
+    return path;
+  } catch (error) {
+    let unchanged = false;
+    try {
+      unchanged = workingFile(root) === old;
+    } catch {
+      // Not known, so the original failure stands.
+    }
+    if (!unchanged) throw error;
+    throw new InvalidCheckpoint(`Cannot write ${MTIME_FILE}: ${(error as Error).message}`);
+  }
+}
+
 /**
  * Commit the union of what is committed, what the working file adds and what
  * of `snapshot` may be published. A fast-forward or a clean Git merge can omit
@@ -759,9 +791,7 @@ export function commitCheckpoint(
   if (!operations.length && head === null && old === null) return carried;
   // The owner may have changed only line endings, which `workingFile` ignores.
   if (head === bytes && old === bytes && unedited()) return carried;
-  ensureCacheDir(root);
-  const path = inCanonicalDir(join(root, MTIME_FILE));
-  writeFileSafely(path, bytes);
+  const path = exportCheckpoint(root, bytes, old);
   if (head === bytes) return carried;
   const [result] = applyCommitPlan(
     root,

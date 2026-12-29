@@ -18,6 +18,8 @@
 import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
 import { randomUUID } from "node:crypto";
 import {
+  accessSync,
+  constants,
   cpSync,
   existsSync,
   lstatSync,
@@ -29,9 +31,9 @@ import {
   rmSync,
   symlinkSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { ensureCacheDir } from "../indexer/caches.js";
-import { MTIME_FILE } from "../mtime-checkpoint.js";
+import { InvalidCheckpoint, MTIME_FILE } from "../mtime-checkpoint.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { DERIVED_CACHES } from "./assess.js";
 import { git, gitPath, isAncestor, ORIGIN_MAIN, refExists, unmergedPaths } from "./git.js";
@@ -78,7 +80,7 @@ const treeEntry = (root: string, revision: string) =>
 const indexEntry = (root: string) => entry(root, ["ls-files", "-s"], /^(\d+) ([0-9a-f]+) 0\t/);
 
 /** The entry Git would record for the working file; "" when there is none,
- * and null for what Git cannot record at this path. */
+ * and null for what Git cannot record at this path or cannot read. */
 function workingEntry(root: string): string | null {
   const path = join(root, MTIME_FILE);
   const info = lstatSync(path, { throwIfNoEntry: false });
@@ -87,7 +89,7 @@ function workingEntry(root: string): string | null {
   const hashed = info.isFile()
     ? git(root, ["hash-object", "--", MTIME_FILE])
     : git(root, ["hash-object", "--stdin"], { stdin: Buffer.from(readlinkSync(path)) });
-  if (hashed.code !== 0) throw new Error(`Cannot read ${MTIME_FILE}: ${hashed.stderr}`);
+  if (hashed.code !== 0) return null;
   const mode = info.isSymbolicLink() ? "120000" : info.mode & 0o100 ? "100755" : "100644";
   return `${mode} ${hashed.stdout}`;
 }
@@ -99,6 +101,8 @@ function move(from: string, to: string): void {
     renameSync(from, to);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    // Fail as a rename does, before there are two of it.
+    accessSync(dirname(from), constants.W_OK);
     const partial = `${to}.${randomUUID()}`;
     cpSync(from, partial, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
     renameSync(partial, to);
@@ -150,13 +154,19 @@ function retire(root: string, dir: string, state: Aside): string {
 
 /** Leave the checkpoint as HEAD has it, and record what was there instead.
  * Call it with nothing pending: a merge's own index entries are not an edit.
- * Returns what `retire` said of an older record. */
+ * Throws `InvalidCheckpoint` when everything is where it was, and otherwise
+ * returns what `retire` said of an older record. */
 export function setCheckpointAside(root: string): string | null {
   if (!refExists(root, "HEAD")) return null;
   const obstructed = cacheDirProblem(root) !== null;
   const head = treeEntry(root, "HEAD");
   const staged = indexEntry(root);
-  const working = obstructed ? null : workingEntry(root);
+  let working: string | null;
+  try {
+    working = obstructed ? null : workingEntry(root);
+  } catch (error) {
+    throw new InvalidCheckpoint((error as Error).message);
+  }
   if (staged === head && working === head) return null;
   const dir = gitPath(root, RECORD);
   // One that could not be put back is never given up for a newer edit.
@@ -181,7 +191,8 @@ export function setCheckpointAside(root: string): string | null {
     else quietly(root, ["rm", "--cached", "-q", "--ignore-unmatch", "--", MTIME_FILE]);
   } catch (error) {
     const kept = putCheckpointBack(root);
-    throw new Error([(error as Error).message, kept].filter(Boolean).join("; "));
+    if (kept === null) throw new InvalidCheckpoint((error as Error).message);
+    throw new Error(`${(error as Error).message}; ${kept}`);
   }
   return note;
 }

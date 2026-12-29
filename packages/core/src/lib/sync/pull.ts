@@ -25,7 +25,7 @@ import {
   takeCheckpointAside,
 } from "./mtime-aside.js";
 import type { MtimeOperation } from "../mtime-operations.js";
-import { MTIME_FILE } from "../mtime-checkpoint.js";
+import { InvalidCheckpoint, MTIME_FILE } from "../mtime-checkpoint.js";
 import { git, isAncestor, ORIGIN_MAIN, unmergedPaths } from "./git.js";
 import {
   conclude,
@@ -579,8 +579,15 @@ export function pull(
   };
   try {
     const snapshot = checkIncoming(root, operations);
-    const pending = pendingState(root).kind !== "none";
-    notes.push(pending ? takeCheckpointAside(root) : setCheckpointAside(root));
+    if (pendingState(root).kind !== "none") notes.push(takeCheckpointAside(root));
+    else
+      try {
+        notes.push(setCheckpointAside(root));
+      } catch (error) {
+        // It is where it was, and Git still refuses to overwrite it.
+        if (!(error instanceof InvalidCheckpoint)) throw error;
+        notes.push(error.message);
+      }
     integrated = pullOriginMain(root, strategy, snapshot);
     if (INTEGRATED.has(integrated.pass.status)) unapplied = importPulledOperations(root, before);
   } catch (error) {
