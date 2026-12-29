@@ -1,0 +1,11 @@
+User-agent: *
+Content-Signal: ai-input=no
+Disallow: /
+
+User-agent: Ithaca
+User-agent: Ogygia/1
+Content-Signal: search=yes
+Allow: /
+
+User-agent: Troy
+Allow: /

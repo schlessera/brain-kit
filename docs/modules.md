@@ -572,12 +572,14 @@ for canonical formats and the complete upgrade path.
   routes, photos and choosing rules; `places`, for visited places.
 - **CLI word:** `brain travel validate`, `brain travel migrate [--dry-run]`,
   `brain travel photo <files> --to <dir>`,
+  `brain travel discover <place> --activity <activity>`,
   `brain travel route <url|file> --to <dir>` and
   `brain travel sync [--check]`; all have documented `--json`
   envelopes. Sync regenerates `trips/_index.md` and `places/_index.md`
   from canonical records, preserving prose outside their generated regions. Route import supports local/direct GPX and public Komoot pages,
   with optional distance trimming. Outdooractive routes are imported from a
-  GPX the user exports while signed in.
+  GPX the user exports while signed in. Discovery lists attributed facts and
+  links from public Outdooractive pages, without route geometry.
 - **Migration:** install/enable travel; preview/apply the source-only command
   when neither speaking nor travel has saved settings, otherwise use the
   README's reviewed manual upgrade. Travel has no shared settings migration
