@@ -36,7 +36,7 @@ import { createPrincipal } from "../src/db/principals.js";
 import { queryGovernanceEvents } from "../src/governance/events.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 /** The hosted report's command: a compound shell line ending in a raw API read. */
@@ -191,14 +191,7 @@ async function hostedApp(release: () => Promise<void> = async () => {}) {
         output: head,
         isError: !head.startsWith("HTTP/1.1 200"),
       });
-      request.bridge.emit({
-        type: "result",
-        sessionId,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
     },
   });
   const observability = createRecordingObservability();

@@ -1,3 +1,4 @@
+import { autonomousCapabilities } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { afterEach, expect, test } from "bun:test";
@@ -115,18 +116,7 @@ test("real backend escalation commits checkpoint, Action and block before abort 
   let starts = 0;
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -256,18 +246,7 @@ test("a backend question commits its choices and checkpoint before unwinding wit
   let starts = 0;
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: true,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities({ askUser: true }),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],

@@ -1,18 +1,18 @@
 import { launchFixtureAgentWorker as launchAgentWorker } from "./helpers/worker-startup-view-fixture.js";
 import { afterEach, describe, expect, test } from "bun:test";
+import { hostFixtureDir } from "../../../tests/helpers/host-fixture-dir";
 import { until } from "../../../tests/helpers/until";
 import {
   existsSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { prepareWorkerSandbox, WORKER_SCRATCH, WORKER_STATE } from "../src/server/worker-launcher";
 import { WORKER_XDG_DIRS, WORKER_XDG_HOME } from "../src/server/worker-sandbox";
 import {
@@ -25,7 +25,6 @@ import {
 } from "../src/server/worker-turn-temp";
 import { handleTurnTemp, type TurnTempPurgeRecord } from "@schlessera/brain-ui-sdk/server";
 
-const ROOT = resolve(import.meta.dir, "../../..");
 const LINUX = process.platform === "linux" && Boolean(Bun.which("bwrap"));
 const MIB = 1024 * 1024;
 const cleanups: Array<() => void> = [];
@@ -33,10 +32,9 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-/** A turn-temp root laid out as bubblewrap lays out a worker's /tmp, and a host directory beside it. */
+/** A turn-temp root laid out as bubblewrap lays out a worker's /tmp, and a host directory beside it that no path below /tmp names. */
 function fixture() {
-  mkdirSync(join(ROOT, "tmp"), { recursive: true });
-  const base = mkdtempSync(join(ROOT, "tmp/turn-temp-tool-"));
+  const base = hostFixtureDir("turn-temp-tool-");
   cleanups.push(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, "tmp"),
     outside = join(base, "outside");
@@ -277,8 +275,7 @@ describe("turn_temp purge (#1703)", () => {
   test.skipIf(!LINUX)(
     "a live worker's purge never crosses into its runtime-state mount, even unexcluded",
     async () => {
-      mkdirSync(join(ROOT, "tmp"), { recursive: true });
-      const base = mkdtempSync(join(ROOT, "tmp/turn-temp-live-"));
+      const base = hostFixtureDir("turn-temp-live-");
       cleanups.push(() => rmSync(base, { recursive: true, force: true }));
       const brain = join(base, "brain");
       mkdirSync(join(brain, ".brain/scratch"), { recursive: true });

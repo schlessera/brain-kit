@@ -1,5 +1,6 @@
+import { installFakeBrain } from "./helpers/fake-brain-cli";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serializeSigned } from "hono/utils/cookie";
 import { createStaticBackendRegistry } from "../src/agent/backend";
@@ -65,21 +66,17 @@ beforeAll(async () => {
       contentPath = join(root, "capture.txt");
       writeFileSync(callsPath, "");
       writeFileSync(contentPath, "Existing voyage note");
-      mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
-      const bin = join(root, "node_modules/.bin/brain");
-      writeFileSync(
-        bin,
-        `#!${process.execPath}\nimport { appendFileSync, writeFileSync } from "node:fs";
-        const args = process.argv.slice(2);
-        appendFileSync(process.env.BRAIN_WORKER_DATA_ROOT ? process.env.BRAIN_WORKER_DATA_ROOT + "/calls.jsonl" : ${JSON.stringify(callsPath)}, JSON.stringify(args) + "\\n");
+      installFakeBrain(root, {
+        argvLog: callsPath,
+        version: null,
+        body: `import { writeFileSync } from "node:fs";
         if (args.includes("--version")) console.log("99.0.0");
         else if (args[0] === "add") {
           writeFileSync(process.env.BRAIN_WORKER_DATA_ROOT ? process.env.BRAIN_WORKER_DATA_ROOT + "/capture.txt" : ${JSON.stringify(contentPath)}, args[args.indexOf("--") + 1]);
           console.log(JSON.stringify({ action: "created", path: "notes/voyage.md", title: "Voyage", type: "note", indexed: true }));
         } else console.log("{}");
-      `,
-      );
-      chmodSync(bin, 0o755);
+        `,
+      });
     },
   });
   const login = await request("/api/auth/login", JSON.stringify({ password: PASSWORD }), "");

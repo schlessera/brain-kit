@@ -65,10 +65,19 @@ try: Path({str(sentinel)!r}).read_bytes()
 except (FileNotFoundError,PermissionError): pass
 else: raise AssertionError('MANAGED_SETTINGS_MUST_BE_HIDDEN')
 '''
+            # Permission denial hides the sentinel too, but the Claude startup guard
+            # must be able to list and watch the empty mask (#5716).
+            inspectable = f'''import os
+try: entries = os.listdir({str(managed)!r})
+except PermissionError: entries = 'unreadable'
+assert entries == [], 'MANAGED_SETTINGS_MASK_MUST_BE_INSPECTABLE'
+'''
+            mask = "mount('tmpfs', managed, 'tmpfs', 1, 'mode=555,size=4096')"
             credentials = "import os; assert 'ANTHROPIC_API_KEY' not in os.environ, 'PROVIDER_CREDENTIAL_MUST_BE_ABSENT'"
             cases = [
                 ('NETWORK_MUST_BE_LOOPBACK_ONLY', network, original.replace("prefix = [unshare, '--net', '--mount']", "prefix = [unshare, '--mount']")),
-                ('MANAGED_SETTINGS_MUST_BE_HIDDEN', settings, original.replace("mount('tmpfs', managed, 'tmpfs', 0, 'mode=000,size=4096')", 'pass')),
+                ('MANAGED_SETTINGS_MUST_BE_HIDDEN', settings, original.replace(mask, 'pass')),
+                ('MANAGED_SETTINGS_MASK_MUST_BE_INSPECTABLE', inspectable, original.replace(mask, mask.replace('555', '000'))),
                 ('PROVIDER_CREDENTIAL_MUST_BE_ABSENT', credentials, original.replace('env = clean_env(dict(os.environ))', 'env = dict(os.environ)')),
             ]
             for name, code, mutant in cases:

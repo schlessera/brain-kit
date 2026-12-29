@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { workerHostBoundary } from "../../../host-runtime/src/server/worker-launcher.js";
 /** Real GPT-Live adapter/host with a loopback upstream and in-process fake agent. */
 import { createGptLiveConversationProvider } from "../../../ui-server/src/voice/gpt-live-conversation.js";
@@ -46,7 +49,8 @@ const catalog = createSessionCatalog(() => db);
 catalog.persistSessionStub("odysseus-ithaca", "Odysseus prepares the voyage.", null, backend.id);
 await catalog.settled?.();
 if (!catalog.hasSession!("odysseus-ithaca")) throw new Error("Known-chat fixture was not registered");
-const host = new WsHost({ registry: createStaticBackendRegistry([backend], "fake"), catalog, conversationProvider: reviewedProvider });
+const brainPath = mkdtempSync(join(tmpdir(), "odysseus-conversation-"));
+const host = new WsHost({ brainPath, registry: createStaticBackendRegistry([backend], "fake"), catalog, conversationProvider: reviewedProvider });
 const handlers = createWsHandlers(host, testPrincipal());
 const frames: ServerMessage[] = [];
 const ws = { send: (data: string) => frames.push(JSON.parse(data)) } as WSContext;
@@ -61,5 +65,5 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
   await Bun.sleep(20);
   return Response.json({ frames: frames.splice(0), sent: sent.splice(0) });
 } });
-process.on("SIGTERM", async () => { clearInterval(silence); await host.close(); db.close(); remote?.close(); upstream.stop(true); server.stop(true); process.exit(0); });
+process.on("SIGTERM", async () => { clearInterval(silence); await host.close(); db.close(); remote?.close(); upstream.stop(true); server.stop(true); rmSync(brainPath, { recursive: true, force: true }); process.exit(0); });
 console.log(JSON.stringify({ url: `http://127.0.0.1:${server.port}` }));

@@ -59,6 +59,29 @@ export function installTestHome(parent = tmpdir()) {
   };
 }
 
+let ownedRoot: string | undefined;
+
+/** The preload names the storage it owns, and removes, for this test process. */
+export function setTestHomeRoot(root: string): void {
+  ownedRoot = root;
+}
+
+/**
+ * A new directory in the storage the test preload owns. It takes nothing from
+ * HOME or `os.homedir()`: under a direct `bun test` Bun keeps answering with
+ * the caller's own home, and a repetition of the last file (`--rerun-each`)
+ * runs after the preload's cleanup has restored HOME.
+ */
+export function testHomeDirectory(prefix: string): string {
+  if (ownedRoot === undefined)
+    throw new Error(
+      "TEST_HOME_NOT_INSTALLED: only a process with the test preload has storage it removes",
+    );
+  // That cleanup runs again after the repetition.
+  mkdirSync(ownedRoot, { recursive: true, mode: 0o700 });
+  return mkdtempSync(join(ownedRoot, prefix));
+}
+
 /** Reuse only this process identity's real, private directory on watch reload. */
 export function installTestAdmission(identity: { pid: number; start: string }, resources?: string) {
   const directory = join(

@@ -10,6 +10,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { registerFixtureSocket } from "../../../scripts/test-network-guard";
 import { startEgressProxy, type EgressRecord } from "../src/server/egress-proxy.js";
 import { startProviderRelay, type ProviderRelayRefusal } from "../src/server/provider-relay.js";
 
@@ -65,6 +66,7 @@ async function image(proxy: { deny?: string[]; mode?: "record" | "allowlist" }) 
     refused: (refusal) => refusals.push(refusal),
   });
   seen.length = 0;
+  const revoke = registerFixtureSocket(relay.socketPath);
   try {
     const child = Bun.spawn(
       [
@@ -99,6 +101,7 @@ async function image(proxy: { deny?: string[]; mode?: "record" | "allowlist" }) 
     ]);
     return { exit, output: `${stdout}${stderr}`, records, refusals, upstream: [...seen] };
   } finally {
+    revoke();
     await relay.stop();
     egress.stop();
   }

@@ -1,6 +1,5 @@
+import { installFakeBrain } from "./helpers/fake-brain-cli";
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { version } from "@schlessera/brain-ui-server/package.json";
 import { httpContractApp } from "./helpers/http-contract-app";
 
@@ -10,11 +9,11 @@ test("mounted corpus handlers preserve CLI failures and sync terminates with an 
     const before = await t.fetch("/api/brain/list");
     expect(before.status).toBe(200);
     expect((await before.json()).results).toHaveLength(1);
-    writeFileSync(
-      join(t.brainPath, "node_modules", ".bin", "brain"),
-      `#!${process.execPath}\nif (process.argv.includes("--version")) console.log(${JSON.stringify(version)});\nelse { console.error("Fixture CLI unavailable"); process.exit(1); }\n`,
-      { mode: 0o755 },
-    );
+    installFakeBrain(t.brainPath, {
+      version: null,
+      body: `if (process.argv.includes("--version")) console.log(${JSON.stringify(version)});
+      else { console.error("Fixture CLI unavailable"); process.exit(1); }`,
+    });
     for (const [method, path, body] of [
       ["GET", "/api/brain/search?q=harbor", undefined],
       ["GET", "/api/brain/list", undefined],

@@ -15,10 +15,11 @@ import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
+import { hostBrain } from "./helpers/host-brain";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 /** Poll an asynchronous read, such as the session list route, until it holds. */
@@ -89,19 +90,13 @@ function setup(
         finishers.push(resolve);
         signal.addEventListener("abort", () => resolve(), { once: true });
       });
-      bridge.emit({
-        type: "result",
-        sessionId: SESSION,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame(SESSION, { costUsd: undefined }));
     },
   });
   const catalog = createSessionCatalog(() => db);
   const registry = createStaticBackendRegistry([backend], backend.id);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry,
     catalog,
     // `uncached` asks the provider on every call, as after the cache evicted

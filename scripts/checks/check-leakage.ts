@@ -18,7 +18,7 @@
 //
 //   bun scripts/checks/check-leakage.ts [root]
 
-import { readFileSync, readdirSync } from "fs";
+import { readFileSync, readdirSync, type Dirent } from "fs";
 import { join, resolve } from "path";
 
 // The second alternative allows the public account name ending in "a" — it IS
@@ -109,7 +109,17 @@ export function scanText(file: string, text: string, options: ScanTextOptions = 
 export function scanTree(root: string): Finding[] {
   const findings: Finding[] = [];
   const walk = (dir: string, relativeDir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      // A child its parent listed can be gone before it is entered: a temporary
+      // directory of a concurrent test or review. It has nothing left to scan.
+      // A missing root and any other error fail the gate.
+      if (relativeDir && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    for (const entry of entries) {
       const full = join(dir, entry.name);
       const relative = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) continue;
