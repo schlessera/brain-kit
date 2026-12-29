@@ -21,6 +21,7 @@ import {
   ConversationRecognitionRow,
   ConversationTaskContext,
 } from "../voice/conversation-outputs.js";
+import { currentAsk } from "../../lib/ask-exchanges.js";
 import { replyToToolApproval, type GoogleReadChoice } from "../../lib/tool-approval.js";
 import type { AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -1510,9 +1511,7 @@ export function ChatPage() {
     (requestId: string) => {
       const chat = root.stores.chat.getState();
       const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
-      return buffer?.messages
-        .flatMap((m) => m.askUserExchanges ?? [])
-        .find((e) => e.requestId === requestId);
+      return buffer && currentAsk(buffer, requestId).exchange;
     },
     [sessionId, root],
   );

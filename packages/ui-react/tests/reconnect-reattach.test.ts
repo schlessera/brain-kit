@@ -13,7 +13,13 @@
  */
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { resolveObjectURL } from "node:buffer";
-import { PROTOCOL_REV, PROTOCOL_REV_CLIENT_ECHO } from "@schlessera/brain-ui-sdk/protocol";
+import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
+import { ASK_DEFERRED_PAYLOAD, askAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  type SessionHistoryMessage,
+  PROTOCOL_REV,
+  PROTOCOL_REV_CLIENT_ECHO,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { shrinkForReplication, HISTORY_CHUNK_BYTES } from "../../ui-server/src/ws/shrink.js";
 import { approvalOutcome } from "../src/components/activity/approval-card.js";
 import { replyToToolApproval } from "../src/lib/tool-approval.js";
@@ -2747,7 +2753,7 @@ function pagedSession(supported = true) {
 }
 const resumeFrame = (s: Socket) =>
   s.sent.map((raw) => JSON.parse(raw)).findLast((m) => m.type === "session_resume");
-const voyage = Array.from({ length: 300 }, (_, i) => ({
+const voyage: SessionHistoryMessage[] = Array.from({ length: 300 }, (_, i) => ({
   role: i % 2 ? "assistant" : "user",
   content: `Ithaca ${i}`,
   toolCalls: [],
@@ -2796,6 +2802,262 @@ function olderReply(
     messages: start ? messages.slice(start, 200) : messages,
   };
 }
+
+function askVoyage(kind: Kind, deferred: boolean) {
+  const rows: SessionHistoryMessage[] = [...voyage];
+  rows[150] = {
+    role: "assistant",
+    content: "",
+    toolCalls: [
+      {
+        id: "sail",
+        name: TOOL[kind],
+        input: INPUT[kind],
+        ...(deferred ? { output: JSON.stringify(ASK_DEFERRED_PAYLOAD) } : {}),
+      },
+    ],
+  };
+  // Only the closing step identifies the turn that ran the tool.
+  rows[151] = { ...rows[151]!, turnId: "crossing" };
+  const request = {
+    ...requestFrame(kind, "sail", "crossing"),
+    ...(deferred ? { awaiting: true } : {}),
+  };
+  return { rows, request };
+}
+
+const questions = (root: BrainUiRoot) =>
+  buffer(root).messages.flatMap((m) => m.askUserExchanges ?? []);
+
+describe("one ask across a history page boundary", () => {
+  for (const kind of KINDS) {
+    for (const deferred of [false, true]) {
+      for (const mode of ["prepend", "replace"] as const) {
+        test(`${kind} ${deferred ? "awaiting" : "direct"} on ${mode} matches full replay`, () => {
+          const { rows, request } = askVoyage(kind, deferred);
+          const full = pagedSession(false);
+          full.socket.deliver({ type: "session_history", sessionId: "s1", messages: rows });
+          full.socket.deliver(request);
+          const opened = openTail();
+          const { socket, root } = opened;
+          socket.deliver(request);
+          const live = questions(root)[0]!;
+          expect(live).toMatchObject({ requestId: "sail", turnId: "crossing" });
+          const reply = olderReply(opened, mode, rows);
+          const sent = socket.sent.length;
+          socket.deliver(reply);
+          expect(questions(root), "ONE_BOUND_ASK").toEqual(questions(full.root));
+          expect(
+            buffer(root).messages[150 - reply.startIndex]!.askUserExchanges?.[0],
+            "LIVE_ON_TOOL",
+          ).toBe(live);
+          expect(buffer(root).askUser).toEqual(live);
+          expect(socket.sent).toHaveLength(sent);
+          if (mode === "prepend") {
+            expect(
+              root.connection.send({
+                type: "session_resume",
+                sessionId: "s1",
+                beforeIndex: 100,
+                limit: 100,
+              }),
+            ).toBe(true);
+            socket.deliver({
+              ...reply,
+              pageId: resumeFrame(socket).pageId,
+              startIndex: 0,
+              chunkIndex: 0,
+              hasMore: false,
+              messages: rows.slice(0, 100),
+            });
+            expect(questions(root)).toEqual([live]);
+            expect(buffer(root).messages[150]!.askUserExchanges?.[0]).toBe(live);
+          }
+          const next = reconnect(root, socket, true);
+          next.deliver({ type: "session_history", sessionId: "s1", messages: rows });
+          next.deliver(request);
+          expect(questions(root)).toEqual(questions(full.root));
+        });
+      }
+    }
+  }
+
+  for (const mode of ["prepend", "replace"] as const) {
+    test(`${mode} preserves a receipt and a closed question while the page is in flight`, () => {
+      const { rows, request } = askVoyage("ask_user", true);
+      const opened = openTail();
+      const { socket, root } = opened;
+      socket.deliver(request);
+      socket.deliver({ ...request, requestId: "reef" });
+      rows[150]!.toolCalls.push({ ...rows[150]!.toolCalls[0]!, id: "reef" });
+      const reply = olderReply(opened, mode, rows);
+      const chat = root.stores.chat.getState();
+      chat.submitAskUserAnswers("s1", "sail", { "Which harbour first?": "Pylos" });
+      chat.answeredAwaiting("s1", "sail");
+      chat.endAwaitingQuestions("s1");
+      chat.clearAskUser("s1");
+      const prior = questions(root);
+      expect(prior[0]!.answers).toBeDefined();
+      expect(prior[1]!.cancelled).toBe(true);
+      socket.deliver(reply);
+      expect(questions(root), "NO_REOPEN_AFTER_SETTLEMENT").toEqual(prior);
+      expect(buffer(root).askUser).toBeNull();
+    });
+
+    test(`${mode} keeps an earlier use of the tool id distinct through re-send and settlement`, () => {
+      const { rows, request } = askVoyage("ask_user", true);
+      rows[120] = rows[150]!;
+      rows[121] = { ...rows[121]!, turnId: "previous" };
+      const opened = openTail();
+      const { socket, root } = opened;
+      socket.deliver(request);
+      const other = root.stores.chat.getState();
+      other.setMessages("s2", [buffer(root).messages[0]!]);
+      other.setAskUserRequest("s2", "sail", [], "another-crossing");
+      other.deferAskExchange("s2", "sail", true);
+      const peer = root.stores.chat.getState().buffers.s2!;
+      expect(peer.askUser?.awaiting).toBe(true);
+      socket.deliver(olderReply(opened, mode, rows));
+      socket.deliver(request);
+      const [old, current] = questions(root);
+      expect(old, "REUSED_ID_STAYS_ENDED").toMatchObject({ terminal: true, deferred: true });
+      expect(old!.turnId).toBeUndefined();
+      expect(current).toMatchObject({ turnId: "crossing", awaiting: true });
+      const chat = root.stores.chat.getState();
+      chat.submitAskUserAnswers("s1", "sail", { "Which harbour first?": "Pylos" });
+      chat.answeredAwaiting("s1", "sail");
+      expect(questions(root)).toHaveLength(2);
+      expect(questions(root)[0], "RECEIPT_ONLY_ON_CURRENT_TURN").toBe(old!);
+      expect(questions(root)[1]!.answers).toBeDefined();
+      expect(root.stores.chat.getState().buffers.s2).toBe(peer);
+    });
+  }
+
+  test("replacement without the live tool keeps the pending card off a conflicting turn or kind", () => {
+    const { rows, request } = askVoyage("ask_user", true);
+    rows[151] = { ...rows[151]!, turnId: "previous" };
+    rows[170] = askVoyage("ask_user_rank", true).rows[150]!;
+    rows[299] = { ...rows[299]!, content: "A new closing step" };
+    const opened = openTail();
+    const { root, socket } = opened;
+    socket.deliver(request);
+    const before = questions(root)[0]!;
+    socket.deliver(olderReply(opened, "replace", rows));
+    expect(
+      questions(root).map((q) => q.turnId),
+      "NO_WRONG_TURN_OR_KIND",
+    ).toEqual([undefined, undefined, "crossing"]);
+    expect(questions(root).at(-1)).toBe(before);
+  });
+
+  test("reconnecting with a live tail does not duplicate its provisional card on a split replay", () => {
+    const { rows, request } = askVoyage("ask_user", true);
+    const { root, socket } = openTail();
+    socket.deliver({
+      type: "text_delta",
+      sessionId: "s1",
+      turnId: "rigging",
+      text: "Checking the ropes.",
+    });
+    root.connection.flushChatDeltas();
+    socket.deliver(request);
+    expect(questions(root)[0]?.awaiting).toBe(true);
+    rows.push({ role: "assistant", content: "Checking the ropes.", toolCalls: [] });
+    const next = reconnect(root, socket, true);
+    next.deliver({ type: "session_history", sessionId: "s1", messages: rows.slice(0, 200) });
+    next.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      append: true,
+      messages: rows.slice(200),
+    });
+    next.deliver(request);
+    expect(questions(root), "ONE_ASK_ON_PARTIAL_RECONNECT").toHaveLength(1);
+    expect(buffer(root).messages[150]!.askUserExchanges![0]!.awaiting).toBe(true);
+    expect(buffer(root).messages.at(-1)!.content).toBe("Checking the ropes.");
+  });
+
+  test("replacement with the direct result also settles the composer slot", () => {
+    const { rows, request } = askVoyage("ask_user", false);
+    rows[150]!.toolCalls[0]!.output = JSON.stringify({
+      answers: { "Which harbour first?": "Pylos" },
+    });
+    const opened = openTail();
+    const { root, socket } = opened;
+    socket.deliver(request);
+    socket.deliver(olderReply(opened, "replace", rows));
+    expect(questions(root)[0]!.answers).toEqual({ "Which harbour first?": "Pylos" });
+    expect(buffer(root).askUser?.answers, "NO_STALE_DIRECT_SLOT").toEqual(
+      questions(root)[0]!.answers,
+    );
+  });
+
+  test("a re-send leaves another turn's late answer intact", () => {
+    const { rows, request } = askVoyage("ask_user", true);
+    rows[120] = rows[150]!;
+    rows[121] = { ...rows[121]!, turnId: "previous" };
+    rows[122] = {
+      role: "user",
+      source: "ask_answer",
+      content: askAnswerMessage("sail", { kind: "ask_user", answers: { q1: "Pylos" } }),
+      toolCalls: [],
+    };
+    const opened = openTail();
+    const { root, socket } = opened;
+    socket.deliver(request);
+    socket.deliver(olderReply(opened, "prepend", rows));
+    expect(questions(root)[0]!.answers).toBeDefined();
+    socket.deliver(request);
+    expect(
+      buffer(root).messages.filter((m) => m.source === "ask_answer"),
+      "EARLIER_ANSWER_RETAINED",
+    ).toHaveLength(1);
+    expect(questions(root)[0]!.answers).toBeDefined();
+    expect(questions(root)[1]!.awaiting).toBe(true);
+  });
+
+  test("an acknowledged answer and its published turn leave one message on replacement", () => {
+    const { rows, request } = askVoyage("ask_user", true);
+    rows.push(
+      {
+        role: "user",
+        source: "ask_answer",
+        content: askAnswerMessage("sail", { kind: "ask_user", answers: { q1: "Pylos" } }),
+        toolCalls: [],
+      },
+      { role: "assistant", content: "Pylos it is.", toolCalls: [] },
+    );
+    const opened = openTail();
+    const { root, socket } = opened;
+    socket.deliver(request);
+    const reply = olderReply(opened, "replace", rows);
+    const chat = root.stores.chat.getState();
+    chat.submitAskUserAnswers("s1", "sail", { "Which harbour first?": "Pylos" });
+    chat.answeredAwaiting("s1", "sail");
+    socket.deliver({ ...reply, totalMessages: rows.length });
+    const notes = buffer(root).messages.filter((m) => m.source === "ask_answer");
+    expect(notes, "ONE_LATE_ANSWER_MESSAGE").toHaveLength(1);
+    expect(notes[0]!.content).toBe(rows[300]!.content);
+    expect(questions(root)).toHaveLength(1);
+  });
+
+  test("a late answer in the replaced range settles the recovered question", () => {
+    const { rows, request } = askVoyage("ask_user", true);
+    rows[152] = {
+      role: "user",
+      source: "ask_answer",
+      content: askAnswerMessage("sail", { kind: "ask_user", answers: { q1: "Pylos" } }),
+      toolCalls: [],
+    };
+    const opened = openTail();
+    const { root, socket } = opened;
+    socket.deliver(request);
+    socket.deliver(olderReply(opened, "replace", rows));
+    expect(questions(root)).toHaveLength(1);
+    expect(questions(root)[0]!.answers).toEqual({ "Which harbour first?": "Pylos" });
+    expect(buffer(root).askUser?.awaiting, "NO_STALE_AWAITING_SLOT").toBeFalsy();
+  });
+});
 
 for (const mode of ["prepend", "replace"] as const) {
   test(`older ${mode} leaves an idle chat idle and a failed turn retryable`, () => {
