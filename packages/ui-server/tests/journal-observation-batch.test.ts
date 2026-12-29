@@ -18,7 +18,7 @@ import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js"
 import { journalWriteBatch } from "../src/brain/journal-write-batch.js";
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-test("ready reservations share one durable batch and every caller receives its own result", async () => {
+test("ready finished copies share one durable batch and every caller receives its own result", async () => {
   const committed: number[][] = [];
   const reserve = journalWriteBatch<number, number>(async (entries) => {
     committed.push(entries);
@@ -30,6 +30,21 @@ test("ready reservations share one durable batch and every caller receives its o
   expect(committed, "TWENTY_READY_PATHS_ONE_COMMIT").toEqual([
     Array.from({ length: 20 }, (_, i) => i),
   ]);
+});
+
+test("twenty ready reservations reach the ledger in one call through the production batcher (#4360)", async () => {
+  const { journalReservationBatch } = await import("../src/brain/journal-reservation-batch.js");
+  const calls: string[][] = [];
+  const batch = journalReservationBatch(async (entries) => {
+    calls.push(entries.map((entry) => entry.hash));
+    return entries.map((entry) => `held-${entry.hash}`);
+  });
+  const hashes = Array.from({ length: 20 }, (_, i) => sha(`isle ${i}`));
+  expect(
+    await Promise.all(hashes.map((hash) => batch.reserve({ hash, bytes: 1, turnIds: ["voyage"] }))),
+    "EVERY_RESERVATION_GETS_ITS_OWN_ID",
+  ).toEqual(hashes.map((hash) => `held-${hash}`));
+  expect(calls, "TWENTY_READY_RESERVATIONS_ONE_LEDGER_CALL").toEqual([hashes]);
 });
 
 for (const boundary of ["reserved", "first_published", "all_published", "finished"] as const)
