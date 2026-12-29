@@ -101,3 +101,46 @@ test("a superseded source and an unmounted block cancel queued paper work", () =
   view.unmount();
   expect(signals.map((s) => s.aborted)).toEqual([true, true]);
 });
+
+const share = (source: string, streaming: boolean) => (
+  <BrainUiProvider root={root}>
+    <MarkdownContent
+      content={"<share>\n```mermaid\n" + source + "\n```\n</share>"}
+      streaming={streaming}
+    />
+  </BrainUiProvider>
+);
+
+test("a streaming share block with the print theme waits for completion", async () => {
+  scheduler(undefined);
+  const view = render(share(first, true));
+  await waitFor(
+    () => expect(view.container.querySelector('[data-renderer-mode="share"]')).toBeTruthy(),
+    { timeout: watchdogMs(5000) },
+  );
+  await wait(1000);
+  expect(paper()).toEqual([]);
+  view.rerender(share(last, false));
+  await waitFor(
+    () =>
+      expect(
+        view.container.querySelector('[data-renderer-mode="share"] svg title')?.textContent,
+      ).toContain(last),
+    { timeout: watchdogMs(5000) },
+  );
+  expect(paper()).toEqual([last]);
+});
+
+test("a failed share replacement keeps only the current source on white", async () => {
+  scheduler(undefined);
+  const view = render(share(first, false));
+  const block = () => view.container.querySelector('[data-renderer-mode="share"]')!;
+  await waitFor(() => expect(block()?.querySelector("svg title")?.textContent).toContain(first), {
+    timeout: watchdogMs(5000),
+  });
+  spy.mockResolvedValueOnce(null);
+  view.rerender(share(last, false));
+  await waitFor(() => expect(paper()).toEqual([first, last]), { timeout: watchdogMs(5000) });
+  expect(block().querySelector("svg title")).toBeNull();
+  expect(block().querySelector("pre[data-theme=print]")?.textContent?.trim()).toBe(last);
+});

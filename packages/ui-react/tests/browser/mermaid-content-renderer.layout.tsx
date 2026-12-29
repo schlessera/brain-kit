@@ -392,3 +392,64 @@ test(
   },
   watchdogMs(60000),
 );
+
+test(
+  "a live share fence prints only its own paper SVG or current code",
+  async () => {
+    root = createBrainUiRoot({ storage: null, request: async () => Response.json({}) });
+    host = document.createElement("div");
+    document.body.append(host);
+    renderer = createRoot(host);
+    const draw = (text: string, streaming: boolean) =>
+      flushSync(() =>
+        renderer.render(
+          <BrainUiProvider root={root}>
+            <MarkdownContentView
+              content={"<share>\n```mermaid\n" + text + "\n```\n</share>"}
+              streaming={streaming}
+            />
+          </BrainUiProvider>,
+        ),
+      );
+    const block = () => host.querySelector('[data-renderer-mode="share"]')!;
+    const diagram = () => block()?.querySelector("svg[id^=brain-mermaid-]");
+    const first = "graph LR; Ithaca-->Troy";
+    const next = "graph LR; Ogygia-->Scheria";
+    const timeout = watchdogMs(15000);
+    draw(first, false);
+    await expect.poll(() => diagram()?.textContent, { timeout }).toContain("Troy");
+    const mermaid = (await import("mermaid")).default;
+    const render = mermaid.render.bind(mermaid);
+    const gate = Promise.withResolvers<void>();
+    const pending = vi.spyOn(mermaid, "render").mockImplementation(async (...args) => {
+      await gate.promise;
+      return render(...args);
+    });
+    try {
+      draw(next, true);
+      await commands.mermaidMedia("print");
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(pending).not.toHaveBeenCalled();
+      const checkCode = () => {
+        expect(diagram()).toBeNull();
+        const code = block().querySelector("pre")!;
+        expect(code.textContent?.trim()).toBe(next);
+        expect(getComputedStyle(code).backgroundColor).toBe("rgb(255, 255, 255)");
+        expect(code.getBoundingClientRect().height).toBeGreaterThan(0);
+      };
+      checkCode();
+      draw(next, false);
+      await expect.poll(() => pending.mock.calls.length, { timeout }).toBe(1);
+      checkCode();
+      gate.resolve();
+      await expect.poll(() => diagram()?.textContent, { timeout }).toContain("Scheria");
+      expect(diagram()!.getBoundingClientRect().height).toBeGreaterThan(0);
+      expect(block().querySelector("pre")).toBeNull();
+      expect(pending).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve();
+      pending.mockRestore();
+    }
+  },
+  watchdogMs(60000),
+);
