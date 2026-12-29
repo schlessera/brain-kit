@@ -64,6 +64,7 @@ export async function copyToWorker(
   if (!exports.permits(requester)) return { refused: refusal("not-permitted", false) };
   const status = exports.status(requester, id);
   if (!status) return { refused: refusal("unknown-export", false) };
+  if ("refused" in status) return status;
 
   const root = access?.root();
   let rootFd: number;

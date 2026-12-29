@@ -33,6 +33,13 @@ export function createSessionExportRoutes(
     );
   const unknown = (c: Context<AppEnv>) => c.json({ error: "No such export." }, 404);
 
+  const answer = (c: Context<AppEnv>, status: ReturnType<typeof exports.status>) =>
+    !status
+      ? unknown(c)
+      : "refused" in status
+        ? refused(c, status.refused)
+        : c.json(status satisfies SessionExportStatus);
+
   return new Hono<AppEnv>()
     .use("/sessions/:id/exports/*", noStore)
     .get("/sessions/:id/exports", (c) => {
@@ -51,13 +58,13 @@ export function createSessionExportRoutes(
       const requester = requesterOf(c);
       if (!exports.permits(requester)) return refused(c, NOT_PERMITTED);
       const status = exports.status(requester, c.req.param("exportId"));
-      return status ? c.json(status) : unknown(c);
+      return answer(c, status);
     })
     .delete("/sessions/:id/exports/:exportId", async (c) => {
       const requester = requesterOf(c);
       if (!exports.permits(requester)) return refused(c, NOT_PERMITTED);
       const status = await exports.cancel(requester, c.req.param("exportId"));
-      return status ? c.json(status) : unknown(c);
+      return answer(c, status);
     })
     .get("/sessions/:id/exports/:exportId/file", async (c) => {
       const requester = requesterOf(c),

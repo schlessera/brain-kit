@@ -22,6 +22,7 @@ import { principalAccount } from "../../src/middleware/account-partition.js";
 import { makeBridge } from "../../src/ws/bridge.js";
 import type { RunningTurn } from "../../src/ws/turns.js";
 import { EVIDENCE_SESSION } from "./evidence-fixture.js";
+import { stateOf } from "./exports-fixture.js";
 import { makeFakeBackend } from "./fake-backend.js";
 import { httpContractApp, type HttpContractApp } from "./http-contract-app.js";
 import { seedServingDb } from "./serving-seed.js";
@@ -114,10 +115,8 @@ export class SessionExportApp {
   }
   /** The store's own row, for waits only: what is asserted comes over HTTP or the bridge. */
   stored(id: string, principalId = this.owner): SessionExportStatus | null {
-    return this.t.app.wsHost.sessionExports!.status(
-      { surface: "api", principalId, sessionId: EVIDENCE_SESSION },
-      id,
-    );
+    const requester = { surface: "api", principalId, sessionId: EVIDENCE_SESSION } as const;
+    return stateOf(this.t.app.wsHost.sessionExports!, requester, id);
   }
   /** Prepares over HTTP and reads how it ended. */
   async prepared(send: Send): Promise<SessionExportStatus> {

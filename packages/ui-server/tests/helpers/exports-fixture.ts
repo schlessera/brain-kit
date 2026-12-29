@@ -139,10 +139,10 @@ export class ExportsHost {
     requester = TELEMACHUS,
   ): Promise<SessionExportStatus> {
     await until(
-      () => service.status(requester, id)?.state !== "preparing",
+      () => stateOf(service, requester, id)?.state !== "preparing",
       () => `the export to end: ${JSON.stringify([service.status(requester, id), this.log])}`,
     );
-    return service.status(requester, id)!;
+    return stateOf(service, requester, id)!;
   }
   async close(): Promise<void> {
     this.source.release();
@@ -154,6 +154,15 @@ export class ExportsHost {
 export function admitted(result: SessionExportStatus | ExportRefused): SessionExportStatus {
   if ("refused" in result) throw new Error(`refused: ${JSON.stringify(result.refused)}`);
   return result;
+}
+/** The row this requester reads, where the store must be able to answer. */
+export function stateOf(
+  service: SessionExports,
+  requester: ExportRequester,
+  id: string,
+): SessionExportStatus | null {
+  const status = service.status(requester, id);
+  return status && admitted(status);
 }
 export const refusedCode = (result: object | null): string | undefined =>
   (result as Partial<ExportRefused> | null)?.refused?.code;

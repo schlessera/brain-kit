@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -17,7 +17,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { SessionExportRefusalCode } from "@schlessera/brain-ui-sdk/protocol";
 import { until } from "../../../tests/helpers/until";
-import { ExportLedger } from "../src/db/export-ledger.js";
+import { ExportLedger, ExportStoreUnavailable } from "../src/db/export-ledger.js";
 import { mayExport, type ExportAuthority } from "../src/session-evidence/authorization.js";
 import type { SessionExports } from "../src/session-evidence/exports.js";
 import { prepareEvidence } from "../src/session-evidence/prepare.js";
@@ -30,6 +30,7 @@ import {
   ExportsHost,
   MIB,
   opened,
+  stateOf,
   refusedCode,
   RESERVED,
   SETTINGS,
@@ -72,7 +73,7 @@ describe("one preparation at a time", () => {
     host.source.hold();
     const { id } = admitted(service.start(TELEMACHUS));
     const stopped = service.cancel(TELEMACHUS, id);
-    expect(service.status(TELEMACHUS, id)!.state).toBe("cancelled");
+    expect(stateOf(service, TELEMACHUS, id)!.state).toBe("cancelled");
     expect(refusedCode(service.start(TELEMACHUS))).toBe("preparation-busy");
     await stopped;
     host.source.release();
@@ -120,7 +121,7 @@ describe("one preparation at a time", () => {
       await until(() => held.closing, "the finished file to be closed");
       for (const service of [one, two])
         expect([
-          service.status(TELEMACHUS, id)!.state,
+          stateOf(service, TELEMACHUS, id)!.state,
           refusedCode(service.start(PENELOPE)),
         ]).toEqual(["preparing", "preparation-busy"]);
       held.release();
@@ -151,7 +152,7 @@ describe("one preparation at a time", () => {
       };
       const first = admitted(service.start(TELEMACHUS));
       await until(() => next !== undefined, "the commit");
-      expect(service.status(TELEMACHUS, first.id)!.state).toBe(end);
+      expect(stateOf(service, TELEMACHUS, first.id)!.state).toBe(end);
       expect(admitted(next!).state).toBe("preparing");
       await host.settled(service, admitted(next!).id, PENELOPE);
     });
@@ -162,7 +163,7 @@ describe("one preparation at a time", () => {
     host.source.hold();
     const { id } = admitted(one.start(TELEMACHUS));
     await until(() => host.source.opened === 1, "the first preparation to read");
-    expect((await two.cancel(TELEMACHUS, id))!.state).toBe("cancelled");
+    expect(await two.cancel(TELEMACHUS, id)).toMatchObject({ state: "cancelled" });
     // The first process has not noticed: it still reads, and still has its file.
     for (const service of [one, two])
       expect(refusedCode(service.start(PENELOPE))).toBe("preparation-busy");
@@ -344,14 +345,14 @@ describe("the disk pool", () => {
     expect(tight.start(TELEMACHUS)).toMatchObject({
       refused: { code: "artifact-capacity", retry: true, freesAt: first.artifact!.expiresAt },
     });
-    expect(service.status(TELEMACHUS, first.id)!.state).toBe("ready");
+    expect(stateOf(service, TELEMACHUS, first.id)!.state).toBe("ready");
     expect(host.files()).toEqual([`${first.id}.jsonl`]);
     host.clock.advance(SETTINGS.ttlMs - 1);
     expect(refusedCode(tight.start(TELEMACHUS))).toBe("artifact-capacity");
     host.clock.advance(1);
     const next = admitted(tight.start(TELEMACHUS));
     expect(host.files()).not.toContain(`${first.id}.jsonl`);
-    expect(service.status(TELEMACHUS, first.id)!.state).toBe("expired");
+    expect(stateOf(service, TELEMACHUS, first.id)!.state).toBe("expired");
     await host.settled(service, next.id);
   });
 
@@ -364,7 +365,7 @@ describe("the disk pool", () => {
     rmSync(file);
     mkdirSync(file);
     await service.cancel(TELEMACHUS, id);
-    expect(service.status(TELEMACHUS, id)!.state).toBe("cancelled");
+    expect(stateOf(service, TELEMACHUS, id)!.state).toBe("cancelled");
     expect(used(service)).toBe(held);
     expect(refusedCode(host.service({ poolBytes: held + RESERVED - 1 }).start(TELEMACHUS))).toBe(
       "artifact-capacity",
@@ -547,7 +548,7 @@ describe("interruption and restart", () => {
     expect(next.status(TELEMACHUS, ready.id)).toEqual(ready);
     await read((await opened(next.open(TELEMACHUS, ready.id))).stream);
     host.clock.advance(1);
-    expect(next.status(TELEMACHUS, ready.id)!.state).toBe("expired");
+    expect(stateOf(next, TELEMACHUS, ready.id)!.state).toBe("expired");
   });
 
   test("a stopped process keeps its export; only its death gives it up", async () => {
@@ -586,7 +587,7 @@ describe("interruption and restart", () => {
     host.source.release();
     // The old owner cleans up after itself when it notices.
     await until(() => host.files().length === 0 && used(service) === 0, "the old owner to stop");
-    const status = service.status(TELEMACHUS, id)!;
+    const status = stateOf(service, TELEMACHUS, id)!;
     expect([status.state, status.outcome?.code]).toEqual(["refused", "interrupted"]);
   });
 
@@ -613,8 +614,8 @@ describe("interruption and restart", () => {
     await expect(read(transfer.stream)).rejects.toThrow("interrupted");
     expect(refusedCode(service.start(TELEMACHUS))).toBe("store-unavailable");
     const next = host.service();
-    expect(next.status(TELEMACHUS, running.id)!.outcome?.code).toBe("interrupted");
-    expect(next.status(TELEMACHUS, ready.id)!.transfer?.state).toBe("incomplete");
+    expect(stateOf(next, TELEMACHUS, running.id)!.outcome?.code).toBe("interrupted");
+    expect(stateOf(next, TELEMACHUS, ready.id)!.transfer?.state).toBe("incomplete");
     expect(readdirSync(host.store).filter((name) => name.endsWith(".owner"))).toEqual([]);
   });
 
@@ -634,6 +635,62 @@ describe("interruption and restart", () => {
     expect(statSync(host.store).mode & 0o777).toBe(0o700);
   });
 
+  test("a store that stops answering is named to whoever asks about one export or ends it", async () => {
+    const service = host.service();
+    host.source.hold();
+    const { id } = admitted(service.start(TELEMACHUS));
+    await until(() => host.source.opened === 1, "the preparation to read");
+    const refused = {
+      refused: { code: "store-unavailable", retry: true, reason: "busy" },
+    } as const;
+    const waiting = service.prepare(PENELOPE, new AbortController().signal);
+    expect(refusedCode(await waiting)).toBe("preparation-busy");
+    for (const method of ["get", "latestTransfer"] as const) {
+      const broken = spyOn(ExportLedger.prototype, method).mockImplementation(() => {
+        throw new ExportStoreUnavailable("busy");
+      });
+      try {
+        expect(service.status(TELEMACHUS, id), method).toEqual(refused);
+      } finally {
+        broken.mockRestore();
+      }
+    }
+    // The preparation stops although its end could not be recorded yet.
+    const broken = spyOn(ExportLedger.prototype, "end").mockImplementationOnce(() => {
+      throw new ExportStoreUnavailable("busy");
+    });
+    try {
+      expect(await service.cancel(TELEMACHUS, id)).toEqual(refused);
+    } finally {
+      broken.mockRestore();
+    }
+    expect((await host.settled(service, id)).outcome?.code).toBe("cancelled");
+  });
+
+  test("a waiting caller is told that the store stopped answering, or that the server is closing", async () => {
+    for (const reason of ["busy", "closing"] as const) {
+      const service = host.service();
+      host.source.opened = 0;
+      host.source.hold();
+      const waiting = service.prepare(TELEMACHUS, new AbortController().signal);
+      await until(() => host.source.opened === 1, "the preparation to read");
+      const broken = spyOn(ExportLedger.prototype, "get");
+      try {
+        if (reason === "closing") await service.close();
+        else
+          broken.mockImplementation(() => {
+            throw new ExportStoreUnavailable("busy");
+          });
+        host.source.release();
+        expect(await waiting).toEqual({
+          refused: { code: "store-unavailable", retry: true, reason },
+        });
+      } finally {
+        broken.mockRestore();
+      }
+    }
+  });
+
   test("a database that is not a file has no store", () => {
     expect(host.service({}, { dbPath: ":memory:" }).start(TELEMACHUS)).toEqual({
       refused: { code: "store-unavailable", retry: false, reason: "no-database-file" },
@@ -646,10 +703,10 @@ describe("downloads", () => {
     const service = host.service();
     const { id, artifact } = await host.finish(service);
     const transfer = await opened(service.open(TELEMACHUS, id));
-    expect(service.status(TELEMACHUS, id)!.transfer).toMatchObject({ state: "active" });
+    expect(stateOf(service, TELEMACHUS, id)!.transfer).toMatchObject({ state: "active" });
     const text = await read(transfer.stream);
     expect(text).toBe(readFileSync(join(host.store, `${id}.jsonl`), "utf8"));
-    expect(service.status(TELEMACHUS, id)!.transfer).toMatchObject({
+    expect(stateOf(service, TELEMACHUS, id)!.transfer).toMatchObject({
       state: "sent",
       bytesSent: artifact!.bytes,
     });
@@ -709,7 +766,7 @@ describe("downloads", () => {
     host.clock.advance(1);
     await expect(reader.read()).rejects.toThrow("deadline");
     await until(
-      () => service.status(TELEMACHUS, id)!.transfer?.state !== "active",
+      () => stateOf(service, TELEMACHUS, id)!.transfer?.state !== "active",
       "the download to be recorded",
     );
     expect(service.status(TELEMACHUS, id)).toMatchObject({
@@ -747,10 +804,10 @@ describe("downloads", () => {
       await act(service, id, abort);
       await expect(read(stream)).rejects.toThrow();
       await until(
-        () => service.status(PENELOPE, id)!.transfer?.state !== "active",
+        () => stateOf(service, PENELOPE, id)!.transfer?.state !== "active",
         "the download to be recorded",
       );
-      expect(service.status(PENELOPE, id)!.transfer).toMatchObject({
+      expect(stateOf(service, PENELOPE, id)!.transfer).toMatchObject({
         state: "incomplete",
         bytesSent: 0,
       });
@@ -768,8 +825,11 @@ describe("downloads", () => {
     writeFileSync(file, changed);
     const { stream } = await opened(service.open(TELEMACHUS, id));
     await expect(read(stream)).rejects.toThrow("artifact-lost");
-    await until(() => service.status(TELEMACHUS, id)!.state !== "ready", "the loss to be recorded");
-    expect(service.status(TELEMACHUS, id)!.outcome?.code).toBe("artifact-lost");
+    await until(
+      () => stateOf(service, TELEMACHUS, id)!.state !== "ready",
+      "the loss to be recorded",
+    );
+    expect(stateOf(service, TELEMACHUS, id)!.outcome?.code).toBe("artifact-lost");
     expect(host.files()).toEqual([]);
     const next = await host.finish(service);
     truncateSync(join(host.store, `${next.id}.jsonl`), 5);
@@ -809,13 +869,13 @@ describe("downloads", () => {
     });
     await until(() => data > 0, "the first bytes");
     await Bun.sleep(100);
-    expect(service.status(TELEMACHUS, id)!.transfer?.state).toBe("active");
+    expect(stateOf(service, TELEMACHUS, id)!.transfer?.state).toBe("active");
     socket.terminate();
     await until(
-      () => service.status(TELEMACHUS, id)!.transfer?.state === "incomplete",
+      () => stateOf(service, TELEMACHUS, id)!.transfer?.state === "incomplete",
       "the disconnect",
     );
-    expect(service.status(TELEMACHUS, id)!.transfer!.bytesSent).toBeLessThan(artifact!.bytes);
+    expect(stateOf(service, TELEMACHUS, id)!.transfer!.bytesSent).toBeLessThan(artifact!.bytes);
     expect((await (await fetch(server.url)).arrayBuffer()).byteLength).toBe(artifact!.bytes);
   });
 });
@@ -838,7 +898,7 @@ describe("who may export", () => {
     expect(refusedCode(service.start(stranger))).toBe("not-permitted");
     expect(service.status(stranger, id)).toBeNull();
     expect(await service.open(stranger, id)).toBeNull();
-    expect(service.status(TELEMACHUS, id)!.state).toBe("ready");
+    expect(stateOf(service, TELEMACHUS, id)!.state).toBe("ready");
   });
 
   test("HTTP admits the owner in person; the bridge, whoever its session is bound to", () => {
@@ -908,6 +968,6 @@ describe("the host's limits", () => {
       120_000,
     );
     host.clock.advance(119_999);
-    expect(later.status(TELEMACHUS, ready.id)!.state).toBe("ready");
+    expect(stateOf(later, TELEMACHUS, ready.id)!.state).toBe("ready");
   });
 });

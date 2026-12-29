@@ -3139,7 +3139,9 @@ caller, a delegated agent included, gets 403 with
 | `GET /api/sessions/:id/exports/:exportId/file` | The file: `application/x-ndjson`, `Content-Disposition: attachment`, `Digest: sha-256=…` and `X-Content-Type-Options: nosniff`. The size is in the row's `artifact.bytes`. `HEAD` gives the status a download would get now and takes no fetch slot. |
 
 A refusal is `{ "refused": SessionExportRefusal }`: 403 for `not-permitted`,
-410 for `expired`, 409 for every other code. An id this session has no export
+410 for `expired`, 409 for every other code. It answers any of these routes,
+so a store that cannot be used now is named to whoever reads or ends one
+export too. An id this session has no export
 for is 404. A preparation keeps running when the client goes away.
 
 ### Session code changes (#4295)

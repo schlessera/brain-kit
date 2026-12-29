@@ -294,7 +294,12 @@ export function SessionExportSheet({
           <div ref={lead} tabIndex={-1} className="flex flex-col gap-3 outline-none">
             {main}
             {view.stale ? (
-              <p className={NOTE}>The server isn't answering. This is what it last said.</p>
+              <p className={NOTE}>
+                {view.stale.kind === "refused"
+                  ? describeSessionExportFailure(view.stale).text
+                  : "The server isn't answering."}{" "}
+                This is what it last said.
+              </p>
             ) : null}
           </div>
           {/* Each state has its own buttons: a second Enter on Prepare must not reach Cancel. */}

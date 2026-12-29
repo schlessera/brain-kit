@@ -129,7 +129,7 @@ export function describeSessionExportRefusal(
     case "storage-full":
       return {
         title: "The server's disk is full",
-        text: "The server ran out of disk space while preparing the file. No file was kept.",
+        text: "The server has no disk space left for this. No file was made.",
       };
     case "store-unavailable":
       return {
@@ -146,7 +146,7 @@ export function describeSessionExportRefusal(
               damaged: "The server's export records are damaged.",
             } as Record<string, string>
           )[refusal.reason ?? ""] ?? "The server could not use its export folder."
-        } No file was made.`,
+        } No file was made or handed over.`,
       };
     case "artifact-lost":
       return {

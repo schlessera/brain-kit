@@ -249,15 +249,26 @@ export class SessionExports {
   }
 
   /** Null: this requester has no such export. A guessed id looks the same as a missing one. */
-  status(requester: ExportRequester, id: string): SessionExportStatus | null {
-    const row = this.find(requester, id);
-    return row && this.describe(row);
+  status(requester: ExportRequester, id: string): SessionExportStatus | ExportRefused | null {
+    try {
+      const row = this.find(requester, id);
+      return row && this.describe(row);
+    } catch (error) {
+      return { refused: this.storeRefusal(error) };
+    }
   }
 
   /** Cancels a running preparation or discards a finished export, and stops its downloads. */
-  async cancel(requester: ExportRequester, id: string): Promise<SessionExportStatus | null> {
-    if (!this.find(requester, id)) return null;
-    await this.end(id, "cancelled");
+  async cancel(
+    requester: ExportRequester,
+    id: string,
+  ): Promise<SessionExportStatus | ExportRefused | null> {
+    try {
+      if (!this.find(requester, id)) return null;
+      await this.end(id, "cancelled");
+    } catch (error) {
+      return { refused: this.storeRefusal(error) };
+    }
     return this.status(requester, id);
   }
 
@@ -337,16 +348,18 @@ export class SessionExports {
   }
 
   private find(requester: ExportRequester, id: string): ExportRow | null {
-    if (this.closed || !EXPORT_ID.test(id) || !this.options.authorize(requester)) return null;
+    if (!EXPORT_ID.test(id) || !this.options.authorize(requester)) return null;
+    if (this.closed) throw new ExportStoreUnavailable("closing");
     const row = this.ledger.get(id);
     return row?.session_id === requester.sessionId ? row : null;
   }
 
   private async end(id: string, code: "cancelled"): Promise<void> {
     const outcome = refusal(code, true);
-    this.ledger.end(id, "cancelled", outcome);
     const job = this.jobs.get(id);
+    // First, so that the work stops even when the ledger cannot record it now.
     job?.abort.abort(outcome);
+    this.ledger.end(id, "cancelled", outcome);
     await Promise.all([
       job?.done,
       ...[...this.transfers.values()]

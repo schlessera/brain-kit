@@ -31,7 +31,7 @@ import {
   prepareFixtureWorkerSandbox,
 } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { claudeLine, EVIDENCE_SESSION, lines } from "./helpers/evidence-fixture.js";
-import { ExportsHost, MIB, opened, TELEMACHUS } from "./helpers/exports-fixture.js";
+import { ExportsHost, MIB, opened, stateOf, TELEMACHUS } from "./helpers/exports-fixture.js";
 
 const AGENT: ExportRequester = { ...TELEMACHUS, surface: "bridge" };
 const PAGE = 4096;
@@ -128,7 +128,7 @@ describe("a complete copy", () => {
     // A second fetch replaces the first instead of adding to it.
     expect(await copy(service, id)).toEqual(result);
     expect(left()).toEqual([name]);
-    expect(service.status(TELEMACHUS, id)!.transfer).toMatchObject({
+    expect(stateOf(service, TELEMACHUS, id)!.transfer).toMatchObject({
       surface: "bridge",
       state: "sent",
       bytesSent: artifact.bytes,
@@ -152,7 +152,7 @@ describe("refused before a byte is written", () => {
         refused: { code: "worker-capacity", retry: true, limitBytes: needed, observedBytes: free },
       });
       expect(existsSync(join(tmp, "brain-exports"))).toBe(false);
-      expect(service.status(TELEMACHUS, id)!.transfer, "no slot was taken").toBeUndefined();
+      expect(stateOf(service, TELEMACHUS, id)!.transfer, "no slot was taken").toBeUndefined();
       free = needed;
       expect(await copy(service, id)).toHaveProperty("complete");
     } finally {
@@ -234,7 +234,7 @@ describe("ended early", () => {
       expect(left()).toEqual([]);
       onCheck = undefined;
       host.refused.clear();
-      if (service.status(TELEMACHUS, id)!.state === "ready")
+      if (stateOf(service, TELEMACHUS, id)!.state === "ready")
         expect(await copy(service, id), "its slot is free again").toHaveProperty("complete");
     });
 

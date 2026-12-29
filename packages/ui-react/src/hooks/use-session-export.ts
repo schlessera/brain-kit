@@ -18,8 +18,8 @@ interface SessionExportView {
   readonly failure?: SessionExportFailure;
   /** A request is on its way. */
   readonly busy?: "prepare" | "cancel" | "discard" | "download";
-  /** The last poll got no answer; what is shown may be old. */
-  readonly stale?: boolean;
+  /** Why the last poll could not say how the export stands; what is shown may be old. */
+  readonly stale?: SessionExportFailure;
   /** The browser was handed a download from this sheet. */
   readonly handed?: boolean;
 }
@@ -56,7 +56,7 @@ export function useSessionExport(sessionId: string) {
       } catch (error) {
         next = { failure: sessionExportFailure(error) };
       }
-      if (turn.current === mine) change({ busy: undefined, stale: false, ...next });
+      if (turn.current === mine) change({ busy: undefined, stale: undefined, ...next });
     },
     [],
   );
@@ -98,10 +98,14 @@ export function useSessionExport(sessionId: string) {
       try {
         const status = await api.sessionExport(sessionId, id);
         // A refused download stays said until the reader does something about it.
-        next = { status, stale: false, ...viewOf(status) };
+        next = { status, stale: undefined, ...viewOf(status) };
       } catch (error) {
         const failure = sessionExportFailure(error);
-        next = failure.kind === "refused" ? { phase: "ended", failure } : { stale: true };
+        // A store that cannot answer now says nothing about the export itself.
+        next =
+          failure.kind === "refused" && !failure.refusal.retry
+            ? { phase: "ended", failure }
+            : { stale: failure };
       }
       if (stopped) return;
       change(next);

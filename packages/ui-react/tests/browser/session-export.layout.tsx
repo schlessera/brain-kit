@@ -89,6 +89,8 @@ class ExportServer {
   row: SessionExportStatus | undefined;
   /** The next POST, or the next HEAD, is refused with this. */
   refuse: SessionExportRefusal | undefined;
+  /** The store can't be used: every route says so. */
+  unusable: SessionExportRefusal | undefined;
   down = false;
   private n = 0;
 
@@ -100,6 +102,7 @@ class ExportServer {
     if (this.down) throw new TypeError("Failed to fetch");
     const refused = (refusal: SessionExportRefusal) =>
       Response.json({ refused: refusal }, { status: 409 });
+    if (this.unusable) return refused(this.unusable);
     if (!id && method === "GET")
       return Response.json({
         limits: LIMITS,
@@ -467,6 +470,13 @@ for (const c of CASES) {
     await expect.poll(alert).toContain("The file is still ready.");
     expect(phase()).toBe("ready");
     expect(pressed).toEqual([]);
+    // A store that cannot answer now is named, and does not end what it still holds.
+    server.unusable = { code: "store-unavailable", retry: true, reason: "unsafe-directory" };
+    await expect.poll(text, { timeout: 5000 }).toContain("owner or permissions it does not trust.");
+    expect(text()).toContain("This is what it last said.");
+    expect(phase()).toBe("ready");
+    server.unusable = undefined;
+    await expect.poll(text, { timeout: 5000 }).not.toContain("This is what it last said.");
     // No answer is not a refusal, and does not end what the server still has.
     server.down = true;
     await expect.poll(text, { timeout: 5000 }).toContain("The server isn't answering.");

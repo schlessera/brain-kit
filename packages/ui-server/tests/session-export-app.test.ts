@@ -6,7 +6,7 @@
  * written Odysseus records; no model, key or network.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SessionExportList,
@@ -107,6 +107,37 @@ test("a refused export is refused by the same name and sizes on both surfaces", 
     const file = await send(`${PATH}/${own.id}/file`);
     expect([file.status, await file.json()]).toEqual([409, { refused: own.outcome }]);
   }
+});
+
+test("a store that cannot be used is refused by name on every route and by the agent's tools", async () => {
+  const elsewhere = join(app.t.root, "elsewhere");
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, join(app.t.root, "ui.db.exports"));
+  const send = await app.as(app.owner);
+  const refused = {
+    refused: { code: "store-unavailable", retry: true, reason: "unsafe-directory" },
+  };
+  const one = `${PATH}/${"0".repeat(32)}`;
+  for (const [route, method] of [
+    [PATH, "GET"],
+    [PATH, "POST"],
+    [one, "GET"],
+    [one, "DELETE"],
+    [`${one}/file`, "GET"],
+  ] as const) {
+    const response = await send(route, method);
+    expect([response.status, await response.text()], `${method} ${route}`).toEqual([
+      409,
+      JSON.stringify(refused),
+    ]);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+  }
+  expect((await send(`${one}/file`, "HEAD")).status).toBe(409);
+  const turn = await app.bridgeOf(app.owner);
+  const refusal = refused.refused;
+  expect(await turn.prepare()).toMatchObject({ status: "refused", refusal });
+  expect(await turn.fetch("0".repeat(32))).toMatchObject({ status: "refused", refusal });
+  expect(readdirSync(elsewhere)).toEqual([]);
 });
 
 test("both surfaces share the one preparation and the two transfers", async () => {

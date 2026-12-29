@@ -68,7 +68,13 @@ interface TransferRow {
 /** The store cannot be used now. Nothing was admitted. */
 export class ExportStoreUnavailable extends Error {
   constructor(
-    readonly reason: "no-database-file" | "unsafe-directory" | "busy" | "damaged" | "io",
+    readonly reason:
+      | "no-database-file"
+      | "unsafe-directory"
+      | "busy"
+      | "damaged"
+      | "io"
+      | "closing",
     options?: ErrorOptions,
   ) {
     super(`session export store unavailable: ${reason}`, options);
