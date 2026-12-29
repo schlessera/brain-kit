@@ -16,6 +16,7 @@ import {
   ExportStoreUnavailable,
   type ExportRow,
 } from "../db/export-ledger.js";
+import { sqliteStatus } from "./capability.js";
 import { EvidenceRefused } from "./outcome.js";
 import { EXPORT_METADATA_BYTES, exportReservation } from "./policy.js";
 import type { SessionExportSettings } from "../config/session-exports.js";
@@ -75,6 +76,7 @@ export interface SessionExportsOptions {
   readonly backend: (
     sessionId: string,
   ) => Promise<Pick<AgentBackend, "id" | "openEvidence"> | null>;
+  /** What startup found. The result of each export replaces it. */
   readonly sqlite: () => SessionExportSqlite;
   readonly settingsFiles?: readonly string[];
   readonly clock?: ExportClock;
@@ -129,6 +131,7 @@ export class SessionExports {
   private readonly transfers = new Map<string, Transfer>();
   private stopTimer: (() => void) | undefined;
   private closed = false;
+  private admissionSqlite: SessionExportSqlite | undefined;
 
   constructor(private readonly options: SessionExportsOptions) {
     const { dbPath, clock = realClock } = options;
@@ -157,7 +160,7 @@ export class SessionExports {
       ttlSeconds: ttlMs / 1_000,
       transfers,
       effectiveMaxSizeAllowances: Math.floor(poolBytes / exportReservation(policy)),
-      sqlite: this.options.sqlite(),
+      sqlite: this.admissionSqlite ?? this.options.sqlite(),
     };
   }
 
@@ -487,6 +490,9 @@ export class SessionExports {
         },
         sink: fileSink(file),
         signal,
+        onSqlite: (sqlite) => {
+          this.admissionSqlite = sqliteStatus(sqlite, this.clock.now());
+        },
         onProgress: (inspectedBytes) => {
           job.inspectedBytes = inspectedBytes;
           if (performance.now() - checkedAt < CHECK_MS) return;

@@ -285,7 +285,8 @@ session export: SQLite 3.53.4 (2026-07-24 …) — octet_length supported
 
 The [list of a session's exports](http-api.md#session-exports-additive-0470-2778)
 says the same over HTTP: `limits.sqlite` holds the version that is loaded and
-whether it is supported.
+whether it is supported. Every export checks again before it reads anything, and
+its result replaces the one from startup; `checkedAt` says when it was found.
 
 [Hosting](hosting/README.md#session-evidence-export) says what to do when that
 line says `unsupported`.

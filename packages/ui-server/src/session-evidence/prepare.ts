@@ -41,6 +41,8 @@ export interface EvidenceJob {
   /** Settings files of this host, for exclusion rule 2. */
   readonly settingsFiles?: readonly string[];
   readonly onProgress?: (inspectedBytes: number) => void;
+  /** What this export found of SQLite, also when it is refused for that. */
+  readonly onSqlite?: (sqlite: SqliteCapability) => void;
 }
 
 /** Seams the resource proofs read and break. Production passes none. */
@@ -88,7 +90,8 @@ export async function prepareEvidence(
     const activity = openActivity(job, instruments);
     opened = activity;
     const sqlite = activity.probe();
-    refuseCapability(sqlite);
+    job.onSqlite?.(sqlite);
+    if (sqlite.octetLength !== "supported") refuseCapability(sqlite);
 
     stream = (await job.backend.openEvidence?.(job.sessionId, signal)) ?? null;
     if (!stream) refuse("source-unsupported", { source: "transcript" });
@@ -209,20 +212,22 @@ function openActivity(job: EvidenceJob, instruments: EvidenceInstruments): Activ
       ? instruments.openActivity(job.dbPath, instruments.activity)
       : new ActivityEvidence(job.dbPath, instruments.activity);
   } catch {
-    return refuse("activity-size-unenforceable", {
+    const sqlite = {
+      version: null,
+      sourceId: null,
+      octetLength: "unknown",
       reason: "probe-error",
       retry: false,
-      sqlite: { version: null, sourceId: null },
-      required: REQUIRED_SQLITE,
-    });
+    } as const;
+    job.onSqlite?.(sqlite);
+    return refuseCapability(sqlite);
   }
 }
 
 const REQUIRED_SQLITE = "octet_length (SQLite ≥ 3.43)";
 
-function refuseCapability(sqlite: SqliteCapability): void {
-  if (sqlite.octetLength === "supported") return;
-  refuse("activity-size-unenforceable", {
+function refuseCapability(sqlite: Exclude<SqliteCapability, { octetLength: "supported" }>): never {
+  return refuse("activity-size-unenforceable", {
     reason: sqlite.reason,
     retry: sqlite.retry,
     sqlite: { version: sqlite.version, sourceId: sqlite.sourceId },

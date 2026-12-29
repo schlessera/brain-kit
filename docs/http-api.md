@@ -3132,7 +3132,7 @@ caller, a delegated agent included, gets 403 with
 
 | Request | Answer |
 | --- | --- |
-| `GET /api/sessions/:id/exports` | `{ limits, exports }`: the limits in force and this session's exports, newest first, as `SessionExportStatus` rows. |
+| `GET /api/sessions/:id/exports` | `{ limits, exports }`: the limits in force and this session's exports, newest first, as `SessionExportStatus` rows. `limits.sqlite` is what the latest export found of SQLite, or startup before the first one. |
 | `POST /api/sessions/:id/exports` | 202 with the new `SessionExportStatus` in state `preparing`. No body is read. |
 | `GET /api/sessions/:id/exports/:exportId` | The same row now. `progress` counts source bytes read and is never a percentage of the work; `artifact` appears only once the file is verified; `outcome` names a refusal; `transfer` describes the last fetch. |
 | `DELETE /api/sessions/:id/exports/:exportId` | Cancels a preparation or discards a finished file, and answers with the row. |

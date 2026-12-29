@@ -18,8 +18,12 @@ import {
 import * as fsPromises from "node:fs/promises";
 import { open, type FileHandle } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { SessionExportRefusalCode } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  SessionExportRefusalCode,
+  SessionExportSqlite,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { until } from "../../../tests/helpers/until";
+import { ActivityEvidence, type SqliteCapability } from "../src/db/evidence-activity.js";
 import { ExportLedger, ExportStoreUnavailable } from "../src/db/export-ledger.js";
 import { mayExport, type ExportAuthority } from "../src/session-evidence/authorization.js";
 import type { SessionExports } from "../src/session-evidence/exports.js";
@@ -418,6 +422,93 @@ describe("the disk pool", () => {
     expect((await host.finish(watched)).state).toBe("ready");
     expect(during).toBe(RESERVED + MIB);
     expect(used(service)).toBeLessThan(RESERVED);
+  });
+});
+
+describe("the SQLite result the limits show", () => {
+  const STARTED = "2026-07-12T07:00:00.000Z";
+  const none = { version: null, sourceId: null };
+  const old = { version: "3.41.0", sourceId: "ithaca" };
+  /** A service whose exports meet the given capability, or a database that does not open. */
+  function meeting(startup: SessionExportSqlite, next: { found?: SqliteCapability | "closed" }) {
+    return host.service(
+      {},
+      {
+        sqlite: () => startup,
+        prepare: (job) =>
+          prepareEvidence(job, {
+            openActivity(path, observer) {
+              const { found } = next;
+              if (found === "closed") throw new Error("unable to open database file");
+              const activity = new ActivityEvidence(path, observer);
+              if (found) activity.probe = () => found;
+              return activity;
+            },
+          }),
+      },
+    );
+  }
+
+  test("is the startup's until an export asks, and then the export's", async () => {
+    const startup = { ...none, octetLength: "unknown", checkedAt: STARTED } as const;
+    const service = meeting(startup, {});
+    expect(service.limits().sqlite).toEqual(startup);
+    host.source.hold();
+    const { id } = admitted(service.start(TELEMACHUS));
+    // It is the admission's answer: known before the transcript is read.
+    await until(() => host.source.opened === 1, "the transcript to be asked for");
+    const { version, sourceId } = new Database(":memory:")
+      .query("SELECT sqlite_version() AS version, sqlite_source_id() AS sourceId")
+      .get() as { version: string; sourceId: string };
+    const found = {
+      version,
+      sourceId,
+      octetLength: "supported",
+      checkedAt: new Date(host.clock.now()).toISOString(),
+    } as const;
+    expect(service.limits().sqlite).toEqual(found);
+    host.clock.advance(5_000);
+    host.source.release();
+    expect((await host.settled(service, id)).state).toBe("ready");
+    expect(service.limits().sqlite).toEqual(found);
+  });
+
+  test("follows every later export, also one it refuses", async () => {
+    const next: { found?: SqliteCapability | "closed" } = {};
+    const startup = { ...old, octetLength: "supported", checkedAt: STARTED } as const;
+    const service = meeting(startup, next);
+    for (const [found, shown] of [
+      [
+        { ...old, octetLength: "unsupported", reason: "sqlite-version", retry: false },
+        { ...old, octetLength: "unsupported" },
+      ],
+      [
+        { ...old, octetLength: "unknown", reason: "probe-error", retry: true },
+        { ...old, octetLength: "unknown" },
+      ],
+      [
+        { ...old, octetLength: "supported" },
+        { ...old, octetLength: "supported" },
+      ],
+      ["closed", { ...none, octetLength: "unknown" }],
+    ] as const) {
+      next.found = found;
+      host.clock.advance(1_000);
+      const checkedAt = new Date(host.clock.now()).toISOString();
+      const { outcome } = await host.finish(service);
+      expect(outcome?.code).toBe(
+        shown.octetLength === "supported" ? undefined : "activity-size-unenforceable",
+      );
+      expect(service.limits().sqlite).toEqual({ ...shown, checkedAt });
+    }
+  });
+
+  test("does not change for a request that starts no export", async () => {
+    const startup = { ...none, octetLength: "unknown", checkedAt: STARTED } as const;
+    const service = meeting(startup, {});
+    host.refused.add("telemachus");
+    expect(refusedCode(service.start(TELEMACHUS))).toBe("not-permitted");
+    expect(service.limits().sqlite).toEqual(startup);
   });
 });
 
