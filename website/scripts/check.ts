@@ -9,10 +9,15 @@ if (handbook.schemaVersion !== 1 || !handbook.publications)
   throw new Error("Missing handbook publication boundary");
 const selectedSources = new Set<string>(Object.keys(handbook.publications));
 for (const source of selectedSources) {
-  if (!/^docs\/handbook\/[a-z-]+\.md$/.test(source) && source !== "docs/handbook/README.md")
+  if (
+    source !== "docs/privacy.md" &&
+    !/^docs\/handbook\/[a-z-]+\.md$/.test(source) &&
+    source !== "docs/handbook/README.md"
+  )
     throw new Error(`Non-handbook source published: ${source}`);
 }
 const expectedRoutes = [
+  "docs/privacy",
   "docs",
   "docs/concepts",
   "docs/quickstart",
@@ -204,6 +209,15 @@ const selection = Bun.spawn(["bun", resolve(import.meta.dir, "check-selection.ts
 });
 if (await selection.exited) throw new Error("Website release selection proof failed");
 if (!process.argv.includes("--static")) {
+  const signup = Bun.spawn(
+    [
+      "bun",
+      resolve(import.meta.dir, "check-signup.ts"),
+      ...(globalThis.process.argv.includes("--no-capture") ? ["--no-capture"] : []),
+    ],
+    { stdout: "inherit", stderr: "inherit" },
+  );
+  if (await signup.exited) throw new Error("Offline signup proof failed");
   const process = Bun.spawn(
     [
       "bun",

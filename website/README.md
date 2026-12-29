@@ -66,7 +66,27 @@ their destinations. Every external web link has an SVG marker, destination
 tooltip and screen-reader annotation, including the explicit GitHub source/edit
 actions. Links stay in the current tab unless the reader chooses otherwise.
 An unmapped image, missing file or fragment fails the build rather than
-silently linking somewhere else. No analytics or newsletter form is included.
+silently linking somewhere else. The site has no visitor analytics.
+
+## Optional release email
+
+The homepage omits signup and warns when `data/signup.json` has no valid
+`destination`. Leave it null until the maintainer verifies the dedicated
+newsletter, its settings and its confirmation and unsubscribe flow. Only a
+reviewed public Buttondown embed-subscribe URL belongs there. A matching URL
+alone does not establish account ownership or authorize collection.
+
+When configured, the form follows the primary links and navigates to
+Buttondown by ordinary POST. The [privacy disclosure](../docs/privacy.md)
+is published at `docs/privacy/`, outside the handbook reading order.
+[Release policy](../docs/decisions/public-visitor-paths.md) requires manual
+review of stable-release announcements. No release script sends email.
+
+`bun website/scripts/check-signup.ts` runs as part of the browser check. It
+builds disposable copies with fictional site data, redirects only the
+validated form action to a loopback fixture and denies external requests.
+Challenge, error and confirmation prompts exercise browser navigation.
+They supply no evidence of real delivery or account settings.
 
 ## Build and preview
 

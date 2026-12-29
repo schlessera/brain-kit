@@ -1,0 +1,87 @@
+---
+import { readFileSync } from 'node:fs';
+import { href } from '../../model.mjs';
+
+// The only production input is reviewed site data. A provider URL that
+// happens to parse is insufficient (credentials, query strings, redirects).
+let destination: unknown;
+try {
+  destination = JSON.parse(readFileSync('data/signup.json', 'utf8'))?.destination;
+} catch (error) {
+  destination = (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : false;
+}
+const action = typeof destination === 'string' &&
+  /^https:\/\/buttondown\.com\/api\/emails\/embed-subscribe\/[a-zA-Z0-9_-]+$/.test(destination)
+  ? destination : null;
+if (!action) {
+  const reason = destination == null || destination === '' ? 'missing' : 'invalid';
+  console.warn(`Signup omitted: ${reason} destination in website/data/signup.json`);
+}
+---
+{action && (
+  <section id="signup" aria-labelledby="signup-heading">
+    <div>
+      <h2 id="signup-heading">Release notes by email</h2>
+      <p class="section-lead">One email per stable release, written by the maintainer. Nothing else.</p>
+    </div>
+    <form method="post" action={action}>
+      <label for="signup-email">Email address</label>
+      <input id="signup-email" name="email" type="email" required autocomplete="email"
+        aria-describedby="signup-help signup-error" />
+      <p id="signup-error" hidden></p>
+      <button class="button" type="submit">Subscribe on Buttondown <span aria-hidden="true">↗</span><span class="sr-only">(opens Buttondown)</span></button>
+      <p id="signup-help">Buttondown opens and sends you a confirmation email. You're not subscribed until you click its link. Unsubscribe from any email.</p>
+      <a href={href('docs/privacy/#release-notes-by-email')}>How your address is handled ›</a>
+    </form>
+    <script is:inline>
+      {
+        const input = document.getElementById('signup-email');
+        const error = document.getElementById('signup-error');
+        input.form.addEventListener('submit', event => {
+          if (input.validity.valid) return;
+          event.preventDefault();
+          error.textContent = input.validity.valueMissing
+            ? 'Enter your email address.'
+            : 'Enter an address like odysseus@example.org.';
+          error.hidden = false;
+          input.setAttribute('aria-invalid', 'true');
+          input.focus();
+        });
+        input.addEventListener('input', () => {
+          error.hidden = true;
+          error.textContent = '';
+          input.removeAttribute('aria-invalid');
+        });
+        input.form.noValidate = true;
+      }
+    </script>
+  </section>
+)}
+<style>
+  #signup {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(50px, 6vw, 90px);
+    max-width: min(1208px, 100% - 80px);
+    margin: auto;
+    border-top: 1px solid color-mix(in srgb, var(--ink) 20%, transparent);
+    padding: 70px 0 90px;
+    overflow-wrap: anywhere;
+  }
+  h2 { font-size: clamp(40px, 4.4vw, 64px); }
+  .section-lead { margin-top: 20px; }
+  form { display: grid; gap: 12px; }
+  label { font-weight: 600; }
+  input {
+    width: 100%; min-width: 0; min-height: 48px;
+    border-radius: 12px; border: 1px solid var(--muted);
+    padding: 10px 14px; background: var(--ground); color: var(--ink);
+  }
+  .button { border: 0; transition: none; padding-inline: 12px; gap: 8px; }
+  #signup-help { color: var(--muted); }
+  #signup-error { font-weight: 600; }
+  a { display: flex; align-items: center; min-height: 44px; justify-self: start; }
+  @media (max-width: 900px) {
+    #signup { grid-template-columns: minmax(0, 1fr); gap: 30px; max-width: calc(100% - 48px); padding: 64px 0; }
+  }
+</style>
