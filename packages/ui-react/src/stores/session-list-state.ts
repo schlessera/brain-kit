@@ -1,3 +1,4 @@
+import { verifiedSessions } from "../ws-client/startup.js";
 import { createStore } from "zustand/vanilla";
 import type { BrainApi } from "../lib/api-client.js";
 import type { StoreEnvironment } from "./store-environment.js";
@@ -30,7 +31,7 @@ export interface SessionListState {
 
 /** Bound a whole cursor walk, even with a request adapter that ignores
  * abort. A stalled Sessions refresh must not hold later reviews behind it. */
-export function sessionPageReader(api: BrainApi, cancel?: AbortSignal) {
+export function sessionPageReader(api: Pick<BrainApi, "sessions">, cancel?: AbortSignal) {
   const limit = AbortSignal.timeout(10_000);
   const signal = cancel ? AbortSignal.any([cancel, limit]) : limit;
   const timeout = new Promise<null>((resolve) =>
@@ -63,11 +64,11 @@ export function createSessionListStore(
   let inFlight: Promise<void> | null = null;
   let followUp: Promise<void> | null = null;
   const store = createStore<SessionListState>((set) => {
-    async function chain() {
+    async function chain(guard: ReturnType<typeof verifiedSessions>) {
       const mine = ++latest;
       set({ loading: true });
       try {
-        const page = sessionPageReader(env.api);
+        const page = sessionPageReader(guard ? { sessions: guard.read } : env.api);
         const data = await page();
         // Merged by id: each row's id is its React key, so a page that
         // repeats a conversation must not draw it twice.
@@ -80,7 +81,7 @@ export function createSessionListStore(
           if (next.retainedAfter === cursor) throw new Error("Repeated history cursor");
           cursor = next.retainedAfter;
         }
-        if (mine !== latest) return;
+        if (mine !== latest || (guard && !guard.current())) return;
         const sessions = visible([
           ...data.sessions,
           ...[...retained.values()].map((h) => ({
@@ -111,8 +112,8 @@ export function createSessionListStore(
         if (mine === latest && !followUp) set({ loading: false });
       }
     }
-    function start(): Promise<void> {
-      const running: Promise<void> = chain().finally(() => {
+    function start(guard: ReturnType<typeof verifiedSessions>): Promise<void> {
+      const running: Promise<void> = chain(guard).finally(() => {
         // A marked follow-up keeps the chain counted as in flight until it
         // starts, so a call made in between joins it instead of starting a
         // chain beside it.
@@ -128,10 +129,12 @@ export function createSessionListStore(
       refreshFailed: false,
       warning: null,
       refresh() {
-        if (!inFlight) return start();
-        followUp ??= inFlight.then(() => {
+        if (followUp) return followUp;
+        const guard = verifiedSessions(env.api);
+        if (!inFlight) return start(guard);
+        followUp = inFlight.then(() => {
           followUp = null;
-          return start();
+          return start(guard);
         });
         return followUp;
       },

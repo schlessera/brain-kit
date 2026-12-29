@@ -191,6 +191,22 @@ async function storedAnswer() {
   return storage;
 }
 
+const page = { backendUrl: "https://ithaca-harbour.example" };
+/** A page with no account probe, whose socket does not open: it restores what this device saved. */
+function offlinePage(root: ReturnType<typeof createBrainUiRoot>) {
+  const native = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
+  globalThis.WebSocket = class {
+    readyState = 0;
+    send() {}
+    close() {}
+  } as unknown as typeof WebSocket;
+  try {
+    root.connection.connect();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", native);
+  }
+}
+
 for (const outcome of ["upgrade", "live", "retired", "gone elsewhere"] as const) {
   test("a queued answer waits for proof and follows its later verdict: " + outcome, async () => {
     const answers = await storedAnswer();
@@ -198,6 +214,7 @@ for (const outcome of ["upgrade", "live", "retired", "gone elsewhere"] as const)
     const root = createBrainUiRoot({
       storage: null,
       answerStorage: answers,
+      config: page,
       request: async (url) => {
         if (url.includes("/sessions?"))
           return Response.json({ sessions: listed ? [{ id: target }] : [] });
@@ -213,6 +230,7 @@ for (const outcome of ["upgrade", "live", "retired", "gone elsewhere"] as const)
         if (s.deliveries.sail) seen.push(s.deliveries.sail.state);
       });
       if (outcome !== "upgrade") root.connection.handleServerMessage(capable);
+      offlinePage(root);
       await root.connection.answers.start();
       expect(answers.records.size).toBe(1);
       expect(seen, "no saved answer before the first capable hello or a conclusive read").toEqual(
@@ -419,13 +437,14 @@ test("expired records from a prior login cannot exhaust admission for another ch
       sent: false,
       submittedAt: Date.now() - 24 * 60 * 60 * 1000,
     });
-  const root = createBrainUiRoot({ storage: null, answerStorage: answers });
+  const root = createBrainUiRoot({ storage: null, answerStorage: answers, config: page });
   const seen: string[] = [];
   const off = root.stores.chat.subscribe((s) => {
     if (JSON.stringify(s.deliveries).includes(marker)) seen.push("prior login");
   });
   try {
     root.connection.handleServerMessage(capable);
+    offlinePage(root);
     const queue = root.connection.answers;
     await queue.start();
     expect(queue.held()).toEqual([]);
@@ -450,8 +469,9 @@ test("offline admission leaves another login's unexpired queue untouched", async
   const answers = await storedAnswer();
   const prior = [...answers.records];
   await answers.setPrincipalKey("penelope");
-  const root = createBrainUiRoot({ storage: null, answerStorage: answers });
+  const root = createBrainUiRoot({ storage: null, answerStorage: answers, config: page });
   try {
+    offlinePage(root);
     await root.connection.answers.start();
     expect(root.stores.chat.getState().deliveries.sail).toBeUndefined();
     expect(
@@ -578,6 +598,7 @@ test("the first hello overtaking another login's unresolved restore still checks
     deletions,
     storage: answers,
     tabs: null,
+    activePrincipal: () => (ready ? capable.principalKey : undefined),
     transport: {
       principalKey: () => (ready ? capable.principalKey : null),
       ready: () => ready,
@@ -783,6 +804,7 @@ for (const timing of ["refused", "replaced", "disconnected"] as const)
       storage,
       storagePrefix: "harbour",
       answerStorage: answers,
+      config: page,
       request: async (url) => {
         if (url.includes("/sessions?") && ++reads === 1) return held.promise;
         return Response.json({ sessions: [], messages: [] });
@@ -791,6 +813,7 @@ for (const timing of ["refused", "replaced", "disconnected"] as const)
     try {
       const { deletions, chat } = root.stores;
       if (timing === "disconnected") root.connection.handleServerMessage(capable);
+      offlinePage(root);
       const starting = root.connection.answers.start();
       await settle();
       expect(reads).toBe(1);

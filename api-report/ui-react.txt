@@ -3247,7 +3247,7 @@ signatures (every public export and the types it is made of)
                 turnId: null | string;
                 v: 1;
             }[];
-            logout: () => Promise<void>;
+            logout: (device?: boolean, login?: string) => Promise<void>;
             receipt: (frame: import("@schlessera/brain-ui-sdk").ServerAskAnswerReceipt) => void;
             retire(sessionId: string): void;
             retry: (requestId: string) => Promise<void>;
@@ -3362,7 +3362,7 @@ signatures (every public export and the types it is made of)
   loadDialogue (packages/ui-react/src/voice/conversation-client.ts)
     function loadDialogue(key: string, older?: boolean): void;
   logout (packages/ui-react/src/lib/answer-delivery/manager.ts)
-    function logout(): Promise<void>;
+    function logout(device?: boolean, login?: string): Promise<void>;
   move (packages/ui-react/src/ws-client/follow-ups.ts)
     function move(sessionId: string, followUpId: string, to: FollowUpPosition, label: string): void;
   quiet (packages/ui-react/src/voice/conversation-permissions.ts)

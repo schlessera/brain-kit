@@ -125,10 +125,16 @@ function chatHeld(root: BrainUiServices, entry: DraftPhotos): boolean {
 }
 
 /** Whether a call for these photos may go out now: it carries the login of the moment. */
-export const photosOnline = (root: BrainUiServices, entry: DraftPhotos): boolean =>
-  entry.login === null &&
-  root.stores.connection.getState().wsStatus === "connected" &&
-  !chatHeld(root, entry);
+export const photosOnline = (root: BrainUiServices, entry: DraftPhotos): boolean => {
+  const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+  return (
+    entry.login === null &&
+    wsStatus === "connected" &&
+    // As for any Send: a new connection's first frame says what its host can do.
+    !awaitingFirstFrame &&
+    !chatHeld(root, entry)
+  );
+};
 
 function summarize({ key, capture, held, summary }: DraftPhotos): PhotoSummary {
   const state = capture?.state();

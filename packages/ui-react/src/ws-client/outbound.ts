@@ -43,6 +43,8 @@ export function createOutbound(
       return false;
     const socket = deps.socket();
     if (!socket) return false;
+    if (msg.type === "chat_message" && root.stores.connection.getState().awaitingFirstFrame)
+      return false;
     if (root.stores.connection.getState().wsStatus !== "connected") return false;
     // Nothing goes into a selected session whose history the reader has not
     // seen (#1328), whichever surface sends it.

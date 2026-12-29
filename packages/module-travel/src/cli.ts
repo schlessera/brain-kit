@@ -11,6 +11,10 @@ const HELP = `brain travel — journey, day-trip and place foundations
   travel migrate [--dry-run]    Move legacy speaking travelParty without changing content
   travel photo <files> --to <dir>  Create reduced JPEG copies without metadata
               [--name <descriptor>] [--date YYYY-MM-DD] [--force-date]
+  travel discover <place> --activity <hiking|walking|cycling|mtb|trail-running|via-ferrata>
+              [--min-km N] [--max-km N] [--max-ascent-m N] [--max-duration-min N]
+              [--difficulty <level>] [--shape loop|one_way] [--region-id <id>]
+                               Find Outdooractive route facts and links for private use
   travel route <url|file> --to <dir> [--trim-start-m N] [--trim-end-m N]
               [--name <label>] [--date YYYY-MM-DD]
                                Normalize GPX/Komoot geometry, report metrics, trim distance
@@ -85,7 +89,7 @@ async function runSync(args: string[], ctx: CommandContext<TravelConfig>): Promi
 
 const command: CommandModule<TravelConfig> = {
   summary:
-    "Validate travel content, migrate travel configuration, prepare photo copies, import routes and sync registries",
+    "Validate travel content, migrate travel configuration, prepare photo copies, discover and import routes and sync registries",
   helpBlock: HELP,
   async run(args: string[], ctx: CommandContext<TravelConfig>): Promise<number> {
     const sub = args[0];
@@ -147,6 +151,7 @@ const command: CommandModule<TravelConfig> = {
         return 1;
       }
     }
+    if (sub === "discover") return (await import("./discover.js")).runDiscovery(args.slice(1), ctx);
     if (sub === "route")
       return (await import("./route.js")).runRoute(args.slice(1), ctx.root, ctx.json);
     if (sub === "sync") return runSync(args.slice(1), ctx);

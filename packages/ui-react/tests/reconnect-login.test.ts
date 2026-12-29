@@ -133,7 +133,8 @@ function boot() {
     cookie = as;
     const old = FixtureSocket.last;
     ui.connection.reconnectNow();
-    await until(() => FixtureSocket.last !== old, "a new socket");
+    // A dropped socket also comes back by itself, and may be connecting already.
+    await until(() => FixtureSocket.last !== old || old?.readyState === 0, "a new socket");
     FixtureSocket.last!.open();
     await settle();
     return FixtureSocket.last!;

@@ -296,7 +296,9 @@ below rather than removing their handlers. Only static serving is conditional.
 
 Hono dispatches **HEAD through GET**, preserving response status/headers and
 removing the body. This applies to each GET row and the conditional fallback;
-it does not create another payload contract. Middleware still sees the original
+it does not create another payload contract. HEAD states the same `Vary` and
+`Cache-Control` as GET, but negotiated reads omit the content coding and weak
+ETag they would compute from the body. Middleware still sees the original
 HEAD method, so the non-GET origin policy also applies. Raw-file HEAD ignores
 Range. WebSocket upgrade requires an actual GET.
 
@@ -327,6 +329,40 @@ no `ETag` or `Last-Modified` validators. That fallback can
 also answer an unmatched authenticated GET API path with HTML; clients must
 check status and content type. Without static serving, unmatched paths use
 Hono's 404. Wildcard middleware is not an additional independent resource API.
+
+### Response negotiation and conditional requests
+
+Eligible GET responses vary on `Accept-Encoding`. For bounded JSON, text,
+JavaScript and SVG responses of 512 bytes through 4 MiB, the host may use
+zstd, gzip or deflate in that tie order, subject to the offered qualities,
+wildcards and exclusions. The host tries acceptable codings in order until one
+reduces the byte count. An explicit higher quality for identity takes priority
+over lower-quality codings. Compression also applies to buffered reads such
+as `/api/brain/stats/history` that do not support conditional requests.
+Without an offer the host sends the original bytes. If the client rules out
+identity and the host cannot supply an acceptable encoding for a negotiated
+response, it returns an empty 406 with `Cache-Control: no-store`. This check
+precedes any conditional 304, including for a body below the coding threshold.
+
+After authentication, authorization and generation of a successful response,
+the host may send a weak `ETag` over the complete unencoded bytes, and over
+the login when the response names one in `X-Brain-Principal`, with
+`Cache-Control: private, no-cache` for the following bounded reads.
+
+- `/api/sessions` and `/api/providers`
+- `/api/files/wikilinks`, `/api/files/tree` and non-raw `/api/files/content`
+- Activity inbox, rollups, runs, individual runs, stats and turn timing summary
+
+`If-None-Match` accepts a list of entity tags or `*`. A weak match or wildcard
+returns an empty 304 with the same validator, cache policy and `Vary`. A stale
+tag returns the current 200 representation. A client without a usable local body
+can retry without the condition. These rules add no independent support for
+internal routes and do not change CORS permissions.
+
+The host skips revalidation on `no-store` reads and `/api/status`, whose uptime
+stays current. Authentication, principal management, reachability, cookies,
+secrets, streaming and raw or ranged transfers bypass these transformations.
+Route-specific validators and `If-Match` write semantics remain unchanged.
 
 ### Supported SDK and React dependencies
 

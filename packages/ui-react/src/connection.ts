@@ -24,6 +24,12 @@ import { answerLocationRequest } from "./ws-client/location.js";
 import { createOutbound } from "./ws-client/outbound.js";
 import { createReconnectHealing } from "./ws-client/reconnect.js";
 import { createRestorationDriver } from "./ws-client/restoration.js";
+import {
+  initialSocket,
+  keepsAccount,
+  verifiedLogin,
+  hasConnectionGate,
+} from "./ws-client/startup.js";
 import { createSocketLease } from "./ws-client/socket-lease.js";
 import { createTurnRetries } from "./ws-client/turn-retry.js";
 import { pendingApprovals } from "./stores/chat-state.js";
@@ -46,38 +52,54 @@ export function createWebSocketClient(root: BrainUiServices) {
   const turnClock = createTurnClock(send);
   const unbindTurnClock = bindTurnClock(root.stores, turnClock);
 
-  // An open transport alone cannot validate a login. On reconnect
-  // wait for its first frame before exposing a connected socket to stores.
-  let awaitingHello = false;
+  // An open transport alone cannot validate a login. Once one is known, wait
+  // for the first frame before exposing a connected socket to stores.
+  let waitingForLogin = false;
   const lease = createSocketLease({
     url: () => root.wsUrl(),
+    initialSocket: () => initialSocket(root),
     disposed: () => disposed,
     active: isActive,
     noteSocketCreated: () => root.stores.connection.getState().noteSocketCreated(),
     onMessage: (message) => {
+      const bound = verifiedLogin(root);
+      if (
+        bound &&
+        (!keepsAccount(root, bound.account) ||
+          (message.type === "server_hello" && message.principalKey !== bound.principal))
+      ) {
+        void root.authLock.expire("Login changed");
+        disconnect();
+        return;
+      }
       // The first legacy frame may itself target a held chat. Release
       // its handshake gate before routing that frame.
       if (lease.client()?.hello === "absent") root.stores.deletions.legacy();
-      if (awaitingHello) {
-        awaitingHello = false;
+      if (waitingForLogin) {
+        waitingForLogin = false;
         // Connected is when due work leaves: the earlier login's goes first.
         services.drafts.login(message);
         const principal = root.stores.deletions.getState().principal;
-        const live =
+        const running =
           message.type === "server_hello" &&
           message.principalKey === principal &&
           message.capabilities?.chatDeletion
             ? message.runningSessionIds
             : undefined;
-        handleStatusChange("connected", live);
+        handleStatusChange("connected", { running });
       }
       turnClock.frame(message);
       inbound.handleServerMessage(message);
+      services.frameSeen();
+      // Publish readiness after the hello handlers install this generation's
+      // request, draft and upload capabilities. A legacy first frame works too.
+      if (
+        root.stores.connection.getState().awaitingFirstFrame &&
+        lease.client()?.hello !== "pending"
+      )
+        root.stores.connection.setState({ awaitingFirstFrame: false });
     },
-    onStatusChange: (status) => {
-      awaitingHello = status === "connected" && services.drafts.named();
-      if (!awaitingHello) handleStatusChange(status);
-    },
+    onStatusChange: (status) => handleStatusChange(status),
     onClose: (close) => handleSocketClose(root, close, services.trackers),
     onProtocolError: (err) => {
       root.stores.connection
@@ -271,7 +293,17 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
   });
 
-  function handleStatusChange(status: ConnectionStatus, running?: string[]): void {
+  /** `first` is what a deferred connection's first frame said. */
+  function handleStatusChange(status: ConnectionStatus, first?: { running?: string[] }): void {
+    // An open transport cannot authorize replay of a prior login's session.
+    // Count it for stale network polls, but defer the connected callbacks.
+    waitingForLogin =
+      status === "connected" && !first && (services.drafts.named() || !!verifiedLogin(root));
+    if (waitingForLogin) {
+      root.stores.connection.setState({ awaitingFirstFrame: true });
+      root.stores.connection.getState().noteSocketOpen();
+      return;
+    }
     // Install each gate before the socket-open subscribers can resume a
     // held send. Other sessions are independently released as reads return.
     if (status === "connected") {
@@ -281,7 +313,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       // an IME composition. A fresh same-login running turn is already
       // positive evidence. It never clears an earlier fence or lost POST.
       const live =
-        active && running?.includes(active) && !deletions.getState().validating.has(active)
+        active && first?.running?.includes(active) && !deletions.getState().validating.has(active)
           ? active
           : null;
       void deletions.validate(retainedKeys().filter((key) => key !== live));
@@ -297,7 +329,11 @@ export function createWebSocketClient(root: BrainUiServices) {
         void sessions.getState().refresh();
       }
     }
-    root.stores.connection.getState().setWsStatus(status);
+    root.stores.connection.setState({
+      wsStatus: status,
+      awaitingFirstFrame:
+        status === "connected" && (!!first || lease.client()?.hello === "pending"),
+    });
     if (status !== "connected") {
       root.stores.deletions.socketDown();
       services.socketDown();
@@ -305,7 +341,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     }
     if (status === "connected") {
       inbound.resetTurns();
-      root.stores.connection.getState().noteSocketOpen();
+      if (!first) root.stores.connection.getState().noteSocketOpen();
       retries.connected();
     }
     // A status change can be followed by a history replay that rewrites the
@@ -325,6 +361,14 @@ export function createWebSocketClient(root: BrainUiServices) {
 
   /** Acquire a connection lease. Several consumers may share one root safely. */
   function connect(): () => void {
+    // Standalone ChatPage consumers have no account probe. Their first
+    // explicit lease still restores the device queue on an offline reload.
+    if (
+      !disposed &&
+      !hasConnectionGate(root) &&
+      root.stores.connection.getState().vpnStatus === "checking"
+    )
+      services.startStandalone();
     return lease.acquire(disconnect);
   }
 

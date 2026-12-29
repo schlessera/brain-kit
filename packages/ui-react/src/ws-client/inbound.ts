@@ -362,7 +362,6 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       deps.services.trackers.frame(msg);
       deps.services.attachmentReads.frame(msg);
     }
-    deps.services.frameSeen();
   }
 
   /** Request receipts: a send accepted, refused or failed after it ran. */

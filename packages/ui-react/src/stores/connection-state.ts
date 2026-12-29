@@ -21,6 +21,8 @@ export interface ConnectionError {
 
 export interface ConnectionState {
   wsStatus: WsStatus;
+  /** @internal The SDK has an open transport but has not settled this socket's capabilities. */
+  awaitingFirstFrame?: boolean;
   /** The current host accepts per-message effort and correlated chat acknowledgements. */
   chatRequestAck: boolean;
   sessionProfiles: boolean;

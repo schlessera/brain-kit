@@ -76,7 +76,7 @@ export function AskUserListExchangeCard({
     notes?: Record<string, string>,
   ) => void;
   onCancel: (requestId: string) => void;
-  onReask?: (text: string) => void;
+  onReask?: (text: string) => unknown;
 }) {
   const root = useBrainUiRoot();
   const singleKeys = useUIStore((s) => s.singleKeyShortcuts);
@@ -143,7 +143,7 @@ export function AskUserListExchangeCard({
         if (reopened) {
           // The request is gone server-side; the answer is a message now,
           // and the card closes again, or Submit would send it twice.
-          onReask?.(listReaskMessage(list, answers, kept));
+          if (onReask?.(listReaskMessage(list, answers, kept)) === false) return;
           setReopened(false);
           return;
         }

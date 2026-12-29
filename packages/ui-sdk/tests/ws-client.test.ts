@@ -20,8 +20,10 @@ import {
 let timeoutDescriptor: PropertyDescriptor;
 const timers = new Set<ReturnType<typeof setTimeout>>();
 const clients = new Set<BrainUiClient>();
+const scheduled: number[] = [];
 beforeEach(() => {
   timers.clear();
+  scheduled.length = 0;
   timeoutDescriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!;
   const timeout = globalThis.setTimeout;
   Object.defineProperty(globalThis, "setTimeout", {
@@ -29,6 +31,7 @@ beforeEach(() => {
     value: ((...args: Parameters<typeof setTimeout>) => {
       const handle = Reflect.apply(timeout, globalThis, args);
       timers.add(handle);
+      scheduled.push(Number(args[1]));
       return handle;
     }) as typeof setTimeout,
   });
@@ -1275,3 +1278,24 @@ for (const capabilities of legacyHostCapabilities)
       });
     },
   );
+
+test("only an established visible transport loss schedules the 150 ms retry", () => {
+  for (const [code, visible, first, delay] of [
+    [1006, true, "server_hello", 150],
+    [1006, true, "status", 150],
+    [1006, false, "status", 1000],
+    [1006, true, "invalid", 1000],
+    [1000, true, "status", 1000],
+    [1008, true, "status", 1000],
+    [4008, true, "status", 1000],
+  ] as const) {
+    const { client, socket } = setup();
+    client.setForeground(visible);
+    if (first === "server_hello") socket.deliver({ type: first, protocolRev: 5, capabilities: {} });
+    else socket.deliver({ type: first, status: "idle" });
+    scheduled.length = 0;
+    socket.close(code);
+    expect(scheduled).toEqual([delay]);
+    client.close();
+  }
+});

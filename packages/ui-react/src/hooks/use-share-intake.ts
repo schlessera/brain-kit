@@ -72,16 +72,20 @@ export function useShareIntake(): {
 } {
   const root = useBrainUiRoot();
   const openSession = useOpenSession();
-  const canUpload = useCallback(
-    () =>
-      root.stores.connection.getState().wsStatus === "connected" &&
+  const canUpload = useCallback(() => {
+    const state = root.stores.connection.getState();
+    return (
+      state.wsStatus === "connected" &&
+      !state.awaitingFirstFrame &&
       // After another sign-in, `accountKey` is the earlier login's until the host answers.
       !root.stores.drafts.getState().unverified &&
-      navigator.onLine !== false,
-    [root],
-  );
+      navigator.onLine !== false
+    );
+  }, [root]);
   const reviewSession = useRef<ShareReviewSession | null>(null);
-  const wsStatus = useConnectionStore((state) => state.wsStatus);
+  const ready = useConnectionStore(
+    (state) => state.wsStatus === "connected" && !state.awaitingFirstFrame,
+  );
   const unverified = useRootStore("drafts", (state) => state.unverified);
   const busy = useShareStore((state) => state.busy);
   const queue = useShareStore((state) => state.queue);
@@ -299,7 +303,13 @@ export function useShareIntake(): {
         }
 
         const { attachments, errors } = await shareImagesToAttachments(record.files);
-        if (signal.aborted) {
+        if (
+          signal.aborted ||
+          root.stores.connection.getState().accountKey !== session.account ||
+          !canUpload()
+        ) {
+          if (!signal.aborted && root.stores.connection.getState().accountKey === session.account)
+            session.waiting = record;
           for (const attachment of attachments) URL.revokeObjectURL(attachment.previewUrl);
           return;
         }
@@ -350,7 +360,12 @@ export function useShareIntake(): {
           const aborted = () => finish(false);
           const stopChat = root.stores.chat.subscribe(check);
           const stopConnection = root.stores.connection.subscribe((state) => {
-            if (state.wsStatus !== "connected") finish(false);
+            if (
+              state.wsStatus !== "connected" ||
+              state.awaitingFirstFrame ||
+              state.accountKey !== session.account
+            )
+              finish(false);
           });
           const timer = setTimeout(() => finish(false), 10_000);
           signal.addEventListener("abort", aborted, { once: true });
@@ -439,7 +454,7 @@ export function useShareIntake(): {
       window.removeEventListener("online", connectionChanged);
       window.removeEventListener("offline", connectionChanged);
     };
-  }, [root, wsStatus, unverified, busy, queue, confirm, canUpload, setError]);
+  }, [root, ready, unverified, busy, queue, confirm, canUpload, setError]);
 
   const dismiss = useCallback(
     (record: StoredShare) => {
