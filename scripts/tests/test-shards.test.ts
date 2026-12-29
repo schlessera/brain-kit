@@ -192,13 +192,7 @@ describe("balanced shards run the root command for real", () => {
 });
 
 describe("a Bun test file fits half a determinism partition (#4842)", () => {
-  /** Files above the bound today, each with the issue that splits it. */
-  const EXEMPT: Record<string, string> = {
-    "packages/ui-react/tests/parallel-sessions-summary-runtime.test.ts":
-      "#6538 splits summary cases below 150 s",
-    "packages/ui-server/tests/http-supported-mounts.test.ts":
-      "#6537 splits fresh-mount handlers below 150 s",
-  };
+  const EXEMPT: Record<string, string> = {};
   const COSTS = join(ROOT, "scripts/test-shard-costs.json");
 
   /** A file whose floor repetitions exceed one partition runs alone, past the job's step. */
@@ -235,7 +229,7 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
     expect(result.bound).toBe(DETERMINISM_PARTITIONS.capacitySeconds / FLOOR_REPETITIONS);
     expect(result.unexempt).toEqual([]);
     expect(result.stale).toEqual([]);
-    expect(Object.keys(EXEMPT)).toHaveLength(2);
+    expect(Object.keys(EXEMPT)).toHaveLength(0);
   });
 
   test("a weight above the bound fails naming the file and both numbers", () => {
