@@ -1,7 +1,13 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { CodeChangeReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { Button, DiffBlock } from "@schlessera/brain-ui-kit";
+import { ApiRequestError } from "../../lib/api-client.js";
+import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
+
+/** Reverts whose outcome was not seen yet: closing the history must not lose their identity. */
+const unsettled = new WeakMap<BrainUiRoot, Map<string, string>>();
+const UNSEEN = "The result of the last revert was not seen. Check the original operation first.";
 
 /** One checkout entry inside the existing turn history. */
 export function CodeChanges({
@@ -9,13 +15,20 @@ export function CodeChanges({
   sessionId,
   turnId,
   canRevert,
+  live,
 }: {
   receipt: CodeChangeReceipt;
   sessionId: string;
   turnId: string;
   canRevert: boolean;
+  /** The turn still runs: its evidence can be read once it ends. */
+  live: boolean;
 }) {
-  const root = useBrainUiRoot();
+  const root = useBrainUiRoot(),
+    key = [sessionId, turnId, receipt.checkout].join("\0"),
+    endpoint = `${receipt.state}\0${receipt.tree_after}`,
+    shown = useRef(endpoint),
+    recording = live || receipt.state === "recording";
   const [preview, setPreview] = useState<{
     inline: boolean;
     diff?: string;
@@ -23,13 +36,32 @@ export function CodeChanges({
   } | null>(null);
   const [confirming, setConfirming] = useState(false),
     [pending, setPending] = useState(false);
-  const [operation, setOperation] = useState<string | null>(null),
-    [message, setMessage] = useState("");
+  const [operation, showOperation] = useState(() => unsettled.get(root)?.get(key) ?? null),
+    [message, setMessage] = useState(operation ? UNSEEN : "");
   const [conflict, setConflict] = useState<{
     expected?: string;
     currentPreview?: { inline: boolean; diff?: string; reason?: string };
     current?: { tree_after: string; paths: { path: string; kind: string }[] };
   } | null>(null);
+  const [prevEndpoint, setPrevEndpoint] = useState(endpoint);
+  // What was reviewed belongs to the endpoint it was read from.
+  if (prevEndpoint !== endpoint) {
+    setPrevEndpoint(endpoint);
+    setPreview(null);
+    setConflict(null);
+    setConfirming(false);
+    setMessage(operation ? UNSEEN : "");
+  }
+  useLayoutEffect(() => {
+    shown.current = endpoint;
+  }, [endpoint]);
+  function setOperation(id: string | null) {
+    const own = unsettled.get(root) ?? new Map<string, string>();
+    unsettled.set(root, own);
+    if (id) own.set(key, id);
+    else own.delete(key);
+    showOperation(id);
+  }
   function showResult(result: Awaited<ReturnType<typeof root.api.codeChangeRevert>>) {
     setConflict(result.status === "conflict" ? result : null);
     if (result.status === "conflict") void review();
@@ -46,9 +78,11 @@ export function CodeChanges({
   async function review() {
     setPending(true);
     try {
-      setPreview(await root.api.codeChangePreview(sessionId, turnId, receipt.checkout));
+      const next = await root.api.codeChangePreview(sessionId, turnId, receipt.checkout);
+      if (shown.current === endpoint) setPreview(next);
     } catch {
-      setMessage("Code change evidence is unavailable. Reopen history to try again.");
+      if (shown.current === endpoint)
+        setMessage("Code change evidence is unavailable. Reopen history to try again.");
     } finally {
       setPending(false);
     }
@@ -60,8 +94,13 @@ export function CodeChanges({
     setConfirming(false);
     try {
       showResult(await root.api.codeChangeRevert(sessionId, turnId, receipt.checkout, id));
-    } catch {
-      setMessage("The response was lost. Check the original operation before another action.");
+    } catch (error) {
+      // A refusal is an answer: nothing was started under this identity.
+      if (error instanceof ApiRequestError && error.status >= 400 && error.status < 500) {
+        setOperation(null);
+        setMessage(`The revert was refused. ${error.message}`);
+      } else
+        setMessage("The response was lost. Check the original operation before another action.");
     } finally {
       setPending(false);
     }
@@ -71,10 +110,14 @@ export function CodeChanges({
     setPending(true);
     try {
       showResult(await root.api.codeChangeRevertStatus(sessionId, turnId, operation));
-    } catch {
-      setMessage(
-        "The original operation is unavailable. Review the checkout before another action.",
-      );
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 404) {
+        setOperation(null);
+        setMessage("The original revert was never recorded. Review the checkout, then try again.");
+      } else
+        setMessage(
+          "The original operation is unavailable. Review the checkout before another action.",
+        );
     } finally {
       setPending(false);
     }
@@ -97,26 +140,34 @@ export function CodeChanges({
         ))}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Button
-          label="Review code changes"
-          size="sm"
-          reach
-          block={false}
-          disabled={pending}
-          onClick={() => {
-            void review();
-          }}
-        />
-        {canRevert && receipt.state === "complete" && receipt.paths.length > 0 && !operation && (
+        {recording ? (
+          <p>You can review these changes when the turn ends.</p>
+        ) : (
           <Button
-            label="Revert code changes"
+            label="Review code changes"
             size="sm"
             reach
             block={false}
             disabled={pending}
-            onClick={() => setConfirming(true)}
+            onClick={() => {
+              void review();
+            }}
           />
         )}
+        {canRevert &&
+          !recording &&
+          receipt.state === "complete" &&
+          receipt.paths.length > 0 &&
+          !operation && (
+            <Button
+              label="Revert code changes"
+              size="sm"
+              reach
+              block={false}
+              disabled={pending}
+              onClick={() => setConfirming(true)}
+            />
+          )}
         {operation && (
           <Button
             label="Check original operation"

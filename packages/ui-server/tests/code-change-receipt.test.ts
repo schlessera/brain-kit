@@ -11,6 +11,9 @@ import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
 import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
+import { operationalStateMasks, privateStateLayout } from "../src/brain/operational-state.js";
 import { CheckoutCaptureRefused } from "../src/brain/code-change-worker.js";
 import {
   CODE_CHANGE_PROGRAM,
@@ -401,43 +404,78 @@ import {
   prepareFixtureWorkerSandbox,
   createFixtureWorkerStartupView,
 } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
-test("a sandboxed worker cannot read or write receipt storage or its endpoint packs", async () => {
-  const f = fixture(),
-    brain = join(f.root, "brain"),
-    evidence = join(f.root, "private-evidence");
-  mkdirSync(brain);
-  mkdirSync(evidence);
-  writeFileSync(join(evidence, "endpoint.pack"), "owned endpoints");
-  const database = join(evidence, "journal.db");
-  writeFileSync(database, "receipt rows");
-  const sandbox = prepareFixtureWorkerSandbox(brain, {
-    profile: "strict",
-    areas: [],
-    maskPaths: [evidence],
-  });
+test("a writable governed worker cannot read or write receipt storage or its endpoint packs", async () => {
+  // The database is a link to another volume, so the packs' masks do not cover it.
+  const f = inBrainCodeJournal(undefined, { hostLayout: true });
   try {
-    const program = `import {readFileSync,writeFileSync} from "node:fs";const attempt=fn=>{try{fn();return true}catch{return false}};console.log(JSON.stringify([${JSON.stringify(database)},${JSON.stringify(join(evidence, "endpoint.pack"))}].map(path=>[attempt(()=>readFileSync(path)),attempt(()=>writeFileSync(path,"changed"))])));`;
-    const worker = launchFixtureAgentWorker({
-      brainPath: brain,
-      sandbox,
-      env: {},
-      command: [process.execPath, "--no-env-file", "-e", program],
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("sail");
+    const { pack_hash } = f.db
+      .query("SELECT pack_hash FROM turn_journal_code_receipts WHERE turn_id='sail'")
+      .get() as { pack_hash: string };
+    const { journalRoot, privateStatePaths } = privateStateLayout({
+      dbPath: f.dbPath,
+      compute: { keys: {}, stateDir: null },
     });
-    worker.stdin.end();
-    const [code, stdout, stderr] = await Promise.all([
-      worker.exited,
-      new Response(worker.stdout as any).text(),
-      new Response(worker.stderr as any).text(),
-    ]);
-    expect(code, stderr).toBe(0);
-    expect(JSON.parse(stdout), "WORKER_CANNOT_REACH_RECEIPT_OR_ENDPOINTS").toEqual([
-      [false, false],
-      [false, false],
-    ]);
-    expect(readFileSync(database, "utf8")).toBe("receipt rows");
-    expect(readFileSync(join(evidence, "endpoint.pack"), "utf8")).toBe("owned endpoints");
+    expect(journalRoot, "THE_FIXTURE_USES_THE_HOSTS_LAYOUT").toBe(f.objectsRoot);
+    const pack = [...new Bun.Glob("**/*").scanSync({ cwd: realpathSync(f.objectsRoot) })].find(
+      (path) => path.includes(pack_hash.slice(-32)),
+    )!;
+    const note = join(f.brain, "note.md"),
+      targets = {
+        interface: realpathSync(f.dbPath),
+        receipts: journalDatabasePath(f.dbPath),
+        endpoints: join(realpathSync(f.objectsRoot), pack),
+      };
+    const kept = Object.values(targets).map((path) => readFileSync(path));
+    const reach = async (maskPaths: string[]) => {
+      const program = `import {closeSync,openSync,writeFileSync} from "node:fs";const attempt=(path,flags)=>{try{closeSync(openSync(path,flags));return true}catch{return false}};writeFileSync(${JSON.stringify(note)},"Ithaca");console.log(JSON.stringify(Object.fromEntries(Object.entries(${JSON.stringify(targets)}).map(([name,path])=>[name,[attempt(path,"r"),attempt(path,"r+")]]))));`;
+      const worker = launchFixtureAgentWorker({
+        brainPath: f.brain,
+        sandbox: {
+          ...prepareFixtureWorkerSandbox(f.brain, { profile: "governed", areas: [], maskPaths }),
+          // A place the host shows its workers: only the state's own masks hide what is in it.
+          readPaths: [process.execPath, join(f.root, "volume")],
+        },
+        env: {},
+        command: [process.execPath, "--no-env-file", "-e", program],
+      });
+      worker.stdin.end();
+      const [code, stdout, stderr] = await Promise.all([
+        worker.exited,
+        new Response(worker.stdout as any).text(),
+        new Response(worker.stderr as any).text(),
+      ]);
+      expect(code, stderr).toBe(0);
+      return JSON.parse(stdout);
+    };
+    const masks = operationalStateMasks({
+      brainPath: f.brain,
+      dbPath: f.dbPath,
+      privateStatePaths,
+    });
+    expect(await reach(masks), "WORKER_CANNOT_REACH_RECEIPT_OR_ENDPOINTS").toEqual({
+      interface: [false, false],
+      receipts: [false, false],
+      endpoints: [false, false],
+    });
+    expect(readFileSync(note, "utf8"), "THE_WORKER_CAN_WRITE_THE_BRAIN").toBe("Ithaca");
+    // Without its own mask each can be read, so the refusals above are the masks' doing.
+    const without = (path: string) => masks.filter((mask) => !isWithin(mask, path));
+    expect(await reach(without(targets.receipts)), "RECEIPTS_NEED_THE_DATABASE_MASK").toEqual({
+      interface: [true, false],
+      receipts: [true, false],
+      endpoints: [false, false],
+    });
+    expect(await reach(without(targets.endpoints)), "PACKS_NEED_THE_JOURNAL_ROOT_MASK").toEqual({
+      interface: [false, false],
+      receipts: [false, false],
+      endpoints: [true, false],
+    });
+    expect(Object.values(targets).map((path) => readFileSync(path))).toEqual(kept);
   } finally {
-    f.close();
+    await f.close();
   }
 });
 
@@ -1273,11 +1311,18 @@ test("receipt restores a file over an empty replacement directory", () => {
   }
 });
 
-function inBrainCodeJournal(capBytes?: number) {
+function inBrainCodeJournal(capBytes?: number, { hostLayout = false } = {}) {
   const f = fixture(),
     brain = join(f.root, "brain"),
-    dbPath = join(f.root, "ui.db");
+    dbPath = hostLayout ? join(f.root, "volume", "state", "ui.db") : join(f.root, "ui.db"),
+    objectsRoot = hostLayout ? `${dbPath}.journal` : join(f.root, "objects");
   mkdirSync(join(brain, "workspaces"), { recursive: true });
+  if (hostLayout) {
+    for (const place of ["state", "database"])
+      mkdirSync(join(f.root, "volume", place), { recursive: true, mode: 0o700 });
+    writeFileSync(join(f.root, "volume", "database", "ui.db"), "");
+    symlinkSync(join(f.root, "volume", "database", "ui.db"), dbPath);
+  }
   const checkout = join(brain, "workspaces", "argo");
   renameSync(f.checkout, checkout);
   const native = createNativeJournalFixture(brain, f.root),
@@ -1290,7 +1335,7 @@ function inBrainCodeJournal(capBytes?: number) {
     nativeManager: native.manager,
     brainPath: brain,
     dbPath,
-    objectsRoot: join(f.root, "objects"),
+    objectsRoot,
     capBytes,
     codeChanges: { maintenance },
   });
@@ -1298,6 +1343,7 @@ function inBrainCodeJournal(capBytes?: number) {
     ...f,
     brain,
     dbPath,
+    objectsRoot,
     checkout,
     native,
     maintenance,
