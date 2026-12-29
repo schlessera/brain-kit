@@ -393,7 +393,7 @@ async function newContext(
       for (const c of this.live) c.blackholed = true;
     },
   };
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     if (net.mode === "refuse") {
       void route.close({ code: 4001, reason: "offline" });
       return;
@@ -1628,7 +1628,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
           override send(data: Parameters<WebSocket["send"]>[0]) {
             if (typeof data === "string") {
               const frame = JSON.parse(data);
-              frames.push({ dir: "up", type: frame.type, probeId: frame.probeId, at: Date.now() });
+              // A hello's requests are answered like frames of their own (#6278).
+              for (const { type, probeId } of [frame, ...(frame.bootstrap?.requests ?? [])])
+                frames.push({ dir: "up", type, probeId, at: Date.now() });
             }
             super.send(data);
           }

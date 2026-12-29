@@ -187,6 +187,7 @@ interface SchemaProtocol {
   inboxItemSchema: P.InboxItem;
   inboxChangeSchema: P.InboxChange;
   inboxSnapshotSchema: P.InboxSnapshot;
+  inboxCatchUpSchema: P.InboxCatchUp;
   inboxDeltaSchema: P.InboxDelta;
   conversationEvidenceSchema: P.ConversationEvidence;
   conversationCapabilitiesSchema: P.ConversationCapabilities;

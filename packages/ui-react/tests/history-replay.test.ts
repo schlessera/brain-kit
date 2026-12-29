@@ -359,7 +359,10 @@ test("a host without the capability is offered nothing once it has said so", asy
 test("another login's connection reuses nothing the first one read", async () => {
   const { root } = await reading();
   const next = reconnect(root, null);
-  const [good] = replyTo(next.resumes()[0]!, [...LOG, ...NEXT]);
+  // The first login's request waits in the hello (#6278); this host answers another one.
+  const { bootstrap } = JSON.parse(next.sent[0]!);
+  expect(bootstrap).toMatchObject({ principalKey: "odysseus", requests: [{ sinceIndex: 4 }] });
+  const [good] = replyTo(bootstrap.requests[0], [...LOG, ...NEXT]);
   next.deliver(hello({ principalKey: "telemachus" }));
   next.raw(good!);
   expect(drawn(root)).toEqual(shown(LOG));

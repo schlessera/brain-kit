@@ -5,6 +5,7 @@ import { takeComposerTextAsAnswer } from "./lib/ask-user-typed.js";
 import type { ConnectionStatus } from "@schlessera/brain-ui-sdk/client";
 import {
   APPROVAL_RESEND_CAPABILITY,
+  INBOX_CATCH_UP_CAPABILITY,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   type ClientMessage,
   type ServerMessage,
@@ -15,6 +16,7 @@ import {
   handleSocketClose,
   registerAuthLifecycle,
 } from "./ws-client/account.js";
+import { createBootstrap } from "./ws-client/bootstrap.js";
 import { createDeltaBuffer } from "./ws-client/delta-buffer.js";
 import { createFollowUpPlacement } from "./ws-client/follow-ups.js";
 import { createHistoryReplay } from "./ws-client/history-replay.js";
@@ -26,6 +28,7 @@ import { createRestorationDriver } from "./ws-client/restoration.js";
 import {
   initialSocket,
   keepsAccount,
+  socketUrl,
   verifiedLogin,
   hasConnectionGate,
 } from "./ws-client/startup.js";
@@ -52,7 +55,8 @@ export function createWebSocketClient(root: BrainUiServices) {
   const unbindTurnClock = bindTurnClock(root.stores, turnClock);
 
   const lease = createSocketLease({
-    url: () => root.wsUrl(),
+    url: () => socketUrl(root, bootstrap.resumes() !== null),
+    bootstrap: () => bootstrap.offer(),
     initialSocket: () => initialSocket(root),
     disposed: () => disposed,
     active: isActive,
@@ -143,6 +147,7 @@ export function createWebSocketClient(root: BrainUiServices) {
 
   /** Every frame of the socket, an incremental history made whole first (#6277). */
   function receive(message: ServerMessage): void {
+    if (message.type === "server_hello") bootstrap.greeted(message);
     const frame = history.receive(message);
     if (!frame) return;
     turnClock.frame(frame);
@@ -178,6 +183,12 @@ export function createWebSocketClient(root: BrainUiServices) {
 
   const deltas = createDeltaBuffer(root.stores.chat);
   const healing = createReconnectHealing(root, send);
+  const bootstrap = createBootstrap(root, {
+    historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
+    healing,
+    history,
+    services,
+  });
   const retries = createTurnRetries(root.stores.chat, send);
   const followUps = createFollowUpPlacement(root, {
     send,
@@ -197,6 +208,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     // Read at call time: inbox subscriptions and resume revalidation take the
     // client's public `send`, the one a card's decision frame takes.
     send: (message) => client.send(message),
+    catchesUpInbox: () => lease.client()?.capabilities[INBOX_CATCH_UP_CAPABILITY] === true,
     socketSend: (message) => {
       lease.client()?.send(message);
     },
@@ -350,6 +362,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       services.dispose();
       retries.clearTimers();
       healing.drop();
+      bootstrap.clear();
       history.clear();
     },
     restore() {

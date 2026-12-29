@@ -187,6 +187,31 @@ do not change. `BrainUiClient` declares the capability in its hello. A client
 that reads frames without `parseServerMessage` must not declare it.
 See [the wire contract](wire.md#compact-history-additive-0470-6280).
 
+<a id="requests-in-the-hello-and-inbox-catch-up-additive-0470-6278"></a>
+
+## Requests in the hello and inbox catch-up (additive, 0.47.0, #6278)
+
+`@schlessera/brain-ui-sdk/protocol` adds `HELLO_BOOTSTRAP_CAPABILITY`,
+`MAX_BOOTSTRAP_REQUESTS`, `EXPLICIT_RESUME_PARAM`, `ClientBootstrap`,
+`BootstrapRequest`, `INBOX_CATCH_UP_CAPABILITY` and `InboxCatchUp`;
+`ClientHello` gains optional `bootstrap`, `ClientInboxSubscribe` optional
+`sinceCursor` and `baseline`, and `InboxSnapshot` optional `baseline`.
+`@schlessera/brain-ui-sdk/schemas` adds `inboxCatchUpSchema`.
+
+`BrainUiClientOptions.url` also accepts a function, asked for every connection
+attempt. The new `bootstrap` option returns the requests for the connection
+that just opened, or null. The consumer still calls `send` for each of them
+when it is due: `send` reports success without a frame while the hello's
+requests are unsettled, and the client sends the ones a host did not take once
+after its first valid frame. A consumer without the option sends the hello and
+the frames it always sent.
+
+`BrainUiClient` declares `inboxCatchUp`. It neither keeps a baseline nor sends
+a cursor: a consumer that sends none only ever receives snapshots. The React
+client uses all three.
+See [requests in the hello](wire.md#requests-in-the-hello-additive-0470-6278)
+and [inbox catch-up](wire.md#inbox-catch-up-additive-0470-6278).
+
 ## Deferred questions (additive, 0.46.0, #5691)
 
 `@schlessera/brain-ui-sdk/tool-contracts` adds `ASK_GRACE_WINDOW_MS`,

@@ -40,6 +40,8 @@ interface InboundDeps {
   services: AccountServices;
   /** The gated outbound path. */
   send: (message: ClientMessage) => boolean;
+  /** The host continues an inbox view from a cursor (#6278). */
+  catchesUpInbox: () => boolean;
   /** The raw socket, for the activity subscription the host expects unconditionally. */
   socketSend: (message: ClientMessage) => void;
   requestBrowserLocation: (msg: ServerLocationRequest) => void;
@@ -64,6 +66,7 @@ const CONNECTION_WIDE = new Set<ServerMessage["type"]>([
   "activity_snapshot",
   "activity_delta",
   "inbox_snapshot",
+  "inbox_catch_up",
   "inbox_delta",
   "local_exchange_result",
   "handoff_draft",
@@ -118,13 +121,16 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   }
 
   /**
-   * Durable Queue/Actions (#684). Repeating a subscribe re-snapshots it. It
+   * Durable Queue/Actions (#684). Repeating a subscribe re-snapshots it, or
+   * has the host send what changed since the last one (#6278). It
    * goes through the client's public `send`, the same path a card's decision
    * frame takes, so both share one transport and one connected check.
    */
-  function subscribeInbox(view: InboxView): void {
-    if (!root.stores.inbox.getState().supported) return;
-    deps.send({ type: "inbox_subscribe", view });
+  function subscribeInbox(view: InboxView, fresh = false): void {
+    const inbox = root.stores.inbox.getState();
+    if (!inbox.supported) return;
+    const since = !fresh && deps.catchesUpInbox() ? inbox.continuation(view) : undefined;
+    deps.send({ type: "inbox_subscribe", view, ...since });
   }
 
   function context(

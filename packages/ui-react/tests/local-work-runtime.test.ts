@@ -324,7 +324,7 @@ const field = (page: Page) => page.locator("textarea[data-composer]");
 describe.skipIf(!executablePath)("device-local work context (#1014)", () => {
   test("a cold tab's own context resumes history after another tab's initial replay finished", async () => {
     const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
-    await context.routeWebSocket(/\/ws$/, (route) => {
+    await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
       const upstream = route.connectToServer();
       route.onMessage((message) => upstream.send(message));
       upstream.onMessage((message) => {
@@ -758,7 +758,7 @@ describe.skipIf(!executablePath)("device-local work context (#1014)", () => {
   test("two authenticated tabs retain divergent local versions under a racing native commit", async () => {
     const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
     // Exercise the device fallback through the real password login/account probe.
-    await context.routeWebSocket(/\/ws$/, (route) => {
+    await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
       const upstream = route.connectToServer();
       route.onMessage((message) => upstream.send(message));
       upstream.onMessage((message) => {
@@ -952,7 +952,7 @@ describe.skipIf(!executablePath)("device-local work context (#1014)", () => {
   test("a quota failure is said in the hint, the draft stays editable, and nothing claims it was kept", async () => {
     const context = await browser!.newContext({ viewport: { width: 390, height: 760 } });
     // A host that keeps no drafts: the line's one claim is `kept on this device`.
-    await context.routeWebSocket(/\/ws$/, (route) => {
+    await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
       const upstream = route.connectToServer();
       route.onMessage((message) => upstream.send(message));
       upstream.onMessage((message) => {

@@ -39,8 +39,11 @@ export interface DispatchContext {
   buffer: () => SessionChat | null | undefined;
   enqueueDelta: (key: ChatKey, kind: "text" | "thinking", text: string) => void;
   ensureActivitySubscription: (sessionId: string | null | undefined) => void;
-  /** (Re-)subscribe one durable view; a repeat yields a fresh snapshot. */
-  subscribeInbox: (view: InboxView) => void;
+  /**
+   * (Re-)subscribe one durable view. A repeat brings it up to date, and
+   * `fresh` asks for a whole snapshot whatever is held.
+   */
+  subscribeInbox: (view: InboxView, fresh?: boolean) => void;
   requestBrowserLocation: (msg: Extract<ServerMessage, { type: "location_request" }>) => void;
   resyncIfNeeded: (sessionId: string | null) => void;
   /**

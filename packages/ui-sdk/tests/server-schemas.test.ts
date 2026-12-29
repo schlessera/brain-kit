@@ -45,6 +45,18 @@ const SAMPLES: ServerMessage[] = [
     cursor: 2,
   },
   {
+    type: "inbox_catch_up",
+    view: "actions",
+    sinceCursor: 2,
+    changes: [
+      { kind: "remove_item", changeId: 3, threadId: thread.id, itemId: actionItem.id, seq: 2 },
+    ],
+    highWaterSeq: { [thread.id]: 2 },
+    cursor: 3,
+    append: true,
+    complete: true,
+  },
+  {
     type: "inbox_delta",
     view: "actions",
     change: {

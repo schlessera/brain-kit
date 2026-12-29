@@ -332,7 +332,7 @@ async function newContext(width: number): Promise<{ context: BrowserContext; fra
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
   const frames: Frames = { up: [] };
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     const upstream = route.connectToServer();
     route.onMessage((message) => {
       try {

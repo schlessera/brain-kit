@@ -17,6 +17,7 @@ type ConnectionFrame =
   | "location_request"
   | "error"
   | "inbox_snapshot"
+  | "inbox_catch_up"
   | "inbox_delta"
   | "tool_resolution"
   | "session_queue"
@@ -76,6 +77,9 @@ export const connectionFrameHandlers = {
   },
   inbox_snapshot: (msg, context) => {
     context.stores.inbox.getState().applySnapshot(msg);
+  },
+  inbox_catch_up: (msg, context) => {
+    if (!context.stores.inbox.getState().applyCatchUp(msg)) context.subscribeInbox(msg.view, true);
   },
   inbox_delta: (msg, context) => {
     context.stores.inbox.getState().applyDelta(msg);

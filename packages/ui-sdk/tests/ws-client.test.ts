@@ -1156,6 +1156,7 @@ describe("the client hello", () => {
         networkTurns: true,
         incrementalHistory: true,
         compactHistory: true,
+        inboxCatchUp: true,
       },
     });
   });
@@ -1257,6 +1258,7 @@ for (const capabilities of legacyHostCapabilities)
           networkTurns: true,
           incrementalHistory: true,
           compactHistory: true,
+          inboxCatchUp: true,
         },
       });
     },
@@ -1281,4 +1283,99 @@ test("only an established visible transport loss schedules the 150 ms retry", ()
     expect(scheduled).toEqual([delay]);
     client.close();
   }
+});
+
+describe("requests in the hello (#6278)", () => {
+  const resume = { type: "session_resume", sessionId: "raft" } as const;
+  const inbox = { type: "inbox_subscribe", view: "actions" } as const;
+  const proven = { ...resume, sinceIndex: 4, headDigest: "a".repeat(64) };
+  const greeting = (principalKey: string, helloBootstrap = true) => ({
+    type: "server_hello",
+    protocolRev: PROTOCOL_REV,
+    capabilities: { helloBootstrap },
+    principalKey,
+  });
+
+  /** A connection whose hello carries both requests. `during` runs with the host's first frame. */
+  function asking(during: (client: BrainUiClient) => void = () => {}, hellos = Infinity) {
+    const sockets: FakeSocket[] = [];
+    const urls: string[] = [];
+    let attempt = 0;
+    const client = ownedClient({
+      url: () => `ws://test/ws?attempt=${++attempt}`,
+      bootstrap: () =>
+        attempt > hellos ? null : { principalKey: "odysseus", requests: [proven, inbox] },
+      handlers: { onAny: () => during(client) },
+      socketFactory: (url) => {
+        urls.push(url);
+        sockets.push(new FakeSocket());
+        return sockets.at(-1) as unknown as WebSocket;
+      },
+    });
+    const open = () => {
+      sockets.at(-1)!.open();
+      return sockets.at(-1)!;
+    };
+    client.connect();
+    const socket = open();
+    const after = (of = socket) => of.sent.slice(1).map((raw) => JSON.parse(raw));
+    return { client, socket, sockets, urls, open, after };
+  }
+
+  test("a host that takes them is not asked again, until its first frame is handled", () => {
+    const { client, socket, after } = asking((it) => expect(it.send(inbox)).toBe(true));
+    expect(JSON.parse(socket.sent[0]!).bootstrap).toEqual({
+      principalKey: "odysseus",
+      requests: [proven, inbox],
+    });
+    // Asked before the greeting, as a page without a login gate does.
+    expect(client.send(resume)).toBe(true);
+    // Another chat is another request.
+    expect(client.send({ ...resume, sessionId: "scylla" })).toBe(true);
+    socket.deliver(greeting("odysseus"));
+    expect(after()).toEqual([{ ...resume, sessionId: "scylla" }]);
+    expect(client.send(resume)).toBe(true);
+    expect(after().at(-1)).toEqual(resume);
+  });
+
+  for (const [host, first] of Object.entries({
+    "does not take them": greeting("odysseus", false),
+    "greets another login": greeting("circe"),
+    "sends no hello": { type: "status", status: "idle" },
+  }))
+    test(`a host that ${host} gets each request made, once, after its first frame`, () => {
+      const { client, socket, after } = asking((it) => it.send(resume));
+      expect(client.send(proven)).toBe(true);
+      expect(client.send(resume)).toBe(true);
+      expect(after()).toEqual([]);
+      socket.deliver(first);
+      // Nobody asked for the inbox, so nothing asks this host for it.
+      expect(after()).toEqual([resume]);
+      socket.deliver({ type: "status", status: "idle" });
+      expect(after()).toEqual([resume, resume]);
+    });
+
+  test("a pong settles nothing, and a drop before the greeting leaves nothing to send", () => {
+    const { client, socket, sockets, urls, open, after } = asking();
+    client.send(resume);
+    socket.deliver({ type: "pong", probeId: "p1" });
+    expect(after()).toEqual([]);
+    socket.close(1006);
+    client.reconnectNow();
+    expect(sockets).toHaveLength(2);
+    const next = open();
+    next.deliver(greeting("odysseus", false));
+    expect(after(next)).toEqual([]);
+    expect(urls).toEqual(["ws://test/ws?attempt=1", "ws://test/ws?attempt=2"]);
+  });
+
+  test("a hello without requests leaves none of the last one's claimed", () => {
+    const { client, socket, open, after } = asking(undefined, 1);
+    socket.close(1006);
+    client.reconnectNow();
+    const next = open();
+    expect(JSON.parse(next.sent[0]!)).not.toHaveProperty("bootstrap");
+    client.send(resume);
+    expect(after(next)).toEqual([resume]);
+  });
 });

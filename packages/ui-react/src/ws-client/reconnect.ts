@@ -67,18 +67,25 @@ export function createReconnectHealing(
     reattachSessionId = null;
   }
 
-  function connected(): void {
-    if (!wasDisconnected) return;
-    wasDisconnected = false;
+  /** The session a socket that opens now resumes, after a drop. */
+  function resumes(): string | null {
     const chat = root.stores.chat.getState();
-    const active = activeChat(chat);
-    if (!chat.activeSessionId) return;
+    if (!wasDisconnected || !chat.activeSessionId) return null;
     // Speech alone has no session to replay, and asking for one reads its newest page again.
-    if (active.messages.length === 0 && chat.historyOwners[chat.activeSessionId]) return;
-    resyncSessionId = chat.activeSessionId;
+    if (activeChat(chat).messages.length === 0 && chat.historyOwners[chat.activeSessionId])
+      return null;
+    return chat.activeSessionId;
+  }
+
+  function connected(): void {
+    const sessionId = resumes();
+    wasDisconnected = false;
+    if (!sessionId) return;
+    const active = activeChat(root.stores.chat.getState());
+    resyncSessionId = sessionId;
     if (!active.isStreaming) {
       // Not mid-stream: replay right away.
-      resyncIfNeeded(chat.activeSessionId);
+      resyncIfNeeded(sessionId);
       return;
     }
     // Mid-stream: reattach. Only the host knows whether the turn is still
@@ -86,8 +93,8 @@ export function createReconnectHealing(
     // says which (a scoped `thinking` or `idle`) after a history that keeps
     // the messages already drawn (#1013). The resync flag stays: the turn's
     // end replays the finished answer.
-    reattachSessionId = chat.activeSessionId;
-    send({ type: "session_resume", sessionId: chat.activeSessionId });
+    reattachSessionId = sessionId;
+    send({ type: "session_resume", sessionId });
   }
 
   return {
@@ -96,6 +103,7 @@ export function createReconnectHealing(
     markHistoryReplaced,
     disconnected,
     connected,
+    resumes,
     /** A started follow-up arrived incomplete: its session's history is read again once its turn ends. */
     refreshAfterTurn(sessionId: string): void {
       followUpRefresh.add(sessionId);

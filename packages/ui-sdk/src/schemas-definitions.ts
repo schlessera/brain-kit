@@ -146,6 +146,7 @@ import type {
   ServerFollowUpRefused,
   ServerFollowUpText,
   QueuedFollowUpView,
+  BootstrapRequest,
   ClientHello,
   QueueAddRequest,
   QueueAddResult,
@@ -169,6 +170,7 @@ import type {
   InboxItem,
   InboxChange,
   InboxSnapshot,
+  InboxCatchUp,
   InboxDelta,
   ClientRetryTurn,
   ClientRetryStatus,
@@ -291,6 +293,7 @@ import {
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
   ALLOWED_IMAGE_MEDIA_TYPES,
+  MAX_BOOTSTRAP_REQUESTS,
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
   MAX_TOTAL_IMAGE_BYTES,
@@ -478,6 +481,16 @@ export const clientHelloSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("client_hello"),
     protocolRev: z.number(),
     capabilities: z.record(z.string(), z.boolean()).optional(),
+    // The host reads each request as a frame of its own, so a bad one is
+    // refused alone (#6278).
+    bootstrap: z
+      .looseObject({
+        principalKey: id,
+        requests: z
+          .array(z.custom<BootstrapRequest>((value) => typeof value === "object" && value !== null))
+          .max(MAX_BOOTSTRAP_REQUESTS),
+      })
+      .optional(),
   }),
 ) satisfies z.ZodType<ClientHello>;
 
@@ -1718,6 +1731,8 @@ export const clientInboxSubscribeSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("inbox_subscribe"),
     view: inboxViewSchema,
     threadId: id.optional(),
+    sinceCursor: inboxSeq.optional(),
+    baseline: id.optional(),
   }),
 ) satisfies z.ZodType<ClientInboxSubscribe>;
 export const clientInboxUnsubscribeSchema = /* @__PURE__ */ lazySchema(() =>
@@ -3467,8 +3482,21 @@ export const inboxSnapshotSchema = /* @__PURE__ */ lazySchema(() =>
     highWaterSeq: z.record(z.string(), inboxSeq),
     cursor: inboxSeq,
     append: z.boolean().optional(),
+    baseline: id.optional(),
   }),
 ) satisfies z.ZodType<InboxSnapshot>;
+export const inboxCatchUpSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("inbox_catch_up"),
+    view: inboxViewSchema,
+    sinceCursor: inboxSeq,
+    changes: z.array(inboxChangeSchema),
+    highWaterSeq: z.record(z.string(), inboxSeq),
+    cursor: inboxSeq,
+    append: z.literal(true).optional(),
+    complete: z.literal(true).optional(),
+  }),
+) satisfies z.ZodType<InboxCatchUp>;
 export const inboxDeltaSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("inbox_delta"),
@@ -4207,6 +4235,7 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     serverHandoffDraftSchema,
     serverHandoffReceiptSchema,
     inboxSnapshotSchema,
+    inboxCatchUpSchema,
     inboxDeltaSchema,
     serverToolResolutionSchema,
     serverSessionQueueSchema,
@@ -4271,6 +4300,7 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   handoff_draft: serverHandoffDraftSchema,
   handoff_receipt: serverHandoffReceiptSchema,
   inbox_snapshot: inboxSnapshotSchema,
+  inbox_catch_up: inboxCatchUpSchema,
   inbox_delta: inboxDeltaSchema,
   tool_resolution: serverToolResolutionSchema,
   session_queue: serverSessionQueueSchema,
@@ -4378,7 +4408,11 @@ export function parseServerMessage(
     };
   }
   const message = parsed.data as ServerMessage;
-  if (message.type === "inbox_snapshot" || message.type === "activity_snapshot") {
+  if (
+    message.type === "inbox_snapshot" ||
+    message.type === "inbox_catch_up" ||
+    message.type === "activity_snapshot"
+  ) {
     // Zod records skip __proto__ before validating its value. These scalar
     // maps carry arbitrary IDs, so validate and restore that own entry at the
     // wire boundary without changing the exported record schema declarations.
@@ -4386,9 +4420,9 @@ export function parseServerMessage(
     const input = (json as { highWaterSeq: Record<string, unknown> }).highWaterSeq;
     if (Object.hasOwn(input, "__proto__")) {
       const valueSchema =
-        message.type === "inbox_snapshot"
-          ? inboxSnapshotSchema.shape.highWaterSeq.valueType
-          : serverActivitySnapshotSchema.shape.highWaterSeq.valueType;
+        message.type === "activity_snapshot"
+          ? serverActivitySnapshotSchema.shape.highWaterSeq.valueType
+          : inboxSnapshotSchema.shape.highWaterSeq.valueType;
       const sequence = valueSchema.safeParse(input["__proto__"]);
       if (!sequence.success) {
         return {

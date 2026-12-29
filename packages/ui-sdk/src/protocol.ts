@@ -522,6 +522,38 @@ export interface ClientHello {
   /** Coarse, additive capability flags. `toolResolution: true` asks for
    * `tool_resolution` frames; a client that omits it never receives one. */
   capabilities?: Record<string, boolean>;
+  /** Requests the host answers with this hello, instead of after it (#6278). */
+  bootstrap?: ClientBootstrap;
+}
+
+/**
+ * `server_hello` (additive, #6278): the host runs `client_hello.bootstrap`.
+ * One that does not declare this ignores the field, so a client sends its
+ * requests as frames of their own once it has read the host's first frame.
+ */
+export const HELLO_BOOTSTRAP_CAPABILITY = "helloBootstrap";
+/** Most requests one `client_hello.bootstrap` carries (#6278). */
+export const MAX_BOOTSTRAP_REQUESTS = 8;
+/**
+ * The WebSocket upgrade's query parameter (#6278), with the value `1`: the
+ * client resumes the chat it shows, so the host sends no history of its own on
+ * connect. A flag only: no chat, digest or account is ever named in the URL.
+ */
+export const EXPLICIT_RESUME_PARAM = "explicitResume";
+
+/** A frame `client_hello.bootstrap` may carry, exactly as it would be sent alone. */
+export type BootstrapRequest =
+  | ClientSessionResume
+  | ClientActivitySubscribe
+  | ClientInboxSubscribe
+  | ClientSafetyRead
+  | ClientSafetySubscribe;
+
+export interface ClientBootstrap {
+  /** The account these requests are for: the `principalKey` of an earlier
+   * `server_hello`. A connection of another account runs none of them. */
+  principalKey: string;
+  requests: BootstrapRequest[];
 }
 
 /** Host-confirmed next-turn preference and currently resolved policy facts (#1663). */
@@ -1535,6 +1567,7 @@ export type ServerMessage =
   | ServerHandoffDraft
   | ServerHandoffReceipt
   | InboxSnapshot
+  | InboxCatchUp
   | InboxDelta
   | ServerToolResolution
   | ServerSessionQueue
@@ -6122,7 +6155,16 @@ export interface ClientInboxSubscribe {
   view: InboxView;
   /** Optional thread filter, subject to server-side principal authorization. */
   threadId?: string;
+  /**
+   * Both hellos declared `inboxCatchUp` (#6278): the change this client has
+   * applied everything up to, and the `baseline` of the snapshot it did so on.
+   */
+  sinceCursor?: number;
+  baseline?: string;
 }
+
+/** Both hellos (additive, #6278): an unfiltered inbox view may be caught up. */
+export const INBOX_CATCH_UP_CAPABILITY = "inboxCatchUp";
 
 export interface ClientInboxUnsubscribe {
   type: "inbox_unsubscribe";
@@ -6162,6 +6204,33 @@ export interface InboxSnapshot {
   highWaterSeq: Record<string, number>;
   cursor: number;
   append?: boolean;
+  /**
+   * Only for a connection that declared `inboxCatchUp`, on the last chunk of an
+   * unfiltered view: the snapshot is whole, and this opaque value names its
+   * account, view and change log for a later `sinceCursor` (#6278).
+   */
+  baseline?: string;
+}
+
+/**
+ * The answer to `inbox_subscribe.sinceCursor` when the host can continue from
+ * it (#6278): every change to the view after `sinceCursor`, in order. Nothing
+ * is applied before the frame with `complete: true`, which a view without
+ * changes gets too. A host that cannot continue sends an `inbox_snapshot`.
+ */
+export interface InboxCatchUp {
+  type: "inbox_catch_up";
+  view: InboxView;
+  sinceCursor: number;
+  changes: InboxChange[];
+  /** Sequence of every thread changed since, in this view or the other. */
+  highWaterSeq: Record<string, number>;
+  /** Everything up to this change is applied once the catch-up is complete. */
+  cursor: number;
+  /** A later chunk of the same catch-up. */
+  append?: true;
+  /** The last chunk. */
+  complete?: true;
 }
 
 export interface InboxDelta {

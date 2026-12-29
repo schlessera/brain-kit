@@ -275,7 +275,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
   const up: Array<{ type: string; requestId?: string }> = [];
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     const upstream = route.connectToServer();
     route.onMessage((message) => {
       let type: string | undefined;

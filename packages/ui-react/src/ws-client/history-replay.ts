@@ -57,6 +57,19 @@ interface Assembly {
   incremental: boolean;
 }
 
+interface Offer {
+  snapshot: Snapshot;
+  count: number;
+  digest: string;
+  /** Asked by the connection's hello (#6278), and not by a frame yet. */
+  inHello?: boolean;
+}
+const proving = (msg: ClientSessionResume, { count, digest }: Offer): ClientSessionResume => ({
+  ...msg,
+  sinceIndex: count,
+  headDigest: digest,
+});
+
 interface ReplaySocket {
   hello: "pending" | "received" | "absent";
   capabilities: Record<string, boolean>;
@@ -104,7 +117,7 @@ export function createHistoryReplay(
 ) {
   const snapshots = new Map<string, Snapshot>();
   /** The one proof outstanding per session on this socket, by the snapshot it proves. */
-  const offers = new Map<string, { snapshot: Snapshot; count: number; digest: string }>();
+  const offers = new Map<string, Offer>();
   const assemblies = new Map<string, Assembly>();
   /** Sessions whose unusable reply's remaining chunks are dropped. */
   const discarding = new Set<string>();
@@ -271,6 +284,26 @@ export function createHistoryReplay(
     else if (snapshot.rows.length === total) void complete(assembly);
   }
 
+  /** What a resume of this session may prove on this socket now. */
+  function offerable(sessionId: string): Offer | null {
+    const socket = deps.socket();
+    if (
+      !socket ||
+      fullOnly.has(sessionId) ||
+      socket.hello === "absent" ||
+      // Before the hello the host is unknown: one without this ignores the
+      // proof, and one that greets another account drops the snapshot.
+      (socket.hello === "received" && socket.capabilities[INCREMENTAL_HISTORY_CAPABILITY] !== true)
+    )
+      return null;
+    const made = offers.get(sessionId);
+    // The request the hello predicted proves the same rows: it is the same one.
+    if (made) return made.inHello && held(made.snapshot) ? made : null;
+    const snapshot = snapshots.get(sessionId);
+    const proof = snapshot?.verified ? snapshot.proof : null;
+    return snapshot && proof && held(snapshot) ? { snapshot, ...proof } : null;
+  }
+
   const stop = root.stores.chat.subscribe((state, previous) => {
     if (state.buffers === previous.buffers) return;
     for (const sessionId of snapshots.keys()) if (!state.buffers[sessionId]) forget(sessionId);
@@ -300,26 +333,18 @@ export function createHistoryReplay(
     },
     /** Send a resume, with the proof of what is held when there is one. */
     resume(msg: ClientSessionResume, send: (message: ClientSessionResume) => boolean): boolean {
-      const socket = deps.socket();
-      const snapshot = snapshots.get(msg.sessionId);
-      const proof = snapshot?.verified ? snapshot.proof : null;
-      if (
-        !socket ||
-        !snapshot ||
-        !proof ||
-        !held(snapshot) ||
-        offers.has(msg.sessionId) ||
-        fullOnly.has(msg.sessionId) ||
-        socket.hello === "absent" ||
-        // Before the hello the host is unknown: one without this ignores the
-        // proof, and one that greets another account drops the snapshot.
-        (socket.hello === "received" &&
-          socket.capabilities[INCREMENTAL_HISTORY_CAPABILITY] !== true)
-      )
-        return send(msg);
-      const sent = send({ ...msg, sinceIndex: proof.count, headDigest: proof.digest });
-      if (sent) offers.set(msg.sessionId, { snapshot, ...proof });
+      const offer = offerable(msg.sessionId);
+      if (!offer) return send(msg);
+      const sent = send(proving(msg, offer));
+      if (sent) offers.set(msg.sessionId, { ...offer, inHello: false });
       return sent;
+    },
+    /** The resume a connection's hello carries (#6278), ahead of the one `resume` sends. */
+    inHello(msg: ClientSessionResume, principalKey: string): ClientSessionResume {
+      const offer = offerable(msg.sessionId);
+      if (offer?.snapshot.principal !== principalKey) return msg;
+      offers.set(msg.sessionId, { ...offer, inHello: true });
+      return proving(msg, offer);
     },
     /** Every inbound frame, first: what the rest of the client should see, or null for nothing. */
     receive(msg: ServerMessage): ServerMessage | null {

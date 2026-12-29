@@ -91,6 +91,7 @@ export "." (./src/index.ts)
   type AttachmentReader
   BUDGET_COMPUTE_CAPABILITY
   type BillingMode
+  type BootstrapRequest
   type BrainSearchResult
   type BrainStats
   type BudgetObservation
@@ -121,6 +122,7 @@ export "." (./src/index.ts)
   type ClientAskUserListResponse
   type ClientAskUserRankResponse
   type ClientAskUserResponse
+  type ClientBootstrap
   type ClientCancelRequest
   type ClientChatMessage
   type ClientConversationAudio
@@ -213,6 +215,7 @@ export "." (./src/index.ts)
   type DraftSnapshotWrite
   type DraftSummary
   ENV_VARS
+  EXPLICIT_RESUME_PARAM
   FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
@@ -267,6 +270,7 @@ export "." (./src/index.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HELLO_BOOTSTRAP_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -294,9 +298,11 @@ export "." (./src/index.ts)
   type HygieneWorktreeDetails
   type HygieneWorktreeDetailsRead
   IMAGE_MARKUP_CAPABILITY
+  INBOX_CATCH_UP_CAPABILITY
   INCREMENTAL_HISTORY_CAPABILITY
   type InboxActionItem
   type InboxActionStatus
+  type InboxCatchUp
   type InboxChange
   type InboxDelta
   type InboxDismissReason
@@ -332,6 +338,7 @@ export "." (./src/index.ts)
   type LiveProviderSource
   type LocalAnswer
   type LocalExchange
+  MAX_BOOTSTRAP_REQUESTS
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -823,6 +830,7 @@ export "./client" (./src/client/index.ts)
   type BillingMode
   type Block
   type BlockKind
+  type BootstrapRequest
   type BrainSearchResult
   type BrainStats
   BrainUiClient
@@ -895,6 +903,7 @@ export "./client" (./src/client/index.ts)
   type ClientAskUserListResponse
   type ClientAskUserRankResponse
   type ClientAskUserResponse
+  type ClientBootstrap
   type ClientCancelRequest
   type ClientChatMessage
   type ClientConversationAudio
@@ -999,6 +1008,7 @@ export "./client" (./src/client/index.ts)
   type DraftSnapshotState
   type DraftSnapshotWrite
   type DraftSummary
+  EXPLICIT_RESUME_PARAM
   FETCH_CONTENT_INPUT_SCHEMA
   FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
@@ -1265,6 +1275,7 @@ export "./client" (./src/client/index.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HELLO_BOOTSTRAP_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -1297,6 +1308,7 @@ export "./client" (./src/client/index.ts)
   IMAGE_MASK_PAYLOAD_SCHEMA
   INBOX_ADD_CONTRACT
   INBOX_ADD_INPUT_SCHEMA
+  INBOX_CATCH_UP_CAPABILITY
   INBOX_GET_CONTRACT
   INBOX_GET_INPUT_SCHEMA
   INBOX_LIST_CONTRACT
@@ -1309,6 +1321,7 @@ export "./client" (./src/client/index.ts)
   type InboxActionItem
   type InboxActionStatus
   type InboxAddInput
+  type InboxCatchUp
   type InboxChange
   type InboxDelta
   type InboxDismissReason
@@ -1351,6 +1364,7 @@ export "./client" (./src/client/index.ts)
   type LocalAnswer
   type LocalExchange
   type LocationPayload
+  MAX_BOOTSTRAP_REQUESTS
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -2243,6 +2257,7 @@ export "./protocol" (./src/protocol.ts)
   type AttachmentReader
   BUDGET_COMPUTE_CAPABILITY
   type BillingMode
+  type BootstrapRequest
   type BrainSearchResult
   type BrainStats
   type BudgetObservation
@@ -2273,6 +2288,7 @@ export "./protocol" (./src/protocol.ts)
   type ClientAskUserListResponse
   type ClientAskUserRankResponse
   type ClientAskUserResponse
+  type ClientBootstrap
   type ClientCancelRequest
   type ClientChatMessage
   type ClientConversationAudio
@@ -2362,6 +2378,7 @@ export "./protocol" (./src/protocol.ts)
   type DraftSnapshotState
   type DraftSnapshotWrite
   type DraftSummary
+  EXPLICIT_RESUME_PARAM
   FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
@@ -2416,6 +2433,7 @@ export "./protocol" (./src/protocol.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HELLO_BOOTSTRAP_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -2443,9 +2461,11 @@ export "./protocol" (./src/protocol.ts)
   type HygieneWorktreeDetails
   type HygieneWorktreeDetailsRead
   IMAGE_MARKUP_CAPABILITY
+  INBOX_CATCH_UP_CAPABILITY
   INCREMENTAL_HISTORY_CAPABILITY
   type InboxActionItem
   type InboxActionStatus
+  type InboxCatchUp
   type InboxChange
   type InboxDelta
   type InboxDismissReason
@@ -2481,6 +2501,7 @@ export "./protocol" (./src/protocol.ts)
   type LiveProviderSource
   type LocalAnswer
   type LocalExchange
+  MAX_BOOTSTRAP_REQUESTS
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -2932,6 +2953,7 @@ export "./schemas" (./src/schemas.ts)
   hygieneWorktreeDetailsReadSchema
   inboxActionItemSchema
   inboxActionStatusSchema
+  inboxCatchUpSchema
   inboxChangeSchema
   inboxDeltaSchema
   inboxDismissReasonSchema
@@ -3271,6 +3293,7 @@ export "./server" (./src/server/index.ts)
   type BillingMode
   type Block
   type BlockKind
+  type BootstrapRequest
   type BrainApplicationInput
   type BrainApplicationOperation
   type BrainApplicationPolicy
@@ -3350,6 +3373,7 @@ export "./server" (./src/server/index.ts)
   type ClientAskUserListResponse
   type ClientAskUserRankResponse
   type ClientAskUserResponse
+  type ClientBootstrap
   type ClientCancelRequest
   type ClientChatMessage
   type ClientConversationAudio
@@ -3472,6 +3496,7 @@ export "./server" (./src/server/index.ts)
   type DraftSummary
   EXEC_KILLER_ENV
   EXEC_WRAPPER_ENV
+  EXPLICIT_RESUME_PARAM
   type EditedApprovalCheckInput
   type ExecWrapperConfig
   type ExecutionBrief
@@ -3747,6 +3772,7 @@ export "./server" (./src/server/index.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HELLO_BOOTSTRAP_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -3781,6 +3807,7 @@ export "./server" (./src/server/index.ts)
   IMAGE_MASK_PAYLOAD_SCHEMA
   INBOX_ADD_CONTRACT
   INBOX_ADD_INPUT_SCHEMA
+  INBOX_CATCH_UP_CAPABILITY
   INBOX_GET_CONTRACT
   INBOX_GET_INPUT_SCHEMA
   INBOX_LIST_CONTRACT
@@ -3793,6 +3820,7 @@ export "./server" (./src/server/index.ts)
   type InboxActionItem
   type InboxActionStatus
   type InboxAddInput
+  type InboxCatchUp
   type InboxChange
   type InboxDelta
   type InboxDismissReason
@@ -3849,6 +3877,7 @@ export "./server" (./src/server/index.ts)
   type LocationHandlerOptions
   type LocationPayload
   LockBusyError
+  MAX_BOOTSTRAP_REQUESTS
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -8268,6 +8297,8 @@ signatures (every public export and the types it is made of)
     export type Block = z.infer<typeof BLOCK_SCHEMA>;
   BlockKind (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type BlockKind = Block["kind"];
+  BootstrapRequest (packages/ui-sdk/src/protocol.ts)
+    export type BootstrapRequest = ClientSessionResume | ClientActivitySubscribe | ClientInboxSubscribe | ClientSafetyRead | ClientSafetySubscribe;
   BrainApplicationInput (packages/ui-sdk/src/server/brain-application.ts)
     export type BrainApplicationInput = z.infer<typeof brainApplicationInput>;
   BrainApplicationOperation (packages/ui-sdk/src/server/brain-application.ts)
@@ -8354,7 +8385,8 @@ signatures (every public export and the types it is made of)
     }
   BrainUiClientOptions (packages/ui-sdk/src/client/ws-client.ts)
     export interface BrainUiClientOptions {
-        url: string;
+        url: string | (() => string);
+        bootstrap?: () => ClientBootstrap | null;
         handlers?: ServerFrameHandlers;
         onStatusChange?: (status: ConnectionStatus) => void;
         onProtocolError?: (error: ProtocolError) => void;
@@ -9544,6 +9576,11 @@ signatures (every public export and the types it is made of)
         annotations?: Record<string, AskUserAnnotation>;
         turnId?: string;
     }
+  ClientBootstrap (packages/ui-sdk/src/protocol.ts)
+    export interface ClientBootstrap {
+        principalKey: string;
+        requests: BootstrapRequest[];
+    }
   ClientCancelRequest (packages/ui-sdk/src/protocol.ts)
     export interface ClientCancelRequest {
         type: "cancel";
@@ -9713,6 +9750,7 @@ signatures (every public export and the types it is made of)
         type: "client_hello";
         protocolRev: number;
         capabilities?: Record<string, boolean>;
+        bootstrap?: ClientBootstrap;
     }
   ClientInboxResolve (packages/ui-sdk/src/protocol.ts)
     export interface ClientInboxResolve {
@@ -9732,6 +9770,8 @@ signatures (every public export and the types it is made of)
         type: "inbox_subscribe";
         view: InboxView;
         threadId?: string;
+        sinceCursor?: number;
+        baseline?: string;
     }
   ClientInboxUnsubscribe (packages/ui-sdk/src/protocol.ts)
     export interface ClientInboxUnsubscribe {
@@ -10594,6 +10634,8 @@ signatures (every public export and the types it is made of)
     const EXEC_KILLER_ENV: "BRAIN_UI_EXEC_KILLER";
   EXEC_WRAPPER_ENV (packages/ui-sdk/src/server/exec-wrapper.ts)
     const EXEC_WRAPPER_ENV: "BRAIN_UI_EXEC_WRAPPER";
+  EXPLICIT_RESUME_PARAM (packages/ui-sdk/src/protocol.ts)
+    const EXPLICIT_RESUME_PARAM: "explicitResume";
   EditedApprovalCheckInput (packages/ui-sdk/src/server/permission-gate.ts)
     export interface EditedApprovalCheckInput extends Omit<ToolPermissionDecisionInput, "input" | "allowedTools"> {
         originalInput: unknown;
@@ -17072,6 +17114,8 @@ signatures (every public export and the types it is made of)
     const HANDOFF_RETRY_NOT_FIRST: "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
   HANDOFF_UNANSWERED_NOTE (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_UNANSWERED_NOTE: "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
+  HELLO_BOOTSTRAP_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const HELLO_BOOTSTRAP_CAPABILITY: "helloBootstrap";
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record", "photo_set"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
@@ -17426,6 +17470,8 @@ signatures (every public export and the types it is made of)
         idempotencyKey: z.ZodString;
         text: z.ZodString;
     }, z.core.$strict>;
+  INBOX_CATCH_UP_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const INBOX_CATCH_UP_CAPABILITY: "inboxCatchUp";
   INBOX_GET_CONTRACT (packages/ui-sdk/src/tool-contracts/inbox.ts)
     const INBOX_GET_CONTRACT: import("./contract.js").ToolContract<"inbox_get", z.ZodObject<{
         itemId: z.ZodString;
@@ -17525,6 +17571,17 @@ signatures (every public export and the types it is made of)
     export type InboxActionStatus = "pending" | "snoozed" | "resolved" | "dismissed" | "expired" | "dropped";
   InboxAddInput (packages/ui-sdk/src/tool-contracts/inbox.ts)
     export type InboxAddInput = z.infer<typeof INBOX_ADD_INPUT_SCHEMA>;
+  InboxCatchUp (packages/ui-sdk/src/protocol.ts)
+    export interface InboxCatchUp {
+        type: "inbox_catch_up";
+        view: InboxView;
+        sinceCursor: number;
+        changes: InboxChange[];
+        highWaterSeq: Record<string, number>;
+        cursor: number;
+        append?: true;
+        complete?: true;
+    }
   InboxChange (packages/ui-sdk/src/protocol.ts)
     export type InboxChange = {
         changeId: number;
@@ -17623,6 +17680,7 @@ signatures (every public export and the types it is made of)
         highWaterSeq: Record<string, number>;
         cursor: number;
         append?: boolean;
+        baseline?: string;
     }
   InboxThread (packages/ui-sdk/src/protocol.ts)
     export interface InboxThread {
@@ -18026,6 +18084,8 @@ signatures (every public export and the types it is made of)
         meta: z.ZodOptional<z.ZodString>;
         source: z.ZodOptional<z.ZodString>;
     }, z.core.$strip>;
+  MAX_BOOTSTRAP_REQUESTS (packages/ui-sdk/src/protocol.ts)
+    const MAX_BOOTSTRAP_REQUESTS: 8;
   MAX_CLIENT_FRAME_BYTES (packages/ui-sdk/src/schemas-definitions.ts)
     const MAX_CLIENT_FRAME_BYTES: 12000000;
   MAX_CLIENT_TURN_RECEIPT_BYTES (packages/ui-sdk/src/schemas-definitions.ts)
@@ -21112,7 +21172,7 @@ signatures (every public export and the types it is made of)
         instruction?: string;
     }
   ServerMessage (packages/ui-sdk/src/protocol.ts)
-    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerSecretRequest | ServerSecretRequestClosed | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerFollowUpRefused | ServerFollowUpText | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants | ServerNetworkTurns | ServerNetworkRuleReview;
+    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerSecretRequest | ServerSecretRequestClosed | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxCatchUp | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerFollowUpRefused | ServerFollowUpText | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants | ServerNetworkTurns | ServerNetworkRuleReview;
   ServerMessageBlocks (packages/ui-sdk/src/protocol.ts)
     export interface ServerMessageBlocks extends SessionScoped {
         type: "message_blocks";
@@ -23655,6 +23715,8 @@ signatures (every public export and the types it is made of)
     const inboxActionItemSchema: z.ZodType<InboxActionItem>;
   inboxActionStatusSchema (packages/ui-sdk/src/schemas.ts)
     const inboxActionStatusSchema: z.ZodType<InboxActionStatus>;
+  inboxCatchUpSchema (packages/ui-sdk/src/schemas.ts)
+    const inboxCatchUpSchema: z.ZodType<InboxCatchUp>;
   inboxChangeSchema (packages/ui-sdk/src/schemas.ts)
     const inboxChangeSchema: z.ZodType<InboxChange>;
   inboxDeltaSchema (packages/ui-sdk/src/schemas.ts)

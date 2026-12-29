@@ -47,6 +47,20 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
     backendId: catalog.getStoredBackendId(msg.sessionId) ?? undefined,
   });
 
+  /** Tell the client which turn runs now; false when none does. */
+  const sendRunning = () => {
+    const turn = coordinator.bySession.get(msg.sessionId);
+    if (!turn || turn.lastResult !== null) return false;
+    host.sendMessage(ws, {
+      type: "status",
+      status: "thinking",
+      detail: "Session in progress",
+      turnId: turn.turnId,
+      sessionId: msg.sessionId,
+    });
+    return true;
+  };
+
   // One log line per resume, whichever way it ends (#1328).
   let resumeReported = false;
   try {
@@ -116,18 +130,13 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
         }
         // Read the current turn after history, including any queued turn
         // that replaced the one running when the asynchronous read began.
-        const runningTurn = coordinator.bySession.get(msg.sessionId);
-        host.sendMessage(ws, {
-          type: "status",
-          ...(runningTurn && runningTurn.lastResult === null
-            ? {
-                status: "thinking" as const,
-                detail: "Session in progress",
-                turnId: runningTurn.turnId,
-              }
-            : { status: "idle" as const, detail: "Session loaded" }),
-          sessionId: msg.sessionId,
-        });
+        if (!sendRunning())
+          host.sendMessage(ws, {
+            type: "status",
+            status: "idle",
+            detail: "Session loaded",
+            sessionId: msg.sessionId,
+          });
       },
     );
     if (!published) {
@@ -167,5 +176,7 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
         "The host could not load this conversation. No work was started; your draft is kept.",
       sessionId: msg.sessionId,
     });
+    // The error is about the read, not the turn: one may have started while it was pending (#6278).
+    sendRunning();
   }
 };

@@ -1380,7 +1380,11 @@ async function traceWire(page: Page) {
         });
       }
       override send(data: Parameters<WebSocket["send"]>[0]) {
-        if (typeof data === "string") trace.sent.push(JSON.parse(data));
+        if (typeof data === "string") {
+          const frame = JSON.parse(data);
+          // A hello's requests are run like frames of their own (#6278).
+          trace.sent.push(frame, ...(frame.bootstrap?.requests ?? []));
+        }
         super.send(data);
       }
     };

@@ -214,6 +214,7 @@ describe("the client hello", () => {
       networkTurns: true,
       incrementalHistory: true,
       compactHistory: true,
+      inboxCatchUp: true,
     });
     client.close();
   });

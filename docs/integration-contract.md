@@ -115,6 +115,15 @@ A client may ask for replayed rows without the text their `parts` repeat. See
 and [the package API](integration-contract/package-api.md#compact-history-additive-0470-6280).
 This ships in a minor.
 
+## Requests in the hello and inbox catch-up (additive, 0.47.0, #6278)
+
+A client may put its first requests into `client_hello`, say on the upgrade
+that it resumes its chat itself, and continue an inbox view from a cursor. See
+[requests in the hello](integration-contract/wire.md#requests-in-the-hello-additive-0470-6278),
+[inbox catch-up](integration-contract/wire.md#inbox-catch-up-additive-0470-6278)
+and [the package API](integration-contract/package-api.md#requests-in-the-hello-and-inbox-catch-up-additive-0470-6278).
+This ships in a minor.
+
 ## Photo capture and photo sets in the UI kit
 
 `@schlessera/brain-ui-kit` exports `PhotoCapture`, `PhotoSetViewer` and
