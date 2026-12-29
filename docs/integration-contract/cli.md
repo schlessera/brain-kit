@@ -1705,9 +1705,14 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   in another version. It stays uncommitted, and stays yours: see below.
 - A checkpoint that Git or a commit hook refuses to commit, or that a hook
   takes out of the commit or changes in it. The file goes back to what it was,
-  the operations stay in the index, and every sync tries again. A hook can
-  format the file as it is committed: the same operations in the same order
-  count as committed, and the hook's format stays. The same applies to a
+  the operations stay in the index, and every sync tries again. A commit that
+  the hook left without the operations is undone, so repeated syncs add none.
+  A hook that also takes the file out of other commits of sync, such as those
+  of notes or a merge, cannot withdraw what is already committed: sync puts
+  that version back in the commit, without running the hooks again, and leaves
+  everything else they did. To withdraw the file, [ignore it](#opting-out). A
+  hook can format the file as it is committed: the same operations in the same
+  order count as committed, and the hook's format stays. The same applies to a
   changed mode or JSON format of the file alone. Otherwise sync commits a
   changed mode, as it does that of a note.
 - A checkpoint that Git would not store exactly as written, because a filter

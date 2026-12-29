@@ -15,6 +15,7 @@ import { frontmatterLength } from "../document-parts.js";
 import { editFrontmatter } from "../frontmatter-edit.js";
 import { git } from "./git.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
+import { keepCheckpoint } from "./kept-checkpoint.js";
 
 /** One `brain sync group` entry. */
 export interface GroupedFile {
@@ -306,6 +307,7 @@ function applyCommit(root: string, commit: PlannedCommit): CommitResult {
     if (fresh.length > 0) literal(["rm", "--cached", "-q", "--", ...fresh]);
     return { subject, error: committed.stderr || committed.stdout };
   }
+  keepCheckpoint(root);
   return { subject, sha: git(root, ["rev-parse", "HEAD"]).stdout };
 }
 

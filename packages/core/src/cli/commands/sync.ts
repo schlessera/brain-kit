@@ -27,6 +27,7 @@ import {
 } from "../../lib/sync/run.js";
 import { existsSync } from "fs";
 import { resolve } from "path";
+import { keepCheckpoint } from "../../lib/sync/kept-checkpoint.js";
 
 export { classifyPostSyncDirt, type DirtDisposition } from "../../lib/sync/assess.js";
 
@@ -109,6 +110,7 @@ export function commitDerivedCaches(root: string, caches: string[], branch: stri
     ...caches,
   ]);
   if (committed.code !== 0) return `FAILED to commit — ${committed.stderr || committed.stdout}`;
+  keepCheckpoint(root);
   const { pushed, detail } = pushBranch(root);
   return pushed
     ? `committed + pushed (${caches.join(", ")})`

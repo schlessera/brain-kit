@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
+import { commitDerivedCaches } from "../src/cli/commands/sync";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
 import { withoutSigningForEach } from "./git-fixture";
 import {
@@ -517,38 +518,266 @@ for (const how of ["Git ignores modes", "a hook refuses it"])
 
 // ---- F51: a commit hook that refuses only the checkpoint ------------------
 
-for (const how of ["refuses", "leaves out"])
-  test(`a commit hook that ${how} the checkpoint holds back acknowledgements, not notes`, async () => {
-    const brain = brainWithRemote();
+const strippers = {
+  refuses: `git diff --cached --quiet -- ${file} || { echo "no rope" >&2; exit 1; }`,
+  unstages: `git reset -q -- ${file}`,
+  removes: `git rm --cached -q --ignore-unmatch -- ${file}`,
+  empties: `id=$(echo '{"version":1,"operations":[]}' | git hash-object -w --stdin)
+git ls-files --error-unmatch -- ${file} >/dev/null 2>&1 || exit 0
+git update-index --add --cacheinfo 100644,$id,${file}`,
+};
+const commitHook = (root: string, script: string, name = "pre-commit") => {
+  const path = join(root, ".git/hooks", name);
+  writeFileSync(path, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return () => rmSync(path);
+};
+const count = (root: string, range: string) => Number(git(root, "rev-list", "--count", range));
+const heads = (root: string, remote: string) => {
+  const head = git(root, "rev-parse", "HEAD");
+  expect(git(remote, "rev-parse", "main")).toBe(head);
+  return head;
+};
+const emptyCommits = (root: string, range: string) =>
+  git(root, "rev-list", "--no-merges", range)
+    .split("\n")
+    .filter((id) => id && !git(root, "diff-tree", "--root", "--no-commit-id", "-r", id));
+
+for (const [how, script] of Object.entries(strippers))
+  for (const published of [false, true])
+    test(`a commit hook that ${how} the checkpoint holds back acknowledgements, not notes (published: ${published})`, async () => {
+      const shared = published ? await revokedHistory() : null;
+      const brain = shared?.brain ?? brainWithRemote();
+      const { root, remote } = brain;
+      const peer = shared?.peer ?? otherClone(brain);
+      if (!published) {
+        await index(root);
+        await sync(root);
+      }
+      const held = shared?.valid ?? null;
+      const unhook = commitHook(root, script);
+      await cli(root, "accept-mtime", other);
+      const recorded = state(root).operations;
+      const run = async () => {
+        const { code, body } = await syncJson(root, "run");
+        expect(code, body.reason).toBe(1);
+        expect(body.reason).toStartWith("checkpoint: ");
+        expect(body.reason).toContain(how === "refuses" ? "no rope" : "did not persist");
+        expect(body.checkpoint).toEqual({
+          operations: recorded.length,
+          boundary: "none",
+          contentSynced: true,
+        });
+        const text = existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : null;
+        expect(text).toBe(held);
+        expect(git(root, "status", "--porcelain")).toBe("");
+        expect(git(root, "ls-files", "--", file)).toBe(held ? file : "");
+        expect(git(remote, "ls-tree", "--name-only", "main", "--", file)).toBe(held ? file : "");
+        if (held) expect(remoteText(remote)).toBe(held.trim());
+        return heads(root, remote);
+      };
+      for (const title of ["Raft", "Oar"]) {
+        git(peer, "pull", "-q", "--ff-only");
+        const before = git(peer, "rev-parse", "HEAD");
+        commitAndPush(peer, { [`notes/peer-${title}.md`]: note(title) }, title);
+        write(root, `notes/${title}.md`, note(title));
+        const head = await run();
+        expect(git(remote, "show", `main:notes/${title}.md`)).toBe(note(title).trim());
+        expect(existsSync(join(root, `notes/peer-${title}.md`))).toBe(true);
+        // One commit of each clone, and no more when nothing else changed.
+        expect(count(root, `${before}..HEAD`)).toBe(2);
+        expect(await run()).toBe(head);
+      }
+      expect(state(root).operations).toEqual(recorded);
+      unhook();
+      const before = heads(root, remote);
+      await sync(root);
+      heads(root, remote);
+      expect(count(root, `${before}..HEAD`)).toBe(1);
+      expect(parseCheckpoint(remoteText(remote))).toEqual(recorded);
+      expect(await sync(root).then(() => count(root, `${before}..HEAD`))).toBe(1);
+    });
+
+for (const [when, hooks] of [
+  ["sync commits the merge", ["pre-commit"]],
+  ["Git commits the merge", ["pre-commit", "pre-merge-commit"]],
+] as const)
+  test(`a hook cannot take what both clones committed out of a merge (${when})`, async () => {
+    const { brain, peer, valid } = await revokedHistory();
     const { root, remote } = brain;
-    const peer = otherClone(brain);
-    await index(root);
-    const hook = join(root, ".git/hooks/pre-commit");
-    writeFileSync(
-      hook,
-      how === "refuses"
-        ? `#!/bin/sh\ngit diff --cached --quiet -- ${file} || { echo "no rope" >&2; exit 1; }\n`
-        : `#!/bin/sh\ngit rm --cached -q --ignore-unmatch -- ${file}\n`,
-      { mode: 0o755 },
+    write(root, "brain.config.ts", "export default { sync: { pull: 'merge' } };\n");
+    commitAndPush(
+      root,
+      { "brain.config.ts": "export default { sync: { pull: 'merge' } };\n" },
+      "Merge",
     );
-    await cli(root, "accept-mtime", FIELD_NOTE);
-    for (const title of ["Raft", "Oar"]) {
-      git(peer, "pull", "-q", "--ff-only");
-      commitAndPush(peer, { [`notes/peer-${title}.md`]: note(title) }, title);
-      write(root, `notes/${title}.md`, note(title));
-      const { code, body } = await syncJson(root, "run");
-      expect(code, body.reason).toBe(1);
-      expect(body.reason).toStartWith("checkpoint: ");
-      expect(body.reason).toContain(how === "refuses" ? "no rope" : "did not persist");
-      expect(body.checkpoint).toEqual({ operations: 1, boundary: "none", contentSynced: true });
-      expect(git(remote, "show", `main:notes/${title}.md`)).toBe(note(title).trim());
-      expect(existsSync(join(root, `notes/peer-${title}.md`))).toBe(true);
-      expect(git(root, "status", "--porcelain")).toBe("");
+    git(peer, "pull", "-q", "--ff-only");
+    const both = when === "sync commits the merge";
+    const theirs = {
+      ...parseCheckpoint(valid)[0]!,
+      id: crypto.randomUUID(),
+      kind: "revoke" as const,
+      observed: [],
+      path: "me/identity.md",
+    };
+    const grown =
+      JSON.stringify({ version: 1, operations: [...parseCheckpoint(valid), theirs] }) + "\n";
+    commitAndPush(peer, { [file]: grown }, "Revoke another");
+    const mine = { ...theirs, id: crypto.randomUUID(), path: other };
+    if (both) {
+      const own = { version: 1, operations: [...parseCheckpoint(valid), mine] };
+      write(root, file, JSON.stringify(own) + "\n");
+      git(root, "commit", "-qam", "Revoke one here");
     }
-    rmSync(hook);
-    await sync(root);
-    expect(parseCheckpoint(remoteText(remote))).toEqual(state(root).operations);
+    write(root, "notes/raft.md", note("Raft"));
+    git(root, "add", "notes/raft.md");
+    git(root, "commit", "-qm", "Describe the raft");
+    for (const name of hooks) commitHook(root, strippers.removes, name);
+    const { body } = await syncJson(root, "run");
+    expect(body.steps.pull[0].status).toBe("merged");
+    heads(root, remote);
+    const ids = parseCheckpoint(remoteText(remote)).map((op) => op.id);
+    const all = [...parseCheckpoint(valid), theirs, ...(both ? [mine] : [])].map((op) => op.id);
+    expect(ids.sort()).toEqual(all.sort());
+    expect(git(remote, "show", "main:notes/raft.md")).toBe(note("Raft").trim());
+    expect(git(root, "show", "-s", "--format=%P", "main").split(" ")).toHaveLength(2);
+    expect(git(root, "status", "--porcelain")).toBe("");
   });
+
+test("keeping the checkpoint changes nothing else a hook did, nor staged work", async () => {
+  const { brain, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  commitHook(root, `${strippers.removes}\necho hoisted > sail.txt\ngit add sail.txt`);
+  commitHook(root, 'echo "Crew: Eurylochus" >> "$1"', "commit-msg");
+  git(root, "config", "user.name", "Odysseus");
+  write(root, "notes/draft.md", note("Draft"));
+  git(root, "add", "notes/draft.md");
+  write(root, "notes/raft.md", note("Raft"));
+  const plan = {
+    commits: [
+      {
+        domains: ["notes"],
+        files: [{ path: "notes/raft.md", status: "A" }],
+        subject: "Describe the raft",
+        body: "",
+      },
+    ],
+  };
+  const from = git(root, "rev-parse", "HEAD");
+  const path = join(root, ".git/plan.json");
+  writeFileSync(path, JSON.stringify(plan));
+  const { code, body } = await syncJson(root, "commit", "--plan-file", path);
+  expect(code, JSON.stringify(body)).toBe(0);
+  expect(body.commits[0].sha).toBe(git(root, "rev-parse", "HEAD"));
+  expect(git(root, "rev-parse", "HEAD^")).toBe(from);
+  expect(git(root, "diff", "--name-status", "HEAD^", "HEAD")).toBe("A\tnotes/raft.md\nA\tsail.txt");
+  expect(git(root, "show", "-s", "--format=%an|%B")).toBe(
+    "Odysseus|Describe the raft\nCrew: Eurylochus",
+  );
+  expect(git(root, "diff", "--cached", "--name-only", "--", "notes")).toBe("notes/draft.md");
+  expect((await syncJson(root, "push")).code).toBe(0);
+  expect(remoteText(remote)).toBe(valid.trim());
+});
+
+test("a hook cannot take the checkpoint out of the commits of ignore rules and caches", async () => {
+  const { brain, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  commitHook(root, strippers.removes);
+  write(root, "notes/.DS_Store", "wax\n");
+  const from = git(root, "rev-parse", "HEAD");
+  await sync(root);
+  expect(git(root, "diff", "--name-only", from, heads(root, remote))).toBe(".gitignore");
+  const cache = ".brain-cache/contexts.jsonl";
+  write(root, cache, '{"k":"raft","v":"Built on Ogygia."}\n');
+  expect(commitDerivedCaches(root, [cache], "main")).toContain("committed + pushed");
+  expect(git(root, "diff", "--name-only", "HEAD^", heads(root, remote))).toBe(cache);
+  expect(remoteText(remote)).toBe(valid.trim());
+});
+
+test("a hook that takes the checkpoint out does not stand for the owner's own removal", async () => {
+  const { brain, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  commitHook(root, strippers.removes);
+  // An ignore rule alone does not end sharing.
+  appendFileSync(join(root, ".gitignore"), `/${file}\n`);
+  await sync(root);
+  heads(root, remote);
+  expect(remoteText(remote)).toBe(valid.trim());
+  git(root, "rm", "--cached", "-q", "--", file);
+  git(root, "commit", "-qm", "Keep the log at home");
+  write(root, "notes/raft.md", note("Raft"));
+  await sync(root);
+  heads(root, remote);
+  expect(git(remote, "ls-tree", "main", "--", file)).toBe("");
+});
+
+test("a hook that takes only part of the checkpoint leaves no commit behind", async () => {
+  const { brain, stale, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  writeFileSync(join(root, ".git/stale"), stale);
+  commitHook(root, `git update-index --cacheinfo 100644,$(git hash-object -w .git/stale),${file}`);
+  write(root, "notes/raft.md", note("Raft"));
+  const before = git(root, "rev-parse", "HEAD");
+  await sync(root);
+  heads(root, remote);
+  expect(count(root, `${before}..HEAD`)).toBe(1);
+  expect(remoteText(remote)).toBe(valid.trim());
+});
+
+test("a hook that formats only what it commits, or undoes a mode, adds no commit per sync", async () => {
+  const { brain, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  const unhook = commitHook(
+    root,
+    `id=$(git show :${file} | sed 's/,/, /g' | git hash-object -w --stdin)
+git update-index --cacheinfo 100644,$id,${file}`,
+  );
+  await cli(root, "accept-mtime", other);
+  const before = git(root, "rev-parse", "HEAD");
+  await sync(root);
+  expect(count(root, `${before}..HEAD`)).toBe(1);
+  const published = remoteText(remote);
+  expect(published).not.toBe(valid.trim());
+  expect(readFileSync(join(root, file), "utf8").trim()).toBe(published);
+  // A new layout of the owner that the hook formats back.
+  write(root, file, JSON.stringify(JSON.parse(published), null, 1) + "\n");
+  await sync(root);
+  expect(heads(root, remote)).toBe(git(root, "rev-parse", "HEAD"));
+  expect(count(root, `${before}..HEAD`)).toBe(1);
+  expect(git(root, "status", "--porcelain")).toBe("");
+  unhook();
+  commitHook(root, `git update-index --chmod=-x ${file}`);
+  chmodSync(join(root, file), 0o755);
+  for (const title of ["Raft", "Oar"]) {
+    write(root, `notes/${title}.md`, note(title));
+    const { code, body } = await syncJson(root, "run");
+    expect(code).toBe(1);
+    expect(body.reason).toContain("Cannot commit the changed mode");
+    expect(body.checkpoint.contentSynced).toBe(true);
+    heads(root, remote);
+  }
+  expect(count(root, `${before}..HEAD`)).toBe(3);
+  expect(emptyCommits(root, `${before}..HEAD`)).toEqual([]);
+  expect(readFileSync(join(root, file), "utf8").trim()).toBe(published);
+});
+
+test("a repair of main that a hook takes out again holds the push, and adds no commit", async () => {
+  const { brain, stale, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  write(root, file, stale);
+  git(root, "commit", "-qam", "Drop the revocation");
+  const unhook = commitHook(root, strippers.unstages);
+  const [head, published] = [git(root, "rev-parse", "HEAD"), git(remote, "rev-parse", "main")];
+  for (let round = 0; round < 2; round++) {
+    expect((await syncJson(root, "run")).code).toBe(1);
+    expect(git(root, "rev-parse", "HEAD")).toBe(head);
+    expect(git(remote, "rev-parse", "main")).toBe(published);
+  }
+  unhook();
+  await sync(root);
+  heads(root, remote);
+  expect(count(root, `${head}..HEAD`)).toBe(1);
+  expect(remoteText(remote)).toBe(valid.trim());
+});
 
 test("a refused repair of main holds the push, and nothing before it", async () => {
   const { brain, peer, stale, valid } = await revokedHistory();

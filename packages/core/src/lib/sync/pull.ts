@@ -19,6 +19,7 @@ import {
   needsCheckpointMerge,
   requireMergeStored,
 } from "./mtime.js";
+import { stageCommittedCheckpoint } from "./kept-checkpoint.js";
 import {
   checkpointAside,
   putCheckpointBack,
@@ -358,6 +359,8 @@ function mergeOriginMain(
     }
   } else if (git(root, ["merge", ORIGIN_MAIN, "--no-edit"]).code === 0) {
     status = "merged";
+    // Git commits what it merged, whatever a hook then does to the index.
+    stageCommittedCheckpoint(root);
   } else {
     // Classify on what the failed merge left in the index, not on
     // MERGE_HEAD: a squash merge (branch.main.mergeOptions) stops on

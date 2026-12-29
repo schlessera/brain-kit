@@ -25,6 +25,8 @@ interface GitOptions {
   strictUtf8?: boolean;
   /** Bytes for the command's standard input; without them it reads none. */
   stdin?: Uint8Array;
+  /** Set for this command only. */
+  env?: Record<string, string>;
   /** Watchdog timeout in milliseconds. Remote `fetch`/`push` default to `SYNC_REMOTE_TIMEOUT_MS`. */
   timeoutMs?: number;
 }
@@ -96,7 +98,7 @@ export function git(
   const timeout =
     opts.timeoutMs ?? (sub && REMOTE_SUBCOMMANDS.has(sub) ? SYNC_REMOTE_TIMEOUT_MS : undefined);
   const proc = Bun.spawnSync(["git", "-C", root, ...args], {
-    env: inheritedEnv({ GIT_TERMINAL_PROMPT: "0" }),
+    env: inheritedEnv({ GIT_TERMINAL_PROMPT: "0", ...opts.env }),
     ...(opts.stdin ? { stdin: opts.stdin } : {}),
     ...(timeout !== undefined ? { timeout } : {}),
   });

@@ -30,6 +30,7 @@ import {
   readGit,
   refExists,
 } from "./git.js";
+import { checkpointEntry, stageCheckpointEntry } from "./kept-checkpoint.js";
 
 export interface CheckpointReport {
   operations: number;
@@ -672,32 +673,36 @@ export function stagedParentUnion(root: string, parents: string[]): boolean {
 
 /** Called only for a sync-owned merge. Recover the union from its actual
  * parents even when the process stopped before resolving the checkpoint,
- * or the owner staged a resolution for a different conflicting file. */
+ * or the owner staged a resolution for a different conflicting file. Returns
+ * the staged entry when it holds what the parents do and nothing new. */
 export function stageCheckpointUnion(
   root: string,
   parents: string[],
   snapshot?: MtimeOperation[],
-): void {
+): string | null {
   // None of the parents replaces an invalid HEAD, so the file stays as it is.
-  if (parents.length && parents.every((parent) => unusableHead(root, parent))) return;
+  if (parents.length && parents.every((parent) => unusableHead(root, parent))) return null;
   const staged = stagedFile(root);
   // A resolution that stages the file again is the owner's to make.
-  if (staged === null && parents.some((parent) => optedOutBetween(root, parent))) return;
+  if (staged === null && parents.some((parent) => optedOutBetween(root, parent))) return null;
+  const known = operationsAcross(root, parents);
   const union = unionOperations(
-    operationsAcross(root, parents),
+    known,
     staged === null || joinedByGit(root, parents, staged) ? [] : parseCheckpoint(staged),
   );
-  if (!union.length) return;
+  if (!union.length) return null;
   // A prior run or manual resolution may have staged a record that
   // conflicts with a pending local operation. Validate before committing,
   // without publishing uncommitted database writes in a standalone pull.
   unionOperations(union, snapshot ?? captureOperations(root).operations);
   const bytes = encode(union);
-  if (staged === bytes) return;
+  const entry = () => (union.length === known.length ? checkpointEntry(root) : null);
+  if (staged === bytes) return entry();
   const working = workingFile(root);
   if (working !== staged && working !== bytes)
     throw new Error(`Cannot replace unstaged changes to ${MTIME_FILE}`);
   stageCheckpoint(root, bytes);
+  return entry();
 }
 
 /** Whether `staged` is invalid only because Git joined the parents' versions by
@@ -910,7 +915,8 @@ const unedited = (root: string) =>
  * operations just as a conflicted merge can. When HEAD has them all, an edit
  * of the file's mode alone is committed like that of a note. A commit that Git
  * or a hook refuses holds back only acknowledgements: where HEAD lacks one that
- * its history has, `droppedOperations` stops the push. Returns the
+ * its history has, `droppedOperations` stops the push. One that a hook emptied
+ * is undone, or every sync would add another. Returns the
  * snapshot with the committed operations added, for the next call. An invalid
  * checkpoint in HEAD stays as it is until the owner corrects or deletes the
  * working file.
@@ -927,6 +933,9 @@ export function commitCheckpoint(
   requireStoredAsWritten(root, bytes);
   const path = exportCheckpoint(root, bytes, old);
   if (complete && unedited(root)) return carried;
+  const tip = (revision: string) => git(root, ["rev-parse", "-q", "--verify", revision]).stdout;
+  const before = tip("HEAD");
+  const staged = checkpointEntry(root);
   const [result] = applyCommitPlan(
     root,
     {
@@ -947,23 +956,41 @@ export function commitCheckpoint(
     if (old === null) rmSync(path);
     else writeFileSafely(path, old);
   };
+  const uncommitted = (cause: string) =>
+    new InvalidCheckpoint(
+      complete
+        ? `Cannot commit the changed mode or format of ${MTIME_FILE}: ${cause}`
+        : `Checkpoint commit failed: ${cause}`,
+    );
   if ("error" in result) {
     undo();
-    throw new InvalidCheckpoint(
-      complete
-        ? `Cannot commit the changed mode or format of ${MTIME_FILE}: ${result.error}`
-        : `Checkpoint commit failed: ${result.error}`,
-    );
+    throw uncommitted(result.error);
   }
+  // Only our own commit, and only while it is the last one.
+  const uncommit = (entry: string) => {
+    const made = tip("HEAD");
+    if (tip("HEAD^") !== before) return;
+    const undone = before
+      ? ["update-ref", "-m", "brain sync: undo a checkpoint commit", "HEAD", before, made]
+      : ["update-ref", "-d", "HEAD", made];
+    if (git(root, undone).code === 0) stageCheckpointEntry(root, entry);
+  };
   const stored = checkpointAt(root, "HEAD");
+  if (!stored || !ifValid(() => sameButFormat(stored, bytes))) {
+    uncommit(staged);
+    undo();
+    throw uncommitted(`Commit did not persist ${MTIME_FILE}: a hook changed it`);
+  }
   if (stored !== bytes) {
-    if (!stored || !ifValid(() => sameButFormat(stored, bytes))) {
-      if (stagedFile(root) === bytes) git(root, ["reset", "-q", "--", MTIME_FILE]);
-      undo();
-      throw new InvalidCheckpoint(`Commit did not persist ${MTIME_FILE}: a hook changed it`);
-    }
+    // The hook can have formatted only what it committed.
+    if (workingFile(root) === bytes) writeFileSafely(path, stored);
     // Git leaves what a hook replaced in the index. A pull needs it as in HEAD.
     if (stagedFile(root) === bytes && unedited(root)) git(root, ["add", "--", MTIME_FILE]);
+  }
+  if (before && git(root, ["diff", "--quiet", before, "HEAD"]).code === 0) {
+    const refused = !unedited(root);
+    uncommit(refused ? staged : checkpointEntry(root, "HEAD"));
+    if (refused) throw uncommitted("a hook undid it");
   }
   if (report.boundary !== "remote") report.boundary = "local";
   return carried;

@@ -25,6 +25,7 @@ import {
   refExists,
   unmergedPaths,
 } from "./git.js";
+import { keepCheckpoint } from "./kept-checkpoint.js";
 
 /**
  * The stash leftover's paths, under the git directory beside git's own
@@ -350,14 +351,20 @@ export function conclude(
 
   const foreign = foreignReason(root, kind);
   if (foreign) return { outcome: "blocked", kind, detail: foreign };
+  let checkpoint: string | null;
   try {
-    stageCheckpointUnion(root, checkpointParents(kind, incoming(root, kind)), snapshot);
+    checkpoint = stageCheckpointUnion(
+      root,
+      checkpointParents(kind, incoming(root, kind)),
+      snapshot,
+    );
   } catch (error) {
     return { outcome: "failed", kind, detail: (error as Error).message };
   }
   const committed = git(root, ["commit", "--no-edit"]);
   if (committed.code !== 0)
     return { outcome: "failed", kind, detail: committed.stderr || committed.stdout };
+  if (checkpoint) keepCheckpoint(root, checkpoint);
   rmSync(gitPath(root, EXTRAS_MARKER), { force: true });
   try {
     importCommittedOperations(root);

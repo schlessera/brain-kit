@@ -1569,6 +1569,50 @@ test("hosted sync publishes a changed mode of the checkpoint, and notes past a f
   }
 }, 180_000);
 
+test("hosted sync publishes notes past a commit hook that takes the checkpoint out", async () => {
+  const f = conflictFixture();
+  const path = join(f.brain, checkpointFile);
+  const hook = join(f.brain, ".git/hooks/pre-commit");
+  const heads = () => {
+    const head = git(f.brain, "rev-parse", "HEAD");
+    expect(git(f.remote, "rev-parse", "main")).toBe(head);
+    return head;
+  };
+  try {
+    f.settle();
+    git(f.brain, "commit", "-qm", "Move the mast");
+    git(f.brain, "pull", "-q", "--no-rebase", "--no-edit", "-X", "ours", f.remote, "main");
+    await f.sync();
+    const published = git(f.remote, "show", `main:${checkpointFile}`);
+    const { operations } = JSON.parse(published);
+    const added = { ...operations[0], id: "00000000-0000-4000-8000-000000000005" };
+    const edited = JSON.stringify({ version: 1, operations: [...operations, added] }, null, 1);
+    writeFileSync(path, edited);
+    writeFileSync(hook, `#!/bin/sh\ngit rm --cached -fq --ignore-unmatch -- ${checkpointFile}\n`);
+    chmodSync(hook, 0o755);
+    const before = heads();
+    for (const name of ["sail", "oar"]) {
+      writeFileSync(join(f.brain, `notes/${name}.ts`), `export const ${name} = 1;\n`);
+      const held = await f.sync();
+      expect<unknown>(held.status, held.reason).toBe("failed");
+      expect(held.reason).toContain("did not persist");
+      expect<unknown>(held.checkpoint?.contentSynced, held.reason).toBe(true);
+      expect(git(f.remote, "show", `main:notes/${name}.ts`)).toBe(`export const ${name} = 1;`);
+      expect(git(f.remote, "show", `main:${checkpointFile}`)).toBe(published);
+      expect(readFileSync(path, "utf8")).toBe(edited);
+    }
+    const range = `${before}..${heads()}`;
+    expect(git(f.brain, "rev-list", "--count", range)).toBe("2");
+    rmSync(hook);
+    const recovered = await f.sync();
+    expect<unknown>(recovered.status, recovered.reason).toBe("complete");
+    expect(git(f.brain, "rev-list", "--count", `${before}..${heads()}`)).toBe("3");
+    expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toHaveLength(2);
+  } finally {
+    f.stop();
+  }
+}, 180_000);
+
 test("an incoming policy edit still pauses for review past a damaged checkpoint", async () => {
   const f = fixture();
   seedCheckpoint(f.brain);
