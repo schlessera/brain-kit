@@ -522,7 +522,7 @@ export function enduranceTierEnv(
 
 // TEMPORARY #6739 DIAGNOSTIC, NEVER MERGE. The one draft PR whose heavy feedback also runs the
 // focused scratch-mask proof (docs/process/testing.md). While this is null, nothing can opt in.
-const SCRATCH_DIAGNOSTIC_PR: number | null = null;
+const SCRATCH_DIAGNOSTIC_PR: number | null = 6791;
 
 /** Returns `commands` itself unless this is that PR's own heavy feedback at the checked-out head. */
 function withScratchDiagnostic(
