@@ -91,7 +91,7 @@ export const codeMetadata = {
 /** A write worker whose calls `refuse` may turn away, and the modules it opened a channel for. */
 export function refusingWriter(
   f: { db: Database; dbPath: string },
-  refuse: (name: string, statements: { sql: string }[]) => Error | undefined,
+  refuse: (name: string, statements: { sql: string }[], module: string) => Error | undefined,
 ) {
   const writer = openTestSqliteWriter(f.db, {
     attach: [{ schema: "journal", path: journalDatabasePath(f.dbPath) }],
@@ -107,6 +107,7 @@ export function refusingWriter(
         const refusal = refuse(
           String(name),
           name === "statements" ? (args[0] as { sql: string }[]) : [],
+          module.url,
         );
         return refusal ? Promise.reject(refusal) : real.call(name, ...args);
       },

@@ -3119,8 +3119,12 @@ The authenticated status response also includes `journalCleanup` (#3815):
 current retained-checkpoint counts and bytes, plus `lastFailure`, a durable
 historical cause even when cleanup failed before the first turn. The historical
 record survives successful cleanup; current retained charges are reported
-separately, and `deferredRecovery` counts the records whose startup recovery is
-still being retried (#4437). It is never part of public `/health`.
+separately. It is never part of public `/health`. A record of an ended process
+whose recovery the journal's storage refused is recorded there once
+(`kind: "journal_recovery_deferred"`) and counted in the `metrics` gauge
+`journal.recovery.deferred`, one series per `step`. Idle maintenance retries the
+record, so the gauge falls to 0 without a restart, and a later `lastFailure`
+does not change it.
 
 ## Human trust Settings publication
 

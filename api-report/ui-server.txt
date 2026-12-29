@@ -586,15 +586,6 @@ signatures (every public export and the types it is made of)
             onWrite?: () => void;
         };
     }
-  DeferredRecovery (packages/ui-server/src/brain/turn-journal.ts)
-    type DeferredRecovery = {
-        step: string;
-        turnId?: string;
-        checkout?: string;
-        at: number;
-        errorClass: string;
-        cause: string;
-    };
   DialogueAppend (packages/ui-server/src/ws/dialogue-storage.ts)
     export interface DialogueAppend {
         ownerId: string;
@@ -3504,17 +3495,6 @@ signatures (every public export and the types it is made of)
             note: string;
         };
         cleanupStatus(): {
-            deferredRecovery: {
-                firstCause: null | {
-                    at: number;
-                    cause: string;
-                    checkout?: string;
-                    errorClass: string;
-                    step: string;
-                    turnId?: string;
-                };
-                unresolvedRecords: number;
-            };
             lastFailure: unknown;
             retained: import("./native-journal-observer.js").NativeJournalReleaseAccounting;
         };

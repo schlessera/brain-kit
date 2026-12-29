@@ -8176,8 +8176,8 @@ unchanged.
 ## Journal cleanup diagnostics (additive, #3815)
 
 The journal host's additive `cleanupStatus()` method (#3815) returns
-`{ retained: { pending, failed, retainedBytes }, lastFailure, deferredRecovery }`,
-the last additive since #4437: the same current accounting and historical diagnostic record exposed as
+`{ retained: { pending, failed, retainedBytes }, lastFailure }`, the same
+current accounting and historical diagnostic record exposed as
 [`journalCleanup` on authenticated status](http.md#checkpoint-cleanup-diagnostics-additive-3815).
 
 

@@ -10,6 +10,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 /** Concrete host journal: observations, durable ownership and completed-turn collection. */
 import type { CodeChangeReceipt, JournalRecoveryStatus } from "@schlessera/brain-ui-sdk/protocol";
+import type { Meter } from "@opentelemetry/api";
 import type { Logger } from "@opentelemetry/api-logs";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { JournalCheckoutTotals } from "./journal-checkout-totals.js";
@@ -219,6 +220,8 @@ export interface TurnJournalOptions {
   idleObservationMs?: number;
   /** Structured log for cleanup retries; absent, they are recorded durably only. */
   log?: Logger;
+  /** @internal Counts what recovery left for a later pass, on authenticated status. */
+  meter?: Meter;
   /**
    * @internal Diagnostic timing of one held observation (#2915): admission,
    * finish, a call's result or the periodic pass. Every step reports to the
@@ -354,11 +357,49 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     at: number;
     errorClass: string;
     cause: string;
+    /** Rows one refused statement left; absent, the record is one row. */
+    records?: number;
   };
+  type RecoveryNotice = { kind: string; at: number } & Record<string, unknown>;
   /** Records whose recovery storage refused, by step and record. Idle maintenance retries them (#4437). */
   let deferredRecovery = new Map<string, DeferredRecovery>();
+  const deferredRecords = diagnostic(() =>
+    options.meter?.createGauge("journal.recovery.deferred", {
+      description: "Records of ended processes whose recovery storage refused, by step",
+    }),
+  );
+  /** Each step's current count. A settled step reads 0; a later failure's record never changes it. */
+  function setDeferredRecovery(next: typeof deferredRecovery) {
+    const counts = new Map([...deferredRecovery.values()].map(({ step }) => [step, 0]));
+    for (const { step, records = 1 } of next.values())
+      counts.set(step, (counts.get(step) ?? 0) + records);
+    deferredRecovery = next;
+    for (const [step, count] of counts) diagnostic(() => deferredRecords?.record(count, { step }));
+  }
+  /** The latest recovery notice the settings storage refused; the next idle pass writes it. */
+  let unrecordedNotice: RecoveryNotice | undefined;
   const warn = (body: string, attributes: Record<string, string>) =>
     diagnostic(() => options.log?.emit({ severityText: "WARN", body, attributes }));
+  /** Records a recovery notice. A failed diagnosis neither stops recovery nor refuses boot (#4437). */
+  async function recordRecovery(notice: RecoveryNotice) {
+    try {
+      await settingsWrites.setSetting("journal.cleanup.lastFailure", notice);
+      unrecordedNotice = undefined;
+    } catch (error) {
+      unrecordedNotice = notice;
+      warn("Journal recovery notice could not be recorded; retrying while idle", {
+        "journal.recovery.notice": notice.kind,
+        "error.message": String(error).slice(0, 2000),
+      });
+    }
+  }
+  /** `lastFailure` is the latest failure, so a late notice never replaces a newer one. */
+  async function retryRecoveryNotice() {
+    if (!unrecordedNotice) return;
+    const stored = getSetting<{ at?: number } | null>(db, "journal.cleanup.lastFailure", null);
+    if ((stored?.at ?? 0) > unrecordedNotice.at) unrecordedNotice = undefined;
+    else await recordRecovery(unrecordedNotice);
+  }
   /**
    * Settles rows an ended process left behind. A refused record keeps its row
    * and is counted until a later pass settles it; other history stays served.
@@ -370,13 +411,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     const defer = async (key: string, record: DeferredRecovery) => {
       const known = deferredRecovery.get(key);
       const repeated = known?.errorClass === record.errorClass && known.cause === record.cause;
-      deferred.set(key, repeated ? known : record);
+      deferred.set(key, repeated ? { ...known, records: record.records } : record);
       // A repeat says nothing new, and would replace a later failure's record.
       if (repeated) return;
-      await settingsWrites.setSetting("journal.cleanup.lastFailure", {
+      const { records: _records, ...notice } = record;
+      await recordRecovery({
         kind: "journal_recovery_deferred",
         scope: "journal_recovery",
-        ...record,
+        ...notice,
         callSite,
         retrying: true,
       });
@@ -389,7 +431,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     const attempt = async (
       step: string,
       recover: () => Promise<unknown>,
-      record: { turnId?: string; checkout?: string } = {},
+      record: { turnId?: string; checkout?: string; records?: number } = {},
       id = JSON.stringify([record.turnId, record.checkout]),
     ): Promise<"recovered" | "full" | "unavailable"> => {
       try {
@@ -430,11 +472,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ledger.call("statements", [
             statement(
               parsed.malformed
-                ? "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=?,failure=CASE WHEN trim(failure)='' THEN 'missing_json_malformed' ELSE failure END WHERE turn_id=? AND ended_at IS NULL"
-                : "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=? WHERE turn_id=? AND ended_at IS NULL",
+                ? "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=?,failure=CASE WHEN trim(failure)='' THEN 'missing_json_malformed' ELSE failure END WHERE turn_id=? AND ended_at IS NULL AND pid=? AND pid_start=?"
+                : "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=? WHERE turn_id=? AND ended_at IS NULL AND pid=? AND pid_start=?",
               now(),
               JSON.stringify(nextMissing),
               row.turn_id,
+              row.pid,
+              row.pid_start,
             ),
           ]),
         { turnId: row.turn_id },
@@ -452,7 +496,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           callSite,
           retrying: false,
         };
-        await settingsWrites.setSetting("journal.cleanup.lastFailure", notice);
+        await recordRecovery(notice);
         diagnostic(() =>
           options.log?.emit({
             severityText: "ERROR",
@@ -514,7 +558,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         invalidReceipts: quarantined,
         retrying: false,
       };
-      await settingsWrites.setSetting("journal.cleanup.lastFailure", notice);
+      await recordRecovery(notice);
       diagnostic(() =>
         options.log?.emit({
           severityText: "ERROR",
@@ -529,16 +573,25 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     }
     const recordingReceipt = `CASE WHEN (${USABLE_CODE_RECEIPT}) THEN json_extract(receipt,'$.state') END='recording'
       AND turn_id IN (SELECT turn_id FROM turn_journal_turns WHERE ended_at IS NOT NULL)`;
-    if (
-      codeReceiptTablesExist(db) &&
-      db.query(`SELECT 1 FROM turn_journal_code_receipts WHERE ${recordingReceipt} LIMIT 1`).get()
-    ) {
-      await attempt("recording_receipts", () =>
-        ledger.call("statements", [
-          statement(
-            `UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE ${recordingReceipt}`,
-          ),
-        ]),
+    const recording = codeReceiptTablesExist(db)
+      ? (
+          db
+            .query(
+              `SELECT count(*) AS records FROM turn_journal_code_receipts WHERE ${recordingReceipt}`,
+            )
+            .get() as { records: number }
+        ).records
+      : 0;
+    if (recording) {
+      await attempt(
+        "recording_receipts",
+        () =>
+          ledger.call("statements", [
+            statement(
+              `UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE ${recordingReceipt}`,
+            ),
+          ]),
+        { records: recording },
       );
     }
     for (const row of codeReceiptTablesExist(db)
@@ -554,7 +607,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         () =>
           ledger.call("statements", [
             statement(
-              "UPDATE turn_journal_code_reverts SET state='unknown',result=? WHERE id=? AND state='applying'",
+              "UPDATE turn_journal_code_reverts SET state='unknown',result=? WHERE id=? AND state='applying' AND pid=? AND pid_start=?",
               JSON.stringify({
                 id: row.id,
                 status: "unknown",
@@ -564,6 +617,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                 callSite: "turn-journal.recover",
               }),
               row.id,
+              row.pid,
+              row.pid_start,
             ),
           ]),
         { turnId: row.turn_id },
@@ -588,7 +643,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       )
         await ledger.call("migrateConfigurationSets");
     });
-    deferredRecovery = deferred;
+    setDeferredRecovery(deferred);
     return endedTurns;
   }
   /** Startup recovery settles before later writes; what storage refused is retried while idle. */
@@ -2026,6 +2081,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       // Refresh the authenticated status once the existing recovery path settles.
       recoveryStatus = await call("recover");
       await retryFinishes();
+      await retryRecoveryNotice();
       if (deferredRecovery.size)
         await recoverRows("turn-journal.maintain").then(
           (ended) => ended.forEach(publish),
@@ -2831,10 +2887,6 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       return {
         retained,
         lastFailure: getSetting<unknown>(db, "journal.cleanup.lastFailure", null),
-        deferredRecovery: {
-          unresolvedRecords: deferredRecovery.size,
-          firstCause: deferredRecovery.values().next().value ?? null,
-        },
       };
     },
     /** @internal Settles once every previous checkpoint handed to release so far has been attempted (#2872). */

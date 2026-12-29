@@ -2382,14 +2382,6 @@ Authenticated `GET /api/status` adds `journalCleanup`: `retained` contains
 recovery and restart; it does not assert a currently blocked turn. Current
 charges remain separate in `retained`. No field changes public `/health`.
 
-`deferredRecovery` (additive, #4437) counts the records of ended processes whose
-recovery the journal's storage refused: `unresolvedRecords`, and `firstCause`,
-null or the first of them with `step`, `turnId` and `checkout` where it has one,
-`at` (epoch milliseconds the refusal began), `errorClass` and `cause`. Startup
-and idle maintenance retry them, so the count falls without a restart, and a
-later `lastFailure` never hides it. Each refusal is recorded in `lastFailure`
-once, with `kind: "journal_recovery_deferred"`.
-
 A native stage's retained deletion that fails (additive, #5612) records
 `kind: "native_stage_deletion_retry"` and `scope: "native_stage"`. Its
 `checkpointId` is the checkpoint the stage was prepared on, never null; its

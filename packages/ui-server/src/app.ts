@@ -1541,6 +1541,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       writer,
       idleObservationMs: 60_000,
       log: brainLog,
+      meter: observability.meter("journal"),
       ...(referencePoolConfigured
         ? {
             referencePool: nativeManager,

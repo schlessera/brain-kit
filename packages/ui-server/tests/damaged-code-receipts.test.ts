@@ -7,6 +7,7 @@ import { JournalStorageUnavailable } from "../src/brain/journal-accounting.js";
 import { JournalCapacityError } from "../src/brain/journal-objects.js";
 import type { createTurnJournal } from "../src/brain/turn-journal.js";
 import { SELF } from "../src/brain/writer-gate.js";
+import { createRecordingObservability } from "../src/observability/index.js";
 import {
   codeMetadata,
   inBrainCodeJournal,
@@ -167,7 +168,8 @@ test("a full journal keeps what it already set aside and leaves the rest for lat
   const writer = refusing(f, (_name, statements) =>
     quarantines(statements) && ++writes === 2 ? new JournalCapacityError() : undefined,
   );
-  const journal = await f.reopen({ writer });
+  const { meter, metrics } = createRecordingObservability();
+  const journal = await f.reopen({ writer, meter: meter("journal") });
   expect(writes, "A_FULL_JOURNAL_IS_NOT_ASKED_AGAIN").toBe(2);
   expect(f.turns("code_failures"), "THE_FIRST_COMMIT_STANDS").toEqual(["aeaea"]);
   expect(f.turns("code_receipts")).toEqual(["ogygia", "scheria"]);
@@ -177,7 +179,7 @@ test("a full journal keeps what it already set aside and leaves the rest for lat
     turnId: "ogygia",
   });
   expect(
-    journal.cleanupStatus().deferredRecovery.unresolvedRecords,
+    metrics.value("journal.recovery.deferred", { step: "receipt_quarantine" }),
     "EVERY_RECEIPT_LEFT_IS_COUNTED",
   ).toBe(2);
   await f.reopen();
