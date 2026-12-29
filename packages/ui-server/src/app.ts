@@ -2214,6 +2214,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         owner: (principalId) => googleOwner({ id: principalId } as Principal),
       },
       applicationPlanner,
+      isolationRefusal: boundary.isolationRefusal,
       indexBatch,
       drafts,
       attachmentLimits: {
@@ -2341,6 +2342,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           preflight: (signal) => boundary.awaitPreflight?.(signal) ?? Promise.resolve(),
         },
         applicationPlanner: host.applicationPlanner,
+        isolationRefusal: host.isolationRefusal,
         indexBatch,
         select: () => dispatchFixture.select(registry),
         budget: inboxBudget,

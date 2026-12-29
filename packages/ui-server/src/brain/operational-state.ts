@@ -1012,6 +1012,28 @@ function refusalError(refusal: OperationalStateRefusal): Error {
   return Object.assign(error, { status: refusal });
 }
 
+/**
+ * A running turn's host-side brain read follows the latest completed isolation
+ * check (#4496). Reads that verdict only; no check runs here. The refusal
+ * reaches the agent, so it names the reason and leaves the host's paths to status.
+ */
+export function assertIsolatedRead(
+  isolationRefusal: (() => OperationalStateRefusal | undefined) | undefined,
+): void {
+  const refusal = isolationRefusal?.();
+  if (!refusal) return;
+  throw Object.assign(
+    new Error(
+      `${refusal.reason}: ${
+        refusal.reason === "private_state_unverified"
+          ? "the latest isolation check could not verify that the host's private state is outside the brain"
+          : "the latest isolation check found the host's private state inside the brain"
+      }. Reads of the live brain are refused until a later check verifies it.`,
+    ),
+    { reason: refusal.reason },
+  );
+}
+
 /** Concrete host state used only by the server's existing worker identity probe. */
 export interface WorkerProbeState extends Omit<OperationalStateLayout, "brainPath"> {
   /** @internal Already selected by createApp; revalidated before each probe. */

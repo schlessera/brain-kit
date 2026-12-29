@@ -1853,7 +1853,8 @@ The hosting guide documents migration and the retained directory masks.
 
 The additive `private_state_unverified` reason means the operational-state alias
 check could not finish within three complete attempts per path (for example,
-concurrent journal quarantine renames or an I/O error). Its detail begins with
+private files that keep changing or an I/O error), or ran out of its time
+budget on a tree of more than 200,000 entries. Its detail begins with
 `OperationalStateAliasVerificationUnavailable` and retains the underlying cause.
 At boot, the host refuses before opening operational state or evaluating brain
 code, through the same path as a confirmed exposure. The thrown error is named
@@ -1864,8 +1865,13 @@ incomplete scan on another path and refuses as `OperationalStateInBrainError`.
 After boot, status and turn admission retry the check. An incomplete check
 refuses that governed or strict turn with `PRIVATE_STATE_UNVERIFIED` and failure
 class `private_state_unverified`; status advertises no strict fallback. The next
-check recovers automatically once verification succeeds. Direct host reads and
-native checkpoint operations retain their existing checks.
+check recovers automatically once verification succeeds. Native checkpoint
+operations retain their existing checks.
+A turn that is already running follows the latest completed check too (#4496):
+once one refuses with `private_state_unverified`, `private_state_in_brain` or
+`database_in_brain`, `brain_read_base` fails for that turn, hosted or
+autonomous, with a message that starts with the reason. The next check that
+verifies restores it. The read itself runs no check.
 The additive `private_state_exposed` reason (#4301) means a launched worker's
 own mount table made host private state reachable: a state root, a directory
 above one or part of one is live at a name the launch's UID can open. The host

@@ -468,6 +468,8 @@ export interface HostBoundary {
     refusal?: { reason: GovernedUnavailableReason; detail: string };
     diagnostic?: unknown;
   };
+  /** @internal What the latest completed isolation check refused, or undefined once one verified (#4496). Runs no check. */
+  isolationRefusal?(): OperationalStateCheck["refusal"];
   governed(startupView?: WorkerStartupView): GovernedAvailability;
   /** Qualifies maintenance with a fresh native input lease, then awaits release. */
   prepare(
@@ -840,10 +842,20 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
         : layout,
     };
   };
-  const checkOperationalState = (checkOptions?: {
+  type StateCheckOptions = {
     aliasScan?: { scans: number; entries: number };
     recordCheckedAt?: boolean;
-  }): OperationalStateCheck & { walked: boolean } => {
+  };
+  // The verdict running turns' host-side reads follow (#4496): every status, admission and launch check replaces it.
+  let isolationRefusal: OperationalStateCheck["refusal"];
+  const checkOperationalState = (checkOptions?: StateCheckOptions) => {
+    const checked = evaluateOperationalState(checkOptions);
+    isolationRefusal = checked.refusal;
+    return checked;
+  };
+  const evaluateOperationalState = (
+    checkOptions?: StateCheckOptions,
+  ): OperationalStateCheck & { walked: boolean } => {
     const { extra, walkLayout } = layoutWithPinned();
     const first = evaluateStateBoundary(layout, extra.length ? { pinnedPaths: extra } : undefined);
     if (checkOptions?.recordCheckedAt) stateBoundary.checkedAt = Date.now();
@@ -990,6 +1002,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     roots: () => operationalStatePaths(layoutWithPinned().walkLayout),
     walk: () => {
       const refusal = operationalStateRefusal(layoutWithPinned().walkLayout);
+      isolationRefusal = refusal;
       return refusal
         ? {
             reason: refusal.reason as
@@ -1304,6 +1317,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       deferredPreflight = check;
     },
     awaitPreflight: (signal) => preflight("shared", signal),
+    isolationRefusal: () => isolationRefusal,
     governed,
     async prepare(signal, preparedView, timing) {
       signal?.throwIfAborted();

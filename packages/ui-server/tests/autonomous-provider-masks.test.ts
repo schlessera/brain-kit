@@ -45,6 +45,7 @@ import { governancePolicyReaderFor } from "../src/brain/governance-policy.js";
 import { createGovernedManifests } from "../src/brain/governed-manifest.js";
 import { protectedPaths } from "@schlessera/brain-common/internal/protected-paths";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
+import { expectReadsFollowTheVerdict } from "./helpers/isolation-verdicts.js";
 
 const REPO = resolve(import.meta.dir, "../../..");
 const CORPUS = join(REPO, "packages/core/fixtures/corpus");
@@ -644,3 +645,16 @@ test("a restricted autonomous worker reads the committed generated-text caches a
     ".context-cache.jsonl=masked\n0\n.asset-cache.jsonl=masked\n0\ndir=0\n",
   );
 }, 120_000);
+
+test("a running autonomous turn's base reads follow the latest isolation verdict", async () => {
+  const f = await fixture("[]");
+  let ran = false;
+  await expectReadsFollowTheVerdict(f.brain, async (isolationRefusal, body) => {
+    const backend = restrictedBackend(f.brain, async (request) => {
+      await body(() => request.bridge.readBrainBase!("me/oath.md"));
+      ran = true;
+    });
+    await runAutonomousTurn({ ...f.deps, backend, isolationRefusal }, f.input);
+  });
+  expect(ran, "THE_AUTONOMOUS_TURN_REACHED_ITS_READS").toBe(true);
+});
