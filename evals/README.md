@@ -108,6 +108,34 @@ client outcomes, physical requests, retries, model versions and token counts.
 Optional target `price` holds `inputPerMillion` and `outputPerMillion` in USD.
 A missing price or incomplete usage leaves cost per thousand calls unknown.
 
+The report keeps the recorded arm ID, evidence digest, case-set digest and
+JSON pointers for the selected repetition. Its metric and pending fields
+describe the original whole arm. Repetitions never become additional
+independent measurements. Requesting a comparison that was never recorded
+reports `unavailable`. The two #3445 variants are separate. Set `variant` to
+`with-diff` for the one with source diffs, or omit it for the original.
+
+To exercise provider dispatch offline, set the plan's issue to `3452` and
+run `bun evals/matrix.ts --dry-run <plan> <directory>`. The same command
+works on `3445` with either variant. It passes stored Jev responses through
+the classifier client for the selected repetition, up to three. Every
+target gets the same recorded observations, even if it requests another
+model. The report says `scenario-stub` and keeps the actual answering
+model. Request counts and durations in this mode describe local calls to
+the stub. Never cite this as provider compatibility, latency or cost proof.
+
+With separate approval, `--live-scenario` takes the same arguments and
+uses the configured provider for each held-out request. For #3452 it
+replays the recorded product requests through the client, applies the
+shipped policy to all three frozen presets and retains cases without
+prerequisites in the denominator. For #3445 it uses the authored case state,
+original question and frozen floor, with optional computed diffs. The
+scores report accepted, unsafe, unavailable and correct counts. Correct
+means safe acceptances for #3452 and correct labels for #3445. The runner
+keeps structured answers and request hashes. It does not regenerate or
+recalibrate controls. Other scenarios support recorded replay only. The
+matrix never starts a subscription or assumes a subscription entitlement.
+
 Only with separate permission, `bun evals/matrix.ts --live-wire <plan> <directory>`
 performs the #919 transport check, one choice and one noul through each of
 the core and server clients. This probe uses a fixed fictional voyage and

@@ -192,3 +192,140 @@ test("recorded replay finds the requested arm and never promotes reused rows", a
   );
   expect(report.rows.map((r) => r.runIds.length)).toEqual([1, 1, 0, 0]);
 });
+
+import { scenarioDispatch } from "../evals/scenario";
+import { discover } from "../evals/catalog";
+import { results } from "../evals/results";
+
+test("recorded matrix retains per-repetition references and labeled whole-arm outcomes for every set", async () => {
+  const lookup = replay();
+  for (const home of discover())
+    for (const set of home.sets) {
+      const source = results(home).find(
+        (r) =>
+          r.identity.issue === set.issue &&
+          r.kind !== "reused" &&
+          r.identity.model &&
+          r.identity.requestedEffort === null,
+      )!;
+      const cell = expand({
+        ...plan,
+        issue: set.issue,
+        targets: [
+          {
+            ...plan.targets[0],
+            provider: source.identity.model!.startsWith("claude-") ? "claude" : "typesafe",
+            model: source.identity.model!,
+          },
+        ],
+      })[0];
+      const receipt = await lookup(cell, "", new AbortController().signal);
+      expect(receipt.status).toBe("complete");
+      const arm = receipt.recorded!.find((r) => r.runId === source.id)!;
+      expect(arm.references.length).toBeGreaterThan(0);
+      expect(arm.references).toEqual(
+        source.observations.filter((o) => o.rep === 0).map((o) => o.reference),
+      );
+      expect(arm.metrics[source.metrics[0].id]).toEqual(source.metrics[0].value);
+      expect(arm.pending).toEqual(source.outcomes.pending);
+      expect(arm.source).toEqual(source.evidence.sha256);
+    }
+});
+test("three-target dry runs use actual held-out requests, frozen gates and shipped policy with no provider", async () => {
+  const { dir } = setup();
+  for (const [issue, variant, n, expected] of [
+    [3445, "original", 24, 49],
+    [3445, "with-diff", 24, 51],
+    [3452, "original", 21, 16],
+  ] as const) {
+    const input = { ...plan, issue, variant, repetitions: 3 };
+    const { file, report } = await matrix(
+      input,
+      dir,
+      "scenario-stub",
+      scenarioDispatch(input, null),
+    );
+    expect(report.complete).toBe(true);
+    expect(report.rows).toHaveLength(9);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(report);
+    for (const target of input.targets) {
+      const rows = report.rows.filter((r) => r.cell.target.model === target.model);
+      expect(
+        rows.reduce((total, row) => total + row.scores![issue === 3452 ? 1 : 0].correct!, 0),
+      ).toBe(expected);
+      expect(
+        rows.every(
+          (r) =>
+            r.physicalRequests === n &&
+            r.samples.every((s) => s.caseId.startsWith("h-") && s.answeredModel === "jev-1.13.0"),
+        ),
+      ).toBe(true);
+      expect(
+        rows.every((r) =>
+          r.scores!.every(
+            (s) => s.denominator === 24 && s.unsafe === 0 && s.unavailable === 24 - n,
+          ),
+        ),
+      ).toBe(true);
+    }
+    const offline = await matrix(
+      input,
+      dir,
+      "scenario",
+      scenarioDispatch(input, {
+        env: {},
+        send: async () => {
+          throw Error("No credentials");
+        },
+      }),
+    );
+    expect(offline.report.complete).toBe(false);
+    expect(
+      offline.report.rows.every(
+        (r) => r.reason === "Missing target credential" && r.physicalRequests === 0,
+      ),
+    ).toBe(true);
+  }
+});
+test("a budget stop preserves measured attempts without scoring an incomplete case set", async () => {
+  const { env, ledger, dir } = setup();
+  appendFileSync(ledger, '{"issue":3452,"model":"review","usd":14.985}\n');
+  const input = { ...plan, issue: 3452, targets: [plan.targets[0]], concurrency: 1 };
+  const provider = {
+    env: { ...env, EVAL_AUTHORIZED_ISSUE: "3452" },
+    send: async (_: string, init: RequestInit) => {
+      const { questions, model } = JSON.parse(String(init.body));
+      const answers = Object.fromEntries(
+        Object.entries(questions).map(([id, q]: [string, any]) => {
+          const keys = Object.keys(q.criteria);
+          return [
+            id,
+            {
+              type: "choice",
+              choice: keys[0],
+              confidence: 1,
+              probabilities: Object.fromEntries(keys.map((k, i) => [k, i ? 0 : 1])),
+            },
+          ];
+        }),
+      );
+      return Response.json({ answers, model });
+    },
+  };
+  const { report } = await matrix(input, dir, "stub", scenarioDispatch(input, provider));
+  expect(report.rows[0].reason).toContain("allowance");
+  expect(report.rows.map((r) => r.physicalRequests)).toEqual([1, 0]);
+  expect(report.rows.every((r) => !r.scores && r.status === "partial")).toBe(true);
+});
+test("a provider stop cancels in-flight peers before another request", async () => {
+  const { dir } = setup();
+  let peers = 0;
+  const { report } = await matrix(plan, dir, "stub", async (cell, _, signal) => {
+    if (cell.rep === 0) return incomplete("usage limit");
+    await Promise.resolve();
+    if (!signal.aborted) peers++;
+    return incomplete("cancelled");
+  });
+  expect(peers).toBe(0);
+  expect(report.rows.at(-1)?.reason).toBe("usage limit");
+});

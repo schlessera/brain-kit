@@ -4,6 +4,7 @@ import {
   type FetchLike,
 } from "../packages/core/src/lib/jev";
 import { createJevClient as server } from "../packages/ui-server/src/classification/jev-client";
+import { sha256 } from "./catalog";
 import { incomplete, reserve, type Cell, type Receipt, type Sample } from "./matrix";
 
 // This is the #919 transport comparison. It cannot certify a task-specific score.
@@ -18,14 +19,45 @@ const questions = {
 const state = { voyage: "On 2026-07-12 Odysseus sets sail for Ithaca." };
 const tokens = (x: unknown) =>
   typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? x : null;
-export async function probe(
+export const probeFixture = { questions, state };
+export type Request = {
+  client: "core" | "server";
+  caseId: string;
+  body: {
+    state: Record<string, unknown>;
+    questions: Record<
+      string,
+      | { type: "choice"; instructions: string; criteria: Record<string, string> }
+      | { type: "noul"; instructions: string }
+    >;
+  };
+};
+export function probe(
   cell: Cell,
   signal: AbortSignal,
   env: Record<string, string | undefined>,
   send: FetchLike,
+) {
+  const requests: Request[] = [];
+  for (const client of ["core", "server"] as const)
+    for (const question of ["choice", "noul"] as const)
+      requests.push({
+        client,
+        caseId: "voyage-" + question,
+        body: { state, questions: { voyage: questions[question] } },
+      });
+  return measure(cell, signal, env, send, requests);
+}
+export async function measure(
+  cell: Cell,
+  signal: AbortSignal,
+  env: Record<string, string | undefined>,
+  send: FetchLike,
+  requests: Request[],
+  dry = false,
 ): Promise<Receipt> {
   const { target, issue } = cell;
-  const apiKey = env[target.credentialEnv]?.trim();
+  const apiKey = dry ? "offline-fixture" : env[target.credentialEnv]?.trim();
   if (!apiKey) return incomplete("Missing target credential", "unavailable");
   if (cell.effort !== "default") return incomplete("Classifier effort unsupported", "unavailable");
   const endpoint = new URL(target.endpoint);
@@ -50,77 +82,84 @@ export async function probe(
     return incomplete("Unsupported target", "unavailable");
   const ledger = env.EVAL_USAGE_FILE;
   if (
-    !ledger ||
-    !target.maxAttemptUsd ||
-    env.EVAL_AUTHORIZED_ISSUE !== String(issue) ||
-    !env.EVAL_AUTHORIZED_MODELS?.split(",").includes(target.model)
+    !dry &&
+    (!ledger ||
+      !target.maxAttemptUsd ||
+      env.EVAL_AUTHORIZED_ISSUE !== String(issue) ||
+      !env.EVAL_AUTHORIZED_MODELS?.split(",").includes(target.model))
   )
     return incomplete("Missing authorization or reservation bound", "unavailable");
   const samples: Sample[] = [];
-  for (const client of ["core", "server"] as const)
-    for (const question of ["choice", "noul"] as const) {
-      let physicalRequests = 0,
-        reason: string | null = null;
-      let inputTokens: number | null = null,
-        outputTokens: number | null = null,
-        answeredModel: string | null = null;
-      const transport: FetchLike = async (url, init) => {
-        if (signal.aborted || init.signal?.aborted) throw Error("cancelled");
-        try {
-          reserve(ledger, issue, target.model, target.maxAttemptUsd!);
-        } catch {
-          reason = "Cumulative allowance unavailable or exceeded";
-          throw Error(reason);
-        }
-        physicalRequests++;
-        const response = await send(url, {
-          ...init,
-          redirect: "error",
-          signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]),
-        });
-        if (response.status === 402) reason = "usage limit or active overage";
-        if (response.ok) {
-          const json = await response
-            .clone()
-            .json()
-            .catch(() => null);
-          answeredModel = typeof json?.model === "string" ? json.model : null;
-          // A retry without usage cannot be priced as a free request.
-          if (physicalRequests === 1) {
-            inputTokens = tokens(json?.usage?.input_tokens);
-            outputTokens = tokens(json?.usage?.output_tokens);
-          }
-        }
-        return response;
-      };
-      const options = {
-        apiKey,
-        endpoint: target.endpoint,
-        fetch: transport,
-        timeoutMs: cell.timeoutMs,
-      };
-      const request = { model: target.model, state, questions: { voyage: questions[question] } };
-      const result =
-        client === "core"
-          ? await core(options).ask(request)
-          : await server(options).classify(request);
-      const answer = result.answers?.voyage;
-      const outcome =
-        result.outcome === "answered" && (!answeredModel || answer?.type !== question)
-          ? "bad_response"
-          : result.outcome;
-      samples.push({
-        client,
-        question,
-        outcome,
-        answeredModel,
-        inputTokens,
-        outputTokens,
-        physicalRequests,
-        latencyMs: result.durationMs,
+  for (const { client, caseId, body } of requests) {
+    const asked = Object.values(body.questions);
+    const question = asked.length === 1 ? asked[0].type : "bundle";
+    let physicalRequests = 0,
+      reason: string | null = null;
+    let inputTokens: number | null = null,
+      outputTokens: number | null = null,
+      answeredModel: string | null = null;
+    const transport: FetchLike = async (url, init) => {
+      if (signal.aborted || init.signal?.aborted) throw Error("cancelled");
+      try {
+        if (!dry) reserve(ledger!, issue, target.model, target.maxAttemptUsd!);
+      } catch {
+        reason = "Cumulative allowance unavailable or exceeded";
+        throw Error(reason);
+      }
+      physicalRequests++;
+      const response = await send(url, {
+        ...init,
+        redirect: "error",
+        signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]),
       });
-      if (reason || signal.aborted || outcome !== "answered")
-        return { ...incomplete(reason ?? (signal.aborted ? "cancelled" : outcome)), samples };
-    }
+      if (response.status === 402) reason = "usage limit or active overage";
+      if (response.ok) {
+        const json = await response
+          .clone()
+          .json()
+          .catch(() => null);
+        answeredModel = typeof json?.model === "string" ? json.model : null;
+        // A retry without usage cannot be priced as a free request.
+        if (physicalRequests === 1) {
+          inputTokens = tokens(json?.usage?.input_tokens);
+          outputTokens = tokens(json?.usage?.output_tokens);
+        }
+      }
+      return response;
+    };
+    const options = {
+      apiKey,
+      endpoint: target.endpoint,
+      fetch: transport,
+      timeoutMs: cell.timeoutMs,
+    };
+    const request = { model: target.model, ...body };
+    const result =
+      client === "core"
+        ? await core(options).ask(request)
+        : await server(options).classify(request);
+
+    const outcome =
+      result.outcome === "answered" &&
+      (!answeredModel ||
+        Object.entries(body.questions).some(([id, q]) => result.answers?.[id]?.type !== q.type))
+        ? "bad_response"
+        : result.outcome;
+    samples.push({
+      client,
+      caseId,
+      requestSha: sha256(JSON.stringify(request)),
+      answers: result.answers,
+      question,
+      outcome,
+      answeredModel,
+      inputTokens,
+      outputTokens,
+      physicalRequests,
+      latencyMs: result.durationMs,
+    });
+    if (reason || signal.aborted || outcome !== "answered")
+      return { ...incomplete(reason ?? (signal.aborted ? "cancelled" : outcome)), samples };
+  }
   return { samples, observedEffort: null, status: "complete", reason: null, runIds: [] };
 }

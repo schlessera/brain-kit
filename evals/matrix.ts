@@ -13,7 +13,8 @@ import { join, relative } from "node:path";
 import { z } from "zod";
 import { discover, repo, sha256 } from "./catalog";
 import { canonical, results } from "./results";
-import { probe } from "./wire";
+import { probe, probeFixture } from "./wire";
+import { scenarioDispatch } from "./scenario";
 
 const positive = z.number().positive();
 const label = z.string().trim().min(1);
@@ -32,6 +33,7 @@ const targetSchema = z.strictObject({
 });
 const planSchema = z.strictObject({
   issue: positive.int(),
+  variant: z.enum(["original", "with-diff"]).default("original"),
   targets: z.array(targetSchema).min(1),
   efforts: z
     .array(z.enum(["default", "low", "medium", "high", "xhigh", "max"]))
@@ -54,6 +56,7 @@ export interface Cell {
   target: Target;
   effort: string;
   rep: number;
+  variant: "original" | "with-diff";
   fixtureSha: string;
   configuration: string;
   measurement: string;
@@ -69,7 +72,23 @@ export function expand(input: Plan) {
   const home = discover().find((s) => s.sets.some((set) => set.issue === plan.issue));
   if (!home) throw Error("Unknown eval case set #" + plan.issue);
   const set = home.sets.find((s) => s.issue === plan.issue)!;
+  if (plan.variant === "with-diff" && plan.issue !== 3445)
+    throw Error("No with-diff variant for this scenario");
   const fixtureSha = sha256(canonical(set.cases));
+  const sources = [
+    "evals/matrix.ts",
+    "evals/results.ts",
+    "evals/wire.ts",
+    "evals/scenario.ts",
+    set.harness,
+    "packages/core/src/lib/jev.ts",
+    "packages/ui-server/src/classification/jev-client.ts",
+    "packages/core/src/lib/propagation-policy.ts",
+    "evals/3445-propagation-triage/score.ts",
+    "evals/3445-propagation-triage/changes.ts",
+  ];
+  const code = sources.map((p) => [p, sha256(readFileSync(join(repo, p)))]);
+
   const cells: Cell[] = [];
   for (const target of plan.targets)
     for (const effort of plan.efforts) {
@@ -78,6 +97,7 @@ export function expand(input: Plan) {
         issue: plan.issue,
         target,
         effort,
+        variant: plan.variant,
         fixtureSha,
         measurement: plan.measurement,
         protocol: plan.protocol,
@@ -91,7 +111,7 @@ export function expand(input: Plan) {
         canonical({
           ...details,
           concurrency: plan.concurrency,
-          harness: sha256(readFileSync(join(repo, set.harness))),
+          code,
           evidence: set.records.map((r) => r.sha256),
         }),
       );
@@ -128,7 +148,23 @@ export function reserve(ledger: string, issue: number, model: string, usd: numbe
 const nullableCount = z.number().int().nonnegative().nullable();
 const sample = z.strictObject({
   client: z.enum(["core", "server"]),
-  question: z.enum(["choice", "noul"]),
+  question: z.enum(["choice", "noul", "bundle"]),
+  caseId: label,
+  requestSha: z.string().regex(/^[a-f0-9]{64}$/),
+  answers: z
+    .record(
+      label,
+      z.discriminatedUnion("type", [
+        z.strictObject({
+          type: z.literal("choice"),
+          choice: label,
+          confidence: z.number(),
+          probabilities: z.record(label, z.number()),
+        }),
+        z.strictObject({ type: z.literal("noul"), noul: z.number() }),
+      ]),
+    )
+    .nullable(),
   outcome: label,
   answeredModel: label.nullable(),
   physicalRequests: z.number().int().nonnegative(),
@@ -139,6 +175,32 @@ const sample = z.strictObject({
 export type Sample = z.infer<typeof sample>;
 const receipt = z.strictObject({
   samples: z.array(sample),
+  scores: z
+    .array(
+      z.strictObject({
+        name: label,
+        denominator: z.number().int().positive(),
+        correct: nullableCount,
+        accepted: nullableCount,
+        unsafe: nullableCount,
+        unavailable: nullableCount,
+      }),
+    )
+    .optional(),
+  recorded: z
+    .array(
+      z.strictObject({
+        runId: label,
+        arm: label,
+        source: label,
+        caseSet: label,
+        rep: z.number().int().nonnegative(),
+        references: z.array(label),
+        metrics: z.record(label, z.number().nullable()),
+        pending: nullableCount,
+      }),
+    )
+    .optional(),
   observedEffort: label.nullable(),
   reason: label.nullable(),
   runIds: z.array(label),
@@ -193,11 +255,19 @@ function validateReceipt(value: unknown) {
 export async function matrix(
   input: Plan,
   dir: string,
-  mode: "replay" | "stub" | "live",
+  mode: "replay" | "stub" | "wire" | "scenario" | "scenario-stub",
   dispatch: Dispatch,
   signal = new AbortController().signal,
 ) {
   const cells = expand(input);
+  const halted = new AbortController();
+  const active = AbortSignal.any([signal, halted.signal]);
+  if (mode === "wire")
+    for (const cell of cells) {
+      cell.fixtureSha = sha256(canonical(probeFixture));
+      cell.configuration = sha256(canonical([cell.configuration, cell.fixtureSha]));
+      cell.id = sha256(cell.configuration + "/" + cell.rep);
+    }
   mkdirSync(dir, { recursive: true });
   const output = new Array<ReturnType<typeof summarize>>(cells.length);
   let next = 0,
@@ -229,12 +299,15 @@ export async function matrix(
       const scratch = mkdtempSync(join(home, "attempt-"));
       let result: Receipt;
       try {
-        result = validateReceipt(await dispatch(cell, scratch, signal));
+        result = validateReceipt(await dispatch(cell, scratch, active));
       } catch {
         result = incomplete("dispatch failed");
       }
       if (signal.aborted) result = { ...result, status: "partial", reason: "cancelled" };
-      if (result.status === "partial") stop = result.reason ?? "incomplete";
+      if (result.status === "partial") {
+        stop ??= result.reason ?? "incomplete";
+        halted.abort();
+      }
       const stored = canonical({
         id: cell.id,
         mode,
@@ -263,14 +336,24 @@ export async function matrix(
 export function replay(): Dispatch {
   const all = discover().flatMap(results);
   return async (cell) => {
+    if (cell.target.provider === "workers-ai")
+      return incomplete("No recorded Workers AI arm", "unavailable");
+    if (!(
+      (cell.target.provider === "typesafe" && cell.target.model === "jev-1.13.0") ||
+      (cell.target.provider === "claude" && cell.target.model.startsWith("claude-"))
+    ))
+      return incomplete("No matching recorded provider and model", "unavailable");
     const runs = all.filter(
       (r) =>
         r.identity.issue === cell.issue &&
+        r.identity.caseSet === cell.fixtureSha &&
+        r.identity.parameters.withDiff === (cell.variant === "with-diff") &&
         r.identity.model === cell.target.model &&
         r.identity.requestedEffort === (cell.effort === "default" ? null : cell.effort) &&
         r.kind !== "reused" &&
         r.status === "complete" &&
-        r.identity.repetitions > cell.rep,
+        r.identity.repetitions > cell.rep &&
+        r.observations.some((o) => o.rep === cell.rep),
     );
     if (!runs.length) return incomplete("No matching recorded arm", "unavailable");
     return {
@@ -279,27 +362,45 @@ export function replay(): Dispatch {
       reason: null,
       samples: [],
       runIds: runs.map((r) => r.id),
+      recorded: runs.map((r) => ({
+        runId: r.id,
+        arm: r.identity.arm,
+        source: r.evidence.sha256,
+        caseSet: r.identity.caseSet,
+        rep: cell.rep,
+        references: r.observations.filter((o) => o.rep === cell.rep).map((o) => o.reference),
+        metrics: Object.fromEntries(r.metrics.map((m) => [m.id, m.value])),
+        pending: r.outcomes.pending,
+      })),
     };
   };
 }
 if (import.meta.main) {
   const [flag, config, out, ...rest] = Bun.argv.slice(2);
-  if (!["--replay", "--live-wire"].includes(flag) || !config || !out || rest.length)
-    throw Error("Use --replay or --live-wire followed by a plan JSON and external output directory");
+  const modes = {
+    "--replay": "replay",
+    "--live-wire": "wire",
+    "--live-scenario": "scenario",
+    "--dry-run": "scenario-stub",
+  } as const;
+  if (!Object.hasOwn(modes, flag) || !config || !out || rest.length)
+    throw Error(
+      "Use --replay, --dry-run, --live-scenario or --live-wire followed by a plan JSON and external output directory",
+    );
   const plan = planSchema.parse(await Bun.file(config).json());
   if (!relative(repo, realpathSync(out)).startsWith("../")) throw Error("Use external scratch");
   const abort = new AbortController();
   for (const event of ["SIGINT", "SIGTERM"] as const) process.on(event, () => abort.abort());
-  const live = flag === "--live-wire";
-  const dispatch: Dispatch = live
-    ? (cell, _, signal) => probe(cell, signal, process.env, fetch)
-    : replay();
-  const { file, report } = await matrix(
-    plan,
-    out,
-    live ? "live" : "replay",
-    dispatch,
-    abort.signal,
-  );
+  const mode = modes[flag as keyof typeof modes];
+  const dispatch: Dispatch =
+    mode === "wire"
+      ? (cell, _, signal) => probe(cell, signal, process.env, fetch)
+      : mode === "replay"
+        ? replay()
+        : scenarioDispatch(
+            plan,
+            mode === "scenario-stub" ? null : { env: process.env, send: fetch },
+          );
+  const { file, report } = await matrix(plan, out, mode, dispatch, abort.signal);
   console.log(JSON.stringify({ file, complete: report.complete, rows: report.rows.length }));
 }
