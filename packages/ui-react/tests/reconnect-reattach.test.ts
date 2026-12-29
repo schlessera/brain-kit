@@ -18,6 +18,7 @@ import { shrinkForReplication, HISTORY_CHUNK_BYTES } from "../../ui-server/src/w
 import { approvalOutcome } from "../src/components/activity/approval-card.js";
 import { replyToToolApproval } from "../src/lib/tool-approval.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { trackerLabel } from "../src/hooks/use-working-sessions.js";
 import { permitImage } from "./photo-set-fixtures.js";
 
 class Socket {
@@ -2781,6 +2782,22 @@ test("unnegotiated history stays a legacy full replay", () => {
   expect(resumeFrame(socket)).toEqual({ type: "session_resume", sessionId: "s1" });
   socket.deliver({ type: "session_history", sessionId: "s1", messages: voyage });
   expect(buffer(root).messages).toHaveLength(300);
+});
+
+test("an unlabelled tracker waits for the first prompt instead of naming a partial tail", () => {
+  const { root, socket, earlier, page } = openTail();
+  const label = () => trackerLabel("s1", undefined, root.stores.chat.getState());
+  expect(label()).toBe("Untitled");
+  earlier();
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    hasMore: false,
+    messages: voyage,
+  });
+  expect(label()).toBe("Ithaca 0");
 });
 
 test("older chunks publish exactly once, preserving live replies and pending approvals", () => {

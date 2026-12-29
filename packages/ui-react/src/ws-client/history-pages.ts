@@ -15,7 +15,7 @@ interface Read {
   pageId: string;
   base?: Range;
   first?: ServerSessionHistory;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
   fallback: boolean;
 }
 
@@ -59,12 +59,13 @@ export function createHistoryPages(
   }
 
   const unsubscribe = chat.subscribe((state) => {
+    if (!active) return;
+    const failure = state.restoreFailures[active.sessionId];
     if (
-      active &&
-      (state.activeSessionId !== active.sessionId ||
-        !state.buffers[active.sessionId] ||
-        state.restoreFailures[active.sessionId] ||
-        state.buffers[active.sessionId]?.historyPage !== active.base)
+      state.activeSessionId !== active.sessionId ||
+      !state.buffers[active.sessionId] ||
+      (failure && failure.reason !== "timeout") ||
+      state.buffers[active.sessionId]?.historyPage !== active.base
     )
       cancel();
   });
@@ -107,7 +108,10 @@ export function createHistoryPages(
       pageId,
       base,
       fallback,
-      timer: setTimeout(() => cancel(true), RESTORE_DEADLINE_MS),
+      // The restoration driver reports a slow cold open and blocks sends.
+      // Keep just its request identity for a late reply on this socket.
+      // Older reads and staged chunks still expire after silence.
+      timer: base ? setTimeout(() => cancel(true), RESTORE_DEADLINE_MS) : undefined,
     };
     const sent = client.send({
       type: "session_resume",

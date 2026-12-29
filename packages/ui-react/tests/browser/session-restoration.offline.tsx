@@ -1,5 +1,5 @@
 import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -249,4 +249,44 @@ test("390: loading earlier messages keeps a completed image visible and decodabl
   fresh.src = previewUrl;
   await fresh.decode();
   expect(fresh.naturalWidth).toBe(1);
+});
+
+test("390: a late first page clears the visible timeout and releases the composer", async (ctx) => {
+  const s = await scene(ctx, 390, true);
+  const sessionId = "aeaea-circe";
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flushSync(() => s.ui.stores.chat.getState().setActiveSession(sessionId));
+    flushSync(() => vi.advanceTimersByTime(20_000));
+    expect(s.host.querySelector('[data-restoration="failed"]')?.textContent).toContain(
+      "Couldn’t restore this conversation",
+    );
+    vi.advanceTimersByTime(1000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await userEvent.fill(field(s), DRAFT);
+  await trySend(s);
+  expect(chatMessages(s)).toEqual([]);
+  const read = resumes(s).at(-1)!;
+  expect(read.sessionId).toBe(sessionId);
+  s.net.socket()!.deliver({
+    type: "session_history",
+    sessionId,
+    pageId: read.pageId,
+    mode: "replace",
+    totalMessages: HISTORY.length,
+    startIndex: 0,
+    chunkIndex: 0,
+    hasMore: false,
+    messages: HISTORY,
+  });
+  s.net.socket()!.deliver({ type: "status", sessionId, status: "idle" });
+  await expect.poll(() => s.host.textContent).toContain(HISTORY[1]!.content);
+  expect(s.host.querySelector("[data-restoration]")).toBeNull();
+  expect(chatMessages(s)).toEqual([]);
+  expect(field(s).value.trimEnd()).toBe(DRAFT);
+  await trySend(s);
+  await expect.poll(() => chatMessages(s)).toHaveLength(1);
+  expect(chatMessages(s)[0]).toMatchObject({ text: DRAFT, sessionId });
 });
