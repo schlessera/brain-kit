@@ -12,7 +12,7 @@ import {
 import type { CodeChangeReceipt, JournalRecoveryStatus } from "@schlessera/brain-ui-sdk/protocol";
 import type { Logger } from "@opentelemetry/api-logs";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
-import { BRAIN_WORKSPACES_DIR } from "@schlessera/brain-common/internal/worker-areas";
+import { JournalCheckoutTotals } from "./journal-checkout-totals.js";
 import { JournalObservationCounters } from "./journal-observation-counters.js";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type {
@@ -833,7 +833,30 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       await temporary.release();
     }
   }
-  const codeScopeFacts = new Map<string, { paths: Set<string>; sizes: Map<string, number> }>();
+  // Active turns only, like `counters`: every write of a receipt invalidates its checkout here.
+  const checkoutTotals = new Map<string, JournalCheckoutTotals>();
+  function totalsOf(turnId: string): JournalCheckoutTotals {
+    let totals = checkoutTotals.get(turnId);
+    if (!totals) {
+      totals = new JournalCheckoutTotals();
+      checkoutTotals.set(turnId, totals);
+    }
+    if (codeReceiptTablesExist(db))
+      totals.refresh((checkout) =>
+        (
+          db
+            .query(
+              `SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts
+               WHERE turn_id=?1 AND (?2 IS NULL OR checkout=?2) AND ${USABLE_CODE_RECEIPT}`,
+            )
+            .all(turnId, checkout) as { checkout: string; paths: string }[]
+        ).map((row) => ({
+          checkout: row.checkout,
+          paths: (JSON.parse(row.paths) as { path: string }[]).map((item) => item.path),
+        })),
+      );
+    return totals;
+  }
   // The very same typed refusal reaches both the checkout ledger and fail().
   // Bind the exact durable record without putting its message into the summary.
   const finalCheckoutFailures = new WeakMap<ChangingWorktreeCheckpoint, string>();
@@ -889,6 +912,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             checkout,
           ),
         ]);
+        checkoutTotals.get(turnId)?.invalidate(checkout);
       }
     } catch {
       /* The preallocated turn failure slot remains authoritative. */
@@ -995,6 +1019,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             : []),
         ]),
       );
+      checkoutTotals.get(turnId)?.invalidate(checkout);
       const files = new Map(
         inventory.map((item) => [relative ? `${relative}/${item.path}` : item.path, item.bytes]),
       );
@@ -1595,11 +1620,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .get(DISPOSABLE_INDEX_PATHS, INDEX_PUBLICATION_COPY, turnId) as SummaryFacts["counts"])),
     };
     const hasCode = codeReceiptTablesExist(db);
-    const code = hasCode
-      ? (db
-          .query(`SELECT ${CODE_RECEIPT_COUNTS} FROM turn_journal_code_receipts WHERE turn_id=?`)
-          .get(turnId) as SummaryFacts["code"])
-      : { n: 0, damaged: 0 };
+    const code = active.has(turnId)
+      ? // Damage is reported once the turn has ended.
+        { n: totalsOf(turnId).receiptPaths, damaged: 0 }
+      : hasCode
+        ? (db
+            .query(`SELECT ${CODE_RECEIPT_COUNTS} FROM turn_journal_code_receipts WHERE turn_id=?`)
+            .get(turnId) as SummaryFacts["code"])
+        : { n: 0, damaged: 0 };
     const cost = db
       .query("SELECT effective_cost_usd,pricing_estimate FROM activity_run_rollups WHERE run_id=?")
       .get(turnId) as SummaryFacts["cost"];
@@ -2255,10 +2283,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         step?.();
         step = timing?.("observe_facts");
         const facts = { ...advanceCounters(turnId).facts };
-        const code = codeScopeFacts.get(turnId) ?? {
-          paths: new Set<string>(),
-          sizes: new Map<string, number>(),
-        };
+        const code = totalsOf(turnId);
         const covered = [...checkouts.values()].filter(
           (root) => root.turnId === turnId && root.relative,
         );
@@ -2281,30 +2306,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             change.before?.kind === change.after?.kind
           )
             continue;
-          code.paths.add(change.path);
-          if (change.after?.kind === "file")
-            code.sizes.set(
-              change.path,
-              Math.max(code.sizes.get(change.path) ?? 0, change.after.bytes),
-            );
+          code.observe(change.path, change.after?.kind === "file" ? change.after.bytes : undefined);
         }
-        codeScopeFacts.set(turnId, code);
-        facts.observedBytes += [...code.sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
-        const paths = new Set(code.paths);
-        const codeFacts = codeReceiptTablesExist(db)
-          ? (db
-              .query(
-                `SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts WHERE turn_id=? AND ${USABLE_CODE_RECEIPT}`,
-              )
-              .all(turnId) as { checkout: string; paths: string }[])
-          : [];
-        for (const receipt of codeFacts)
-          for (const item of JSON.parse(receipt.paths) as { path: string }[])
-            paths.add(`${receipt.checkout.replace(/\/$/, "")}/${item.path}`);
-        facts.changedPaths += paths.size;
-        facts.workspacePaths += [...paths].filter((path) =>
-          isWithin(BRAIN_WORKSPACES_DIR, path),
-        ).length;
+        facts.observedBytes += code.observedBytes;
+        facts.changedPaths += code.changedPaths;
+        facts.workspacePaths += code.workspacePaths;
         for (const observer of observers)
           observer(turnId, {
             ...(currentHold?.records.get(turnId)?.toolUseId
@@ -2546,6 +2552,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               error instanceof JournalCapacityError ? "journal_capacity" : "journal_unavailable",
             );
             active.delete(turnId);
+            checkoutTotals.delete(turnId);
             for (const [key, root] of checkouts) if (root.turnId === turnId) checkouts.delete(key);
             failedAdmissions.add(turnId);
             try {
@@ -2917,7 +2924,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             const checkpoint = active.get(turnId)?.finalCheckpoint;
             active.delete(turnId);
             counters.delete(turnId);
-            codeScopeFacts.delete(turnId);
+            checkoutTotals.delete(turnId);
             lasting.delete(turnId);
             for (const [key, call] of calls) if (call.turnId === turnId) calls.delete(key);
             let step = [...worktrees.values()].some((root) => root.turnId === turnId)
@@ -3146,6 +3153,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     /** All operation metadata uses the journal's existing physical allocation owner: one accounted write of these statements. */
     async writeOperation(statements: readonly JournalStatement[]): Promise<number[]> {
       const result = await call("operationStatements", [...statements]);
+      // The statements are the caller's own, so any turn's receipts may be among them.
+      for (const totals of checkoutTotals.values()) totals.invalidate();
       for (const row of result.turns) {
         if (row.reset) counters.delete(row.turn_id);
         const turn = active.get(row.turn_id);
