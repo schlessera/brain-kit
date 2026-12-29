@@ -3432,8 +3432,11 @@ closed socket does. A whole command must fit `MAX_CLIENT_FRAME_BYTES`.
 `dispatched` in the save at hand, once the host's first frame arrived. It uses
 the two steps for a host without the capability, a command over the frame
 limit, a conversation a voice call owns, two messages due at once, and one
-whose save already went. An unanswered command is confirmed by its `PUT`, and
-its message is shown as unconfirmed.
+whose save already went. An unanswered save, whether a command or a `PUT`, is
+asked for again by its `PUT`, exactly as it was, before anything else is saved
+or sent from that draft. No verdict is no answer: a closed connection, a 502 or
+a 504, and for the repeat also a 401, 403, 429 or 503. The message of an
+unanswered command is shown as unconfirmed.
 
 <a id="composer-file-attachments-additive-0450-3153"></a>
 

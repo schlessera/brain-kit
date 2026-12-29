@@ -151,11 +151,13 @@ class Wire {
   /** An older host ignores what it does not know in a hello. */
   private asOlderClient(frame: ClientMessage, raw: string | Buffer) {
     if (frame.type !== "client_hello" || !this.lacks.length) return raw;
-    const { bootstrap: _requests, ...hello } = frame;
+    const { bootstrap, ...hello } = frame;
     const capabilities = Object.fromEntries(
       Object.entries(hello.capabilities ?? {}).filter(([name]) => !this.lacks.includes(name)),
     );
-    return JSON.stringify({ ...hello, capabilities });
+    // A host that says it reads the requests in a hello answers them.
+    const requests = this.lacks.includes("helloBootstrap") ? {} : { bootstrap };
+    return JSON.stringify({ ...hello, capabilities, ...requests });
   }
 
   /** The network goes, and stays away until `restore`. */
@@ -710,6 +712,75 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
       expect(starts(text)).toBe(1);
     }, wire);
   }, 120_000);
+
+  /** The host stores the page's next draft save, and no save is answered until this is undone. */
+  async function loseSaves(page: Page) {
+    let stored = 0;
+    const saves = /\/api\/drafts\/[^/]+$/;
+    await page.route(saves, async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      if (stored === 0) stored = (await route.fetch()).status();
+      await route.abort();
+    });
+    return {
+      stored: () => stored,
+      find: () => page.unroute(saves),
+    };
+  }
+
+  test.each([
+    ["in one frame", "after its draft's save", []],
+    ["in two steps", "after its draft's save", ["draftSaveAndSend"]],
+    ["in one frame", "after a reconnect", []],
+    ["in two steps", "after a reconnect", ["draftSaveAndSend"]],
+  ] as const)(
+    "a stored save whose answer was lost, on a host that sends %s: a message sent %s goes once",
+    async (way, when, lacks) => {
+      const wire = new Wire();
+      wire.lacks = lacks;
+      await withDevice(async (a) => {
+        const opening = `Note: Word to Nausicaa ${way} ${when}`;
+        await send(run, a.page, opening);
+        const id = await sessionOf(opening);
+        await agrees(a, id);
+        const saves = await loseSaves(a.page);
+        const text = `Note: Row by night ${way} ${when}`;
+        await composer(a.page).fill(text);
+        await untilCondition(() => saves.stored() !== 0, "the stored save");
+        expect(saves.stored()).toBe(200);
+        if (when === "after a reconnect") {
+          wire.lose();
+          await until(a.page, "!p.connected()");
+          await saves.find();
+          wire.restore();
+          await connected(a.page);
+          await send(run, a.page, text);
+        } else {
+          await send(run, a.page, text);
+          expect(starts(text)).toBe(0);
+          await saves.find();
+        }
+        // The lost save waits out its backoff before it is asked for again.
+        await untilCondition(() => starts(text) > 0, "the message's turn", 30_000);
+        const shown = await agrees(a, id);
+        expect(shown.rows.map((r) => r.content)).toEqual([
+          opening,
+          `Noted: ${opening.slice("Note: ".length)}.`,
+          text,
+          `Noted: ${text.slice("Note: ".length)}.`,
+        ]);
+        expect(shown).toMatchObject({ draft: "", outgoing: [], sends: [] });
+        expect(starts(text)).toBe(1);
+        expect(wire.sends().filter((s) => s.text === text)).toHaveLength(1);
+        const combined = wire.up.filter(
+          (f) => f.type === "draft_save_and_send" && f.message.text === text,
+        );
+        expect(combined).toHaveLength(lacks.length ? 0 : 1);
+        expect((await hostDrafts()).filter((d) => d.sessionId === id)).toEqual([]);
+      }, wire);
+    },
+    120_000,
+  );
 
   describe.each([
     ["in one frame", []],
