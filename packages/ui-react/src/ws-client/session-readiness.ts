@@ -1,4 +1,4 @@
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { BootstrapRequest, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import { restorationOf } from "../stores/chat-state.js";
 import type { ConnectionLog, SessionEvidence } from "../stores/connection-log.js";
@@ -66,6 +66,11 @@ export function createSessionReadiness(
   /** Inside one frame, where a replay can be over before its successor is asked for. */
   let busy = false;
   let sessions = new Map<string, Replays>();
+  /**
+   * The resume this socket's hello carried (#6278). Until the host's first
+   * frame has been handled, asking for the same again sends nothing.
+   */
+  let inHello: { sessionId: string; pageId?: string } | null = null;
   /** The session in view when the socket was lost, until it is ready or left. */
   let lost: { sessionId: string | null } | null = null;
 
@@ -93,8 +98,8 @@ export function createSessionReadiness(
       deps.healing().running(sessionId)
     )
       return "resync";
-    // The replay failed, so nothing says whether a turn runs whose end would
-    // bring another. The healing stays armed for one; it is not waited for.
+    // The replay failed. The healing stays armed for a turn's end, which would
+    // bring another; it is not waited for.
     if (replays?.failed) return "none";
     if (deps.healing().pending(sessionId)) return "resync";
     return replays?.proven ? "ready" : "none";
@@ -191,6 +196,13 @@ export function createSessionReadiness(
     }
   }
 
+  function ask(sessionId: string, pageId?: string): void {
+    const replays = of(sessionId);
+    replays.asked.push({ pageId, announced: false, superseded: false });
+    replays.failed = false;
+    publish();
+  }
+
   const stopLock = root.authLock.state.subscribe(publish);
   const stopChat = root.stores.chat.subscribe((state, before) => {
     if (
@@ -207,20 +219,37 @@ export function createSessionReadiness(
       if (open === connected) return;
       if (open) lost ??= { sessionId: root.stores.chat.getState().activeSessionId };
       reset();
+      if (!connected) inHello = null;
       open = connected;
       publish();
     },
     /** This page closed the connection itself, so nothing is being recovered. */
     ended(): void {
       reset();
+      inHello = null;
       lost = null;
     },
-    /** A `session_resume` for the newest state left on this socket. */
+    /** What the hello of a socket that has just opened asks for. */
+    offered(requests: readonly BootstrapRequest[] = []): void {
+      inHello = requests.find((one) => one.type === "session_resume") ?? null;
+    },
+    /** A `session_resume` for the newest state left on this socket, or was in its hello. */
     asked(sessionId: string, pageId?: string): void {
-      const replays = of(sessionId);
-      replays.asked.push({ pageId, announced: false, superseded: false });
-      replays.failed = false;
-      publish();
+      const { asked } = of(sessionId);
+      const same =
+        !heard && inHello?.sessionId === sessionId && inHello.pageId === pageId
+          ? asked.some((one) => one.pageId === pageId)
+          : false;
+      if (!same) ask(sessionId, pageId);
+    },
+    /**
+     * The reply to a resume could not be used, and the whole history was asked
+     * for instead (#6277). At most the status that ends that reply still comes.
+     */
+    askedWhole(sessionId: string): void {
+      const refused = of(sessionId).asked.find((one) => one.announced && !one.superseded);
+      if (refused) refused.superseded = true;
+      ask(sessionId);
     },
     superseded(sessionId: string, pageId: string): void {
       const asked = sessions.get(sessionId)?.asked.find((one) => one.pageId === pageId);

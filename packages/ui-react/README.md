@@ -301,7 +301,6 @@ transcript remains reviewable if the browser removes its audio. Acceptance stays
 device-local even when host draft autosave is available; a subsequent user edit
 or explicit Send resumes the ordinary draft workflow.
 
-
 A root created with `localCapture: { sink }` also records without the host.
 While the host is unreachable the mic becomes "Record on this device": a tap
 opens the microphone and records with MediaRecorder into the sink, chunk by
@@ -476,15 +475,15 @@ no `import.meta.env`, no bundler globals — so the package works the same under
 Vite, webpack, Next.js or a plain bundle. The shell reads whatever it likes and
 passes values in.
 
-| Field | Default | What it does |
-| --- | --- | --- |
-| `appName` | `"Brain UI"` | Product name on the login screen and connection status |
-| `assistantName` | `"Brain"` | Name the assistant speaks as in the transcript |
-| `shareTitle` | `"Shared from Brain"` | Default title for shared artifacts |
-| `composerPlaceholder` | `"Ask your brain anything..."` | Composer placeholder |
-| `backendUrl` | `""` (same-origin) | Origin of the API/WebSocket backend, for a split topology |
-| `devTools` | `false` | Install the `window.__chatStore` / `window.__graphStore` fixture-injection handles |
-| `pdfWorkerUrl` | `""` (main thread) | URL of pdf.js's worker script, for the file viewer's PDF preview |
+| Field                 | Default                        | What it does                                                                       |
+| --------------------- | ------------------------------ | ---------------------------------------------------------------------------------- |
+| `appName`             | `"Brain UI"`                   | Product name on the login screen and connection status                             |
+| `assistantName`       | `"Brain"`                      | Name the assistant speaks as in the transcript                                     |
+| `shareTitle`          | `"Shared from Brain"`          | Default title for shared artifacts                                                 |
+| `composerPlaceholder` | `"Ask your brain anything..."` | Composer placeholder                                                               |
+| `backendUrl`          | `""` (same-origin)             | Origin of the API/WebSocket backend, for a split topology                          |
+| `devTools`            | `false`                        | Install the `window.__chatStore` / `window.__graphStore` fixture-injection handles |
+| `pdfWorkerUrl`        | `""` (main thread)             | URL of pdf.js's worker script, for the file viewer's PDF preview                   |
 
 Same-origin is the default topology: the server serves the built client and the
 API/WS from one origin, so nothing needs configuring. Set `backendUrl` only when
@@ -552,7 +551,9 @@ preference to paint correctly on the very first frame adds one inline line to
 its HTML before the stylesheet:
 
 ```html
-<script>document.documentElement.dataset.theme = localStorage.getItem("brain-theme") || "dark";</script>
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("brain-theme") || "dark";
+</script>
 ```
 
 The app types no colour of its own. Every utility colour `theme.css`
@@ -625,13 +626,13 @@ its stored receipt and Done notes remain unchanged.
 The exported store hooks are what a shell reads and calls, typed against a
 minimal view of each store rather than its full state:
 
-| Hook | View | Fields |
-| --- | --- | --- |
-| `useChatStore` | `ChatShellState` | `buffers`, `draft`, `activeSessionId` (what `activeChat` and `anyStreaming` read) |
+| Hook            | View              | Fields                                                                                                                       |
+| --------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `useChatStore`  | `ChatShellState`  | `buffers`, `draft`, `activeSessionId` (what `activeChat` and `anyStreaming` read)                                            |
 | `useVoiceStore` | `VoiceShellState` | `mode`, `connecting`, `draining`, `reviewText` (dictated words not yet in a draft; a mounted composer moves them in at once) |
-| `useShareStore` | `ShareShellState` | `queue`, `busy` (what `hasPendingShare` reads) |
-| `useUIStore` | `UIShellState` | `activeView`, `setActiveView`, `setFilePanelOpen` |
-| `useFileStore` | `FileShellState` | `openFile`, `openDir` |
+| `useShareStore` | `ShareShellState` | `queue`, `busy` (what `hasPendingShare` reads)                                                                               |
+| `useUIStore`    | `UIShellState`    | `activeView`, `setActiveView`, `setFilePanelOpen`                                                                            |
+| `useFileStore`  | `FileShellState`  | `openFile`, `openDir`                                                                                                        |
 
 Each hook is a `ShellStoreHook<View>`: call it with a selector inside React,
 or use its `getState()` and `subscribe()` statics outside React, for example
@@ -640,10 +641,14 @@ in a service-worker reload guard:
 ```ts
 const isBusy = () => {
   const voice = useVoiceStore.getState();
-  return anyStreaming(useChatStore.getState())
-    || voice.mode !== "idle" || voice.connecting || voice.draining
-    || hasPendingShare(useShareStore.getState())
-    || hasUnsentText();
+  return (
+    anyStreaming(useChatStore.getState()) ||
+    voice.mode !== "idle" ||
+    voice.connecting ||
+    voice.draining ||
+    hasPendingShare(useShareStore.getState()) ||
+    hasUnsentText()
+  );
 };
 ```
 
@@ -770,7 +775,6 @@ accessible equivalent; accepted local file paths open the current root's
 viewer. Replay and static exports retain all nodes and edges, with no file
 controls in static output and no lookup needed to draw a graph.
 
-
 Markdown fences compose the kit `CodeBlock` with a permanent 44px head Copy
 control. Copy uses source text rather than linkified DOM text. The lazy
 highlighter soft-fails to the same plain source; its chat-only token theme
@@ -779,7 +783,6 @@ wrap for narrow transcripts, and exports retain the original fence content.
 The Storybook `Conversation/Code fence theme` preview uses the actual consumer
 renderer and shipped CSS within an isolated shadow root.
 
-
 Retained Activity run details draw `LaneChart` from recorded child intervals
 on one shared elapsed-time axis. A valid approval boundary alone creates
 hatching, and only spans still recorded as active in an active run get an open
@@ -787,7 +790,6 @@ tail. Completed spans require a recorded end; invalid or missing timestamps
 are disclosed. A complete textual interval list preserves names and outcomes,
 and the existing expandable trace remains available. No model-authored runtime
 state or timing telemetry is introduced.
-
 
 Activity run detail uses `AgentOrbit` for two or more retained subagents.
 Recorded types, pending approvals and terminal outcomes determine its state

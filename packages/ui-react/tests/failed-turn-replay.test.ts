@@ -1,0 +1,358 @@
+/**
+ * A failed turn that only this page has, over a history that arrives in part
+ * (#577, #6277): the page places it against the host's whole history, so it
+ * ends as it does over a full replay. The host half is the real
+ * `sendSessionHistory`; the socket is a double.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  INCREMENTAL_HISTORY_CAPABILITY,
+  PROTOCOL_REV,
+  type ClientSessionResume,
+  type SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { until } from "../../../tests/helpers/until.js";
+import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { connectionLogOf } from "../src/ws-client/connection-log.js";
+
+const VOYAGE = "odysseus-voyage";
+type Resume = ClientSessionResume & { type: string };
+
+class Socket {
+  static last: Socket;
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror = null;
+  sent: string[] = [];
+  constructor() {
+    Socket.last = this;
+  }
+  send(raw: string) {
+    this.sent.push(raw);
+  }
+  close() {
+    this.readyState = 3;
+  }
+  deliver(...frames: unknown[]) {
+    for (const frame of frames) this.raw(JSON.stringify(frame));
+  }
+  raw(data: string) {
+    this.onmessage?.({ data } as MessageEvent);
+  }
+  resumes() {
+    return this.sent
+      .map((raw) => JSON.parse(raw) as Resume)
+      .filter((frame) => frame.type === "session_resume" && frame.sessionId === VOYAGE);
+  }
+}
+
+const realSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+const roots: BrainUiRoot[] = [];
+let older = false;
+afterEach(() => {
+  try {
+    for (const root of roots.splice(0)) root.dispose();
+  } finally {
+    if (realSocket) Object.defineProperty(globalThis, "WebSocket", realSocket);
+    else delete (globalThis as { WebSocket?: unknown }).WebSocket;
+  }
+});
+
+const row = (
+  role: "user" | "assistant",
+  content: string,
+  turnId?: string,
+): SessionHistoryMessage => ({ role, content, toolCalls: [], ...(turnId ? { turnId } : {}) });
+const LOG = [
+  row("user", "Where are we bound?", "t1"),
+  row("assistant", "Ithaca.", "t1"),
+  row("user", "And the Sirens?", "t2"),
+  row("assistant", "Wax for the crew.", "t2"),
+];
+const ASK = "Set sail for Scylla";
+const theirs = (answer = "She is near.", turnId = "their-turn") => [
+  row("user", ASK, turnId),
+  row("assistant", answer, turnId),
+];
+const LATER = [row("user", "And the tide?", "t9"), row("assistant", "It turns.", "t9")];
+/** Long enough that the host sends it in chunks. */
+const LONG = Array.from({ length: 20 }, (_, i) => [
+  row("user", `Watch ${i}`, `watch-${i}`),
+  row("assistant", `${i} ${"oar ".repeat(12_000)}`, `watch-${i}`),
+]).flat();
+
+const idle = { type: "status", status: "idle", sessionId: VOYAGE, detail: "Session loaded" };
+const thinking = (turnId: string) => ({
+  type: "status",
+  status: "thinking",
+  sessionId: VOYAGE,
+  detail: "Session in progress",
+  turnId,
+});
+const info = { type: "session_info", sessionId: VOYAGE, isNew: false };
+
+function opened(incremental: boolean): Socket {
+  const socket = Socket.last;
+  socket.readyState = 1;
+  socket.onopen?.();
+  socket.deliver({
+    type: "server_hello",
+    protocolRev: PROTOCOL_REV,
+    capabilities: incremental ? { [INCREMENTAL_HISTORY_CAPABILITY]: true } : {},
+    principalKey: "odysseus",
+  });
+  return socket;
+}
+/** The host's history frames for the socket's newest resume; an older host does not know the proof in it. */
+function reply(socket: Socket, rows: SessionHistoryMessage[]): string[] {
+  const asked = socket.resumes().at(-1)!;
+  const raw: string[] = [];
+  sendSessionHistory(
+    { send: (data: string) => void raw.push(data) } as never,
+    VOYAGE,
+    rows,
+    undefined,
+    undefined,
+    undefined,
+    null,
+    { resume: older ? undefined : asked },
+  );
+  return raw;
+}
+function respond(socket: Socket, rows: SessionHistoryMessage[], status: object = idle) {
+  const raw = reply(socket, rows);
+  socket.deliver(info);
+  for (const data of raw) socket.raw(data);
+  socket.deliver(status);
+  return raw.map((data) => JSON.parse(data) as { incremental?: true; unchanged?: true });
+}
+
+/** The voyage in view on a host that sends only what is missing, or on one that cannot. */
+async function sailing(incremental: boolean) {
+  older = !incremental;
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  const root = createBrainUiRoot({
+    storage: null,
+    config: { backendUrl: "https://ithaca-harbour.example" },
+  });
+  roots.push(root);
+  root.connection.connect();
+  const socket = opened(incremental);
+  const chat = () => root.stores.chat.getState();
+  chat().setActiveSession(VOYAGE);
+  respond(socket, LOG);
+  const reconnect = async () => {
+    // The proof of what is held comes from an asynchronous digest.
+    await Bun.sleep(5);
+    const old = Socket.last;
+    old.readyState = 3;
+    old.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+    root.connection.reconnectNow();
+    return opened(incremental);
+  };
+  /** The reader sends the message; the host's turn fails after `partial`. */
+  const send = (partial = "") => {
+    chat().addUserMessage(VOYAGE, ASK);
+    chat().startAssistantMessage(VOYAGE);
+    if (partial) chat().appendText(VOYAGE, partial);
+  };
+  const fail = (turnId = "my-turn") =>
+    Socket.last.deliver({
+      type: "error",
+      code: "WORKER_HOST_UNAVAILABLE",
+      message: "No crew",
+      sessionId: VOYAGE,
+      turnId,
+    });
+  const drawn = () =>
+    chat().buffers[VOYAGE]!.messages.map((m): Shown => [
+      m.content.slice(0, 40),
+      m.failure?.message,
+    ]);
+  const now = () => connectionLogOf(root).store.getState().live.session;
+  return { root, socket, reconnect, send, fail, drawn, now };
+}
+
+type Shown = [content: string, failure: string | undefined];
+const shown = (rows: SessionHistoryMessage[]): Shown[] =>
+  rows.map((r) => [r.content.slice(0, 40), undefined]);
+const failed = (partial = ""): Shown[] => [
+  [ASK, undefined],
+  [partial, "No crew"],
+];
+
+describe("a failed turn of this page alone", () => {
+  /** What the host holds at the reconnect, and what the page then shows. */
+  const cases: Array<{
+    name: string;
+    rows: SessionHistoryMessage[];
+    status?: object;
+    expected: (partial: string) => Shown[];
+  }> = [
+    {
+      name: "a history without new rows",
+      rows: LOG,
+      expected: (partial) => [...shown(LOG), ...failed(partial)],
+    },
+    {
+      name: "the same words under another client's turn",
+      rows: [...LOG, ...theirs()],
+      expected: (partial) => [...shown(LOG), ...failed(partial), ...shown(theirs())],
+    },
+    {
+      name: "the same words of another client, twice",
+      rows: [...LOG, ...theirs(), ...theirs("She has six heads.", "their-second")],
+      expected: (partial) => [
+        ...shown(LOG),
+        ...failed(partial),
+        ...shown([...theirs(), ...theirs("She has six heads.")]),
+      ],
+    },
+    {
+      name: "another client's turn that runs, its answer still without a name",
+      rows: [...LOG, row("user", ASK), row("assistant", "She is")],
+      status: thinking("their-turn"),
+      expected: (partial) => [
+        ...shown(LOG),
+        ...failed(partial),
+        [ASK, undefined],
+        ["She is", undefined],
+      ],
+    },
+    {
+      name: "many rows in chunks, with the same words in the last one",
+      rows: [...LOG, ...LONG, ...theirs()],
+      expected: (partial) => [...shown(LOG), ...failed(partial), ...shown([...LONG, ...theirs()])],
+    },
+  ];
+  for (const partial of ["", "The oars"])
+    for (const { name, rows, status, expected } of cases)
+      for (const incremental of [true, false])
+        test(`stays over ${name} (${partial || "no answer"}, ${incremental ? "only what is missing" : "whole"})`, async () => {
+          const page = await sailing(incremental);
+          page.send(partial);
+          page.fail();
+          const next = await page.reconnect();
+          const frames = respond(next, rows, status);
+          const part = rows === LOG ? frames[0]!.unchanged : frames[0]!.incremental;
+          expect(part).toBe(incremental || undefined);
+          if (rows.length > 20) expect(frames.length).toBeGreaterThan(2);
+          expect(page.drawn()).toEqual(expected(partial));
+          expect(next.sent.join(), "nothing is sent again").not.toContain("Scylla");
+          // Over another drop too: what is held is the host's rows, never the page's.
+          respond(await page.reconnect(), rows, status);
+          expect(page.drawn()).toEqual(expected(partial));
+        });
+
+  test("is not mixed up by its own stored turn of the same name", async () => {
+    for (const incremental of [true, false]) {
+      const page = await sailing(incremental);
+      page.send("The oars");
+      page.fail();
+      const mine = [row("user", ASK, "my-turn"), row("assistant", "The oars bite.", "my-turn")];
+      respond(await page.reconnect(), [...LOG, ...mine, ...theirs()]);
+      expect(page.drawn()).toEqual([
+        ...shown(LOG),
+        [ASK, undefined],
+        ["The oars bite.", "No crew"],
+        ...shown(theirs()),
+      ]);
+    }
+  });
+
+  test("ends the same when a partial reply is refused and the whole history follows", async () => {
+    const rows = [...LOG, ...theirs()];
+    const page = await sailing(true);
+    page.send("The oars");
+    page.fail();
+    const kept = page.drawn();
+    const next = await page.reconnect();
+    const [good] = reply(next, rows);
+    next.deliver(info, { ...JSON.parse(good!), startIndex: 3 });
+    expect(page.drawn(), "a reply that cannot be placed is not shown").toEqual(kept);
+    next.deliver(idle);
+    expect([page.now(), next.resumes().length]).toEqual(["resync", 2]);
+    respond(next, rows);
+    expect(page.drawn()).toEqual([...shown(LOG), ...failed("The oars"), ...shown(theirs())]);
+    expect(page.now()).toBe("ready");
+  });
+
+  test("ends the same when a reply's digest does not come out", async () => {
+    const rows = [...LOG, ...theirs()];
+    const page = await sailing(true);
+    page.send("The oars");
+    page.fail();
+    const next = await page.reconnect();
+    const [good] = reply(next, rows);
+    next.deliver(info, { ...JSON.parse(good!), headDigest: "0".repeat(64) }, idle);
+    await until(() => next.resumes().length === 2, "the whole history to be asked for");
+    expect(page.now()).toBe("resync");
+    respond(next, rows);
+    expect(page.drawn()).toEqual([...shown(LOG), ...failed("The oars"), ...shown(theirs())]);
+    expect(page.now()).toBe("ready");
+  });
+
+  for (const lost of ["cut short by its status", "lost with its socket"])
+    test(`ends the same when a reply is ${lost}`, async () => {
+      const rows = [...LOG, ...LONG, ...theirs()];
+      const page = await sailing(true);
+      page.send("The oars");
+      page.fail();
+      let next = await page.reconnect();
+      const chunks = reply(next, rows);
+      expect(chunks.length).toBeGreaterThan(2);
+      next.deliver(info);
+      next.raw(chunks[0]!);
+      expect(page.now()).toBe("resync");
+      if (lost.startsWith("cut")) next.deliver(idle);
+      else next = await page.reconnect();
+      expect(page.now()).toBe("resync");
+      respond(next, rows);
+      expect(page.drawn()).toEqual([
+        ...shown(LOG),
+        ...failed("The oars"),
+        ...shown([...LONG, ...theirs()]),
+      ]);
+      expect(page.now()).toBe("ready");
+    });
+
+  test("ends the same when the host's own snapshot overlaps the partial reply", async () => {
+    const rows = [...LOG, ...theirs()];
+    const page = await sailing(true);
+    page.send("The oars");
+    page.fail();
+    const next = await page.reconnect();
+    next.deliver({ ...info, turnId: "their-turn" }, info);
+    next.deliver({ type: "session_history", sessionId: VOYAGE, messages: rows }, idle);
+    expect(page.now()).toBe("resync");
+    for (const data of reply(next, rows)) next.raw(data);
+    next.deliver(idle);
+    expect(page.drawn()).toEqual([...shown(LOG), ...failed("The oars"), ...shown(theirs())]);
+    expect(page.now()).toBe("ready");
+  });
+
+  for (const incremental of [true, false])
+    test(`that failed after the page had come back to it stays (${incremental ? "only what is missing" : "whole"})`, async () => {
+      const page = await sailing(incremental);
+      page.send("The oars");
+      // Dropped with the outcome unknown; the host still runs it and has stored nothing.
+      const next = await page.reconnect();
+      respond(next, LOG, thinking("my-turn"));
+      expect(page.drawn()).toEqual([...shown(LOG), [ASK, undefined], ["The oars", undefined]]);
+      page.fail();
+      // The error asks for what is left, and another client's turn has ended meanwhile.
+      expect(next.resumes()).toHaveLength(2);
+      respond(next, [...LOG, ...theirs()]);
+      expect(page.drawn()).toEqual([...shown(LOG), ...failed("The oars"), ...shown(theirs())]);
+      expect(page.now()).toBe("ready");
+      respond(await page.reconnect(), [...LOG, ...theirs(), ...LATER]);
+      expect(page.drawn()).toEqual([
+        ...shown(LOG),
+        ...failed("The oars"),
+        ...shown([...theirs(), ...LATER]),
+      ]);
+    });
+});

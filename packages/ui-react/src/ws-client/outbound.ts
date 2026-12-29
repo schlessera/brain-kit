@@ -1,10 +1,26 @@
-import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  DRAFT_SAVE_AND_SEND_CAPABILITY,
+  type ClientMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { MAX_CLIENT_FRAME_BYTES } from "@schlessera/brain-ui-sdk/schemas";
 import { localExchangesForDraft, restorationOf } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
 import type { RestorationDriver } from "./restoration.js";
 
 interface OutboundSocket {
   send(message: ClientMessage): boolean;
+  readonly capabilities?: Readonly<Record<string, boolean>>;
+}
+
+/** The most bytes a combined send may take as one frame, its image frames counted without encoding them. */
+function fits(message: Extract<ClientMessage, { type: "draft_save_and_send" }>): boolean {
+  let images = 0;
+  const attachments = message.message.attachments?.map((frame) => {
+    images += frame.data.length;
+    return { ...frame, data: "" };
+  });
+  const rest = { ...message, message: { ...message.message, attachments } };
+  return images + new TextEncoder().encode(JSON.stringify(rest)).length <= MAX_CLIENT_FRAME_BYTES;
 }
 
 interface OutboundDeps {
@@ -14,6 +30,7 @@ interface OutboundDeps {
   historyOwnerFor: (sessionId: string) => string | undefined;
   /** Read a voice-owned session's dialogue instead of its transcript. */
   loadDialogue: (sessionId: string) => void;
+  /** Asks for a page (#6706), or for the whole history past what is held here (#6277). */
   resumeHistory?: (msg: Extract<ClientMessage, { type: "session_resume" }>) => boolean;
   restoration: Pick<RestorationDriver, "resume">;
 }
@@ -33,6 +50,7 @@ export function createOutbound(
     if (root.authLock.state.getState().phase !== "active") return false;
     const socket = deps.socket();
     if (!socket) return false;
+    const combined = msg.type === "draft_save_and_send" ? msg.message : null;
     if (msg.type === "chat_message" && root.stores.connection.getState().awaitingFirstFrame)
       return false;
     if (root.stores.connection.getState().wsStatus !== "connected") return false;
@@ -41,8 +59,23 @@ export function createOutbound(
     const into =
       msg.type === "chat_message" || msg.type === "local_exchange" || msg.type === "retry_turn"
         ? msg.sessionId
-        : undefined;
+        : combined?.sessionId;
     if (into && restorationOf(root.stores.chat.getState())?.sessionId === into) return false;
+    // One Send in one frame (#6281), or nothing sent: the caller then saves and sends in two steps.
+    if (msg.type === "draft_save_and_send") {
+      if (socket.capabilities?.[DRAFT_SAVE_AND_SEND_CAPABILITY] !== true) return false;
+      if (msg.message.sessionId && deps.historyOwnerFor(msg.message.sessionId)) return false;
+      const exchanges = msg.message.sessionId
+        ? []
+        : localExchangesForDraft(root.stores.chat.getState());
+      const whole = exchanges.length
+        ? { ...msg, message: { ...msg.message, localExchanges: exchanges } }
+        : msg;
+      if (!fits(whole) || !socket.send(whole)) return false;
+      const chat = root.stores.chat.getState();
+      for (const exchange of exchanges) chat.markLocalExchange(exchange.id, "pending");
+      return true;
+    }
     if (msg.type === "chat_message" && msg.sessionId && deps.historyOwnerFor(msg.sessionId))
       msg = { ...msg, historyOwnerId: deps.historyOwnerFor(msg.sessionId), sessionId: undefined };
     if (msg.type === "session_resume" && deps.historyOwnerFor(msg.sessionId)) {

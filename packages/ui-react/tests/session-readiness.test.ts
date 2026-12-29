@@ -772,3 +772,109 @@ test("a lock ends the session's readiness and the recovery it was in", async () 
   root.authLock.dropContext();
   expect([now(), recovery()]).toEqual(["none", "interrupted"]);
 });
+
+describe("a resume in the connection's hello (#6278)", () => {
+  const login = { principalKey: "odysseus" };
+  const greets = {
+    type: "server_hello",
+    protocolRev: PROTOCOL_REV,
+    capabilities: { helloBootstrap: true, [HISTORY_PAGING_CAPABILITY]: true },
+    ...login,
+  };
+  /** Back on a host whose hello answers this page's requests; `meanwhile` runs before it greets. */
+  function returning(meanwhile: (root: BrainUiRoot) => void = () => {}) {
+    const page = ready();
+    page.socket.deliver(greets);
+    page.socket.drop();
+    page.root.connection.reconnectNow();
+    const socket = Socket.instances.at(-1)!;
+    socket.readyState = 1;
+    socket.onopen?.();
+    const hello = JSON.parse(socket.sent[0]!) as { bootstrap?: { requests: ClientMessage[] } };
+    meanwhile(page.root);
+    socket.deliver(greets);
+    const inHello = hello.bootstrap!.requests.flatMap((one) =>
+      one.type === "session_resume" ? [one] : [],
+    );
+    return { ...page, socket, inHello };
+  }
+
+  test("is one read, answered once", () => {
+    const { socket, inHello, now, recovery } = returning();
+    expect([inHello.length, socket.resumes().length]).toEqual([1, 0]);
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("a chat left and opened again before the greeting still waits for that one read", () => {
+    const { socket, now } = returning((root) => {
+      const { setActiveSession } = root.stores.chat.getState();
+      setActiveSession(null);
+      setActiveSession(VOYAGE);
+      root.connection.send({ type: "session_resume", sessionId: VOYAGE });
+    });
+    expect(socket.resumes()).toHaveLength(0);
+    expect(now()).toBe("resync");
+    socket.deliver(info(), history(), loaded);
+    expect(now()).toBe("ready");
+  });
+
+  test("a read asked for once the host has greeted is another one", () => {
+    const { root, socket, now } = returning();
+    root.connection.send({ type: "session_resume", sessionId: VOYAGE });
+    expect(socket.resumes()).toHaveLength(1);
+    socket.deliver(info(), history(), loaded);
+    expect(now(), "one of two").toBe("resync");
+    socket.deliver(info(), history(), loaded);
+    expect(now()).toBe("ready");
+  });
+
+  test("the running turn's name without a history of its own does not end the read", () => {
+    const { socket, now, recovery } = returning();
+    // Asked to send no history of its own, the host only names the turn that runs.
+    socket.deliver(snapshot, running);
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+    socket.deliver(info(), history(), running);
+    expect(now(), "the turn still runs").toBe("resync");
+    socket.deliver(result);
+    expect(socket.resumes()).toHaveLength(1);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("an opening page asked for in the hello is waited for", () => {
+    const page = ready();
+    page.socket.deliver(greets);
+    page.socket.drop();
+    page.root.stores.chat.getState().setActiveSession(LOOM);
+    page.root.connection.reconnectNow();
+    const socket = Socket.instances.at(-1)!;
+    socket.readyState = 1;
+    socket.onopen?.();
+    const { bootstrap } = JSON.parse(socket.sent[0]!);
+    const { pageId } = bootstrap.requests[0];
+    expect(pageId).toBeString();
+    socket.deliver(greets);
+    expect(page.now()).toBe("resync");
+    const opening = { pageId, mode: "replace", startIndex: 0, totalMessages: 2, hasMore: false };
+    socket.deliver(info(LOOM), history(LOOM, { ...opening, chunkIndex: 0 }));
+    expect(page.now()).toBe("resync");
+    socket.deliver(status("idle", LOOM));
+    expect(page.now()).toBe("ready");
+  });
+});
+
+test("a chat missed while the socket was gone is ready once it was opened and read", async () => {
+  const { root, reconnect, now } = ready();
+  root.stores.chat.getState().setMessages(LOOM, []);
+  const socket = reconnect();
+  socket.deliver(info(), history(), loaded);
+  expect(now()).toBe("ready");
+  root.stores.chat.getState().setActiveSession(LOOM);
+  await Promise.resolve();
+  expect(socket.resumes().map((one) => one.sessionId)).toEqual([VOYAGE, LOOM]);
+  expect(now()).toBe("resync");
+  socket.deliver(info(LOOM), history(LOOM), { ...loaded, sessionId: LOOM });
+  expect(now()).toBe("ready");
+});

@@ -63,7 +63,12 @@ const originalSendDescriptor = Object.getOwnPropertyDescriptor(ObservedSocket.pr
 if (observePreparation) Object.defineProperty(ObservedSocket.prototype, "send", { configurable: true, writable: true,
   value: function(this: WebSocket, ...args: Parameters<typeof originalSend>) {
     const result = Reflect.apply(originalSend, this, args);
-    try { recordPreparation(socketIds.get(this) ?? 0, "sent", JSON.parse(String(args[0]))); }
+    try {
+      const frame = JSON.parse(String(args[0]));
+      // A hello's requests are answered like frames of their own (#6278).
+      for (const each of [frame, ...(frame.bootstrap?.requests ?? [])])
+        recordPreparation(socketIds.get(this) ?? 0, "sent", each);
+    }
     catch { observationErrors++; }
     return result;
   } });

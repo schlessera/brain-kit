@@ -471,7 +471,13 @@ a.bk-plink:focus-visible {
 .brain-prose hr {
   border: none;
   height: 1px;
-  background: linear-gradient(to right, transparent, var(--bk-color-edge) 20%, var(--bk-color-edge) 80%, transparent);
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--bk-color-edge) 20%,
+    var(--bk-color-edge) 80%,
+    transparent
+  );
   margin: 1.5rem 0;
 }
 
@@ -497,7 +503,9 @@ a.bk-plink:focus-visible {
 }
 @media (prefers-reduced-motion: no-preference) {
   .brain-file-link {
-    transition: color 0.15s, background-color 0.15s;
+    transition:
+      color 0.15s,
+      background-color 0.15s;
   }
 }
 .brain-file-link:hover {
@@ -801,21 +809,40 @@ a.bk-plink:focus-visible {
 
 /* #1142: the kit owns the code shell; highlighted bodies are a deliberate
  * exception to decision-only colour. Only chat code bodies receive this theme. */
-[data-chat-code] pre { border: 0; border-radius: 0; }
+[data-chat-code] pre {
+  border: 0;
+  border-radius: 0;
+}
 [data-chat-code] pre .hljs-keyword,
-[data-chat-code] pre .hljs-selector-tag { color: var(--bk-purple-ink); }
+[data-chat-code] pre .hljs-selector-tag {
+  color: var(--bk-purple-ink);
+}
 [data-chat-code] pre .hljs-string,
 [data-chat-code] pre .hljs-regexp,
-[data-chat-code] pre .hljs-addition { color: var(--bk-teal-ink); }
+[data-chat-code] pre .hljs-addition {
+  color: var(--bk-teal-ink);
+}
 [data-chat-code] pre .hljs-number,
-[data-chat-code] pre .hljs-literal { color: var(--bk-gold-ink); }
+[data-chat-code] pre .hljs-literal {
+  color: var(--bk-gold-ink);
+}
 [data-chat-code] pre .hljs-title,
-[data-chat-code] pre .hljs-section { color: var(--bk-blue-ink); }
+[data-chat-code] pre .hljs-section {
+  color: var(--bk-blue-ink);
+}
 [data-chat-code] pre .hljs-comment,
-[data-chat-code] pre .hljs-quote { color: var(--bk-color-ink-mute); font-style: italic; }
-[data-chat-code] pre .hljs-deletion { color: var(--bk-red-ink); }
+[data-chat-code] pre .hljs-quote {
+  color: var(--bk-color-ink-mute);
+  font-style: italic;
+}
+[data-chat-code] pre .hljs-deletion {
+  color: var(--bk-red-ink);
+}
 
-[data-local-work-dialog] [role="checkbox"] { min-height: 44px; min-width: 44px; }
+[data-local-work-dialog] [role="checkbox"] {
+  min-height: 44px;
+  min-width: 44px;
+}
 
 /* App panels assemble full-height content; their children own content gutters.
  * The palette's kit box likewise owns its padding (D54 preserves its pixels). */
@@ -826,14 +853,23 @@ a.bk-plink:focus-visible {
   flex-direction: column;
   overflow: hidden;
 }
-.bk-overlay[data-palette] .bk-overlay-body { padding: 0; }
+.bk-overlay[data-palette] .bk-overlay-body {
+  padding: 0;
+}
 /* It only holds the keyboard until the palette's chunk has loaded (#6599). Nothing of it is
  * visible, so every click is one outside it and reaches the scrim. */
-.bk-overlay[data-palette-held] { opacity: 0; }
-.bk-overlay[data-palette-held] .bk-overlay-surface { pointer-events: none; }
+.bk-overlay[data-palette-held] {
+  opacity: 0;
+}
+.bk-overlay[data-palette-held] .bk-overlay-surface {
+  pointer-events: none;
+}
 
 /* An img SVG receives the host's color scheme, but never its print media.
  * Match the app theme selector so explicit dark wins only on screen. */
 @media print {
-  :root, :root[data-theme] { color-scheme: light; }
+  :root,
+  :root[data-theme] {
+    color-scheme: light;
+  }
 }

@@ -31,15 +31,22 @@ import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.
  * A request re-sent after a cold resume can precede its tool's page. Until
  * then addExchange draws it on the last answer, or in a shell. Older reads
  * have no following request replay, so move that card (including any
- * intervening receipt or dismissal) onto the tool. A reconnect learns only
- * the binding and leaves it to the host to say which questions still await
- * answers.
+ * intervening receipt or dismissal) onto the tool. A reconnect can also bring
+ * the tool of a question drawn on a running turn's empty answer. Otherwise it
+ * learns only the binding. The host still says which questions await answers.
  */
 function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: SessionChat) {
   let slot = page?.askUser ?? null;
   const known = new Map<string, AskUserExchange>();
-  for (const m of previous)
-    for (const e of m.askUserExchanges ?? []) if (e.turnId) known.set(e.requestId, e);
+  // Drawn on a row that does not hold its tool yet, such as a running turn's empty answer.
+  const loose = new Set<AskUserExchange>();
+  for (const m of previous) {
+    for (const e of m.askUserExchanges ?? []) {
+      if (!e.turnId) continue;
+      known.set(e.requestId, e);
+      if (!m.toolCalls.some((t) => t.id === e.requestId)) loose.add(e);
+    }
+  }
   if (page?.askUser && !known.has(page.askUser.requestId))
     known.set(page.askUser.requestId, page.askUser);
   if (!known.size) return slot;
@@ -62,7 +69,10 @@ function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: Sess
       if (binding && live.turnId && binding !== live.turnId) return saved;
       known.delete(saved.requestId);
       const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
-      const card = page && !isSettledExchange(saved) ? live : bound;
+      // Moving onto its tool remounts the card, and its exchange owns the
+      // unsent answer. A saved outcome or deferral still wins.
+      const moving = loose.has(live) && !saved.terminal;
+      const card = (page || moving) && !isSettledExchange(saved) ? live : bound;
       if (slot?.requestId === live.requestId && slot.turnId === live.turnId) slot = card;
       return card;
     });

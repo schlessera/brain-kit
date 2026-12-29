@@ -398,6 +398,19 @@ function errors(page: Page) {
   return (code: string) =>
     until(() => seen.has(code), `${code}, not only ${[...seen].join()}`, 20_000);
 }
+/**
+ * From the next page load, the host does not learn that this page resumes its chat itself. As one
+ * from before #6278, it then sends the history of the running turn unasked, beside the page's own.
+ */
+const beforeExplicitResume = (page: Page) =>
+  page.addInitScript(() => {
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(String(url).replace(/[?&]explicitResume=1$/, ""), protocols);
+      }
+    };
+  });
 /** The page loses its socket, and another client starts a turn before it is back. */
 async function turnDuringOutage(page: Page, run: (from: number) => Promise<void>) {
   await openWind(page);
@@ -498,8 +511,7 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
       const before = replays;
       cut();
       await event(page, "open", from);
-      // The host's own snapshot of the running turn, and the page's reattach.
-      await until(() => replays >= before + 2, "the reattach's replay", 20_000);
+      await until(() => replays > before, "the reattach's replay", 20_000);
       await page.getByText("The wind turns.").waitFor();
       const release = hold();
       try {
@@ -551,35 +563,46 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
       }),
     ));
 
-  test("a live status during the reconnect does not end the snapshot or the resume", () =>
-    withPage((page) =>
-      turnDuringOutage(page, async (from) => {
-        const steps: Array<() => void> = (fault.steps = []);
-        const ended = closings(page);
-        const reading = (count: number) =>
-          until(() => steps.length >= count, `${count} reads held`, 20_000);
-        fault.refuse = false;
-        await reading(2);
-        work!();
-        await page.getByText("East by north.").waitFor();
-        endTurn!();
-        await page.getByText("The harbour is near.").waitFor();
-        // The host reads once more for its own record of the turn, and both replays wait
-        // for that. The turn's end then makes it read both again, each let go on its own.
-        await reading(3);
-        for (const go of steps.splice(0)) go();
-        await reading(2);
-        steps.shift()!();
-        await ended(1);
-        await page.getByText("The tide turns.").waitFor();
-        expect((await log(page)).live.session, "one of two").toBe("resync");
-        expect(await readies(page, from)).toEqual([]);
-        steps.shift()!();
-        await inSync(page);
-        expect(await readies(page, from)).toHaveLength(1);
-        expect(await recovery(page)).toMatchObject({ state: "measured" });
-      }),
-    ));
+  /** The histories the host reads at the reconnect: the page's own, and one sent unasked. */
+  for (const reads of [1, 2])
+    test(`a live status during the reconnect does not end ${reads > 1 ? "the snapshot or " : ""}the resume`, () =>
+      withPage(async (page) => {
+        if (reads > 1) {
+          await beforeExplicitResume(page);
+          await page.reload();
+        }
+        await turnDuringOutage(page, async (from) => {
+          const steps: Array<() => void> = (fault.steps = []);
+          const ended = closings(page);
+          const reading = (count: number) =>
+            until(() => steps.length >= count, `${count} reads held`, 20_000);
+          fault.refuse = false;
+          await reading(reads);
+          work!();
+          await page.getByText("East by north.").waitFor();
+          endTurn!();
+          await page.getByText("The harbour is near.").waitFor();
+          // The host reads once more for its own record of the turn, and each replay waits
+          // for that. The turn's end then makes it read again, each let go on its own.
+          await reading(reads + 1);
+          for (const go of steps.splice(0)) go();
+          await reading(reads);
+          expect((await log(page)).live.session).toBe("resync");
+          expect(await readies(page, from)).toEqual([]);
+          if (reads > 1) {
+            steps.shift()!();
+            await ended(1);
+            await page.getByText("The tide turns.").waitFor();
+            expect((await log(page)).live.session, "one of two").toBe("resync");
+            expect(await readies(page, from)).toEqual([]);
+          }
+          steps.shift()!();
+          await inSync(page);
+          await page.getByText("The tide turns.").waitFor();
+          expect(await readies(page, from)).toHaveLength(1);
+          expect(await recovery(page)).toMatchObject({ state: "measured" });
+        });
+      }));
 
   test("a snapshot with nothing stored yet is over at the host's own closing status", () =>
     withPage(async (page) => {
@@ -808,6 +831,15 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
         const sent = page.getByText("Set sail for Scylla", { exact: true });
         const answer = page.getByText("The tide turns. The harbour is near.");
         const all = async () => [await sent.count(), await card.count(), await answer.count()];
+        /** Histories the host sent only the missing rows of (#6277). */
+        let partial = 0;
+        page.on("websocket", (socket) =>
+          socket.on("framereceived", ({ payload }) => {
+            const frame = JSON.parse(String(payload));
+            if (frame.type === "session_history" && (frame.incremental || frame.unchanged))
+              partial++;
+          }),
+        );
         const from = await last(page);
         fault.refuse = true;
         cut();
@@ -825,6 +857,7 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
         await event(page, "closed", again);
         await inSync(page);
         expect(await all()).toEqual([2, 1, 1]);
+        expect(partial).toBeGreaterThan(0);
       } finally {
         gate.mockRestore();
         other.leave();

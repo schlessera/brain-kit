@@ -17,7 +17,17 @@ interface Read {
   first?: ServerSessionHistory;
   timer?: ReturnType<typeof setTimeout>;
   fallback: boolean;
+  /** Asked by the connection's hello (#6278), and not by a frame yet. */
+  inHello?: boolean;
 }
+type SessionResume = ClientSessionResume & { type: "session_resume" };
+
+const opening = (sessionId: string, pageId: string): SessionResume => ({
+  type: "session_resume",
+  sessionId,
+  pageId,
+  limit: 100,
+});
 
 // One selected chat on one socket. Keep unfinished pages out of the store,
 // including out of restoration, pending cards and turn reconciliation.
@@ -25,8 +35,10 @@ export function createHistoryPages(
   root: BrainUiServices,
   socket: () => BrainUiClient | null,
   progress: (sessionId: string) => void,
-  /** Follows the reads of a session's newest state; an earlier range is not one. */
+  /** The reads of a session's newest state; an earlier range is not one. */
   reads: {
+    /** Asks for the whole history, past the rows this page can prove it holds (#6277). */
+    whole(message: ClientSessionResume): boolean;
     asked(sessionId: string, pageId?: string): void;
     superseded(sessionId: string, pageId: string): void;
   },
@@ -64,13 +76,6 @@ export function createHistoryPages(
     return read;
   }
 
-  /** Ask for a session's newest state, whole. */
-  function ask(client: BrainUiClient, sessionId: string): boolean {
-    const sent = client.send({ type: "session_resume", sessionId });
-    if (sent) reads.asked(sessionId);
-    return sent;
-  }
-
   function cancel(failed = false) {
     const read = retire();
     if (read?.base) mark(read.sessionId, read.base, failed ? "failed" : undefined);
@@ -89,6 +94,40 @@ export function createHistoryPages(
       cancel();
   });
 
+  /** A selected chat with nothing in it to keep. */
+  function empty(sessionId: string): boolean {
+    const { activeSessionId, buffers } = chat.getState();
+    const buffer = buffers[sessionId];
+    return (
+      activeSessionId === sessionId &&
+      !!buffer &&
+      !buffer.historyConfirmed &&
+      !buffer.messages.length &&
+      !buffer.isStreaming
+    );
+  }
+
+  /** Only an empty chat opens with a page. */
+  function cold(sessionId: string): boolean {
+    const client = socket();
+    return (
+      !!client &&
+      empty(sessionId) &&
+      // A cold selection can leave immediately after client_hello. Older
+      // servers ignore additive keys.
+      (client.capabilities[HISTORY_PAGING_CAPABILITY] === true || client.hello === "pending")
+    );
+  }
+
+  /** The opening page a connection's hello asks for (#6278), ahead of `resume`; null for none. */
+  function inHello(sessionId: string): SessionResume | null {
+    if (!cold(sessionId)) return null;
+    cancel();
+    const pageId = crypto.randomUUID();
+    active = { sessionId, pageId, fallback: false, inHello: true };
+    return opening(sessionId, pageId);
+  }
+
   function resume(message: ClientSessionResume, fallback = false): boolean {
     const client = socket();
     if (!client || root.authLock.state.getState().phase !== "active") return false;
@@ -106,24 +145,26 @@ export function createHistoryPages(
         buffer.historyPage.status === "loading")
     )
       return false;
+    if (active?.inHello && active.sessionId === sessionId && !earlier && empty(sessionId)) {
+      // The hello asked for this page: the client sends it only if that went
+      // unheard. A host without pages answers it with the whole history.
+      active.inHello = false;
+      const { pageId } = active;
+      const sent = client.send(opening(sessionId, pageId));
+      if (sent) reads.asked(sessionId, pageId);
+      return sent;
+    }
     if (active?.sessionId === sessionId) {
       // Retry replaces the unanswered request on this exact range. Do not
       // publish an idle cursor or invalidate the base before marking it.
       if (earlier) retire();
       else cancel();
     }
-    // A cold selection can leave immediately after client_hello. Older
-    // servers ignore additive keys. Never offer an index on reattachment.
-    if (
-      !earlier &&
-      (state.activeSessionId !== sessionId ||
-        !buffer ||
-        buffer.historyConfirmed ||
-        buffer.messages.length ||
-        buffer.isStreaming ||
-        (!supported && client.hello !== "pending"))
-    ) {
-      return ask(client, sessionId);
+    // Never offer an index on reattachment.
+    if (!earlier && !cold(sessionId)) {
+      const sent = reads.whole({ type: "session_resume", sessionId });
+      if (sent) reads.asked(sessionId);
+      return sent;
     }
     const pageId = crypto.randomUUID();
     const base = earlier ? mark(sessionId, buffer!.historyPage!, "loading") : undefined;
@@ -139,10 +180,7 @@ export function createHistoryPages(
         mark(sessionId, base, "failed");
       }, RESTORE_DEADLINE_MS);
     const sent = client.send({
-      type: "session_resume",
-      sessionId,
-      pageId,
-      limit: 100,
+      ...opening(sessionId, pageId),
       ...(base
         ? { beforeIndex: base.startIndex, ...(!fallback ? { rangeDigest: base.rangeDigest } : {}) }
         : {}),
@@ -162,10 +200,8 @@ export function createHistoryPages(
         { type: "session_resume", sessionId: read.sessionId, beforeIndex: read.base.startIndex },
         true,
       );
-    else {
-      const client = socket();
-      if (client) ask(client, read.sessionId);
-    }
+    else if (socket()?.send({ type: "session_resume", sessionId: read.sessionId }))
+      reads.asked(read.sessionId);
   }
 
   function page(msg: ServerSessionHistory, deliver: (message: ServerMessage) => void) {
@@ -280,6 +316,7 @@ export function createHistoryPages(
     cancel();
   }
   return {
+    inHello,
     resume,
     receive,
     clear,
@@ -289,3 +326,5 @@ export function createHistoryPages(
     },
   };
 }
+
+export type HistoryPages = ReturnType<typeof createHistoryPages>;
