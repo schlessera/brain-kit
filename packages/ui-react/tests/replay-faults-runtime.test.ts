@@ -1,6 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { BrowserContext, Page, WebSocketRoute } from "playwright";
-import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  historyDigestSession,
+  type ClientMessage,
+  type ServerMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
@@ -264,8 +268,49 @@ async function sessionOf(text: string) {
 }
 const starts = (text: string) => started.filter((s) => s.command === text).length;
 
+type ReplayPage = Window & {
+  __historyCheck?: { matches(digest: string): boolean; restore(): void };
+};
+
+/** Rendering a full reply does not mean the page can offer it on reconnect.
+ * Observe the real hash for this session. A later browser task sees the result
+ * after the client's verification microtasks, even if opening it read it twice. */
+function observeHistory(prefix: string) {
+  const page = window as ReplayPage;
+  const subtle = crypto.subtle;
+  const descriptor = Object.getOwnPropertyDescriptor(subtle, "digest");
+  const original = subtle.digest;
+  let latest = 0;
+  let verified: string | undefined;
+  page.__historyCheck = {
+    matches: (digest) => verified === digest,
+    restore() {
+      if (descriptor) Object.defineProperty(subtle, "digest", descriptor);
+      else Reflect.deleteProperty(subtle, "digest");
+      delete page.__historyCheck;
+    },
+  };
+  subtle.digest = function (algorithm, bytes) {
+    const result = original.call(this, algorithm, bytes);
+    if (algorithm === "SHA-256" && new TextDecoder().decode(bytes).startsWith(prefix)) {
+      const current = ++latest;
+      verified = undefined;
+      void result.then(
+        (hash) => {
+          if (latest === current)
+            verified = Array.from(new Uint8Array(hash), (byte) =>
+              byte.toString(16).padStart(2, "0"),
+            ).join("");
+        },
+        () => {},
+      );
+    }
+    return result;
+  };
+}
+
 /** A chat whose history has `rows` entries of about `size` characters, open on `a`. */
-async function longChat(a: Device, rows: number, size: number) {
+async function longChat(a: Device, rows: number, size: number, verify?: Wire) {
   const opening = `Note: The log of day ${started.length}`;
   await send(run, a.page, opening);
   const id = await sessionOf(opening);
@@ -278,10 +323,27 @@ async function longChat(a: Device, rows: number, size: number) {
       content: `Entry ${i}. ${"The oars kept time. ".repeat(Math.ceil(size / 20))}`,
       toolCalls: [],
     });
-  await a.page.reload();
-  await connected(a.page);
-  await openFromSessions(run, a.page, id);
-  await until(a.page, `p.transcript(${JSON.stringify(id)}).length === ${rows}`, 30_000);
+  const observer = verify && (await a.page.addInitScript(observeHistory, historyDigestSession(id)));
+  try {
+    await a.page.reload();
+    await connected(a.page);
+    await openFromSessions(run, a.page, id);
+    await until(a.page, `p.transcript(${JSON.stringify(id)}).length === ${rows}`, 30_000);
+    if (verify) {
+      const reply = verify.histories(id).at(-1)!;
+      expect(reply.totalMessages, "the prefix the page must verify").toBe(rows);
+      expect(reply.headDigest).toBeTruthy();
+      await until(a.page, `window.__historyCheck.matches(${JSON.stringify(reply.headDigest)})`);
+    }
+  } finally {
+    if (observer) {
+      try {
+        await a.page.evaluate(() => (window as ReplayPage).__historyCheck?.restore());
+      } finally {
+        await observer.dispose();
+      }
+    }
+  }
   return { id, log };
 }
 
@@ -348,7 +410,7 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
 
   test("a gap in a running turn: what streamed unseen comes once, and only the missing rows are sent", async () => {
     await withDevice(async (a, wire) => {
-      const { id, log } = await longChat(a, 40, 400);
+      const { id, log } = await longChat(a, 40, 400, wire);
       const text = "Strait: Past the Sirens";
       await send(run, a.page, text);
       await sessionOf(text);
@@ -406,7 +468,7 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
 
   test("a stale digest: an entry changed while the page was away is replaced, by a whole history", async () => {
     await withDevice(async (a, wire) => {
-      const { id, log } = await longChat(a, 40, 400);
+      const { id, log } = await longChat(a, 40, 400, wire);
       // Unchanged first: nothing is sent again.
       wire.lose();
       await until(a.page, "!p.connected()");
