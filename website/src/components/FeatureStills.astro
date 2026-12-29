@@ -1,0 +1,48 @@
+---
+import { getImage } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+import { artifacts } from '../assets/features/manifest.json';
+
+interface Props { label: string; ids: string[] }
+const { label, ids } = Astro.props;
+const images = import.meta.glob<ImageMetadata>('../assets/features/*.png', { eager: true, import: 'default' });
+const stills = await Promise.all(ids.map(async id => {
+  const item = artifacts.find(entry => entry.id === id && entry.recipe.consumer.page === 'public homepage');
+  if (!item) throw Error(`Unknown homepage capture recipe ID ${id}. Restore the catalogue ID and refresh with bun run captures --id <id> --out website/src/assets/features`);
+  const image = images[`../assets/features/${item.file}`];
+  const narrow = await getImage({ src: image, width: 272, format: "webp", quality: 95 });
+  return { recipe: item.recipe, image, narrow };
+}));
+---
+<details class="feature-stills">
+  <summary>{label}</summary>
+  <div>
+    {stills.map(({recipe, image, narrow}) => (
+      <figure data-recipe={recipe.id} style={`max-width: ${image.width}px`}>
+        <a href={image.src}>
+          <img src={image.src} alt={recipe.alt} width={image.width} height={image.height}
+            srcset={`${narrow.src} 272w, ${image.src} ${image.width}w`}
+            sizes={`(max-width: ${image.width + 48}px) calc(100vw - 48px), ${image.width}px`}
+            loading="lazy" decoding="async" />
+          <span>View full-size still</span>
+        </a>
+        <figcaption>{recipe.caption}</figcaption>
+      </figure>
+    ))}
+  </div>
+</details>
+<style>
+  details {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+    border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  }
+  summary { padding: 14px 0; cursor: pointer; font-weight: 600; }
+  summary:hover, a:hover span { text-decoration: underline; text-underline-offset: .25em; }
+  div { display: flex; justify-content: center; flex-wrap: wrap; gap: 30px; padding: 20px 0; }
+  figure { width: 100%; min-width: 0; font-size: 15px; }
+  a { display: block; text-decoration: none; }
+  span { display: inline-block; padding: 12px 0 6px; font-weight: 600; text-decoration: underline; text-underline-offset: .25em; }
+  img { display: block; width: 100%; height: auto; }
+</style>

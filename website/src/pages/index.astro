@@ -1,6 +1,7 @@
 ---
 import Page from '../layouts/Page.astro';
 import ReleaseSignup from '../components/ReleaseSignup.astro';
+import FeatureStills from '../components/FeatureStills.astro';
 import Arrow from '../components/Arrow.astro';
 import DemoDevice from '../components/DemoDevice.astro';
 import { href } from '../../model.mjs';
@@ -29,10 +30,12 @@ import { href } from '../../model.mjs';
     <section class="desktop-passage" aria-labelledby="desktop-heading">
       <div class="desktop-copy"><h2 id="desktop-heading">The same brain,<br/>room to think.</h2><p>Inspect the work behind your decisions. <br/>Follow agents, review tool steps, and <br/>respond when a task needs you.</p><div class="cta-row"><a class="button" href="#demo" data-work>Explore the demo <Arrow/></a><a class="text-link" href={href('docs/quickstart/')}>Get started <Arrow/></a></div></div>
       <DemoDevice side="desktop" scene="work" caption="Follow the work" title="Interactive Brain Actions: inspect a staged departure review" device="desktop" width={1100} height={760} lazy />
+      <FeatureStills label="See approval requests and a run trace in two stills" ids={['screens-actions-triage--actions-triage', 'screens-run-detail--run-detail']} />
     </section>
     <section class="answer-passage" aria-labelledby="answer-heading">
       <h2 id="answer-heading">Answers you can<br/>work with.</h2>
       <div class="answer-body"><p class="section-lead">A place on a map. A comparison that makes the trade-offs clear. A question you can answer by putting your priorities in order.</p><p>Your brain can use the shape that fits the task, then act through its tools. Follow the conversation into the work, and respond when an action needs your permission.</p><div class="scenario-links"><button type="button" data-jump="explore">Explore a structured answer <Arrow/></button><button type="button" data-jump="decide">Put priorities in order <Arrow/></button><button type="button" data-jump="work">Review an archive request <Arrow/></button></div></div>
+      <FeatureStills label="See a morning digest and weekly review in two stills" ids={['screens-morning-digest--morning-digest', 'screens-weekly-review--weekly-review']} />
     </section>
     <section class="capture-passage" aria-labelledby="capture-heading">
       <div class="capture-copy"><h2 id="capture-heading">Catch the thought.<br/>Keep moving.</h2><p class="section-lead">Review a dictated thought before it becomes part of the conversation.</p><p>A configured PWA can also receive reviewed operating-system shares, save recordings on your device and notify you when work needs attention.</p><p class="feature-limit">Host and browser support vary. Cached offline capture is limited; agent work, history and transcription need a connection.</p><button type="button" class="button" data-jump="capture">Try dictation review <Arrow/></button></div>
@@ -50,8 +53,11 @@ Planned landfall: Scheria
 
 Prepare water and provisions.
 Review Calypso’s sailing directions.</code></pre><p>Readable files. Versioned with git. Yours to keep.</p></div>
+      <FeatureStills label="See search results and the command palette in two stills" ids={['evidence-searchresultcard--result-set', 'desktop-commandpalette--write-selected']} />
     </section>
-    <section class="closing" aria-labelledby="closing-heading"><h2 id="closing-heading">Make it your<br/>second brain.</h2><div><p class="section-lead">Start with your own repository and the canonical quickstart.</p><p>The UI packages are published. The hosting starter is still in development; this is a toolkit for your own brain, rather than a hosted account.</p><div class="cta-row"><a class="button" href={href('docs/quickstart/')}>Get started <Arrow/></a><a class="text-link" href={href('docs/hosting/')}>Explore the UI setup <Arrow/></a></div></div></section>
+    <section class="closing" aria-labelledby="closing-heading"><h2 id="closing-heading">Make it your<br/>second brain.</h2><div><p class="section-lead">Start with your own repository and the canonical quickstart.</p><p>The UI packages are published. The hosting starter is still in development; this is a toolkit for your own brain, rather than a hosted account.</p><div class="cta-row"><a class="button" href={href('docs/quickstart/')}>Get started <Arrow/></a><a class="text-link" href={href('docs/hosting/')}>Explore the UI setup <Arrow/></a></div></div>
+      <FeatureStills label="See a still of the first conversation screen" ids={['screens-first-run--first-run']} />
+    </section>
     <ReleaseSignup />
   </main>
   <script>

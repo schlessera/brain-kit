@@ -10,7 +10,7 @@ capture implementation; they do not extend a published package API.
 The [capture decision](../decisions/feature-captures.md) explains the source and
 evidence rules. The implementation belongs to
 [#614](https://github.com/schlessera/brain-kit/issues/614), and public integration
-to [#615](https://github.com/schlessera/brain-kit/issues/615). The catalogue
+to [#2786](https://github.com/schlessera/brain-kit/issues/2786). The catalogue
 contains configuration and source requirements. GitHub holds ownership,
 prerequisites and acceptance of the work.
 
@@ -106,9 +106,8 @@ command for affected UI/capture sources; font preparation is an explicit depende
 test suite. Missing sources, unready stories, fonts, clipped required text,
 blank pixels and observed executor/store mismatches fail with the recipe ID.
 
-These commands produce artifacts for review. They do not copy files into public
-pages or accept final launch assets. Integration and corpus prerequisites remain
-in the linked issues.
+The default commands produce review artifacts. Use the dedicated output below
+when intentionally refreshing public stills.
 
 ## Choose the evidence
 
@@ -238,8 +237,44 @@ and retain the regression runner's purpose. Captures never update baselines,
 change product markup for marketing or publish automatically. Final public
 example outputs/captures follow the shared Odysseus ruling and
 [#608's sequencing](https://github.com/schlessera/brain-kit/issues/608), including
-[#625](https://github.com/schlessera/brain-kit/issues/625). #615 owns asset
-integration, responsive sizing, freshness and launch acceptance.
+[#625](https://github.com/schlessera/brain-kit/issues/625). #615 owns final
+launch acceptance.
+
+## Refresh the README and homepage stills
+
+Keep the nine original PNGs, directory marker and per-image manifest together
+in `website/src/assets/features/`. The README references two originals. Each
+homepage disclosure offers the original at full size and a build-time WebP
+for narrow screens. Budget 96 KiB per original or responsive image. The
+interactive demos and their download exports have a separate lifecycle.
+
+After preparing fonts, refresh one changed selection or all nine stills from
+the repository root. Leave the runtime captures and video in the default
+scratch directory.
+
+```sh
+out=website/src/assets/features
+bun run captures --id screens-chat-answer--chat-answer --out "$out"
+ids=$(bun -e 'import { readCatalogue } from "./scripts/captures/catalogue.ts"; console.log((await readCatalogue(process.cwd())).recipes.map(r => r.id).join(","))')
+bun run captures --id "$ids" --out "$out"
+bun website/scripts/check-features.ts
+bun run website:check
+```
+
+The build checks each artifact against its own recipe, story and declared
+fixtures, crop dimensions, browser pin, font inputs and PNG digest. Pages
+uses the editorial checkout for these sources even when the interactive
+demo runs an older release. An unrelated commit or a prose edit leaves the
+stills valid. If a shared component or styling change affects a composition,
+refresh its ID as part of that change. A selected refresh retains the other
+receipts. Keep the actual source and build identities in each one.
+
+Compare changed PNGs with their previous versions and inspect the rendered
+README and both homepage themes at 320px and desktop. The reviewer responsible
+for the affected public page checks every changed pixel against the named
+story, visible text, claim limits, alt text and caption before approving the
+diff. Commit reviewed originals with their generated manifest. Keep test
+baselines separate and leave publication to the authorized workflow.
 
 ## Capture data
 

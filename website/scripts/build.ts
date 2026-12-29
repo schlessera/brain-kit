@@ -31,6 +31,7 @@ async function run(cmd: string[], cwd = root) {
 }
 if (!(await Bun.file(resolve(website, "node_modules/node/bin/node")).exists()))
   throw new Error("Install website dependencies first: npm ci --prefix website");
+await run(["bun", resolve(website, "scripts/check-features.ts")]);
 // UI CSS and cross-package exports come from the same source as the real demo.
 if (!process.argv.includes("--prepared")) await run(["bun", "run", "build"]);
 if (!refreshShares)
