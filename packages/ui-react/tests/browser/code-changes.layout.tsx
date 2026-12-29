@@ -225,3 +225,34 @@ test("a live turn's changes are reviewed when it ends, and a review belongs to o
     .not.toBe("true");
   expect(changes.element().textContent, "A_LATE_REVIEW_IS_NOT_SHOWN").not.toContain("Ogygia");
 });
+
+test("a restore that left differences names them, and a cut path list says so", async () => {
+  const { served, show } = scene({
+    revert: () =>
+      Response.json({
+        id: "",
+        status: "restored",
+        residual: {
+          paths: [{ path: "raft.md", kind: "added" }],
+          paths_total: 1200,
+          paths_truncated: true,
+        },
+      }),
+  });
+  await userEvent.click(history());
+  await revert();
+  await expect
+    .element(changes, { message: "A_PARTIAL_RESTORE_IS_NOT_A_PLAIN_ONE" })
+    .toHaveTextContent("the checkout still differs from its earlier state");
+  const left = changes.getByRole("group", { name: "Remaining differences" });
+  await expect.element(left).toHaveTextContent("raft.md · added");
+  await expect
+    .element(left, { message: "A_CUT_LIST_SAYS_SO" })
+    .toHaveTextContent("Showing 1 of 1200 paths.");
+  served.summary = { ...summary("complete"), observedAt: at + 2 };
+  served.receipt = receipt("complete", oid("d"));
+  show();
+  await expect
+    .poll(() => left.elements().length, { message: "ANOTHER_ENDPOINT_HAS_ITS_OWN_RESULT" })
+    .toBe(0);
+});

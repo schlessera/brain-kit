@@ -123,7 +123,12 @@ From the same authenticated turn-history entry:
   operation. Results have `id`, `status` (`restored`, `conflict`, `unknown`, or
   `failed`); a conflict includes `expected`, `current` endpoint facts and a bounded
   `currentPreview` (`{ inline, diff?, reason? }`) for
-  owner review. Reusing an identity never dispatches its effect again. Lost
+  owner review. After a restore the checkout is compared with `tree_before`
+  again. If it still differs, for example because the turn's own ignore rule hid
+  a file from the receipt, `restored` carries `residual.paths` (`{ path, kind }`);
+  without `residual` nothing differs. `current` and `residual` list at most 1,000
+  paths and 256 KiB of them; a cut list has `paths_truncated: true` and the whole
+  count in `paths_total`. Reusing an identity never dispatches its effect again. Lost
   responses read the original identity; interrupted effects stay unknown. An
   operation still waiting for running turns reads as `unknown` with an `error`
   that says so. One that a closing server ended before it started has no record

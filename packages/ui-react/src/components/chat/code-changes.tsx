@@ -1,13 +1,36 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { CodeChangeReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { Button, DiffBlock } from "@schlessera/brain-ui-kit";
-import { ApiRequestError } from "../../lib/api-client.js";
+import {
+  ApiRequestError,
+  type CodeRevertPaths,
+  type CodeRevertResult,
+} from "../../lib/api-client.js";
 import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
 
 /** Reverts whose outcome was not seen yet: closing the history must not lose their identity. */
 const unsettled = new WeakMap<BrainUiRoot, Map<string, string>>();
 const UNSEEN = "The result of the last revert was not seen. Check the original operation first.";
+
+function RevertPaths({ of }: { of: CodeRevertPaths }) {
+  return (
+    <>
+      <ul>
+        {of.paths.map((path) => (
+          <li key={path.path}>
+            {path.path} · {path.kind}
+          </li>
+        ))}
+      </ul>
+      {of.paths_truncated && (
+        <p>
+          Showing {of.paths.length} of {of.paths_total} paths.
+        </p>
+      )}
+    </>
+  );
+}
 
 /** One checkout entry inside the existing turn history. */
 export function CodeChanges({
@@ -38,17 +61,15 @@ export function CodeChanges({
     [pending, setPending] = useState(false);
   const [operation, showOperation] = useState(() => unsettled.get(root)?.get(key) ?? null),
     [message, setMessage] = useState(operation ? UNSEEN : "");
-  const [conflict, setConflict] = useState<{
-    expected?: string;
-    currentPreview?: { inline: boolean; diff?: string; reason?: string };
-    current?: { tree_after: string; paths: { path: string; kind: string }[] };
-  } | null>(null);
+  const [conflict, setConflict] = useState<CodeRevertResult | null>(null),
+    [residual, setResidual] = useState<CodeRevertPaths | null>(null);
   const [prevEndpoint, setPrevEndpoint] = useState(endpoint);
   // What was reviewed belongs to the endpoint it was read from.
   if (prevEndpoint !== endpoint) {
     setPrevEndpoint(endpoint);
     setPreview(null);
     setConflict(null);
+    setResidual(null);
     setConfirming(false);
     setMessage(operation ? UNSEEN : "");
   }
@@ -64,10 +85,13 @@ export function CodeChanges({
   }
   function showResult(result: Awaited<ReturnType<typeof root.api.codeChangeRevert>>) {
     setConflict(result.status === "conflict" ? result : null);
+    setResidual((result.status === "restored" && result.residual) || null);
     if (result.status === "conflict") void review();
     setMessage(
       result.status === "restored"
-        ? "Checkout paths restored. Commits and branch refs are unchanged."
+        ? result.residual
+          ? "The recorded paths were restored, but the checkout still differs from its earlier state. Review the paths below; nothing else was removed."
+          : "Checkout paths restored. Commits and branch refs are unchanged."
         : result.status === "conflict"
           ? "The checkout has later changes. Review both states before deciding what to keep."
           : (result.error ??
@@ -202,17 +226,16 @@ export function CodeChanges({
         </div>
       )}
       {message && <p role="status">{message}</p>}
+      {residual && (
+        <div className="break-all" role="group" aria-label="Remaining differences">
+          <RevertPaths of={residual} />
+        </div>
+      )}
       {conflict && (
         <div className="break-all">
           <p>Recorded endpoint: {conflict.expected}</p>
           <p>Current endpoint: {conflict.current?.tree_after}</p>
-          <ul>
-            {conflict.current?.paths.map((path) => (
-              <li key={path.path}>
-                {path.path} · {path.kind}
-              </li>
-            ))}
-          </ul>
+          {conflict.current && <RevertPaths of={conflict.current} />}
         </div>
       )}
       {conflict?.currentPreview && (

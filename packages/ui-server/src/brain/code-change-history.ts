@@ -19,10 +19,16 @@ import { processAlive, SELF } from "./process-identity.js";
 import { CODE_CHANGE_PROGRAM } from "./code-change-program.js";
 import { CODE_CHECKOUT_BYTES } from "./code-change-worker.js";
 
+/** Set together, when a path list was cut to the answer's bound. */
+type Truncation = { paths_total: number; paths_truncated: true };
 type Result = {
   id: string;
   status: "restored" | "conflict" | "unknown" | "failed";
-  current?: Omit<CodeChangeReceipt, "checkout" | "state">;
+  current?: Omit<CodeChangeReceipt, "checkout" | "state"> & Partial<Truncation>;
+  /** What still differs from the earlier tree after a restore; absent when nothing does. */
+  residual?: {
+    paths: Pick<CodeChangeReceipt["paths"][number], "path" | "kind">[];
+  } & Partial<Truncation>;
   expected?: string;
   currentPreview?: { inline: boolean; diff?: string; reason?: string };
   error?: string;

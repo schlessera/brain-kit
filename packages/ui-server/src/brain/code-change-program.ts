@@ -193,11 +193,20 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
     receipt = {"head_before": request.get("head_before", {"commit": commit, "ref": ref}), "head_after": {"commit": commit, "ref": ref}, "tree_before": tree_before, "tree_after": tree_after, "paths": paths, "bytes": changed_bytes, "untracked": sum(1 for p in paths if p["untracked"]), "ignore_changed": any(p["path"].split("/")[-1] == ".gitignore" for p in paths), "pack": base64.b64encode(pack).decode(), "inventory": inventory}
     if request.get("operation") == "revert":
         receipt.pop("pack"); receipt.pop("inventory")
+        def bounded_paths(paths):
+            # The whole answer must fit the host's output limit, whatever the
+            # checkout holds: an answer that does not arrive reads as unknown.
+            shown, size = [], 0
+            for item in paths[:1000]:
+                size += len(json.dumps(item)) + 2
+                if size > 256 * 1024: break
+                shown.append(item)
+            return {"paths": shown} if len(shown) == len(paths) else {"paths": shown, "paths_total": len(paths), "paths_truncated": True}
         if tree_after != oid(request["expected_tree"]):
             current_diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", tree_before, tree_after, "--")
             try: current_preview = {"inline": True, "diff": current_diff.decode("utf8", "strict")} if len(current_diff) <= 256 * 1024 else {"inline": False, "reason": "size"}
             except UnicodeDecodeError: current_preview = {"inline": False, "reason": "binary"}
-            print(json.dumps({"status": "conflict", "current": receipt, "expected": request["expected_tree"], "currentPreview": current_preview}))
+            print(json.dumps({"status": "conflict", "current": {**receipt, **bounded_paths(paths)}, "expected": request["expected_tree"], "currentPreview": current_preview}))
             sys.exit(0)
         desired = {}
         for line in git("ls-tree", "-r", "-z", tree_before).split(b"\0"):
@@ -264,7 +273,36 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
                     except FileNotFoundError: pass
                 os.fsync(parent)
             finally: os.close(parent)
-        print(json.dumps({"status": "restored", "tree_before": tree_before, "tree_after": tree_after}))
+        # Compare what stands here now with tree_before. The restored ignore
+        # rules decide, so a file the turn's own rules hid shows as left behind.
+        listed = set(git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
+        residual = []
+        for raw in sorted(listed | tracked | current_tracked | {path.encode("utf8") for path in desired}):
+            path = raw.decode("utf8", "replace")
+            wanted = desired.get(path)
+            # Git lists a nested repository as one directory and never enters it.
+            if raw.endswith(b"/"):
+                residual.append({"path": path, "kind": "added"}); continue
+            try: parent, name = parent_fd(os.fsdecode(raw))
+            except OSError: info = None
+            else:
+                try:
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode): info = None
+                    elif wanted:
+                        if stat.S_ISLNK(info.st_mode): found, data = b"120000", os.fsencode(os.readlink(name, dir_fd=parent))
+                        elif stat.S_ISREG(info.st_mode) and info.st_size <= maximum:
+                            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                            with os.fdopen(fd, "rb") as file: found, data = b"100755" if info.st_mode & 0o111 else b"100644", file.read(maximum + 1)
+                        else: found, data = None, b""
+                        encoded = b"blob " + str(len(data)).encode() + b"\0" + data
+                        blob = (hashlib.sha256(encoded) if len(commit) == 64 else hashlib.sha1(encoded)).hexdigest()
+                        if (found, blob) != wanted: residual.append({"path": path, "kind": "modified"})
+                except FileNotFoundError: info = None
+                finally: os.close(parent)
+            if info is None and wanted: residual.append({"path": path, "kind": "deleted"})
+            if info is not None and not wanted: residual.append({"path": path, "kind": "added"})
+        print(json.dumps({"status": "restored", "tree_before": tree_before, "tree_after": tree_after, **({"residual": bounded_paths(residual)} if residual else {})}))
     else: print(json.dumps(receipt))
 `;
 

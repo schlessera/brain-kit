@@ -9,7 +9,15 @@ import { expectRejection } from "./helpers/expect-rejection.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  writeFileSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
@@ -337,6 +345,103 @@ test("a recorded file that ignore rules hide later can still be restored (#4363)
     f.close();
   }
 });
+
+test("a restore reports what its receipt could not see, and removes none of it (#4390)", () => {
+  const f = fixture();
+  const restore = (receipt: { tree_after: string }) =>
+    capture(f.checkout, { ...receipt, operation: "revert", expected_tree: receipt.tree_after });
+  try {
+    // The turn hid its own new file, a changed one and a clone behind its ignore rule.
+    writeFileSync(join(f.checkout, "raft.md"), "The raft\n");
+    mkdirSync(join(f.checkout, "clone"));
+    git(join(f.checkout, "clone"), "init", "-q");
+    writeFileSync(join(f.checkout, "clone", "oar.md"), "An oar\n");
+    writeFileSync(join(f.checkout, ".gitignore"), "build/\nraft.md\nclone/\n");
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    const receipt = capture(f.checkout);
+    expect(receipt.paths.map((item: { path: string }) => item.path)).toEqual([
+      ".gitignore",
+      "chart.md",
+    ]);
+    const result = restore(receipt);
+    expect(result.status).toBe("restored");
+    expect(result.residual, "A_RESTORE_NAMES_WHAT_IT_LEFT").toEqual({
+      paths: [
+        { path: "clone/", kind: "added" },
+        { path: "raft.md", kind: "added" },
+      ],
+    });
+    expect(readFileSync(join(f.checkout, "raft.md"), "utf8")).toBe("The raft\n");
+    expect(readFileSync(join(f.checkout, "chart.md"), "utf8")).toBe("Ithaca\n");
+    // Without the leftovers the same restore has nothing to report.
+    rmSync(join(f.checkout, "clone"), { recursive: true });
+    unlinkSync(join(f.checkout, "raft.md"));
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    symlinkSync("chart.md", join(f.checkout, "link.md"));
+    chmodSync(join(f.checkout, "lost.md"), 0o755);
+    expect(restore(capture(f.checkout)), "A_COMPLETE_RESTORE_HAS_NO_RESIDUAL").not.toHaveProperty(
+      "residual",
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("a restore keeps an ignored file of the earlier tree out of its residual (#4390)", () => {
+  const f = fixture();
+  try {
+    // An earlier turn's endpoint has a file and a link no commit holds; both are ignored since.
+    writeFileSync(join(f.checkout, "new.md"), "Ogygia\n");
+    symlinkSync("new.md", join(f.checkout, "link.md"));
+    chmodSync(join(f.checkout, "new.md"), 0o755);
+    const before = capture(f.checkout);
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    const receipt = capture(f.checkout, { tree_before: before.tree_after, pack: before.pack });
+    writeFileSync(join(f.checkout, ".git/info/exclude"), "new.md\nlink.md\n");
+    const result = capture(f.checkout, {
+      ...receipt,
+      operation: "revert",
+      expected_tree: receipt.tree_after,
+    });
+    expect(result.status).toBe("restored");
+    expect(result, "AN_IGNORED_FILE_THAT_IS_AS_BEFORE_IS_NO_RESIDUAL").not.toHaveProperty(
+      "residual",
+    );
+  } finally {
+    f.close();
+  }
+});
+
+for (const [names, fleet, prefix, most] of [
+  ["many short", 1_200, "ship-", 1_000],
+  // Six bytes of JSON for each letter: far fewer fit.
+  ["many long", 3_000, "é".repeat(120), 400],
+] as const)
+  test(`a conflict over ${names} paths stays a conflict, with a cut list (#4390)`, () => {
+    const f = fixture();
+    try {
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      const receipt = capture(f.checkout);
+      for (let ship = 0; ship < fleet; ship++)
+        writeFileSync(join(f.checkout, `${prefix}${ship}`), "");
+      const conflict = capture(f.checkout, {
+        ...receipt,
+        operation: "revert",
+        expected_tree: receipt.tree_after,
+      });
+      expect(conflict.status).toBe("conflict");
+      expect(
+        JSON.stringify(conflict).replace(/[\u0080-\uffff]/g, "\\u0000").length,
+        "THE_ANSWER_FITS_THE_HOST_LIMIT",
+      ).toBeLessThan(2 * 1024 * 1024);
+      expect(conflict.current).toMatchObject({ paths_total: fleet + 1, paths_truncated: true });
+      expect(conflict.current.paths.length).toBeGreaterThan(most / 2);
+      expect(conflict.current.paths.length, "THE_LIST_IS_BOUNDED").toBeLessThanOrEqual(most);
+      expect(readFileSync(join(f.checkout, "chart.md"), "utf8")).toBe("Scheria\n");
+    } finally {
+      f.close();
+    }
+  });
 
 test("a file ignored only through core.excludesFile is an untracked addition a restore can return (#4363)", () => {
   const f = fixture();
