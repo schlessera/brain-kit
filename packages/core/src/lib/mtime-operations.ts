@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 
 /** Immutable. Only revocations need to be observed: an accept must cover
  * every tombstone for its exact identity, including those learned later. */
@@ -11,6 +12,29 @@ export interface MtimeOperation {
   observed: string[];
 }
 
+/** What a checkpoint and the index may hold; anything else is no operation. */
+export const operationSchema = z
+  .object({
+    id: z.string().uuid(),
+    path: z
+      .string()
+      .refine(
+        (path) =>
+          !path.includes("\0") &&
+          !/[\ud800-\udfff]/u.test(path) &&
+          path.split("/").every((part) => part && part !== "." && part !== ".."),
+      ),
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+    kind: z.enum(["accept", "revoke"]),
+    observed: z.array(z.string().uuid()),
+  })
+  .strict()
+  .refine(({ kind, id, observed }) =>
+    kind === "revoke"
+      ? observed.length === 0
+      : observed.every((value, i) => value !== id && (!i || observed[i - 1]! < value)),
+  );
+
 function hasOperations(db: Database): boolean {
   return !!db
     .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mtime_operations'")
@@ -18,17 +42,74 @@ function hasOperations(db: Database): boolean {
 }
 
 /** As stored, so `observed` is JSON text. */
-type OperationRow = Omit<MtimeOperation, "observed"> & { observed: string };
+type OperationRow = Omit<MtimeOperation, "observed"> & { observed: string; rowid: number };
 
-export function operationRows(db: Database): OperationRow[] {
+function operationRows(db: Database, path?: string): OperationRow[] {
   if (!hasOperations(db)) return []; // Read-only, before schema 18.
   return db
-    .query("SELECT id, path, hash, kind, observed FROM mtime_operations ORDER BY id")
-    .all() as OperationRow[];
+    .query(
+      `SELECT rowid, id, path, hash, kind, observed FROM mtime_operations
+       ${path === undefined ? "" : "WHERE path = ?"} ORDER BY id`,
+    )
+    .all(...(path === undefined ? [] : [path])) as OperationRow[];
 }
 
 export function readOperations(db: Database): MtimeOperation[] {
-  return operationRows(db).map((row) => ({ ...row, observed: JSON.parse(row.observed) }));
+  return operationRows(db).map(({ id, path, hash, kind, observed }) => ({
+    id,
+    path,
+    hash,
+    kind,
+    observed: JSON.parse(observed),
+  }));
+}
+
+type MalformedRow = Pick<OperationRow, "id" | "rowid"> & { repaired?: MtimeOperation };
+
+/**
+ * The rows in the index that are no operation at all, so nothing can use them.
+ * A revocation observes nothing: with a damaged list it still counts, and a
+ * rebuild repairs it rather than bring back what it withdrew. With a path,
+ * only the rows of that path.
+ */
+export function malformedOperations(db: Database, path?: string): MalformedRow[] {
+  return operationRows(db, path).flatMap(({ rowid, ...row }) => {
+    let observed: unknown;
+    try {
+      observed = JSON.parse(row.observed);
+    } catch {
+      observed = null;
+    }
+    if (operationSchema.safeParse({ ...row, observed }).success) return [];
+    const revoke = row.kind === "revoke" && operationSchema.safeParse({ ...row, observed: [] });
+    return [{ rowid, id: row.id, ...(revoke && revoke.success ? { repaired: revoke.data } : {}) }];
+  });
+}
+
+/** Remove or repair those rows. Returns how many acknowledgements were lost. */
+export function discardMalformedOperations(db: Database): number {
+  const rows = malformedOperations(db);
+  for (const { id, repaired } of rows)
+    if (repaired) db.run("UPDATE mtime_operations SET observed = '[]' WHERE id = ?", [id]);
+    else db.run("DELETE FROM mtime_operations WHERE id = ?", [id]);
+  return rows.filter((row) => !row.repaired).length;
+}
+
+/** Not a row that is no operation: its list says nothing for certain, and
+ * `json_each` fails on it or reads a value that is not a list. */
+const usable = (malformed: MalformedRow[], row: string) =>
+  `${row}.rowid NOT IN (${malformed.map(({ rowid }) => rowid).join()})`;
+
+/** Give an empty table every row of another one as it is, damaged ones too, so
+ * both answer alike. */
+export function copyOperations(from: Database, to: Database): void {
+  const insert = to.query(
+    "INSERT INTO mtime_operations (id,path,hash,kind,observed) VALUES (?,?,?,?,?)",
+  );
+  to.transaction(() => {
+    for (const row of operationRows(from))
+      insert.run(row.id, row.path, row.hash, row.kind, row.observed);
+  })();
 }
 
 /** Add operations from outside this database. All or none: a reused ID, or an
@@ -41,7 +122,8 @@ export function mergeOperations(db: Database, operations: MtimeOperation[]): voi
     // Either side of a bad pair can be the one just added.
     const invalid = db
       .query(
-        `SELECT 1 FROM mtime_operations a, json_each(a.observed) seen
+        `SELECT 1 FROM (SELECT * FROM mtime_operations m WHERE ${usable(malformedOperations(db), "m")}) a,
+         json_each(a.observed) seen
          JOIN mtime_operations r ON r.id = seen.value
          WHERE r.kind <> 'revoke' OR r.path <> a.path OR r.hash <> a.hash LIMIT 1`,
       )
@@ -65,10 +147,11 @@ function insertOperations(db: Database, operations: MtimeOperation[]): void {
   }
 }
 
-/** An accept of the identity that observed every revocation of it known here. */
-const accepted = (path: string, hash: string) => `EXISTS (
+/** An accept of the identity that observed every revocation of it known here.
+ * A damaged revocation still counts, a damaged accept does not. */
+const accepted = (malformed: MalformedRow[], path: string, hash: string) => `EXISTS (
     SELECT 1 FROM mtime_operations a
-    WHERE a.path=${path} AND a.hash=${hash} AND a.kind='accept'
+    WHERE a.path=${path} AND a.hash=${hash} AND a.kind='accept' AND ${usable(malformed, "a")}
       AND NOT EXISTS (
         SELECT 1 FROM mtime_operations r
         WHERE r.path=a.path AND r.hash=a.hash AND r.kind='revoke'
@@ -98,14 +181,16 @@ export function recordMtimes(
         )
         .all(...(path === undefined ? [] : [path])) as { path: string; hash: string | null }[];
       const revocations = db.query(
-        "SELECT id FROM mtime_operations WHERE path=? AND hash=? AND kind='revoke' ORDER BY id",
+        "SELECT rowid, id FROM mtime_operations WHERE path=? AND hash=? AND kind='revoke' ORDER BY id",
       );
+      const malformed = malformedOperations(db, path);
+      const unusable = new Set(malformed.filter((op) => !op.repaired).map(({ rowid }) => rowid));
       // Never leave a second date-only acknowledgement behind for an
       // explicit operation. A different hash must not inherit its effect.
       const clearLegacy = db.query(
         "UPDATE documents SET accepted_mtime = NULL WHERE path = ? AND accepted_mtime IS NOT NULL",
       );
-      const repeated = db.query(`SELECT 1 WHERE ${accepted("?", "?")}`);
+      const repeated = db.query(`SELECT 1 WHERE ${accepted(malformed, "?", "?")}`);
       const operations: MtimeOperation[] = [];
       let covered = 0;
       for (const row of rows) {
@@ -115,10 +200,16 @@ export function recordMtimes(
         clearLegacy.run(row.path);
         covered++;
         if (kind === "accept" && repeated.get(row.path, row.hash)) continue;
-        const observed =
+        const revoked =
           kind === "accept"
-            ? (revocations.all(row.path, row.hash) as { id: string }[]).map((r) => r.id)
+            ? (revocations.all(row.path, row.hash) as { id: string; rowid: number }[])
             : [];
+        // Observing it would make this accept as unusable as it is.
+        if (revoked.some(({ rowid }) => unusable.has(rowid)))
+          throw new Error(
+            `The index holds an invalid revocation for ${row.path}. Run \`brain index --force\`, then acknowledge it again.`,
+          );
+        const observed = revoked.map(({ id }) => id);
         operations.push({ id: randomUUID(), path: row.path, hash: row.hash, kind, observed });
       }
       insertOperations(db, operations);
@@ -134,5 +225,5 @@ export function unacknowledged(db: Database): string {
   if (!hasOperations(db)) return legacy;
   return `CASE WHEN EXISTS (
     SELECT 1 FROM mtime_operations op WHERE op.path=documents.path AND op.hash=documents.content_hash
-  ) THEN NOT ${accepted("documents.path", "documents.content_hash")} ELSE ${legacy} END`;
+  ) THEN NOT ${accepted(malformedOperations(db), "documents.path", "documents.content_hash")} ELSE ${legacy} END`;
 }

@@ -3,7 +3,12 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
-import { mergeOperations, readOperations, recordMtimes } from "../src/lib/mtime-operations";
+import {
+  malformedOperations,
+  mergeOperations,
+  readOperations,
+  recordMtimes,
+} from "../src/lib/mtime-operations";
 import { silentEditCandidates } from "../src/lib/hygiene";
 import { repairDetection } from "../src/lib/hygiene-repair";
 import { cleanup, makeTempBrain } from "./cli-harness";
@@ -295,5 +300,192 @@ test("accept and revoke refuse an unusable identity without partially changing t
     }
   } finally {
     cleanup(root);
+  }
+});
+
+// ---- F46: rows that are no usable operation ---------------------------------
+
+const mast = "notes/mast.md";
+const oar = "notes/oar.md";
+const REVOKED = "00000000-0000-4000-8000-000000000001";
+const OBSERVATIONS = {
+  "not JSON": "[mast",
+  "an empty value": "",
+  "a null": "[null]",
+  "a null and the revocation": JSON.stringify([null, REVOKED]),
+  null: "null",
+  "the revocation as a string": JSON.stringify(REVOKED),
+  "the revocation in an object": JSON.stringify({ mast: REVOKED }),
+  "the revocation twice": JSON.stringify([REVOKED, REVOKED]),
+  "the revocation and a word": JSON.stringify([REVOKED, "mast"]),
+  "a number": "1",
+};
+
+/** A Git-free brain with two silently edited notes and the given damage. */
+async function damagedBrain(damage: (db: ReturnType<typeof openDatabase>) => void) {
+  const root = makeTempBrain({ empty: true });
+  mkdirSync(join(root, "notes"));
+  writeFileSync(join(root, "brain.config.json"), "{}");
+  for (const file of [mast, oar]) {
+    writeFileSync(join(root, file), note);
+    const at = new Date("2026-07-12T12:00:00Z");
+    utimesSync(join(root, file), at, at);
+  }
+  const run = async (...args: string[]) => await runCliInProcess(root, [...args, "--json"]);
+  const ok = async (...args: string[]) => {
+    const result = await run(...args);
+    expect(result.code, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  const open = <T>(read: (db: ReturnType<typeof openDatabase>) => T) => {
+    const db = openDatabase(join(root, ".brain-index/brain.db"));
+    try {
+      return read(db);
+    } finally {
+      db.close();
+    }
+  };
+  await ok("index");
+  await ok("accept-mtime");
+  open(damage);
+  /** What every reader of the index reports as silently edited. */
+  const flagged = async (paths: string[]) => {
+    const briefing = await ok("briefing");
+    const detected = await repairDetection(
+      await initContext({ root }),
+      new Date("2026-07-20T12:00:00Z"),
+    );
+    const repair = [...detected.findings.values()]
+      .filter((f) => f.category === "silent-edit")
+      .map((f) => f.path);
+    await ok("hygiene", "reconcile");
+    const { entries } = JSON.parse(await ok("hygiene", "list", "--state", "open"));
+    const listed = (entries as { id: string; path: string }[])
+      .filter(({ id }) => id.startsWith("silent-edit"))
+      .map((entry) => entry.path);
+    const next = await ok("hygiene", "next");
+    for (const file of [mast, oar]) {
+      const expected = paths.includes(file);
+      expect(/Silently Modified[^#]*/.exec(briefing)?.[0].includes(file) ?? false).toBe(expected);
+    }
+    expect(listed.sort(), "reconcile").toEqual(paths);
+    if (paths.length) expect(paths).toContain(JSON.parse(next).finding.path);
+    expect(repair.sort(), "repair").toEqual(paths);
+  };
+  return { root, run, ok, open, flagged };
+}
+const revoke = (db: ReturnType<typeof openDatabase>, id = REVOKED, observed = "[]") =>
+  db.run(
+    "INSERT INTO mtime_operations SELECT ?, path, hash, 'revoke', ? FROM mtime_operations WHERE path = ?",
+    [id, observed, mast],
+  );
+
+for (const revoked of [true, false])
+  for (const [name, observed] of Object.entries(OBSERVATIONS))
+    test(`an acceptance that observes ${name} counts for nothing (revoked: ${revoked})`, async () => {
+      const { root, ok, open, flagged } = await damagedBrain((db) => {
+        if (revoked) revoke(db);
+        db.run("UPDATE mtime_operations SET observed = ? WHERE kind = 'accept' AND path = ?", [
+          observed,
+          mast,
+        ]);
+      });
+      try {
+        // The other note is still acknowledged, and can be revoked and accepted.
+        await flagged([mast]);
+        await ok("accept-mtime", "--revoke", oar);
+        await flagged([mast, oar]);
+        await ok("accept-mtime", oar);
+        await flagged([mast]);
+        // A new acceptance is whole, and stands without the damaged one.
+        await ok("accept-mtime", mast);
+        await flagged([]);
+        expect(open(malformedOperations)).toHaveLength(1);
+        const { stderr } = await runCliInProcess(root, ["index", "--force", "--json"]);
+        expect(stderr).toContain("Discarded 1 ");
+        await flagged([]);
+        expect(open(malformedOperations)).toEqual([]);
+      } finally {
+        cleanup(root);
+      }
+    });
+
+test("a revocation after a damaged acceptance keeps the note flagged", async () => {
+  const { root, ok, open, flagged } = await damagedBrain((db) =>
+    db.run("UPDATE mtime_operations SET observed = '[null]' WHERE path = ?", [mast]),
+  );
+  try {
+    await ok("accept-mtime", "--revoke", mast);
+    await flagged([mast]);
+    await ok("accept-mtime", mast);
+    await flagged([]);
+    expect(open(readOperations).filter((op) => op.kind === "revoke")).toHaveLength(1);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("a revocation with a damaged list still counts, and can be observed", async () => {
+  const { root, ok, open, flagged } = await damagedBrain((db) => revoke(db, REVOKED, "[mast"));
+  try {
+    await flagged([mast]);
+    await ok("accept-mtime");
+    await flagged([]);
+    await ok("accept-mtime", "--revoke", mast);
+    await flagged([mast]);
+    const { stderr } = await runCliInProcess(root, ["index", "--force", "--json"]);
+    expect(stderr).not.toContain("Discarded");
+    expect(open(readOperations).filter((op) => op.kind === "revoke")).toHaveLength(2);
+    await flagged([mast]);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("content with a revocation that has no usable ID cannot be acknowledged", async () => {
+  const { root, run, ok, open, flagged } = await damagedBrain((db) => revoke(db, "mast"));
+  try {
+    await flagged([mast]);
+    const before = open(readOperations);
+    for (const args of [[mast], []]) {
+      const refused = await run("accept-mtime", ...args);
+      expect(refused.code).not.toBe(0);
+      expect(refused.stderr).toContain("brain index --force");
+      expect(refused.stderr).toContain(mast);
+    }
+    expect(open(readOperations)).toEqual(before);
+    await ok("accept-mtime", oar);
+    await ok("accept-mtime", "--revoke", oar);
+    await flagged([mast, oar]);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("a damaged row does not keep a revocation from elsewhere out of the index", async () => {
+  const { root, open, flagged } = await damagedBrain((db) =>
+    db.run("UPDATE mtime_operations SET observed = '[mast' WHERE path = ?", [mast]),
+  );
+  try {
+    open((db) => {
+      const { hash } = db.query("SELECT hash FROM mtime_operations WHERE path = ?").get(oar) as {
+        hash: string;
+      };
+      mergeOperations(db, [{ id: REVOKED, path: oar, hash, kind: "revoke", observed: [] }]);
+    });
+    await flagged([mast, oar]);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("a storage failure is not taken for a damaged row", () => {
+  const db = openDatabase(":memory:");
+  db.run("ALTER TABLE mtime_operations DROP COLUMN observed");
+  try {
+    expect(() => silentEditCandidates(db)).toThrow("observed");
+    expect(() => recordMtimes(db, "accept")).toThrow("observed");
+  } finally {
+    db.close();
   }
 });

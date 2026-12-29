@@ -3,7 +3,7 @@ import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { mergeOperations, operationRows, type MtimeOperation } from "./mtime-operations.js";
+import { mergeOperations, operationSchema, type MtimeOperation } from "./mtime-operations.js";
 import { git } from "./sync/git.js";
 
 /**
@@ -13,60 +13,11 @@ import { git } from "./sync/git.js";
  */
 export const MTIME_FILE = `${CACHE_DIR}/mtime-acknowledgements.json`;
 
-const operation = z
-  .object({
-    id: z.string().uuid(),
-    path: z
-      .string()
-      .refine(
-        (path) =>
-          !path.includes("\0") &&
-          !/[\ud800-\udfff]/u.test(path) &&
-          path.split("/").every((part) => part && part !== "." && part !== ".."),
-      ),
-    hash: z.string().regex(/^[0-9a-f]{64}$/),
-    kind: z.enum(["accept", "revoke"]),
-    observed: z.array(z.string().uuid()),
-  })
-  .strict()
-  .refine(({ kind, id, observed }) =>
-    kind === "revoke"
-      ? observed.length === 0
-      : observed.every((value, i) => value !== id && (!i || observed[i - 1]! < value)),
-  );
-const schema = z.object({ version: z.literal(1), operations: z.array(operation) }).strict();
+const schema = z.object({ version: z.literal(1), operations: z.array(operationSchema) }).strict();
 
 /** The checkpoint itself is unusable, or cannot be read or written, as opposed
  * to a Git command that failed. */
 export class InvalidCheckpoint extends Error {}
-
-/**
- * The rows in the index that are no operation at all, so nothing can use them.
- * A revocation observes nothing: with a damaged list it still counts, and a
- * rebuild repairs it rather than bring back what it withdrew.
- */
-export function malformedOperations(db: Database): { id: string; repaired?: MtimeOperation }[] {
-  return operationRows(db).flatMap((row) => {
-    let observed: unknown;
-    try {
-      observed = JSON.parse(row.observed);
-    } catch {
-      observed = null;
-    }
-    if (operation.safeParse({ ...row, observed }).success) return [];
-    const revoke = row.kind === "revoke" && operation.safeParse({ ...row, observed: [] });
-    return [{ id: row.id, ...(revoke && revoke.success ? { repaired: revoke.data } : {}) }];
-  });
-}
-
-/** Remove or repair those rows. Returns how many acknowledgements were lost. */
-export function discardMalformedOperations(db: Database): number {
-  const rows = malformedOperations(db);
-  for (const { id, repaired } of rows)
-    if (repaired) db.run("UPDATE mtime_operations SET observed = '[]' WHERE id = ?", [id]);
-    else db.run("DELETE FROM mtime_operations WHERE id = ?", [id]);
-  return rows.filter((row) => !row.repaired).length;
-}
 
 export function parseCheckpoint(text: string): MtimeOperation[] {
   try {

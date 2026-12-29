@@ -1678,7 +1678,13 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   - Invalid operations: run `brain index --force`. It discards only those,
     says how many on stderr, and keeps every other one. A revocation whose
     list of observed IDs is damaged is repaired, not discarded. Plain
-    `brain index` keeps them all and warns.
+    `brain index` keeps them all and warns. Until then, a damaged
+    acceptance counts for nothing, so its edit is flagged again, and a
+    damaged revocation still counts. `brain briefing`, `brain hygiene` and
+    `brain accept-mtime` keep working, and you can accept the content again.
+    Only content whose revocation cannot be repaired is different:
+    `accept-mtime` refuses it with exit 2, records nothing for the whole
+    selection and names the path.
   - Operations that contradict `HEAD`: either side can be the wrong one, so
     `brain index --force` keeps both and warns. An ID keeps the meaning it was
     published with. So delete the index database, run `brain index`, which

@@ -12,9 +12,13 @@ import {
   MTIME_FILE,
   parseCheckpoint,
   unionOperations,
-  malformedOperations,
 } from "../mtime-checkpoint.js";
-import { mergeOperations, readOperations, type MtimeOperation } from "../mtime-operations.js";
+import {
+  malformedOperations,
+  mergeOperations,
+  readOperations,
+  type MtimeOperation,
+} from "../mtime-operations.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { applyCommitPlan } from "./commit.js";
 import { blobHashes, git, ORIGIN_MAIN, refExists } from "./git.js";

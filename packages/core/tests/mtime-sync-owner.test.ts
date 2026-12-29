@@ -20,6 +20,7 @@ import {
 import { join } from "node:path";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { openDatabase } from "../src/lib/db";
+import { silentEdits } from "../src/lib/hygiene";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
 import type { MtimeOperation } from "../src/lib/mtime-operations";
 import {
@@ -1217,6 +1218,15 @@ describe("invalid operations in the index", () => {
       expect(plain.code).toBe(0);
       expect(plain.stderr).toContain("brain index --force");
       expect((await syncJson(root, "run")).code).toBe(1);
+      expect(remoteText(brain.remote)).toBe(valid.trim());
+      // Nothing that reads acknowledgements stops, and the edit is not hidden.
+      for (const args of [["hygiene", "reconcile"], ["hygiene", "next"], ["briefing"]]) {
+        const result = await runCliInProcess(root, [...args, "--json"]);
+        expect(result.code, result.stderr).toBe(0);
+      }
+      const read = openDatabase(indexDbPath(root), { readonly: true });
+      expect(silentEdits(read).map((edit) => edit.path)).toContain(FIELD_NOTE);
+      read.close();
       const forced = await runCliInProcess(root, ["index", "--force", "--json"]);
       expect(forced.code, forced.stderr).toBe(0);
       expect(forced.stderr).toContain("Discarded 1 ");

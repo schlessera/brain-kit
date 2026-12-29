@@ -27,11 +27,8 @@ import type { Database } from "bun:sqlite";
 import { checkGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { geminiEmbeddingRecipient } from "../../providers/embeddings/gemini.js";
 
-import {
-  discardMalformedOperations,
-  malformedOperations,
-  restoreCheckpoint,
-} from "../mtime-checkpoint.js";
+import { restoreCheckpoint } from "../mtime-checkpoint.js";
+import { discardMalformedOperations, malformedOperations } from "../mtime-operations.js";
 import { runGraphPrecompute, runGraphPrecomputeIfChanged } from "../graph/precompute.js";
 import { indexAssets, indexCoversAssets } from "./assets.js";
 import { planFtsTokenizer } from "./fts.js";

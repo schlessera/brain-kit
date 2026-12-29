@@ -16,7 +16,7 @@ import { basename, join } from "path";
 
 import type { BrainContext } from "./context.js";
 import type { Database } from "bun:sqlite";
-import { mergeOperations, readOperations } from "./mtime-operations.js";
+import { copyOperations } from "./mtime-operations.js";
 import { hasDocumentsColumn, openDatabase } from "./db.js";
 import { frontmatterLength } from "./document-parts.js";
 import { editFrontmatter, type FrontmatterValue } from "./frontmatter-edit.js";
@@ -163,7 +163,7 @@ function acceptedBaselines(brain: BrainContext, db: Database): Projection["basel
     throw e;
   }
   try {
-    mergeOperations(db, readOperations(previous));
+    copyOperations(previous, db);
     return hasDocumentsColumn(previous, "accepted_mtime")
       ? (previous
           .query(
