@@ -96,6 +96,8 @@ let replays = 0;
 let endTurn: (() => void) | undefined;
 /** The running turn reports what it does, then says a little more. */
 let work: (() => void) | undefined;
+/** The running turn reports an error and goes on. */
+let complain: (() => void) | undefined;
 function hold() {
   const { promise, resolve } = Promise.withResolvers<void>();
   fault.history = promise;
@@ -230,9 +232,16 @@ beforeAll(async () => {
         });
         say("East by north. ");
       };
+      complain = () =>
+        bridge.emit({
+          type: "error",
+          code: "BACKEND_ERROR",
+          message: "The log line broke",
+          sessionId: WIND,
+        });
       say(resumed ? "The tide turns. " : "The wind turns. ");
       await ended;
-      endTurn = work = undefined;
+      endTurn = work = complain = undefined;
       say(resumed ? "The harbour is near." : "Ithaca is in sight.");
       bridge.emit({
         type: "result",
@@ -663,6 +672,79 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
         gate.mockRestore();
         other.leave();
       }
+    }));
+
+  test("a message the host refuses to admit stays with its failure, and is not sent again", () =>
+    withPage(async (page) => {
+      await openWind(page);
+      const stored = structuredClone(transcripts.get(WIND));
+      const refused = Promise.withResolvers<never>();
+      refused.promise.catch(() => {});
+      const gate = spyOn(workerHost, "requireWorkerHostRecorded").mockImplementation(
+        () => refused.promise,
+      );
+      try {
+        const composer = page.locator("textarea[data-composer]");
+        await composer.fill("Set sail for Scylla");
+        await composer.press("Enter");
+        await until(() => gate.mock.calls.length > 0, "the turn's admission", 20_000);
+        const ended = closings(page);
+        const failures = errors(page);
+        const from = await last(page);
+        cut();
+        await event(page, "closed", from);
+        await ended(2);
+        refused.reject(new Error("No crew for this voyage"));
+        await failures("BACKEND_ERROR");
+        await ended(3);
+        await inSync(page);
+        const sent = page.getByText("Set sail for Scylla", { exact: true });
+        const card = page.getByText("No crew for this voyage");
+        const both = async () => [await sent.count(), await card.count()];
+        expect(await both()).toEqual([1, 1]);
+        // The same at every later reconnect: nothing the host says replaces it.
+        const again = await last(page);
+        cut();
+        await event(page, "closed", again);
+        await inSync(page);
+        expect(await both()).toEqual([1, 1]);
+        expect(await page.getByText("Ithaca is in sight.").count()).toBe(1);
+        expect(gate).toHaveBeenCalledTimes(1);
+        expect(transcripts.get(WIND)).toEqual(stored);
+      } finally {
+        refused.reject(new Error("The test is over"));
+        gate.mockRestore();
+      }
+    }));
+
+  test("a partial answer and its error stay while its turn runs on, and are drawn once", () =>
+    withPage(async (page) => {
+      await openWind(page);
+      fault.unsaved = true;
+      const composer = page.locator("textarea[data-composer]");
+      await composer.fill("And the tide?");
+      await composer.press("Enter");
+      const partial = page.getByText("The tide turns.");
+      await partial.waitFor();
+      const ended = closings(page);
+      const failures = errors(page);
+      const from = await last(page);
+      cut();
+      await event(page, "closed", from);
+      await ended(2);
+      complain!();
+      await failures("BACKEND_ERROR");
+      await ended(3);
+      const sent = page.getByText("And the tide?", { exact: true });
+      const error = page.getByText("The log line broke");
+      const all = async () => [await sent.count(), await partial.count(), await error.count()];
+      await error.waitFor();
+      expect(await all()).toEqual([1, 1, 1]);
+      endTurn!();
+      await page.getByText("The harbour is near.").waitFor();
+      await inSync(page);
+      expect(await all()).toEqual([1, 1, 1]);
+      expect(await page.getByText("The harbour is near.").count()).toBe(1);
     }));
 
   test("a page with no session in view reports none", () =>

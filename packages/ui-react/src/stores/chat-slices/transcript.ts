@@ -17,6 +17,7 @@ import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
 import { sameAskKind } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
+import { keepUnsaved, replaced, withoutUnsaved } from "./unsaved-failures.js";
 import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
 
 /**
@@ -581,6 +582,7 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
     retrySentAt: m.failure ? m.retrySentAt : base.retrySentAt,
     retryText: m.failure ? m.retryText : base.retryText,
     failureLive: m.failure ? undefined : base.failureLive,
+    failureReceived: m.failure ? undefined : base.failureReceived,
     files: m.files ?? base.files,
     attachmentFiles: m.attachmentFiles ?? base.attachmentFiles,
     blocks: m.blocks ?? base.blocks,
@@ -875,9 +877,11 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
       mutateBuffer(key, (existing) => {
         const base = existing.historyPage;
         if (!base) return {};
-        const next = replace
-          ? reconcilePage(messages, existing, base)
-          : [...messages, ...existing.messages];
+        let next = [...messages, ...existing.messages];
+        if (replace) {
+          next = reconcilePage(messages, existing, base);
+          next = keepUnsaved(next, existing.messages, next);
+        }
         if (replace) {
           keepPageApprovals(next, existing.messages);
           revokeAttachmentUrls(existing.messages, next);
@@ -910,17 +914,29 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           };
         }
         const existing = state.buffers[key];
-        const base = existing
-          ? {
-              messages: existing.historyPage
-                ? [...messages.slice(0, existing.historyPage.startIndex), ...existing.messages]
-                : existing.messages,
-              isStreaming: existing.isStreaming,
-            }
-          : null;
-        const drawn = base ? keepDrawnMessages(messages, base) : { messages, isStreaming: false };
+        // A replay that never ended has not put these back yet.
+        const prior = existing?.replay
+          ? keepUnsaved(existing.messages, replaced(existing), existing.replay.received)
+          : existing?.messages;
+        const base =
+          existing && prior
+            ? {
+                messages: existing.historyPage
+                  ? [...messages.slice(0, existing.historyPage.startIndex), ...prior]
+                  : prior,
+                isStreaming: existing.isStreaming,
+              }
+            : null;
+        const split = base && withoutUnsaved(base.messages, messages, false);
+        const drawn = base
+          ? keepDrawnMessages(messages, { ...base, messages: split!.rest })
+          : { messages, isStreaming: false };
         if (existing) reconcileAsks(drawn.messages, existing.messages);
-        if (existing) revokeAttachmentUrls(existing.messages, drawn.messages);
+        if (existing)
+          revokeAttachmentUrls(existing.messages, [
+            ...drawn.messages,
+            ...split!.unsaved.flatMap(({ rows }) => rows),
+          ]);
         const restoredApprovals = markRestoredNetworkApprovals(existing?.networkApprovals);
         const networkState = existing
           ? {
@@ -993,14 +1009,19 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           // there across an inserted user message. `base` is the transcript
           // that earlier chunk reconciled against.
           const boundary = received.length - 1;
+          const before = withoutUnsaved(base.messages, received, false).rest;
           const held =
             boundary >= 0 &&
             base.isStreaming &&
-            (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
+            (before[boundary]?.isStreaming === true || boundary === before.length);
           const kept = existing.messages.slice(0, held ? boundary : received.length);
-          const drawn = keepDrawnMessages(all, current, true, kept);
+          const { rest, unsaved } = withoutUnsaved(current.messages, all, false);
+          const drawn = keepDrawnMessages(all, { ...current, messages: rest }, true, kept);
           reconcileAsks(drawn.messages, current.messages);
-          revokeAttachmentUrls(existing.messages, drawn.messages);
+          revokeAttachmentUrls(existing.messages, [
+            ...drawn.messages,
+            ...unsaved.flatMap(({ rows }) => rows),
+          ]);
           return {
             buffers: {
               ...state.buffers,
@@ -1028,10 +1049,18 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
     finishHistoryReplay: (key, keepRunning) =>
       mutateBuffer(key, (existing) => {
         if (!existing.replay) return {};
+        const { base, received } = existing.replay;
+        const before = replaced(existing);
+        const keep = (messages: ChatMessage[]) => {
+          const kept = keepUnsaved(messages, before, received);
+          revokeAttachmentUrls([...before, ...existing.messages], kept);
+          return kept;
+        };
         // Running status cannot make a lagging replay authoritative over
         // the live answer and its already drawn prefix.
-        if (keepRunning && existing.isStreaming) return { replay: undefined };
-        const { base, received } = existing.replay;
+        if (keepRunning && existing.isStreaming)
+          return { messages: keep(existing.messages), replay: undefined };
+        const { rest } = withoutUnsaved(before, received, true);
         const now = existing.messages.at(-1);
         const live = base.messages.at(-1);
         // A full replay is already reconciled. Progress that opened another
@@ -1039,21 +1068,19 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         // lagging backend can also omit just the answer that was live before
         // the replay; retain that answer even if this status ends its turn.
         if (
-          received.length >= base.messages.length ||
+          received.length >= rest.length ||
           now?.id !== live?.id ||
           (base.isStreaming &&
             live?.isStreaming &&
-            received.length === base.messages.length - 1 &&
-            existing.messages
-              .slice(0, received.length)
-              .every((m, i) => m.id === base.messages[i]!.id))
+            received.length === rest.length - 1 &&
+            existing.messages.slice(0, received.length).every((m, i) => m.id === rest[i]!.id))
         ) {
-          return { replay: undefined };
+          return { messages: keep(existing.messages), replay: undefined };
         }
         const drawn = keepDrawnMessages(received, existing, false);
-        reconcileAsks(drawn.messages, existing.messages);
-        revokeAttachmentUrls(existing.messages, drawn.messages);
-        return { ...drawn, replay: undefined };
+        const messages = keep(drawn.messages);
+        reconcileAsks(messages, existing.messages);
+        return { ...drawn, messages, replay: undefined };
       }),
   };
 }

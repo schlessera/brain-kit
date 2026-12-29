@@ -148,6 +148,8 @@ export interface ChatMessage {
   retried?: { offset: number; sentAt?: number };
   /** Received live in this client; absent on history replay. */
   failureLive?: boolean;
+  /** @internal The failure came as a live frame; unlike `failureLive` it outlasts the announcement (#577). */
+  failureReceived?: true;
   /**
    * How the turn stopped, when the runtime or the host says so and no
    * failure does (#3356): a status for the turn, drawn after its content,

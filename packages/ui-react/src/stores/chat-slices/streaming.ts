@@ -65,6 +65,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             isStreaming: false,
             failure: target.failure && !replace ? target.failure : failure,
             failureLive: true,
+            failureReceived: true,
             ...(turnId ? { turnId } : {}),
           };
           // The buffer streams while its newest message does: a follow-up

@@ -462,6 +462,68 @@ describe("a turn whose error may be the last thing it sends", () => {
     expect([now(), recovery()]).toEqual(["ready", "measured"]);
   });
 
+  /** The page sent the turn itself, and lost its socket before the host decided. */
+  function sent(words = "") {
+    const page = ready();
+    const chat = page.root.stores.chat.getState();
+    chat.addUserMessage(VOYAGE, "Set sail for Scylla");
+    chat.startAssistantMessage(VOYAGE);
+    if (words) chat.appendText(VOYAGE, words);
+    const socket = page.reconnect(snapshot);
+    socket.deliver(info(), history(), running, history(), running);
+    const drawn = () =>
+      page.root.stores.chat
+        .getState()
+        .buffers[VOYAGE]!.messages.map((row) => [row.content, row.failure?.message]);
+    const old = turns().map((row) => [row.content, undefined]);
+    return { ...page, socket, drawn, old };
+  }
+
+  for (const failure of [undefined, { errorClass: "worker_host", message: "No crew" }])
+    test(`the message it refused stays with its failure (${failure ? "classed" : "bare"})`, () => {
+      const { root, socket, now, drawn, old } = sent();
+      const ids = () => root.stores.chat.getState().buffers[VOYAGE]!.messages.map((row) => row.id);
+      const before = ids();
+      socket.deliver({ ...denied, failure });
+      const kept = [...old, ["Set sail for Scylla", undefined], ["", "No crew"]];
+      expect(drawn()).toEqual(kept);
+      socket.deliver(info(), history());
+      expect(drawn(), "before the replay is over").toEqual(kept);
+      socket.deliver(loaded);
+      expect(drawn()).toEqual(kept);
+      expect(ids()).toEqual(before);
+      expect(now()).toBe("ready");
+      expect(socket.resumes()).toHaveLength(2);
+      expect(socket.sent.join(), "nothing is sent again").not.toContain("Scylla");
+    });
+
+  test("a partial answer and its error stay while the turn runs on, and are drawn once at its end", () => {
+    const { socket, drawn, old } = sent("The oars");
+    socket.deliver(denied, info(), history(), running);
+    const asked = ["Set sail for Scylla", undefined];
+    expect(drawn()).toEqual([...old, asked, ["The oars", "No crew"]]);
+    socket.deliver({ type: "text_delta", sessionId: VOYAGE, ...WIND, text: " bite." }, result);
+    expect(drawn()).toEqual([...old, asked, ["The oars", "No crew"], [" bite.", undefined]]);
+    const whole = [
+      ...turns(),
+      { role: "user", content: "Set sail for Scylla", toolCalls: [] },
+      { role: "assistant", content: "The oars bite. Scylla is near.", toolCalls: [], ...WIND },
+    ];
+    socket.deliver(info(), history(VOYAGE, { messages: whole }), loaded);
+    expect(drawn()).toEqual([...old, asked, ["The oars bite. Scylla is near.", "No crew"]]);
+  });
+
+  test("the message it refused outlasts the next reconnect, and another session never shows it", () => {
+    const { root, socket, drawn, old, reconnect } = sent();
+    socket.deliver(denied, info(), history(), loaded);
+    const next = reconnect();
+    next.deliver(info(), history(), loaded);
+    expect(drawn()).toEqual([...old, ["Set sail for Scylla", undefined], ["", "No crew"]]);
+    root.stores.chat.getState().setActiveSession(LOOM);
+    next.deliver(info(LOOM), history(LOOM), status("idle", LOOM, { detail: "Session loaded" }));
+    expect(root.stores.chat.getState().buffers[LOOM]!.messages).toHaveLength(2);
+  });
+
   test("errors that are not this turn's ask for nothing", () => {
     const { socket, now } = met();
     socket.deliver(
