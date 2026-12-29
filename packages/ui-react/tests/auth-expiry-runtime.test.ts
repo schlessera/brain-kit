@@ -1979,6 +1979,12 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
         ]);
         expect(await fresh.evaluate<unknown>("__local.savedOwners()")).toEqual([third]);
         expect(await old.evaluate<unknown>("__local.phase()"), "still in use").toBe("active");
+        // Its login is over, so an answer kept under it could never be sent.
+        expect(await old.evaluate<unknown>("__local.submitOwn('old-request')")).toEqual([
+          "refused",
+          "notSaved",
+        ]);
+        expect(await fresh.evaluate<unknown>("__local.savedOwners()")).toEqual([third]);
         const reload = old.waitForEvent("framenavigated", { timeout: 20_000 }).catch(() => null);
         await old.evaluate<unknown>("void __local.signOut()");
         await reload;

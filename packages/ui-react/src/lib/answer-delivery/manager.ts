@@ -133,6 +133,20 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   // The last login a hello proved here. It outlives `claimed`, so a tab that
   // may no longer clear the device still knows which answers are its own.
   let proved: string | null = null;
+  // The device's newest login when this page began, then the one it recorded.
+  // Another value later means that another tab has signed in since, also for a
+  // tab that never got a hello. Undefined: could not be read.
+  let newestSeen: string | null | undefined;
+  const began = storage
+    ? storage.getPrincipalKey().then(
+        (key) => {
+          if (newestSeen === undefined) newestSeen = key;
+        },
+        () => {},
+      )
+    : null;
+  /** This tab's login was signed out, here or by another tab. Until the next hello. */
+  let ended = false;
   let disposed = false;
   let started: Promise<void> | null = null;
   /** start() has finished, so a Submit need not wait for it. */
@@ -536,6 +550,17 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     }
   }
 
+  /**
+   * Offline: may an answer still wait for this tab's login to come back? Not
+   * once that login was signed out, or another tab signed in after it. The
+   * next socket then carries another login, so the answer could never be sent.
+   */
+  async function mayWait(store: AnswerStorage, key: string): Promise<boolean> {
+    await began;
+    const newest = await store.getPrincipalKey();
+    return !ended && (newest === key || newest === newestSeen);
+  }
+
   // Under the admission lock, drop the records of other logins without
   // claiming, displaying or broadcasting them (#910: a login change clears the
   // old queue). Only the newest login may drop unexpired ones, so a tab still
@@ -573,7 +598,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       if (disposed || epoch !== provedIn || principal !== key || login() !== key) return;
       await store.setPrincipalKey(key);
       if (disposed || epoch !== provedIn || principal !== key) return;
-      claimed = key;
+      claimed = newestSeen = key;
       await loadHeld(store);
     }).catch(() => {
       // Without the record there is no authority to clear. The next hello retries.
@@ -651,10 +676,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // device holds, and an unreadable record is still held until removed.
       let held: unknown[];
       try {
-        // Another tab has signed in since, and this one is offline. When it
-        // reconnects it will be the new login, so this could never be sent.
-        if (claimed === key && !transport.ready() && !(await newestLogin(store)))
-          return "notSaved" as const;
+        if (!transport.ready() && !(await mayWait(store, key))) return "notSaved" as const;
         held = await loadHeld(store);
       } catch {
         return "notSaved" as const;
@@ -857,6 +879,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    */
   async function logout(device: boolean = true): Promise<void> {
     const mine = proved;
+    ended = true;
     epoch++;
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
@@ -899,6 +922,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (entry.item.principalKey !== key) signOut(entry);
       }
       principal = proved = key;
+      ended = false;
       // On every hello, even for a known login: another tab may have signed in
       // between, and the cookie of the newest hello decides.
       if (storage) void claimDevice(storage, key);
@@ -1002,6 +1026,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             show(viewOf(entry, { state: "signedOut", settledAt: now(), mirror: true }), false);
           }
         }
+        ended = true;
         principal = claimed = null;
         return;
       }

@@ -33,6 +33,11 @@ const draft = () => {
   const drafts = root.stores.drafts.getState();
   return drafts.drafts[drafts.idFor(root.stores.chat.getState().activeSessionId)];
 };
+/** Why an answer was not kept: the full budget, or that it could not be saved. */
+const answerState = (id: string) => {
+  const delivery = root.stores.chat.getState().deliveries[id];
+  return delivery?.full ?? (delivery?.state === "notSaved" ? "notSaved" : null);
+};
 const outcome = (p: Promise<unknown>) => p.then((value) => ({ ok: true as const, value }), (error: Error) => ({ ok: false as const, error: error.name }));
 
 const observed: string[] = [];
@@ -72,7 +77,7 @@ Object.assign(window, {
       const chat=root.stores.chat.getState();
       chat.setAskUserRequest("ithaca",id,[{question:"Which harbour first?",header:"Harbour",multiSelect:false,options:[{label:"Pylos",description:"Nestor"}]}],"own-turn");
       const outcome=await root.answers.submit({requestId:id,sessionId:"ithaca",turnId:"own-turn",payload:{kind:"ask_user",answers:{Harbour:"Pylos"}}});
-      return [outcome, root.stores.chat.getState().deliveries[id]?.full ?? null];
+      return [outcome, answerState(id)];
     },
     acknowledged: () => Object.values(root.stores.drafts.getState().drafts).some(d => d.host?.snapshots?.some(s => s.state==="dispatched")),
     opens: () => root.stores.connection.getState().socketOpens,

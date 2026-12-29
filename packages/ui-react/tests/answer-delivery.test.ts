@@ -1497,6 +1497,96 @@ describe("verified queue admission", () => {
     h.root.dispose();
   });
 
+  /** Skips the login the harness itself records, so only a hello records one. */
+  function onlyHellos(storage: AnswerStorage): AnswerStorage {
+    let harnessWrote = false;
+    return {
+      ...storage,
+      async setPrincipalKey(key) {
+        if (harnessWrote) return storage.setPrincipalKey(key);
+        harnessWrote = true;
+      },
+    };
+  }
+
+  for (const ending of [
+    "revoked its device",
+    "signed out",
+    "signed out of the same login",
+    "signed in again",
+  ] as const)
+    test(`a stale tab keeps no offline answer after another tab ${ending}, until its next hello`, async () => {
+      using t = await twoLogins();
+      t.a.connect();
+      await settled(t.a);
+      if (ending === "signed out of the same login") {
+        // Nothing newer is recorded: only the broadcast says that it ended.
+        const same = await harness({
+          storage: t.storage,
+          tabs: t.hub.tab(),
+          activePrincipal: () => PENELOPE,
+        });
+        same.net.principal = PENELOPE;
+        same.connect();
+        await settled(same);
+        await same.queue.logout();
+        expect(await t.storage.getPrincipalKey()).toBe(PENELOPE);
+        same.queue.dispose();
+        same.root.dispose();
+      } else {
+        t.b.connect();
+        await settled(t.b);
+        await t.b.queue.logout(ending === "signed out");
+      }
+      if (ending === "signed in again") {
+        t.b.disconnect();
+        t.b.connect();
+        await settled(t.b);
+        expect(await t.b.submit()).toBe("admitted");
+      }
+      const before = owners(t.storage);
+      t.a.disconnect();
+      for (let i = 0; i < 2; i++) {
+        expect(await t.a.submit()).toBe("refused");
+        expect(t.a.delivery()).toMatchObject({
+          state: "notSaved",
+          payload: PAYLOADS.ask_user,
+        });
+        expect(t.a.queue.held()).toEqual([]);
+        expect(owners(t.storage)).toEqual(before);
+      }
+      // A hello proves the login again, so the kept input may wait.
+      t.a.connect();
+      await settled(t.a);
+      t.a.disconnect();
+      await t.a.queue.retry("req-1");
+      expect(t.a.delivery()?.state).toBe("queued");
+      expect(owners(t.storage)).toEqual([PENELOPE]);
+    });
+
+  test("a stale tab whose login could not be recorded keeps no offline answer after a newer login", async () => {
+    const storage = createMemoryAnswerStorage();
+    await storage.setPrincipalKey("principal-telemachus");
+    const unrecorded: AnswerStorage = {
+      ...storage,
+      async setPrincipalKey() {
+        throw new Error("storage unavailable");
+      },
+    };
+    using t = await twoLogins(storage, unrecorded, onlyHellos(storage));
+    t.a.connect();
+    await settled(t.a);
+    t.a.disconnect();
+    // Nobody signed in since: the answer waits, although the record failed.
+    expect(await t.a.submit()).toBe("admitted");
+    t.b.connect();
+    await settled(t.b);
+    t.a.root.stores.chat.getState().setDelivery("req-2", null);
+    expect(await t.a.submit("ask_user", { requestId: "req-2" })).toBe("refused");
+    expect(t.a.delivery("req-2")?.state).toBe("notSaved");
+    expect(owners(storage)).toEqual([]);
+  });
+
   for (const failure of ["the login record", "one deletion"] as const)
     test(`a failure to write ${failure} keeps the old answers until it can be repeated`, async () => {
       const storage = createMemoryAnswerStorage();
