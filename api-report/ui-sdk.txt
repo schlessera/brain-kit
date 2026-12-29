@@ -22630,6 +22630,8 @@ signatures (every public export and the types it is made of)
         policyHash: string | null;
         sharedAttribution: boolean;
         observedAt: number | null;
+        codeChangesAllowed?: boolean;
+        workspacesWritable?: boolean;
         budget?: import("./turn-budgets.js").TurnBudgetReceipt;
     }
   TurnPhase (packages/ui-sdk/src/protocol.ts)

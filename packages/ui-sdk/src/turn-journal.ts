@@ -40,6 +40,18 @@ export interface TurnJournalSummary {
   policyHash: string | null;
   sharedAttribution: boolean;
   observedAt: number | null;
+  /**
+   * The chat's repository choice when this turn was admitted: whether it
+   * asked for repository changes. A later change of the setting never moves
+   * it. Absent is unknown, never false.
+   */
+  codeChangesAllowed?: boolean;
+  /**
+   * Whether this turn's worker got a writable `workspaces/`. The host can
+   * withhold it although `codeChangesAllowed` is true; one checkout can still
+   * be withheld where it is true. Absent is unknown, never false.
+   */
+  workspacesWritable?: boolean;
   /** List-price inference budget facts; effective costUsd above remains billing-aware. */
   budget?: import("./turn-budgets.js").TurnBudgetReceipt;
 }

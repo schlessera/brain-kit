@@ -279,6 +279,7 @@ function keepDrawnMessages(
         ...m,
         id: old.id,
         timestamp: old.timestamp,
+        timedByReplay: old.timedByReplay,
         ...(old.attachments ? { attachments: old.attachments } : {}),
       };
     }),
@@ -537,6 +538,7 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
     blocks: m.blocks ?? base.blocks,
     id: old.id,
     timestamp: old.timestamp,
+    timedByReplay: old.timedByReplay,
     isStreaming: true,
     turnId: m.turnId,
     streamTurnId: old.turnId ?? old.streamTurnId,

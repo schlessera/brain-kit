@@ -75,6 +75,7 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
   return {
     id: historyId(),
     fromHistory: true,
+    timedByReplay: true,
     role: msg.role,
     content: msg.content,
     thinking: msg.thinking,

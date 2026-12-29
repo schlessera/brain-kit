@@ -2249,6 +2249,9 @@ export const turnJournalSummarySchema = /* @__PURE__ */ lazySchema(() =>
     policyHash: z.string().max(200).nullable(),
     sharedAttribution: z.boolean(),
     observedAt: z.number().int().nonnegative().nullable(),
+    // A value this build cannot read is unknown, not a reason to drop the summary (#6762).
+    codeChangesAllowed: z.boolean().optional().catch(undefined),
+    workspacesWritable: z.boolean().optional().catch(undefined),
     budget: turnBudgetReceiptSchema.optional().catch(undefined),
   }),
 ) satisfies z.ZodType<import("./protocol.js").TurnJournalSummary>;

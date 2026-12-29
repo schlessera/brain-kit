@@ -242,6 +242,19 @@ test("Claude requests contain no internal budget notes at the backend boundary",
       // The session from before the pin keeps the countdown, and nothing else.
       noInternalNotes(capture, name === LEGACY_REMINDER ? { runtimeCountdown: true } : {});
 });
+test("Claude turns keep the repository choice and access they were admitted with, outside every request (#6762)", () => {
+  // Read only, changes allowed, and changes allowed but withheld by the host;
+  // the setting was turned off again before the history was read.
+  expect(captures.budget!.access, "EACH_TURN_KEEPS_ITS_OWN_CHOICE_AND_ACCESS").toEqual([
+    [false, false],
+    [true, true],
+    [true, false],
+  ]);
+  for (const exchange of captures.budget!.exchanges)
+    expect(exchange.raw, "ACCESS_FACTS_STAY_OUT_OF_REQUESTS").not.toMatch(
+      /codeChangesAllowed|workspacesWritable|code_changes_allowed|workspaces_writable/,
+    );
+});
 test("Claude hosted requests contain no internal budget notes (#2051)", () => {
   noInternalNotes(captures.budget!);
 });

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatCodeFacts, ChatCodeMode } from "@schlessera/brain-ui-kit";
+import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../root-context.js";
 import type { useSessionProfile } from "./use-session-profile.js";
 import { activeChat, useChatStore } from "../stores/chat-store.js";
@@ -42,7 +43,21 @@ function turnCodeMode(
   return next && next.from <= seenAt ? undefined : spans[at]?.mode;
 }
 
-/** The chat's facts, and the access its latest turn started with, when this page saw it start. */
+/**
+ * What the host recorded for the turn when it was admitted (#6762). It started
+ * read only when the chat had not asked for changes and its worker got no
+ * writable `workspaces/`: both must be recorded. A turn that asked for changes
+ * and was refused them is not one the switch could help. An older turn or host
+ * records nothing, and then the record says nothing.
+ */
+function recordedCodeMode(journal: TurnJournalSummary | undefined): ChatCodeMode | undefined {
+  if (journal?.codeChangesAllowed === true || journal?.workspacesWritable === true) return "change";
+  return journal?.codeChangesAllowed === false && journal.workspacesWritable === false
+    ? "read"
+    : undefined;
+}
+
+/** The chat's facts, and the access its latest turn started with: the host's record, or what this page saw. */
 export interface ChatCodeState extends ChatCodeFacts {
   turnMode?: ChatCodeMode;
 }
@@ -122,11 +137,19 @@ export function useCodeChanges(
   const ask = useChatStore((s) =>
     seenAt === null ? undefined : activeChat(s).messages.findLast((m) => m.role === "user"),
   );
-  const askedAt = ask?.timestamp ?? null;
+  // A replayed message is timed by its replay, which says nothing about its turn's start.
+  const askedAt = ask && !ask.timedByReplay ? ask.timestamp : null;
   const askId = ask?.id;
   const turnId = useChatStore((s) => {
     const last = activeChat(s).messages.at(-1);
     return last?.role === "assistant" ? (last.turnId ?? last.streamTurnId) : undefined;
+  });
+  const recorded = useChatStore((s) => {
+    const chat = activeChat(s);
+    const last = chat.messages.at(-1);
+    if (last?.role !== "assistant") return undefined;
+    const id = last.turnId ?? last.streamTurnId;
+    return recordedCodeMode(last.journal ?? (id ? chat.journals?.[id] : undefined));
   });
   // A first turn's chat gets its session, and a reconnect starts the choice's
   // record again: what was known about the turn stands.
@@ -137,7 +160,7 @@ export function useCodeChanges(
       // A retry answers the same message in another turn.
       (t.turnId === undefined ? t.askId === askId : t.turnId === turnId),
   );
-  const turnMode = known?.mode ?? turnCodeMode(current.spans, askedAt, seenAt);
+  const turnMode = recorded ?? known?.mode ?? turnCodeMode(current.spans, askedAt, seenAt);
   if (
     turnMode &&
     askId !== undefined &&

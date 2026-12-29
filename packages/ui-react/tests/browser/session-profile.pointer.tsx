@@ -1139,3 +1139,126 @@ test("where the choice is fixed the notice gives the reason, not the button", as
   await expect.poll(() => offers()[0]?.textContent).toContain("Needs the host.");
   expect(allowButton()).toBeUndefined();
 });
+
+/** The chat's stored history as the host sends it to a page that did not see the turn start. */
+function storedTurn(
+  f: Awaited<ReturnType<typeof mountComposer>>,
+  session: string,
+  facts: Record<string, unknown> | null,
+  output = "EROFS: read-only file system",
+) {
+  f.socket.receive({
+    type: "session_history",
+    sessionId: session,
+    messages: [
+      { role: "user", content: "Mend the loom.", toolCalls: [] },
+      {
+        role: "assistant",
+        content: "I could not.",
+        toolCalls: [
+          { id: "stored-edit", name: "Edit", input: { file_path: "a.ts" }, output, isError: true },
+        ],
+        turnId: "turn-stored",
+        ...(facts && {
+          journal: {
+            state: "complete",
+            changedFiles: 0,
+            steeringFiles: 0,
+            costUsd: null,
+            costIsEstimate: null,
+            profile: "governed",
+            actor: "interactive",
+            model: null,
+            policyHash: null,
+            sharedAttribution: false,
+            observedAt: 1,
+            ...facts,
+          },
+        }),
+      },
+    ],
+  });
+  const drawn = ui!.stores.chat.getState().buffers[session]?.messages.at(-1);
+  expect(drawn?.toolCalls[0]?.output, "STORED_TURN_IS_THE_LATEST").toBe(output);
+}
+const READ = { codeChangesAllowed: false, workspacesWritable: false };
+
+for (const enabled of [false, true])
+  test(`a stored turn is judged by the host's record while the setting now is ${enabled ? "change" : "read"} (#6762)`, async () => {
+    const f = await mountComposer("harbor-chat");
+    f.codeEnabled.set("ithaca-chat", enabled);
+    flushSync(() => ui!.stores.chat.getState().setActiveSession("ithaca-chat"));
+    await expect.poll(() => access(enabled ? "change" : "read")?.checked).toBe(true);
+    for (const [name, facts, output] of [
+      ["no journal", null],
+      ["an older host", {}],
+      ["the choice alone", { codeChangesAllowed: false }],
+      ["the access alone", { workspacesWritable: false }],
+      ["a value it cannot read", { codeChangesAllowed: "no", workspacesWritable: 0 }],
+      ["changes allowed", { codeChangesAllowed: true, workspacesWritable: true }],
+      ["changes withheld by the host", { codeChangesAllowed: true, workspacesWritable: false }],
+      ["words only", {}, HOST_WORDS],
+      ["withheld, with the host's words", { ...READ, codeChangesAllowed: true }, HOST_WORDS],
+    ] as [string, Record<string, unknown> | null, string?][]) {
+      storedTurn(f, "ithaca-chat", facts, output);
+      await settled();
+      expect(offers(), `STORED_TURN_SAYS_NOTHING: ${name}`).toHaveLength(0);
+    }
+    storedTurn(f, "ithaca-chat", READ, "ENOENT: no such file");
+    await settled();
+    expect(offers(), "STORED_READ_TURN_NEEDS_A_READ_ONLY_FAILURE").toHaveLength(0);
+    storedTurn(f, "ithaca-chat", READ);
+    await expect
+      .poll(() => offers()[0]?.dataset.readOnlyNotice, {
+        message: "STORED_READ_TURN_RESTORES_THE_NOTICE",
+      })
+      .toBe(enabled ? "allowed" : "offered");
+    if (enabled) return;
+    // The existing switch, through the existing route: nothing was granted before it.
+    expect(f.codeCalls.filter((c) => c.method === "PUT")).toEqual([]);
+    allowButton()!.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .poll(() => offers()[0]?.dataset.readOnlyNotice, { message: "STORED_NOTICE_CONFIRMS" })
+      .toBe("allowed");
+    expect(f.codeCalls.filter((c) => c.method === "PUT")).toEqual([
+      { id: "ithaca-chat", method: "PUT", enabled: true },
+    ]);
+  });
+
+test("the host's record wins over what this page made of the turn's start (#6762)", async () => {
+  const f = await mountComposer("ithaca-chat");
+  await expect.poll(() => access("read")?.checked).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const refuse = runningTurn("ithaca-chat", Date.now(), "turn-stored");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  refuse();
+  await expect.poll(() => offers().length).toBe(1);
+  // Another device had allowed changes just before the turn; this page still showed the old choice.
+  storedTurn(f, "ithaca-chat", { codeChangesAllowed: true, workspacesWritable: true });
+  await settled();
+  expect(offers(), "RECORDED_CHANGE_TURN_OVERRULES_A_STALE_PAGE").toHaveLength(0);
+});
+
+test("a request this page sent keeps its own time when an older host's replay brings the answer (#6762)", async () => {
+  const f = await mountComposer("ithaca-chat");
+  await expect.poll(() => access("read")?.checked).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  flushSync(() =>
+    ui!.stores.chat.getState().setMessages("ithaca-chat", [
+      {
+        id: "own-ask",
+        role: "user",
+        content: "Mend the loom.",
+        parts: [{ kind: "text", text: "Mend the loom." }],
+        toolCalls: [],
+        timestamp: Date.now(),
+      },
+    ] as never),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  storedTurn(f, "ithaca-chat", null);
+  await expect
+    .poll(() => offers()[0]?.dataset.readOnlyNotice, { message: "OWN_REQUEST_KEEPS_ITS_TIME" })
+    .toBe("offered");
+});

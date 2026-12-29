@@ -145,6 +145,8 @@ type TurnRow = {
   steering_inventory_missing: string;
   configuration_set: string | null;
   failure: string;
+  code_changes_allowed: number | null;
+  workspaces_writable: number | null;
 };
 type ChangeRow = {
   sequence: number;
@@ -159,6 +161,13 @@ type ChangeRow = {
   conflict_observations: string;
   overlaps: string;
 };
+/** An admission fact as its nullable column holds it: absent stays unknown, never false (#6762). */
+const recordedFact = (value: boolean | undefined) => (value === undefined ? null : Number(value));
+const retainedFact = <K extends "codeChangesAllowed" | "workspacesWritable">(
+  name: K,
+  value: number | null,
+): Partial<Record<K, boolean>> =>
+  value === 0 || value === 1 ? ({ [name]: value === 1 } as Record<K, boolean>) : {};
 const statement = (sql: string, ...params: SQLQueryBindings[]): JournalStatement => ({
   sql,
   params,
@@ -1831,6 +1840,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       model: row.model,
       policyHash: row.policy_hash,
       observedAt: row.ended_at ?? row.started_at,
+      ...retainedFact("codeChangesAllowed", row.code_changes_allowed),
+      ...retainedFact("workspacesWritable", row.workspaces_writable),
     };
   }
   function publish(turnId: string) {
@@ -2377,7 +2388,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         policyHash: string | null;
         coveredPaths?: readonly string[];
         workspaceReadOnly?: boolean;
+        /** The worker's sandbox has a writable `workspaces/`, whatever the chat's choice (#6762). */
         workspacesWritable?: boolean;
+        /** The chat's repository choice at admission (#6762). */
+        codeChangesAllowed?: boolean;
         workspaceMissing?: boolean;
       },
       stop: (error: Error) => void,
@@ -2415,7 +2429,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           await retain(() =>
             write([
               statement(
-                "INSERT INTO turn_journal_turns (turn_id,session_id,actor,principal_id,model,profile,policy_hash,pid,pid_start,started_at,state) VALUES (?,?,?,?,?,?,?,?,?,?,'recording') ON CONFLICT(turn_id) DO UPDATE SET started_at=excluded.started_at,principal_id=COALESCE(turn_journal_turns.principal_id,excluded.principal_id) WHERE turn_journal_turns.kind='revert' AND turn_journal_turns.ended_at IS NULL",
+                "INSERT INTO turn_journal_turns (turn_id,session_id,actor,principal_id,model,profile,policy_hash,pid,pid_start,started_at,code_changes_allowed,workspaces_writable,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'recording') ON CONFLICT(turn_id) DO UPDATE SET started_at=excluded.started_at,principal_id=COALESCE(turn_journal_turns.principal_id,excluded.principal_id) WHERE turn_journal_turns.kind='revert' AND turn_journal_turns.ended_at IS NULL",
                 turnId,
                 metadata.sessionId,
                 metadata.actor,
@@ -2426,6 +2440,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                 SELF.pid,
                 SELF.start,
                 now(),
+                recordedFact(metadata.codeChangesAllowed),
+                recordedFact(metadata.workspacesWritable),
               ),
             ]),
           );
@@ -2451,6 +2467,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             });
             if (
               options.codeChanges &&
+              metadata.codeChangesAllowed !== false &&
               metadata.workspacesWritable === true &&
               !metadata.workspaceMissing &&
               metadata.actor !== "user"

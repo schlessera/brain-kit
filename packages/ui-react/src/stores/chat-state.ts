@@ -58,6 +58,12 @@ export { isSettledExchange } from "./chat-slices/ask-user.js";
 export interface ChatMessage {
   /** Native replay can precede the earliest saved voice event. */
   fromHistory?: true;
+  /**
+   * @internal This page first drew the message from a replay, so `timestamp`
+   * is when the replay arrived, not when the message was sent (#6762). A live
+   * message a later replay repeats keeps its own time and does not carry it.
+   */
+  timedByReplay?: true;
   id: string;
   role: "user" | "assistant";
   content: string;

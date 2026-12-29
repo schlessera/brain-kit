@@ -3,10 +3,12 @@
  * repositories (#4296), under the tool that failed, with the switch.
  *
  * It appears only for a turn that started read only, whatever the chat may do
- * by now: a turn that could change repositories failed for another reason. The
- * only proof is the choice the host confirmed to this page around the turn's
- * start. The tool's output is none, even where it repeats the host's guidance,
- * so an older turn after a reload shows nothing (#6762).
+ * by now: a turn that could change repositories failed for another reason, and
+ * one the host refused the access it asked for is not helped by the switch. The
+ * proof is what the host recorded for the turn (#6762), or the choice it
+ * confirmed to this page around the turn's start. The tool's output is none,
+ * even where it repeats the host's guidance, so a turn from before the record
+ * shows nothing after a reload.
  * Allowing it, here or in the settings, applies from the next message, and the
  * notice stays to say so.
  */

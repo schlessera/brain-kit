@@ -190,7 +190,9 @@ resume and are frozen before admission awaits; changing a save never changes
 an active turn. Enabled turns retain writable workspace qualification, the
 alias scan and byte bounds. Ordinary workspace files keep per-file journaling; covered Git checkouts use the receipt narrowing below. The saved switch is intent:
 host application writes remain protected unless admission actually qualifies
-a writable mount. Mode changes reach the worker through append-only new-turn context, without altering tools, the
+a writable mount. What an admitted turn asked for and got stays readable in its
+[journal summary](wire.md#retained-turn-journal-additive-1652) as
+`codeChangesAllowed` and `workspacesWritable` (additive, #6762). Mode changes reach the worker through append-only new-turn context, without altering tools, the
 system prompt or earlier messages. The refusal note names both writable
 alternatives: the session's code-changes switch and a managed worktree. Read-only tool failures in
 an inspected turn receive the fixed conditional sentence quoted in the

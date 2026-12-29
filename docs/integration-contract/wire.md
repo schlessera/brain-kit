@@ -86,6 +86,24 @@ reports `null`: the count is unknown, never zero, and a client names the
 `changedFiles` figure as recorded entries rather than files. The count is
 (`const KEPT_CHANGE`, `packages/ui-server/src/brain/turn-journal.ts`).
 
+**Repository choice and access (additive, #6762).** Two optional booleans
+state what a turn could do to repositories, as recorded once when it was
+admitted. `codeChangesAllowed` is the chat's saved
+[code-changes preference](http.md#default-workspace-inspection-and-code-changes-preference-4295)
+at that moment. `workspacesWritable` is whether the turn's worker got a
+writable `workspaces/`. They differ when the host withholds the access that
+the chat asked for. A single checkout can still be withheld while
+`workspacesWritable` is true. A later save, from any device, moves neither.
+Both backends record them, and the live frame, history replay and the details
+response carry them. A retained turn keeps them through its end, a restart and
+expiry. A turn recorded before these fields, or by a server without them,
+omits them, and so does a turn whose fact was not established: absent is
+unknown, never `false`, and a value a client cannot read is unknown too. A
+client may call a turn read only only when both are `false`. Neither fact
+grants access or changes a policy, and neither enters provider history or a
+tool result. They are written by (`admitGovernedTurn`,
+`packages/ui-server/src/ws/session-run/admission.ts`).
+
 **Configuration coverage set (additive, #3257).** Untraced configuration inputs
 are a property of the brain's configuration, so the host stores each distinct
 set once and a turn references it. The optional `configurationCoverageSet` is

@@ -350,11 +350,11 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
         principalId: turn.principalId,
         model: run.mainModel,
         profile: heldProfile(run),
-        workspacesWritable:
-          codeChanges &&
-          governedHold.sandbox.areas.some(
-            (area) => area.name === "workspaces" && area.mount.writable,
-          ),
+        // Two facts, kept apart (#6762): the host can withhold the access the chat's choice asked for.
+        codeChangesAllowed: codeChanges,
+        workspacesWritable: governedHold.sandbox.areas.some(
+          (area) => area.name === "workspaces" && area.mount.writable,
+        ),
         workspaceMissing: governedHold.sandbox.areas.some(
           (area) => area.name === "workspaces" && !area.mount.writable && area.mount.missing,
         ),

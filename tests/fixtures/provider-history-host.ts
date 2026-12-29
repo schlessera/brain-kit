@@ -18,6 +18,11 @@ import { createGoogleDisconnectStore, googleChatAccounts } from "../../packages/
 import type { GoogleAvailabilityStatus } from "../../packages/ui-server/src/google/credential.js";
 import { fakeMcp, prompt } from "../../packages/common/tests/support/google-mcp.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createTurnJournal } from "../../packages/ui-server/src/brain/turn-journal.js";
+import { createSessionProfiles } from "../../packages/ui-server/src/ws/session-profiles.js";
 import { ithacaMail } from "../../packages/ui-server/tests/fixtures/google-host-fixture.js";
 
 /** A governance policy enabling Gmail for the fixture account (#5268): the turn freezes it, and the host decides each read under it. */
@@ -90,13 +95,18 @@ function gmailTools(db: ReturnType<typeof createUiDb>, brainPath: string, record
 
 export function historyHost(brainPath: string, backend: AgentBackend, options: { gmail?: { record: boolean; retained?: boolean };
   /** The backend module's own profile classification, as the registry reads it for pricing (#5550). */
-  classifyBilling?: (profile: ProviderInfo) => BillingMode } = {}) {
+  classifyBilling?: (profile: ProviderInfo) => BillingMode;
+  /** The app's chat settings and turn journal, so each turn keeps its repository choice and access (#6762). */
+  repositories?: boolean } = {}) {
   const db = createUiDb(":memory:");
   const principal = createPrincipal(db, { authMethod: "password", label: "Odysseus", ttlSeconds: 3600 });
   const native = createFixtureTurnHost(brainPath, db);
   const budgets = createTurnBudgets(db, { resolve: () => null }, () => Date.parse("2026-07-12T00:00:00Z"));
   const gmail = options.gmail ? gmailTools(db, brainPath, options.gmail.record, options.gmail.retained === true) : undefined;
-  const host = new WsHost({ ...native, brainPath, registry: createStaticBackendRegistry([options.classifyBilling ? { backend, classifyBilling: options.classifyBilling } : backend], backend.id),
+  const journalRoot = options.repositories ? mkdtempSync(join(tmpdir(), "odysseus-history-journal-")) : undefined;
+  const journal = journalRoot ? createTurnJournal(db, { nativeManager: native.nativeManager, brainPath, dbPath: ":memory:", objectsRoot: join(journalRoot, "objects") }) : undefined;
+  const sessionProfiles = journal ? createSessionProfiles(db, native.governedTurns) : undefined;
+  const host = new WsHost({ ...native, brainPath, ...(journal && sessionProfiles ? { journal, sessionProfiles } : {}), registry: createStaticBackendRegistry([options.classifyBilling ? { backend, classifyBilling: options.classifyBilling } : backend], backend.id),
     catalog: createSessionCatalog(() => db), budgets, turnTimeoutMs: 30_000,
     ...(gmail ? { googleTools: gmail.tools, googleOwner: gmail.owner } : {}),
     ...(gmail?.history ? { googleHistory: gmail.history } : {}),
@@ -167,10 +177,31 @@ export function historyHost(brainPath: string, backend: AgentBackend, options: {
     unattended() { host.clients.remove(client as never); host.clients.add(client as never, "p-argos"); },
     /** The owner's client is connected again (#5612 item 32), to be shown the next card. */
     attended() { host.clients.remove(client as never); host.clients.add(client as never, principal.id); },
+    /** The setting's own route, from another of the owner's devices: it moves the next admission, never an earlier turn. */
+    async allowCodeChanges(sessionId: string, enabled: boolean) {
+      await sessionProfiles!.saveCodeChanges(principal.id, "session", sessionId, enabled);
+    },
+    /** What a reloaded page reads for each turn: the backend's stored history with the host's records joined (#6762). */
+    async turnAccess(sessionId: string) {
+      const messages = host.prepareHistory(sessionId, await backend.getHistory(sessionId));
+      return [...new Map(messages.flatMap(message => message.role === "assistant" && message.turnId
+        ? [[message.turnId, [message.journal?.codeChangesAllowed, message.journal?.workspacesWritable]] as const] : [])).values()];
+    },
     receipts() { return db.query("SELECT receipt FROM turn_budget_usage ORDER BY rowid").all(); },
     /** The Google side of the turns (#5268): what each card named, what the host reported and what the fake MCP server received. */
     gmail: () => ({ cards: [...cards], warnings: [...warnings], warningTools: [...warningTools], order: [...order], confirmations: gmail?.confirmations() ?? [],
       reports: [...(gmail?.reports ?? [])], calls: gmail?.calls() ?? [] }),
-    async close() { host.close(); gmail?.stop(); try { await native.close(); } finally { db.close(); } },
+    async close() { host.close(); gmail?.stop(); try { await journal?.close(); await native.close(); } finally { db.close(); if (journalRoot) rmSync(journalRoot, { recursive: true, force: true }); } },
   };
+}
+
+/**
+ * The three repository states a turn can be admitted in (#6762): read only,
+ * changes allowed, and changes allowed while the host has no `workspaces/` to
+ * give.
+ */
+export async function repositoryTurn(hosted: ReturnType<typeof historyHost>, brainPath: string, turnIndex: number, sessionId?: string) {
+  const workspaces = join(brainPath, "workspaces");
+  if (turnIndex === 1) { mkdirSync(workspaces); await hosted.allowCodeChanges(sessionId!, true); }
+  if (turnIndex === 2) rmSync(workspaces, { recursive: true });
 }

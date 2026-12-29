@@ -3498,6 +3498,7 @@ signatures (every public export and the types it is made of)
         attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<boolean>;
         begin(turnId: string, metadata: {
             actor: "interactive" | "user" | "voice";
+            codeChangesAllowed?: boolean;
             coveredPaths?: readonly string[];
             model: null | string;
             policyHash: null | string;
