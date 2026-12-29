@@ -1,0 +1,61 @@
+/**
+ * Cases whose fixture goes only once their body has ended (#6796).
+ *
+ *   import { installSettledCases } from "../../../tests/helpers/settled-cases";
+ *   const test = installSettledCases();
+ *   afterEach(async () => { ...remove the fixture... });
+ *
+ * Bun ends a case at its cap by killing the case's children; the body itself
+ * goes on. Its next read then failed inside a later case, as an error of no
+ * case, over a fixture already removed. Here the first teardown hook waits for
+ * the body. What the body still threw is printed with its case, which the cap
+ * has already failed; a body that never ends fails that hook by name.
+ *
+ * Bun runs a file's `afterEach` hooks in the order they were registered, so
+ * install this before every hook that removes something, those of helpers
+ * included. `tests/settled-cases.test.ts` holds both the wait and that order.
+ */
+import { afterEach, test as bunTest } from "bun:test";
+import { until } from "./until";
+
+interface CaseBody {
+  name: string;
+  ended: boolean;
+  /** The case is over: its cap ended it while the body still ran. */
+  capped: boolean;
+}
+type Body = () => void | Promise<void>;
+
+/** `settleMs` is a hang watchdog, scaled once by `until`; only the helper's own control shortens it. */
+export function installSettledCases(settleMs = 20_000) {
+  let running: CaseBody | undefined;
+  async function tracked(name: string, body: Body) {
+    const own: CaseBody = (running = { name, ended: false, capped: false });
+    try {
+      await body();
+    } catch (error) {
+      if (!own.capped) throw error;
+      console.error(`"${name}" passed its cap, then threw:`, error);
+    } finally {
+      own.ended = true;
+    }
+  }
+  // The suite's ordinary cap, spelled out: a run with a shorter one still waits for the body.
+  afterEach(async () => {
+    const last = running;
+    running = undefined;
+    if (!last || last.ended) return;
+    last.capped = true;
+    await until(() => last.ended, `the body of "${last.name}" to end`, settleMs);
+  }, 30_000);
+  return Object.assign(
+    (name: string, body: Body, timeout?: number) =>
+      bunTest(name, () => tracked(name, body), timeout),
+    {
+      each:
+        <T>(rows: T[]) =>
+        (name: string, body: (row: T) => void | Promise<void>) =>
+          bunTest.each(rows)(name, (row) => tracked(name, () => body(row))),
+    },
+  );
+}

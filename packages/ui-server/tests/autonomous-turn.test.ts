@@ -2,13 +2,16 @@ import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
+// First: every hook below removes something a capped case may still use (#6796).
+const test = installSettledCases();
 installFixtureNativeStartupViews();
 const nativeCleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of nativeCleanup.splice(0)) await close();
 });
 import { workerPrivateStateProviders } from "../../host-runtime/src/server/worker-private-state";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -250,9 +253,10 @@ describe("server-selected autonomous turn", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const bothStarted = Promise.withResolvers<void>();
     const f = setup(async (req) => {
       if (req.autonomous) {
-        starts++;
+        if (++starts === 2) bothStarted.resolve();
         await gate;
       } else {
         interactiveStarts++;
@@ -310,7 +314,8 @@ describe("server-selected autonomous turn", () => {
     });
     host.clients.add(ws, f.principal.id);
     try {
-      while (starts < 2) await Bun.sleep(0);
+      // A turn that ends without reaching the gate fails here instead of leaving a loop behind.
+      await Promise.race([bothStarted.promise, Promise.all([first, second])]);
       expect(starts).toBe(2);
       expect(
         f.budget.claim(
@@ -342,7 +347,7 @@ describe("server-selected autonomous turn", () => {
     } finally {
       release();
       await Promise.allSettled([first, second]);
-      host.close();
+      await host.close();
       f.db.close();
     }
   });
@@ -1303,7 +1308,8 @@ test("an autonomous turn's index outcome commits before the transaction that wri
   });
   // Activity writes resolve only once committed, as the write worker's do;
   // the index flush holds them, as a commit waiting on fsync would.
-  let holding = false;
+  let holding = false,
+    released = false;
   const queued: (() => void)[] = [];
   const writes = Object.create(f.store) as typeof f.store;
   for (const name of ACTIVITY_WRITE_METHODS)
@@ -1319,9 +1325,14 @@ test("an autonomous turn's index outcome commits before the transaction that wri
   const applicationPlanner: ApplicationPlanner = {
     ...real,
     async index() {
-      holding = true;
+      holding = !released;
       throw new Error("maintenance worker timed out");
     },
+  };
+  const release = () => {
+    released = true;
+    holding = false;
+    for (const commit of queued.splice(0)) commit();
   };
   f.backend.id = "pi";
   f.backend.brainApplicationPolicy = () => ({
@@ -1329,9 +1340,10 @@ test("an autonomous turn's index outcome commits before the transaction that wri
     available: ["write"],
     lock: createKeyedLock(),
   });
+  let done = false,
+    running: Promise<unknown> | undefined;
   try {
-    let done = false;
-    const running = runAutonomousTurn(
+    running = runAutonomousTurn(
       { ...f, store: writes, applicationPlanner, checkpoint() {} },
       {
         ...f.input,
@@ -1348,8 +1360,7 @@ test("an autonomous turn's index outcome commits before the transaction that wri
     await Bun.sleep(100);
     expect(done, "AUTONOMOUS_TERMINAL_WAITS_FOR_INDEX_OUTCOME").toBe(false);
     expect(f.store.getSpan("run:turn")?.outcome ?? null).toBeNull();
-    holding = false;
-    for (const commit of queued.splice(0)) commit();
+    release();
     await running;
     expect(applied).toMatchObject({ ok: true, indexStatus: "pending" });
     const events = f.store.snapshotRun("run")!.events.map((event) => event.eventType);
@@ -1358,6 +1369,9 @@ test("an autonomous turn's index outcome commits before the transaction that wri
     );
     expect(f.store.getSpan("run:turn")!.outcome).not.toBeNull();
   } finally {
+    // A failed check leaves the run held; it ends before its database closes (#6796).
+    release();
+    await running?.catch(() => {});
     f.db.close();
   }
 });

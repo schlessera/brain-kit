@@ -8,7 +8,7 @@ import {
  * Production admission, the real bridge and the real updater worker; the
  * backend is a script that reads through the worker the turn admitted.
  */
-import { afterEach, expect, spyOn, test as bunTest, type Mock } from "bun:test";
+import { afterEach, expect, spyOn, type Mock } from "bun:test";
 import {
   chmodSync,
   cpSync,
@@ -52,6 +52,7 @@ import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 import { testAuthorization } from "./helpers/principal";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
@@ -66,52 +67,10 @@ const DATA = "/tmp/brain-worker-data";
 const SENTINEL = "Zakynthosmarker";
 const NOTE = (title: string, body: string, type = "note") =>
   `---\ntype: ${type}\ntitle: "${title}"\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\n${body}\n`;
+const test = installSettledCases();
 const cleanup: Array<() => void | Promise<void>> = [];
-/**
- * Bun ends a case at its cap by killing the case's children; the body itself
- * goes on. Its next read then failed inside a later case, as an error of no
- * case, over a fixture already removed (#6796). So the fixture goes only once
- * the body has ended, and what the body still threw is printed with its case,
- * which the cap has already failed.
- */
-interface CaseBody {
-  name: string;
-  ended: boolean;
-  /** The case is over: its cap ended it while the body still ran. */
-  capped: boolean;
-}
-let running: CaseBody | undefined;
-async function tracked(name: string, body: () => Promise<void>) {
-  const own: CaseBody = (running = { name, ended: false, capped: false });
-  try {
-    await body();
-  } catch (error) {
-    if (!own.capped) throw error;
-    console.error(`"${name}" passed its cap, then threw:`, error);
-  } finally {
-    own.ended = true;
-  }
-}
-const test = Object.assign(
-  (name: string, body: () => Promise<void>) => bunTest(name, () => tracked(name, body)),
-  {
-    each:
-      <T>(rows: T[]) =>
-      (name: string, body: (row: T) => Promise<void>) =>
-        bunTest.each(rows)(name, (row) => tracked(name, () => body(row))),
-  },
-);
 afterEach(async () => {
-  const last = running;
-  running = undefined;
-  try {
-    if (last && !last.ended) {
-      last.capped = true;
-      await until(() => last.ended, `the body of "${last.name}" to end`, 20_000);
-    }
-  } finally {
-    for (const remove of cleanup.splice(0).reverse()) await remove();
-  }
+  for (const remove of cleanup.splice(0).reverse()) await remove();
 });
 
 /** A copied view that lives until its last reference is released, as a native checkpoint does. */
