@@ -3,7 +3,7 @@ import {
   IMAGE_MARKUP_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createHash } from "node:crypto";
-import { upgradeWebSocket, websocket } from "hono/bun";
+import { upgradeWebSocket, websocket as honoWebsocket } from "hono/bun";
 import type { MiddlewareHandler } from "hono";
 import {
   APPROVAL_RESEND_CAPABILITY,
@@ -40,7 +40,12 @@ import { abortHandoffPreparations } from "./handoff.js";
 import type { WsHost } from "./host.js";
 import type { WSContext } from "./clients.js";
 
-export { websocket };
+// Shared codecs reset for each message: no per-connection sliding window
+// retains earlier plaintext or its dictionary. This does not hide lengths
+// within a single frame. Keep the existing audience and frame bounds.
+export const websocket: typeof honoWebsocket = Object.assign({}, honoWebsocket, {
+  perMessageDeflate: { compress: "shared", decompress: "shared" },
+} satisfies Pick<Bun.WebSocketHandler<unknown>, "perMessageDeflate">);
 
 /**
  * The opaque per-principal key a client files queued ask answers under
@@ -49,7 +54,7 @@ export { websocket };
  * principal from an httpOnly cookie. A one-way digest says "same principal or
  * not" without handing the id itself to every page.
  */
-function answerQueueKey(principalId: string): string {
+export function answerQueueKey(principalId: string): string {
   return createHash("sha256")
     .update(`brain-ui-answer-queue\u0000${principalId}`)
     .digest("base64url")

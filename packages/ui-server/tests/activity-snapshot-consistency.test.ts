@@ -878,6 +878,96 @@ test("index reconnect accounts for the full pending tail across change batches",
   }
 });
 
+for (const clip of [false, true])
+  test(
+    "span and event continuations keep only the paired floors " +
+      (clip ? "when the base clips a lifecycle" : "with the lifecycle on the base"),
+    () => {
+      const db = createUiDb(":memory:"),
+        store = createActivityStore(db);
+      const at = Date.UTC(2026, 6, 12),
+        run = "ithaca";
+      store.startSpan(rootInput(run, at));
+      for (let i = 0; i < 101; i++) {
+        store.startSpan({
+          ...rootInput(run, at + i),
+          spanId: "sail-" + i,
+          parentSpanId: "root-ithaca",
+          kind: "tool",
+        });
+        const note = clip && i < 100 ? "π".repeat(2000) : "Ithaca";
+        store.appendEvent("root-ithaca", "inspect_sail", { a: note, b: note, c: note }, at + i);
+      }
+      const life = createTurnLifecycle(
+        store,
+        run,
+        run,
+        at,
+        () => {},
+        () => at,
+      );
+      for (let i = 0; i < 50; i++) life.timer("journal")("inspect-" + i)();
+      life.finish("success");
+      const pair = store.lifecycleSnapshot!(run)!;
+      const stream = createActivityStream(store),
+        first = connection(store, stream),
+        second = connection(store, stream);
+      const subscribe = (client: typeof first) =>
+        stream.handleSubscribe(
+          client.ws,
+          { type: "activity_subscribe", view: "session", sessionId: run },
+          "odysseus",
+          false,
+          everyRun("odysseus"),
+        );
+      try {
+        subscribe(second);
+        stream.pump();
+        const seen = second.frames.length;
+        subscribe(first);
+        const snapshots = first.frames.filter((f) => f.type === "activity_snapshot");
+        expect(snapshots).toHaveLength(3);
+        const [base, spans, events] = snapshots;
+        expect(spans.spans).toHaveLength(2);
+        expect(events.events).toHaveLength(1);
+        expect(base.lifecycles).toHaveLength(1);
+        for (const append of [spans, events]) {
+          expect(append.append).toBe(true);
+          expect("lifecycles" in append).toBe(false);
+        }
+        for (const snapshot of snapshots)
+          expect(snapshot.highWaterSeq).toEqual({
+            ithaca: store.runHighWaterSeq(run),
+            "lifecycle:ithaca": pair.highWaterSeq - (clip ? 1 : 0),
+          });
+        const repairs = first.frames.filter((f) => f.type === "activity_delta");
+        if (clip) {
+          expect(base.lifecycles[0].subPhases.length).toBeLessThan(50);
+          expect(repairs).toEqual([
+            {
+              type: "activity_delta",
+              runId: "lifecycle:ithaca",
+              seq: pair.highWaterSeq,
+              lifecycle: pair.lifecycle,
+            },
+          ]);
+        } else {
+          expect(repairs).toHaveLength(0);
+          expect(Object.keys(first.mirror.getState().spans.ithaca!)).toHaveLength(102);
+          expect(first.mirror.getState().events["root-ithaca"]).toHaveLength(101);
+        }
+        expect(first.mirror.getState().lifecycles.ithaca).toEqual(pair.lifecycle!);
+        stream.pump();
+        expect(second.frames).toHaveLength(seen);
+        expect(first.frames).toHaveLength(3 + Number(clip));
+      } finally {
+        first.close();
+        second.close();
+        db.close();
+      }
+    },
+  );
+
 test("slim snapshots and deltas use the union per socket, replacing options by scope", () => {
   const db = createUiDb(":memory:"),
     store = createActivityStore(db);

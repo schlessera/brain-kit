@@ -7,7 +7,13 @@ import {
   type ToolRendererRegistry,
 } from "@schlessera/brain-ui-sdk/client";
 import { createBrainUiConfig, type BrainUiConfig } from "./config.js";
-import { bindApiCoalescingScope, createBrainApi, type BrainApi } from "./lib/api-client.js";
+import { allowNativeStartup, cancelStartup } from "./ws-client/startup.js";
+import {
+  api as defaultApi,
+  bindApiCoalescingScope,
+  createBrainApi,
+  type BrainApi,
+} from "./lib/api-client.js";
 import { apiBaseFor, getBackendUrlFor, getWsUrlFor } from "./lib/backend.js";
 import { createBrainStores, type BrainStores } from "./stores/create-stores.js";
 import {
@@ -257,6 +263,7 @@ export function createRoot(
         },
       })
     : createBrainApi(apiBase, request);
+  if (!options.request && (!options.api || options.api === defaultApi)) allowNativeStartup(api);
   if (options.api) shareNotificationZoneReports(api, options.api);
   const prefix = options.storagePrefix ?? `brain-ui:${crypto.randomUUID()}`;
   const stores = createBrainStores({
@@ -449,6 +456,7 @@ export function createRoot(
     connection,
     answers: connection.answers,
     dispose() {
+      cancelStartup(services);
       stopStateRoomRoster();
       stopStateRoomHistory();
       stopContentRendererScope();

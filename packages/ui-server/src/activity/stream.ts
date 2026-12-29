@@ -34,8 +34,8 @@ import {
 import type { Logger } from "@opentelemetry/api-logs";
 
 import type { WSContext } from "../ws/clients.js";
-import { sendTo } from "../ws/clients.js";
-import { shrinkForReplication } from "../ws/shrink.js";
+import { sendSerialized, sendTo } from "../ws/clients.js";
+import { shrinkAndSerialize, shrinkForReplication } from "../ws/shrink.js";
 import {
   ownRunsOnly,
   runPrincipalOf,
@@ -366,7 +366,11 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
           cursor = change.changeId;
           const span = change.kind === "span" ? change.span : undefined;
           if (span) noteSpan(span);
-          const frame = deltaFrame(change);
+          // Encode each permitted projection once per change.
+          type Payload = ReturnType<typeof shrinkAndSerialize>;
+          let complete: Payload | undefined,
+            summary: Payload | undefined,
+            hint: Payload | undefined;
           // Read once per change, and only when some subscription matches it.
           let run: RunPrincipal | undefined;
           for (const entry of subscriptions.values()) {
@@ -387,21 +391,28 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
             });
             if ((!requested && !omitted) || !entry.viewer.sees((run ??= principalOf(change.runId))))
               continue;
+            let payload: Payload;
             if (!requested) {
-              sendTo(entry.ws, {
+              payload = hint ??= shrinkAndSerialize({
                 type: "activity_delta",
-                runId: frame.runId,
-                seq: frame.seq,
+                runId: change.runId,
+                seq: change.seq,
                 payloadSpanId: omitted,
               });
-              continue;
+            } else if (change.kind === "lifecycle") {
+              const lifecycle = projectLifecycle(change.lifecycle, scopes);
+              payload =
+                lifecycle === change.lifecycle
+                  ? (complete ??= shrinkAndSerialize(deltaFrame(change)))
+                  : (summary ??= shrinkAndSerialize({ ...deltaFrame(change), lifecycle }));
+            } else {
+              payload = complete ??= shrinkAndSerialize(deltaFrame(change));
             }
-            sendTo(
-              entry.ws,
-              frame.lifecycle
-                ? { ...frame, lifecycle: projectLifecycle(frame.lifecycle, scopes) }
-                : frame,
-            );
+            try {
+              sendSerialized(entry.ws, payload);
+            } catch {
+              log?.emit({ severityText: "WARN", body: "activity delivery failed" });
+            }
           }
         }
         if (changes.length < 200) break;
@@ -553,7 +564,6 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       for (const record of consistent)
         highWater[record.lifecycleId] = scoped.highWaterSeq[record.lifecycleId]!;
     const base: Omit<ServerActivitySnapshot, "spans" | "events"> = {
-      lifecycles: consistent,
       type: "activity_snapshot",
       view: sub.view,
       ...(sub.sessionId ? { sessionId: sub.sessionId } : {}),
@@ -566,6 +576,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     const wireSpans = spans.map(toWireSpan);
     const frames: ServerActivitySnapshot[] = [
       {
+        lifecycles: consistent,
         ...base,
         spans: wireSpans.slice(0, SNAPSHOT_SPAN_CHUNK),
         events: events.slice(0, SNAPSHOT_EVENT_CHUNK).map(toWireEvent),

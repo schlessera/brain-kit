@@ -29,16 +29,7 @@ export async function measureHistory(
   const first = now();
   // The same target immediately before the newest hundred. Step through
   // the local window in both arms. Only the paged arm needs a round trip.
-  if (size >= 300) {
-    for (let i = 0; i < 3; i++) {
-      await page.evaluate(
-        'document.querySelector("[data-reading-column]").parentElement.scrollTop=0',
-      );
-      await page.getByRole("button", { name: /^Show .*earlier message/ }).click();
-      const ordinal = size - [80, 100, 101][i]!;
-      await wait(`document.querySelector('[data-transcript-anchor="${ordinal}"]')`);
-    }
-  }
+  if (size >= 300) await revealThrough(page, size - 101);
   const older = size >= 300 ? now() - first : null,
     olderBytes = size >= 300 ? bytes() - base - coldBytes : null;
   for (let n = 200; paged && n < size; n += 100) {
@@ -90,15 +81,31 @@ export async function measureHistory(
   );
 }
 
+// Each row in the fixture has its own anchor. Wait for the next older
+// row on every tap, regardless of how many rows the client first rendered.
+async function revealThrough(page: Page, target: number) {
+  const first = page.locator("[data-transcript-anchor]").first();
+  const earlier = page.getByRole("button", { name: /^Show .*earlier message/ });
+  const row = (index: number) => page.locator(`[data-transcript-anchor="${index}"]`);
+  while (true) {
+    const value = await first.getAttribute("data-transcript-anchor");
+    assert.ok(value && /^\d+$/.test(value));
+    const start = Number(value);
+    if (start <= target) break;
+    await page.evaluate(
+      'document.querySelector("[data-reading-column]").parentElement.scrollTop=0',
+    );
+    await earlier.click();
+    await row(start - 1).waitFor({ state: "attached" });
+  }
+  await row(target).waitFor({ state: "attached" });
+}
+
 async function navigation(page: Page, wait: (expression: string) => Promise<unknown>) {
   await page.evaluate('resume("ship-2")');
   await wait('readTranscript("ship-2").settles && readTranscript("ship-2").start===200');
   const scroller = 'document.querySelector("[data-reading-column]").parentElement';
-  for (const anchor of [220, 200]) {
-    await page.evaluate(`${scroller}.scrollTop=0`);
-    await page.getByRole("button", { name: /^Show .*earlier message/ }).click();
-    await wait(`document.querySelector('[data-transcript-anchor="${anchor}"]')`);
-  }
+  await revealThrough(page, 200);
   const y = `document.querySelector('[data-transcript-anchor="200"]').getBoundingClientRect().top`;
   await page.evaluate(`${scroller}.scrollTop=0`);
   await page.evaluate("new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)))");

@@ -484,7 +484,7 @@ function HandoffSheetGate() {
  * variable in height, and estimating that is where virtualisers get scroll
  * position wrong.
  */
-const WINDOW_SIZE = 40;
+const WINDOW_SIZE = 8;
 
 const NO_LINKS: HandoffLink[] = [];
 const NO_ENTRIES: TranscriptEntry[] = [];

@@ -148,7 +148,7 @@ function RetryOnSend({
 }) {
   const root = useBrainUiRoot();
   const handoff = useHandoffStore((s) => s);
-  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const connected = useConnectionStore((s) => s.wsStatus === "connected" && !s.awaitingFirstFrame);
   const providers = useProviderStore((s) => s.available);
   const sourceBackendId = useChatStore((s) => s.backendIds[sourceSessionId]);
   const source = useChatStore((s) => s.buffers[sourceSessionId]);
@@ -156,7 +156,7 @@ function RetryOnSend({
   const sent = useRef(false);
 
   useEffect(() => {
-    if (sent.current) return;
+    if (!connected || sent.current || root.stores.connection.getState().awaitingFirstFrame) return;
     sent.current = true;
     const store = root.stores.handoff.getState();
     // Sent once per click: a remount while it is answered (or after) never sends it again (#5692).
@@ -200,7 +200,7 @@ function RetryOnSend({
       },
     });
     if (ok === false) store.setPhase({ kind: "uncertain" });
-  }, [root, handoffId, retry, send, sourceSessionId]);
+  }, [root, handoffId, retry, send, sourceSessionId, connected]);
 
   // An unacknowledged send turns uncertain when the socket drops or the ack never comes.
   const phase = handoff.phase;
@@ -295,7 +295,7 @@ function HandoffReview({
   const toRef = useRef<HTMLSelectElement>(null);
 
   const handoff = useHandoffStore((s) => s);
-  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const connected = useConnectionStore((s) => s.wsStatus === "connected" && !s.awaitingFirstFrame);
   const providers = useProviderStore((s) => s.available);
   const backends = useProviderStore((s) => s.backends);
   const pinnedId = useProviderStore((s) => s.pinnedId);
@@ -634,7 +634,7 @@ function HandoffReview({
                     : undefined));
 
   function start() {
-    if (why || busy || !destination) return;
+    if (why || busy || !destination || root.stores.connection.getState().awaitingFirstFrame) return;
     const store = root.stores.handoff.getState();
     stopSummary();
     const requestId = crypto.randomUUID();

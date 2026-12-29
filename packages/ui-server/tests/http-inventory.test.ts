@@ -52,6 +52,7 @@ test("real app method/path inventory equals the complete classified HTTP specifi
         "/api/secret-requests/*",
         "/api/secrets",
         "/api/secrets/*",
+        "/api/sessions",
         "/api/sessions/:id/google/*",
         "/api/sessions/:id/google/allowances*",
         "/api/sessions/:id/google/inverses*",
@@ -65,6 +66,7 @@ test("real app method/path inventory equals the complete classified HTTP specifi
         "/api/storage/removals*",
         "/api/trust-settings*",
         "/api/trust-settings/*",
+        "/api/vpn-check",
       ]);
       expect(t.routes.filter((r) => r.method === "ALL" && r.path === "/*")).toHaveLength(
         staticRoot ? 3 : 2,
@@ -89,6 +91,11 @@ test("implicit HEAD preserves every ordinary GET handler's status and headers wh
       expect(head.headers.get("content-type")).toBe(get.headers.get("content-type"));
       if (path.startsWith("/api/trust-settings"))
         expect([...head.headers]).toEqual([...get.headers]);
+      expect({
+        path,
+        vary: head.headers.get("vary"),
+        cache: head.headers.get("cache-control"),
+      }).toEqual({ path, vary: get.headers.get("vary"), cache: get.headers.get("cache-control") });
       expect(await head.text()).toBe("");
       await get.arrayBuffer();
     }

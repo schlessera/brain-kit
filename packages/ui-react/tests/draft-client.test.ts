@@ -1215,6 +1215,10 @@ describe("uncertain answers, continued", () => {
     ui.connection.reconnectNow();
     const next = FixtureSocket.last!;
     next.open();
+    expect(ui.connection.drafts.resend("req-1")).toBe(false);
+    expect(ui.stores.trackers.getState().unconfirmed[ITHACA]).toBe("req-1");
+    expect(drafts().sends["req-1"]?.state).toBe("unconfirmed");
+    expect(next.frames("chat_message")).toHaveLength(0);
     next.deliver({ type: "server_hello", protocolRev: 5, capabilities: { chatRequestAck: true } });
     expect(ui.connection.drafts.resend("req-1")).toBe(true);
     const sent = next.frames("chat_message").at(-1)!;

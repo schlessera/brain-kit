@@ -8,7 +8,11 @@ registerStatsSessionDom();
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import type { ClientMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  PROTOCOL_REV,
+  type ClientMessage,
+  type SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -72,7 +76,11 @@ function statsRoot(): BrainUiRoot {
 function connected(root: BrainUiRoot): FakeSocket {
   root.connection.connect();
   const socket = FakeSocket.instances.at(-1)!;
-  act(() => socket.open());
+  act(() => {
+    socket.open();
+    // Nothing is sent before the host's first frame.
+    socket.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities: {} });
+  });
   return socket;
 }
 
