@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { until } from "../../../tests/helpers/until";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -21,7 +22,7 @@ import {
 } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
-import type { LiveConversationProvider } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend, LiveConversationProvider } from "@schlessera/brain-ui-sdk/server";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import { createPrincipal } from "../../ui-server/src/db/principals.js";
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
@@ -138,6 +139,9 @@ let owner = "";
 /** Every `/api/settings/voice` write, in order, with its body. */
 const writes: Array<{ status: number; body: Record<string, unknown> }> = [];
 
+/** The chats the agent backend lists. */
+let chats: Awaited<ReturnType<AgentBackend["listSessions"]>> = [];
+
 async function start(ids: Id[], hostDefault?: Id) {
   app = await hook.phase("host-start", () =>
     createApp({
@@ -151,7 +155,15 @@ async function start(ids: Id[], hostDefault?: Id) {
         },
       ),
       registry: createStaticBackendRegistry(
-        [makeFakeBackend({ id: "start-fixture" })],
+        [
+          Object.assign(
+            makeFakeBackend({ id: "start-fixture", capabilities: { historyRemoval: true } }),
+            {
+              listSessions: async () => chats,
+              removeSessionHistory: async () => ({ outcome: "removed" as const }),
+            },
+          ),
+        ],
         "start-fixture",
       ),
       staticRoot: assets,
@@ -162,6 +174,7 @@ async function start(ids: Id[], hostDefault?: Id) {
   );
   const current = app;
   const handle = async (request: Request, bun: unknown) => {
+    if (request.headers.has("upgrade")) await holdUpgrades;
     const url = new URL(request.url);
     const body =
       url.pathname === "/api/settings/voice" && request.method === "PUT"
@@ -194,6 +207,23 @@ async function start(ids: Id[], hostDefault?: Id) {
   }
   port = server.port!;
   origin = `http://127.0.0.1:${port}`;
+}
+/** While set, no new connection reaches the host. */
+let holdUpgrades: Promise<void> | undefined;
+/** Shuts the host down as an operator's restart does, with the page still open, and starts it again.
+ * The page connects to the new host only once `before` is done. */
+async function restartUnderPage(ids: Id[], before = async () => {}) {
+  const connecting = Promise.withResolvers<void>();
+  holdUpgrades = connecting.promise;
+  try {
+    await app?.close();
+    server?.stop(true);
+    await start(ids);
+    await before();
+  } finally {
+    connecting.resolve();
+    holdUpgrades = undefined;
+  }
 }
 async function restart(ids: Id[], hostDefault?: Id) {
   await closeAll();
@@ -328,10 +358,43 @@ const revisionOf = async (id: string) =>
     }
   ).personas.find((p) => p.id === id)!.revision;
 
+/** The owner's other device deletes one chat. */
+async function deleteChat(
+  target: { sessionId: string } | { historyOwnerId: string },
+  backendId: string | null,
+  generation: number,
+) {
+  const reply = await fetch(`${origin}/api/chat-deletions`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({
+      operationId: crypto.randomUUID(),
+      target,
+      expected: { backendId, generation },
+    }),
+  });
+  expect([reply.status, ((await reply.json()) as { status: string }).status]).toEqual([
+    200,
+    "removed",
+  ]);
+}
+async function deleteVoiceChat(historyOwnerId: string) {
+  const listed = (await (
+    await fetch(`${origin}/api/sessions?includeRetainedConversations=true`, { headers: headers() })
+  ).json()) as { retainedConversations: Array<{ id: string; generation: number }> };
+  const chat = listed.retainedConversations.find((row) => row.id === historyOwnerId);
+  expect(chat, "THE_HOST_KEEPS_THE_VOICE_CHAT").toBeDefined();
+  await deleteChat({ historyOwnerId }, null, chat!.generation);
+}
+
 /* ── The page ─────────────────────────────────────────────────────────── */
 
 const contexts: BrowserContext[] = [];
-async function open(width: number, height: number): Promise<Page> {
+async function open(
+  width: number,
+  height: number,
+  before?: (page: Page) => void | Promise<void>,
+): Promise<Page> {
   const context = await browser!.newContext({ viewport: { width, height }, hasTouch: width < 900 });
   contexts.push(context);
   await context.addCookies([
@@ -363,6 +426,7 @@ async function open(width: number, height: number): Promise<Page> {
     };
   });
   const page = await context.newPage();
+  await before?.(page);
   await page.goto(origin);
   await page.waitForFunction("window.__start?.connected()");
   return page;
@@ -379,6 +443,7 @@ type StartState = {
   source: string | null;
   capture: string;
   micOn: boolean;
+  owner: string | null;
   persona: string | null;
   personaChoice: { id: string; revision: string; voice?: string } | null;
 };
@@ -763,6 +828,135 @@ describe.skipIf(!executablePath)(
           "the edited persona, as the card showed it",
         ).toEqual({ voice: "Kore", instructions: "Slower now." });
         await leave(page);
+      }, 120_000);
+
+    /** The frames about voice and deletion a page receives, over every socket it opens. */
+    function receiving(page: Page) {
+      const frames: Array<{ type: string; reason?: string }> = [];
+      page.on("websocket", (socket) =>
+        socket.on("framereceived", ({ payload }) => {
+          const text = String(payload);
+          if (/^\{"type":"(conversation_closed|chat_retired)"/.test(text))
+            frames.push(JSON.parse(text) as (typeof frames)[number]);
+        }),
+      );
+      return frames;
+    }
+    /** The voice service of the newest epoch accepts input, and the page listens. */
+    async function listening(page: Page) {
+      opened["gemini-live"].at(-1)!.emit({
+        kind: "ready",
+        input: { encoding: "pcm16", channels: 1, sampleRate: 24_000 },
+        output: { encoding: "pcm16", channels: 1, sampleRate: 24_000 },
+      });
+      await page.waitForFunction(
+        () => (window as unknown as { __start: { state(): StartState } }).__start.state().micOn,
+      );
+    }
+    /** Voice is live in a chat of its own. Returns the chat's id. */
+    async function live(page: Page) {
+      await enter(page, 1);
+      await startAndWait(page);
+      await listening(page);
+      const { owner } = await state(page);
+      expect(owner, "THE_CHAT_HAS_A_DURABLE_NAME").toBeTruthy();
+      return owner!;
+    }
+    const starts = async (page: Page) =>
+      (await sent(page)).filter((frame) => frame.type === "conversation_start");
+
+    test("live voice listens again after the host restarts, while a chat deleted behind a late opening list stays gone", async () => {
+      await restart(["gemini-live"]);
+      await brainWith([], "standard", null);
+      chats = [
+        ["odysseus-thrinacia", "Cattle of the Sun"],
+        ["odysseus-pylos", "Nestor's advice"],
+      ].map(([id, title]) => ({
+        id: id!,
+        title: title!,
+        createdAt: 1,
+        lastActiveAt: 1,
+        totalCostUsd: 0,
+        numTurns: 0,
+      }));
+      for (const { id, title } of chats)
+        app!.wsHost.catalog.persistSessionStub(id, title ?? "", null, "start-fixture");
+      await app!.wsHost.catalog.settled!();
+      const connecting = Promise.withResolvers<void>();
+      const arriving = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<string>();
+      let frames: ReturnType<typeof receiving> = [];
+      try {
+        holdUpgrades = connecting.promise;
+        const opening = open(1280, 860, async (page) => {
+          frames = receiving(page);
+          let reads = 0;
+          await page.route("**/api/sessions?**", async (route) => {
+            if (reads++) return route.continue();
+            const response = await route.fetch();
+            answered.resolve(await response.text());
+            await arriving.promise;
+            await route.fulfill({ response });
+          });
+        });
+        opening.catch(() => {}); // A failure below closes its page; report that one.
+        expect(await answered.promise, "THE_OPENING_LIST_NAMES_IT").toContain("odysseus-thrinacia");
+        await deleteChat({ sessionId: "odysseus-thrinacia" }, "start-fixture", 1);
+        connecting.resolve();
+        const page = await opening;
+        const owner = await live(page);
+        const before = counts();
+        await restartUnderPage(["gemini-live"]);
+        await page.waitForFunction(
+          () =>
+            (window as unknown as { __sent: Array<{ type: string }> }).__sent.filter(
+              (frame) => frame.type === "conversation_start",
+            ).length === 2,
+        );
+        expect(frames.map((f) => f.type + " " + f.reason)).toEqual(["conversation_closed stopped"]);
+        await until(() => counts().gemini === before.gemini + 1, "the resumed voice service");
+        await listening(page);
+        const [first, second] = await starts(page);
+        expect((await state(page)).owner, "THE_SAME_CHAT").toBe(owner);
+        expect([first!.conversationId, second!.conversationId]).toEqual([undefined, owner]);
+        expect(second!.requestId).not.toBe(first!.requestId);
+        expect((await state(page)).disclosureOpen, "NO_SECOND_CONSENT_IS_ASKED").toBe(false);
+        arriving.resolve();
+        await page.locator('[data-session="odysseus-pylos"]').waitFor();
+        await page.waitForLoadState("networkidle");
+        expect(await page.locator('[data-session="odysseus-thrinacia"]').count()).toBe(0);
+        expect(await starts(page), "ONE_RESTART_ONE_START").toHaveLength(2);
+        await leave(page);
+      } finally {
+        connecting.resolve();
+        arriving.resolve();
+        holdUpgrades = undefined;
+        chats = [];
+      }
+    }, 120_000);
+
+    for (const when of ["while voice was live", "while the host was restarting"] as const)
+      test(`a voice chat deleted ${when} is never started again`, async () => {
+        await restart(["gemini-live"]);
+        await brainWith([], "standard", null);
+        let frames: ReturnType<typeof receiving> = [];
+        const page = await open(1280, 860, (page) => void (frames = receiving(page)));
+        const historyOwnerId = await live(page);
+        const before = counts();
+        if (when === "while voice was live") {
+          await deleteVoiceChat(historyOwnerId);
+          await page.waitForFunction(
+            () =>
+              !(window as unknown as { __start: { state(): StartState } }).__start.state().active,
+          );
+          expect(frames.map((f) => f.type)).toEqual(["conversation_closed", "chat_retired"]);
+          await restartUnderPage(["gemini-live"]);
+        } else await restartUnderPage(["gemini-live"], () => deleteVoiceChat(historyOwnerId));
+        await page.waitForFunction("window.__start.connected()");
+        await page.waitForLoadState("networkidle");
+        expect(await starts(page), "NO_SECOND_START").toHaveLength(1);
+        expect(counts(), "NO_PROVIDER_OPENS").toEqual(before);
+        expect((await state(page)).micOn, "THE_MICROPHONE_IS_OFF").toBe(false);
       }, 120_000);
   },
 );

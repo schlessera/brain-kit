@@ -18,7 +18,7 @@ Object.assign(window, {
     state: () => {
       const s = conversation.state.getState();
       return { active: s.active, disclosureOpen: s.disclosureOpen, disclosed: s.conversationProfile?.providerId ?? null,
-        opened: s.profile?.providerId ?? null, source: s.profile?.providerSource ?? null, capture: s.capture, micOn: s.micOn,
+        opened: s.profile?.providerId ?? null, source: s.profile?.providerSource ?? null, capture: s.capture, micOn: s.micOn, owner: s.profile?.historyOwnerId ?? null,
         persona: s.livePersona?.selected ?? null, personaChoice: s.personaChoice };
     },
   },

@@ -405,6 +405,9 @@ export function createConversationClient(
   let disposed = false;
   let requested = false;
   let waitingStart: string | undefined;
+  /** The host ended this epoch, and may have deleted its chat. Only a new
+   * connection, which checks the chat first, or the user starts another. */
+  let hostStopped = false;
   let closedNotice = "";
   let openingId: string | undefined;
   let openingSession: string | null = null;
@@ -1114,13 +1117,13 @@ export function createConversationClient(
   }
   // Suspend the unavailable transport, never consent. Drop PCM rather than
   // accumulating disconnected speech for replay. A new disclosed epoch gates capture.
-  function suspend() {
+  function suspend(notify = true) {
     if (!state.getState().active) return;
     const retainedConsent = consent;
     const retainedCapture = state.getState().capture;
     suspending = true;
     try {
-      pause(true);
+      pause(true, true, notify);
       clearOpening();
       consent = retainedConsent;
       state.setState({
@@ -1184,6 +1187,7 @@ export function createConversationClient(
     state.setState({ notice: "" });
   }
   function leave() {
+    hostStopped = false;
     clearClosedNotice();
     if (!state.getState().active) return;
     const leaving = scope();
@@ -1247,6 +1251,7 @@ export function createConversationClient(
       !state.getState().active ||
       requested ||
       openingId ||
+      hostStopped ||
       (typeof document !== "undefined" && document.hidden) ||
       root.stores.connection.getState().wsStatus !== "connected"
     )
@@ -1638,6 +1643,7 @@ export function createConversationClient(
     ready = false;
     requested = false;
     waitingStart = undefined;
+    hostStopped = false;
     clearOpening();
     // Retire the source before cutting playback: no old identity is sent on a new principal socket.
     state.setState({ active: false, profile: null });
@@ -2339,10 +2345,15 @@ export function createConversationClient(
       if (message.reason === "stopped" && root.stores.deletions.getState().principal) {
         // Acknowledge a local pause without consuming explicit Resume.
         if (paused) return;
-        // This is also the first frame of retirement. A terminal stop on
-        // a deletion-capable host must never transfer history again. A
-        // transport disconnect uses the separate suspend/resume path.
-        leave();
+        // Both a deletion and a host shutdown send this. `chat_retired`
+        // follows the first and ends voice; the lost socket follows the
+        // second, and the reconnect checks the chat before it starts again.
+        // Without a name for the chat, no check could tell the two apart.
+        if (!state.getState().sessionId && !p.historyOwnerId) return leave();
+        hostStopped = true;
+        // The host has forgotten this conversation. Its answer to a stop
+        // would drop the profile, and the reconnect would start a new one.
+        suspend(false);
       } else if (message.reason === "stopped") {
         suspend();
         startEpoch();
@@ -2637,6 +2648,7 @@ export function createConversationClient(
         available: false,
       });
     }
+    if (next.wsStatus !== previous.wsStatus) hostStopped = false;
     if (!state.getState().active || next.wsStatus === previous.wsStatus) return;
     if (next.wsStatus !== "connected") suspend();
     else {
@@ -2928,6 +2940,7 @@ export function createConversationClient(
     resume() {
       if (state.getState().disclosureOpen) return;
       paused = false;
+      hostStopped = false;
       setConsent(true);
       if (!ready) startEpoch();
       void capture();

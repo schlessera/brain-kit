@@ -3532,12 +3532,16 @@ closed with code 1013. A list read before `client_hello` can therefore miss
 only what was deleted before the connection opened, so a client lists its
 chats again once the host has named the login on it.
 
-The close frame precedes `chat_retired`. A capable client must not
-automatically start another epoch on `stopped`. Retirement also releases
-a pending opening for that chat, even if its refusal never arrives.
-A transport disconnect remains resumable. If a retained dialogue has
-become a native session while offline, a matching owner snapshot response
-can establish the new binding. Unsolicited history cannot do so.
+The close frame precedes `chat_retired`. A host that shuts down closes its
+epochs with the same reason, and loses the socket next. So a capable client
+must not automatically start another epoch on `stopped` while that socket
+lasts, and need not send `conversation_stop` for it. `chat_retired` ends the
+conversation. After a reconnect the client can resume it, as after any
+lost connection, once the host has answered that the chat still exists.
+Retirement also releases a pending opening for that chat, even if its refusal
+never arrives. If a retained dialogue has become a native session while
+offline, a matching owner snapshot response can establish the new binding.
+Unsolicited history cannot do so.
 
 The SDK opts into this capability when `BrainUiClient` has a named
 `chat_retired` handler. A general `onAny` callback alone leaves the

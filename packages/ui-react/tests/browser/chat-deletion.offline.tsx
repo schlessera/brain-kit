@@ -1252,6 +1252,134 @@ test("a resumable voice pause survives its stopped receipt on a deletion-capable
   expect(starts[1]?.conversationId).toBe(PROFILE.conversationId);
 });
 
+for (const chat of ["session", "voice-only"] as const)
+  for (const meanwhile of ["kept", "deleted"] as const)
+    test(
+      "a host that stops voice as it shuts down resumes it only for a chat it still has – " +
+        [chat, meanwhile].join(", "),
+      async (ctx) => {
+        const s = await scene(ctx);
+        const { chat: chats, deletions } = s.ui.stores;
+        const voice = s.ui.connection.conversation;
+        const session = chat === "session";
+        const key = session ? target : "dialogue:oar";
+        chats.getState().setActiveSession(session ? target : null);
+        s.model.voice = true;
+        s.socket.deliver(voiceHello());
+        voice.enter();
+        voice.start();
+        s.socket.deliver({
+          ...PROFILE,
+          sessionId: session ? target : undefined,
+          historyOwnerId: "oar",
+          requestId: s.socket.frames("conversation_start")[0]!.requestId,
+        });
+        const { capture } = voice.state.getState();
+        s.socket.deliver({
+          type: "conversation_closed",
+          conversationId: PROFILE.conversationId,
+          epoch: 1,
+          reason: "stopped",
+          message: "The server is shutting down.",
+        });
+        // The same frame opens a deletion, so nothing may restart on this socket.
+        document.dispatchEvent(new Event("visibilitychange"));
+        await frame();
+        expect(s.socket.frames("conversation_start"), "NO_RESTART_ON_THIS_SOCKET").toHaveLength(1);
+        expect(s.socket.frames("conversation_stop"), "NOTHING_LEFT_TO_STOP").toEqual([]);
+        expect(voice.state.getState().active, "VOICE_WAITS_FOR_THE_HOST").toBe(true);
+        expect(voice.state.getState().capture, "CONSENT_IS_KEPT").toBe(capture);
+
+        const listing = Promise.withResolvers<void>();
+        if (meanwhile === "deleted") {
+          s.model.rows = [row(control, "Telemachus returns")];
+          s.model.history = () => Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 });
+        }
+        s.model.list = async () => {
+          await listing.promise;
+          return Response.json({
+            sessions: s.model.rows,
+            retainedConversations:
+              session || meanwhile === "deleted" ? [] : [{ id: "oar", created_at: 1 }],
+          });
+        };
+        s.net.drop();
+        s.net.recover();
+        s.ui.connection.reconnectNow();
+        await expect
+          .poll(() => s.net.socket() !== s.socket && voice.state.getState().available)
+          .toBe(true);
+        const socket = s.net.socket()!;
+        const starts = () => socket.frames("conversation_start");
+        expect(starts(), "NOT_BEFORE_THE_CHECK").toEqual([]);
+        listing.resolve();
+        await deletions.validate([key]);
+        if (meanwhile === "kept") {
+          await expect
+            .poll(starts, { message: "RESUMES_ONCE" })
+            .toMatchObject([{ conversationId: PROFILE.conversationId }]);
+          expect(voice.state.getState().active).toBe(true);
+          return;
+        }
+        // A voice-only chat that left the list stays closed until its owner answers.
+        if (!session) {
+          expect(starts(), "NOT_WHILE_UNPROVEN").toEqual([]);
+          socket.deliver({ type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 });
+        }
+        await frame();
+        expect(starts(), "NEVER_FOR_A_DELETED_CHAT").toEqual([]);
+        expect(voice.state.getState().active).toBe(false);
+      },
+    );
+
+test("voice the host stopped starts again on the same socket only when the user resumes it", async (ctx) => {
+  const s = await scene(ctx);
+  const voice = s.ui.connection.conversation;
+  s.ui.stores.chat.getState().setActiveSession(control);
+  s.socket.deliver(voiceHello());
+  voice.enter();
+  voice.start();
+  s.socket.deliver({
+    ...PROFILE,
+    sessionId: control,
+    requestId: s.socket.frames("conversation_start")[0]!.requestId,
+  });
+  voice.mute();
+  s.socket.deliver({
+    type: "conversation_closed",
+    conversationId: PROFILE.conversationId,
+    epoch: 1,
+    reason: "stopped",
+  });
+  expect(voice.state.getState().capture, "A_MUTED_MICROPHONE_STAYS_MUTED").toBe("muted");
+  expect(s.socket.frames("conversation_start")).toHaveLength(1);
+  voice.resume();
+  expect(s.socket.frames("conversation_start"), "EXPLICIT_RESUME").toHaveLength(2);
+});
+
+test("voice in a chat nothing names ends when the host stops it", async (ctx) => {
+  const s = await scene(ctx);
+  const voice = s.ui.connection.conversation;
+  s.ui.stores.chat.getState().clearMessages();
+  s.model.voice = true;
+  s.socket.deliver(voiceHello());
+  voice.enter();
+  voice.start();
+  s.socket.deliver({
+    ...PROFILE,
+    sessionId: undefined,
+    requestId: s.socket.frames("conversation_start")[0]!.requestId,
+  });
+  expect(voice.state.getState().profile?.conversationId).toBe(PROFILE.conversationId);
+  s.socket.deliver({
+    type: "conversation_closed",
+    conversationId: PROFILE.conversationId,
+    epoch: 1,
+    reason: "stopped",
+  });
+  expect(voice.state.getState().active, "NOTHING_TO_CHECK_MEANS_NO_RESTART").toBe(false);
+});
+
 for (const ownerId of [target, "oar"])
   test(
     "a correlated retained-history read can adopt a live native session for owner " + ownerId,
