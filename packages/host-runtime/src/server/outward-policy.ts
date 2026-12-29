@@ -10,11 +10,11 @@ import {
   outwardAdmissionRefusal,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
+  bashCommand,
   readAdmissionSafety,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
 } from "@schlessera/brain-ui-sdk/server";
-import { bashCommand } from "@schlessera/brain-ui-sdk/internal";
 import type { CompiledConfirmPattern } from "@schlessera/brain-ui-sdk/server";
 import { runMaintenanceWorkerSync, type MaintenanceHost } from "./maintenance-worker.js";
 import {

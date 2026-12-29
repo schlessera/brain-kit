@@ -192,7 +192,7 @@ export {
 export type { SubprocessEnvAudience } from "./subprocess-env.js";
 export { filterSubprocessEnv, parseSubprocessEnvExtra } from "./subprocess-env.js";
 export { BRAIN_LOCK_KEY, bashLockKey } from "./lock-keys.js";
-export { DEFAULT_CONFIRM_BASH_PATTERNS } from "./confirm-patterns.js";
+export { bashCommand, DEFAULT_CONFIRM_BASH_PATTERNS } from "./confirm-patterns.js";
 export { describeRetry, resolveThinkingLevel } from "../protocol-helpers.js";
 export { assertLoadedSdk } from "./loaded-sdk.js";
 export { rtkRewriteCommand } from "./rtk.js";

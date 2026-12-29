@@ -2700,8 +2700,9 @@ the subprocess environment filter (`filterSubprocessEnv`,
 `DEFAULT_CONFIRM_BASH_PATTERNS`, whose entries may still evolve as a documented
 user-visible change. Their behavior is unchanged; they leave
 `@schlessera/brain-ui-sdk/internal`. Helpers only one backend, or the host and
-one backend, import stay internal (`bashCommand`, `SUBPROCESS_ENV`,
-`GIT_LOCK_KEY`, `canonicalModelId`). The
+one backend, import stay internal (`SUBPROCESS_ENV`, `GIT_LOCK_KEY`,
+`canonicalModelId`). `bashCommand` joined the toolkit later (#1372): it returns
+a Bash call's command as sent, or null when there is none. The
 [toolkit record](../decisions/backend-authoring-toolkit.md) has the inventory.
 
 **Additive: ui-react share and stats exports (#1382).** For shells that

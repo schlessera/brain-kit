@@ -1,5 +1,8 @@
 # The supported backend-authoring toolkit
 
+> **2026-12-29:** `bashCommand` is public and `loadedSdkIdentity` stays private
+> ([the ruling](bash-command-toolkit.md)).
+
 > **2026-12-29:** three families the host and one backend shared have public
 > homes ([the ruling](host-and-one-backend-helpers.md)).
 

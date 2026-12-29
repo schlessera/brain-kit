@@ -52,6 +52,8 @@ const sharedToolkitExports = [
   "DEFAULT_CONFIRM_BASH_PATTERNS",
   "hostRefusalMessage",
   "setNativeMessageIdentity",
+  // Claude, the SDK and the host runtime read a Bash input with this (#1372).
+  "bashCommand",
   // The host and one backend use these (#2772).
   "execWrapperSpawnOptions",
   "VERSION_PROBE_TIMEOUT_MS",
@@ -71,7 +73,6 @@ test("ordinary entry points expose the toolkit and exclude single-consumer helpe
   for (const name of [
     "ARCHIVING_UPDATE_REASON",
     "archivesDocument",
-    "bashCommand",
     "SUBPROCESS_ENV",
     "GIT_LOCK_KEY",
     "canonicalModelId",
@@ -94,6 +95,26 @@ test("ordinary entry points expose the toolkit and exclude single-consumer helpe
   expect(typeof pi.createPiBackend).toBe("function");
   expect(Object.hasOwn(pi, "DEFAULT_PI_ALLOWED_TOOLS")).toBe(false);
   expect(Object.hasOwn(pi, "TOOL_RISK")).toBe(false);
+});
+
+test("no supported SDK entry exposes the loaded-manifest reader (#1372)", async () => {
+  const manifest = await Bun.file(join(import.meta.dir, "../package.json")).json();
+  const entries = Object.keys(manifest.exports).filter(
+    (key) => key !== "./package.json" && !key.startsWith("./internal"),
+  );
+  expect(entries).toContain("./server");
+  for (const key of entries) {
+    const target = manifest.exports[key];
+    if (typeof target !== "object" || !target.bun) continue;
+    const entry = await import(join(import.meta.dir, "..", target.bun));
+    expect(Object.hasOwn(entry, "loadedSdkIdentity"), key).toBe(false);
+  }
+});
+
+test("bashCommand returns the command as sent and null when there is none", () => {
+  expect(sdk.bashCommand({ command: "  brain sync \n" })).toBe("  brain sync \n");
+  for (const input of [{ command: " \n" }, { command: 7 }, {}, "brain sync", null, undefined])
+    expect(sdk.bashCommand(input), JSON.stringify(input)).toBeNull();
 });
 
 /** A third-party-style backend: the runtime proposes one write; only the SDK toolkit gates dispatch. */

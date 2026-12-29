@@ -1963,7 +1963,6 @@ export "./internal" (./src/internal.ts)
   applyClassification
   archivesDocument
   at
-  bashCommand
   canonicalModelId
   classifyOutwardCall
   conversationOrientation
@@ -4394,6 +4393,7 @@ export "./server" (./src/server/index.ts)
   assertTurnPosture
   assertVersionRequirements
   autonomousYieldLatch
+  bashCommand
   bashLockKey
   brainApplicationInput
   brainApplicationPolicyFor
@@ -23360,6 +23360,8 @@ signatures (every public export and the types it is made of)
         emit: (message: ServerMessage) => void;
         abort: () => void;
     }): (key: string) => void;
+  bashCommand (packages/ui-sdk/src/server/confirm-patterns.ts)
+    export function bashCommand(input: unknown): string | null;
   bashLockKey (packages/ui-sdk/src/server/lock-keys.ts)
     export function bashLockKey(command: string): string | null;
   bootstrapResponseSchema (packages/ui-sdk/src/schemas.ts)

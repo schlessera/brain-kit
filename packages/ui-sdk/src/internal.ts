@@ -16,7 +16,7 @@ export {
   conversationOrientation,
   ORIENTATION_MAX_BYTES,
 } from "./server/interaction-guidance.js";
-export { archivesDocument, bashCommand } from "./server/confirm-patterns.js";
+export { archivesDocument } from "./server/confirm-patterns.js";
 export {
   SUBPROCESS_ENV,
   HOST_ONLY_SECRET_ENV,

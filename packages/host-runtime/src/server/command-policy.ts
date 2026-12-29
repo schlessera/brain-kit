@@ -5,12 +5,12 @@ import type {
   PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
 import {
+  bashCommand,
   compileConfirmPatterns,
   requestToolPermission,
   type CompiledConfirmPattern,
   type RequestToolPermissionOptions,
 } from "@schlessera/brain-ui-sdk/server";
-import { bashCommand } from "@schlessera/brain-ui-sdk/internal";
 // Declared in the SDK, whose `WorkerSandbox` names them (#5256).
 import type { WorkerCommandPolicy, WorkerCommandRule } from "@schlessera/brain-ui-sdk/internal";
 export type { WorkerCommandPolicy, WorkerCommandRule } from "@schlessera/brain-ui-sdk/internal";
