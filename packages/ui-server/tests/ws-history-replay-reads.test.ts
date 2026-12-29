@@ -345,7 +345,25 @@ test("the replayed journal of every kind of turn is what the per-turn reads retu
       .query(
         "INSERT INTO turn_journal_code_receipts (turn_id,checkout,receipt,pack_hash) VALUES ('code','workspaces/loom',?,?)",
       )
-      .run(JSON.stringify({ state: "complete", paths: ["src/warp.ts", "src/weft.ts"] }), pack),
+      .run(
+        JSON.stringify({
+          checkout: "workspaces/loom",
+          state: "complete",
+          head_before: { commit: "a".repeat(40), ref: null },
+          head_after: { commit: "a".repeat(40), ref: null },
+          tree_before: "a".repeat(40),
+          tree_after: "b".repeat(40),
+          paths: ["src/warp.ts", "src/weft.ts"].map((path) => ({
+            path,
+            kind: "modified",
+            untracked: false,
+          })),
+          bytes: 2,
+          untracked: 0,
+          ignore_changed: false,
+        }),
+        pack,
+      ),
   );
   // A malformed receipt reads as none, as the per-turn read does.
   f.db

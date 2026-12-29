@@ -40,6 +40,14 @@ import {
   type WorkerStartupView,
 } from "@schlessera/brain-host-runtime/internal";
 import { createHash, randomUUID } from "node:crypto";
+import {
+  CODE_RECEIPT_COUNTS,
+  DAMAGED_CODE_RECEIPT,
+  DAMAGED_CODE_RECEIPT_CLASS,
+  quarantineReceipts,
+  USABLE_CODE_RECEIPT,
+  usableReceipt,
+} from "./code-receipt-store.js";
 import { recordedConfigurationSet } from "./journal-configuration-sets.js";
 import { openSqliteWriter, untilStable, type SqliteWriter } from "../db/write-worker.js";
 import {
@@ -88,12 +96,6 @@ import { createOffloopActivityStore } from "../activity/store-writes.js";
 import { queryGovernanceEvents } from "../governance/events.js";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-/** CASE prevents SQLite evaluating JSON accessors on malformed historical text. */
-const USABLE_CODE_RECEIPT = `CASE WHEN json_valid(receipt) THEN
-  json_type(receipt) IS 'object' AND json_type(receipt,'$.paths') IS 'array'
-  AND json_type(receipt,'$.state') IS 'text' AND json_type(receipt,'$.checkout') IS 'text'
-  ELSE 0 END`;
-
 /** Historical index-family rows keep their existing summary semantics (#4302). */
 const DISPOSABLE_INDEX_PATHS = JSON.stringify(INDEX_FAMILY_PATHS);
 /**
@@ -345,10 +347,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     step: string,
     recover: () => Promise<unknown>,
     context: { turnId?: string; checkout?: string } = {},
-  ): Promise<boolean> => {
+  ): Promise<"recovered" | "full" | "unavailable"> => {
     try {
       await recover();
-      return true;
+      return "recovered";
     } catch (error) {
       if (!(error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable))
         throw error;
@@ -377,7 +379,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           },
         }),
       );
-      return false;
+      return error instanceof JournalCapacityError ? "full" : "unavailable";
     }
   };
   /** Startup recovery settles before later writes; deferred storage work retries on the next open. */
@@ -418,7 +420,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ]),
         { turnId: row.turn_id },
       );
-      if (parsed.malformed && recovered) {
+      if (parsed.malformed && recovered === "recovered") {
         const notice = {
           kind: "turn_missing_invalid",
           scope: "retained_turn_missing",
@@ -445,67 +447,51 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       WHERE t.ended_at IS NOT NULL AND NOT (${USABLE_CODE_RECEIPT}) ORDER BY c.turn_id,c.checkout`)
           .all() as { turn_id: string; checkout: string }[])
       : [];
-    if (invalidReceipts.length) {
-      // Each quarantine atomically replaces the unusable endpoint with its
-      // durable checkout-specific cause; no later reader sees damaged JSON.
-      const row = invalidReceipts[invalidReceipts.length - 1]!;
-      const quarantined = await recoverAtOpen(
+    // One commit each, so a refusal keeps what is already set aside. A full
+    // journal leaves the rest for the next open; their readers skip them.
+    let quarantined = 0,
+      row: (typeof invalidReceipts)[number] | undefined;
+    for (const damaged of invalidReceipts) {
+      const outcome = await recoverAtOpen(
         "receipt_quarantine",
         () =>
           ledger.call(
             "statements",
-            invalidReceipts.flatMap((row) => [
-              statement(
-                "INSERT INTO turn_journal_code_failures VALUES (?,?,?) ON CONFLICT(turn_id,checkout) DO UPDATE SET cause=excluded.cause",
-                row.turn_id,
-                row.checkout,
-                JSON.stringify({
-                  checkout: row.checkout,
-                  at: now(),
-                  callSite: "turn-journal.ready",
-                  errorClass: "code_receipt_malformed",
-                  message: "Retained checkout receipt is unusable.",
-                }),
-              ),
-              statement(
-                "DELETE FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?",
-                row.turn_id,
-                row.checkout,
-              ),
-              statement(
-                "UPDATE turn_journal_turns SET state='partial',failure=CASE WHEN trim(failure)='' THEN 'code_receipt_malformed' ELSE failure END WHERE turn_id=?",
-                row.turn_id,
-              ),
-            ]),
+            quarantineReceipts(damaged.turn_id, now(), "turn-journal.ready", damaged.checkout),
           ),
-        { turnId: row.turn_id, checkout: row.checkout },
+        { turnId: damaged.turn_id, checkout: damaged.checkout },
       );
-      if (quarantined) {
-        const notice = {
-          kind: "code_receipt_invalid",
-          scope: "retained_code_receipt",
-          turnId: row.turn_id,
-          checkout: row.checkout,
-          at: now(),
-          errorClass: "code_receipt_malformed",
-          cause: "Retained checkout receipt is unusable.",
-          callSite: "turn-journal.ready",
-          invalidReceipts: invalidReceipts.length,
-          retrying: false,
-        };
-        await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
-        diagnostic(() =>
-          options.log?.emit({
-            severityText: "ERROR",
-            body: "Malformed retained checkout receipt skipped during startup",
-            attributes: {
-              "turn.id": row.turn_id,
-              checkout: row.checkout,
-              "error.type": notice.errorClass,
-            },
-          }),
-        );
-      }
+      if (outcome === "full") break;
+      if (outcome !== "recovered") continue;
+      quarantined++;
+      row = damaged;
+    }
+    // A deferral's own notice names what is left; it is not replaced here.
+    if (row && quarantined === invalidReceipts.length) {
+      const notice = {
+        kind: "code_receipt_invalid",
+        scope: "retained_code_receipt",
+        turnId: row.turn_id,
+        checkout: row.checkout,
+        at: now(),
+        errorClass: DAMAGED_CODE_RECEIPT_CLASS,
+        cause: DAMAGED_CODE_RECEIPT,
+        callSite: "turn-journal.ready",
+        invalidReceipts: quarantined,
+        retrying: false,
+      };
+      await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
+      diagnostic(() =>
+        options.log?.emit({
+          severityText: "ERROR",
+          body: "Malformed retained checkout receipt skipped during startup",
+          attributes: {
+            "turn.id": row.turn_id,
+            checkout: row.checkout,
+            "error.type": notice.errorClass,
+          },
+        }),
+      );
     }
     const recordingReceipt = `CASE WHEN (${USABLE_CODE_RECEIPT}) THEN json_extract(receipt,'$.state') END='recording'
       AND turn_id IN (SELECT turn_id FROM turn_journal_turns WHERE ended_at IS NOT NULL)`;
@@ -855,7 +841,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             recorded,
           ),
           statement(
-            "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND checkout=?",
+            "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND checkout=? AND json_valid(receipt)",
             turnId,
             checkout,
           ),
@@ -889,22 +875,19 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     try {
       if (!(await call("ensureCodeReceiptTables")))
         throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
-      const previous =
-        held ??
-        (db
-          .query(`SELECT c.receipt,c.pack_hash FROM turn_journal_code_receipts c JOIN turn_journal_turns t USING(turn_id)
-        WHERE checkout=? AND json_extract(c.receipt,'$.state')='complete' ORDER BY t.started_at DESC LIMIT 1`)
-          .get(checkout) as { receipt: string; pack_hash: string } | null);
-      const earlier = previous
-        ? typeof previous.receipt === "string"
-          ? (JSON.parse(previous.receipt) as CodeChangeReceipt)
-          : previous.receipt
-        : undefined;
-      const previousHash = previous
-        ? "hash" in previous
-          ? previous.hash
-          : previous.pack_hash
-        : undefined;
+      // A damaged receipt may have been the latest complete one. An older
+      // endpoint would charge this turn with changes made since, so it starts
+      // from the checkout's own commit instead (#4430).
+      const stored = held
+        ? null
+        : (db
+            .query(`SELECT * FROM (SELECT c.receipt,c.pack_hash,t.started_at,${USABLE_CODE_RECEIPT} AS usable
+              FROM turn_journal_code_receipts c JOIN turn_journal_turns t USING(turn_id) WHERE checkout=?)
+              WHERE CASE WHEN usable THEN json_extract(receipt,'$.state')='complete' ELSE 1 END
+              ORDER BY started_at DESC LIMIT 1`)
+            .get(checkout) as { receipt: string; pack_hash: string; usable: number } | null);
+      const earlier = held?.receipt ?? (stored && usableReceipt(stored)) ?? undefined;
+      const previousHash = held?.hash ?? (earlier ? stored?.pack_hash : undefined);
       checkpointAttempted = true;
       const checkpoint = await manager.checkpoint(checkpointId, signal);
       const directory = await checkedCodeDirectory(checkpoint.path, relative);
@@ -1454,7 +1437,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       keptFiles: number;
       sharedAttribution: number;
     };
-    codeCount: number;
+    code: { n: number; damaged: number };
     checkpoint: TurnJournalSummary["checkpointFailure"];
     cost: { effective_cost_usd: number | null; pricing_estimate: number | null } | null;
     scope: { summary: string } | null;
@@ -1569,15 +1552,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .get(DISPOSABLE_INDEX_PATHS, INDEX_PUBLICATION_COPY, turnId) as SummaryFacts["counts"])),
     };
     const hasCode = codeReceiptTablesExist(db);
-    const codeCount = hasCode
-      ? (
-          db
-            .query(
-              "SELECT coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n FROM turn_journal_code_receipts WHERE turn_id=?",
-            )
-            .get(turnId) as { n: number }
-        ).n
-      : 0;
+    const code = hasCode
+      ? (db
+          .query(`SELECT ${CODE_RECEIPT_COUNTS} FROM turn_journal_code_receipts WHERE turn_id=?`)
+          .get(turnId) as SummaryFacts["code"])
+      : { n: 0, damaged: 0 };
     const cost = db
       .query("SELECT effective_cost_usd,pricing_estimate FROM activity_run_rollups WHERE run_id=?")
       .get(turnId) as SummaryFacts["cost"];
@@ -1588,7 +1567,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     return summarize({
       ...turn,
       counts,
-      codeCount,
+      code,
       checkpoint: checkpointFailures([turn], hasCode).get(turnId),
       cost,
       scope,
@@ -1628,9 +1607,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       hasCode
         ? (db
             .query(
-              `SELECT turn_id,coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n FROM turn_journal_code_receipts WHERE turn_id ${listed} GROUP BY turn_id`,
+              `SELECT turn_id,${CODE_RECEIPT_COUNTS} FROM turn_journal_code_receipts WHERE turn_id ${listed} GROUP BY turn_id`,
             )
-            .all(ids) as { turn_id: string; n: number }[])
+            .all(ids) as (SummaryFacts["code"] & { turn_id: string })[])
         : [],
     );
     const costs = new Map(
@@ -1684,7 +1663,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                       sharedAttribution: count.sharedAttribution,
                     }
                   : { changedFiles: 0, steeringFiles: 0, keptFiles: 0, sharedAttribution: 0 },
-                codeCount: codeCounts.get(turnId)?.n ?? 0,
+                code: codeCounts.get(turnId) ?? { n: 0, damaged: 0 },
                 checkpoint: checkpoints.get(turnId),
                 cost: costs.get(turnId) ?? null,
                 scope: scopes.get(turnId) ?? null,
@@ -1711,7 +1690,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         sharedAttribution: false,
         observedAt: null,
       };
-    const { row, counts, codeCount, checkpoint, cost, scope, configuration } = facts;
+    const { row, counts, code, checkpoint, cost, scope, configuration } = facts;
     const retained =
       row.state === "expired" && row.summary
         ? (JSON.parse(row.summary) as {
@@ -1721,11 +1700,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             sharedAttribution: boolean;
           })
         : undefined;
-    counts.changedFiles += codeCount;
-    counts.keptFiles += codeCount;
+    counts.changedFiles += code.n;
+    counts.keptFiles += code.n;
     const partial =
       row.state !== "expired" &&
-      (failures.has(row.turn_id) || row.failure.trim() || row.state === "partial");
+      (failures.has(row.turn_id) ||
+        row.failure.trim() ||
+        row.state === "partial" ||
+        // A damaged receipt whose quarantine is still deferred (#4430).
+        (row.ended_at !== null && code.damaged > 0));
     // Coverage is complete only for a set this turn actually recorded: a
     // legacy row without one never reads as complete (#3257).
     return {
@@ -1998,6 +1981,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     await write([
       ...(codeReceiptTablesExist(db)
         ? [
+            ...quarantineReceipts(turnId, now(), "turn-journal.finish"),
             statement(
               "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND json_extract(receipt,'$.state')='recording'",
               turnId,
@@ -2262,7 +2246,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         const codeFacts = codeReceiptTablesExist(db)
           ? (db
               .query(
-                "SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts WHERE turn_id=?",
+                `SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts WHERE turn_id=? AND ${USABLE_CODE_RECEIPT}`,
               )
               .all(turnId) as { checkout: string; paths: string }[])
           : [];
@@ -3212,16 +3196,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         throw new JournalStorageUnavailable("checkout receipt unavailable");
       const row = db
         .query(
-          "SELECT receipt,pack_hash FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?",
+          `SELECT receipt,pack_hash,${USABLE_CODE_RECEIPT} AS usable FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?`,
         )
-        .get(turnId, checkout) as { receipt: string; pack_hash: string } | null;
-      if (!row) throw new JournalStorageUnavailable("checkout receipt unavailable");
+        .get(turnId, checkout) as { receipt: string; pack_hash: string; usable: number } | null;
+      const receipt = row && usableReceipt(row);
+      if (!receipt) throw new JournalStorageUnavailable("checkout receipt unavailable");
       const lease = await call("openRead", row.pack_hash, turnId);
       try {
-        return await operation(
-          JSON.parse(row.receipt) as CodeChangeReceipt,
-          await packBytes(row.pack_hash),
-        );
+        return await operation(receipt, await packBytes(row.pack_hash));
       } finally {
         await releaseRead(lease);
       }
@@ -3408,15 +3390,16 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         revertible: false,
         undoAvailable: false,
       }));
-      const codeChanges = (
+      const receipts = (
         codeReceiptTablesExist(db)
           ? (db
               .query(
-                "SELECT receipt FROM turn_journal_code_receipts WHERE turn_id=? ORDER BY checkout",
+                `SELECT checkout,receipt,${USABLE_CODE_RECEIPT} AS usable FROM turn_journal_code_receipts WHERE turn_id=? ORDER BY checkout`,
               )
-              .all(turnId) as { receipt: string }[])
+              .all(turnId) as { checkout: string; receipt: string; usable: number }[])
           : []
-      ).map((item) => JSON.parse(item.receipt) as CodeChangeReceipt);
+      ).map((row) => ({ checkout: row.checkout, receipt: usableReceipt(row) }));
+      const codeChanges = receipts.flatMap((item) => item.receipt ?? []);
       const parsedMissing = parseMissingObservations(row.missing);
       const missingEntries = parsedMissing.malformed
         ? [{ path: ".", reason: "missing_json_malformed" }]
@@ -3434,6 +3417,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ? { outwardActions, outwardActionsTruncated: outward.length > 1000 }
           : {}),
         missing: [
+          ...receipts
+            .filter((item) => !item.receipt)
+            .map((item) => ({
+              path: item.checkout,
+              reason: `code_capture_failed: ${DAMAGED_CODE_RECEIPT}`,
+            })),
           ...(codeReceiptTablesExist(db)
             ? (db
                 .query("SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id=?")
