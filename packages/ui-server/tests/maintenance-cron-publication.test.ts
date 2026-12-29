@@ -16,7 +16,17 @@ import { createActivityStore } from "../src/activity/store.js";
 import { toWireEvent, toWireSpan } from "../src/activity/stream.js";
 import { parseServerMessage } from "../../ui-sdk/src/schemas.js";
 
-for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as const)
+for (const mode of [
+  "success",
+  "failed",
+  "truncated",
+  "truncated-failed",
+  "missing-eof",
+  "human",
+  "no-git-step",
+  "two-git-steps",
+  "skipped",
+] as const)
   test(`emitted maintain cron publishes and records the actual Git result: ${mode}`, async () => {
     const root = mkdtempSync(join(tmpdir(), "odysseus-cron-publication-")),
       brain = join(root, "brain"),
@@ -31,8 +41,21 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
     writeFileSync(join(brain, "registry.md"), "Odysseus before");
     const before = git(brain, "count-objects", "-v"),
       fixture = await nativeOutputFixture(root, brain),
-      step = mode === "failed" ? "FAILED — packing refused" : "ok — packed 1 loose object(s)";
-    const json = JSON.stringify([{ step: "git", result: step }]),
+      step =
+        mode === "failed"
+          ? "FAILED — packing refused"
+          : mode === "skipped"
+            ? "skipped — packing_headroom"
+            : "ok — packed 1 loose object(s)",
+      exit = mode === "failed" || mode === "truncated-failed" ? 2 : 0,
+      gitRow = { step: "git", result: step };
+    const json = JSON.stringify(
+        mode === "no-git-step"
+          ? [{ step: "index", result: "ok" }]
+          : mode === "two-git-steps"
+            ? [gitRow, gitRow]
+            : [gitRow],
+      ),
       human = `Maintenance run:\n\n  git        ${step}\n`;
     const calls: string[][] = [];
     let held: ReadableStreamDefaultController<Uint8Array> | undefined,
@@ -54,7 +77,7 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
             timer = setTimeout(() => {
               const text = input.command.includes("--json") ? json : human;
               controller.enqueue(
-                new TextEncoder().encode(mode === "truncated" ? text.slice(0, -2) : text),
+                new TextEncoder().encode(mode.startsWith("truncated") ? text.slice(0, -2) : text),
               );
               if (mode !== "missing-eof") controller.close();
             }, 0);
@@ -69,7 +92,7 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
           input: async () => {},
           stdout,
           stderr: new Response("").body!,
-          exited: Promise.resolve(mode === "failed" ? 2 : 0),
+          exited: Promise.resolve(exit),
           released: async () => {},
           kill() {},
         };
@@ -118,7 +141,7 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
         },
         { sinkPath: join(root, "sink.jsonl") },
       );
-      expect(code, errors).toBe(mode === "failed" ? 2 : 0);
+      expect(code, errors).toBe(exit);
       expect(calls).toHaveLength(1);
       const published = mode === "success" || mode === "human",
         packs = readdirSync(join(brain, ".git/objects/pack")).filter((name) =>
@@ -140,11 +163,13 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
       const reason =
         mode === "failed"
           ? "maintenance_failed"
-          : mode === "truncated"
-            ? "maintenance_report_invalid"
-            : mode === "missing-eof"
-              ? "maintenance_report_incomplete"
-              : null;
+          : mode === "missing-eof"
+            ? "maintenance_report_incomplete"
+            : mode === "skipped"
+              ? "git_step_not_ok"
+              : published
+                ? null
+                : "maintenance_report_invalid";
       const db = createUiDb(dbPath);
       try {
         const changes = createActivityStore(db).changesSince(0),
@@ -162,7 +187,25 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
         expect(
           terminal?.kind === "span" ? terminal.span.attrs["maintenance.git_publication"] : null,
         ).toBe(JSON.stringify({ state: published ? "published" : "discarded", reason }));
-        if (mode === "truncated" || mode === "missing-eof") {
+        if (mode === "missing-eof")
+          expect(JSON.parse(output), "INCOMPLETE_REPORT_IS_NAMED").toEqual([
+            {
+              step: "report",
+              result: "FAILED — maintenance_report_incomplete: the command's output did not end",
+            },
+          ]);
+        if (mode === "skipped")
+          expect(
+            terminal?.kind === "span" ? terminal.span.outcome : null,
+            "SKIPPED_GIT_STEP_IS_NO_ERROR",
+          ).toBe("success");
+        if (reason?.startsWith("maintenance_report_")) {
+          const error = terminal?.kind === "span" ? terminal.span.outcomeReason : null;
+          expect(error, "UNUSABLE_REPORT_REASON_IS_ON_THE_SPAN").toContain(
+            `git_publication_discarded: ${reason}`,
+          );
+          if (exit)
+            expect(error, "EXIT_CODE_STAYS_BESIDE_THE_REASON").toContain(`exit code ${exit}`);
           expect(
             terminal?.kind === "span" ? terminal.span.outcome : null,
             "INCOMPLETE_REPORT_ACTIVITY_IS_ERROR",

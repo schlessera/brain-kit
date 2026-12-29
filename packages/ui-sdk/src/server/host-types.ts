@@ -347,6 +347,8 @@ export interface MaintenanceResult {
   /** The raw bytes each stream carried, counted before UTF-8 decoding (#5088). */
   stdoutBytes?: number;
   stderrBytes?: number;
+  /** Reading stdout failed after the worker ended by itself: `stdout` is empty and unknown. */
+  stdoutReadFailed?: boolean;
 }
 
 // The handle a started egress proxy returns (`startEgressProxy`,

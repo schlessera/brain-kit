@@ -8,6 +8,58 @@ import { createHostBoundary, type BrainExecution } from "../src/brain/host-bound
 import * as gitPreparation from "../src/brain/maintenance-git.js";
 import { nativeOutputFixture } from "../../host-runtime/tests/helpers/native-output-fixture.js";
 
+test("a failed final stdout read publishes everything but Git and names the report", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-publication-read-")),
+    brain = join(root, "brain");
+  mkdirSync(join(brain, ".git"), { recursive: true });
+  writeFileSync(join(brain, "registry.md"), "Odysseus before");
+  const fixture = await nativeOutputFixture(root, brain);
+  const mocks = [
+    spyOn(sdk, "prepareNativeWorkerStartupView").mockResolvedValue(fixture.view),
+    spyOn(sdk, "prepareNativeWorkerOutput").mockResolvedValue(fixture.output),
+    spyOn(gitPreparation, "prepareMaintenanceGit").mockResolvedValue(undefined),
+    spyOn(sdk, "prepareMaintenanceWorker").mockResolvedValue(undefined),
+    spyOn(sdk, "runMaintenanceWorker").mockImplementation(async (input) => {
+      if (!input.reportStdoutReadFailure) throw new Error("the harbour chain broke");
+      writeFileSync(join(fixture.output.output.source, ".git/MERGE_HEAD"), "a".repeat(40) + "\n");
+      writeFileSync(join(fixture.output.output.source, "registry.md"), "Athena after");
+      return { exitCode: 0, stdout: "", stderr: "", killed: false, stdoutReadFailed: true };
+    }),
+  ];
+  try {
+    const host = createHostBoundary({
+      brainPath: brain,
+      dbPath: join(root, "ui.db"),
+      nativeManager: fixture.manager,
+      exec: {},
+    });
+    const result = await host.run({
+      argv: [process.execPath, "brain.ts", "maintain", "--json"],
+      env: { PATH: process.env.PATH },
+      credentials: false,
+      gate: "none",
+      purpose: "Odysseus unread report",
+    });
+    expect(result.exitCode, "KNOWN_EXIT_SURVIVES_A_FAILED_READ").toBe(0);
+    expect(JSON.parse(result.stdout), "UNREAD_REPORT_IS_NAMED").toEqual([
+      {
+        step: "report",
+        result:
+          "FAILED — maintenance_report_read_failed: the host could not read all of the command's output",
+      },
+    ]);
+    expect(
+      readFileSync(join(brain, "registry.md"), "utf8"),
+      "UNREAD_REPORT_KEEPS_THE_REGISTRY",
+    ).toBe("Athena after");
+    expect(existsSync(join(brain, ".git/MERGE_HEAD")), "UNREAD_REPORT_DISCARDS_GIT").toBe(false);
+  } finally {
+    for (const mock of mocks.reverse()) mock.mockRestore();
+    await fixture.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 for (const method of ["run", "launch"] as const)
   for (const kind of ["ordinary", "maintain", "pack"] as const)
     test(`nonzero ${kind} ${method} keeps Git publication scoped to maintenance`, async () => {

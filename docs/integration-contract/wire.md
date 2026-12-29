@@ -5022,9 +5022,15 @@ the host after publication selection. Named discard reasons include
 `maintenance_report_incomplete`, `maintenance_report_invalid`,
 `maintenance_report_too_large`, `maintenance_report_read_failed`,
 `maintenance_failed`, `git_step_not_ok`, `publication_disabled` and
-`maintenance_interrupted`. A missing or unusable report ends the cron span with
-the existing `error` outcome and the named `git_publication_discarded` reason;
-the recorded child exit code is unchanged. Other discard conditions retain the
+`maintenance_interrupted`. A report without exactly one Git step is
+`maintenance_report_invalid`; a skipped step is `git_step_not_ok`. A missing or
+unusable report ends the cron span with
+the existing `error` outcome and the named `git_publication_discarded` reason,
+also beside a non-zero exit's own cause;
+the recorded child exit code is unchanged. Where the host holds only part of a
+report, the caller gets one `report` step naming the discard reason instead of
+the prefix, in the requested presentation. Steps other than Git still publish
+after the worker's own exit. Other discard conditions retain the
 normal command outcome and carry their cause in this optional metadata. No
 existing outcome or reason enum gains a value. This ships in a minor.
 
