@@ -204,6 +204,7 @@ describe("the client hello", () => {
       sessionDialogue: true,
       dialogueTools: true,
       activityCompute: true,
+      budgetCompute: true,
       attachmentReads: true,
       imageMarkup: true,
       secretCapture: true,

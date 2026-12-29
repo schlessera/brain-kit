@@ -66,7 +66,7 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
         sendSessionHistory(
           ws,
           msg.sessionId,
-          host.prepareHistory(msg.sessionId, messages),
+          host.prepareHistory(msg.sessionId, messages, false, ws),
           host.catalog.readStateRoom?.(msg.sessionId),
           host.catalog.readContextSize?.(msg.sessionId),
           page,

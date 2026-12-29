@@ -285,7 +285,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                 sendSessionHistory(
                   ws,
                   sid,
-                  host.prepareHistory(sid, history),
+                  host.prepareHistory(sid, history, false, ws),
                   host.catalog.readStateRoom?.(sid),
                   host.catalog.readContextSize?.(sid),
                 );

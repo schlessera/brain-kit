@@ -1,4 +1,5 @@
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { legacyBudget } from "../brain/budget-coverage.js";
+import { BUDGET_COMPUTE_CAPABILITY, type ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 /**
@@ -22,6 +23,19 @@ interface AttachedClient {
 
 function canSendRaw(raw: unknown): raw is { send: (data: string, compress: boolean) => unknown } {
   return typeof raw === "object" && raw !== null && "send" in raw && typeof raw.send === "function";
+}
+
+/** Only these live frames carry budget receipts. History is projected before chunking. */
+function legacyBudgetFrame(msg: ServerMessage): ServerMessage {
+  if (msg.type === "usage" && msg.budget) {
+    const budget = legacyBudget(msg.budget);
+    if (budget !== msg.budget) return { ...msg, budget };
+  }
+  if (msg.type === "turn_journal" && msg.journal.budget) {
+    const budget = legacyBudget(msg.journal.budget);
+    if (budget !== msg.journal.budget) return { ...msg, journal: { ...msg.journal, budget } };
+  }
+  return msg;
 }
 
 // Hono forwards options.compress to Bun. One-argument structural sockets
@@ -206,8 +220,12 @@ export class ClientSet {
     }
   }
 
+  send(ws: WSContext, msg: ServerMessage): void {
+    sendTo(ws, this.declares(ws, BUDGET_COMPUTE_CAPABILITY) ? msg : legacyBudgetFrame(msg));
+  }
+
   /**
-   * Send a frame to every attached client `audience` admits. Serializes once.
+   * Send a frame to every attached client `audience` admits. Serializes once per variant.
    * A failing socket is skipped (its `onClose` will prune it) so one dead peer
    * can't block delivery to the others; `onSendError` lets the owner count the
    * skip.
@@ -223,7 +241,9 @@ export class ClientSet {
   ): void {
     if (this.clients.size === 0) return;
     const { onSendError, requiredCapability } = options;
-    let payload: ReturnType<typeof shrinkAndSerialize> | undefined;
+    let legacy: ServerMessage | undefined;
+    let current: ReturnType<typeof shrinkAndSerialize> | undefined;
+    let fallback: ReturnType<typeof shrinkAndSerialize> | undefined;
     for (const { ws, capabilities, principalId } of this.clients.values()) {
       if (!admits(audience, principalId)) continue;
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
@@ -233,7 +253,14 @@ export class ClientSet {
         msg.records.some((r) => r.evidence.kind === "tool")
       )
         continue;
-      payload ??= shrinkAndSerialize(msg);
+      const variant =
+        capabilities?.[BUDGET_COMPUTE_CAPABILITY] === true
+          ? msg
+          : (legacy ??= legacyBudgetFrame(msg));
+      const payload =
+        variant === msg
+          ? (current ??= shrinkAndSerialize(msg))
+          : (fallback ??= shrinkAndSerialize(variant));
       try {
         if (!deliverSerialized(ws, payload)) {
           onSendError?.(new Error("send dropped: connection closed"));

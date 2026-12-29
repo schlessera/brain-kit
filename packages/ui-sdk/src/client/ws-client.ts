@@ -30,6 +30,7 @@
  */
 import {
   ACTIVITY_COMPUTE_CAPABILITY,
+  BUDGET_COMPUTE_CAPABILITY,
   APPROVAL_UPDATES_CAPABILITY,
   ASK_RECEIPTS_CAPABILITY,
   ATTACHMENT_READS_CAPABILITY,
@@ -387,6 +388,7 @@ export class BrainUiClient {
                 sessionDialogue: true,
                 dialogueTools: true,
                 [ACTIVITY_COMPUTE_CAPABILITY]: true,
+                [BUDGET_COMPUTE_CAPABILITY]: true,
                 [ATTACHMENT_READS_CAPABILITY]: true,
                 [IMAGE_MARKUP_CAPABILITY]: true,
                 [SECRET_CAPTURE_CAPABILITY]: true,

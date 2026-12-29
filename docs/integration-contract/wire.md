@@ -164,6 +164,30 @@ request declares `?activityCompute=1`, and `GET /api/activity/runs/:runId`
 for a `compute:` run without it answers `404` as an unknown run. The shipped
 client declares it on both.
 
+If the Activity sweep closed a stale writer's run before compute recovery,
+the span and rollup keep their `interrupted` outcome. On settlement the host
+appends a `compute_settlement` event to retained detail (#3347). It carries
+`{ outcome, state, cleanup, actualUsd }` for the job. The outcome is the
+result the run would have recorded, `state` and `cleanup` are null for a
+missing job, and `actualUsd` is null without a complete price. An
+[owner abandonment](http.md#hosted-compute-abandonment) always records
+`error` and unknown cost. Recovery reuses an existing matching event and
+refuses conflicting or duplicate results. The same Activity capability gates
+the event.
+
+When settlement enters slow reconciliation, Activity can also append a
+`compute_settlement_failed` event to retained run detail. The payload is
+the [compute recovery cause](http.md#hosted-compute-abandonment). This
+historical event follows the same capability and audience rules as the
+run. An open span is flagged stuck. When a later visit proves a running job
+healthy, its `brain.compute.stuck` becomes false and
+`brain.compute.uncertain` becomes null. The event and
+`brain.compute.reconcile_failed_at` stay as history, and a later outage
+appends another event. A running job that was only uncertain before is
+cleared the same way. A closed span keeps its outcome and
+attributes. Owner status reports which jobs are still
+in slow reconciliation.
+
 The outward `action` vocabulary gains `compute_run` (a run's approval
 decision, its target the instance id), in governance events and in the
 journal's `outwardActions` rows (`JournalOutwardAction.action`). The `taint`
@@ -221,6 +245,22 @@ spend is unknown, not zero. A host without an Apify ledger keeps the earlier
 value and never sends `apifyUsd`. A client that validated the earlier
 literals must accept both new values. `listPriceCostUsd` and `tokens` stay
 the agent's own completed inference.
+
+**Hosted compute (additive, #3349).** The shipped client declares
+`capabilities.budgetCompute: true` in `client_hello` (`BUDGET_COMPUTE_CAPABILITY`).
+This opt-in applies to one connection, independently of `activityCompute`.
+When any turn, session or UTC day scope counts a hosted compute job, including
+an unpriced one, new receipts on that connection use one of three values.
+
+- Without an Apify ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered`.
+- With a readable ledger, `Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered`.
+- With an unreadable ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered`.
+
+This applies to `usage`, `turn_journal` and replayed session history. Before
+opt-in, including on HTTP, the host sends the corresponding earlier text above
+byte for byte. Receipts without compute keep their wording. No earlier receipt
+is rewritten or upgraded on replay. The SDK accepts all seven statements.
+Accounting, provider-facing limits and earlier provider history stay unchanged.
 
 A turn refused because its safety record could not be written ends with the
 additive error code `SAFETY_RECORDING_UNAVAILABLE` (#3810, #3812) and the

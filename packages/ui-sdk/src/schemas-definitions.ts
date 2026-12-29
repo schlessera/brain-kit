@@ -2155,6 +2155,9 @@ export const turnBudgetReceiptSchema = /* @__PURE__ */ lazySchema(() =>
     tokens: z.number().int().nonnegative().nullable(),
     observedAt: z.number().int().nonnegative(),
     coverage: z.enum([
+      "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered",
+      "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered",
+      "Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
       "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered",
       "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
       "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered",

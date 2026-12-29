@@ -6,6 +6,12 @@ import { createActivityStream } from "../src/activity/stream";
 import { everyRun } from "./helpers/activity-viewer";
 import { sendSessionHistory } from "../src/ws/history";
 import { ClientSet } from "../src/ws/clients";
+import { computeCoverage, TURN_BUDGET_COVERAGE } from "../src/brain/budget-coverage";
+import type {
+  ServerTurnJournal,
+  ServerUsage,
+  TurnBudgetReceipt,
+} from "@schlessera/brain-ui-sdk/protocol";
 
 function peer() {
   const frames: string[] = [];
@@ -306,4 +312,156 @@ test("the complete frame budget includes metadata and append without dropping ro
     expect(frame.stateRoom).toEqual(i ? undefined : stateRoom);
     expect(frame.messages).toEqual([row]);
   }
+});
+
+// `budgetCompute` (#3349) gives one broadcast two representations. Each client
+// must get its own bytes, with the limits applied to those bytes.
+type BudgetFrame = ServerUsage | ServerTurnJournal;
+const HOSTED_COVERAGE = computeCoverage[TURN_BUDGET_COVERAGE];
+const budgetReceipt = (coverage: TurnBudgetReceipt["coverage"]): TurnBudgetReceipt => ({
+  listPriceCostUsd: 1,
+  tokens: 1,
+  observedAt: 1,
+  coverage,
+  scopes: [],
+});
+const budgetFrames = {
+  usage: (coverage, turnId) => ({
+    type: "usage",
+    turnId,
+    usage: {},
+    observedAt: 1,
+    budget: budgetReceipt(coverage),
+  }),
+  turn_journal: (coverage, turnId) => ({
+    type: "turn_journal",
+    sessionId: "ithaca",
+    turnId,
+    journal: {
+      state: "complete",
+      changedFiles: 0,
+      steeringFiles: 0,
+      costUsd: 1,
+      costIsEstimate: false,
+      profile: "governed",
+      actor: "interactive",
+      model: null,
+      policyHash: null,
+      sharedAttribution: false,
+      observedAt: 1,
+      budget: budgetReceipt(coverage),
+    },
+  }),
+} satisfies Record<
+  BudgetFrame["type"],
+  (coverage: TurnBudgetReceipt["coverage"], turnId: string) => BudgetFrame
+>;
+const byteLength = (frame: BudgetFrame) => Buffer.byteLength(JSON.stringify(frame));
+
+/** The same frame in both wordings, the current one exactly `bytes` long. */
+function budgetPair(kind: BudgetFrame["type"], bytes: number) {
+  const make = budgetFrames[kind];
+  const turnId = "a".repeat(bytes - byteLength(make(HOSTED_COVERAGE, "")));
+  const current = make(HOSTED_COVERAGE, turnId);
+  const older = make(TURN_BUDGET_COVERAGE, turnId);
+  expect(byteLength(current)).toBe(bytes);
+  expect(byteLength(older)).toBeLessThan(bytes);
+  return { current, older };
+}
+
+/**
+ * Two old and two new connections, each kind once through the adapter and once
+ * through the raw socket, where the old one is closed and the new one queues.
+ */
+function mixedClients(order: "old-first" | "new-first") {
+  const set = new ClientSet();
+  const sent = new Map<string, { json: string; compress: boolean | undefined }[]>();
+  const connections = [
+    { name: "old", budgetCompute: false },
+    { name: "old raw", budgetCompute: false, status: 0 },
+    { name: "new", budgetCompute: true },
+    { name: "new raw", budgetCompute: true, status: -1 },
+  ];
+  if (order === "new-first") connections.reverse();
+  for (const { name, budgetCompute, status } of connections) {
+    const writes: { json: string; compress: boolean | undefined }[] = [];
+    sent.set(name, writes);
+    const ws = {
+      send: (json: string, options?: { compress: boolean }) => {
+        writes.push({ json, compress: options?.compress });
+      },
+      raw:
+        status === undefined
+          ? undefined
+          : {
+              send: (json: string, compress: boolean) => {
+                writes.push({ json, compress });
+                return status;
+              },
+            },
+    };
+    set.add(ws, "odysseus");
+    set.setCapabilities(ws, { budgetCompute });
+  }
+  return { set, sent };
+}
+
+for (const order of ["old-first", "new-first"] as const) {
+  for (const [kind, size] of [
+    ["usage", 256],
+    ["turn_journal", 1_000],
+  ] as const) {
+    test(`a ${kind} broadcast encodes each budget wording once and gives each client its own, ${order}`, () => {
+      const { current, older } = budgetPair(kind, size);
+      const source = structuredClone(current);
+      const { set, sent } = mixedClients(order);
+      const errors: unknown[] = [];
+      const send = (audience: string) =>
+        encodings(() =>
+          set.broadcast(current, audience, { onSendError: (error) => errors.push(error) }),
+        ).length;
+
+      expect(send("telemachus"), "NO_AUDIENCE_NO_ENCODING").toBe(0);
+      const encoded = send("odysseus");
+
+      const oldWrite = { json: JSON.stringify(older), compress: byteLength(older) >= 256 };
+      const newWrite = { json: JSON.stringify(current), compress: true };
+      if (kind === "usage") expect(oldWrite.compress).toBe(false);
+      for (const name of ["old", "old raw"])
+        expect(sent.get(name), `OLD_WORDING: ${name}`).toEqual([oldWrite]);
+      for (const name of ["new", "new raw"])
+        expect(sent.get(name), `NEW_WORDING: ${name}`).toEqual([newWrite]);
+      expect(encoded, "ONE_ENCODING_PER_WORDING").toBe(2);
+      expect(errors, "ONLY_THE_CLOSED_SOCKET").toEqual([
+        new Error("send dropped: connection closed"),
+      ]);
+      expect(current).toEqual(source);
+    });
+  }
+
+  test(`only a budget wording over the frame limit is shortened, ${order}`, () => {
+    const { current, older } = budgetPair("turn_journal", 512_001);
+    const { set, sent } = mixedClients(order);
+    set.broadcast(current, "odysseus");
+    for (const name of ["old", "old raw"])
+      expect(
+        sent.get(name)?.map(({ json }) => json === JSON.stringify(older)),
+        `OLD_WORDING_FITS: ${name}`,
+      ).toEqual([true]);
+    for (const name of ["new", "new raw"]) {
+      const [write] = sent.get(name)!;
+      expect(Buffer.byteLength(write!.json), `NEW_WORDING_BOUNDED: ${name}`).toBeLessThanOrEqual(
+        512_000,
+      );
+      expect(JSON.parse(write!.json).turnId === current.turnId).toBe(true);
+    }
+  });
+}
+
+test("a frame that needs no older wording is encoded once for old and new clients", () => {
+  const { set, sent } = mixedClients("old-first");
+  const frame = budgetFrames.usage(TURN_BUDGET_COVERAGE, "ithaca");
+  expect(encodings(() => set.broadcast(frame, "odysseus"))).toEqual([frame]);
+  const writes = [...sent.values()].flat();
+  expect(writes.map(({ json }) => json)).toEqual(Array(4).fill(JSON.stringify(frame)));
 });

@@ -455,6 +455,10 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     shared: true,
     effects: "Missing receipt returns before interrupted-operation reconciliation.",
   },
+  "POST /api/compute/jobs/:id/abandon": {
+    shared: false,
+    effects: "A compute decision affects the job, governance, budget ledger and Activity.",
+  },
   "POST /api/chat-deletions": {
     shared: false,
     effects:
