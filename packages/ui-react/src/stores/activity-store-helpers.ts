@@ -13,6 +13,7 @@ export function evictRun(maps: MirrorMaps, runId: string): void {
   for (const spanId of Object.keys(maps.spans[runId] ?? {})) {
     delete maps.events[spanId];
     delete maps.spanRun[spanId];
+    delete maps.payloadSeq[spanId];
   }
   delete maps.spans[runId];
   delete maps.highWater[runId];

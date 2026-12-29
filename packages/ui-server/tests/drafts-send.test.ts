@@ -7,7 +7,7 @@ import { SESSION_DRAFT_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal } from "../src/db/principals";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
@@ -52,7 +52,7 @@ function heldBackend() {
       if (req.signal.aborted) return;
       const sessionId = req.sessionId ?? `voyage-${++sessions}`;
       req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
-      req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
+      req.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
     },
   });
   return { backend, starts, release: () => releases.shift()?.() };

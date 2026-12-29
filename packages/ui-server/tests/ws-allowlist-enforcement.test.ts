@@ -7,27 +7,27 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import type {
-  AgentBackend,
-  PermissionDecision,
-  PermissionRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { createRecordingObservability } from "../src/observability/index";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createUiDb } from "../src/db/client";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { handleClientMessage as dispatch } from "../src/ws/dispatch";
 import { createWsHandlers } from "../src/ws/connection";
-import { resultFrame } from "./helpers/fake-backend";
+import {
+  memoryGrants,
+  permissionBackend,
+  startPermissionTurn as startTurn,
+  type TurnControl,
+} from "./helpers/permission-backend";
 import { fakeClient } from "./helpers/fake-socket";
-import { WsHost, type ToolPermissions } from "../src/ws/host";
+import { WsHost } from "../src/ws/host";
 import {
   closeDb,
   handleClientMessage,
   resetForTests,
   setBackendForTests,
   setToolPermissionsForTests,
-  testHost,
 } from "./helpers/test-host";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 import { until as waitFor } from "../../../tests/helpers/until";
@@ -35,75 +35,7 @@ import { hostBrain } from "./helpers/host-brain";
 
 const REMEMBERED_TOOL = "mcp__github__create_issue";
 
-interface TurnControl {
-  request: (req: Omit<PermissionRequest, "toolUseId">, id: string) => Promise<PermissionDecision>;
-  finish: () => void;
-}
-
-function permissionBackend() {
-  const controls: TurnControl[] = [];
-  const backend: AgentBackend = {
-    id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: false,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
-    listProfiles: () => [{ id: "default", label: "Default" }],
-    async startTurn(req) {
-      const sessionId = req.sessionId ?? "s1";
-      req.bridge.emit({ type: "session_info", sessionId, isNew: true, providerId: "default" });
-      let resolveDone!: () => void;
-      const done = new Promise<void>((r) => {
-        resolveDone = r;
-      });
-      controls.push({
-        request: (r, id) => req.bridge.requestPermission({ ...r, toolUseId: id }),
-        finish: () => {
-          req.bridge.emit(resultFrame(sessionId));
-          resolveDone();
-        },
-      });
-      await done;
-    },
-    async listSessions() {
-      return [];
-    },
-    async getHistory() {
-      return [];
-    },
-  };
-  return { backend, controls };
-}
-
-/** In-memory grants store mirroring the app's db-backed one. */
-function memoryGrants(initial: string[] = []) {
-  const set = new Set(initial);
-  const tp: ToolPermissions = {
-    isAutoAllowed: (name) => set.has(name),
-    add: (name) => {
-      set.add(name);
-    },
-  };
-  return { tp, set };
-}
-
 const openEvt = {} as Event;
-
-async function startTurn(controls: TurnControl[]) {
-  const host = testHost();
-  const handlers = createWsHandlers(host, testPrincipal());
-  const client = fakeClient();
-  await handlers.onOpen(openEvt, client.ws);
-  await handleClientMessage(client.ws, { type: "chat_message", text: "hi" });
-  await waitFor(() => controls.length === 1);
-  return { host, client };
-}
 
 describe("remembered grants under an enforced allowlist", () => {
   beforeEach(() => {

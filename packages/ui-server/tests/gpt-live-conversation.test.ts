@@ -22,11 +22,13 @@ import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import {
   expectBoundedStartupContext,
   maximalResync,
+  oversizedResults,
+  replacementContext,
   RESYNC_PREFIX,
   utf8,
 } from "./helpers/startup-context";
@@ -420,14 +422,7 @@ test("real adapter and host keep chat progress and a question interactive while 
       await work;
       await question;
       req.bridge.emit({ type: "text_delta", text: "The Ithaca note is ready." });
-      req.bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   const host = new WsHost({
@@ -911,63 +906,7 @@ test("contextual refusal requires exact scope and binding and permanently consum
 test("replacement context carries exact host facts with identity fences and honest outcomes", async () => {
   const f = await fixture();
   await f.session.close();
-  const fact = 'The departure signal is a bronze owl.\n"Keep the blue sail."';
-  const receipt = {
-    conversationId: "ithaca",
-    epoch: 1,
-    utteranceId: "u1",
-    requestId: "r1",
-    turnId: "t1",
-    state: "completed" as const,
-    delivery: "unknown" as const,
-    recognized: "Find the signal.",
-    submitted: "Find the signal.",
-  };
-  const resync = {
-    work: [
-      receipt,
-      {
-        ...receipt,
-        requestId: "r2",
-        turnId: "t2",
-        state: "error" as const,
-        reason: "The read failed.",
-      },
-      ...(["cancelled", "refused"] as const).map((state) => ({
-        ...receipt,
-        requestId: state,
-        state,
-        delivery: "discarded" as const,
-      })),
-      { ...receipt, conversationId: "troy", requestId: "foreign", recognized: "Foreign request." },
-      { ...receipt, epoch: 2, requestId: "future", recognized: "Future request." },
-    ],
-    results: [
-      {
-        conversationId: "ithaca",
-        epoch: 1,
-        requestId: "r1",
-        turnId: "wrong-turn",
-        facts: "Wrong turn facts.",
-      },
-      {
-        conversationId: "ithaca",
-        epoch: 2,
-        requestId: "r1",
-        turnId: "t1",
-        facts: "Wrong epoch facts.",
-      },
-      { conversationId: "troy", epoch: 1, requestId: "r1", turnId: "t1", facts: "Foreign facts." },
-      { conversationId: "ithaca", epoch: 1, requestId: "r1", turnId: "t1", facts: fact },
-      {
-        conversationId: "ithaca",
-        epoch: 1,
-        requestId: "r2",
-        turnId: "t2",
-        facts: "Partial output cannot imply success.",
-      },
-    ],
-  };
+  const { fact, resync } = replacementContext();
   const next = await f.provider.open(
     { conversationId: "ithaca", epoch: 2 },
     { signal: f.abort.signal, resync },
@@ -1000,27 +939,9 @@ test("replacement context carries exact host facts with identity fences and hone
 test("replacement context bounds results by the GPT byte ceilings with exact whole facts (#3200)", async () => {
   const f = await fixture();
   await f.session.close();
-  const work = Array.from({ length: 6 }, (_, i) => ({
-    conversationId: "ithaca",
-    epoch: 1,
-    utteranceId: `u${i}`,
-    requestId: `r${i}`,
-    turnId: `t${i}`,
-    state: "completed" as const,
-    delivery: "discarded" as const,
-    recognized: `Find signal ${i}.`,
-    submitted: `Find signal ${i}.`,
-  }));
-  const results = work.map((w, i) => ({
-    conversationId: w.conversationId,
-    epoch: w.epoch,
-    requestId: w.requestId,
-    turnId: w.turnId,
-    facts: String(i).repeat(i === 5 ? 3900 : i < 2 ? 500 : 4100),
-  }));
   const next = await f.provider.open(
     { conversationId: "ithaca", epoch: 2 },
-    { signal: f.abort.signal, resync: { work, results } },
+    { signal: f.abort.signal, resync: oversizedResults() },
   );
   const starts = f.sent.filter((m) => m.type === "session.start");
   expect(starts.at(-1).session.input).toHaveLength(1);

@@ -1,3 +1,4 @@
+import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { afterEach, expect, test } from "bun:test";
@@ -178,18 +179,7 @@ test("cancellation preserves staging while a real backend is held after denial",
     starts = 0;
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -304,18 +294,7 @@ function holdBackend(f: ReturnType<typeof setup>, cap?: number) {
   const completed = { toolName: "prepare_staging", input: { stagingId: f.stagingId } };
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -680,18 +659,7 @@ test("expired Queue leases do not recover an actually running backend", async ()
     });
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -703,14 +671,7 @@ test("expired Queue leases do not recover an actually running backend", async ()
       });
       held();
       await gate;
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   const turn = runAutonomousTurn(

@@ -6,15 +6,14 @@ import { approvalRequestFrame } from "../src/ws/frames.js";
  * auto-answered — the seatbelt stays per-use. Plus the management routes.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import type {
-  AgentBackend,
-  PermissionDecision,
-  PermissionRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { createWsHandlers } from "../src/ws/connection";
-import { resultFrame } from "./helpers/fake-backend";
+import {
+  memoryGrants,
+  permissionBackend,
+  startPermissionTurn as startTurn,
+} from "./helpers/permission-backend";
 import { fakeClient } from "./helpers/fake-socket";
-import type { ToolPermissions } from "../src/ws/host";
 import { createToolPermissionRoutes } from "../src/routes/tool-permissions";
 import { getAutoAllowedTools, setAutoAllowedTools } from "../src/db/settings";
 import {
@@ -33,64 +32,6 @@ import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { until as waitFor } from "../../../tests/helpers/until";
 import { hostBrain } from "./helpers/host-brain";
-
-interface TurnControl {
-  request: (req: Omit<PermissionRequest, "toolUseId">, id: string) => Promise<PermissionDecision>;
-  finish: () => void;
-}
-
-function permissionBackend() {
-  const controls: TurnControl[] = [];
-  const backend: AgentBackend = {
-    id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: false,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
-    listProfiles: () => [{ id: "default", label: "Default" }],
-    async startTurn(req) {
-      const sessionId = req.sessionId ?? "s1";
-      req.bridge.emit({ type: "session_info", sessionId, isNew: true, providerId: "default" });
-      let resolveDone!: () => void;
-      const done = new Promise<void>((r) => {
-        resolveDone = r;
-      });
-      controls.push({
-        request: (r, id) => req.bridge.requestPermission({ ...r, toolUseId: id }),
-        finish: () => {
-          req.bridge.emit(resultFrame(sessionId));
-          resolveDone();
-        },
-      });
-      await done;
-    },
-    async listSessions() {
-      return [];
-    },
-    async getHistory() {
-      return [];
-    },
-  };
-  return { backend, controls };
-}
-
-/** In-memory grants store mirroring the app's db-backed one. */
-function memoryGrants(initial: string[] = []) {
-  const set = new Set(initial);
-  const tp: ToolPermissions = {
-    isAutoAllowed: (name) => set.has(name),
-    add: (name) => {
-      set.add(name);
-    },
-  };
-  return { tp, set };
-}
 
 const googleCard = {
   operation: "gmail.modify",
@@ -139,16 +80,6 @@ test("google card rememberability follows its offers without a generic store", (
 });
 
 const openEvt = {} as Event;
-
-async function startTurn(controls: TurnControl[]) {
-  const host = testHost();
-  const handlers = createWsHandlers(host, testPrincipal());
-  const client = fakeClient();
-  await handlers.onOpen(openEvt, client.ws);
-  await handleClientMessage(client.ws, { type: "chat_message", text: "hi" });
-  await waitFor(() => controls.length === 1);
-  return { host, client };
-}
 
 describe("always-allow grants over the ws bridge", () => {
   beforeEach(() => {

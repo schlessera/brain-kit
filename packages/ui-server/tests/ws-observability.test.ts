@@ -27,7 +27,7 @@ import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers as createAuthorizedWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 import { seedServingDb } from "./helpers/serving-seed.js";
@@ -296,13 +296,7 @@ describe("turn lifecycle is observable", () => {
       id: "fake",
       startTurn: async (req) => {
         req.bridge.emit({ type: "session_info", sessionId: "s1", isNew: true });
-        req.bridge.emit({
-          type: "result",
-          sessionId: "s1",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        req.bridge.emit(resultFrame("s1", { outcome: undefined, costUsd: undefined }));
       },
     });
     const host = new WsHost({

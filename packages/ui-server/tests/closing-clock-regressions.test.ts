@@ -1,3 +1,4 @@
+import { resultFrame } from "./helpers/fake-backend.js";
 import { expect, spyOn, test } from "bun:test";
 import { createUiDb } from "../src/db/client";
 import { createActivityStore } from "../src/activity/store";
@@ -501,13 +502,7 @@ test("an answered turn through the real catalog ends failure recording once its 
     async startTurn(req) {
       req.bridge.emit({ type: "session_info", sessionId: "ithaca", isNew: true });
       answered = true;
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ithaca",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("ithaca", { outcome: undefined, costUsd: undefined }));
     },
   });
   const db = createUiDb(":memory:"),

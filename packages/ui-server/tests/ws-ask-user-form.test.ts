@@ -8,7 +8,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import type { AskUserFormSpec, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, AskUserFormResult } from "@schlessera/brain-ui-sdk/server";
 import { createWsHandlers as createAuthorizedWsHandlers } from "../src/ws/connection";
-import { resultFrame } from "./helpers/fake-backend";
+import { interactiveCapabilities, resultFrame } from "./helpers/fake-backend";
 import { fakeClient } from "./helpers/fake-socket";
 import {
   closeDb,
@@ -49,16 +49,7 @@ function formBackend(spec = SPEC, duplicate = false) {
   let settled: { result?: AskUserFormResult; error?: Error } | null = null;
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn(req) {
       req.bridge.emit({

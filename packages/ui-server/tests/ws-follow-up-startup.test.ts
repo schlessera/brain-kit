@@ -6,6 +6,7 @@
  * like the Claude runner has no live turn to inject into in that window, so
  * a message sent there must be queued, never handed to `followUp()` and lost.
  */
+import { interactiveCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import {
   FOLLOW_UP_ACTIONS_CAPABILITY,
@@ -49,16 +50,7 @@ function runnerLikeBackend(options: { refuseEveryFollowUp?: boolean; settleLater
   const attempts: FollowUpRequest[] = [];
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: true,
-    },
+    capabilities: interactiveCapabilities({ followUp: true }),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn(req) {
       const sessionId = req.sessionId ?? "s-ithaca";
@@ -77,14 +69,7 @@ function runnerLikeBackend(options: { refuseEveryFollowUp?: boolean; settleLater
       });
       try {
         await done;
-        req.bridge.emit({
-          type: "result",
-          sessionId,
-          costUsd: 0,
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        req.bridge.emit(resultFrame(sessionId, { outcome: undefined }));
       } finally {
         live.delete(sessionId);
       }

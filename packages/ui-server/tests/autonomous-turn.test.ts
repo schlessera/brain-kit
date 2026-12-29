@@ -1,3 +1,4 @@
+import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
@@ -72,18 +73,7 @@ function setup(
   });
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous,
-      restrictedAutonomous: autonomous,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities({ autonomous, restrictedAutonomous: autonomous }),
     startTurn,
     listProfiles: () => [],
     listSessions: async () => [],
@@ -182,14 +172,7 @@ test("autonomous backend receives an owned immutable input until it drains", asy
     inputRoot = request.workerStartupView?.root;
     entered.resolve();
     await finish.promise;
-    request.bridge.emit({
-      type: "result",
-      sessionId: "runtime",
-      outcome: "success",
-      isError: false,
-      durationMs: 1,
-      numTurns: 1,
-    });
+    request.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
   });
   const running = runAutonomousTurn({ ...f, checkpoint() {} }, f.input);
   try {
@@ -280,14 +263,7 @@ describe("server-selected autonomous turn", () => {
           backendId: "fixture",
         });
       }
-      req.bridge.emit({
-        type: "result",
-        sessionId: "runtime",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
     });
     f.backend.listProfiles = () => [{ id: "fixture", label: "Fixture" }];
     const store = createInboxStore(f.db),
@@ -516,14 +492,7 @@ describe("server-selected autonomous turn", () => {
       } else {
         expect(req.autonomous!.completedToolCalls).toEqual([completed]);
         expect(req.autonomous!.allowedTools).toEqual(["read"]);
-        req.bridge.emit({
-          type: "result",
-          sessionId: "runtime",
-          outcome: "success",
-          isError: false,
-          durationMs: 1,
-          numTurns: 1,
-        });
+        req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
       }
     });
     try {
@@ -962,14 +931,7 @@ describe("server-selected autonomous turn", () => {
       } catch {
         /* adapter tool error */
       }
-      req.bridge.emit({
-        type: "result",
-        sessionId: "runtime",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
     });
     try {
       const result = await runAutonomousTurn(
@@ -1159,14 +1121,7 @@ test("missing, expired and reused reservations refuse actual backend starts", as
   let starts = 0;
   const f = setup(async (request) => {
     starts++;
-    request.bridge.emit({
-      type: "result",
-      sessionId: "runtime",
-      outcome: "success",
-      isError: false,
-      durationMs: 1,
-      numTurns: 1,
-    });
+    request.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
   });
   try {
     const unreservedError = await runAutonomousTurn(
@@ -1214,14 +1169,7 @@ for (const adapter of ["claude", "pi"] as const)
       await expect(req.bridge.inboxGet!({ itemId: "penelope" })).rejects.toThrow(
         "outside this turn's scope",
       );
-      req.bridge.emit({
-        type: "result",
-        sessionId: "runtime",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
     });
     f.backend.id = adapter;
     const now = Date.now(),
@@ -1283,14 +1231,7 @@ test("an autonomous application turn releases its own boundary's private-state r
     during = 0;
   const f = setup(async (req) => {
     during = registered();
-    req.bridge.emit({
-      type: "result",
-      sessionId: "runtime",
-      outcome: "success",
-      isError: false,
-      durationMs: 1,
-      numTurns: 1,
-    });
+    req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
   });
   registered = () => workerPrivateStateProviders(f.brainPath).length;
   f.backend.id = "pi";
@@ -1322,14 +1263,7 @@ test("an autonomous turn runs the boundary's deferred boot check before any CLI 
   const order: string[] = [];
   const f = setup(async (req) => {
     order.push("backend");
-    req.bridge.emit({
-      type: "result",
-      sessionId: "runtime",
-      outcome: "success",
-      isError: false,
-      durationMs: 1,
-      numTurns: 1,
-    });
+    req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
   });
   try {
     await runAutonomousTurn(
@@ -1361,14 +1295,7 @@ test("an autonomous turn's index outcome commits before the transaction that wri
   let applied: unknown;
   const f = setup(async (req) => {
     applied = await req.bridge.applyBrain!(proposal);
-    req.bridge.emit({
-      type: "result",
-      sessionId: "runtime",
-      outcome: "success",
-      isError: false,
-      durationMs: 1,
-      numTurns: 1,
-    });
+    req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
   });
   // Activity writes resolve only once committed, as the write worker's do;
   // the index flush holds them, as a commit waiting on fsync would.

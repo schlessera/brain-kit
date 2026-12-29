@@ -10,7 +10,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sessionPromptContext, type StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { handleClientMessage as dispatch } from "../src/ws/dispatch";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 import {
   addClient,
@@ -351,13 +351,7 @@ test("failed retry invalidation releases an unqueued follow-up's authorization l
         async startTurn(request) {
           request.bridge.emit({ type: "session_info", sessionId: "s1", isNew: true });
           await gate.promise;
-          request.bridge.emit({
-            type: "result",
-            sessionId: "s1",
-            numTurns: 1,
-            durationMs: 1,
-            isError: false,
-          });
+          request.bridge.emit(resultFrame("s1", { outcome: undefined, costUsd: undefined }));
         },
       }),
     ],

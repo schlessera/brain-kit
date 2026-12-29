@@ -27,7 +27,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { createPrincipal, type Principal } from "../src/db/principals.js";
 import { queryGovernanceEvents } from "../src/governance/events.js";
 import {
@@ -84,14 +84,7 @@ test("the owner account pages a turn's GitHub object; detail reads leave the ses
           ];
         }
       } finally {
-        bridge.emit({
-          type: "result",
-          sessionId,
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
         finished++;
       }
     },

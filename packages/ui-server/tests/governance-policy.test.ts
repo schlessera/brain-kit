@@ -45,7 +45,7 @@ import { createProviderExposures } from "../src/brain/provider-exposure";
 import * as probe from "./fixtures/write-worker-probe";
 import { watchWriteSites } from "./helpers/write-sites";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 
 const cleanup: Array<() => void> = [];
@@ -265,13 +265,9 @@ test.each(["interactive", "voice", "dictation", "live"] as const)(
           origin === "voice" ? "readonly" : "writable",
         );
         request.bridge.emit({ type: "session_info", sessionId: `session-${origin}`, isNew: true });
-        request.bridge.emit({
-          type: "result",
-          sessionId: `session-${origin}`,
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(
+          resultFrame(`session-${origin}`, { outcome: undefined, costUsd: undefined }),
+        );
       },
     });
     const host = new WsHost({
@@ -470,13 +466,7 @@ test("real first sends bind only their authenticated draft preference and emit a
       request.bridge.emit({ type: "session_info", sessionId, isNew: !request.sessionId });
       // A repeated backend announcement must not bind or consume a preference twice.
       request.bridge.emit({ type: "session_info", sessionId, isNew: !request.sessionId });
-      request.bridge.emit({
-        type: "result",
-        sessionId,
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
     },
   });
   const frames: any[] = [];
@@ -1170,13 +1160,7 @@ test("code changes API persists a session preference without changing an admitte
         ).toBe(false);
       }
       request.bridge.emit({ type: "session_info", sessionId: "ithaca-code", isNew: false });
-      request.bridge.emit({
-        type: "result",
-        sessionId: "ithaca-code",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame("ithaca-code", { outcome: undefined, costUsd: undefined }));
     },
   });
   backend.brainApplicationPolicy = () => ({
@@ -1459,13 +1443,7 @@ test("an absent-area admission permits ordinary host writes before the next turn
         }),
       );
       request.bridge.emit({ type: "session_info", sessionId: "absent-source", isNew: false });
-      request.bridge.emit({
-        type: "result",
-        sessionId: "absent-source",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame("absent-source", { outcome: undefined, costUsd: undefined }));
     },
   });
   backend.brainApplicationPolicy = () => ({
@@ -1526,13 +1504,9 @@ test("a workspace symlink cannot protect unrelated ordinary Markdown application
         }),
       );
       request.bridge.emit({ type: "session_info", sessionId: "symlink-source", isNew: false });
-      request.bridge.emit({
-        type: "result",
-        sessionId: "symlink-source",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(
+        resultFrame("symlink-source", { outcome: undefined, costUsd: undefined }),
+      );
     },
   });
   backend.brainApplicationPolicy = () => ({
@@ -1592,13 +1566,7 @@ test("an owner explicitly protecting the workspace symlink also protects its des
         content: "Athena protects this destination.",
         expectedBaseHash: null,
       });
-      request.bridge.emit({
-        type: "result",
-        sessionId: "owner-source",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame("owner-source", { outcome: undefined, costUsd: undefined }));
     },
   });
   backend.brainApplicationPolicy = () => ({
@@ -1655,13 +1623,9 @@ test("a host without governedTurns still seals privileged checkout applications"
             expectedBaseHash: null,
           }),
         );
-      request.bridge.emit({
-        type: "result",
-        sessionId: "hostless-source",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(
+        resultFrame("hostless-source", { outcome: undefined, costUsd: undefined }),
+      );
     },
   });
   backend.brainApplicationPolicy = () => ({
@@ -2040,13 +2004,7 @@ test("one governed worker turn reaches the owner timing summary with nested admi
       );
       expect(worker.exitCode, worker.stderr.toString()).toBe(0);
       request.bridge.emit({ type: "session_info", sessionId: "ithaca", isNew: true });
-      request.bridge.emit({
-        type: "result",
-        sessionId: "ithaca",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame("ithaca", { outcome: undefined, costUsd: undefined }));
     },
   });
   const host = new WsHost({
