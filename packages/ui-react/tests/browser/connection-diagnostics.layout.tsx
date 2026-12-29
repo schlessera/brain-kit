@@ -1,7 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { commands, page, userEvent } from "vitest/browser";
 
 import { DevicesAgentsTab } from "../../src/components/settings/devices-agents-tab.js";
+import { connectionLogOf } from "../../src/ws-client/connection-log.js";
 import { CLIENT_RELEASE } from "../../src/lib/stats/software.js";
 import {
   createTestRoot,
@@ -128,4 +129,229 @@ test("a host that comes back on another build is read once, when the socket open
   scene.root.stores.connection.getState().noteSocketOpen();
   await expect.element(page.getByRole("button", { name: "Reload" })).toBeVisible();
   expect(scene.asked.filter((path) => path.endsWith("/status"))).toHaveLength(2);
+});
+
+type Log = ReturnType<typeof connectionLogOf>;
+const settled = (log: Log) => {
+  log.transport("connecting");
+  log.host("connected");
+  log.transport("connected");
+  log.session("resync");
+  log.session("ready");
+};
+const lost = (log: Log) => log.closed({ code: 1006, opened: true });
+const failed = (log: Log) => log.closed({ code: 1006, opened: false });
+
+/** Every state of the approved design, as the log would hold it. */
+const states: Array<{
+  name: string;
+  play: (log: Log) => void;
+  headline: RegExp;
+  rows: [string, RegExp, string, string];
+  action?: string;
+}> = [
+  {
+    name: "offline",
+    play(log) {
+      settled(log);
+      log.network(false);
+      lost(log);
+      log.host("unreachable");
+    },
+    headline: /^This device is offline$/,
+    rows: [
+      "says offline",
+      /^unreachable · last checked \d+s ago$/,
+      "closed · code 1006",
+      "not observed",
+    ],
+    action: "Retry now",
+  },
+  {
+    name: "socket not opening",
+    play(log) {
+      settled(log);
+      lost(log);
+      for (let i = 0; i < 3; i++) failed(log);
+      log.host("connected");
+      log.transport("connecting");
+    },
+    headline: /^The host answers, but the live connection doesn't open$/,
+    rows: [
+      "says online",
+      /^reachable · last checked \d+s ago$/,
+      "connecting (attempt 4) · last close 1006",
+      "not observed",
+    ],
+    action: "Retry now",
+  },
+  {
+    name: "resynchronising",
+    play(log) {
+      settled(log);
+      lost(log);
+      log.transport("connected");
+      log.session("resync");
+    },
+    headline: /^Reconnected · catching up on the session$/,
+    rows: ["says online", /^reachable · /, "open", "resynchronising…"],
+  },
+  {
+    name: "recovered",
+    play(log) {
+      settled(log);
+      lost(log);
+      settled(log);
+    },
+    headline: /^Connected · session in sync · back after \d+s$/,
+    rows: ["says online", /^reachable · /, "open", "in sync"],
+  },
+  {
+    name: "readiness not reported",
+    play(log) {
+      log.host("connected");
+      log.transport("connected");
+      lost(log);
+      log.transport("connected");
+    },
+    headline: /^Live connection open · session state not reported$/,
+    rows: ["says online", /^reachable · /, "open", "not reported"],
+  },
+  {
+    name: "sign-in needed",
+    play(log) {
+      settled(log);
+      lost(log);
+      log.host("unauthorized");
+    },
+    headline: /^Sign-in needed on this device$/,
+    rows: ["says online", /^sign-in needed \(401\) · /, "closed · code 1006", "not observed"],
+    action: "Sign in",
+  },
+  {
+    name: "refused",
+    play(log) {
+      settled(log);
+      lost(log);
+      log.host("forbidden");
+    },
+    headline: /^The host refused this device's network$/,
+    rows: ["says online", /^refused \(403\) · /, "closed · code 1006", "not observed"],
+  },
+  {
+    name: "at capacity",
+    play(log) {
+      settled(log);
+      log.closed({ code: 4008, opened: true });
+    },
+    headline: /^The host is at its connection limit$/,
+    rows: ["says online", /^reachable · /, "closed · host at capacity (4008)", "not observed"],
+    action: "Retry now",
+  },
+  {
+    name: "unknown cause",
+    play(log) {
+      settled(log);
+      lost(log);
+      log.host("unreachable");
+    },
+    headline: /^Disconnected · cause not known$/,
+    rows: ["says online", /^unreachable · /, "closed · code 1006", "not observed"],
+    action: "Retry now",
+  },
+];
+
+const text = (element: Element | null) => element?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+const summaryOf = (host: Element) => host.querySelector<HTMLElement>("[data-connection-summary]")!;
+const ok = status({ release: CLIENT_RELEASE, sourceCommit: COMMIT });
+
+for (const width of [320, 1280])
+  for (const theme of ["dark", "light"] as const)
+    test(`the connection group draws every state at ${width} ${theme}`, async () => {
+      await sizeViewport(width, 800);
+      setDocumentTheme(theme);
+      for (const { name, play, headline, rows, action } of states) {
+        const scene = diagnostics(ok);
+        const log = connectionLogOf(scene.root);
+        log.network(true);
+        play(log);
+        const group = scene.host.querySelector<HTMLElement>("[data-connection-group]")!;
+        await expect.poll(() => text(summaryOf(group)), { message: name }).toMatch(headline);
+        const shown = [...group.querySelectorAll("[data-connection-row]")].map(text);
+        for (const [i, expected] of rows.entries())
+          if (typeof expected === "string") expect(shown[i], `${name} ${i}`).toBe(expected);
+          else expect(shown[i], `${name} ${i}`).toMatch(expected);
+        expect([...group.querySelectorAll("dt")].map(text)).toEqual([
+          "Browser network",
+          "Host (HTTP)",
+          "Live connection",
+          "Session",
+        ]);
+        const offered = [...group.querySelectorAll('[role="button"]')].map(text);
+        expect(offered, name).toEqual([...(action ? [action] : []), "Clear"]);
+        await userEvent.click(page.getByRole("button", { name: /^Recent events/ }));
+        await expect.poll(() => group.querySelectorAll("ol time").length).toBeGreaterThan(1);
+        await vi.waitFor(() =>
+          expect(text(group.querySelector("[data-build-footer]"))).toContain("host 0"),
+        );
+        expectNoOverflow(group);
+        await expectNoAxeViolations(group, {}, name);
+        if (name === "socket not opening") {
+          scene.host.dataset.buttonGallery = "";
+          await commands.buttonCapture(`connection-${width}-${theme}`);
+          delete scene.host.dataset.buttonGallery;
+        }
+        scene.unmount();
+      }
+    });
+
+test("the summary is announced on a transition and never for the clock", async () => {
+  await sizeViewport(320, 800);
+  const scene = diagnostics(ok);
+  const log = connectionLogOf(scene.root);
+  settled(log);
+  const live = summaryOf(scene.host);
+  await expect.poll(() => text(live)).toBe("Connected · session in sync");
+  expect(live.getAttribute("role")).toBe("status");
+  const changes: string[] = [];
+  const observer = new MutationObserver(() => changes.push(text(live)));
+  observer.observe(live, { childList: true, subtree: true, characterData: true });
+  lost(log);
+  const age = () => text(scene.host.querySelector('[data-connection-row="host"]'));
+  await expect.poll(() => text(live)).toBe("Disconnected · cause not known");
+  const before = age();
+  // The clock moves the rows, not the line that is read out.
+  await expect.poll(age, { timeout: 5_000 }).not.toBe(before);
+  observer.disconnect();
+  expect(new Set(changes)).toEqual(new Set(["Disconnected · cause not known"]));
+  expect(changes).toHaveLength(1);
+});
+
+test("Retry waits for the probe that runs, and Clear says it started over", async () => {
+  await sizeViewport(320, 800);
+  const scene = diagnostics(ok);
+  const log = connectionLogOf(scene.root);
+  const recheck = vi.fn();
+  scene.root.registerVpnRecheck(recheck);
+  settled(log);
+  lost(log);
+  log.host("unreachable");
+  const button = (name: string | RegExp) => page.getByRole("button", { name });
+  await userEvent.click(button("Retry now"));
+  expect(recheck).toHaveBeenCalledTimes(1);
+  log.probing(true);
+  await expect.element(button("Checking…")).toHaveAttribute("aria-disabled", "true");
+  (button("Checking…").element() as HTMLElement).click();
+  expect(recheck).toHaveBeenCalledTimes(1);
+  log.probing(false);
+  await expect.element(button("Retry now")).toBeVisible();
+
+  const totals = () => text(scene.host.querySelector("[data-connection-totals]"));
+  expect(totals()).toContain("1 disconnect · 0 failed attempts");
+  await userEvent.click(button("Clear connection counts and events"));
+  await expect.element(page.getByText("Counts reset")).toBeVisible();
+  expect(totals()).toContain("0 disconnects · 0 failed attempts");
+  // Clearing the counts does not clear what is true now.
+  expect(text(summaryOf(scene.host))).toBe("Disconnected · cause not known");
+  await expect.element(button("Recent events (0)")).toHaveAttribute("aria-expanded", "false");
 });

@@ -18,6 +18,7 @@ import {
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import { until } from "../../../tests/helpers/until";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
@@ -68,7 +69,15 @@ let origin = "";
 let port = 0;
 const sockets = new Set<HostSocket>();
 /** What the host does wrong right now. `history` holds back every replay until it settles. */
-const fault: { refuse: boolean; silent: boolean; history?: Promise<void> } = {
+const fault: {
+  refuse: boolean;
+  silent: boolean;
+  /** Accept each upgrade, then close it for the connection limit. */
+  full?: boolean;
+  /** Answer the probe with this status. */
+  probe?: number;
+  history?: Promise<void>;
+} = {
   refuse: false,
   silent: false,
 };
@@ -93,10 +102,13 @@ function listen() {
     fetch: (request, server) =>
       fault.refuse && request.headers.get("upgrade")
         ? new Response("The harbour is closed", { status: 503 })
-        : fetch(request, server),
+        : fault.probe && new URL(request.url).pathname === "/api/vpn-check"
+          ? Response.json({ error: "Not from here" }, { status: fault.probe })
+          : fetch(request, server),
     websocket: {
       ...handlers,
       open(ws) {
+        if (fault.full) return ws.close(4008, "Connection limit reached");
         sockets.add(ws);
         return handlers.open?.(ws);
       },
@@ -242,6 +254,7 @@ type Probe = {
   clear(): void;
   select(sessionId: string): void;
   activate(sessionId: string): void;
+  settings(): void;
   dispose(): void;
   hide(hidden: boolean): void;
   freeze(frozen: boolean): void;
@@ -280,7 +293,8 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
     await event(page, "host");
     await run(page);
   } finally {
-    fault.refuse = fault.silent = false;
+    fault.refuse = fault.silent = fault.full = false;
+    fault.probe = undefined;
     fault.history = undefined;
     endTurn?.();
     endTurn = undefined;
@@ -308,15 +322,8 @@ const inSync = (page: Page) =>
   );
 const recovery = async (page: Page) =>
   (await probe(page, (p) => p.metrics())).metrics.outages.at(-1)?.recovery;
-async function until(done: () => boolean, what: string) {
-  const deadline = performance.now() + watchdogMs(20_000);
-  while (!done()) {
-    if (performance.now() > deadline) throw new Error(`Never saw ${what}`);
-    await Bun.sleep(20);
-  }
-}
 /** Until the host holds a replay back. */
-const held = () => until(() => waiting > 0, "a replay asked for");
+const held = () => until(() => waiting > 0, "a replay asked for", 20_000);
 const readies = async (page: Page, after: number) =>
   (await log(page)).events.filter(
     (e) => e.seq > after && e.type === "session" && e.state === "ready",
@@ -374,7 +381,7 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
       cut();
       await event(page, "open", from);
       // The host's own snapshot of the running turn, and the page's reattach.
-      await until(() => replays >= before + 2, "the reattach's replay");
+      await until(() => replays >= before + 2, "the reattach's replay", 20_000);
       await page.getByText("The wind turns.").waitFor();
       const release = hold();
       try {
@@ -561,5 +568,141 @@ describe.skipIf(!executablePath)("connection evidence in the mounted app", () =>
         return [seq, p.log().events.at(-1)!.seq];
       });
       expect(after[1]).toBe(after[0]!);
+    }));
+});
+
+describe.skipIf(!executablePath)("this device's connection in the mounted Settings", () => {
+  const group = (page: Page) => page.locator("[data-connection-group]");
+  const headline = (page: Page, text: string | RegExp) =>
+    page.locator("[data-connection-summary]").filter({ hasText: text }).waitFor();
+  const row = async (page: Page, name: string) =>
+    (await page.locator(`[data-connection-row="${name}"]`).innerText()).replace(/\s+/g, " ").trim();
+  const retry = async (page: Page) => {
+    // The label reads "Checking…" while a probe runs.
+    await group(page).getByRole("button", { name: "Retry now" }).click();
+  };
+  /** The voyage in sync, with Settings open on the group. */
+  async function openGroup(page: Page) {
+    await openVoyage(page);
+    await probe(page, (p) => p.settings());
+    await headline(page, /^Connected · session in sync$/);
+  }
+
+  test("refused upgrades, the catch-up and the return each say only what is shown", () =>
+    withPage(
+      async (page) => {
+        await openGroup(page);
+        const from = await last(page);
+        fault.refuse = true;
+        cut();
+        const closed = await event(page, "closed", from);
+        await event(page, "failed", closed.seq);
+        // The probe's last answer is older than the loss, so it proves nothing yet.
+        await headline(page, "Disconnected · cause not known");
+        await retry(page);
+        await headline(page, "The host answers, but the live connection doesn't open");
+        expect(await row(page, "host")).toMatch(/^reachable · last checked \d+s ago$/);
+        expect(await row(page, "live")).toMatch(/1006/);
+        expect(await row(page, "session")).toBe("not observed");
+        const release = hold();
+        try {
+          fault.refuse = false;
+          await event(page, "open", closed.seq);
+          await held();
+          await headline(page, "Reconnected · catching up on the session");
+          expect(await row(page, "live")).toBe("open");
+          expect(await row(page, "session")).toBe("resynchronising…");
+          expect(await group(page).innerText()).not.toMatch(/back after|in sync/);
+        } finally {
+          release();
+        }
+        await headline(page, /^Connected · session in sync · back after \d/);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+          true,
+        );
+      },
+      { viewport: { width: 320, height: 800 } },
+    ));
+
+  test("the connection limit is named from its close code, and ends with a retry", () =>
+    withPage(async (page) => {
+      await openGroup(page);
+      fault.full = true;
+      cut();
+      await headline(page, "The host is at its connection limit");
+      expect(await row(page, "live")).toMatch(/4008/);
+      fault.full = false;
+      await retry(page);
+      await headline(page, /^Connected · session in sync · back after/);
+    }));
+
+  test("a stopped host has no known cause, and a browser that says offline is quoted", () =>
+    withPage(async (page) => {
+      await openGroup(page);
+      server!.stop(true);
+      try {
+        await headline(page, "Disconnected · cause not known");
+        await retry(page);
+        await page.waitForFunction(() =>
+          document
+            .querySelector('[data-connection-row="host"]')
+            ?.textContent?.startsWith("unreachable"),
+        );
+        await page.context().setOffline(true);
+        await headline(page, "This device is offline");
+        expect(await row(page, "network")).toBe("says offline");
+      } finally {
+        listen();
+        await page.context().setOffline(false);
+      }
+      await headline(page, /^Connected · session in sync · back after/);
+    }));
+
+  test("a refusing host is quoted with nothing to press, and a lapsed sign-in opens the sign-in screen", () =>
+    withPage(async (page) => {
+      await openGroup(page);
+      fault.refuse = true;
+      fault.probe = 403;
+      cut();
+      await headline(page, "Disconnected · cause not known");
+      await retry(page);
+      await headline(page, "The host refused this device's network");
+      expect(await row(page, "host")).toMatch(/^refused \(403\)/);
+      await group(page)
+        .getByText("Ask whoever runs the host whether this network is allowed.")
+        .waitFor();
+      expect(
+        await group(page)
+          .getByRole("button", { name: /Retry|Checking/ })
+          .count(),
+      ).toBe(0);
+      fault.probe = 401;
+      await page.locator('input[type="password"]').waitFor();
+      expect((await log(page)).host?.status).toBe("unauthorized");
+      expect(await group(page).count()).toBe(0);
+    }));
+
+  test("example B: a loss while the tab was away has no known time, and its recovery is a lower bound", () =>
+    withPage(async (page) => {
+      await openGroup(page);
+      const from = await last(page);
+      await probe(page, (p) => p.hide(true));
+      fault.refuse = true;
+      cut();
+      const closed = await event(page, "closed", from);
+      await event(page, "failed", closed.seq);
+      await probe(page, (p) => p.hide(false));
+      await event(page, "failed", (await last(page)) - 1);
+      fault.refuse = false;
+      await headline(page, /^Connected · session in sync · back after ≥ \d+s/);
+      const totals = await page.locator("[data-connection-totals]").innerText();
+      expect(totals.replace(/\s+/g, " ")).toMatch(
+        /down \d+s observed .*· 1 loss not observed recovery last ≥ \d+s .*lost while in background \(\d\d:\d\d:\d\d–\d\d:\d\d:\d\d\) .*span unknown/,
+      );
+      expect((await probe(page, (p) => p.metrics())).metrics.observed).toBeLessThan(60_000);
+      await group(page)
+        .getByRole("button", { name: /^Recent events/ })
+        .click();
+      await group(page).getByText("not observed (tab in background)").waitFor();
     }));
 });

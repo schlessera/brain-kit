@@ -1,5 +1,5 @@
 import { AgentPolicyGroup } from "./agent-policy-group.js";
-import { BuildFooter } from "./build-footer.js";
+import { ConnectionGroup } from "./connection-group.js";
 import { useEffect, useRef, useState } from "react";
 import type { PrincipalSummary } from "../../lib/api-client.js";
 import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
@@ -183,9 +183,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
         if (principal) void onRevoke(principal);
       }}
     >
-      <div className="mt-4">
-        <BuildFooter host={host} />
-      </div>
+      <ConnectionGroup active={active} host={host} />
       <AgentPolicyGroup active={active} />
     </PrincipalList>
   );

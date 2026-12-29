@@ -8,7 +8,7 @@ export const CONNECTION_LOG_LIMIT = 200;
 
 /** What the page knows about the selected session's replay on this socket. */
 export type SessionEvidence = "none" | "resync" | "ready";
-type HostEvidence = Exclude<VpnStatus, "checking">;
+export type HostEvidence = Exclude<VpnStatus, "checking">;
 
 /**
  * A close whose loss time nobody saw: it was noticed while the page was hidden
@@ -39,7 +39,7 @@ type ConnectionObservation =
   | { type: "session"; state: SessionEvidence; switched?: true }
   | { type: "error"; code: string; count: number };
 
-type ConnectionEvent = ConnectionObservation & {
+export type ConnectionEvent = ConnectionObservation & {
   seq: number;
   /** Epoch millis, for display. */
   at: number;
@@ -75,6 +75,8 @@ export interface ConnectionLogSnapshot {
   cleared: boolean;
   /** The last authenticated probe's answer and when it arrived. */
   host: { status: HostEvidence; at: number } | null;
+  /** A probe is waiting for its answer. */
+  probing: boolean;
 }
 
 /**
@@ -196,6 +198,7 @@ export function createConnectionLog(options: {
     dropped: 0,
     cleared: false,
     host: null,
+    probing: false,
   }));
   let seq = 0;
   /** Since when the open socket has had background time nobody could watch it in. */
@@ -292,6 +295,10 @@ export function createConnectionLog(options: {
       const changed = store.getState().host?.status !== status;
       if (changed) add({ type: "host", status });
       store.setState({ host: { status, at: clock.now() } });
+    },
+    /** A probe left, or ended with or without an answer the page accepted. */
+    probing(probing: boolean): void {
+      if (store.getState().probing !== probing) store.setState({ probing });
     },
     session(state: SessionEvidence, switched = false): void {
       if (store.getState().live.session === state && !switched) return;

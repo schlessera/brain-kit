@@ -182,7 +182,8 @@ export function formatSpan(ms: number): string {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const sameSecond = (a: number, b: number) => Math.floor(a / 1000) === Math.floor(b / 1000);
-const figure = (recovery: Extract<Recovery, { state: "measured" }>) =>
+/** `38s`, `≥ 1m 13s`, `9m 48s (6m 05s in background)`. */
+export const recoveryFigure = (recovery: Extract<Recovery, { state: "measured" }>) =>
   `${recovery.atLeast ? "≥ " : ""}${formatSpan(recovery.ms)}${
     recovery.background ? ` (${formatSpan(recovery.background)} in background)` : ""
   }`;
@@ -200,8 +201,8 @@ export function totalsCopy(metrics: ConnectionMetrics): {
   const { lastRecovery: last, longestRecovery: longest } = metrics;
   let recovery = "recovery none to measure";
   if (last?.state === "measured" || (last && longest)) {
-    recovery = `recovery last ${last.state === "measured" ? figure(last) : "not measured"}`;
-    if (longest) recovery += ` · longest ${figure(longest)}`;
+    recovery = `recovery last ${last.state === "measured" ? recoveryFigure(last) : "not measured"}`;
+    if (longest) recovery += ` · longest ${recoveryFigure(longest)}`;
   } else if (last) recovery = recoveryCopy(last, "from resume");
   else if (metrics.outages.length) recovery = recoveryCopy({ state: "pending" }, "from resume");
   return {

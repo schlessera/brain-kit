@@ -21,6 +21,8 @@ import { PrincipalList } from "../../src/components/settings/principal-list.js";
 import { SettingsFields } from "../../src/components/settings/module-settings-fields.js";
 import { createModuleSettingsSession } from "../../src/components/settings/module-settings-state.js";
 import { OneTimeAgentCredentialDialog } from "../../src/components/settings/one-time-agent-credential.js";
+import { ConnectionGroup } from "../../src/components/settings/connection-group.js";
+import { connectionLogOf } from "../../src/ws-client/connection-log.js";
 import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-group.js";
 import { ModulesTab } from "../../src/components/settings/modules-tab.js";
 import { storageViewFixture, type StorageScene } from "../fixtures/storage-view.js";
@@ -137,6 +139,28 @@ for (const width of [320, 1280]) {
     );
     await expect.poll(() => button("Open governance policy").elements().length).toBe(1);
     reach(s.host, "settings gallery");
+  });
+  test(`Settings connection group at ${width}`, async (ctx) => {
+    const s = await mount(ctx, width, async () => Response.json({}));
+    const log = connectionLogOf(s.ui);
+    log.transport("connected");
+    log.closed({ code: 1006, opened: true });
+    log.host("unreachable");
+    s.draw(
+      <div style={{ padding: 16 }}>
+        <ConnectionGroup
+          active
+          host={{ state: "known", build: { release: "0.41.2", sourceCommit: null } }}
+        />
+      </div>,
+    );
+    await expect.poll(() => button("Retry now").elements().length).toBe(1);
+    expect(button("Reload").elements()).toHaveLength(1);
+    reach(s.host, "connection group");
+    const events = button(/^Recent events/)
+      .element()
+      .getBoundingClientRect();
+    expect(events.height, "the events row is a 44px target").toBeGreaterThanOrEqual(44);
   });
   test(`Settings one-time credential at ${width}`, async (ctx) => {
     const s = await mount(ctx, width, async () => Response.json({}));

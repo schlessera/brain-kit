@@ -96,6 +96,7 @@ export function useVpnStatus(localOnly = false) {
         return;
       }
       inFlight = true;
+      connectionLogOf(root).probing(true);
       const epoch = root.authLock.epoch();
       const opensAtStart = root.stores.connection.getState().socketOpens;
       try {
@@ -171,6 +172,7 @@ export function useVpnStatus(localOnly = false) {
         }
       } finally {
         inFlight = false;
+        connectionLogOf(root).probing(false);
         if (!disposed) {
           clearTimeout(timer);
           if (recheckRequested) {

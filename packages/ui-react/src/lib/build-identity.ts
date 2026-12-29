@@ -20,7 +20,7 @@ const shaped = (value: unknown, form: RegExp) =>
   typeof value === "string" && form.test(value) ? value : null;
 
 /** A release and a commit, and nothing else the value holds. */
-export function buildIdentity(value: unknown): SoftwareIdentity {
+function buildIdentity(value: unknown): SoftwareIdentity {
   const { release, sourceCommit } = (value ?? {}) as Record<string, unknown>;
   return { release: shaped(release, RELEASE), sourceCommit: shaped(sourceCommit, COMMIT) };
 }

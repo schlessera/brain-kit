@@ -33,6 +33,7 @@ Object.assign(window, {
     select: (sessionId: string) => root.connection.send({ type: "session_resume", sessionId }),
     activate: (sessionId: string) => root.stores.chat.getState().setActiveSession(sessionId),
     messages: () => root.stores.chat.getState().buffers[root.stores.chat.getState().activeSessionId ?? ""]?.messages.length ?? 0,
+    settings: () => root.stores.ui.getState().openSettings("devices"),
     dispose: () => root.dispose(),
     freeze: (frozen: boolean) => document.dispatchEvent(new Event(frozen ? "freeze" : "resume")),
     hide(hidden: boolean) {
