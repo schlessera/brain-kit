@@ -4996,9 +4996,16 @@ individual stat/open/read refusals; paths are relative to the private object
 root (with `quarantine/` when applicable), and messages are bounded to 2000
 characters. The array is bounded to 14000 serialized characters so the payload
 stays a structured object; optional `readFailuresOmitted` (additive, #4343)
-counts the failures left out, and the counts cover all of them. Either condition leaves the result `partial` with the existing
+counts the failures left out, and the counts cover all of them. A failure of a
+move into quarantine or of a directory sync also carries optional `operation`,
+`"rename"` or `"sync"` (additive, #4342); it is absent for a read. Either condition leaves the result `partial` with the existing
 `quarantine_pending` reason. Read refusals do not assert corruption. No existing
-event, outcome or reason discriminator changes. The optional
+event, outcome or reason discriminator changes. A scrub also lists the
+quarantine directory: a file there that no ledger row charges, as after a
+restore of an older ledger, counts in `unaccounted` / `unaccountedBytes` and,
+once charged, in `quarantined` / `quarantinedBytes`. Optional numeric
+`releasedAbsent` and `releasedAbsentBytes` (additive, #4342) count the pending
+charges released because neither copy of their file existed on two passes. The optional
 `schemaSkipReason: "quarantine_schema_not_admitted"` names a skipped pass whose
 quarantine schema could not be admitted within quota. That result uses existing
 `state: "skipped"` and `reason: "quarantine_pending"`, lists no files, and retries

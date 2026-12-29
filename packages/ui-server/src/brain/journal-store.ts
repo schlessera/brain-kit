@@ -749,8 +749,8 @@ export function setup(db: Database, options: JournalStoreOptions) {
     releaseRead(id: string): void {
       accounting.releaseRead(id);
     },
-    recover(): JournalRecoveryStatus {
-      return accounting.recover(objects);
+    recover(abandoned: readonly string[] = []): JournalRecoveryStatus {
+      return accounting.recover({ ...objects, abandoned: new Set(abandoned) });
     },
     usage(): number {
       return accounting.usage();

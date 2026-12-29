@@ -304,8 +304,8 @@ function parseMissingObservations(raw: string): {
  * - `corrupt` or `pending` set: WARN;
  * - a pass skipped because the journal is busy: DEBUG;
  * - `quarantined` or `unaccounted` set, or another sign the quarantine is held
- *   up (a read failure, a capacity block, `reason: "quarantine_pending"`):
- *   INFO, so it stays visible at the default level;
+ *   up or gave way (a read failure, a capacity block, a released reservation,
+ *   `reason: "quarantine_pending"`): INFO, so it stays visible at the default level;
  * - otherwise a clean pass: DEBUG. That includes a `partial` pass with no
  *   reason, which only means the listing continues on the next pass: a pass
  *   reads at most a batch of the directory, so most clean passes are partial.
@@ -317,6 +317,7 @@ export function journalScrubSeverity(result: JournalScrubResult): "WARN" | "INFO
     result.quarantined ||
     result.unaccounted ||
     result.capacityBlocked ||
+    result.releasedAbsent ||
     result.readFailures?.length ||
     result.reason === "quarantine_pending"
   )
@@ -650,7 +651,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     brainPath: options.brainPath,
     async createTemporary(maximum: number) {
       const id = await retain(() => call("reserveTemporary", maximum));
-      const reservation = { id, release: () => call("releaseTemporary", id) };
+      const reservation = {
+        id,
+        release: () =>
+          call("releaseTemporary", id).catch((error: unknown) => {
+            objects.abandoned.add(id);
+            throw error;
+          }),
+      };
       const path = join(options.objectsRoot, `pending-${reservation.id}`);
       let file: Awaited<ReturnType<typeof open>> | undefined;
       const discard = async () => {
@@ -680,7 +688,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       } catch (error) {
         if (file) {
           await file.close();
-          await discard();
+          await discard().catch((cleanup: unknown) => {
+            objects.abandoned.add(id);
+            throw cleanup;
+          });
         }
         await reservation.release();
         throw error;
@@ -1872,9 +1883,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         }));
     return (maintaining ??= serialize("refresh", async () => {
       if (closing || active.size) return;
-      // Retry unresolved dead-producer barriers while idle, not on admission.
+      // Retry unresolved dead-producer barriers while idle, not on admission,
+      // and those a producer of this process gave up on (#4342).
       // Refresh the authenticated status once the existing recovery path settles.
-      recoveryStatus = await call("recover");
+      const abandoned = [...objects.abandoned];
+      recoveryStatus = await call("recover", abandoned);
+      const charged = db.query("SELECT 1 FROM turn_journal_reservations WHERE id=?");
+      for (const id of abandoned) if (!charged.get(id)) objects.abandoned.delete(id);
       await scrub().catch(() => {});
       if (active.size) return;
       await capture.initialize(shutdown.signal, { workspaces: false });

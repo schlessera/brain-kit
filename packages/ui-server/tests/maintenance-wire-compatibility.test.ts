@@ -42,7 +42,15 @@ for (const state of ["complete", "skipped", "partial"] as const)
             capacityBlocked: 1,
             readFailures: [
               { path: "a".repeat(64), errorClass: "Error", message: "Ithaca read refused" },
+              {
+                path: "b".repeat(64),
+                errorClass: "Error",
+                message: "Ithaca rename refused",
+                operation: "rename",
+              },
             ],
+            releasedAbsent: 1,
+            releasedAbsentBytes: 6,
           }
         : {}),
       reason:

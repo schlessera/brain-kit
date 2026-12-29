@@ -23,7 +23,19 @@ const JOURNAL_SCRUB_FILES = 64;
  * is stored as a clipped string. The largest single failure always fits.
  */
 const READ_FAILURES_CHARS = 14_000;
-type ReadFailure = { path: string; errorClass: string; message: string };
+/** `operation` names a refused move or directory sync; without it the refusal is a read. */
+type ReadFailure = {
+  path: string;
+  errorClass: string;
+  message: string;
+  operation?: "rename" | "sync";
+};
+const readFailure = (path: string, error: unknown, operation?: ReadFailure["operation"]) => ({
+  path,
+  errorClass: (error instanceof Error ? error.name : "Error").slice(0, 200),
+  message: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
+  ...(operation ? { operation } : {}),
+});
 const SCRUB_NAME =
   /^[a-f0-9]{64}(?:-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$/;
 export interface JournalScrubResult {
@@ -39,6 +51,9 @@ export interface JournalScrubResult {
   pending: number;
   pendingBytes: number;
   capacityBlocked?: number;
+  /** Interrupted moves released because neither copy existed on two passes. */
+  releasedAbsent?: number;
+  releasedAbsentBytes?: number;
   readFailures?: ReadFailure[];
   /** Failures left out of `readFailures` to keep the result bounded. */
   readFailuresOmitted?: number;
@@ -58,11 +73,19 @@ export function createJournalScrub(
   accounting: Pick<ReturnType<typeof createJournalAccounting>, "write" | "ensureScrubQuarantine">,
 ) {
   const { write, ensureScrubQuarantine } = accounting;
-  const directory = journalDirectory(root);
-  let more = false;
-  let batch: readonly { name: string; alternate: string }[] | undefined,
-    retryAfter = "";
   const quarantine = `${root}/quarantine`;
+  // Both directories are walked: a restored older ledger does not know a file
+  // that a later scrub moved (#4411). Each walk restarts on its own, so a long
+  // one never holds up the other; `swept` says which ended since the last
+  // complete result.
+  const walks = [
+    { directory: journalDirectory(root), quarantined: false, swept: false },
+    { directory: journalDirectory(quarantine), quarantined: true, swept: false },
+  ];
+  let batch: readonly { name: string; alternate: string; quarantined: boolean }[] | undefined,
+    retryAfter = "";
+  /** Reserved moves whose two copies were both absent on the previous look. */
+  const absent = new Set<string>();
   const protectedHash = (hash: string) =>
     Boolean(
       db
@@ -124,22 +147,18 @@ export function createJournalScrub(
           name: string,
           corruptCopies: Map<string, number>,
           readFailures: Map<string, ReadFailure>,
-        ): { bytes: number | null; corrupt: boolean } => {
+        ): { bytes: number | null; corrupt: boolean; unknown?: true } => {
           // Persisted rows are untrusted restored data. Validate before even
           // constructing a descriptor-relative pathname.
           if (!SCRUB_NAME.test(name)) {
             corruptCopies.set(`invalid:${name}`, 0);
             return { bytes: null, corrupt: true };
           }
-          const failed = (error: unknown) => {
+          const failed = (error: unknown): { bytes: null; corrupt: true; unknown: true } => {
             const path = (directory === source ? "" : "quarantine/") + name;
-            readFailures.set(path, {
-              path,
-              errorClass: (error instanceof Error ? error.name : "Error").slice(0, 200),
-              message: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
-            });
+            readFailures.set(path, readFailure(path, error));
             // Unknown I/O state blocks this file; it does not prove corruption.
-            return { bytes: null, corrupt: true };
+            return { bytes: null, corrupt: true, unknown: true };
           };
           let fd: number;
           try {
@@ -183,12 +202,15 @@ export function createJournalScrub(
         // Freeze both before any replayable accounting callback, and retain
         // uncommitted input across a failed run.
         if (!batch) {
-          const listed = directory.next(JOURNAL_SCRUB_FILES / 2);
-          more = listed.more;
-          const names = listed.names.map((name) => ({
-            name,
-            alternate: `${name}-${randomUUID()}`,
-          }));
+          const names = walks.flatMap((walk) => {
+            const listed = walk.directory.next(JOURNAL_SCRUB_FILES / 2);
+            walk.swept ||= !listed.more;
+            return listed.names.map((name) => ({
+              name,
+              alternate: `${name}-${randomUUID()}`,
+              quarantined: walk.quarantined,
+            }));
+          });
           batch = Object.freeze(names);
         }
         const frozen = batch;
@@ -220,27 +242,47 @@ export function createJournalScrub(
               unaccountedBytes = 0;
             for (const entry of selected) {
               const hash = entry.name;
-              if (!/^[a-f0-9]{64}$/.test(hash) || protectedHash(hash)) continue;
-              const prior = db
-                .query(
-                  "SELECT hash FROM turn_journal_scrub_quarantine WHERE substr(hash,1,64)=? AND state='reserved' ORDER BY rowid DESC LIMIT 1",
+              if (entry.quarantined) {
+                // Already moved, so its ledger row is all that can be missing.
+                // The reserved row settles below like any interrupted move.
+                if (
+                  !SCRUB_NAME.test(hash) ||
+                  db.query("SELECT 1 FROM turn_journal_scrub_quarantine WHERE hash=?").get(hash)
                 )
-                .get(hash) as { hash: string } | null;
+                  continue;
+              } else if (!/^[a-f0-9]{64}$/.test(hash) || protectedHash(hash)) continue;
+              const prior = (
+                entry.quarantined
+                  ? null
+                  : db
+                      .query(
+                        "SELECT hash FROM turn_journal_scrub_quarantine WHERE substr(hash,1,64)=? AND state='reserved' ORDER BY rowid DESC LIMIT 1",
+                      )
+                      .get(hash)
+              ) as { hash: string } | null;
               if (prior && SCRUB_NAME.test(prior.hash)) {
                 const destination = verify(target, prior.hash, corruptCopies, readFailures);
-                if (destination.bytes === null && !destination.corrupt) continue;
+                // Absent, that reservation still covers this source. Unread, it
+                // may: a second charge waits until the destination is known.
+                if (destination.unknown || (destination.bytes === null && !destination.corrupt))
+                  continue;
               }
-              const candidate = verify(source, hash, corruptCopies, readFailures);
+              const candidate = verify(
+                entry.quarantined ? target : source,
+                hash,
+                corruptCopies,
+                readFailures,
+              );
               if (candidate.bytes === null) continue;
               unaccounted++;
               unaccountedBytes += candidate.bytes;
               if (candidate.corrupt) continue;
               observation.current = { unaccounted, unaccountedBytes, corruptCopies, readFailures };
-              const name = db
-                .query("SELECT 1 FROM turn_journal_scrub_quarantine WHERE hash=?")
-                .get(hash)
-                ? entry.alternate
-                : hash;
+              const name =
+                !entry.quarantined &&
+                db.query("SELECT 1 FROM turn_journal_scrub_quarantine WHERE hash=?").get(hash)
+                  ? entry.alternate
+                  : hash;
               db.query("INSERT INTO turn_journal_scrub_quarantine VALUES (?,?,'reserved')").run(
                 name,
                 candidate.bytes,
@@ -305,7 +347,24 @@ export function createJournalScrub(
           const corruptCopies = new Map(reserved.corruptCopies),
             readFailures = new Map(reserved.readFailures);
           let count = 0,
-            bytes = 0;
+            bytes = 0,
+            released = 0,
+            releasedBytes = 0;
+          const missing = new Set<string>();
+          // A refused move or sync keeps its own row reserved for the next
+          // pass; the rows beside it still settle in this one.
+          const refused = (hash: string, operation: "rename" | "sync", error: unknown) =>
+            readFailures.set(`${operation}:${hash}`, readFailure(hash, error, operation));
+          const synced = (hash: string) => {
+            try {
+              fsyncSync(target);
+              fsyncSync(source);
+              return true;
+            } catch (error) {
+              refused(hash, "sync", error);
+              return false;
+            }
+          };
           for (const row of reserved.rows) {
             const state = db
               .query("SELECT state FROM turn_journal_scrub_quarantine WHERE hash=?")
@@ -321,29 +380,52 @@ export function createJournalScrub(
             }
             if (already.bytes === null) {
               const candidate = verify(source, row.hash.slice(0, 64), corruptCopies, readFailures);
+              if (candidate.bytes === null && !candidate.corrupt) {
+                // Neither copy exists. One look may race a restore still in
+                // progress; the second, made durable, proves nothing is held.
+                if (!absent.has(row.hash)) missing.add(row.hash);
+                else if (synced(row.hash)) {
+                  db.query(
+                    "DELETE FROM turn_journal_scrub_quarantine WHERE hash=? AND state='reserved'",
+                  ).run(row.hash);
+                  released++;
+                  releasedBytes += row.bytes;
+                } else missing.add(row.hash);
+                continue;
+              }
               if (candidate.bytes === null || candidate.corrupt) continue;
               if (candidate.bytes !== row.bytes) {
                 corruptCopies.set(`reservation:${row.hash}`, candidate.bytes);
                 continue;
               }
-              renameSync(at(source, row.hash.slice(0, 64)), at(target, row.hash));
+              try {
+                renameSync(at(source, row.hash.slice(0, 64)), at(target, row.hash));
+              } catch (error) {
+                refused(row.hash, "rename", error);
+                continue;
+              }
             } else if (already.bytes !== row.bytes) {
               corruptCopies.set(`reservation:${row.hash}`, already.bytes);
               continue;
             }
             // A previous attempt may have renamed then failed its sync or
             // SQL commit. Retry both directory barriers before claiming success.
-            fsyncSync(target);
-            fsyncSync(source);
+            if (!synced(row.hash)) continue;
             db.query(
               "UPDATE turn_journal_scrub_quarantine SET state='quarantined' WHERE hash=?",
             ).run(row.hash);
             count++;
             bytes += row.bytes;
           }
-          return { count, bytes, corruptCopies, readFailures };
+          return { count, bytes, released, releasedBytes, missing, corruptCopies, readFailures };
         });
         if (!moved) return skip();
+        for (const row of reserved.rows) absent.delete(row.hash);
+        for (const hash of moved.missing) absent.add(hash);
+        if (moved.released) {
+          result.releasedAbsent = moved.released;
+          result.releasedAbsentBytes = moved.releasedBytes;
+        }
         result.listed = reserved.consumed;
         result.unaccounted = reserved.unaccounted;
         result.unaccountedBytes = reserved.unaccountedBytes;
@@ -363,7 +445,9 @@ export function createJournalScrub(
           .get() as { count: number; bytes: number };
         result.pending = pending.count;
         result.pendingBytes = pending.bytes;
-        if (pending.count || more || batch || capacityBlocked || moved.readFailures.size) {
+        const swept = !batch && walks.every((walk) => walk.swept);
+        if (swept) for (const walk of walks) walk.swept = false;
+        if (pending.count || !swept || capacityBlocked || moved.readFailures.size) {
           result.state = "partial";
           if (pending.count || capacityBlocked || moved.readFailures.size)
             result.reason = "quarantine_pending";
@@ -375,8 +459,11 @@ export function createJournalScrub(
       }
     },
     close() {
-      directory.close();
-      more = false;
+      for (const walk of walks) {
+        walk.directory.close();
+        walk.swept = false;
+      }
+      absent.clear();
       batch = undefined;
     },
   };

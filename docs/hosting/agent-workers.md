@@ -1420,14 +1420,23 @@ before path use; nonregular entries stay in place without starving valid files.
 Unresolved reservations report `quarantine_pending` with
 pending counts and bytes rather than a clean pass. A quota-refused batch retries
 its bounded candidates individually, so an oversized orphan cannot block small
-siblings. Optional `capacityBlocked` counts candidates left for a future sweep; their
+siblings. Each pass also lists at most 32 entries of `<objects-root>/quarantine`: a
+verified file there without a charge, as after restoring an older ledger, is charged
+through the same steps, so the pass is complete only when both directories were read to
+their end. A refused move or directory sync stays with its file as a `readFailures`
+entry that names the `operation`; the other files are still handled. A pending charge
+whose file is missing in both places is released when a second look finds it missing
+again and both directories have synced; a place that cannot be read counts
+as unknown, keeps the charge and adds no second one. Optional `capacityBlocked` counts candidates left for a future sweep; their
 verified counts and bytes still appear in `unaccounted` / `unaccountedBytes`
 for that pass. Individual stat/open/read errors stay local, retain the file,
 and produce optional `readFailures` diagnostics (relative path, error class
 and message, bounded in total with `readFailuresOmitted` counting the rest), with `partial` / `quarantine_pending`; an I/O refusal is not
 proof of corruption. Corrupt files stay in place and are reported separately.
 Idle maintenance also retries interrupted-producer recovery and refreshes its
-status, including directory sync barriers previously refused at startup. A
+status, including directory sync barriers previously refused at startup. A charge that
+this process gave up after a failed write whose cleanup also failed is released there
+too, once the cleanup succeeds, without a restart. A
 crash between content link and pending unlink is recovered by removing and
 syncing the dead producer’s pending alias before validating the hash inode.
 A busy journal records `journal_busy` without waiting for the turn to end.

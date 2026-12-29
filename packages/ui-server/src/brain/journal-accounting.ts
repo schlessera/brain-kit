@@ -89,6 +89,8 @@ export function createJournalAccounting(
     has(hash: string): boolean;
     verify(hash: string, bytes: number): boolean;
     discardPending(id: string): void;
+    /** Reservations of a live process that its producer gave up. */
+    abandoned?: ReadonlySet<string>;
   }): JournalRecoveryStatus;
 } {
   const cap = options.capBytes ?? JOURNAL_CAP_BYTES;
@@ -646,7 +648,9 @@ export function createJournalAccounting(
       };
       for (const row of rows) {
         try {
-          if (processAlive(row.pid, row.pid_start)) continue;
+          const inUse = (owner: { pid: number; pid_start: string }) =>
+            !objects.abandoned?.has(row.id) && processAlive(owner.pid, owner.pid_start);
+          if (inUse(row)) continue;
           if (row.kind === "read") {
             write(() => db.query("DELETE FROM turn_journal_reservations WHERE id=?").run(row.id));
             continue;
@@ -658,7 +662,7 @@ export function createJournalAccounting(
                   "SELECT pid,pid_start FROM turn_journal_reservations WHERE id=? AND kind='temporary'",
                 )
                 .get(row.id) as { pid: number; pid_start: string } | null;
-              if (!current || processAlive(current.pid, current.pid_start)) return;
+              if (!current || inUse(current)) return;
               objects.discardPending(row.id);
               db.query("DELETE FROM turn_journal_reservations WHERE id=? AND kind='temporary'").run(
                 row.id,
@@ -686,7 +690,7 @@ export function createJournalAccounting(
             const current = db
               .query("SELECT pid,pid_start FROM turn_journal_reservations WHERE id=?")
               .get(row.id) as { pid: number; pid_start: string } | null;
-            if (!current || processAlive(current.pid, current.pid_start)) return;
+            if (!current || inUse(current)) return;
             objects.discardPending(row.id);
             if (!published && !corrupt) {
               if (discardUnpublishedIntent(row.id, row.hash)) return;
