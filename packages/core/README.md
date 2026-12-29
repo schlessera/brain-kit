@@ -74,8 +74,9 @@ Generated from `packages/core/src/config/env.ts` by `bun run env-docs`. Edit the
 voice-vocabulary, listing and complete hygiene metadata results over an existing
 index. It opens read-only per operation and returns detached values or safe typed
 errors. See the [API specification](../../docs/content-index-queries.md) for
-options, defaults, compatibility and snapshot semantics. Existing CLI/MCP
-behavior and direct-SQL guarantees remain binding during consumer migration.
+options, defaults, compatibility and snapshot semantics. Direct SQL has no
+compatibility guarantee. [Migrate readers](../../docs/content-index-queries.md#migrate-a-direct-reader)
+to these queries or use the documented CLI and MCP results.
 
 `@schlessera/brain/module` holds the supported module-authoring helpers: path
 containment, atomic writes, scratch, cache-free frontmatter parsing, generated

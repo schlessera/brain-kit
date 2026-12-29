@@ -3523,9 +3523,8 @@ detached result and safe error envelopes, feature compatibility, read-only
 per-operation snapshot lifetime and replacement behavior. Ordinary conditional
 exports ship TypeScript source, JavaScript and declarations from the same build.
 Supported result/behavior additions ship in a minor; changes follow this file's
-versioning policy. The [SQL-boundary ruling](../decisions/index-query-api.md) keeps
-the direct-SQL guarantees below binding during the separate consumer migrations.
-No SQL/handle/provider interface is exposed by the query entry.
+versioning policy. Core owns the [internal SQL layout](frontmatter.md#braindb-direct-sql-reads).
+The query entry exposes no SQL, native handle or provider interface.
 
 The pi backend's `brain_list` and `brain_graph` use these results in process,
 without loading executable config or providers for those two reads. Their
@@ -3554,7 +3553,6 @@ helpers pi and the modules share (path safety, scratch, generated regions,
 taxonomy, context and write helpers) to the same internal entry. Modules now
 take theirs from the supported `@schlessera/brain/module` entry
 ([package entry points](#package-entry-points)).
-Existing direct-SQL guarantees remain binding until the explicit retirement.
 
 <a id="host-operations"></a>
 
@@ -3650,10 +3648,11 @@ incompatible index to overrides without caching, and reports a corrupt, locked
 or unreadable index as an error. `writeCache` no longer persists a degraded
 result for any caller, including the post-sync rebuild.
 
-`openBrainDb`, `withBrainDb`, `BrainDbUnavailableError` and
-`MIN_BRAIN_SCHEMA_VERSION` stay exported for embedders' own readers under the
-direct-SQL guarantees below; the server's graph and voice paths no longer use
-them.
+The public server entry no longer exports `openBrainDb`, `withBrainDb`,
+`BrainDbUnavailableError` or `MIN_BRAIN_SCHEMA_VERSION`. Embedders
+[migrate to `@schlessera/brain/queries`](../content-index-queries.md#migrate-a-direct-reader)
+and handle typed results per operation. The host still checks publication
+even without the optional core peer.
 
 **Migrating a host:** add `@schlessera/brain` at the server's version to the
 host's dependencies (`bun add @schlessera/brain`), reinstall and restart. A
@@ -4634,7 +4633,6 @@ non-null-status `opportunity` whose path is exactly `status.md` or ends in
 `/status.md` with ASCII case folding, in path order and uncapped. Migration: replace
 each `ctx.db` SQL read with the query returning the same rows and keep any path
 matching in module code ([modules.md](../modules.md#hygiene-checks-read-the-index-through-ctxqueries)).
-The [direct-SQL guarantees](frontmatter.md#braindb-direct-sql-reads) for other readers are unchanged.
 
 <a id="module-dormancy-additive-527"></a>
 

@@ -720,8 +720,8 @@ Module-specific Markdown fields augment those rules; they do not replace them.
 ## Storage that is not a user input format
 
 `brain.db` is a disposable content index; rebuilding from canonical files may
-replace it. Its existing separately documented query/direct-SQL compatibility
-promises still bind their consumers. Committed context/asset sidecars and stats
+replace it. The [query results](content-index-queries.md) are supported.
+The database layout is internal. Committed context/asset sidecars and stats
 history retain their existing file-layer contracts even though they are
 machine-managed. Derived does not automatically mean uncontracted.
 

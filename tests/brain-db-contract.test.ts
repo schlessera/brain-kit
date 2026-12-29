@@ -1,24 +1,11 @@
 /**
- * F5 — the brain.db read contract, asserted across the package boundary.
- *
- * Outside consumers may still read `$BRAIN_PATH/.brain-index/brain.db` with hand-written
- * SQL under the documented direct-read contract, so the schema is a
- * documented contract rather than a shared type. Until this file existed,
- * nothing checked it: ui-server's graph tests then built their fixture with
- * the schema ui-server *assumed*, so core renaming a column left them green
- * and broke production at the next `brain index`. (ui-server itself now reads
- * through core's supported query entry, an optional peer.)
- *
- * This test is the tie. It indexes the real fixture corpus with the real CLI,
- * then points ui-server's real readers at the result. Everything it asserts is
- * something a consumer outside this monorepo is entitled to rely on, so a
- * failure here is a CONTRACT change: fix the drift, or update
- * docs/integration-contract.md and take the major-version discussion.
- *
- * Retain the internal table, column and version
- * checks under the still-binding direct-SQL promise, kept until #701 retires
- * it. The external reader example covers public results. All consumer mappings run in
- * tests/index-query-consumers.test.ts.
+ * Read the CLI's actual index through the supported entries. A consumer
+ * depends on query results and diagnostics. The former REQUIRED_COLUMNS
+ * checklist is archived at
+ * https://github.com/schlessera/brain-kit/blob/aaed623c9a027dbc51cd06d0c29b1819a1afb9ca/tests/brain-db-contract.test.ts
+ * Metadata and graph population checks below still guard the indexer's
+ * internal invariants.
+ * tests/index-query-consumers.test.ts exercises the mounted consumers.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -29,6 +16,7 @@ import { join, resolve } from "path";
 
 import { SCHEMA_VERSION } from "@schlessera/brain";
 import { findIndexDocuments, readLinkWalk } from "@schlessera/brain/queries";
+import { openBrainDb } from "./helpers/legacy-ui/brain-db.js";
 import { MIN_BRAIN_SCHEMA_VERSION } from "../packages/ui-server/src/db/brain-db.js";
 import { buildKeyterms } from "../packages/ui-server/src/voice/keyterm-builder.js";
 import {
@@ -54,31 +42,13 @@ const FIXTURE_CORPUS = join(ROOT, "packages/core/fixtures/corpus");
 const BRAIN_BIN = join(ROOT, "packages/core/src/cli/brain.ts");
 const CONTRACT_DOC = join(ROOT, "docs/integration-contract/frontmatter.md");
 
-/**
- * Columns ui-server's SQL selects, plus the ones the contract doc promises.
- * Spelled out rather than introspected: the point is to state what outside
- * consumers may depend on, so that dropping one is a decision and not an
- * accident. A column ADDED to core is fine and must not fail this test.
- */
-const REQUIRED_COLUMNS: Record<string, string[]> = {
-  index_metadata: ["key", "value"],
-  documents: ["id", "path", "title", "type", "status", "relevance", "indexed_at"],
-  chunks: ["id", "document_id"],
-  tags: ["id", "name"],
-  document_tags: ["document_id", "tag_id"],
-  links: ["source_id", "target_id"],
-  graph_metrics: ["document_id", "in_degree", "out_degree", "component", "pagerank", "community"],
-  graph_communities: ["community", "size", "label", "top_terms"],
-  graph_root_distances: ["document_id", "distance", "parent_id"],
-  graph_layouts: ["mode", "document_id", "x", "y"],
-};
-
 let brainPath: string;
 
 /** A real, CLI-produced brain.db — never a hand-written fixture. */
 beforeAll(async () => {
   brainPath = mkdtempSync(join(tmpdir(), "brain-db-contract-"));
   cpSync(FIXTURE_CORPUS, brainPath, { recursive: true });
+  rmSync(join(brainPath, ".brain-index"), { recursive: true, force: true });
   symlinkSync(join(ROOT, "node_modules"), join(brainPath, "node_modules"));
   for (const suffix of ["", "-shm", "-wal"]) {
     rmSync(join(brainPath, `brain.db${suffix}`), { force: true });
@@ -145,7 +115,16 @@ describe("brain.db schema version has one source", () => {
     expect(Number.parseInt(match![1], 10)).toBe(SCHEMA_VERSION);
   });
 
-  test("every ui-server read floor is reachable by what core writes", () => {
+  test("the frozen comparison reader admits the index and reports the written version", () => {
+    const handle = openBrainDb(brainPath);
+    try {
+      expect(handle.schemaVersion).toBe(SCHEMA_VERSION);
+    } finally {
+      handle.db.close();
+    }
+  });
+
+  test("the host's publication floor is reachable by what core writes", () => {
     // A floor ABOVE what core produces means the shipped server refuses a
     // freshly indexed brain — the exact failure a bump used to cause silently.
     // (The graph's own floor now lives in core's query compatibility checks.)
@@ -153,40 +132,7 @@ describe("brain.db schema version has one source", () => {
   });
 });
 
-describe("brain.db tables the contract promises", () => {
-  test("every documented table exists with its documented columns", () => {
-    const db = openDb();
-    try {
-      const tables = new Set(
-        db
-          .query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = ?")
-          .all("table")
-          .map((r) => r.name),
-      );
-      const missingTables = Object.keys(REQUIRED_COLUMNS).filter((t) => !tables.has(t));
-      expect(missingTables, "documented tables missing from a real brain.db").toEqual([]);
-
-      const missingColumns: string[] = [];
-      for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
-        const present = new Set(
-          db
-            .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
-            .all()
-            .map((r) => r.name),
-        );
-        for (const column of columns) {
-          if (!present.has(column)) missingColumns.push(`${table}.${column}`);
-        }
-      }
-      expect(
-        missingColumns,
-        "columns ui-server selects (and the contract documents) are gone",
-      ).toEqual([]);
-    } finally {
-      db.close();
-    }
-  });
-
+describe("internal index integrity", () => {
   test("the graph tables carry rows after an index run", () => {
     const db = openDb();
     try {
@@ -194,7 +140,7 @@ describe("brain.db tables the contract promises", () => {
         const row = db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get();
         expect(row?.n ?? 0, `${table} is empty after brain index --force`).toBeGreaterThan(0);
       }
-      // Provenance keys the contract tells consumers to read.
+      // Internal provenance used to construct the graph metadata result.
       const meta = new Map(
         db
           .query<{ key: string; value: string }, []>("SELECT key, value FROM index_metadata")
@@ -218,6 +164,7 @@ test("an external reader selects status documents and follows a link by path wit
     pathSuffix: "/status.md",
   });
   if (!projects.ok) throw new Error(projects.error.code);
+  expect(projects.snapshot.schemaVersion).toBe(SCHEMA_VERSION);
   expect(projects.value).toEqual([
     { path: "projects/active/raft/status.md", updated: "2026-06-30" },
     { path: "projects/active/sail-repairs/status.md", updated: "2026-06-10" },
@@ -237,6 +184,9 @@ describe("ui-server's readers run against a core-produced database", () => {
   test("graph meta reports an available, populated graph", () => {
     const meta = getGraphMeta(graph(), { brainPath });
     expect(meta.available).toBe(true);
+    expect(meta.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(meta.computedAt).toBeString();
+    expect(meta.stale).toBe(false);
     expect(meta.nodeCount).toBeGreaterThan(0);
   });
 

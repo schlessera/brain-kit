@@ -3,6 +3,7 @@
  * packed optional core peer, in an installed consumer (#697).
  *
  * Proves, against a CLI-produced index and the tarball installs:
+ * - both server builds omit the retired SQL exports and publish readable indexes;
  * - the first-party internal `buildKeyterms` resolves the peer through its real loader
  *   (identity, range and operation checks) and returns core's terms;
  * - the packed graph routes, both the shipped TypeScript source and the
@@ -187,21 +188,33 @@ console.log("packed ui-server: source/default Storage removal capability with co
     await Bun.write(
       probe,
       `
+import { SCHEMA_VERSION } from "@schlessera/brain";
+import { readGraphMeta } from "@schlessera/brain/queries";
 import { buildKeyterms } from "@schlessera/brain-ui-server/internal";
 const brainPath = ${JSON.stringify(brainPath)};
 const cache = buildKeyterms({ brainPath, cacheDir: brainPath + "/.brain-ui", limit: 50 });
 if (cache.degraded || !cache.keyterms.includes("Ithaca")) throw new Error("Packed keyterms did not come from core: " + JSON.stringify(cache));
 for (const variant of ["src", "dist"]) {
-  const application = ${JSON.stringify(server)} + "/" + variant + "/brain/application" + (variant === "src" ? ".ts" : ".js");
+  const root = ${JSON.stringify(server)} + "/" + variant;
+  const extension = variant === "src" ? ".ts" : ".js";
+  const entry = await import(root + "/index" + extension);
+  const retired = ["openBrainDb", "withBrainDb", "BrainDbUnavailableError", "MIN_BRAIN_SCHEMA_VERSION"];
+  const leaked = retired.filter(name => name in entry);
+  if (leaked.length) throw new Error(variant + " still exports: " + leaked.join(", "));
+  const application = root + "/brain/application" + extension;
   const { inProcessPlanner } = await import(application);
   const plan = await inProcessPlanner.planAdd(brainPath, { content: "Return to Ithaca", path: "notes/raft.md" }, () => null, new AbortController().signal);
   if (plan.path !== "notes/raft.md" || !plan.content.includes("Return to Ithaca") || plan.baseContent !== null)
     throw new Error(variant + " packed capture did not use the installed host entry");
   await inProcessPlanner.index(brainPath, undefined, ["notes/ithaca.md"]);
+  const { publishedIndexMiss } = await import(root + "/brain/client" + extension);
+  if (await publishedIndexMiss(brainPath) !== null) throw new Error(variant + " rejected a fresh index");
+  const result = readGraphMeta({ brainPath });
+  if (!result.ok || result.snapshot.schemaVersion !== SCHEMA_VERSION) throw new Error(variant + " missing index diagnostic");
   const { createGraphRoutes } = await import(variant === "src" ? ${JSON.stringify(routesFor("src"))} : ${JSON.stringify(routesFor("dist"))});
   const routes = createGraphRoutes({ brainRoot: brainPath });
   const meta = await (await routes.request("/graph/meta")).json();
-  if (!meta.available || meta.nodeCount !== 2 || meta.edgeCount !== 2) throw new Error(variant + " packed graph meta: " + JSON.stringify(meta));
+  if (!meta.available || meta.schemaVersion !== SCHEMA_VERSION || meta.nodeCount !== 2 || meta.edgeCount !== 2) throw new Error(variant + " packed graph meta: " + JSON.stringify(meta));
   const hood = await routes.request("/graph/neighborhood?center=notes/odysseus.md");
   const body = await hood.json();
   if (hood.status !== 200 || body.nodes.length !== 2) throw new Error(variant + " packed neighborhood: " + JSON.stringify(body));

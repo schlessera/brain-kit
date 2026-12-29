@@ -139,6 +139,10 @@ Graph and voice share one resolution per app. Neither falls back to a `brain` bi
 server after installing or upgrading core. Typechecking this package's
 declarations does not require core.
 
+Embedders who used `openBrainDb`, `withBrainDb`, `BrainDbUnavailableError`
+or `MIN_BRAIN_SCHEMA_VERSION` must [migrate to core queries](../../docs/content-index-queries.md#migrate-a-direct-reader).
+The server no longer exports these names.
+
 ## Host version minima
 
 `CreateAppOptions.versionRequirements?: HostVersionRequirements` lets a host

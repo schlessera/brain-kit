@@ -6,7 +6,7 @@ and `default` conditions resolve the same build's declarations and JavaScript.
 The entry does not initialize config, modules, providers, vectors, agents or the
 CLI. It is a concrete core implementation, with no SQL/handle/provider escape.
 See the [integration contract](integration-contract/package-api.md#content-index-query-api)
-and [boundary decision](decisions/index-query-api.md).
+and [SQL retirement decision](decisions/index-sql-retirement.md).
 
 ```ts
 import { readGraphNeighborhood } from "@schlessera/brain/queries";
@@ -256,10 +256,11 @@ separate snapshots, which the stale-cursor warning reports.
 
 ## Compatibility, snapshots and failures
 
-Core accepts base layouts 3 through its current written schema (15), checking
-metadata and every table/column needed for the requested feature inside its
-read transaction. A pre-8 index may provide raw graph meta/neighborhood and link
-walks; derived graph modes require layout 8 or later. Claimed graph layouts must
+Core checks indexes from version 3 through the writer version reported by
+[`SCHEMA_VERSION`](integration-contract/frontmatter.md#braindb-direct-sql-reads).
+It verifies the structures needed by each feature inside its read transaction.
+A pre-8 index may provide raw graph meta, neighborhood and link walks.
+Derived graph modes require layout 8 or later. Claimed graph layouts must
 actually contain all graph projections, including layout/root/community columns.
 Other features need only their own metadata/document/link/tag projections. A
 version number cannot authorize an absent required structure. No compatibility
@@ -302,8 +303,6 @@ the pi tool envelopes and map an absent graph path to an empty walk; typed
 failures become sanitized thrown tool errors, with rebuild/retry instructions
 where applicable. Search/context and writes remain on explicitly unsupported
 native-handle helpers through `@schlessera/brain/internal`.
-The [direct-SQL guarantees](integration-contract.md#braindb-direct-sql-reads)
-remain binding until the separately tracked consumer transition and retirement.
 
 ## Migrate a direct reader
 
@@ -312,6 +311,16 @@ Install `@schlessera/brain` in the calling application and import the public
 need. A CLI elsewhere on the machine cannot supply a missing package entry.
 Pass the brain **root**. Rebuild a root-level legacy index with the installed
 CLI (`brain index --force`) before querying it.
+
+The [breaking change](decisions/index-sql-retirement.md) removes four
+exports from `@schlessera/brain-ui-server`. Migrate each caller as follows.
+
+| Removed export | Replacement |
+| --- | --- |
+| `openBrainDb` | Choose a query below. Pass `brainPath` and the operation options. Read `result.value` on success. There is no handle to close. |
+| `withBrainDb` | Move the callback's processing to the detached result. One call owns one snapshot. Separate calls cannot share a transaction. |
+| `BrainDbUnavailableError` | Branch on `!result.ok` and `result.error.code`. The old `missing` case maps to `missing_index`. Handle `incompatible_index` separately from `corrupt_index`, `unavailable_index` and `busy_index`. |
+| `MIN_BRAIN_SCHEMA_VERSION` | Drop caller-side floors, including `minSchemaVersion`. Let the query check compatibility. For diagnostics use `result.snapshot.schemaVersion` on success and the error code on failure. |
 
 For example, replace a project query and a join on link IDs with paths.
 Here `brainPath` is the application's trusted root. Each call returns a
@@ -377,8 +386,6 @@ unavailable storage separately from an empty successful selection. Only
 next sees a checkpointed replacement. Never carry numeric node IDs across
 calls or assume a transaction spans several operations.
 
-The [SQL retirement decision](decisions/index-query-api.md#conditions-for-retiring-the-sql-promise)
-preserves the current direct-read contract through the migration. Once it is
-retired, arbitrary SQL, table layouts and column names will have no compatibility
-guarantee. For a report that needs information beyond the supported results,
+Arbitrary SQL, table layouts, column names and metadata keys have no
+compatibility guarantee. For information beyond the supported results,
 read the authoritative Markdown or use the documented CLI or MCP output.

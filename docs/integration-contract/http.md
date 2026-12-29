@@ -326,7 +326,7 @@ other updates that run `brain index --json` through the host's brain client
 0 but leaves no readable index (no success envelope carrying every documented
 `brain index --json` counter as a number, or no published
 `.brain-index/brain.db` that is a regular file which opens read-only and
-answers a `documents` query) is run once more within the same update, then
+passes the content read check) is run once more within the same update, then
 reports `failed`. Every index receipt's `cause`, on every path, is composed
 from structured facts only: the failed check, the exit code, the raw output
 byte lengths, and at most one error code from a fixed allowlist (any other
@@ -336,9 +336,10 @@ nonzero exit is recorded the same way. `index_capacity` follows only from a
 structured code or class: a capacity code (`SQLITE_FULL`, `ENOSPC`, `EDQUOT`)
 the run or its maintenance worker reported, or the `worker_state_busy` /
 `worker_state_exceeded` class of an admission or allowance refusal. A
-published index is readable when it opens read-only with a supported
-`schema_version` in `index_metadata` and its `documents` table answers a one-row
-read; a lock held by another connection is waited out briefly. An application
+published index must pass the host's internal version check and answer a
+read of up to one document's content. The host distinguishes `index_missing`,
+`index_not_regular_file`, `index_empty` and `index_unreadable`. A lock that
+outlasts the bounded wait reports `index_busy`. An application
 batch succeeds only when its worker exits 0 within its deadline, answers `ok`,
 and the published index is readable; otherwise it reports `failed` the same
 way, with the worker's exit code and byte lengths, without the retry
