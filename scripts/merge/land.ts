@@ -28,6 +28,7 @@ import {
   candidateReceipt,
   latestIntegrationRun,
 } from "./integration-proof";
+import { CandidateHeadMoved } from "./candidate-proof";
 import {
   githubServerTime,
   RedMainStore,
@@ -58,6 +59,7 @@ import { checkQualification as qualify, readLane as laneAt } from "../proof-syst
 import { gitResult } from "../lib/git";
 import { gh as runGh } from "../lib/gh";
 import type { API } from "../proof-api";
+import { mergeRecorder } from "../ci-merge-events";
 
 /** How long a `CONFIRM` run waits for the candidate confirmation it requested, inside the workflow's 105-minute limit. */
 const CONFIRM_WAIT_MS = 75 * 60_000;
@@ -212,12 +214,23 @@ async function fastLaneEvidence(
 
 /** Runs one server-side merge; resolves to the exit code: 0 merged or a passing dry run, 1 refused. */
 export async function runLand(io: LandIO): Promise<number> {
+  const recorder = mergeRecorder(io);
+  const code = await evaluateLand(io, recorder);
+  recorder.finish(code);
+  return code;
+}
+
+async function evaluateLand(
+  io: LandIO,
+  recorder: ReturnType<typeof mergeRecorder>,
+): Promise<number> {
   const gates: string[] = [],
     pass = (gate: string) => {
       gates.push(gate);
     };
   try {
     const request = landRequest(io.env);
+    recorder.admitted();
     if (!request.dryRun) {
       // A real merge runs only main's own gate code with the app's token.
       if (io.env.GITHUB_REF !== "refs/heads/main")
@@ -282,21 +295,24 @@ export async function runLand(io: LandIO): Promise<number> {
         ),
       );
     const initial = await ordinaryMainCandidate(ctx, request.pr);
-    if (initial.candidate.head !== request.head) {
-      throw new Error(
+    recorder.candidate(initial.candidate);
+    const movedHead = (message: string) => {
+      recorder.moved();
+      return new Error(message);
+    };
+    if (initial.candidate.head !== request.head)
+      throw movedHead(
         `PR #${request.pr} moved: its head is ${initial.candidate.head}, not the requested ${request.head}; dispatch again for the new head`,
       );
-    }
     let expectedHead = request.head;
     /** The candidate must still be the expected head on main's current tip. */
-    const live = async (): Promise<Candidate> => {
-      const current = await exactMainCandidate(ctx, request.pr);
-      if (current.head !== expectedHead)
-        throw new Error(
-          `PR #${request.pr} moved: its head is ${current.head}, not the requested ${expectedHead}; dispatch again for the new head`,
-        );
-      return current;
-    };
+    const live = (): Promise<Candidate> =>
+      exactMainCandidate(ctx, request.pr, (current) => {
+        if (current.head !== expectedHead)
+          throw movedHead(
+            `PR #${request.pr} moved: its head is ${current.head}, not the requested ${expectedHead}; dispatch again for the new head`,
+          );
+      });
     const refuse = (refusal: string | null) => {
       if (refusal) throw new Error(refusal);
     };
@@ -332,6 +348,7 @@ export async function runLand(io: LandIO): Promise<number> {
           gates,
           staleBase,
           recordedBase: initial.recordedBase,
+          recorder,
           setHead: (head) => {
             expectedHead = head;
           },
@@ -388,8 +405,9 @@ export async function runLand(io: LandIO): Promise<number> {
         return 0;
       }
       updatedFrom = desired.head;
-      desired = await refreshStaleBase(io, ctx, desired, refreshTree);
+      desired = await refreshStaleBase(io, ctx, desired, refreshTree, recorder.moved);
       expectedHead = desired.head;
+      recorder.candidate(desired);
       refreshed = true;
       pass("refreshed PR branch cleanly onto main's tip");
       // Re-verify the clean merge kept both the review record and proof-system qualification valid.
@@ -419,7 +437,17 @@ export async function runLand(io: LandIO): Promise<number> {
       pass("would request ready confirmation and wait for it");
     } else {
       if (request.confirm || refreshed)
-        await requestConfirmation(io, api, desired, live, refreshed);
+        await requestConfirmation(
+          io,
+          api,
+          () =>
+            recorder.confirmation(
+              refreshed ? refreshReason(store, initial.recordedBase, desired.base) : "unknown",
+            ),
+          desired,
+          live,
+          refreshed,
+        );
       const proof = await io.verifyIntegrationProof(store.root, repository, desired, api, (sha) => {
         store.git(["fetch", "origin", sha]);
       });
@@ -449,7 +477,7 @@ export async function runLand(io: LandIO): Promise<number> {
     // Read everything that can change once more, immediately before the merge.
     const squash = await mergeExactHead(
       io,
-      { ctx, api, store, repository, desired, clock, live, pass, gates },
+      { ctx, api, store, repository, desired, clock, live, pass, gates, recorder },
       tree!,
       request.issues,
       request.method,
@@ -473,6 +501,8 @@ export async function runLand(io: LandIO): Promise<number> {
     );
     return 0;
   } catch (error) {
+    // The final proof reads the live PR itself, so its refusal says whether the head moved.
+    if (error instanceof CandidateHeadMoved) recorder.moved();
     io.err(
       `Merge refused after ${gates.length ? gates.join(", ") : "no gate"}: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -490,6 +520,7 @@ type Landing = {
   live(): Promise<Candidate>;
   pass(gate: string): void;
   gates: string[];
+  recorder: ReturnType<typeof mergeRecorder>;
 };
 type ExpeditedLanding = Landing & {
   staleBase: boolean;
@@ -567,8 +598,9 @@ async function landExpedited(
   let updatedFrom: string | undefined;
   if (staleBase) {
     updatedFrom = desired.head;
-    desired = await refreshStaleBase(io, ctx, desired, preTree!);
+    desired = await refreshStaleBase(io, ctx, desired, preTree!, landing.recorder.moved);
     setHead(desired.head);
+    landing.recorder.candidate(desired);
     pass("refreshed PR branch cleanly onto main's tip");
   }
   await updateRedMain(
@@ -605,6 +637,9 @@ async function landExpedited(
   if (!(await api.json(`pulls/${desired.pr}`)).draft)
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
   await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
+  landing.recorder.confirmation(
+    staleBase ? refreshReason(store, recordedBase, desired.base) : "other",
+  );
   let evidence: Awaited<ReturnType<typeof expeditedEvidence>> | undefined;
   for (const started = io.now(); ; await io.sleep(POLL_MS)) {
     if (io.now() - started >= CONFIRM_WAIT_MS)
@@ -680,12 +715,14 @@ async function landExpedited(
  * Uses GitHub's atomic `update-branch` endpoint pinned to `expected_head_sha` with the merge app
  * token, then verifies the new commit is strictly the two-parent clean automatic merge of
  * `[previousHead, base]` with the exact tree computed locally by `git merge-tree`.
+ * `moved` records that an author's push, not this refresh, changed the head. It never changes a refusal.
  */
 async function refreshStaleBase(
   io: LandIO,
   ctx: GateContext,
   desired: Candidate,
   expectedTree: string,
+  moved: () => void,
 ): Promise<Candidate> {
   const { api, store, repository } = ctx;
   const previousHead = desired.head,
@@ -693,10 +730,12 @@ async function refreshStaleBase(
   if (io.isAncestor(base, previousHead, store.root)) {
     for (const started = io.now(); ;) {
       const current = await ordinaryMainCandidate(ctx, desired.pr);
-      if (current.candidate.head !== previousHead)
+      if (current.candidate.head !== previousHead) {
+        moved();
         throw new Error(
           `PR #${desired.pr} moved while waiting for base metadata: head is ${current.candidate.head}, not ${previousHead}`,
         );
+      }
       if (current.candidate.base !== base)
         throw new Error(
           `main moved while refreshing PR #${desired.pr}: tip is ${current.candidate.base}, not ${base}`,
@@ -709,14 +748,30 @@ async function refreshStaleBase(
       await io.sleep(UPDATE_POLL_MS);
     }
   }
-  await io.ghWrite(
-    "api",
-    "--method",
-    "PUT",
-    `repos/${repository}/pulls/${desired.pr}/update-branch`,
-    "-f",
-    `expected_head_sha=${previousHead}`,
-  );
+  const parentsOf = (commit: any): string[] =>
+    Array.isArray(commit?.parents) ? commit.parents.map((p: { sha?: string }) => p.sha ?? "") : [];
+  const isRefresh = (parents: string[]) =>
+    parents.length === 2 && parents[0] === previousHead && parents[1] === base;
+  try {
+    await io.ghWrite(
+      "api",
+      "--method",
+      "PUT",
+      `repos/${repository}/pulls/${desired.pr}/update-branch`,
+      "-f",
+      `expected_head_sha=${previousHead}`,
+    );
+  } catch (error) {
+    // GitHub refuses a head that moved first. This read only names the reason.
+    try {
+      const { head } = (await ordinaryMainCandidate(ctx, desired.pr)).candidate;
+      if (head !== previousHead && !isRefresh(parentsOf(await api.json(`git/commits/${head}`))))
+        moved();
+    } catch {
+      /* The write's own error stands. */
+    }
+    throw error;
+  }
   for (const started = io.now(); ;) {
     const current = await ordinaryMainCandidate(ctx, desired.pr);
     if (current.candidate.base !== base)
@@ -726,15 +781,9 @@ async function refreshStaleBase(
     if (current.candidate.head !== previousHead) {
       const newHead = current.candidate.head;
       const commit = await api.json(`git/commits/${newHead}`);
-      const parents: string[] = Array.isArray(commit?.parents)
-        ? commit.parents.map((p: { sha?: string }) => p.sha ?? "")
-        : [];
-      if (
-        parents.length !== 2 ||
-        parents[0] !== previousHead ||
-        parents[1] !== base ||
-        commit?.tree?.sha !== expectedTree
-      ) {
+      const parents = parentsOf(commit);
+      if (!isRefresh(parents) || commit?.tree?.sha !== expectedTree) {
+        if (!isRefresh(parents)) moved();
         throw new Error(
           `PR #${desired.pr} refresh produced unexpected commit ${newHead} (parents ${parents.join(",") || "none"}, tree ${String(commit?.tree?.sha)}); expected clean merge of ${previousHead} and ${base} with tree ${expectedTree}`,
         );
@@ -869,18 +918,27 @@ async function mergeExactHead(
   };
   if (!sameCandidate(await live(), desired)) throw new Error("Candidate changed before merge");
   refuse(redMainRefusal(ctx, desired));
-  if ((await api.json(`pulls/${desired.pr}`)).draft)
+  if ((await api.json(`pulls/${desired.pr}`)).draft) {
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
-  await io.ghWrite(
-    "pr",
-    "merge",
-    String(desired.pr),
-    "--repo",
-    repository,
-    `--${method}`,
-    "--match-head-commit",
-    desired.head,
-  );
+    // Ready also requests confirmation. The draft state is the reason here.
+    landing.recorder.confirmation("other");
+  }
+  try {
+    await io.ghWrite(
+      "pr",
+      "merge",
+      String(desired.pr),
+      "--repo",
+      repository,
+      `--${method}`,
+      "--match-head-commit",
+      desired.head,
+    );
+  } catch (error) {
+    // `live` records a head that moved after the last read. The write's own error stands.
+    await live().catch(() => {});
+    throw error;
+  }
   const merged = await api.json(`pulls/${desired.pr}`);
   if (!merged.merged || !merged.merge_commit_sha)
     throw new Error("Merge not complete; no delivery claim");
@@ -899,6 +957,19 @@ async function mergeExactHead(
   store.git(["merge-base", "--is-ancestor", merged.merge_commit_sha, "origin/main"]);
   await checkMilestones(ctx, desired.pr, issues);
   return merged.merge_commit_sha;
+}
+
+/** Only a refresh has both base identities on the verified main branch.
+ * An absent local object or a non-ancestor leaves this observation unknown.
+ * Never fetch for measurement or turn its failure into a merge refusal. */
+function refreshReason(store: Pick<RedMainStore, "git">, recordedBase: string, tip: string) {
+  if (recordedBase === tip) return "unknown";
+  try {
+    store.git(["merge-base", "--is-ancestor", recordedBase, tip]);
+    return "base-advanced";
+  } catch {
+    return "unknown";
+  }
 }
 
 /** Avoid cancelling a ready run just to request it again (#6195). Its changeset
@@ -920,7 +991,8 @@ async function currentConfirmation(
       const lines = (await api.log(job.id))
         .split("\n")
         .filter((line) => line.includes("BRAIN_CANDIDATE_RECEIPT "));
-      return lines.length === 1 && !!candidateReceipt(lines[0]!, desired);
+      if (lines.length !== 1) return false;
+      return Boolean(candidateReceipt(lines[0]!, desired));
     }
     if (initial.status === "completed" || job?.conclusion === "skipped") return false;
     if (io.now() - start >= RUN_APPEAR_WAIT_MS)
@@ -937,6 +1009,7 @@ async function currentConfirmation(
 async function requestConfirmation(
   io: LandIO,
   api: API,
+  onRequested: () => void,
   desired: Candidate,
   live: () => Promise<Candidate>,
   newlyRefreshed = false,
@@ -955,6 +1028,7 @@ async function requestConfirmation(
       throw new Error("Candidate changed before confirmation");
     if (!draft) await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
+    onRequested();
   }
   for (
     const started = io.now();

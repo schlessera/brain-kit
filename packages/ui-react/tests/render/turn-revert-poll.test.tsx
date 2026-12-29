@@ -94,6 +94,19 @@ test("a slow receipt read is never overtaken: one read is out at a time", async 
     view.container.querySelector("[data-revert-receipt]")?.getAttribute("data-revert-receipt"),
     "the waiting receipt is shown",
   ).toBe("waiting");
+  const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  try {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    clock.tick();
+    expect(reads, "the hidden receipt poll stops").toHaveLength(0);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(reads, "the resumed receipt is read immediately").toHaveLength(1);
+  } finally {
+    if (previous) Object.defineProperty(document, "visibilityState", previous);
+    else Reflect.deleteProperty(document, "visibilityState");
+  }
   for (let i = 0; i < 4; i++) clock.tick();
   expect(
     reads,

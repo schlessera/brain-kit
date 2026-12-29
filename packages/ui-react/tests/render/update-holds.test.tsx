@@ -8,14 +8,15 @@
 import { registerUpdateHoldsDom, unregisterUpdateHoldsDom } from "./update-holds-dom.js";
 registerUpdateHoldsDom();
 
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { AsrClient, AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import type { BrainApi } from "../../src/lib/api-client.js";
+import { LocalWorkDialog } from "../../src/components/voice/local-work-dialog.js";
 import { useDictation } from "../../src/voice/use-dictation.js";
 import { registerUpdateHold, useServiceWorkerUpdates } from "../../src/index.js";
 import { primeDictation } from "../fixtures/dictation-discovery.js";
@@ -29,6 +30,7 @@ afterEach(() => {
 afterAll(unregisterUpdateHoldsDom);
 
 class FakeServiceWorker extends EventTarget {
+  postMessage() {}
   state: ServiceWorkerState = "installing";
   install(): void {
     this.state = "installed";
@@ -113,8 +115,11 @@ function voiceRoot() {
  * dictation beside it under the same root. An existing controller makes the
  * next install an update rather than a first install.
  */
-async function mountGuard(root: BrainUiRoot) {
-  serviceWorker.controller = {} as ServiceWorker;
+async function mountGuard(
+  root: BrainUiRoot,
+  controller: ServiceWorker | null = {} as ServiceWorker,
+) {
+  serviceWorker.controller = controller;
   let reloads = 0;
   const hook = renderHook(
     () => {
@@ -734,3 +739,176 @@ test("update already installed or waiting before register() resolves still holds
     expect(reloads, "SW_EARLY_FIRST_INSTALL_NEVER_RELOADS").toBe(0);
   }
 });
+
+test("foreground and online share the 30-minute update budget, retry failures and detach", async () => {
+  const { root } = voiceRoot();
+  const interval = 30 * 60_000;
+  let now = 0;
+  let calls = 0;
+  let visible = true;
+  const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  const removeWindow = spyOn(window, "removeEventListener");
+  const removeDocument = spyOn(document, "removeEventListener");
+  try {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => (visible ? "visible" : "hidden"),
+    });
+    Object.assign(serviceWorker.registration, {
+      update: async () => {
+        if (++calls === 3) throw new Error("offline");
+      },
+    });
+    const { hook } = await mountGuard(root);
+    const foreground = () => document.dispatchEvent(new Event("visibilitychange"));
+    const online = () => window.dispatchEvent(new Event("online"));
+    now = interval - 1;
+    online();
+    expect(calls).toBe(0);
+    now++;
+    visible = false;
+    foreground();
+    expect(calls).toBe(0);
+    visible = true;
+    foreground();
+    foreground();
+    online();
+    expect(calls).toBe(1);
+    now += interval;
+    online();
+    foreground();
+    expect(calls).toBe(2);
+    now += interval;
+    foreground();
+    await Promise.resolve();
+    expect(errors).toHaveBeenCalledWith("[sw] Update failed:", expect.any(Error));
+    online();
+    expect(calls).toBe(4);
+    hook.unmount();
+    expect(removeWindow).toHaveBeenCalledWith("online", expect.any(Function));
+    expect(removeDocument).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    now += interval;
+    online();
+    foreground();
+    expect(calls).toBe(4);
+  } finally {
+    removeDocument.mockRestore();
+    removeWindow.mockRestore();
+    errors.mockRestore();
+    clock.mockRestore();
+    if (previous) Object.defineProperty(document, "visibilityState", previous);
+    else Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+/** One request from the waiting worker while the other tab's reply is still outstanding. */
+function readiness(confirm: boolean, source = serviceWorker.worker) {
+  let answer: string | undefined;
+  serviceWorker.dispatchEvent(
+    Object.assign(new Event("message"), {
+      data: { type: "CHECK_UPDATE", confirm },
+      source,
+      ports: [{ postMessage: (vote: { type: string }) => (answer = vote.type), close() {} }],
+    }),
+  );
+  return answer;
+}
+
+test("a tab cannot vote idle until registration identifies the worker it can notify", async () => {
+  const { root } = voiceRoot();
+  const field = emptyComposer();
+  const worker = serviceWorker.worker;
+  worker.install();
+  let registered!: (registration: ServiceWorkerRegistration) => void;
+  serviceWorker.register = () => new Promise((resolve) => (registered = resolve));
+  await mountGuard(root);
+  expect(readiness(false)).toBe("UPDATE_BUSY");
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+  field.value = "Keep the course";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await act(async () => {
+    registered(
+      Object.assign(serviceWorker.registration, {
+        waiting: worker,
+      }) as unknown as ServiceWorkerRegistration,
+    );
+    await Promise.resolve();
+  });
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+  field.value = "";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(readiness(true, new FakeServiceWorker())).toBe("UPDATE_BUSY");
+  expect(readiness(false)).toBe("UPDATE_IDLE");
+  expect(readiness(true)).toBe("SKIP_WAITING");
+});
+
+test("input revokes an idle reply after a programmatic clear without an input event", async () => {
+  const { root } = voiceRoot();
+  const field = emptyComposer();
+  field.value = "First course";
+  const request = spyOn(serviceWorker.worker, "postMessage");
+  await mountGuard(root);
+  serviceWorker.worker.install();
+  expect(readiness(false)).toBe("UPDATE_BUSY");
+  field.value = "";
+  expect(readiness(false)).toBe("UPDATE_IDLE");
+  expect(readiness(true)).toBe("SKIP_WAITING");
+  request.mockClear();
+  field.value = "Change course";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(request).toHaveBeenCalledWith({ type: "CHECK_UPDATE", changed: true });
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+});
+
+test("work that begins busy revokes a confirmed vote as it registers its hold", async () => {
+  const { root } = voiceRoot();
+  const request = spyOn(serviceWorker.worker, "postMessage");
+  await mountGuard(root);
+  serviceWorker.worker.install();
+  expect(readiness(false)).toBe("UPDATE_IDLE");
+  expect(readiness(true)).toBe("SKIP_WAITING");
+  request.mockClear();
+  const idle = registerUpdateHold(root, { busy: () => false, subscribe: () => () => {} });
+  expect(request, "an idle hold changes nothing").not.toHaveBeenCalled();
+  const dialog = render(
+    <BrainUiProvider root={root}>
+      <LocalWorkDialog title="Keep Ithaca's logbook" onCancel={() => {}}>
+        <button type="button">Keep it</button>
+      </LocalWorkDialog>
+    </BrainUiProvider>,
+  );
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith({ type: "CHECK_UPDATE", changed: true });
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+  dialog.unmount();
+  idle();
+  expect(readiness(true)).toBe("SKIP_WAITING");
+});
+
+for (const phase of ["waiting", "installed", "installing"] as const)
+  test(`a force-reloaded tab votes on a worker ${phase} at registration and reloads after takeover`, async () => {
+    const { root } = voiceRoot();
+    const field = emptyComposer();
+    const worker = serviceWorker.worker;
+    if (phase !== "installing") worker.install();
+    Object.assign(serviceWorker.registration, {
+      active: new FakeServiceWorker(),
+      ...(phase === "waiting" ? { installing: null, waiting: worker } : {}),
+    });
+    const { reloads } = await mountGuard(root, null);
+    if (phase === "installing") worker.install();
+    expect(readiness(false)).toBe("UPDATE_IDLE");
+    expect(readiness(true)).toBe("SKIP_WAITING");
+    field.value = "Twenty trees for the raft";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(readiness(true)).toBe("UPDATE_BUSY");
+    act(() => serviceWorker.takeControl());
+    expect(reloads()).toBe(0);
+    act(() => {
+      field.value = "";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(reloads()).toBe(1);
+  });

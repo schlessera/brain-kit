@@ -139,12 +139,19 @@ bun scripts/ci-timings.ts record --event tmp/work-event.json --out tmp/ci-timing
 The command supplies version, UUID, current timestamp and repository. Explicit
 ID/time permit attributed historical observations. Optional `orchestrator` IDs
 use the same opaque syntax as worker/task IDs. `preempted` records a preemption
-without claiming a pass or failure; it requires worker/task IDs. Explicit
+without claiming a pass or failure. It requires worker/task IDs. Each published
+preemption ID counts once in the half-open analysis window, independently
+of work and wait boundaries. `parallelism.preemptions` and the report’s
+`localContention.preemptions` give a lower bound. Without an observation
+they remain unknown. Published events cannot establish host ledger coverage.
+Completed waits contribute their full duration in the window containing the
+finish. Worker concurrency includes the part of each interval in the window. Explicit
 [publication](ci-timings.md#publish-local-coordination-events) appends these
 local events to the durable measurement ref. IDs cannot be overwritten
 with different content. Pairs are `work-started`/`work-finished` and
 `wait-started`/`wait-finished`; waits require `reason` set to `reservation`,
-`ci`, `review`, `conflict` or `other`. Each pair shares worker/task/reason.
+`ci`, `review`, `conflict` or `other`. Work and preemptions may carry a
+`reason` from the same list; no other kind has one. Each pair shares worker/task/reason.
 Host admission records each wait for a heavy local slot as a pair with reason
 `other` and task `admission-<slot>` ([host admission](testing.md#host-admission-for-heavy-local-commands)).
 Unmatched records remain unknown; overlapping tasks on one worker do not create
@@ -155,7 +162,8 @@ preserve every worker's archive, including unsuccessful/unmerged work.
 
 `failure-classified` requires run, attempt, classification (`product`, `test`,
 `infrastructure`, `stale-candidate`, `intentional-feedback`) and public repository
-evidence. `incident`/`revert` require affected `pr` and evidence; `relatedPR` can
+evidence: an issue, pull request, comment, review, run, attempt or job link
+without other suffixes. `incident`/`revert` require affected `pr` and evidence; `relatedPR` can
 name a repair/revert. `expedited-fix` requires the fix `pr`, the failing main
 `run` and evidence (the head fix probe run); `integrate.ts --fixes-main-run`
 records it after an expedited squash

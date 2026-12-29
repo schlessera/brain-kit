@@ -78,9 +78,17 @@ export async function ordinaryMainCandidate(
   };
 }
 
-/** The live PR as an ordinary candidate against main's current tip; anything else is refused. */
-export async function exactMainCandidate(ctx: GateContext, pr: number): Promise<Candidate> {
+/**
+ * The live PR as an ordinary candidate against main's current tip; anything else is refused.
+ * `check` sees the candidate before a stale base refuses it, so a moved head is named first.
+ */
+export async function exactMainCandidate(
+  ctx: GateContext,
+  pr: number,
+  check: (candidate: Candidate) => void = () => {},
+): Promise<Candidate> {
   const { candidate, staleBase } = await ordinaryMainCandidate(ctx, pr);
+  check(candidate);
   if (staleBase)
     throw new Error(
       "An open ordinary exact-main candidate is required; refresh stale or unsupported native candidates",

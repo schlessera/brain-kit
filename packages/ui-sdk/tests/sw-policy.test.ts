@@ -57,7 +57,7 @@ describe("registerDefaultRoutes", () => {
     };
     const scope: ServiceWorkerPolicyScope = {
       caches,
-      clients: { claim: async () => {} },
+      clients: { claim: async () => {}, matchAll: async () => [] },
       fetch: async () => new Response("network"),
       skipWaiting: async () => {},
       addEventListener: () => {},
@@ -131,7 +131,7 @@ describe("registerDefaultRoutes", () => {
           has: async () => false,
           open: async () => emptyCache(),
         },
-        clients: { claim: async () => {} },
+        clients: { claim: async () => {}, matchAll: async () => [] },
         fetch: async () => new Response("network"),
         skipWaiting: async () => {},
         addEventListener: () => {},
@@ -181,7 +181,7 @@ describe("registerDefaultRoutes", () => {
           return cache;
         },
       },
-      clients: { claim: async () => {} },
+      clients: { claim: async () => {}, matchAll: async () => [] },
       fetch: async () => {
         calls.push("network");
         throw new Error("offline");
@@ -252,7 +252,7 @@ describe("registerDefaultRoutes", () => {
         has: async () => false,
         open: async () => cache,
       },
-      clients: { claim: async () => {} },
+      clients: { claim: async () => {}, matchAll: async () => [] },
       fetch: async () => {
         opts.calls.push("network");
         return opts.network();
@@ -404,4 +404,85 @@ describe("purgeLegacyApiCaches", () => {
 
     expect(deletedIndexes).toEqual(["api-cache"]);
   });
+});
+
+test("every open app tab must attest twice before one handover", async () => {
+  let listener!: (event: {
+    data: { type: string; changed?: boolean };
+    waitUntil(work: Promise<unknown>): void;
+  }) => void;
+  let skips = 0;
+  let state: "busy" | "silent" | "change" | "new" | "idle" | "revoke" = "busy";
+  let added = false;
+  const attempt = (changed = false, type = "CHECK_UPDATE") => {
+    let pending: Promise<unknown> | undefined;
+    listener({
+      data: { type, changed },
+      waitUntil: (work) => {
+        pending = work;
+      },
+    });
+    return pending;
+  };
+  const tab = (id: string) => ({
+    id,
+    postMessage(message: unknown, ports: Transferable[]) {
+      const confirm = (message as { confirm: boolean }).confirm;
+      const port = ports[0] as MessagePort;
+      if (id === "second") {
+        if (state === "silent") return;
+        if (state === "new" && confirm) added = true;
+        if (state === "revoke" && confirm) void attempt(true);
+        if (state === "busy" || (state === "change" && confirm)) {
+          port.postMessage({ type: "UPDATE_BUSY" });
+          return;
+        }
+      }
+      const vote = { type: confirm ? "SKIP_WAITING" : "UPDATE_IDLE" };
+      port.postMessage(vote);
+      port.postMessage(vote);
+    },
+  });
+  const scope: ServiceWorkerPolicyScope = {
+    clients: {
+      claim: async () => {},
+      matchAll: async (options) => {
+        expect(options).toEqual({ type: "window", includeUncontrolled: true });
+        return [tab("first"), tab("second"), ...(added ? [tab("new")] : [])];
+      },
+    },
+    caches: { delete: async () => false, has: async () => false, open: async () => emptyCache() },
+    fetch: async () => new Response(),
+    skipWaiting: async () => {
+      skips++;
+    },
+    addEventListener(type, fn) {
+      if (type === "message") listener = fn as typeof listener;
+    },
+  };
+  registerDefaultRoutes({
+    scope,
+    manifest: [],
+    registerRoute: () => {},
+    precacheAndRoute: () => {},
+    cleanupOutdatedCaches: () => {},
+    createHandlerBoundToURL: () => async () => new Response(),
+    CacheFirst: class {},
+    NetworkOnly: class {},
+    ExpirationPlugin: class {},
+    CacheExpiration: class {
+      async delete() {}
+    },
+  });
+  await attempt(false, "SKIP_WAITING");
+  expect(skips).toBe(0);
+  for (const mode of ["busy", "silent", "change", "new", "revoke"] as const) {
+    state = mode;
+    await attempt();
+    expect(skips, mode).toBe(0);
+  }
+  state = "idle";
+  await Promise.all([attempt(), attempt()]);
+  await attempt();
+  expect(skips).toBe(1);
 });

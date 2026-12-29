@@ -1,6 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -56,6 +64,12 @@ function fixture() {
     "packages/ithaca/tests/ship.test.ts",
     'import { test } from "bun:test";\nimport { oars } from "../src/oars";\nimport { sails } from "../src/sails";\ntest("ship", () => { void oars; void sails; });\n',
   );
+  write("packages/sparta/package.json", JSON.stringify({ name: "@schlessera/brain-sparta" }));
+  write("packages/sparta/src/wood.ts", "export const wood=1;\n");
+  write(
+    "tests/bridge.test.ts",
+    'import { oars } from "../packages/ithaca/src/oars"; import { wood } from "../packages/sparta/src/wood"; console.log(oars, wood);\n',
+  );
   write("docs/voyage.md", "# Voyage\n");
   run(seed, "add", "-A");
   run(seed, "commit", "-qm", "main");
@@ -77,6 +91,7 @@ function fixture() {
     rowers: branch(101, { "packages/ithaca/src/oars.ts": "export const oars = 24;\n" }),
     suitors: branch(102, { "packages/ithaca/src/oars.ts": "export const oars = 108;\n" }),
     chart: branch(103, { "docs/sea-chart.md": "# Sea chart\n" }),
+    wood: branch(106, { "packages/sparta/src/wood.ts": "export const wood=2;\n" }),
     sails: branch(104, { "packages/ithaca/src/sails.ts": "export const sails = 2;\n" }),
   };
   run(dir, "init", "-q", "--bare", "-b", "main", origin);
@@ -273,4 +288,119 @@ test("arguments", () => {
     ["--merge"],
   ])
     expect(() => parseArgs(bad)).toThrow("Usage");
+});
+
+test("hourly collision evidence keeps graph and head identities, including repeated pairs", async () => {
+  const { captureCollisions, validCapture } = await import("../ci-observations");
+  const { root, prs } = fixture();
+  const calls: string[] = [];
+  const api = {
+    async json(path: string) {
+      calls.push(path);
+      return [prs.rowers, prs.suitors, prs.sails].map((p) => ({
+        number: p.number,
+        base: { sha: p.base },
+        head: { sha: p.head },
+      }));
+    },
+    async log() {
+      throw new Error("no logs");
+    },
+  };
+  const c = await captureCollisions(
+    api,
+    "odysseus/chronicle",
+    root,
+    "hour-one",
+    "2026-07-12T10:00:00Z",
+  );
+  expect(calls).toEqual(["pulls?state=open&per_page=21"]);
+  expect(c).toMatchObject({ graph: prs.rowers.base, problem: null, id: "hour-one" });
+  expect(c.heads[0]).toEqual({ number: 101, head: prs.rowers.head, base: prs.rowers.base });
+  expect(c.pairs).toContainEqual({ left: 101, right: 102, kind: "textual" });
+  expect(c.pairs).toContainEqual({ left: 101, right: 104, kind: "closure" });
+  expect(JSON.stringify(c)).not.toContain("oars.ts");
+  expect(validCapture(c), "PRODUCED_CAPTURE_IS_ARCHIVABLE").toBe(true);
+});
+
+test("clean no-install collection measures closures and leaves unwitnessed comparisons unknown", async () => {
+  const { validCapture } = await import("../ci-observations");
+  const { root, prs } = fixture();
+  const dir = join(dirname(root), "clean");
+  cpSync(join(import.meta.dir, ".."), join(dir, "scripts"), {
+    recursive: true,
+    filter: (path) => !path.endsWith("/tests") && !path.includes("node_modules"),
+  });
+  const capture = (open: OpenPr[], env: Record<string, string> = {}) => {
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-install",
+        "-e",
+        `
+      import {captureCollisions} from "./scripts/ci-observations.ts";
+      const {open,root}=await Bun.stdin.json();
+      const api={json: async()=>open.map(p=>({number:p.number,base:{sha:p.base},head:{sha:p.head}}))};
+      console.log(JSON.stringify(await captureCollisions(api, "odysseus/chronicle", root, "hour", "2026-07-12T10:00:00Z")));
+    `,
+      ],
+      {
+        cwd: dir,
+        stdin: Buffer.from(JSON.stringify({ root, open })),
+        env: { ...process.env, NODE_PATH: "", ...env },
+      },
+    );
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const row = JSON.parse(child.stdout.toString());
+    expect(validCapture(row), "PRODUCED_CAPTURE_IS_ARCHIVABLE").toBe(true);
+    return row;
+  };
+  const before = state(root);
+  expect(capture([])).toMatchObject({ problem: null, pairs: [] });
+  expect(capture([prs.rowers])).toMatchObject({ problem: null, pairs: [] });
+  const observed = capture([prs.rowers, prs.suitors, prs.sails]);
+  expect(observed.problem).toBeNull();
+  expect(observed.pairs).toEqual([
+    { left: 101, right: 102, kind: "textual" },
+    { left: 101, right: 104, kind: "closure" },
+    { left: 102, right: 104, kind: "closure" },
+  ]);
+  expect(capture([prs.rowers, prs.wood])).toMatchObject({
+    problem: null,
+    comparison: "limited",
+    pairs: [{ left: 101, right: 106, kind: "closure" }],
+  });
+  // This graph never proves two closures disjoint. That is its known limit, not
+  // a failed acquisition. The pair itself stays unknown.
+  const unwitnessed = capture([prs.rowers, prs.chart]);
+  expect(unwitnessed.pairs).toEqual([{ left: 101, right: 103, kind: "unknown" }]);
+  expect(unwitnessed, "EXPECTED_LIMIT_IS_NOT_A_FAILURE").toMatchObject({
+    comparison: "limited",
+    problem: null,
+  });
+  // A missing object, or a trial merge that cannot run, is a real failure on the same graph.
+  const absent = { ...prs.chart, head: "f".repeat(40) };
+  expect(capture([prs.rowers, absent]), "MISSING_OBJECT").toMatchObject({
+    comparison: "limited",
+    problem: "comparison",
+    pairs: [{ left: 101, right: 103, kind: "unknown" }],
+  });
+  const stubs = join(dirname(root), "git-without-merge");
+  mkdirSync(stubs);
+  writeFileSync(
+    join(stubs, "git"),
+    `#!/bin/sh\ncase " $* " in *" merge-tree "*) exit 128;; esac\nexec ${Bun.which("git")} "$@"\n`,
+    { mode: 0o755 },
+  );
+  expect(
+    capture([prs.rowers, prs.chart], { PATH: `${stubs}:${process.env.PATH}` }),
+    "FAILED_TRIAL_MERGE",
+  ).toMatchObject({ comparison: "limited", problem: "comparison" });
+  // The 20-PR sample limit never hides a failure inside the sample.
+  const many = Array.from({ length: 21 }, (_, i) => ({ ...prs.chart, number: 200 + i }));
+  expect(capture(many).problem).toBe("truncated");
+  expect(capture([{ ...absent, number: 199 }, ...many]).problem, "FAILURE_BEFORE_LIMIT").toBe(
+    "comparison",
+  );
+  expect(state(root)).toEqual(before);
 });

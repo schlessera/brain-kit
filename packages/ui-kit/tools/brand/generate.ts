@@ -36,6 +36,7 @@ export const RASTER_SOURCES: Record<
   // is the fallback for clients that do not take an SVG favicon.
   "favicon.ico": { master: "favicon.svg", widths: [16, 32, 48] },
   "apple-touch-icon.png": { master: "apple-touch-icon.svg", widths: [180] },
+  "badge-96.png": { master: "mark-mono-dark.svg", widths: [96] },
   "icon-192.png": { master: "icon-512.svg", widths: [192] },
   "icon-512.png": { master: "icon-512.svg", widths: [512] },
   "icon-maskable-512.png": { master: "maskable-512.svg", widths: [512] },

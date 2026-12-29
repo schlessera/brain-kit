@@ -1,3 +1,4 @@
+import { visibleTimeout } from "../../lib/visible-timeout.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
@@ -394,9 +395,9 @@ export function GoogleSection({
       return;
     }
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopTimer: (() => void) | undefined;
     const next = () => {
-      timer = setTimeout(
+      stopTimer = visibleTimeout(
         async () => {
           if (stopped) return;
           // The visit as it is now: a read for an owner that changed meanwhile is dropped by `load`.
@@ -410,7 +411,7 @@ export function GoogleSection({
     next();
     return () => {
       stopped = true;
-      clearTimeout(timer);
+      stopTimer?.();
     };
   }, [foreignCheck, load]);
 

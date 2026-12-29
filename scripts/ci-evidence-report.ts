@@ -31,6 +31,8 @@ import {
   type ReportInputs,
   type TimingSnapshot,
 } from "./ci-timings";
+import { currentAudits } from "./ci-observations";
+import type { ArchiveKind, RefusedRow } from "./ci-archive";
 import { resolveRepository } from "./lib/gh";
 
 const EVIDENCE_REPORT_VERSION = 1;
@@ -130,6 +132,67 @@ function collectionHours(
   return { expected, covered: expected - missing.length, missing, partialOnly };
 }
 
+/**
+ * What the collectors' hourly observations still lack. Each collection re-reads
+ * a two-day window, so one gap repeats in up to 48 manifests: it counts once, at
+ * its first observation in the window, and not at all once any archived evidence
+ * closes it. What closes it depends on what was lost.
+ */
+function observationFailures(
+  collections: any[],
+  events: WorkEvent[],
+  inWindow: (at: unknown) => boolean,
+) {
+  const first = new Map<string, any[]>();
+  for (const c of collections
+    .filter((c) => inWindow(c.collectedAt))
+    .sort((a, b) => Date.parse(a.collectedAt) - Date.parse(b.collectedAt)))
+    for (const reason of new Set<string>(c.observationProblems ?? []))
+      first.set(reason, [...(first.get(reason) ?? []), c]);
+  const observed = new Set(
+    events.flatMap((e) =>
+      e.kind === "merge" && !["requested", "inventory"].includes(e.merge!.phase)
+        ? [e.merge!.request]
+        : [],
+    ),
+  );
+  const unlisted = "merge workflow inventory unavailable";
+  const closed = (reason: string, lost: any[]) => {
+    // An attempt's own markers, or the inventory that proves it had none.
+    const request = /^(merge-\d+-\d+) evidence unavailable$/.exec(reason)?.[1];
+    if (request) return observed.has(request);
+    // Only a finished collection that asked for observations attests anything.
+    const healthy = collections.filter(
+      (c) =>
+        ["completed", "partial"].includes(c.status) &&
+        Array.isArray(c.observationProblems) &&
+        !c.observationProblems.includes(reason),
+    );
+    // Audits are read whole every time, so the newest read decides.
+    if (/escape audit/.test(reason))
+      return healthy.some((c) => Date.parse(c.collectedAt) > Date.parse(lost.at(-1)!.collectedAt));
+    // A dispatch listing covers only its own creation window.
+    const covered = mergeIntervals(
+      healthy
+        .filter(
+          (c) => stamp(c.since) && stamp(c.until) && !c.observationProblems.includes(unlisted),
+        )
+        .map((c) => ({ start: Date.parse(c.since), end: Date.parse(c.until) })),
+    );
+    return lost.every((c) =>
+      covered.some((i) => i.start <= Date.parse(c.since) && i.end >= Date.parse(c.until)),
+    );
+  };
+  return [...first]
+    .filter(([reason, lost]) => !closed(reason, lost))
+    .map(([reason, lost]) => ({
+      source: "observations",
+      at: lost[0]!.collectedAt as string,
+      reason,
+      expired: false,
+    }));
+}
+
 interface Loaded {
   snapshots: TimingSnapshot[];
   collections: any[];
@@ -138,6 +201,8 @@ interface Loaded {
   redMain: RedMainArchive[];
   coordinator: CoordinatorObservation[];
   leases: ReturnType<typeof reservationCoverage>;
+  /** Archived records the reader left out of every list above. */
+  refused: RefusedRow[];
   fullRun: { runnerSeconds: number | null; elapsedSeconds: number | null; samples: number };
 }
 
@@ -168,12 +233,65 @@ function incidentsIn(
   return redMain.incidents.filter((i) => i.opened < until && (!i.cleared || i.cleared.at >= since));
 }
 
+/** Refused records of one kind whose time lies in a range, or is unknown. */
+const refusedIn = (refused: RefusedRow[], kind: ArchiveKind, from: number, to = Infinity) =>
+  refused.filter(
+    (r) =>
+      r.kind === kind && (r.at === null || (Date.parse(r.at) >= from && Date.parse(r.at) < to)),
+  ).length;
+/** Each collection re-reads two days, and a delivery's main run starts within minutes. */
+const REREAD = 2 * DAY;
+
+/**
+ * How many refused records could change first-main green for these deliveries.
+ * A refused pull matters only while a squash on main has no archived delivery,
+ * and a refused run only while a delivery's first main outcome is unknown. So a
+ * bad record that a good copy replaces stops mattering, whatever its age.
+ */
+function refusedDeliveries(
+  data: Loaded,
+  window: { since: string; until: string },
+  epochStart: string | null,
+  unknownOutcome: boolean,
+  source: EpochSource,
+) {
+  const since = Date.parse(window.since),
+    until = Date.parse(window.until),
+    from = Math.max(since, epochStart ? Date.parse(epochStart) : since);
+  const squashes = new Set(data.pulls.map((p) => p.merge));
+  const unmatched =
+    "error" in source ||
+    source.history.some(
+      (c) => Date.parse(c.at) >= from && Date.parse(c.at) < until && !squashes.has(c.sha),
+    );
+  return (
+    (unmatched ? refusedIn(data.refused, "pull", -Infinity, until) : 0) +
+    (unknownOutcome ? refusedIn(data.refused, "run", since - REREAD, until + REREAD) : 0)
+  );
+}
+
+/**
+ * How many refused records could hide or change a red-main incident open in the
+ * window. One from inside it counts like a failed acquisition. One from outside
+ * counts unless accepted histories read the whole window without a break.
+ */
+function refusedHistories(data: Loaded, since: number, until: number) {
+  const inside = refusedIn(data.refused, "red-main", since, until);
+  const read = mergeIntervals(
+    data.redMain
+      .filter((a) => a.error === undefined)
+      .map((a) => ({ start: Date.parse(a.since), end: Date.parse(a.collectedAt) })),
+  ).some((i) => i.start <= since && i.end >= until);
+  return read ? inside : refusedIn(data.refused, "red-main", -Infinity);
+}
+
 /**
  * The #2934 Phase B gate over the trailing seven days ending at `until`: one
  * proof-policy epoch for all seven, first-main green at or above 80% of known
  * outcomes, and every red-main incident open in those days attributed. An
  * incident is attributed when a `failure-classified` event records its opening
- * run. Missing evidence makes a condition unknown, and unknown is not met.
+ * run. Missing evidence makes a condition unknown, and unknown is not met. A
+ * refused archive record is missing evidence for each condition it could change.
  */
 function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | undefined): GateResult {
   const window = { since: iso(Date.parse(until) - GATE.days * DAY), until };
@@ -208,6 +326,16 @@ function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | unde
 
   const green = current?.firstMainGreen ?? percentage(0, 0),
     hours = collectionHours(data.collections, window);
+  const lost =
+    current && epochSource
+      ? refusedDeliveries(
+          data,
+          window,
+          current.since,
+          throughput.prs.some((p) => p.epoch === current.id && p.firstMainOutcome === "unknown"),
+          epochSource,
+        )
+      : 0;
   const firstMainGreen: GateResult["conditions"]["firstMainGreen"] = {
     ...green,
     status: "unknown",
@@ -216,6 +344,8 @@ function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | unde
   if (!current) firstMainGreen.reason = "no current epoch";
   else if (hours.missing.length)
     firstMainGreen.reason = `${hours.missing.length} collection hours are missing, so deliveries may be uncounted`;
+  else if (lost)
+    firstMainGreen.reason = `${lost} refused archive records may hold a delivery or its first main run`;
   else if (!green.denominator) firstMainGreen.reason = "no known first-main outcome in the epoch";
   else
     Object.assign(firstMainGreen, {
@@ -245,7 +375,17 @@ function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | unde
     incidents: open,
     unattributed,
   };
-  if (!scopes.some((a) => a.error === undefined))
+  const histories = refusedHistories(data, since, end);
+  // A classification can only attribute an incident, so losing one matters only while one is missing.
+  const firstOpened = Math.min(
+    ...(red?.incidents ?? []).filter((i) => unattributed.includes(i.run)).map((i) => i.opened),
+  );
+  const classifications = refusedIn(data.refused, "event", firstOpened);
+  if (histories)
+    incidentsAttributed.reason = `${histories} refused red-main records may hold or change an incident`;
+  else if (unattributed.length && classifications)
+    incidentsAttributed.reason = `${unattributed.length} of ${open.length} red-main incidents have no accepted failure classification, and ${classifications} refused event records may hold one`;
+  else if (!scopes.some((a) => a.error === undefined))
     incidentsAttributed.reason = "no red-main history was collected in the window";
   else if (scopes.some((a) => a.error !== undefined))
     incidentsAttributed.reason = `${scopes.filter((a) => a.error !== undefined).length} red-main acquisitions failed in the window`;
@@ -277,7 +417,11 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
   if (!Number.isFinite(now)) throw new Error("Invalid report generation time");
   const all = deduplicate(inputs.snapshots),
     op = inputs.operational,
-    leases = reservationCoverage(op.reservations);
+    refused = inputs.refused ?? [],
+    leases = reservationCoverage(
+      op.reservations,
+      refused.filter((r) => refusedIn([r], "reservations", since - REREAD, until + REREAD)),
+    );
   const collections = [
     ...new Map(inputs.collections.map((c) => [c.id ?? JSON.stringify(c), c])).values(),
   ];
@@ -290,6 +434,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
     redMain: op.redMain,
     coordinator: op.coordinator,
     leases,
+    refused,
     fullRun: {
       runnerSeconds: baseline.runnerSeconds.median,
       elapsedSeconds: baseline.elapsedSeconds.median,
@@ -401,7 +546,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
   // Runner-slot wait and local contention, over what the window itself observed.
   const windowSnapshots = all.filter((s) => inWindow(s.run.createdAt));
   const wait = windowSnapshots.length ? summarize(windowSnapshots).runnerSlotWait : null;
-  const contention = op.events.filter((e) => /^(work|wait)-/.test(e.kind) && inWindow(e.at));
+  const { localEvents, preemptions } = throughput.parallelism;
 
   // Coverage: missing hours, expired sources, failed acquisitions and unknowns.
   const hours = collectionHours(collections, window);
@@ -476,14 +621,88 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       expired: expired(Date.parse(c.createdAt)),
     });
 
+  const captures = (op.captures ?? []).filter((c) => inWindow(c.at));
+  const pairs = captures.flatMap((capture) => capture.pairs);
+  const byKind = { textual: 0, path: 0, closure: 0, unknown: 0 };
+  for (const pair of pairs) byKind[pair.kind]++;
+  const partial = captures.filter((c) => c.problem).length;
+  // A sample cut at its fixed size is partial by design, not a failed acquisition.
+  for (const c of captures)
+    if (c.problem && c.problem !== "truncated")
+      failed.push({
+        source: `collision capture ${c.id}`,
+        at: c.at,
+        reason: c.problem,
+        expired: false,
+      });
+  failed.push(...observationFailures(collections, op.events, inWindow));
+  const audited = currentAudits(op.escapes ?? []);
+  const escapes = throughput.prs.flatMap((p) => {
+    if (p.firstMainOutcome !== "failure" || !p.firstMain) return [];
+    const { run, attempt } = p.firstMain;
+    const matches = audited.filter((a) => a.run === run && a.attempt === attempt);
+    const row = matches[0];
+    // A refused row may be the newest revision of this audit, or contradict it.
+    const revised = refused.some(
+      (r) => r.kind === "escape" && (r.run === undefined || r.run === run),
+    );
+    return [
+      row && !revised && matches.every((a) => a.escape === row.escape)
+        ? row
+        : {
+            run,
+            attempt,
+            escape: "unknown",
+            unknown: revised ? "refused audit" : row ? "conflicting audits" : "no matching audit",
+            evidence: null,
+          },
+    ];
+  });
   const unknowns: { field: string; reason: string }[] = [
-    { field: "escapeClasses", reason: "no archived escape-class source; acquisition is #4043" },
-    {
-      field: "reservationDemand",
-      reason:
-        "reservation requests and reconfirmation reasons are not archived; acquisition is #4044",
-    },
+    ...(!audited.length || escapes.some((e) => e.escape === "unknown")
+      ? [
+          {
+            field: "escapeClasses",
+            reason: "first-main failures without conclusive audited attribution stay unknown",
+          },
+        ]
+      : []),
+    ...(!captures.length || partial || byKind.unknown
+      ? [
+          {
+            field: "collisions",
+            reason: !captures.length
+              ? "no collision capture in the window"
+              : `${partial} partial or failed captures, ${byKind.unknown} unknown comparisons`,
+          },
+        ]
+      : []),
+    ...(!throughput.mergeDemand ||
+    throughput.mergeDemand.some(
+      (m) =>
+        !m.requestedAt ||
+        (m.outcome !== "never-admitted" &&
+          (!m.admittedAt || m.outcome === "unknown" || !m.candidateHead)),
+    )
+      ? [
+          {
+            field: "mergeDemand",
+            reason: "missing dispatch, admission, candidate or outcome evidence stays unknown",
+          },
+        ]
+      : []),
   ];
+  if (throughput.mergeDemand?.some((m) => m.confirmation === "unknown"))
+    unknowns.push({
+      field: "reconfirmation",
+      reason:
+        "a fresh confirmation lacks an observed reason or sufficient prior candidate evidence",
+    });
+  if (refused.length)
+    unknowns.push({
+      field: "refusedRecords",
+      reason: `${refused.length} archived records do not fit their schema and are left out of every count`,
+    });
   if (!red) unknowns.push({ field: "redMain", reason: "no red-main history in the archive" });
   if (!throughput.epochs || throughput.epochs.status !== "derived")
     unknowns.push({
@@ -495,10 +714,10 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       field: "firstMainOutcomes",
       reason: `${throughput.coverage.firstMainUnknown} merged PRs have no known first-main outcome`,
     });
-  if (!contention.length)
+  if (!localEvents)
     unknowns.push({
       field: "localContention",
-      reason: "no work or wait events were published in the window",
+      reason: "no work, wait or preemption events were published in the window",
     });
   if (!wait)
     unknowns.push({
@@ -596,11 +815,21 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
           .map((k) => [k, classifications.filter((e) => e.classification === k).length]),
       ),
     },
-    escapeClasses: null,
-    runnerSlotWait: wait,
-    localContention: contention.length
+    escapeClasses: audited.length || escapes.length ? escapes : null,
+    collisions: captures.length
       ? {
-          events: contention.length,
+          captures: captures.length,
+          partial,
+          pairs: pairs.length,
+          byKind,
+        }
+      : null,
+    mergeDemand: throughput.mergeDemand,
+    runnerSlotWait: wait,
+    localContention: localEvents
+      ? {
+          events: localEvents,
+          preemptions,
           recordedWorkers: throughput.coverage.recordedWorkers,
           completedWorkIntervals: throughput.parallelism.completedWorkIntervals,
           waits: throughput.parallelism.waits,
@@ -609,7 +838,11 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       : null,
     activity,
     coverage: {
-      complete: hours.missing.length === 0 && failed.length === 0 && missingAttempts.length === 0,
+      complete:
+        hours.missing.length === 0 &&
+        failed.length === 0 &&
+        missingAttempts.length === 0 &&
+        refused.length === 0,
       collectionHours: hours,
       expiredSources: {
         hours: hours.missing.filter((h) => expired(Date.parse(h) + HOUR)),
@@ -618,6 +851,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       },
       failedAcquisitions: failed,
       missingAttempts,
+      refusedRecords: refused.map(({ kind, at, reason }) => ({ kind, at, reason })),
       unknowns,
     },
     /** The weekly report also carries the full throughput summary it was computed from. */
@@ -680,7 +914,7 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     ...(c.complete
       ? []
       : [
-          `- **Coverage is incomplete**: ${c.collectionHours.missing.length} missing collection hours, ${c.failedAcquisitions.length} failed acquisitions, ${c.missingAttempts.length} missing run attempts. Counts below are lower bounds.`,
+          `- **Coverage is incomplete**: ${c.collectionHours.missing.length} missing collection hours, ${c.failedAcquisitions.length} failed acquisitions, ${c.missingAttempts.length} missing run attempts, ${c.refusedRecords.length} refused archive records. Counts below are lower bounds.`,
         ]),
     `- Phase B gate: **${g.status}**${g.failing.length ? ` (failing: ${g.failing.join(", ")})` : ""}${r.triggers.gateChanged ? `, changed from ${r.triggers.gateChanged.from}` : ""}.`,
     `- Merged PRs: ${t.mergedInWindow}; first-main green ${pct(t.firstPassGreen)}; first-pass greens/day ${t.firstPassGreenPerDay.toFixed(2)}.`,
@@ -769,7 +1003,27 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     "",
     "## Escape classes",
     "",
-    "Unknown: no archived escape-class source yet (#4043).",
+    ...(r.escapeClasses?.length
+      ? r.escapeClasses.map(
+          (e) =>
+            `- Run ${e.run}, attempt ${e.attempt} — ${e.evidence ? `[${e.escape}](${e.evidence})` : e.escape}${e.unknown ? ` (${e.unknown})` : ""}`,
+        )
+      : ["No audited failures observed. Unobserved attribution is unknown."]),
+    "",
+    "## Collision observations",
+    "",
+    r.collisions
+      ? `${r.collisions.captures} captures, ${r.collisions.partial} partial or failed, ${r.collisions.pairs} pair observations including repeats. ${r.collisions.byKind.textual} textual, ${r.collisions.byKind.path} path, ${r.collisions.byKind.closure} closure, ${r.collisions.byKind.unknown} unknown.`
+      : "Unknown. No captures in this window.",
+    "",
+    "## Merge demand",
+    "",
+    ...(r.mergeDemand
+      ? r.mergeDemand.map(
+          (m) =>
+            `- ${m.request} (${m.dryRun ? "dry run" : "merge"}, PR #${m.pr}) — ${m.outcome}, dispatch head/base ${m.head ?? "unknown"}/${m.base ?? "unknown"}, candidate head/base ${m.candidateHead ?? "unknown"}/${m.candidateBase ?? "unknown"}, dispatch to admission ${m.waitSeconds === null ? "unknown" : m.waitSeconds + " s"}, confirmation reason ${m.confirmation ?? "unobserved"}.`,
+        )
+      : ["Unknown. No merge events observed."]),
     "",
     "## Runner-slot wait",
     "",
@@ -791,13 +1045,14 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     "",
     ...(r.localContention
       ? [
-          `Events ${r.localContention.events}; workers ${r.localContention.recordedWorkers}; completed work intervals ${r.localContention.completedWorkIntervals}; unmatched ${r.localContention.unmatchedEvents}.`,
+          `Published events ${r.localContention.events}, workers with completed intervals ${r.localContention.recordedWorkers}, completed work intervals ${r.localContention.completedWorkIntervals}, unmatched boundaries ${r.localContention.unmatchedEvents}.`,
+          `Published preemptions ${r.localContention.preemptions ?? "unknown"}. Publication is optional and its coverage is unknown.`,
           ...Object.entries(r.localContention.waits).map(
             ([k, v]) =>
               `- wait ${k}: n=${v.n}, median ${minutes(v.median)} min, p90 ${minutes(v.p90)} min`,
           ),
         ]
-      : ["Unknown: no work or wait events were published in the window."]),
+      : ["Unknown: no work, wait or preemption events were published in the window."]),
     "",
     "## Activity by day",
     "",
@@ -830,6 +1085,14 @@ export function evidenceMarkdown(r: EvidenceReport): string {
       : []),
     "",
     `Missing run attempts: ${c.missingAttempts.length}.`,
+    "",
+    `Refused archive records: ${c.refusedRecords.length}.`,
+    ...c.refusedRecords
+      .slice(0, 20)
+      .map((f) => `- ${f.kind} at ${f.at ?? "an unknown time"}: ${cell(f.reason)}`),
+    ...(c.refusedRecords.length > 20
+      ? [`- ${c.refusedRecords.length - 20} more in the JSON report`]
+      : []),
     "",
     "Unknown:",
     ...c.unknowns.map((u) => `- ${u.field}: ${u.reason}`),

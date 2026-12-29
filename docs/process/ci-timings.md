@@ -43,6 +43,11 @@ listed in `summary.json`. Discovery uses a fixed upper bound 15 minutes in the
 past unless `--until` is explicit, to avoid paging a changing creation window.
 A workflow's discovery failure is recorded in the manifest; other workflows
 and the report still run. Non-budget acquisition failures exit nonzero.
+The collector prints the reasons, including up to 20 snapshot problems with
+run and attempt IDs. A completed `failure` or `startup_failure` with a verified
+empty jobs response (`total_count: 0`) has `noJobs: true` and contributes to
+`coverage.noJobAttempts`. The workflow still failed. Missing inventories and
+other non-cancelled completed attempts with no jobs remain collection errors.
 Preserve the command exit status with its outputs.
 
 The output directory contains normalized `run-<id>-attempt-<n>.json` snapshots,
@@ -112,11 +117,13 @@ Only while main was red does each new coordinator attempt cost two calls (jobs
 and its log), plus one discovery call per 100 coordinator runs in each red
 interval.
 
-For example, a warm run with two discovery pages, one PR-index page, 20 new
-attempts, and five changed merged PRs costs **42 calls**: `1 + 3 + 2 + 1 + 20 +
-15`. This is an explicit workload estimate, not a traffic guarantee. The
-offline CLI saturation control measures **200 calls** as the worst case per
-invocation; the quota probe is free of primary-quota consumption, so at most
+For example, a warm scheduled run with two discovery pages, one PR-index
+page, 20 new attempts, five changed merged PRs and one new completed merge
+job costs **48 calls**. The quota probe, collision sample, two audits, seed,
+merge listing, merge jobs inventory and log take ten calls. Discovery, the PR
+index, attempts and enrichment take `2 + 1 + 20 + 15` more. Actual demand varies.
+The offline CLI saturation control measures **200 calls** as the worst case
+per invocation. The quota probe consumes no primary quota, so at most
 199 charged API requests are admitted. A separate control starts at 503
 remaining and measures four total calls, stopping with 500 remaining. Concurrent
 CI can reduce the observed allowance further; the reserve is not a lock on
@@ -165,6 +172,115 @@ occupancy. Mixed repositories and conflicting identities are refused.
 Measurement files are ignored local artifacts under `tmp/`; do not commit raw
 GitHub payloads or full logs.
 
+## Collision and escape evidence
+
+The hourly `collect --observations` option uses the same request budget as
+run collection. One open-PR page bounds comparison to 20 heads. The collector
+fetches missing Git objects without checking out candidate code. It retains
+the graph commit, head and base SHAs and collision kinds, discarding paths
+and diagnostics. With no pair there is no graph work. With workspace
+dependencies the command uses the CI selection graph. On the clean hourly
+checkout, Bun scans relative imports from runnable tests and the collector
+shares CI's manifest dependency and reverse-owner walks. This limited graph
+can establish overlap. A comparison without a positive witness remains
+unknown because it may depend on indirect or package imports. That known limit
+is not a capture problem. A missing object, a failed trial merge or an
+unavailable graph is, and takes precedence over `truncated`. The limited graph cannot
+change proof selection. The report counts textual, path, closure and unknown
+pairs separately, including repeats across capture IDs. Each collection ID
+identifies one snapshot, including failed acquisitions.
+
+Two more reads on the project repository load the
+[49-attempt audit](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-6574310830)
+and the [25-attempt extension](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-8139903519).
+Both review first automatic main attempts. Each normalized row records the
+publication time, the comment's last edit as `revised`, and the source comment.
+The filename and archive key distinguish
+audit sources for the same attempt. Repeated copies of one audit count once.
+After an edit, compaction appends the revised rows and keeps the earlier ones.
+`currentAudits` (`scripts/ci-observations.ts`) uses each source's newest revision.
+Different rows with the same edit time stay in conflict until the next edit.
+Disagreements and acquisition problems appear in the collection manifest.
+Publication dates do not date the underlying runs.
+The reader includes all escape partitions even when the audit was published
+months after the report window. The report joins by exact run and attempt,
+keeping unavailable or conflicting evidence unknown.
+These records never supply failure classifications for the Phase B gate.
+
+Both kinds have closed schemas. `validCapture` and `validEscape`
+(`scripts/ci-observations.ts`) refuse any field they do not name, at every
+level including each head and pair, and any timestamp that is not an exact UTC
+instant. Compaction and both report readers apply them, so an author, title or
+log cannot enter the durable archive beside the evidence. The observation
+problems in the collection manifest are limited to the collector's own messages.
+
+## Merge queue observations
+
+`collect --observations` also reads a page of up to 100 merge dispatches,
+up to ten attempts per run and at most twelve job inventories and logs per
+invocation, within the same hourly budget. Merge acquisition follows
+the bounded observations and seed, before run discovery and PR enrichment.
+This leaves room for the listing and up to 24 job and log calls even on a
+busy hour, subject to the same 200-request ceiling and 500-request reserve.
+The collector reuses completed observations from the previous artifact.
+A finished attempt with a verified empty job inventory, or whose job ended with
+the gate step skipped, gets one `unadmitted` row and is not read again. Its
+outcome is `never-admitted`, with no invented end time. A missing marker alone
+proves nothing and stays `evidence unavailable`.
+The collection manifest records truncation and acquisition failures.
+Only the main branch's merge job supplies structured log events. The
+collector discards free-form logs and dispatcher identities.
+
+`event` v2 uses `kind: merge` and groups immutable phase IDs by workflow run
+and attempt. The original request time comes from dispatch creation. A rerun
+has no separate known dispatch time. An `inventory` row preserves the
+rerun even without job markers. Its `workflowCreatedAt` is the original
+workflow creation time, used only to group unobserved reruns into a window.
+A later admission or outcome places the rerun in its observed window.
+Request, wait and missing phase times stay unknown. The first marker from
+`runLand` (`scripts/merge/land.ts`) observes admission after runner setup.
+Elapsed time includes setup and runner delay as well as queue wait. Dry runs
+are identified separately and contribute no real merge wait. An interrupted
+run can have a request and no admission, or an admission and no outcome.
+The `mergeDemand` report preserves these unknowns. Refusal describes the
+gate command's result, which alone cannot establish the state of a squash.
+A head that an author's push changed gives `head-changed`, including a push
+during the branch refresh, while the final proof is verified or just before
+the squash. A refresh that GitHub got wrong, a timeout or another failed write
+stays `refused`.
+
+The dispatch head input and workflow SHA stay paired as `head` and `base`.
+The separate `candidateHead` and `candidateBase` come from the outcome,
+or from the fresh confirmation if the job was interrupted. A clean branch
+refresh can change both. The report never substitutes the dispatch pair for
+a missing candidate. Conflicting candidate pairs or out-of-order phases
+leave the outcome unknown.
+
+Every merge path records `confirmationAt` after a successful ready request.
+A dry run, a failed write or reused proof emits no such marker. On the fast
+lane, or after a proof, a PR that is still a draft is made ready just before
+its merge. That request also asks CI for confirmation and is `other`, since the
+draft state caused it. An attempt keeps the first reason if it needs a second
+ready request.
+A refresh gives `base-advanced` only when both bases belong to main and
+local Git verifies the previous tip is an ancestor. Missing history leaves
+the reason unknown and never causes a fetch or refusal. An expedited request
+without refresh is `other`. An ordinary request with no
+direct evidence starts as `unknown`. At report time, `priorConfirmation`
+(`scripts/ci-merge-events.ts`) checks existing hourly CI job inventories
+from before admission. Only a successful candidate validation step on an
+unambiguously attributed same-repository PR run identifies a prior confirmed
+head. Draft and push feedback with the step skipped do not replace it.
+A different head gives `head-changed`. An identical pair gives `other`.
+Neither applies when the queue's own refresh made the candidate head. Without
+verified ancestry that request stays `unknown`, with the prior run still shown.
+A different base in a receipt alone cannot establish advancement because
+the earlier confirmation might have targeted a different branch. The report
+includes the prior run, attempt and observed identities. Incomplete or
+contradictory evidence leaves the reason unknown. New evidence can refine
+a report without rewriting markers, adding API calls or changing merge
+decisions.
+
 ## Durable archive
 
 `.github/workflows/ci-evidence-archive.yml` runs daily at 02:17 UTC and on
@@ -202,18 +318,48 @@ Compaction applies the report's own joins. Overlapping run snapshots keep the
 richer receipts and exact squash attribution; at equal collection times the
 PR-attributed copy wins. The newest PR observation wins. Events, sources and
 other immutable identities must agree; a contradiction refuses the newcomer.
+Property order is not content. An event ID is unique across the whole archive:
+the publisher checks `events/` and every month's `event.json`, and compaction
+merges the published events first and refuses a batch that contradicts one.
 Hourly collection manifests and reservation histories repeat a two-day window,
 so each identical expected attempt or lease observation is stored only in the
 month's earliest record carrying it. The report's joins are idempotent over
 identical entries, so nothing they read is lost. Every record keeps its own
 schema version; nothing is migrated.
 
-Every record passes the schema check and the tree's leakage screen before it
-is merged. A refused record is excluded, named with its kind, artifact path and
+Every record passes its kind's closed schema (`fitRecord`,
+`scripts/ci-record-schema.ts`) and the tree's leakage screen before it is
+merged. The schema lists each field at every level and the form of its value.
+A record with any other field or form is refused, and the reason names the
+place in the schema, such as `run.jobs[]`, but never the field's name or value.
+A field that reports read without asking must be present. The rules between
+fields of one record, such as a lease that ends before it starts, are the same
+ones the report applies (`RULES`), so a record that passes can be reported.
+A new collector field needs its schema entry in the same change.
+
+A failure message is the only text a collector relays. It keeps its stage, API
+path and HTTP status, or the collector's own cause; anything else becomes
+`no response` or `unrecognized failure`, so the failure still counts. The
+collector's console keeps the original text of collection and enrichment
+failures. Workflow, job, step, label and branch names come from the public
+repository and are stored as they are, on one line of at most 300 characters.
+
+A refused record is excluded, named with its kind, artifact path and
 reason in the JSON output and job summary, and makes the command exit 1 after
 publishing the rest. Each artifact gets a `source` record with its ID,
 collector run, creation time, SHA-256 digest and record/refusal counts.
 An unreadable artifact is refused as a source and retried next time.
+
+The collector writes and seeds only records that fit. A seeded record that does
+not is left out and collected again, and `seed.error` says so. Reports from a
+directory refuse such a file. Reports from the archive leave the row out, list
+it under `refusedRecords` with its kind, time and reason, and treat their
+coverage as incomplete. A value it could change becomes unknown: a Phase B
+condition (see below), an unmatched merge path or an escape class. Two accepted
+rows that contradict each other still stop the report. The row itself stays in the archive unchanged, and an
+archive update keeps it as stored while it adds new records to the same file. It
+is never merged with another copy. For escape, collision, event and source rows
+its identity stays taken, so different content under it is refused.
 
 Each commit is parented by the inspected remote head and pushed with exact
 `--force-with-lease`, using an isolated index; the caller's checkout and index
@@ -260,6 +406,15 @@ bun scripts/ci-evidence-report.ts --cadence daily --repo odysseus/chronicle \
   --from-archive origin --out tmp/ci-evidence [--until 2026-07-13T00:00:00Z] [--history origin/main]
 ```
 
+Proof-policy epochs classify test deadlines with the workspace TypeScript
+parser when installed. On the clean Ubuntu runner, only epoch reporting can
+fall back to the compiler shipped with `tsc` on PATH. The runner parses both
+Git blobs as data and uses the same registration visitor
+(`deadlinesInTree`, `scripts/proof-system.ts`). An unavailable or incompatible
+compiler leaves the boundary unknown. No workflow installs dependencies for
+the report. A known boundary alone cannot establish incident attribution or
+repair acquisition gaps.
+
 The digest covers the UTC day before `--until`, and the weekly report the seven
 days before it. `--until` defaults to the start of the current UTC day and must
 fall on a whole hour. The command writes `digest.json` and `digest.md`, or
@@ -276,9 +431,10 @@ Each report has these sections, all computed from the archive for its window:
 | `epochs` | First-main green per [proof-policy epoch](ci-throughput.md#proof-policy-epochs) the window touches. |
 | `redMain` | Red-main incidents open at any time in the window, with time to green, those still open at its end, and the ones first observed in it. |
 | `families` | The ten failing test families most often named by those incidents, the ten most-suspected flaky families with probe outcomes, first-main failed job categories and failure classifications. |
-| `escapeClasses` | Always `null` until an archived source exists ([#4043](https://github.com/schlessera/brain-kit/issues/4043)). |
+| `escapeClasses` | First-main failures joined to the exact audited run and attempt. Missing, unsupported or conflicting attribution stays unknown. |
+| `collisions` | Captures, partial captures and pair observations including repeats. Unknown pairs are listed under `coverage.unknowns`. No captures means unknown. |
 | `runnerSlotWait` | [Runner-slot wait](ci-throughput.md#runner-slot-wait) over the attempts created in the window. |
-| `localContention` | Published work and wait events in the window; `null` when none were published. |
+| `localContention` | Published work, wait and preemption events in the window. The section is `null` without any events. The preemption count is `null` without a published preemption. |
 | `activity` | Run attempts and merges per UTC day. A day with a missing collection hour reports `null` counts and the observed numbers as `observedRunAttempts` and `observedMerges`. |
 | `coverage` | Missing collection hours, expired sources, failed acquisitions, missing run attempts and named unknowns. |
 
@@ -290,7 +446,12 @@ hour or failed acquisition more than 90 days old is also counted under
 `expiredSources`: GitHub no longer holds its raw source, so the gap is permanent.
 Failed acquisitions list partial collections, lifecycle errors, failed
 reservation and red-main histories, partial coordinator scopes and coordinator
-logs that could not say what they cancelled.
+logs that could not say what they cancelled. They also list failed collision
+captures, except `truncated`, and the collectors' observation problems.
+Each hour re-reads two days, so an observation problem counts once, at its
+first observation in the window. It is dropped once archived evidence closes
+the gap: evidence for that merge attempt, a later complete audit read, or
+healthy dispatch listings that together cover the lost window.
 
 **Phase B gate.** The gate is `met` only when all three conditions are met for
 the seven days before `--until`; otherwise it is `not met` and `failing` names
@@ -301,10 +462,16 @@ each condition that is not met or is unknown:
   unbounded epoch or an unknown boundary leaves it unknown.
 - `firstMainGreen`: at least 80% of the epoch's known first-main outcomes in
   those days are green. No known outcome, or any missing collection hour in
-  those days, leaves it unknown.
+  those days, leaves it unknown. So does a refused pull while a squash in the
+  epoch has no archived delivery, and a refused run from within two days of
+  those days while a delivery's first main outcome is unknown.
 - `incidentsAttributed`: every red-main incident open in those days has a
   `failure-classified` event naming its opening run. No red-main history
   collected in those days, or a failed red-main acquisition, leaves it unknown.
+  So does a refused red-main record from those days. One from another time does
+  so only while accepted histories do not span all seven days without a break.
+  While an incident has no classification, a refused event from its opening or
+  later also leaves the condition unknown.
 
 **Delivery trigger.** `changed` is true when a red-main incident is first
 observed in the window (its earliest archived red-main record falls in it), the
@@ -312,9 +479,11 @@ gate's status differs from `previousGate`, or the window has a missing
 collection hour. `triggers` names which. An incident observed again unchanged
 does not trigger, and no duration threshold applies
 ([decision](../decisions/ci-evidence.md#reports-cadence-and-delivery)). The
-weekly report is delivered whatever its flag. Posting the reports is
-[#2957](https://github.com/schlessera/brain-kit/issues/2957)'s; this workflow
-holds no write permission.
+weekly report is delivered whatever its flag. A refused record is not a trigger
+of its own: it changes the flag only when it changes the gate's status. Only the separate delivery job on the original repository's default
+branch has issue write permission. It screens both files and posts the summary
+with a link to the full artifact on [the pinned tracking issue](https://github.com/schlessera/brain-kit/issues/6643).
+A rerun skips windows already posted by the workflow bot for that cadence.
 
 ## Refresh reviewed unit weights
 
@@ -423,7 +592,7 @@ measurement script prints JSON with `added`, `existing` and `head`; it is not
 the supported `brain --json` contract. Collection and report modes remain
 read-only. Publication grants no proof, selection or merge authority.
 
-The input directory holds `event-<id>.json` files from `record`. Each event
+The input directory holds `event-<id>.json` files from `record`. Each local worker event
 uses schema version 1, an immutable ID, repository and UTC ISO timestamp.
 Allowed kinds are `work-started`, `work-finished`, `wait-started`,
 `wait-finished` and `preempted`. Worker/task IDs are required; `orchestrator`
@@ -434,13 +603,17 @@ is `reservation`, `ci`, `review`, `conflict` or `other` and is required for wait
 boundaries. Preemption remains neither pass nor failure. Event emission is the
 orchestrator's responsibility; this command does not read the host ledger.
 
+The same explicit publisher accepts the bounded [merge observations](#merge-queue-observations)
+as version 2. A batch may mix the two versions. Only the closed merge schema
+is valid in version 2.
+
 Each invocation accepts at most 100 events, 8 KiB per file and 256 KiB total.
 For a larger backlog, select smaller input directories while retaining each
 original event's ID and bytes. Non-event files are ignored; selected symlinks,
 unknown versions, arbitrary fields, hostname/path-like IDs and personal-string
 leakage are refused before contacting the remote. Incident/classification
 annotations are outside this publisher's local-event schema: select a directory
-containing only work, wait and preemption events.
+containing only coordination and merge events.
 
 The publisher appends immutable `events/<id>.json` files to
 `refs/heads/brain-ci-metrics`, preserving the inspected tree's other files.

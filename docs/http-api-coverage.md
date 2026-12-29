@@ -6,8 +6,10 @@ all supported and internal method/path pairs. Disposable brain roots, SQLite,
 fake backends and injected transports keep the checks keyless.
 
 Each ordinary row runs the named `mounted supported handler: METHOD PATH` test
-in [http-supported-mounts.test.ts](../packages/ui-server/tests/http-supported-mounts.test.ts)
-(`checkHandler`, `packages/ui-server/tests/http-supported-mounts.test.ts`).
+in the [shared readers](../packages/ui-server/tests/http-supported-mounts.test.ts),
+[fresh POST handlers](../packages/ui-server/tests/http-supported-mounts-post.test.ts)
+or [other fresh handlers](../packages/ui-server/tests/http-supported-mounts-other.test.ts)
+(`checkHandler`, `packages/ui-server/tests/helpers/http-supported-mounts.ts`).
 The explicit [lifetime audit](../packages/ui-server/tests/helpers/http-mount-lifetimes.ts)
 permits a bounded group of immutable readers to share startup, with a new owner
 per case. Principal enumeration, activity ownership, CLI dispatch, caches,

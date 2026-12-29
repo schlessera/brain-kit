@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 
 import type { ActionDigestSummary, ActivityDigest } from "../../lib/api-client.js";
+import { visibleTimeout } from "../../lib/visible-timeout.js";
 import { useBrainApi } from "../../root-context.js";
 import { noticeClientId, onNotificationZoneReported } from "../../lib/push-registration.js";
 import { useUIStore } from "../../stores/ui-store.js";
@@ -89,10 +90,10 @@ export function DigestCardGate({ Body }: { Body: ComponentType<DigestCardBodyPro
     };
     // The server stores this client's summary at its local 09:00 and 17:00;
     // read again just after each, so an open screen picks the new one up.
-    let slotTimer: ReturnType<typeof setTimeout> | undefined;
+    let stopSlot: (() => void) | undefined;
     const armSlot = () => {
-      clearTimeout(slotTimer);
-      slotTimer = setTimeout(
+      stopSlot?.();
+      stopSlot = visibleTimeout(
         () => {
           load();
           armSlot();
@@ -110,7 +111,7 @@ export function DigestCardGate({ Body }: { Body: ComponentType<DigestCardBodyPro
     });
     return () => {
       active = false;
-      clearTimeout(slotTimer);
+      stopSlot?.();
       unsubscribe();
     };
   }, [api, clientId]);

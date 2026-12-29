@@ -364,6 +364,99 @@ choosing rules, which it adds only with the user's agreement; `places` records
 visited places; `plan-travel` records a completed journey's visit. All three
 leave photo, route and registry work to these commands.
 
+## Route discovery
+
+For a private trip, request public Outdooractive facts and links. For example,
+to plan a walk on Ithaca on 2026-07-12, Penelope can run
+
+```sh
+brain travel discover Ithaca --activity hiking --max-km 8 --max-ascent-m 250 --json
+```
+
+Choose `hiking`, `walking`, `cycling`, `mtb`, `trail-running` or `via-ferrata`.
+Optional inclusive decimal limits are `--min-km`, `--max-km`, `--max-ascent-m`
+and `--max-duration-min`. Use `--difficulty` for an exact case-insensitive
+level and `--shape loop` or `--shape one_way` for an explicitly marked shape.
+A missing fact is null and cannot satisfy its filter. No round-trip flag
+means unknown. Region names come from the source URL slugs.
+
+With configured geocoding the place goes to the same service as `brain geo
+geocode`. Its candidate names and bounds narrow the activity's geography
+sitemaps by travel-guide centre and exclude starts outside the matched bounds.
+A geocoder match without bounds leaves coverage partial. Only matches with
+usable bounds can verify a region when geocoding is enabled. When the typed
+place is the region's own name, every match is checked, including one the
+geocoder names in another language. Otherwise only matches with the region's
+name count. If the geocoder finds no such place but a region has that name, the
+region is left out and coverage is partial. Without geocoding, the place must
+match a region name in one of the sitemap's languages. A qualifier after a
+comma or in parentheses, as in `Ithaca, Ionian Islands`, goes to the geocoder,
+and the name before it is compared too. Without geocoding nothing can check the
+qualifier, so a region that matches only the name before it is left out and
+coverage is partial. Names are compared whole, ignoring case and accents. ä, ö
+and ü also match ae, oe and ue. æ matches ae, œ oe, ß ss, þ th, đ and ð d, ı i,
+ł l and ø o. Other letters outside ASCII match only themselves. Regions under
+different spellings are separate matches. Plain ASCII input is taken as typed,
+so `Phaaken` does not match `phaeaken`. On `ambiguous`, ask which region and
+repeat with the numeric ID at the end of its URL as `--region-id`. An unmatched
+place or filter produces `empty` when coverage is complete.
+
+`counts.fetches` includes geocoder requests and sitemap misses, excluding
+robots.txt and cache hits. `routes` counts unique route pages examined,
+`results` counts matches and `subregions` counts additional region requests,
+including unsuccessful attempts. The command stops at 30 fetches or 20 results.
+It follows at most three explicitly identified subregions after filtering the
+main page. Only route links for the selected activity qualify. Numeric page
+IDs prevent repeated requests for aliases. With `--region-id`, other regions
+matching the place are not followed as subregions, and skipping one reports
+partial coverage.
+
+Route and guide facts must match the requested page when the source declares
+a URL. The exact URL wins. One alias with the same ID and a compatible category
+is accepted, several are not. A region page whose scripts declare more than one
+guide ID cannot verify its centre. Explicit units are converted to kilometres,
+metres and minutes. A conflicting or unsupported unit leaves the fact null.
+
+`partial` signals a cap or incomplete coverage, including unreadable region
+pages, incomplete geography maps and unavailable subregions. An ambiguous
+run reports `status: "ambiguous"` even when capped. Check `partial` separately.
+
+A page is unavailable on a timeout, connection failure, unresolved host name,
+unreachable network, oversized body, successful response whose body cannot be
+decoded, or HTTP 404, 408, 410 or 5xx. So is a permanently moved page (301 or
+308), which is never followed. Any other failed request, such as 302, 401, 403
+or 429, may be a refusal and stops the run without results, even when the
+response body breaks off or is oversized. So does a host name that resolves to
+a non-public address, a failed certificate check, an unreadable response header
+or an unavailable sitemap index.
+
+With geocoding, a matching region and its subregions are skipped when its page or
+travel guide is unavailable or does not establish the region's centre. One
+verified match left continues with its routes, several are `ambiguous`, both with
+`partial` set. If none is left, including a region chosen with `--region-id`, the
+result is `partial` with no regions or candidates. Without geocoding, an
+unavailable sole match stays in `regions` with no candidates.
+The human output also marks incomplete region lists and shows control characters
+from the source as `\xHH` escapes. JSON output keeps them.
+See the [JSON contract](../../docs/integration-contract/cli.md).
+
+Discovery stops before any catalogue or geocoder request when robots.txt is
+missing, unavailable, an error page or without a user-agent group.
+
+The checks rely on the source structure recorded in
+[#1103](https://github.com/schlessera/brain-kit/issues/1103) and are tested
+offline. Translated links are assumed to keep the region's numeric ID. If the
+source stops doing so, or changes its page markup, discovery loses coverage
+and reports it or refuses. It does not guess.
+
+Only geography sitemap URLs, region page URLs and names are cached for seven
+days under `~/.cache/brain-kit/travel`, outside the brain. Each sitemap expires
+independently. A timeout on one, an unparseable page or an entry whose
+translated link names a different page leaves partial coverage. The next run
+retries that sitemap while reusing the others. Keep candidates in
+the conversation. Save only the chosen facts, link and Outdooractive credit.
+For geometry, export the chosen GPX yourself and use the local file below.
+
 ## Route import
 
 ```sh

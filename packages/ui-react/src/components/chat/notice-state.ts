@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
+import { useNow } from "../../hooks/use-now.js";
 import { longChatNotice, stateRoomWarning } from "@schlessera/brain-ui-sdk/protocol";
 import { useChatStore } from "../../stores/chat-store.js";
 import { useProviderStore } from "../../stores/provider-store.js";
@@ -23,12 +24,7 @@ export function observationAge(observedAt: number, now: number): string {
 
 /** The clock both notices read, a minute apart: an expired cache shows within a minute. */
 export function useMinuteClock(): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
+  return useNow(60_000);
 }
 
 /** The saved-state warning for the active session; neither it nor dismissal changes admission. */
