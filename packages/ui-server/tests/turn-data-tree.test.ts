@@ -31,6 +31,7 @@ import { Database } from "bun:sqlite";
 import { until } from "../../../tests/helpers/until";
 import type { BackendBridge, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { launchAgentWorker, workerCommand } from "../../host-runtime/src/server/worker-launcher";
+import { registerWorkerPrivateState } from "../../host-runtime/src/server/worker-private-state";
 import * as startup from "../../host-runtime/src/server/worker-startup-view";
 import * as output from "../../host-runtime/src/server/worker-native-output";
 import {
@@ -41,6 +42,7 @@ import {
 import { createClaudeBackend } from "../../ui-backend-claude/src/backend";
 import { createUiDb } from "../src/db/client";
 import { createHostExecution } from "../src/brain/host-execution";
+import { operationalStateMasks } from "../src/brain/operational-state";
 import { createGovernedTurns } from "../src/brain/governed-turn";
 import { contentHash } from "../src/brain/application";
 import { createIndexBatch, type IndexBatch } from "../src/brain/index-batch";
@@ -192,7 +194,11 @@ async function hostedTurn(
     execution?: ReturnType<typeof createHostExecution>;
   },
 ) {
-  const dbPath = join(f.root, `ui-${crypto.randomUUID()}.db`),
+  // The database has a directory of its own beside the brain, and the turns mask it as the app does: whether the
+  // checkout is below a directory every worker hides decides nothing (#6784).
+  const state = join(f.root, "state");
+  mkdirSync(state, { recursive: true });
+  const dbPath = join(state, `ui-${crypto.randomUUID()}.db`),
     db = shared?.db ?? createUiDb(dbPath);
   const principal = createPrincipal(db, {
     authMethod: "password",
@@ -209,7 +215,7 @@ async function hostedTurn(
       brainPath: f.brain,
       execution,
       profile,
-      maskPaths: [],
+      maskPaths: operationalStateMasks({ brainPath: f.brain, dbPath }),
       index: async () => {},
       report() {},
       privateIndexCommand: CLI,
@@ -515,6 +521,55 @@ test("a failed turn index update refuses the read, and the next read retries it"
       },
     },
   );
+});
+
+test("an index update that can reach a host database is refused before it runs, wherever the checkout is (#6784)", async () => {
+  const f = fixture(false);
+  await hostedTurn(f, "strict", async ({ bridge, request, brain }) => {
+    // The updater mounts the turn's tree, so a database inside it is visible in every checkout.
+    const tree = request.workerSandbox!.dataTree!;
+    const exposed = join(tree.root, "odysseus-ui.db");
+    const database = new Database(exposed);
+    database.run("CREATE TABLE raft (note TEXT)");
+    database.close();
+    const refusals: (string | undefined)[] = [];
+    const dispose = registerWorkerPrivateState(brain, {
+      roots: () => [{ setting: "DB_PATH", path: exposed }],
+      walk: () => undefined,
+      report: (event) => {
+        if (event.kind === "refused") refusals.push(event.exposure?.path);
+      },
+    });
+    const indexed = () =>
+      snapshot(tree.index).documents.some(
+        (document) => (document as { path: string }).path === "notes/calypso.md",
+      );
+    try {
+      expect(
+        (
+          await apply(bridge, {
+            operation: "write",
+            path: "notes/calypso.md",
+            content: NOTE("Calypso", "Calypsomarker on Ogygia."),
+            expectedBaseHash: null,
+          })
+        ).ok,
+      ).toBe(true);
+      const refused = await bridge.awaitIndex!("mcp__brain__brain_search").then(
+        () => "resolved",
+        (error: Error) => error.message,
+      );
+      expect(refused, "A_VISIBLE_DATABASE_REFUSES_THE_UPDATE").toContain("private_state_exposed");
+      expect(refusals, "THE_REFUSAL_NAMES_THE_DATABASE").toContain(exposed);
+      expect(indexed(), "THE_REFUSED_UPDATE_NEVER_RAN").toBe(false);
+    } finally {
+      dispose();
+      rmSync(exposed, { force: true });
+    }
+    // Only the database was in the way.
+    await bridge.awaitIndex!("mcp__brain__brain_search");
+    expect(indexed(), "THE_UPDATE_RUNS_ONCE_THE_DATABASE_IS_GONE").toBe(true);
+  });
 });
 
 test("the turn index equals a clean build of its tree after writes, edits, an archive move and a watermark gap", async () => {
