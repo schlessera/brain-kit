@@ -92,6 +92,8 @@ export "./content-figures" (./src/content-figures.ts)
   type ZoomViewerProps
   useWikiLinkNavigation
 
+export "./graph-layout-worker" (./src/graph-layout-worker.ts)
+
 export "./package.json" (./package.json) [asset]
 
 export "./styles.css" (./dist/styles.css) [asset]
@@ -229,6 +231,7 @@ signatures (every public export and the types it is made of)
         backendUrl: string;
         devTools: boolean;
         pdfWorkerUrl: string;
+        graphLayoutWorkerUrl?: string;
         sourceCommit: string;
     }
   BrainUiProvider (packages/ui-react/src/root-context.tsx)

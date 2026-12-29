@@ -35,6 +35,11 @@
     "./styles.css": "./dist/styles.css",
     "./theme.css": "./dist/theme.css",
     "./package.json": "./package.json",
+    "./graph-layout-worker": {
+      "bun": "./src/graph-layout-worker.ts",
+      "types": "./dist/graph-layout-worker.d.ts",
+      "default": "./dist/graph-layout-worker.js"
+    },
     "./content-figures": {
       "bun": "./src/content-figures.ts",
       "types": "./dist/content-figures.d.ts",

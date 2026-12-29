@@ -1,14 +1,13 @@
 import { discoveryLayout, discoveryRootIdentity } from "../../lib/discovery-layout.js";
 /**
- * The rendering seam: this file is the ONLY module in the package that imports
- * sigma or graphology. Everything it receives is renderer-agnostic (plain
- * nodes/edges/positions + callbacks), so swapping the renderer later touches
- * this file alone.
+ * The rendering seam: only this canvas imports Sigma and builds Graphology
+ * graphs. The force-layout helper and graph-layout-worker module share the
+ * ForceAtlas2 iteration kernel. Callers still pass renderer-agnostic data.
  *
  * Loaded via React.lazy from graph-page, so sigma lands in its own chunk and
  * the main bundle stays untouched.
  */
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Graph from "graphology";
 import Sigma from "sigma";
 import {
@@ -19,7 +18,8 @@ import {
 } from "sigma/rendering";
 import { colorToArray, floatColor } from "sigma/utils";
 import type { NodeDisplayData } from "sigma/types";
-import forceAtlas2 from "graphology-layout-forceatlas2";
+import { layoutForceGraph } from "./lib/force-layout.js";
+import { useBrainConfig } from "../../root-context.js";
 import type {
   GraphEdgePayload,
   GraphNodePayload,
@@ -129,13 +129,6 @@ export interface GraphCanvasProps {
   edgeColor?: (edge: GraphEdgePayload) => string | undefined;
   onSelect: (id: number | null) => void;
   onHover: (id: number | null) => void;
-}
-
-/** Force-layout budget: enough to settle an ego graph, cheap enough for a phone. */
-function forceIterations(nodeCount: number): number {
-  if (nodeCount <= 150) return 300;
-  if (nodeCount <= 500) return 150;
-  return 60;
 }
 
 function displayNodeSize(
@@ -341,6 +334,8 @@ export default function GraphCanvas({
   const ringCanvasRef = useRef<HTMLCanvasElement>(null);
   const sigmaRef = useRef<Sigma | null>(null);
   const theme = useGraphTheme();
+  const { graphLayoutWorkerUrl = "" } = useBrainConfig();
+  const [forceRevision, setForceRevision] = useState(0);
   const sizes = useMemo(() => graphNodeSizes(data.nodes, sizeBy), [data.nodes, sizeBy]);
   const appliedSizes = useRef(sizes);
   // The reducers are registered once at mount and read the theme through this
@@ -550,7 +545,13 @@ export default function GraphCanvas({
       return;
     }
     lastBuiltStyleRef.current = null;
-    const graph = renderer.getGraph();
+    const current = renderer.getGraph();
+    // Inserting every force-layout node and edge into the live graph would
+    // schedule a Sigma refresh per item. Publish the detached scene once.
+    const graph =
+      layout === "force" && data.nodes.length > 2
+        ? new Graph({ type: "directed", multi: false })
+        : current;
     const identity = JSON.stringify([sceneKey ?? null, discoveryRootIdentity(data.nodes)]);
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const animate =
@@ -563,10 +564,10 @@ export default function GraphCanvas({
 
     // Keep positions of survivors so expansion merges don't reshuffle the scene.
     const previous = new Map<string, { x: number; y: number }>();
-    graph.forEachNode((node, attrs) =>
+    current.forEachNode((node, attrs) =>
       previous.set(node, { x: attrs.x as number, y: attrs.y as number }),
     );
-    graph.clear();
+    current.clear();
 
     const radial = layout === "radial" ? radialLayout(data.nodes, 1, data.edges) : null;
     const targets = new Map<string, { x: number; y: number }>();
@@ -653,6 +654,7 @@ export default function GraphCanvas({
       }
     }
 
+    let frame: number | undefined;
     if (layout === "force" && nodeCount > 2) {
       const layoutGraph = new Graph({ type: "directed", multi: false });
       for (let i = 0; i < nodeCount; i++) {
@@ -663,98 +665,105 @@ export default function GraphCanvas({
         const e = preparedEdges[i]!;
         layoutGraph.addEdge(e.source, e.target);
       }
-      const settings = forceAtlas2.inferSettings(layoutGraph);
-      forceAtlas2.assign(layoutGraph, {
-        iterations: forceIterations(nodeCount),
-        settings: { ...settings, barnesHutOptimize: nodeCount > 300 },
+      const controller = new AbortController();
+      void layoutForceGraph(layoutGraph, graphLayoutWorkerUrl, controller.signal).then(() => {
+        if (controller.signal.aborted) return;
+        for (const n of preparedNodes) {
+          n.x = layoutGraph.getNodeAttribute(n.id, "x") as number;
+          n.y = layoutGraph.getNodeAttribute(n.id, "y") as number;
+        }
+        draw();
+        // Reapply any styling or selection changed while the scene was pending.
+        setForceRevision((value) => value + 1);
       });
-      for (let i = 0; i < nodeCount; i++) {
-        const n = preparedNodes[i]!;
-        n.x = layoutGraph.getNodeAttribute(n.id, "x") as number;
-        n.y = layoutGraph.getNodeAttribute(n.id, "y") as number;
-      }
+      return () => controller.abort();
     }
 
-    if (layout !== "radial") {
-      const separated = separateNodes(
-        preparedNodes,
-        containerWidth,
-        containerHeight,
-        0.5,
-        preparedEdges,
-        true,
-      );
-      for (let i = 0; i < nodeCount; i++) {
-        const s = separated[i]!;
-        preparedNodes[i]!.x = s.x;
-        preparedNodes[i]!.y = s.y;
-      }
-    }
-
-    for (let i = 0; i < nodeCount; i++) {
-      const n = preparedNodes[i]!;
-      targets.set(n.id, { x: n.x, y: n.y });
-      const survivor = previous.get(n.id);
-      graph.addNode(n.id, {
-        ...(animate && survivor ? survivor : { x: n.x, y: n.y }),
-        expansionOpacity: animate && !survivor ? 0 : 1,
-        size: n.size,
-        color: n.color,
-        label: n.label,
-        community: n.community,
-      });
-    }
-    for (let i = 0; i < preparedEdges.length; i++) {
-      const e = preparedEdges[i]!;
-      graph.addEdge(e.source, e.target, {
-        color: e.color,
-        size: e.size,
-      });
-    }
-    appliedSizes.current = sizes;
-    lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
-
-    if (layout !== "radial" || radialRoot.current !== identity) {
-      // Discovery scene changes and initial empty mounts cut cleanly; later
-      // non-radial scene resets animate smoothly from the prior view.
-      if (layout === "radial" || previous.size === 0)
-        renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
-      else renderer.getCamera().animatedReset({ duration: 250 });
-    }
-    radialRoot.current = layout === "radial" ? identity : null;
-    // Run synchronously so Sigma indexes the graph and populates its
-    // normalizationFunction before the label effect projects viewport coords.
-    renderer.refresh();
-    let frame: number | undefined;
-    if (animate) {
-      const started = performance.now();
-      const tick = (now: number) => {
-        const progress = motion.matches ? 1 : Math.min(1, (now - started) / 200);
-        const eased = progress === 1 ? 1 : 1 - Math.pow(2, -10 * progress);
-        graph.updateEachNodeAttributes((key, attrs) => {
-          const target = targets.get(key)!;
-          const source = previous.get(key);
-          return {
-            ...attrs,
-            x: source && progress < 1 ? source.x + (target.x - source.x) * eased : target.x,
-            y: source && progress < 1 ? source.y + (target.y - source.y) * eased : target.y,
-            expansionOpacity: source ? 1 : progress,
-          };
-        });
-        renderer.refresh();
-        if (progress < 1) frame = requestAnimationFrame(tick);
-      };
-      frame = requestAnimationFrame(tick);
-    }
+    draw();
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
+
+    function draw() {
+      if (!renderer) return;
+      if (layout !== "radial") {
+        const separated = separateNodes(
+          preparedNodes,
+          containerWidth,
+          containerHeight,
+          0.5,
+          preparedEdges,
+          true,
+        );
+        for (let i = 0; i < nodeCount; i++) {
+          const s = separated[i]!;
+          preparedNodes[i]!.x = s.x;
+          preparedNodes[i]!.y = s.y;
+        }
+      }
+
+      for (let i = 0; i < nodeCount; i++) {
+        const n = preparedNodes[i]!;
+        targets.set(n.id, { x: n.x, y: n.y });
+        const survivor = previous.get(n.id);
+        graph.addNode(n.id, {
+          ...(animate && survivor ? survivor : { x: n.x, y: n.y }),
+          expansionOpacity: animate && !survivor ? 0 : 1,
+          size: n.size,
+          color: n.color,
+          label: n.label,
+          community: n.community,
+        });
+      }
+      for (let i = 0; i < preparedEdges.length; i++) {
+        const e = preparedEdges[i]!;
+        graph.addEdge(e.source, e.target, {
+          color: e.color,
+          size: e.size,
+        });
+      }
+      appliedSizes.current = sizes;
+      lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
+
+      if (layout !== "radial" || radialRoot.current !== identity) {
+        // Discovery scene changes and initial empty mounts cut cleanly; later
+        // non-radial scene resets animate smoothly from the prior view.
+        if (layout === "radial" || previous.size === 0)
+          renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
+        else renderer.getCamera().animatedReset({ duration: 250 });
+      }
+      radialRoot.current = layout === "radial" ? identity : null;
+      // Run synchronously so Sigma indexes the graph and populates its
+      // normalizationFunction before the label effect projects viewport coords.
+      if (graph === current) renderer.refresh();
+      else renderer.setGraph(graph);
+      if (animate) {
+        const started = performance.now();
+        const tick = (now: number) => {
+          const progress = motion.matches ? 1 : Math.min(1, (now - started) / 200);
+          const eased = progress === 1 ? 1 : 1 - Math.pow(2, -10 * progress);
+          graph.updateEachNodeAttributes((key, attrs) => {
+            const target = targets.get(key)!;
+            const source = previous.get(key);
+            return {
+              ...attrs,
+              x: source && progress < 1 ? source.x + (target.x - source.x) * eased : target.x,
+              y: source && progress < 1 ? source.y + (target.y - source.y) * eased : target.y,
+              expansionOpacity: source ? 1 : progress,
+            };
+          });
+          renderer.refresh();
+          if (progress < 1) frame = requestAnimationFrame(tick);
+        };
+        frame = requestAnimationFrame(tick);
+      }
+    }
     // Styling props (nodeColor/edgeColor/sizeBy) are deliberately NOT deps:
     // the restyle effect below reapplies them in place, so a display-only
     // change never re-runs layout or resets the camera. The transition belongs
     // to this data update; clearing a notice/loading state does not rebuild it.
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- restyle effect applies display-only props in place without re-running layout or resetting the camera.
-  }, [data, layout, sceneKey]);
+  }, [data, layout, sceneKey, graphLayoutWorkerUrl]);
 
   // Restyle in place when a display-only prop changes (color-by, size-by).
   // Runs after every rebuild too, which is idempotent and keeps one source of
@@ -805,7 +814,7 @@ export default function GraphCanvas({
     if (sizesChanged && layout !== "radial") separateDisplayedNodes(renderer, false);
     appliedSizes.current = sizes;
     renderer.refresh({ skipIndexation: !sizesChanged });
-  }, [data, layout, sceneKey, nodeColor, edgeColor, sizes, theme]);
+  }, [forceRevision, data, layout, sceneKey, nodeColor, edgeColor, sizes, theme]);
 
   // Interaction + label policy updates (no graph rebuild).
   useEffect(() => {
@@ -896,7 +905,7 @@ export default function GraphCanvas({
       renderer.getCamera().off("updated", onCameraUpdate);
       if (pending) window.clearTimeout(pending);
     };
-  }, [data, selectedId, hoveredId, matchIds]);
+  }, [forceRevision, data, layout, selectedId, hoveredId, matchIds]);
 
   // Distance rings under the radial layout — an underlay canvas redrawn in
   // sync with sigma's camera (the sigma canvases are transparent, so it shows

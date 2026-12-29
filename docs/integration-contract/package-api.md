@@ -3,6 +3,14 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Graph layout worker (additive, #2591)
+
+`@schlessera/brain-ui-react/graph-layout-worker` is a standalone module worker
+asset for the force graph. Set the optional `BrainUiConfig.graphLayoutWorkerUrl`
+to its URL from the same version of the package. An omitted or empty URL
+(default `""`), a failed start or a worker error uses yielding main-thread
+batches. The worker's messages are internal to that version.
+
 ## Transcript windows (additive, #6706)
 
 `@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`

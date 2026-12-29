@@ -1,0 +1,86 @@
+import type Graph from "graphology";
+import forceAtlas2, { type ForceAtlas2Settings } from "graphology-layout-forceatlas2";
+import defaults from "graphology-layout-forceatlas2/defaults.js";
+import { graphToByteArrays, assignLayoutChanges } from "graphology-layout-forceatlas2/helpers.js";
+import iterate from "graphology-layout-forceatlas2/iterate.js";
+
+export interface ForceJob {
+  nodes: Float32Array<ArrayBuffer>;
+  edges: Float32Array<ArrayBuffer>;
+  iterations: number;
+  settings: ForceAtlas2Settings;
+}
+
+async function workerLayout(
+  job: ForceJob,
+  url: string,
+  signal: AbortSignal,
+): Promise<Float32Array | null> {
+  let worker: Worker | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const { nodes, edges } = job;
+  const length = nodes.length;
+  const { promise, resolve } = Promise.withResolvers<Float32Array | null>();
+  const stop = () => resolve(null);
+  try {
+    worker = new Worker(url, { type: "module" });
+    worker.onmessage = ({ data }: MessageEvent<unknown>) =>
+      resolve(data instanceof Float32Array && data.length === length ? data : null);
+    worker.onerror = (event) => {
+      event.preventDefault();
+      stop();
+    };
+    worker.onmessageerror = stop;
+    signal.addEventListener("abort", stop, { once: true });
+    // A valid script at a stale URL might never answer.
+    timer = setTimeout(stop, 60_000);
+    worker.postMessage(job, [nodes.buffer, edges.buffer]);
+    return await promise;
+  } catch {
+    return null;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    clearTimeout(timer);
+    worker?.terminate();
+  }
+}
+
+function yieldTask() {
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  return scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+/** The canvas builds a detached graph of unweighted links. Only the iteration
+ * loop crosses the worker boundary. A failed transfer must start over from the
+ * pristine graph, never from detached buffers or partially advanced speeds. */
+export async function layoutForceGraph(
+  graph: Graph,
+  url: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) return;
+  const count = graph.order;
+  const makeJob = (): ForceJob => ({
+    ...graphToByteArrays(graph, () => 1),
+    iterations: count <= 150 ? 300 : count <= 500 ? 150 : 60,
+    settings: { ...defaults, ...forceAtlas2.inferSettings(graph), barnesHutOptimize: count > 300 },
+  });
+  const result = url ? await workerLayout(makeJob(), url, signal) : null;
+  if (signal.aborted) return;
+  if (result) {
+    assignLayoutChanges(graph, result);
+    return;
+  }
+  const { nodes, edges, settings, iterations } = makeJob();
+  for (let i = 0; i < iterations;) {
+    await yieldTask();
+    if (signal.aborted) return;
+    const until = performance.now() + 12;
+    const limit = Math.min(iterations, i + 10);
+    do {
+      iterate(settings, nodes, edges);
+      i++;
+    } while (i < limit && performance.now() < until);
+  }
+  assignLayoutChanges(graph, nodes);
+}
