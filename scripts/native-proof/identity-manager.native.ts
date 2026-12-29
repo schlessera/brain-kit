@@ -27,6 +27,7 @@ import { createJournalAccounting } from "../../packages/ui-server/src/brain/jour
 import { createJournalObjects } from "../../packages/ui-server/src/brain/journal-objects.js";
 import { createNativeJournalCapture } from "../../packages/ui-server/src/brain/native-journal-capture.js";
 import { proveNativeProviderIndex } from "./provider-index.native.js";
+import { proveNativeProviderMasks } from "./provider-mask.native.js";
 
 const brain = "/brain-fixture/brain",
   socketPath = "/native-runtime/identity-manager.sock";
@@ -117,6 +118,7 @@ print('Odysseus strict managed stage')`,
     }
 
     await proveNativeProviderIndex(brain, manager);
+    await proveNativeProviderMasks(brain, manager);
 
     const data = "/identity-fixture/native-journal";
     mkdirSync(data, { mode: 0o700 });
@@ -395,6 +397,7 @@ os.chmod(${JSON.stringify(join(brain, "opaque"))},0)`,
     writeFileSync("/proof/native-identity-child.stderr", detail);
     expect(code, detail).toBe(0);
     expect(text).toContain('"nativeIdentityManager":"pass"');
+    expect(text).toContain('"nativeProviderMask":"pass"');
     console.log(text);
   } finally {
     await service.close();

@@ -20,6 +20,15 @@ It applies Keep a permanent copy and undoes it, and holds the server, the CLI
 and `brain sync` to one count. The fixture records the command and its exit
 code in `native-fixture.json`.
 
+The identity cell (`bun scripts/prove-worker-identity.ts`) serves the same
+manager to a separate worker UID (`identity-manager.native.ts`). Its
+`provider-mask.native.ts` case (#4353) runs strict workers with writable
+`workspaces/` under a mask over an absent provider folder. The manager's own
+stage inspection must name the mount point bubblewrap created on the overlay,
+and the publication to the Btrfs brain must leave the folder absent, publish a
+permitted sibling and publish nothing written beside a renamed masked parent.
+Its receipt is the `nativeProviderMask` line in `native-identity-child.stdout`.
+
 `--apply-timing` adds one strict conversation after the cancellation checks
 (#2835), once the earlier turns' index refresh has finished. Claude calls its
 turn's `brain-ui` MCP `write_file` handler 20 times and `edit_file` 20 times,
