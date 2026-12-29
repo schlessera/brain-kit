@@ -269,7 +269,7 @@ test.each(["start time", "namespace"])(
           const fields = text.slice(at).split(" ");
           fields[19] = String(Number(fields[19]) + 1);
           return text.slice(0, at) + fields.join(" ");
-        }) as typeof fs.readFileSync);
+        }) as unknown as typeof fs.readFileSync);
       }
       expect(freezer.resume()).toBe(true);
       hiding!.mockRestore();
