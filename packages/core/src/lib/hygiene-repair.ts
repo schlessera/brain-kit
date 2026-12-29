@@ -16,6 +16,7 @@ import { basename, join } from "path";
 
 import type { BrainContext } from "./context.js";
 import type { Database } from "bun:sqlite";
+import { copyOperations } from "./mtime-operations.js";
 import { hasDocumentsColumn, openDatabase } from "./db.js";
 import { frontmatterLength } from "./document-parts.js";
 import { editFrontmatter, type FrontmatterValue } from "./frontmatter-edit.js";
@@ -117,12 +118,16 @@ const lineAt = (text: string, offset: number) => text.slice(0, offset).split("\n
 interface Projection {
   db: Database;
   /** `accepted_mtime` per path, from one private copy of brain.db. */
-  baselines: Array<{ path: string; accepted_mtime: string }>;
+  baselines: Array<{ path: string; content_hash: string | null; accepted_mtime: string }>;
 }
 
 async function openProjection(brain: BrainContext): Promise<Projection> {
   const db = openDatabase(":memory:");
   try {
+    // Seed local operations first, as in an ordinary index. Checkpoint
+    // restoration then rolls back a conflicting import, preserving the
+    // owner's operations and the rest of the detection pass.
+    const projection = { db, baselines: acceptedBaselines(brain, db) };
     // Nothing on this path reads the graph tables: detection reads documents,
     // links and tags, and module checks read the on-disk index. Nor does it
     // prune the tracked caches against this private index.
@@ -134,7 +139,6 @@ async function openProjection(brain: BrainContext): Promise<Projection> {
       graph: false,
       pruneCaches: false,
     });
-    const projection = { db, baselines: acceptedBaselines(brain) };
     applyBaselines(projection);
     return projection;
   } catch (e) {
@@ -143,7 +147,7 @@ async function openProjection(brain: BrainContext): Promise<Projection> {
   }
 }
 
-function acceptedBaselines(brain: BrainContext): Projection["baselines"] {
+function acceptedBaselines(brain: BrainContext, db: Database): Projection["baselines"] {
   if (!existsSync(brain.dbPath)) return [];
   // Even a read-only SQLite connection updates WAL shared-memory bytes.
   // Read a private copy so check/preview changes no source file or sidecar.
@@ -159,9 +163,12 @@ function acceptedBaselines(brain: BrainContext): Projection["baselines"] {
     throw e;
   }
   try {
+    copyOperations(previous, db);
     return hasDocumentsColumn(previous, "accepted_mtime")
       ? (previous
-          .query("SELECT path, accepted_mtime FROM documents WHERE accepted_mtime IS NOT NULL")
+          .query(
+            "SELECT path, content_hash, accepted_mtime FROM documents WHERE accepted_mtime IS NOT NULL",
+          )
           .all() as Projection["baselines"])
       : [];
   } finally {
@@ -172,10 +179,10 @@ function acceptedBaselines(brain: BrainContext): Projection["baselines"] {
 
 function applyBaselines({ db, baselines }: Projection): void {
   for (const row of baselines)
-    db.query("UPDATE documents SET accepted_mtime = ? WHERE path = ?").run(
-      row.accepted_mtime,
-      row.path,
-    );
+    // Null after a migration that has every file read again, see `writeDocument`.
+    db.query(
+      "UPDATE documents SET accepted_mtime = ? WHERE path = ? AND content_hash = coalesce(?, content_hash)",
+    ).run(row.accepted_mtime, row.path, row.content_hash);
 }
 
 /** Bring the projection up to date after the operation wrote `paths`. */

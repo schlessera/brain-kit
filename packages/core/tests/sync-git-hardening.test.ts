@@ -218,7 +218,7 @@ exec "${REAL_GIT}" "$@"`,
     // Fail `rev-parse` once `unpushable()` has run `diff --name-only` right before `pushMain()`.
     await withGitShim(
       `case " $* " in
-  *" diff --name-only -z --no-renames --diff-filter=d origin/main HEAD "*)
+  *" diff --name-only -z --no-renames --diff-filter=d refs/remotes/origin/main HEAD "*)
     : > "${marker}"
     exec "${REAL_GIT}" "$@"
     ;;
