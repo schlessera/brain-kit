@@ -106,6 +106,8 @@ let sequence = 0;
 /** What the backend answers a history read with, by session. */
 export const transcripts = new Map<string, SessionHistoryMessage[]>();
 export const titles = new Map<string, string>();
+/** While `held` is pending, no history read ends: what the host sends meanwhile goes first. */
+export const reads: { held?: Promise<void> } = {};
 /** Held turns, by prompt: release with `ok` or `fail`. */
 export const gates = new Map<string, (how: "ok" | "fail") => void>();
 /** Every turn the host started, and every one whose signal fired. */
@@ -299,7 +301,10 @@ function scriptedBackend(): AgentBackend {
         totalCostUsd: 0,
         numTurns: 1,
       })),
-    getHistory: async (sessionId) => structuredClone(transcripts.get(sessionId) ?? []),
+    getHistory: async (sessionId) => {
+      await reads.held;
+      return structuredClone(transcripts.get(sessionId) ?? []);
+    },
     async startTurn({ prompt: contextPrompt, bridge, sessionId: resumed, signal }) {
       // Route the fixture command independently of appended host budget context.
       const prompt = contextPrompt.split("\n", 1)[0]!;

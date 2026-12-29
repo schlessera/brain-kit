@@ -2727,3 +2727,125 @@ describe("an approval answered across a reconnect", () => {
     });
   }
 });
+
+describe("a live turn's frames before the reconnect's history", () => {
+  const ASKED = { role: "user" as const, content: "Strait: Under the cliff", toolCalls: [] };
+  const TOOL = { id: "strait-7", name: "Read", input: { file_path: "charts/strait.md" } };
+  const ROWING = "Rowing. ";
+  const CLOSE = "Hold close to the cliff. ";
+  const of = (turnId: string, frame: object) => ({ ...frame, sessionId: "s1", turnId });
+  const frames = [
+    of("t2", { type: "text_delta", text: ROWING }),
+    of("t2", { type: "tool_use_start", toolUseId: TOOL.id, toolName: TOOL.name }),
+    of("t2", {
+      type: "tool_use_complete",
+      toolUseId: TOOL.id,
+      toolName: TOOL.name,
+      input: TOOL.input,
+    }),
+    of("t2", { type: "tool_result", toolUseId: TOOL.id, output: "Keep right.", isError: false }),
+    of("t2", { type: "text_delta", text: CLOSE }),
+  ];
+  /** The running answer as the host's transcript has it after the first `n` frames. */
+  const said = (n: number) => ({
+    role: "assistant" as const,
+    content: (n > 0 ? ROWING : "") + (n > 4 ? CLOSE : ""),
+    toolCalls: n > 2 ? [{ ...TOOL, ...(n > 3 ? { output: "Keep right." } : {}) }] : [],
+    parts: [
+      ...(n > 0 ? [{ kind: "text" as const, text: ROWING }] : []),
+      ...(n > 2 ? [{ kind: "tool" as const, toolIndex: 0 }] : []),
+      ...(n > 4 ? [{ kind: "text" as const, text: CLOSE }] : []),
+    ],
+  });
+
+  /** The page lost a first answer's socket once it was done; its next message is not drawn (#3733). */
+  function between() {
+    const { root, socket } = running("Noted.", true);
+    // The first answer is of a turn this page saw run.
+    const chat = root.stores.chat.getState();
+    chat.stampTurn("s1", "t1");
+    chat.finishAssistantMessage("s1");
+    return { root, socket: reconnect(root, socket, true) };
+  }
+
+  test("a tool joins the answer that the history already shows", () => {
+    const { root, socket } = between();
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [...history("Noted."), ASKED, said(1)],
+    });
+    socket.deliver(of("t2", { type: "status", status: "thinking" }));
+    socket.deliver(frames[1]!);
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0, 0, 1]);
+  });
+
+  test("a tool stays with its text in an answer that still runs", () => {
+    const { root, socket } = running("Noted. ", true);
+    root.stores.chat.getState().stampTurn("s1", "t1");
+    socket.deliver(frames[0]!);
+    socket.deliver(frames[1]!);
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 1]);
+  });
+
+  test("a tool opens its turn's answer below a message that is still drawn", () => {
+    const { root, socket } = between();
+    root.stores.chat.getState().addUserMessage("s1", ASKED.content);
+    frames.slice(1, 4).forEach((f) => socket.deliver(f));
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0, 0, 1]);
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [...history("Noted."), ASKED, said(4)],
+    });
+    socket.deliver(of("t2", { type: "status", status: "thinking" }));
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0, 0, 1]);
+  });
+
+  test("a subagent's tool opens no answer, and one without a turn goes to the last answer", () => {
+    const { root, socket } = between();
+    socket.deliver({ ...frames[1]!, parentToolUseId: "agent-1" });
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0]);
+    socket.deliver({
+      type: "tool_use_start",
+      sessionId: "s1",
+      toolUseId: TOOL.id,
+      toolName: TOOL.name,
+    });
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 1]);
+  });
+
+  // Every place the connection can come back in the turn, and every place its history can land after that.
+  const orders = frames.flatMap((_, from) =>
+    frames.slice(from).map((_f, k) => [from, from + k + 1] as const),
+  );
+  test.each(orders)("from frame %i on, with the history after frame %i", (from, at) => {
+    const { root, socket } = between();
+    frames.slice(from, at).forEach((f) => socket.deliver(f));
+    expect(buffer(root).messages[1]!.toolCalls, "the finished answer").toEqual([]);
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [...history("Noted."), ASKED, said(at)],
+    });
+    socket.deliver(of("t2", { type: "status", status: "thinking" }));
+    frames.slice(at).forEach((f) => socket.deliver(f));
+    socket.deliver(
+      of("t2", {
+        type: "result",
+        outcome: "success",
+        durationMs: 0,
+        numTurns: 1,
+        isError: false,
+      }),
+    );
+    const { messages, isStreaming } = buffer(root);
+    expect(isStreaming).toBe(false);
+    expect(messages[1]!.toolCalls, "the finished answer").toEqual([]);
+    const answers = messages.slice(3);
+    expect(answers.every((m) => m.role === "assistant")).toBe(true);
+    expect(answers.flatMap((m) => m.toolCalls.map((t) => [t.id, t.status, t.output]))).toEqual([
+      [TOOL.id, "complete", "Keep right."],
+    ]);
+  });
+});

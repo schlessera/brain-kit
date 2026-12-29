@@ -19,6 +19,7 @@ import {
   openFromSessions,
   origin,
   press,
+  reads,
   release,
   restartHost,
   runs,
@@ -427,6 +428,50 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
       await send(run, a.page, "Note: All is well");
       await a.page.getByText("Noted: All is well.").first().waitFor();
       expect(starts("Note: All is well")).toBe(1);
+    });
+  }, 120_000);
+
+  test("a running turn's tool that arrives before the history of a reconnect is that turn's alone", async () => {
+    await withDevice(async (a, wire) => {
+      const first = "Note: Word to Eumaeus";
+      await send(run, a.page, first);
+      const id = await sessionOf(first);
+      await until(a.page, "p.transcript(p.activeSessionId()).length === 2");
+      const text = "Strait: Past the swineherd";
+      wire.onUp = (frame) => {
+        if (frame.type !== "draft_save_and_send") return "pass";
+        wire.away = true;
+        return "last";
+      };
+      await send(run, a.page, text);
+      await untilCondition(() => starts(text) === 1, "the turn of the lost answers");
+      await until(a.page, "!p.connected()");
+      wire.onUp = () => "pass";
+      let read = () => {};
+      reads.held = new Promise((resolve) => (read = resolve));
+      try {
+        const before = wire.down.length;
+        wire.restore();
+        await connected(a.page);
+        await release(text);
+        await untilCondition(
+          () => wire.down.slice(before).some((f) => f.type === "tool_result"),
+          "the tool",
+        );
+        expect(wire.down.slice(before).some((f) => f.type === "session_history")).toBe(false);
+      } finally {
+        reads.held = undefined;
+        read();
+      }
+      await release(text);
+      await until(
+        a.page,
+        "p.transcript(p.activeSessionId()).at(-1).includes('Through the strait.')",
+      );
+      await press(run, check(a.page));
+      const shown = await agrees(a, id, joined);
+      expect(shown.rows.map((r) => r.tools.length)).toEqual([0, 0, 0, 1]);
+      expect(starts(text)).toBe(1);
     });
   }, 120_000);
 

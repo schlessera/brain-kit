@@ -462,6 +462,16 @@ export const chatFrameHandlers = {
     // from the activity stream — putting it in the flat transcript would
     // interleave fan-out work with the main turn's steps.
     if (msg.parentToolUseId) return;
+    // As a delta does. A page that reconnects can get a turn's tool before the history that shows
+    // its answer: an earlier turn's finished answer is not the one that uses it (#6269).
+    const chat = context.buffer();
+    if (
+      chat &&
+      !chat.isStreaming &&
+      context.frameTurnId &&
+      unownedReplyIndex(chat.messages, context.frameTurnId) === -1
+    )
+      context.state.startAssistantMessage(context.key, context.frameTurnId);
     context.state.startToolCall(context.key, msg.toolUseId, msg.toolName);
     // As a delta does: a tool-only reply still belongs to its turn (#4565).
     if (context.frameTurnId)
