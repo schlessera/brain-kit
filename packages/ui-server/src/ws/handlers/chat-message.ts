@@ -8,6 +8,7 @@ import { type MessageAttachment } from "../../attachments/context.js";
 import { envelopeBytes } from "../../attachments/photo-sets.js";
 import { resolveAttachmentRefs } from "../../attachments/resolve.js";
 import { estimateDecodedBase64Bytes, validateAttachments } from "../attachments.js";
+import { privateStateAdmissionFailure } from "../bridge-capabilities/turn-error.js";
 import { startHandoff } from "../handoff.js";
 import { handleChatMessage } from "../run-session.js";
 import type { ClientMessageHandler } from "./context.js";
@@ -32,6 +33,20 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
       ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
     });
     return;
+  }
+  // Nothing is read from the brain for a message no admission would take, and the refusal is the one it gives (#4502).
+  if (msg.files?.length || msg.attachmentRefs?.length) {
+    const refused = await privateStateAdmissionFailure(host);
+    if (!connection.authorization.valid) return;
+    if (refused) {
+      host.sendMessage(ws, {
+        type: "error",
+        ...refused,
+        ...(msg.requestId ? { requestId: msg.requestId } : {}),
+        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+      });
+      return;
+    }
   }
   let files: SharedFileMeta[];
   let attachmentFiles: MessageAttachment[];

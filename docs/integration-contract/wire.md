@@ -1730,6 +1730,14 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   worker's mount table made host private state reachable; its wire code is
   `PRIVATE_STATE_EXPOSED`. The refusal happens before the payload starts and
   clears with the alias, with no restart.
+  `private_state_in_brain` and `database_in_brain` (additive, #4502) identify a
+  turn refused because a check found host private state, or the UI database,
+  inside the brain after boot; their wire codes are `PRIVATE_STATE_IN_BRAIN` and
+  `DATABASE_IN_BRAIN`. Before #4502 such a turn failed with `BACKEND_ERROR`.
+  A private-state refusal keeps its code and class when a journal or cleanup
+  error wraps it. A `chat_message` with `files` or `attachmentRefs` is checked
+  before any of them is read from the brain, so it reports the same code
+  instead of `ATTACHMENT_REJECTED`.
   `input_safety_unavailable` identifies refusal because the runtime's input
   collector is unqualified or unavailable, including externally configured Pi
   extensions. It is a registered host safety failure, not a provider error or
@@ -1907,6 +1915,7 @@ client → { type: "retry_turn", sessionId, failedTurnId, requestId }
 client → { type: "retry_status", sessionId, requestId }
 server → { type: "retry_receipt", sessionId, requestId,
            state: "accepted" | "refused" | "unknown", message?,
+           code?, failure?,                    // with "refused", #4502
            text?, attachmentCount?, source? }
 ```
 
@@ -1925,7 +1934,11 @@ Before dispatch the host atomically consumes eligibility and persists a
 receipt. Repeating the same request id returns its receipt without executing
 again. `accepted` means accepted for dispatch, not successful execution; a
 host interruption can occur after recording it and before execution.
-`refused` means this request was not dispatched. `unknown` means the host
+`refused` means this request was not dispatched. When the original has file
+references and the host refuses turns for its private state, the first refused
+receipt also carries that refusal's `code` and `failure` (additive, #4502), as
+the turn's `error` would; the original stays retryable. A receipt queried later
+has neither. `unknown` means the host
 cannot confirm its delivery, not that it was never sent.
 
 Only the initial acceptance carries `text`, `attachmentCount` and `source`
@@ -2016,7 +2029,8 @@ ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifeti
   them as a composer attachment on the destination: at most 10 files and
   `ATTACHMENT_MAX_TOTAL_BYTES` together, and an original whose `reader` is not
   `none` only on a backend the host offers `read_attachment` (claude and pi).
-  Any failure is a `HANDOFF_REJECTED` error and nothing is created. An original
+  Any failure is a `HANDOFF_REJECTED` error and nothing is created. One refused
+  for the host's private state also carries that `failure` (additive, #4502). An original
   that is not the source's or not the caller's is refused without being named;
   a missing, changed or unreadable one is named. The destination's first user
   message carries the originals exactly as a composer message's

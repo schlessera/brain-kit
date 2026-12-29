@@ -21,6 +21,7 @@ import {
   parseMountinfo,
   workerIdentityHelper,
   type MountRow,
+  type WorkerPrivateStateReason,
 } from "@schlessera/brain-host-runtime/internal";
 import type { GovernedUnavailableReason } from "@schlessera/brain-ui-sdk/protocol";
 import { journalDatabasePath } from "../db/journal-database.js";
@@ -427,6 +428,16 @@ export function operationalStateMasks(input: OperationalStateLayout): string[] {
   }
   return [...masks];
 }
+
+/** The unavailable reasons that refuse `strict` as well as `governed`: no turn starts, so no status offers a fallback (#4502). */
+const PRIVATE_STATE_REASONS: ReadonlySet<string> = new Set<WorkerPrivateStateReason>([
+  "private_state_unverified",
+  "private_state_exposed",
+  "private_state_in_brain",
+  "database_in_brain",
+]);
+export const isPrivateStateReason = (reason: unknown): reason is WorkerPrivateStateReason =>
+  typeof reason === "string" && PRIVATE_STATE_REASONS.has(reason);
 
 export interface OperationalStateRefusal {
   available: false;

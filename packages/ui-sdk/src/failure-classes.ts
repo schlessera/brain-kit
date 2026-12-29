@@ -30,6 +30,8 @@ type FirstPartyFailureClass =
   | "code_receipt_malformed"
   | "private_state_unverified"
   | "private_state_exposed"
+  | "private_state_in_brain"
+  | "database_in_brain"
   | "OperationalStateAliasVerificationUnavailable"
   | "budget_exceeded"
   | "budget_unavailable"
@@ -80,6 +82,8 @@ export const FIRST_PARTY_FAILURE_CLASSES: Readonly<{ [Class in FirstPartyFailure
     code_receipt_malformed: "code_receipt_malformed",
     private_state_unverified: "private_state_unverified",
     private_state_exposed: "private_state_exposed",
+    private_state_in_brain: "private_state_in_brain",
+    database_in_brain: "database_in_brain",
     OperationalStateAliasVerificationUnavailable: "OperationalStateAliasVerificationUnavailable",
     input_safety_unavailable: "input_safety_unavailable",
     safety_recording_unavailable: "safety_recording_unavailable",

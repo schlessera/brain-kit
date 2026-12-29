@@ -218,6 +218,8 @@ export interface WsHostOptions {
   applicationPlanner?: ApplicationPlanner;
   /** @internal The boundary's latest completed isolation verdict, read before each live brain read (#4496). */
   isolationRefusal?: HostBoundary["isolationRefusal"];
+  /** @internal The private-state refusal an admission would give, asked before a message's files are read (#4502). */
+  admissionRefusal?: HostBoundary["admissionRefusal"];
   /** @internal The host's deferred index updates after applications, shared by every reader (#2835). */
   indexBatch?: import("../brain/index-batch.js").IndexBatch;
   askUserFormLimits?: Partial<AskUserFormLimits>;
@@ -403,6 +405,8 @@ export class WsHost {
   readonly applicationPlanner?: ApplicationPlanner;
   /** @internal Host wiring (#4496). */
   readonly isolationRefusal?: HostBoundary["isolationRefusal"];
+  /** @internal Host wiring (#4502). */
+  readonly admissionRefusal?: HostBoundary["admissionRefusal"];
   /** @internal Host wiring (#2835). */
   readonly indexBatch?: import("../brain/index-batch.js").IndexBatch;
   /** @internal Hosted worker admission/reconciliation. */
@@ -564,6 +568,7 @@ export class WsHost {
     this.identitySentinelDirectory = options.identitySentinelDirectory;
     this.applicationPlanner = options.applicationPlanner;
     this.isolationRefusal = options.isolationRefusal;
+    this.admissionRefusal = options.admissionRefusal;
     this.indexBatch = options.indexBatch;
     this.governedTurns = options.governedTurns;
     this.extractionJudge = options.extractionJudge;

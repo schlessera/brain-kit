@@ -3233,6 +3233,8 @@ export const serverRetryReceiptSchema = /* @__PURE__ */ lazySchema(() =>
     requestId: id,
     state: z.enum(["accepted", "refused", "unknown"]),
     message: z.string().optional(),
+    code: z.string().optional().catch(undefined),
+    failure: turnFailureSchema.optional().catch(undefined),
     text: z.string().optional(),
     files: z.array(sharedFileMetaSchema).max(SHARE_MAX_FILES).optional(),
     attachmentCount: z.number().int().min(0).optional(),

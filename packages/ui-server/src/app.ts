@@ -355,6 +355,7 @@ import {
 import {
   assertOperationalStateOutsideBrain,
   BOOT_ALIAS_CHECK_BUDGET_MS,
+  isPrivateStateReason,
   operationalStateMasks,
   privateStateLayout,
 } from "./brain/operational-state.js";
@@ -962,9 +963,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         ...(gate ? { gate } : {}),
         ...(signal ? { signal } : {}),
       });
-    if ((await probeVersion())?.deferred)
+    const versionDeferred = (await probeVersion())?.deferred;
+    if (versionDeferred)
       boundary.deferPreflight?.(
         async (gate, signal) => (await probeVersion(gate, signal))?.deferred,
+        versionDeferred,
       );
     // The CLI now keeps its index in .brain-index/. Delete the root-level copy
     // an earlier release left (it holds document bodies a provider-restricted
@@ -2227,6 +2230,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       },
       applicationPlanner,
       isolationRefusal: boundary.isolationRefusal,
+      admissionRefusal: boundary.admissionRefusal,
       indexBatch,
       drafts,
       attachmentLimits: {
@@ -2660,13 +2664,18 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             !live || !governed
               ? governed
               : live.refusal
-                ? (({ profile: _profile, profileFallback: _fallback, ...rest }) => ({
+                ? (({
+                    profile: _profile,
+                    profileFallback: _fallback,
+                    configurationView: _view,
+                    ...rest
+                  }) => ({
                     ...rest,
                     available: false as const,
                     ...live.refusal!,
                     stateBoundary: live.stateBoundary,
                   }))(governed as typeof governed & { profileFallback?: string })
-                : governed.available === false && governed.reason === "private_state_exposed"
+                : governed.available === false && isPrivateStateReason(governed.reason)
                   ? { ...boundary.status(), stateBoundary: live.stateBoundary }
                   : { ...governed, stateBoundary: live.stateBoundary };
           const skipped = unqualifiedLaunches();

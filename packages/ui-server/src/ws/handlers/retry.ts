@@ -1,4 +1,4 @@
-import type { SharedFileMeta } from "@schlessera/brain-ui-sdk/protocol";
+import type { ServerRetryReceipt, SharedFileMeta } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveChatFiles, withTrackFiles } from "../../tracks/read.js";
 import {
   includesAttachments,
@@ -7,6 +7,7 @@ import {
 } from "../../attachments/context.js";
 import { resolveAttachmentRefs } from "../../attachments/resolve.js";
 import { asCarried, restoreCarriedReferences } from "../../attachments/carry.js";
+import { privateStateAdmissionFailure } from "../bridge-capabilities/turn-error.js";
 import { handleChatMessage } from "../run-session.js";
 import type { ClientMessageHandler } from "./context.js";
 
@@ -46,23 +47,28 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
   msg,
 ) => {
   const { coordinator, catalog } = host;
-  const refuse = async (message: string) => {
+  const refuse = async (
+    message: string,
+    cause: Pick<ServerRetryReceipt, "code" | "failure"> = {},
+  ) => {
     const receipt = {
       type: "retry_receipt" as const,
       sessionId: msg.sessionId,
       requestId: msg.requestId,
       state: "refused" as const,
       message,
+      ...cause,
     };
     try {
+      const stored = await catalog.refuseRetry?.(
+        msg.sessionId,
+        msg.requestId,
+        connection.authorization.principalId,
+        message,
+      );
       host.sendMessage(
         ws,
-        (await catalog.refuseRetry?.(
-          msg.sessionId,
-          msg.requestId,
-          connection.authorization.principalId,
-          message,
-        )) ?? receipt,
+        stored?.state === "refused" ? { ...stored, ...cause } : (stored ?? receipt),
       );
     } catch {
       host.sendMessage(ws, receipt);
@@ -104,6 +110,12 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
       original.turnId === msg.failedTurnId &&
       original.principalId === connection.authorization.principalId
     ) {
+      // As for a new message (#4502): the original stays retained, and its Retry works once private state verifies.
+      const refused = await privateStateAdmissionFailure(host);
+      if (refused) {
+        await refuse(refused.message, { code: refused.code, failure: refused.failure });
+        return;
+      }
       try {
         files = await resolveChatFiles(host.brainPath, original.request.files);
         if (files.length && !original.prompt.includes(withTrackFiles("", files))) {

@@ -31,6 +31,7 @@ import {
 
 import type { Logger } from "@opentelemetry/api-logs";
 
+import { isPrivateStateReason } from "../brain/operational-state.js";
 import type { UnreadableSubtree } from "../brain/maintenance-git.js";
 import type { SyncRuntimeStatus } from "./sync-runtime.js";
 
@@ -323,7 +324,7 @@ export function createRuntimeStatus(
           : // A worker host failure is already a warning of its own; say it once.
             {
               severityText: status.reason === "worker_host_unavailable" ? "INFO" : "WARN",
-              body: `the governed profile is unavailable (${status.reason}): ${status.detail}. ${status.reason === "private_state_unverified" ? "Governed and strict turns are refused until private-state verification succeeds." : status.reason === "private_state_exposed" ? "Governed and strict turns are refused until the exposed private state is masked or removed; the next admission checks again." : status.reason === "worker_host_unavailable" ? "Agent turns cannot start until worker host qualification succeeds." : "Interactive and voice turns run under strict."}`,
+              body: `the governed profile is unavailable (${status.reason}): ${status.detail}. ${status.reason === "private_state_unverified" ? "Governed and strict turns are refused until private-state verification succeeds." : status.reason === "private_state_exposed" ? "Governed and strict turns are refused until the exposed private state is masked or removed; the next admission checks again." : isPrivateStateReason(status.reason) ? "Governed and strict turns are refused until the private state is moved out of the brain; the next admission checks again." : status.reason === "worker_host_unavailable" ? "Agent turns cannot start until worker host qualification succeeds." : "Interactive and voice turns run under strict."}`,
               attributes,
             },
       );

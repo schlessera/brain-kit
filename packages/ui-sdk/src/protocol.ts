@@ -1451,6 +1451,12 @@ export interface ServerRetryReceipt extends SessionScoped {
   state: "accepted" | "refused" | "unknown";
   /** Neutral refusal or reconciliation guidance; inert text. */
   message?: string;
+  /**
+   * With `refused` (additive; #4502): the code an `error` frame would carry, and its failure, where an admission would
+   * have refused the turn. Only the first receipt has them; one queried later has the state alone.
+   */
+  code?: string;
+  failure?: TurnFailure;
   /** Original user text for the accepted new turn's local row. */
   text?: string;
   files?: SharedFileMeta[];

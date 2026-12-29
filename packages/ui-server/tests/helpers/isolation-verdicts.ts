@@ -7,7 +7,7 @@ import * as operationalState from "../../src/brain/operational-state.js";
 
 type Read = () => Promise<{ content: string }>;
 
-function isolationVerdicts(brain: string) {
+export function isolationVerdicts(brain: string) {
   // Beside the brain: only the same filesystem can hold an alias.
   const root = mkdtempSync(join(dirname(brain), "odysseus-verdicts-")),
     state = join(root, "state"),

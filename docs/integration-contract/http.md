@@ -1869,7 +1869,17 @@ incomplete scan on another path and refuses as `OperationalStateInBrainError`.
 After boot, status and turn admission retry the check. An incomplete check
 refuses that governed or strict turn with `PRIVATE_STATE_UNVERIFIED` and failure
 class `private_state_unverified`; status advertises no strict fallback. The next
-check recovers automatically once verification succeeds. Native checkpoint
+check recovers automatically once verification succeeds.
+Every private-state reason (`private_state_unverified`, `private_state_exposed`,
+`private_state_in_brain`, `database_in_brain`) refuses governed and strict turns
+alike (#4502). For each, `workerHost.governed` carries `available: false`, the
+reason, its detail and the `egress` facts, and no `profile`, `profileFallback`
+or `configurationView`. `GET /api/status` reports the latest completed check
+without running one while it refuses, so a refusal that appears after a verified
+boot shows there, and the next check that passes clears it. A CLI version check
+deferred at boot for private state is reported the same way until it first
+runs through. These reasons take precedence over `server_cwd_in_brain`, which
+refuses only `governed`. Native checkpoint
 operations retain their existing checks.
 A turn that is already running follows the latest completed check too (#4496):
 once one refuses with `private_state_unverified`, `private_state_in_brain` or

@@ -26,8 +26,8 @@ export const JOURNAL_CAP_BYTES = 10 * 1024 ** 3;
 
 export class JournalStorageUnavailable extends Error {
   readonly reason = "journal_storage_unavailable";
-  constructor(message: string) {
-    super(`The change journal cannot safely retain this observation: ${message}`);
+  constructor(message: string, options?: ErrorOptions) {
+    super(`The change journal cannot safely retain this observation: ${message}`, options);
   }
 }
 

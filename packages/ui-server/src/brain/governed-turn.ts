@@ -13,10 +13,12 @@ import {
   prepareWorkerSandboxAsync,
   takeAdmissionWalk,
   workerProfile,
+  WorkerPrivateStateError,
   type WorkerSandbox,
   type WorkerStartupView,
 } from "@schlessera/brain-host-runtime/internal";
 import type { HostExecution } from "./host-execution.js";
+import { isPrivateStateReason } from "./operational-state.js";
 import { assertReconciled, type Reconciliation } from "./governed-manifest.js";
 import { protectedPaths } from "@schlessera/brain-common/internal/protected-paths";
 import {
@@ -194,18 +196,12 @@ export function createGovernedTurns(options: {
       HostExecution["boundary"]["governed"]
     > = options.execution.boundary.governed(),
   ) => {
-    if (
-      !availability.available &&
-      [
-        "private_state_unverified",
-        "private_state_exposed",
-        "private_state_in_brain",
-        "database_in_brain",
-      ].includes(availability.reason)
-    )
-      throw Object.assign(new Error(`${availability.reason}: ${availability.detail}`), {
-        reason: availability.reason,
-      });
+    // Typed, so a journal or cleanup error that wraps it keeps the refusal (#4502).
+    if (!availability.available && isPrivateStateReason(availability.reason))
+      throw new WorkerPrivateStateError(
+        availability.reason,
+        `${availability.reason}: ${availability.detail}`,
+      );
   };
   const advance = () =>
     void privateIndexes

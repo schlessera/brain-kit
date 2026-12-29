@@ -113,7 +113,10 @@ const KEPT_CHANGE = `NOT (path IN (SELECT value FROM json_each(?)) OR path GLOB 
 const storageError = (error: unknown): Error =>
   error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable
     ? error
-    : new JournalStorageUnavailable(error instanceof Error ? error.message : String(error));
+    : // The cause stays: a private-state refusal is reported as itself, not as a journal failure (#4502).
+      new JournalStorageUnavailable(error instanceof Error ? error.message : String(error), {
+        cause: error,
+      });
 type TurnRow = {
   turn_id: string;
   session_id: string | null;

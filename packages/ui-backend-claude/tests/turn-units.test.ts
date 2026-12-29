@@ -292,6 +292,15 @@ describe("TurnTerminal", () => {
           failure: { errorClass: "private_state_exposed", message: exposed.message },
         },
       });
+    for (const reason of ["private_state_in_brain", "database_in_brain"] as const)
+      expect(
+        thrownTurnFailure(new WorkerPrivateStateError(reason, "Ogygia")).refusal,
+        "CLAUDE_PRIVATE_STATE_IN_BRAIN",
+      ).toEqual({
+        code: reason.toUpperCase(),
+        message: "Ogygia",
+        failure: { errorClass: reason, message: "Ogygia" },
+      });
     const hostError = new WorkerHostError("no host");
     const named = thrownTurnFailure(hostError);
     expect(named.refusal).toEqual({

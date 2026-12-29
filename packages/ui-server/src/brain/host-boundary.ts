@@ -78,6 +78,7 @@ import {
   type WorkerHomeSetting,
   type WorkerPrivateStateEvent,
   type WorkerPrivateStateProvider,
+  type WorkerPrivateStateReason,
 } from "@schlessera/brain-host-runtime/internal";
 import {
   createKeyedLock,
@@ -114,6 +115,7 @@ import { prepareMaintenanceOutput } from "./maintenance-output.js";
 import type { PhaseTimer } from "../activity/turn-lifecycle.js";
 import {
   evaluateStateBoundary,
+  isPrivateStateReason,
   operationalStateMasks,
   operationalStatePaths,
   operationalStateRefusal,
@@ -424,6 +426,9 @@ function googleHomePlacement(
 /** A verdict for one preparation only; never retained across turns. */
 type OperationalStateCheck = { refusal: ReturnType<typeof operationalStateRefusal> };
 
+/** A private-state refusal as status and clients report it. */
+type PrivateStateRefusal = { reason: WorkerPrivateStateReason; detail: string };
+
 /** Whether `governed` can run for this server and brain, and if not, why. */
 function governedAvailability(
   input: OperationalStateLayout & {
@@ -431,6 +436,9 @@ function governedAvailability(
   },
   checkedState?: OperationalStateCheck,
 ): GovernedAvailability {
+  // First, as `prepare` orders it: a private-state refusal refuses strict too, the working directory only governed (#4502).
+  const refusal = checkedState ? checkedState.refusal : operationalStateRefusal(input);
+  if (refusal) return refusal;
   const brain = real(input.brainPath);
   const cwd = real(hostExecution.cwd());
   if (within(brain, cwd)) {
@@ -440,8 +448,6 @@ function governedAvailability(
       detail: `the server's working directory ${cwd} is inside the brain, so Bun loaded the brain's bunfig.toml and .env into the server itself; start the server from a directory outside the brain`,
     };
   }
-  const refusal = checkedState ? checkedState.refusal : operationalStateRefusal(input);
-  if (refusal) return refusal;
   const probe = input.workerHost();
   if (!probe.ok)
     return { available: false, reason: "worker_host_unavailable", detail: probe.requirement };
@@ -461,10 +467,17 @@ export interface HostBoundary {
    * state (#4301): `prepare`, `run`, `launch` and `runSync` repeat it first,
    * until it passes. It returns the refusal while still refused, and throws
    * the version requirement error once the version is known and fails.
+   * `refused` is what deferred it, which status reports until the check runs (#4502).
    */
   deferPreflight?(
     check: (gate: "shared" | "none", signal: AbortSignal) => Promise<Error | undefined>,
+    refused?: Error,
   ): void;
+  /**
+   * @internal The private-state refusal an admission would give now, from the same checks (#4502): asked before a
+   * message's file references are read from the brain. Any other failure is left for the admission to report.
+   */
+  admissionRefusal?(): Promise<PrivateStateRefusal | undefined>;
   /** @internal Run a deferred boot check now, for a launch outside the boundary (an autonomous private index, F37). */
   awaitPreflight?(signal?: AbortSignal): Promise<void>;
   /** @internal Live launch-qualification diagnostics for status (#4301 F8). */
@@ -1047,13 +1060,23 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
    * The admission probe's last private-state refusal, for status only (F14):
    * no admission reads it, and a passing probe clears it.
    */
-  let probeRefusal: { reason: GovernedUnavailableReason; detail: string } | undefined;
+  let probeRefusal: PrivateStateRefusal | undefined;
   /** The refused probe's evidence, for diagnosis only: never served by status (#4301). */
   let probeDiagnostic: unknown;
+  /** The deferred boot check's last private-state refusal, for status only: every admission repeats the check (#4502). */
+  let preflightRefusal: PrivateStateRefusal | undefined;
   let deferredPreflight:
       | ((gate: "shared" | "none", signal: AbortSignal) => Promise<Error | undefined>)
       | undefined,
     pendingPreflight: Promise<void> | undefined;
+  /** Why the last private-state launch check refused, while none has passed since. */
+  const launchRefusal = () =>
+    preflightRefusal ??
+    (probeRefusal && !passedMaintenanceProbes.has(maintenanceKey) ? probeRefusal : undefined);
+  const refusalFact = (error: unknown): PrivateStateRefusal | undefined => {
+    const refusal = privateStateRefusalOf(error);
+    return refusal && { reason: refusal.reason, detail: refusal.message };
+  };
   /**
    * Repeat a deferred boot check before any execution. A caller that holds no
    * writer gate (`gate: "none"`, such as a revert under its own exclusive hold)
@@ -1069,7 +1092,16 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     // Bounded: a gated probe never waits forever behind a writer's hold (F38).
     const run = (mode: "shared" | "none", probeSignal: AbortSignal) =>
       preflightContext.run(true, async () => {
-        const refused = await check(mode, probeSignal);
+        let refused: Error | undefined;
+        try {
+          refused = await check(mode, probeSignal);
+        } catch (error) {
+          // A version that is known and too low proves the launch ran; a cancelled check proves nothing.
+          if (!probeSignal.aborted && deferredPreflight === check)
+            preflightRefusal = refusalFact(error);
+          throw error;
+        }
+        if (deferredPreflight === check) preflightRefusal = refusalFact(refused);
         if (refused) throw refused;
         if (deferredPreflight === check) deferredPreflight = undefined;
       });
@@ -1294,7 +1326,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     return proc;
   }
 
-  return {
+  const self: HostBoundary = {
     brainPath: brain,
     maintenance: {
       tempLimits: maintenanceTemp,
@@ -1318,14 +1350,28 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       disposePrivateState();
       disposePrivateHomes();
     },
+    // The latest completed check's verdict first: it refuses whatever a launch last found (#4502).
     privateStateStatus: () => ({
       ...boundaryStatus(),
-      ...(probeRefusal && !passedMaintenanceProbes.has(maintenanceKey)
-        ? { refusal: probeRefusal, diagnostic: probeDiagnostic }
-        : {}),
+      ...(isolationRefusal
+        ? { refusal: { reason: isolationRefusal.reason, detail: isolationRefusal.detail } }
+        : launchRefusal()
+          ? { refusal: launchRefusal(), diagnostic: probeDiagnostic }
+          : {}),
     }),
-    deferPreflight(check) {
+    deferPreflight(check, refused) {
       deferredPreflight = check;
+      preflightRefusal = refusalFact(refused);
+    },
+    async admissionRefusal() {
+      try {
+        const availability = await self.prepare();
+        return !availability.available && isPrivateStateReason(availability.reason)
+          ? { reason: availability.reason, detail: availability.detail }
+          : undefined;
+      } catch {
+        return undefined;
+      }
     },
     awaitPreflight: (signal) => preflight("shared", signal),
     isolationRefusal: () => isolationRefusal,
@@ -1446,11 +1492,26 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     },
     status: () => {
       const availability = governed();
-      if (!availability.available && availability.reason === "private_state_unverified")
-        return { hostExecution: "worker", ...availability, ...boundaryStatus() };
-      // Refused for exposure and never qualified since: that cause, and no strict fallback (F14).
-      if (probeRefusal && !passedMaintenanceProbes.has(maintenanceKey))
-        return { hostExecution: "worker", available: false, ...probeRefusal, ...boundaryStatus() };
+      const egress = hasManagedNativeStorage(brain)
+        ? {
+            active: true,
+            detail: `${TURN_EGRESS_ACTIVE} ${options.providerRelay ? PROVIDERS_RELAYED : PROVIDERS_NOT_RELAYED}`,
+          }
+        : { active: false, detail: TURN_EGRESS_INACTIVE };
+      // Refused for private state: that cause, and no strict fallback, which the same refusal stops (F14, #4502).
+      const refused =
+        !availability.available && isPrivateStateReason(availability.reason)
+          ? availability
+          : launchRefusal();
+      if (refused)
+        return {
+          hostExecution: "worker",
+          available: false,
+          reason: refused.reason,
+          detail: refused.detail,
+          egress,
+          ...boundaryStatus(),
+        };
       const ordinary = options.workerHost?.() ?? (probed ??= hostExecution.probe(brain, options));
       let configuredIdentity = false;
       try {
@@ -1521,12 +1582,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
                 qualifiedProfile === "governed" ? ("live" as const) : ("startup" as const),
             }
           : {}),
-        egress: hasManagedNativeStorage(brain)
-          ? {
-              active: true,
-              detail: `${TURN_EGRESS_ACTIVE} ${options.providerRelay ? PROVIDERS_RELAYED : PROVIDERS_NOT_RELAYED}`,
-            }
-          : { active: false, detail: TURN_EGRESS_INACTIVE },
+        egress,
         ...boundaryStatus(),
       };
     },
@@ -2081,4 +2137,5 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
     },
   };
+  return self;
 }
