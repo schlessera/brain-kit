@@ -4,7 +4,7 @@
  * that only a later scan can find.
  */
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launchAgentWorker, prepareWorkerSandbox } from "../src/internal.js";
@@ -145,24 +145,80 @@ signal.pause()`,
   );
 }, 30_000);
 
-test("a tree that outruns every scan is refused, never confirmed while it runs", async () => {
+/** Idle processes outside the worker whose namespace this process may not read, as on any host with other users. */
+async function unreadableProcesses(count: number) {
+  const child = Bun.spawn(
+    [
+      "/usr/bin/python3",
+      "-I",
+      "-S",
+      "-c",
+      `import ctypes, os, signal
+ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) # PR_SET_DUMPABLE
+for _ in range(${count}):
+    if os.fork() == 0: signal.pause()
+print("ready", flush=True)
+signal.pause()`,
+    ],
+    { stdout: "pipe" },
+  );
+  owned.push(child);
+  const { value } = await child.stdout.getReader().read();
+  expect(new TextDecoder().decode(value)).toBe("ready\n");
+  // Only CAP_SYS_PTRACE reads them anyway; then this host has nothing unreadable to offer.
+  const held = readFileSync("/proc/self/status", "utf8").match(/^CapEff:\s+(\w+)$/m)![1]!;
+  if ((BigInt(`0x${held}`) >> 19n) & 1n) return;
+  expect(() => readlinkSync(`/proc/${child.pid}/ns/pid`), "NAMESPACE_IS_UNREADABLE").toThrow();
+}
+
+test("processes this host may not inspect do not let a forking worker outrun its stop", async () => {
+  await unreadableProcesses(400);
   await forkingWorker(
-    `for _ in range(4):
+    `if os.fork() == 0:
+    while True:
+        time.sleep(0.002)
+        if os.fork(): os._exit(0)
+signal.pause()`,
+    2,
+    (freezer, members) => {
+      for (let pass = 0; pass < 10; pass++) {
+        expect(freezer.freeze()).toBe(true);
+        expect(running(members()), `CONFIRMED_STOP_LEAVES_NOTHING_RUNNING ${pass}`).toEqual([]);
+        freezer.resume();
+        Bun.sleepSync(1);
+      }
+    },
+  );
+}, 30_000);
+
+// A process that hands over without a pause can be listed and gone before it is
+// read. Many stops, so that this happens while the rest of the tree has settled.
+test.each([1, 4])(
+  "a tree with %i processes that outrun scans is refused, never confirmed while it runs",
+  async (count) => {
+    await forkingWorker(
+      `for _ in range(${count}):
     if os.fork() == 0:
         while True:
             if os.fork(): os._exit(0)
 signal.pause()`,
-    4,
-    (freezer, members) => {
-      let refusal = "";
-      try {
-        freezer.freeze();
-      } catch (error) {
-        refusal = String(error);
-      }
-      // Either outcome is honest. A receipt with something running is not.
-      if (refusal) expect(refusal).toContain("did not confirm its frozen state");
-      else expect(running(members()), "OUTRUN_SCAN_IS_NO_RECEIPT").toEqual([]);
-    },
-  );
-}, 30_000);
+      count,
+      (freezer, members) => {
+        let refusal = "";
+        for (let pass = 0; pass < 100 && !refusal; pass++) {
+          try {
+            freezer.freeze();
+          } catch (error) {
+            refusal = String(error);
+          }
+          // Either outcome is honest. A receipt with something running is not.
+          if (refusal) expect(refusal).toContain("did not confirm its frozen state");
+          else expect(running(members()), `OUTRUN_SCAN_IS_NO_RECEIPT ${pass}`).toEqual([]);
+          freezer.resume();
+          Bun.sleepSync(1);
+        }
+      },
+    );
+  },
+  30_000,
+);

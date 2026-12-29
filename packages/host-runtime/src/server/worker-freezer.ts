@@ -2,7 +2,13 @@
 import { readFileSync, readlinkSync, readdirSync, realpathSync } from "node:fs";
 import { parseProcStat, procTasks, readProcStat } from "./proc-identity.js";
 
-type Task = { pid: number; parent: number; start: string; namespace: string; state: string };
+type Task = { pid: number; parent: number; start: string; namespace?: string; state: string };
+
+/**
+ * A process, or undefined once it is gone. The kernel shows the namespace of
+ * another user's process, or of one that is not dumpable, to nobody else. Such
+ * a process is alive and still has a parent, so it is returned without one.
+ */
 function task(pid: number): Task | undefined {
   try {
     const stat = parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
@@ -11,10 +17,19 @@ function task(pid: number): Task | undefined {
       parent: stat.parent,
       start: stat.start,
       state: stat.state,
-      namespace: readlinkSync(`/proc/${pid}/ns/pid`),
+      namespace: readNamespace(pid),
     };
   } catch {
     return undefined;
+  }
+}
+
+function readNamespace(pid: number): string | undefined {
+  try {
+    return readlinkSync(`/proc/${pid}/ns/pid`);
+  } catch (error) {
+    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
   }
 }
 
@@ -168,7 +183,7 @@ export function createBrokerFreezer(pid: number, signal: (name: "STOP" | "CONT")
 export function createWorkerFreezer(pid: number) {
   const root = task(pid),
     host = readlinkSync("/proc/self/ns/pid");
-  if (!root)
+  if (!root?.namespace)
     return {
       freeze() {
         return false;
@@ -226,7 +241,7 @@ export function createWorkerFreezer(pid: number) {
         .filter((entry) => entry.namespace === root!.namespace)
         .map((entry) => [entry.pid, entry]),
     );
-    // Children may enter nested PID namespaces; their verified ancestry still belongs to this worker.
+    // Children may enter nested PID namespaces, or hide theirs; their verified ancestry still belongs to this worker.
     let added = true;
     while (added) {
       added = false;
