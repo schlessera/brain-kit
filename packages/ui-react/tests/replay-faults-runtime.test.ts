@@ -28,6 +28,7 @@ import {
   setUp,
   started,
   tearDown,
+  terminalRecovery,
   transcripts,
   until,
   type Device,
@@ -243,7 +244,9 @@ async function agrees(
     for (;;) {
       const mine = as(await settled(a.page, sessionId));
       const theirs = as(await settled(control.page, sessionId));
-      const still = !mine.streaming && !theirs.streaming && theirs.rows.length > 0;
+      // A control that has not read its activity yet proves nothing about it.
+      const read = theirs.rows.length > 0 && theirs.spans.length > 0;
+      const still = !mine.streaming && !theirs.streaming && read;
       if (still && Bun.deepEquals(mine, theirs)) return mine;
       if (Date.now() > end) {
         expect(mine, "the page with the fault, against one without").toEqual(theirs);
@@ -378,6 +381,28 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
       );
       expect(shown.rows[41]!.tools).toHaveLength(1);
       expect(starts(text)).toBe(1);
+    });
+  }, 120_000);
+
+  test("a turn that ends while the page is away: its answer, and its timing without a reload", async () => {
+    await withDevice(async (a, wire) => {
+      const text = "Strait: Past the wandering rocks";
+      await send(run, a.page, text);
+      const id = await sessionOf(text);
+      await release(text);
+      await until(a.page, `p.settled(${JSON.stringify(id)}).spans.length === 2`);
+      const { turnId } = wire.down.find((f) => f.type === "text_delta")!;
+      wire.lose();
+      await until(a.page, "!p.connected()");
+      await release(text);
+      await terminalRecovery(id, turnId!);
+      wire.restore();
+      await connected(a.page);
+      const shown = await agrees(a, id);
+      expect(shown.spans.map(([, name, outcome]) => [name, outcome]).sort()).toEqual([
+        ["execute_tool Read", "success"],
+        ["invoke_agent", "success"],
+      ]);
     });
   }, 120_000);
 
