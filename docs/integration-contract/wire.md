@@ -656,6 +656,9 @@ ask in its hello, so the answers follow the greeting without another round trip.
   with its scope, pending cards and follow-ups come as before. It is a flag
   only: another value, or none, changes nothing, and no chat, digest or account
   is ever put into the URL. A host that predates it sends that history too.
+  The client also sends a `session_resume` for any other chat it held over the
+  drop when it opens it again, since the host sends that history to nobody
+  unasked.
   When the requested history cannot be read, the `SESSION_LOAD_ERROR` is followed
   by the `status` of the turn that runs then, if any.
 - **`bootstrap.requests`** are frames exactly as they would be sent alone. The

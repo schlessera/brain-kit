@@ -161,7 +161,11 @@ export function createWebSocketClient(root: BrainUiServices) {
   );
   const outbound = createOutbound(root, {
     socket: lease.client,
-    resumeHistory: pages.resume,
+    resumeHistory: (message) => {
+      const sent = pages.resume(message);
+      if (sent) healing.asked(message.sessionId);
+      return sent;
+    },
     historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
     loadDialogue: (sessionId) => conversation.loadDialogue(sessionId),
     restoration,

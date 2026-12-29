@@ -782,6 +782,50 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
     120_000,
   );
 
+  test("a running chat in the background over a drop is whole when Activity opens it", async () => {
+    await withDevice(async (a, wire) => {
+      const text = "Strait: While Circe talks";
+      await send(run, a.page, text);
+      const id = await sessionOf(text);
+      await a.page.getByText("Rowing for the strait: While Circe talks.").first().waitFor();
+      await newChat(run, a.page);
+      const other = "Note: Moly for Circe";
+      await send(run, a.page, other);
+      const shownId = await sessionOf(other);
+      await until(a.page, `p.activeSessionId() === ${JSON.stringify(shownId)}`);
+      await a.page.getByText("Noted: Moly for Circe.").first().waitFor();
+      wire.lose();
+      await until(a.page, "!p.connected()");
+      await release(text);
+      await untilCondition(() => gates.has(text), "the unseen part");
+      wire.restore();
+      await connected(a.page);
+      // Activity only selects the chat; it asks for no history itself.
+      await press(
+        run,
+        a.page
+          .getByRole("tab", { name: /^Actions/ })
+          .locator("visible=true")
+          .first(),
+      );
+      await until(a.page, "p.view() === 'activity'");
+      await press(run, a.page.getByRole("tab", { name: /^running \d/ }).first());
+      await press(run, a.page.getByRole("button", { name: /^Open run / }).first());
+      await until(a.page, `p.activeSessionId() === ${JSON.stringify(id)}`);
+      await until(
+        a.page,
+        "p.transcript(p.activeSessionId()).at(-1).includes('close to the cliff')",
+      );
+      await release(text);
+      const shown = await agrees(a, id);
+      expect(shown.rows.map((r) => r.content)).toEqual([
+        text,
+        "Rowing for the strait: While Circe talks. The chart says to hold close to the cliff. Through the strait.",
+      ]);
+      expect(starts(text)).toBe(1);
+    });
+  }, 120_000);
+
   describe.each([
     ["in one frame", []],
     ["in two steps", ["draftSaveAndSend"]],

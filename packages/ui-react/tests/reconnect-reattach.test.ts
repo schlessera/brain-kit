@@ -1165,6 +1165,64 @@ describe("a reconnect while the turn in view runs", () => {
     ).toBe("sent");
     expect(next.frames().filter((f) => f.type === "retry_turn")).toHaveLength(1);
   });
+  for (const [opens, asks] of [
+    ["a surface that only selects it", false],
+    ["one that asks for its history itself", true],
+  ] as const)
+    test(`a chat held in the background over a drop is read once when opened by ${opens}`, async () => {
+      const { root, socket } = running();
+      root.stores.chat.getState().stampTurn("s1", "turn-1");
+      root.stores.chat.getState().setActiveSession("s2");
+      const next = reconnect(root, socket);
+      // A host that is told this page resumes by itself names the running turn alone (#6278).
+      next.deliver({ type: "session_info", sessionId: "s1", isNew: false, turnId: "turn-1" });
+      next.deliver({ type: "status", sessionId: "s1", status: "thinking", turnId: "turn-1" });
+      const reads = () =>
+        next.frames().filter((f) => f.type === "session_resume" && f.sessionId === "s1");
+      expect(reads()).toEqual([]);
+      const open = async () => {
+        root.stores.chat.getState().setActiveSession("s1");
+        if (asks) root.connection.send({ type: "session_resume", sessionId: "s1" });
+        await Promise.resolve();
+      };
+      await open();
+      expect(reads()).toHaveLength(1);
+      next.deliver({
+        type: "session_history",
+        sessionId: "s1",
+        messages: [
+          history(SIRENS)[0],
+          { ...history(`${SIRENS} Wax in every ear.`)[1]!, turnId: "turn-1" },
+        ],
+      });
+      next.deliver({ type: "status", sessionId: "s1", status: "thinking", turnId: "turn-1" });
+      next.deliver({ type: "text_delta", sessionId: "s1", turnId: "turn-1", text: " Row." });
+      root.connection.flushChatDeltas();
+      expect(buffer(root).messages.map((m) => m.content)).toEqual([
+        history(SIRENS)[0]!.content,
+        `${SIRENS} Wax in every ear. Row.`,
+      ]);
+      expect(buffer(root).isStreaming).toBe(true);
+      // Whole again: looking away and back asks for nothing.
+      root.stores.chat.getState().setActiveSession("s2");
+      root.stores.chat.getState().setActiveSession("s1");
+      await Promise.resolve();
+      expect(reads()).toHaveLength(1);
+    });
+  test("a background chat opened and left at once is read when it is opened to stay", async () => {
+    const { root, socket } = running();
+    root.stores.chat.getState().setActiveSession("s2");
+    const next = reconnect(root, socket);
+    const reads = () =>
+      next.frames().filter((f) => f.type === "session_resume" && f.sessionId === "s1").length;
+    root.stores.chat.getState().setActiveSession("s1");
+    root.stores.chat.getState().setActiveSession("s2");
+    await Promise.resolve();
+    expect(reads()).toBe(0);
+    root.stores.chat.getState().setActiveSession("s1");
+    await Promise.resolve();
+    expect(reads()).toBe(1);
+  });
   test("an ordinary background resume ends the old answer when the host names a new turn", () => {
     const { root, socket } = running();
     root.stores.chat.getState().stampTurn("s1", "turn-1");
