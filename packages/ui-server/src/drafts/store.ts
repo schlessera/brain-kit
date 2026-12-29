@@ -88,7 +88,7 @@ const RECEIPTS_PER_DRAFT = 32;
 /** Accepted-send records kept per draft. */
 const SENDS_PER_DRAFT = 8;
 
-interface SaveDraftInput {
+export interface SaveDraftInput {
   /** The `If-Match` revision; 0 creates the draft. */
   ifMatch: number;
   idempotencyKey: string;
@@ -101,6 +101,20 @@ interface SaveDraftInput {
   outgoing?: DraftOutgoing | null;
   /** The whole outgoing snapshot list (#3588). Absent keeps it. Not combined with `outgoing`. */
   snapshots?: DraftSnapshotWrite[];
+}
+
+/** The message a save hands over with it (#6281). */
+interface DraftSendCommand {
+  requestId: string;
+  /** Everything the client asked for, save and message, as one string. */
+  command: string;
+}
+
+/** A save that handed a message over, or the answer an earlier one of the same command got. */
+interface DraftSendSaveResult {
+  saved: DraftSaveResponse;
+  /** The host took this command before: whatever became of its message, it is not sent now. */
+  repeated: boolean;
 }
 
 interface ReserveAttachmentInput {
@@ -169,6 +183,18 @@ export interface DraftStore extends PhotoSetStore {
   list(principalId: string): DraftListResponse;
   get(principalId: string, draftId: string): Draft;
   save(principalId: string, draftId: string, input: SaveDraftInput): DraftSaveResponse;
+  /**
+   * `save`, and in the same transaction the record that its message
+   * `send.requestId` is the caller's to send, once (#6281). The caller sends it
+   * only when this returns `repeated: false`; a crash in between leaves a saved
+   * `dispatched` snapshot, whose message nothing sends again by itself.
+   */
+  saveForSend(
+    principalId: string,
+    draftId: string,
+    input: SaveDraftInput,
+    send: DraftSendCommand,
+  ): DraftSendSaveResult;
   upload(
     principalId: string,
     draftId: string,
@@ -340,6 +366,7 @@ function deleted(row: DraftRow): DraftError {
 /** Every mutating method of the store: the write channel forwards exactly these (#4724). */
 export const DRAFT_WRITE_METHODS = [
   "save",
+  "saveForSend",
   "upload",
   "remove",
   "bind",
@@ -640,6 +667,13 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
     return bytes;
   }
 
+  function keyReused(): DraftError {
+    return new DraftError(409, {
+      error: "DRAFT_KEY_REUSED",
+      message: "This Idempotency-Key was used for a different request.",
+    });
+  }
+
   function receipt(
     draftId: string,
     operation: "save" | "attachment",
@@ -652,12 +686,7 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       )
       .get(draftId, operation, key) as { fingerprint: string; response_json: string } | null;
     if (!row) return undefined;
-    if (row.fingerprint !== fingerprint) {
-      throw new DraftError(409, {
-        error: "DRAFT_KEY_REUSED",
-        message: "This Idempotency-Key was used for a different request.",
-      });
-    }
+    if (row.fingerprint !== fingerprint) throw keyReused();
     return JSON.parse(row.response_json);
   }
 
@@ -701,7 +730,7 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
     ).run(row.draft_id);
   }
 
-  return {
+  const store: DraftStore = {
     limits,
     attachmentPoolBytes: poolBytes,
     ...createPhotoSetStore({
@@ -1009,6 +1038,38 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
             at,
           );
           return response;
+        })
+        .immediate();
+    },
+
+    saveForSend(principalId, draftId, input, send) {
+      return db
+        .transaction((): DraftSendSaveResult => {
+          authorize(principalId);
+          refuseRetired(input.sessionId);
+          // Kept among the save receipts under a name no Idempotency-Key can have,
+          // so retention and a chat's deletion treat it as one of them.
+          const key = `send/${send.requestId}`;
+          const fingerprint = sha256("send", principalId, input.idempotencyKey, send.command);
+          const earlier = receipt(draftId, "save", key, fingerprint);
+          if (earlier !== undefined) return { saved: earlier as DraftSaveResponse, repeated: true };
+          // This key's save was stored without this message: its receipt is no leave to send one.
+          const taken = db
+            .query(
+              "SELECT 1 FROM session_draft_receipts WHERE draft_id = ? AND operation = 'save' AND idempotency_key = ?",
+            )
+            .get(draftId, input.idempotencyKey);
+          if (taken) throw keyReused();
+          const row = readDraft(draftId);
+          // Handed over by an earlier save, so perhaps sent: only the save that makes it `dispatched` sends it.
+          if (
+            row?.revision === input.ifMatch &&
+            snapshotsOf(row).some((s) => s.requestId === send.requestId && s.state === "dispatched")
+          )
+            throw invalid("This message was already handed over by an earlier save.");
+          const saved = store.save(principalId, draftId, input);
+          recordReceipt(draftId, "save", key, fingerprint, saved, principalId, now());
+          return { saved, repeated: false };
         })
         .immediate();
     },
@@ -1482,4 +1543,5 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       }>;
     },
   };
+  return store;
 }

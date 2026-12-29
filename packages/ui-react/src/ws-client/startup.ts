@@ -1,6 +1,17 @@
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
+import { EXPLICIT_RESUME_PARAM } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
+import { restorationOf } from "../stores/chat-state.js";
 import type { BrainApi } from "../lib/api-client.js";
+
+/**
+ * The socket's URL, saying whether this page resumes its chat itself (#6278):
+ * the host then sends no history of its own. The flag names nothing.
+ */
+export function socketUrl(root: BrainUiServices, resumes: boolean): string {
+  const url = root.wsUrl();
+  return resumes ? `${url}${url.includes("?") ? "&" : "?"}${EXPLICIT_RESUME_PARAM}=1` : url;
+}
 
 // At most one upgrade and one catalogue per root. No SDK, liveness probes,
 // retries or application callbacks until the gate admits a lease.
@@ -186,7 +197,9 @@ function prepare(root: BrainUiServices) {
     resolve = done;
   });
   const request = new AbortController();
-  const socket = new WebSocket(url);
+  const chat = root.stores.chat.getState();
+  const restoring = restorationOf(chat)?.sessionId;
+  const socket = new WebSocket(socketUrl(root, !!restoring && !chat.historyOwners[restoring]));
   let metadata: ReturnType<typeof readSessions> | undefined = readSessions(
     catalogue,
     request.signal,
@@ -326,8 +339,11 @@ function prepare(root: BrainUiServices) {
           return;
         // Only the first SDK connection may adopt. Replay synchronously in
         // the next microtask, before another native message task can arrive.
+        // A chat selected or left meanwhile changes only the flag, and with it
+        // only whether the host sent a history nobody asked for.
         return (target: string) => {
-          if (discarded || adopted || target !== url || !matched()) return new WebSocket(target);
+          const same = target === url || target === socketUrl(root, true);
+          if (discarded || adopted || !same || !matched()) return new WebSocket(target);
           adopted = true;
           queueMicrotask(() => {
             if (!matched()) {

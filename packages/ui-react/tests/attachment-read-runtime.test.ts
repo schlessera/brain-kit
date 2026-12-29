@@ -1,5 +1,6 @@
 import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
 import { chromePath, startRuntimeHost, type RuntimeHost } from "./fixtures/runtime-host";
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
@@ -139,7 +140,7 @@ type Wire = {
   type: string;
   text?: string;
   draftId?: string;
-  draftRef?: { draftId: string; revision: number };
+  ifMatch?: number;
   attachmentRefs?: Array<{ kind: string; fileId: string }>;
 };
 
@@ -162,7 +163,7 @@ describe.skipIf(!executablePath)("mounted on-demand attachment read", () => {
       }> = [];
       const uploads: Array<{ path: string; status: number }> = [];
       page.on("websocket", (socket) => {
-        socket.on("framesent", ({ payload }) => sent.push(JSON.parse(String(payload))));
+        socket.on("framesent", ({ payload }) => sent.push(...carriedFrames<Wire>(payload)));
         socket.on("framereceived", ({ payload }) => received.push(JSON.parse(String(payload))));
       });
       page.on("response", (res) => {
@@ -240,8 +241,10 @@ describe.skipIf(!executablePath)("mounted on-demand attachment read", () => {
       );
       const chat = sent.find((f) => f.type === "chat_message")!;
       expect(chat.attachmentRefs).toEqual([{ kind: "attachment", fileId }]);
-      expect(chat.draftRef?.draftId).toBe(draftId);
-      expect(chat.draftRef!.revision).toBeGreaterThan(0);
+      // The save goes with the message, over the revision that admitted the file; the host names the new one.
+      const command = sent.find((f) => f.type === "draft_save_and_send")!;
+      expect(command.draftId).toBe(draftId);
+      expect(command.ifMatch).toBeGreaterThan(0);
 
       // 3–4. The turn read the original on demand; the reply depends on its contents.
       await until('f.lastAssistant() !== null && f.sends().at(-1)?.state === "accepted"', 30_000);

@@ -7,7 +7,10 @@ import {
 import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 interface SocketLeaseOptions {
+  /** Asked again for every connection attempt. */
   url: () => string;
+  /** What the connection's hello asks for (#6278). */
+  bootstrap?: BrainUiClientOptions["bootstrap"];
   initialSocket?: () => Promise<BrainUiClientOptions["socketFactory"]> | undefined;
   disposed: () => boolean;
   /** The account is unlocked: only then may a frame reach the page. */
@@ -48,7 +51,8 @@ export function createSocketLease(options: SocketLeaseOptions) {
     const current = () => !options.disposed() && connectedGeneration === generation;
     options.noteSocketCreated();
     const client = createClient({
-      url: options.url(),
+      url: options.url,
+      bootstrap: () => (current() && options.active() ? (options.bootstrap?.() ?? null) : null),
       socketFactory,
       handlers: {
         onAny: (message) => {

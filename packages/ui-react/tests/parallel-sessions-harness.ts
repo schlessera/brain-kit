@@ -103,8 +103,11 @@ export let port = 0;
 export let origin = "";
 let sequence = 0;
 
-const transcripts = new Map<string, SessionHistoryMessage[]>();
+/** What the backend answers a history read with, by session. */
+export const transcripts = new Map<string, SessionHistoryMessage[]>();
 export const titles = new Map<string, string>();
+/** While `held` is pending, no history read ends: what the host sends meanwhile goes first. */
+export const reads: { held?: Promise<void> } = {};
 /** Held turns, by prompt: release with `ok` or `fail`. */
 export const gates = new Map<string, (how: "ok" | "fail") => void>();
 /** Every turn the host started, and every one whose signal fired. */
@@ -298,7 +301,10 @@ function scriptedBackend(): AgentBackend {
         totalCostUsd: 0,
         numTurns: 1,
       })),
-    getHistory: async (sessionId) => structuredClone(transcripts.get(sessionId) ?? []),
+    getHistory: async (sessionId) => {
+      await reads.held;
+      return structuredClone(transcripts.get(sessionId) ?? []);
+    },
     async startTurn({ prompt: contextPrompt, bridge, sessionId: resumed, signal }) {
       // Route the fixture command independently of appended host budget context.
       const prompt = contextPrompt.split("\n", 1)[0]!;
@@ -356,6 +362,56 @@ function scriptedBackend(): AgentBackend {
           durationMs: 0,
           numTurns: 1,
           isError: how === "fail",
+        });
+        return;
+      }
+      if (kind === "Strait") {
+        // A turn in three parts, each after its own release: text, then a
+        // tool with more text, then the end. Its history holds what is done.
+        const said: SessionHistoryMessage = {
+          role: "assistant",
+          content: "",
+          toolCalls: [],
+          parts: [],
+        };
+        transcript.push(said);
+        const say = (text: string) => {
+          said.content += text;
+          said.parts!.push({ kind: "text", text });
+          // As a provider streams it: many fragments.
+          for (const word of text.split(/(?<= )/))
+            bridge.emit({ type: "text_delta", sessionId, text: word });
+        };
+        const wait = () =>
+          new Promise<"ok" | "fail">((release) => gates.set(prompt, release)).then(
+            () => signal.aborted,
+          );
+        say(`Rowing for the strait: ${title}. `);
+        if (await wait()) return;
+        const id = `strait-${started.length}`;
+        const input = { file_path: "charts/strait.md" };
+        const output = "Keep to the side of the cliff.";
+        bridge.emit({ type: "tool_use_start", sessionId, toolUseId: id, toolName: "Read" });
+        bridge.emit({
+          type: "tool_use_complete",
+          sessionId,
+          toolUseId: id,
+          toolName: "Read",
+          input,
+        });
+        bridge.emit({ type: "tool_result", sessionId, toolUseId: id, output, isError: false });
+        said.parts!.push({ kind: "tool", toolIndex: said.toolCalls.length });
+        said.toolCalls.push({ id, name: "Read", input, output });
+        say("The chart says to hold close to the cliff. ");
+        if (await wait()) return;
+        say("Through the strait.");
+        bridge.emit({
+          type: "result",
+          sessionId,
+          outcome: "success",
+          durationMs: 0,
+          numTurns: 1,
+          isError: false,
         });
         return;
       }
@@ -868,13 +924,20 @@ async function withoutComposerFiles(context: BrowserContext) {
 
 export async function device(
   run: Run,
-  opts: { clock?: boolean; update?: boolean; legacyHost?: boolean } = {},
+  opts: {
+    clock?: boolean;
+    update?: boolean;
+    legacyHost?: boolean;
+    /** Runs before the page exists, for a test that stands between its socket and the host. */
+    prepare?: (context: BrowserContext) => Promise<void>;
+  } = {},
 ): Promise<Device> {
   const context = await browser!.newContext(run.options);
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
   if (opts.legacyHost) await withoutComposerFiles(context);
+  await opts.prepare?.(context);
   // The whole app applies the root's stored theme to the document, so the
   // run's theme is stored under the fixture root's prefix before it loads.
   await context.addInitScript((theme) => {
