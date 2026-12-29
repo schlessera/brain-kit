@@ -870,16 +870,24 @@ export function createJournalAccounting(
       });
     },
     cancelBatchReservation(id, objects) {
-      write(() => {
+      const site = "journal-accounting.cancelBatchReservation";
+      const lost = write(() => {
         const row = db
           .query("SELECT hash FROM turn_journal_reservations WHERE id=? AND kind='copy'")
           .get(id) as { hash: string } | null;
         if (!row) throw new JournalStorageUnavailable("the batched content reservation is unknown");
-        if (!objects.has(row.hash) && discardUnpublishedIntent(id, row.hash)) return;
+        // `has` answers false only for proven absence; any other failure
+        // aborts here and keeps the reservation for recovery.
+        const absent = !objects.has(row.hash);
+        if (absent && discardUnpublishedIntent(id, row.hash)) return;
+        const corrupt = absent ? new Error("Retained cancelled object is absent") : undefined;
+        if (corrupt) quarantine(row.hash, corrupt, site);
         // A duplicate or already published copy keeps its owner pins/charge.
-        db.query("UPDATE turn_journal_objects SET state='present' WHERE hash=?").run(row.hash);
+        else db.query("UPDATE turn_journal_objects SET state='present' WHERE hash=?").run(row.hash);
         db.query("DELETE FROM turn_journal_reservations WHERE id=?").run(id);
+        return corrupt && { hash: row.hash, corrupt };
       });
+      if (lost) reportQuarantine(lost.hash, lost.corrupt, site);
     },
     reserve(bytes, hash) {
       if (!Number.isSafeInteger(bytes) || bytes < 0)

@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiDb } from "../src/db/client.js";
@@ -467,3 +475,68 @@ test("cancelling a copy already published before completion keeps its bytes and 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const lost of ["absent", "unreadable"] as const)
+  test(`cancelling a copy of a published object whose bytes are ${lost} (#4358)`, async () => {
+    const { setup } = await import("../src/brain/journal-store.js");
+    const root = mkdtempSync(join(tmpdir(), "odysseus-lost-cancel-")),
+      db = createUiDb(":memory:"),
+      ledger = createJournalAccounting(db, ":memory:"),
+      objectsRoot = join(root, "objects"),
+      store = setup(db, { dbPath: ":memory:", objectsRoot });
+    const text = "Ithaca",
+      hash = sha(text),
+      cancel = store.cancelBatchReservation as (id: string) => void;
+    try {
+      ledger.write(() => {
+        for (const [turn, ended] of [
+          ["voyage", 1],
+          ["still-sailing", null],
+        ] as const)
+          db.query(
+            "INSERT INTO turn_journal_turns(turn_id,actor,profile,started_at,ended_at,state) VALUES (?,'interactive','governed',0,?,?)",
+          ).run(turn, ended, ended ? "complete" : "recording");
+      });
+      const turnIds = ["voyage", "still-sailing"];
+      const [first] = ledger.reserveBatch([{ hash, bytes: text.length, turnIds }]);
+      writeFileSync(join(objectsRoot, hash), text);
+      ledger.finishBatch([{ id: first!, hash, bytes: text.length }], turnIds);
+      rmSync(join(objectsRoot, hash));
+      // A name that is no file at all answers neither yes nor no.
+      if (lost === "unreadable") symlinkSync(hash, join(objectsRoot, hash));
+      const [again] = ledger.reserveBatch([{ hash, bytes: text.length, turnIds }]);
+      const count = (table: string) =>
+        (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+      if (lost === "unreadable") {
+        expect(() => cancel(again!), "AN_UNKNOWN_IS_NOT_ABSENCE").toThrow();
+        expect(count("turn_journal_object_quarantine")).toBe(0);
+        expect(count("turn_journal_reservations"), "AN_UNKNOWN_KEEPS_THE_RESERVATION").toBe(1);
+        return;
+      }
+      cancel(again!);
+      expect(
+        db.query("SELECT hash,call_site AS site FROM turn_journal_object_quarantine").all(),
+        "LOST_PUBLISHED_BYTES_ARE_QUARANTINED",
+      ).toEqual([{ hash, site: "journal-accounting.cancelBatchReservation" }]);
+      expect(
+        db.query("SELECT turn_id,state,missing FROM turn_journal_turns ORDER BY turn_id").all(),
+        "ENDED_OWNERS_SAY_WHAT_THEY_LOST",
+      ).toEqual([
+        {
+          turn_id: "still-sailing",
+          state: "recording",
+          missing: JSON.stringify([{ path: ".", reason: "retained_object_corrupt" }]),
+        },
+        {
+          turn_id: "voyage",
+          state: "partial",
+          missing: JSON.stringify([{ path: ".", reason: "retained_object_corrupt" }]),
+        },
+      ]);
+      expect(count("turn_journal_reservations")).toBe(0);
+    } finally {
+      await store.close?.();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
