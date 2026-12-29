@@ -33,6 +33,7 @@ async function scene(
   ctx: { onTestFinished(fn: () => unknown): void },
   width: number,
   paging = false,
+  withRestore = false,
 ): Promise<Scene> {
   const before = { width: innerWidth, height: innerHeight };
   const outer = await commands.formViewport(width, 800);
@@ -56,7 +57,11 @@ async function scene(
         sessions: [],
       }),
   });
-  const ui = createBrainUiRoot({ storage: null, request: net.request });
+  const prefix = `ithaca-${crypto.randomUUID()}`;
+  const ui = createBrainUiRoot({
+    ...(withRestore ? { storagePrefix: prefix } : { storage: null }),
+    request: net.request,
+  });
   const style = document.createElement("style");
   style.textContent = await commands.formConsumerStyles();
   document.head.append(style);
@@ -66,7 +71,13 @@ async function scene(
   const renderer = createRoot(host);
   ctx.onTestFinished(async () => {
     flushSync(() => renderer.unmount());
+    await ui.localWork?.restoring();
     ui.dispose();
+    if (withRestore) {
+      sessionStorage.removeItem(`brain-ui:work-tab:root:${prefix}`);
+      for (const key of Object.keys(localStorage))
+        if (key.startsWith(prefix + ":")) localStorage.removeItem(key);
+    }
     net.restore();
     host.remove();
     style.remove();
@@ -488,3 +499,172 @@ for (const action of ["Show earlier messages", "Show all for Find"]) {
     });
   }
 }
+
+async function restoringPage(ctx: Parameters<typeof scene>[0], late: boolean) {
+  const s = await scene(ctx, 390, true, true);
+  const work = s.ui.localWork!;
+  await work.restoring();
+  flushSync(() =>
+    work.restore.setState({ scroll: { sessionId: OGYGIA, anchor: "19", offset: 60 } }),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flushSync(() => deliverPage(s, 200));
+    expect(resumes(s).at(-1)?.beforeIndex).toBe(200);
+    if (late) flushSync(() => vi.advanceTimersByTime(21_000));
+    expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.status).toBe(
+      late ? "failed" : "loading",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+  await paint();
+  // Automatic positioning at the tail must leave the saved target alone.
+  expect(work.restore.getState().scroll?.anchor).toBe("19");
+  const scroll = s.host.querySelector("[data-reading-column]")!.parentElement!;
+  const gap = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  const arrive = async () => {
+    flushSync(() => deliverPage(s, 100));
+    await paint();
+    if (resumes(s).at(-1)?.beforeIndex === 100) flushSync(() => deliverPage(s, 0));
+    await paint();
+  };
+  return { s, scroll, gap, arrive, work };
+}
+
+for (const late of [false, true]) {
+  for (const action of ["wheel", "Scroll to latest", "send", "Chat"] as const) {
+    test(`390: ${action} supersedes a saved row ${late ? "after" : "before"} the older page deadline`, async (ctx) => {
+      const { s, scroll, gap, arrive, work } = await restoringPage(ctx, late);
+      if (action === "send") {
+        await userEvent.fill(field(s), DRAFT);
+        await trySend(s);
+        expect(chatMessages(s)).toHaveLength(1);
+      } else {
+        if (action === "wheel")
+          scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
+        scroll.scrollTop = 20;
+        await paint();
+        if (action === "wheel") scroll.scrollTop = scroll.scrollHeight;
+        else if (action === "Chat") s.ui.stores.ui.getState().pressDestination("chat");
+        else await page.getByRole("button", { name: action }).click();
+      }
+      // Let the browser deliver the scroll event before starting a turn.
+      await paint();
+      await expect.poll(gap).toBeLessThan(1);
+      const socket = s.net.socket()!;
+      socket.deliver({ type: "status", sessionId: OGYGIA, status: "thinking" });
+      const stream = () =>
+        socket.deliver({
+          type: "text_delta",
+          sessionId: OGYGIA,
+          text: "The crew checks the sails before we reach Ithaca. ".repeat(5),
+        });
+      stream();
+      await paint();
+      await expect.poll(gap).toBeLessThan(1);
+      await arrive();
+      await expect.poll(gap).toBeLessThan(1);
+      const height = scroll.scrollHeight;
+      stream();
+      await expect.poll(() => scroll.scrollHeight).toBeGreaterThan(height + 20);
+      await expect.poll(gap).toBeLessThan(1);
+      expect(work.restore.getState().scroll).toBeNull();
+      expect(resumes(s)).toHaveLength(2);
+    });
+  }
+}
+
+for (const type of ["keydown", "touchstart", "pointerdown"]) {
+  test(`390: ${type} keeps the reader's new position through a late prepend`, async (ctx) => {
+    const { s, scroll, gap, arrive } = await restoringPage(ctx, true);
+    scroll.dispatchEvent(
+      type === "keydown"
+        ? new KeyboardEvent(type, { key: "PageUp", bubbles: true })
+        : new Event(type, { bubbles: true }),
+    );
+    scroll.scrollTop = 160;
+    await paint();
+    const top = () =>
+      s.host.querySelector('[data-transcript-anchor="295"]')!.getBoundingClientRect().top;
+    const before = top();
+    expect(gap()).toBeGreaterThan(100);
+    await arrive();
+    expect(Math.abs(top() - before)).toBeLessThan(2);
+    expect(resumes(s)).toHaveLength(2);
+  });
+}
+
+test("390: without input the late saved row restores, then pressing Chat ends the hold", async (ctx) => {
+  const { s, scroll, gap, arrive } = await restoringPage(ctx, true);
+  await arrive();
+  const top = () =>
+    s.host.querySelector('[data-transcript-anchor="19"]')!.getBoundingClientRect().top -
+    scroll.getBoundingClientRect().top;
+  await expect.poll(() => Math.abs(top() - 60)).toBeLessThan(2);
+  expect(resumes(s)).toHaveLength(3);
+  s.ui.stores.ui.getState().pressDestination("chat");
+  await paint();
+  await paint();
+  expect(gap()).toBeLessThan(1);
+});
+
+test("390: input cannot consume another session's pending position", async (ctx) => {
+  const { scroll, work } = await restoringPage(ctx, false);
+  const other = { sessionId: "ithaca", anchor: "19", offset: 60 };
+  flushSync(() => work.restore.setState({ scroll: other }));
+  scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+  await paint();
+  expect(work.restore.getState().scroll).toEqual(other);
+});
+
+test("390: activating Show earlier without leaving the bottom keeps following", async (ctx) => {
+  const s = await scene(ctx, 390, true);
+  flushSync(() => deliverPage(s, 200));
+  await showHeldMessages(s.host);
+  await paint();
+  const scroll = s.host.querySelector("[data-reading-column]")!.parentElement!;
+  const gap = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  scroll.scrollTop = scroll.scrollHeight;
+  await paint();
+  expect(gap()).toBeLessThan(1);
+  // Activate the control without the pointer moving the viewport to it.
+  const button = page
+    .getByRole("button", { name: "Show earlier messages", exact: true })
+    .element() as HTMLElement;
+  flushSync(() => button.click());
+  expect(resumes(s).at(-1)?.beforeIndex).toBe(200);
+  const height = scroll.scrollHeight;
+  flushSync(() => s.ui.stores.chat.getState().addUserMessage(OGYGIA, DRAFT));
+  await expect.poll(() => scroll.scrollHeight).toBeGreaterThan(height + 20);
+  await expect.poll(gap).toBeLessThan(1);
+});
+
+test("390: leaving a loading chat retires its own saved target", async (ctx) => {
+  const { s, work } = await restoringPage(ctx, false);
+  flushSync(() => s.ui.stores.chat.getState().setActiveSession("ithaca"));
+  expect(work.restore.getState().scroll).toBeNull();
+});
+
+test("390: pressing Chat wins even if the outstanding page times out and then arrives", async (ctx) => {
+  const s = await scene(ctx, 390, true, true);
+  const work = s.ui.localWork!;
+  await work.restoring();
+  flushSync(() =>
+    work.restore.setState({ scroll: { sessionId: OGYGIA, anchor: "19", offset: 60 } }),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flushSync(() => deliverPage(s, 200));
+    expect(resumes(s).at(-1)?.beforeIndex).toBe(200);
+    flushSync(() => s.ui.stores.ui.getState().pressDestination("chat"));
+    flushSync(() => vi.advanceTimersByTime(21_000));
+    expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.status).toBe("failed");
+  } finally {
+    vi.useRealTimers();
+  }
+  flushSync(() => deliverPage(s, 100));
+  await paint();
+  expect(resumes(s)).toHaveLength(2);
+  expect(work.restore.getState().scroll).toBeNull();
+});
