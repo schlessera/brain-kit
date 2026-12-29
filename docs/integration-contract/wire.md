@@ -836,15 +836,15 @@ transactions without an inference call.
 
 Each option carries a closed `ResolutionEffect`:
 
-| Kind             | Payload                                                                                                                                                 | Availability               |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `enqueue`        | `payload { instruction, operation? { toolName, input, targetPath } }`                                                                                   | v1                         |
-| `cancel_blocked` | No additional fields                                                                                                                                    | v1                         |
-| `snooze`         | No additional fields; timing is server-derived                                                                                                          | v1                         |
-| `dismiss`        | Optional `reason`                                                                                                                                       | v1                         |
-| `hygiene`        | Finding/fingerprint-bound operation and optional confirmed input/preview; see [human review](package-api.md#human-started-hygiene-review-additive-1027) | v1, human coordinator only |
-| `write_policy`   | `policy { slug, content }`                                                                                                                              | Deferred v2 data only      |
-| `open_session`   | `seed { prompt }`                                                                                                                                       | Deferred v2 data only      |
+| Kind | Payload | Availability |
+| --- | --- | --- |
+| `enqueue` | `payload { instruction, operation? { toolName, input, targetPath } }` | v1 |
+| `cancel_blocked` | No additional fields | v1 |
+| `snooze` | No additional fields; timing is server-derived | v1 |
+| `dismiss` | Optional `reason` | v1 |
+| `hygiene` | Finding/fingerprint-bound operation and optional confirmed input/preview; see [human review](package-api.md#human-started-hygiene-review-additive-1027) | v1, human coordinator only |
+| `write_policy` | `policy { slug, content }` | Deferred v2 data only |
+| `open_session` | `seed { prompt }` | Deferred v2 data only |
 
 `V1ResolutionEffect` and `v1ResolutionEffectSchema` exclude both deferred
 kinds. `resolutionEffectSchema` describes all seven kinds as data; it is not
@@ -1231,13 +1231,14 @@ open phase names are:
   whose catalog writes are confirmed only after the terminal ends then, with
   its actual end, so its `endedAt` may follow the record's `endedAt`; one
   that fails stays unended. Catalog confirmation
-  checks the stored turn and failure after an ignored insert conflict; an
-  unrelated result-reader wait expiring does not invalidate a later successful
-  recording. Logging or absorbing
+checks the stored turn and failure after an ignored insert conflict; an
+unrelated result-reader wait expiring does not invalidate a later successful
+recording. Logging or absorbing
   an error does not turn it into successful work. These clocks add no
   close-path wait. Closing steps record reached work on failure/cancellation too; they lie
   between backend exit (when a backend ran) and status emission, except that a
   late `failure_recording` end may follow both the terminal and status emission.
+
 
 The backend bracket ends at optional `firstRelayRequestAt` (host epoch
 milliseconds), the first model request received on an authorized inference
@@ -1371,6 +1372,7 @@ memory and rides the next existing milestone/terminal write; it adds no
 awaited write before the hold or after a tool result. Evidence callbacks are
 unregistered even when teardown fails. A registered callback alone is not an
 observation window: finished journal participants receive no new hold records.
+
 
 The envelope terminates once with the existing outcome vocabulary: `success`,
 `error`, `timeout`, `cancelled`, `denied` or `interrupted`, optional explanation
@@ -2746,6 +2748,7 @@ or another connection's attached conversation. Hide and local reply cut use the
 resumable form; Leave uses final stop. These operations preserve the existing
 queued-work cancellation and running-work behavior above.
 
+
 **Permissions.** `conversation_permission` lists a request pending in the
 conversation's session. `announce` is true at most once per
 `(sessionId, turnId, toolUseId)` for the conversation's lifetime, across
@@ -2756,21 +2759,21 @@ outcomes above.
 
 **Bounds** (`CONVERSATION_LIMITS`, published on `conversation_opened`):
 
-| Limit                           | Value                                                        | Over the limit                                                                       |
-| ------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `maxAudioChunkBytes`            | 65,536 decoded bytes of PCM16 per chunk                      | client frame refused (`PARSE_ERROR`); provider chunk closes the epoch, `correlation` |
-| `maxUtterances`                 | 16 per epoch; an ended or committed one is evicted first     | epoch closed, `backpressure`                                                         |
-| `maxFragmentsPerUtterance`      | 128                                                          | epoch closed, `backpressure`                                                         |
-| `maxFragmentChars`              | 2,000 per fragment                                           | provider event refused, epoch closed `correlation`                                   |
-| `maxUtteranceChars`             | 16,000 recognized characters per utterance, fragments joined | epoch closed, `backpressure`                                                         |
-| `maxGeneratedChars`             | 16,000 generated characters per output record                | record truncated                                                                     |
-| `maxCommitChars`                | 8,000                                                        | frame refused (`PARSE_ERROR`)                                                        |
-| `maxQueuedWork`                 | 4 per conversation, running included                         | commit receipt `refused`                                                             |
-| receipts                        | 64 per conversation; a final one is evicted first            | commit receipt `refused` while 64 results await the provider                         |
-| `maxPendingNativeRequests`      | 8 unbound provider requests                                  | epoch closed, `backpressure`                                                         |
-| `maxFactChars`                  | 4,000 per returned result                                    | facts truncated                                                                      |
-| `maxOutputs`                    | 32 output records; the oldest is evicted                     | —                                                                                    |
-| `maxConversationsPerConnection` | 1                                                            | `error` `CONVERSATION_LIMIT`                                                         |
+| Limit | Value | Over the limit |
+| --- | --- | --- |
+| `maxAudioChunkBytes` | 65,536 decoded bytes of PCM16 per chunk | client frame refused (`PARSE_ERROR`); provider chunk closes the epoch, `correlation` |
+| `maxUtterances` | 16 per epoch; an ended or committed one is evicted first | epoch closed, `backpressure` |
+| `maxFragmentsPerUtterance` | 128 | epoch closed, `backpressure` |
+| `maxFragmentChars` | 2,000 per fragment | provider event refused, epoch closed `correlation` |
+| `maxUtteranceChars` | 16,000 recognized characters per utterance, fragments joined | epoch closed, `backpressure` |
+| `maxGeneratedChars` | 16,000 generated characters per output record | record truncated |
+| `maxCommitChars` | 8,000 | frame refused (`PARSE_ERROR`) |
+| `maxQueuedWork` | 4 per conversation, running included | commit receipt `refused` |
+| receipts | 64 per conversation; a final one is evicted first | commit receipt `refused` while 64 results await the provider |
+| `maxPendingNativeRequests` | 8 unbound provider requests | epoch closed, `backpressure` |
+| `maxFactChars` | 4,000 per returned result | facts truncated |
+| `maxOutputs` | 32 output records; the oldest is evicted | — |
+| `maxConversationsPerConnection` | 1 | `error` `CONVERSATION_LIMIT` |
 
 Audio is mono PCM16 at 8–48 kHz. `sequence` starts at 0 in every epoch and
 increases by exactly one per chunk. A missing or out-of-order chunk, audio for
@@ -3481,7 +3484,8 @@ host. The routes are in the
 - **Limits.** A set is one of a message's 10 attachments, and a message takes
   one set. Its bytes count against `maxPhotoSetBytes` and not against
   `maxTotalBytes`; the host's draft storage and attachment pool charge every
-  byte. There is no limit on the number of photos besides the highest number, 9999. Contact sheets are part of `photoSet.bytes`, the storage and the pool,
+  byte. There is no limit on the number of photos besides the highest number,
+  9999. Contact sheets are part of `photoSet.bytes`, the storage and the pool,
   and not of `maxPhotoSetBytes`.
 - **Open and finished.** Photos are added and deleted only while the set is
   open. A draft revision may list it in either state. A snapshot takes only a
@@ -3776,13 +3780,13 @@ SessionRecovery = {
   step, and its envelope is one synchronous snapshot. Responses are
   `Cache-Control: no-store`.
 
-| Response                                                                                           | Meaning                                                                     | SDK `classifySessionRecoveryResponse` |
-| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------- |
-| 200 `SessionRecovery`                                                                              | the read succeeded                                                          | `{ ok: true, recovery }`              |
-| 401 `{ error: "Authentication required", authRequired: true }` (or another 401/403 from the guard) | no identities disclosed                                                     | `unauthorized`                        |
-| 404 `{ error: "SESSION_NOT_FOUND", message }`                                                      | neither the catalog, the live coordinator nor any backend knows the session | `session_not_found`                   |
-| any other 404                                                                                      | the route is absent                                                         | `host_too_old`                        |
-| 500 `{ error: "SESSION_RECOVERY_FAILED", message }`, any other status, or an unreadable 200        | the read failed; never a successful `unknown`                               | `host_unreachable`                    |
+| Response | Meaning | SDK `classifySessionRecoveryResponse` |
+| --- | --- | --- |
+| 200 `SessionRecovery` | the read succeeded | `{ ok: true, recovery }` |
+| 401 `{ error: "Authentication required", authRequired: true }` (or another 401/403 from the guard) | no identities disclosed | `unauthorized` |
+| 404 `{ error: "SESSION_NOT_FOUND", message }` | neither the catalog, the live coordinator nor any backend knows the session | `session_not_found` |
+| any other 404 | the route is absent | `host_too_old` |
+| 500 `{ error: "SESSION_RECOVERY_FAILED", message }`, any other status, or an unreadable 200 | the read failed; never a successful `unknown` | `host_unreachable` |
 
 The SDK publishes `SessionRecovery`, `SessionRecoveryLatest`,
 `SessionRecoveryPending`, `SessionRecoveryState`,
@@ -4063,6 +4067,7 @@ prompt).
   these runs itself; a `WsHost` embedder that builds its own labeller passes
   `createLabeller({ options, activity: { store, onWrite? } })`, and without
   `activity` it records none.
+
 
 <a id="session-worker-profile-additive-1663"></a>
 
@@ -4505,6 +4510,7 @@ not delete retained chat history.
 supplies canonical read/provenance data; it does not claim that the new engine
 received history, retained a result, comprehended it or replayed native work.
 
+
 For the first typed task from a provisional dialogue view, the client sends
 `historyOwnerId` instead of a fabricated backend session ID. Independent new-chat
 local exchanges remain in their draft. Once the authorized real task names its
@@ -4513,6 +4519,7 @@ revision is consumed, while newer edits move with that same chat under a new
 revision. The separate unbound draft is untouched. This extends the existing
 draft acceptance/binding machinery; saving a draft grants no adoption authority.
 The UI-only target `dialogue:<ownerId>` is never a native backend session ID.
+
 
 Epoch-close metadata waits for observations already submitted at Leave. Any
 failed or over-bound pending observation marks that owner partial before close
@@ -4524,6 +4531,7 @@ prefix is the durability boundary, and history reads never replay external work.
 An incomplete or mismatched backend position witness never truncates the native
 answer. Its complete semantic source group remains readable with unknown
 cross-stream position until the missing history page or evidence is available.
+
 
 <a id="retained-voice-history-belongs-to-its-account-additive-0450-3963"></a>
 
@@ -4635,12 +4643,12 @@ voice?: "default" }`. Absent means Standard, which opens the provider with no
 reads that persona file once, after the disclosure check and before any
 history, orientation or provider I/O, and refuses with:
 
-| Code                            | When                                                                                         |
-| ------------------------------- | -------------------------------------------------------------------------------------------- |
-| `CONVERSATION_PERSONA_CHANGED`  | The file is gone or its revision differs. A `live_persona` frame precedes the refusal.       |
-| `CONVERSATION_PERSONA`          | The file is invalid, the service has no persona support, or the host has no persona storage. |
-| `CONVERSATION_PERSONA_TOO_LONG` | The normalized instructions exceed the service's cap. Nothing is truncated.                  |
-| `CONVERSATION_PERSONA_VOICE`    | The saved voice for this service is not offered, and `voice: "default"` was not sent.        |
+| Code | When |
+| --- | --- |
+| `CONVERSATION_PERSONA_CHANGED` | The file is gone or its revision differs. A `live_persona` frame precedes the refusal. |
+| `CONVERSATION_PERSONA` | The file is invalid, the service has no persona support, or the host has no persona storage. |
+| `CONVERSATION_PERSONA_TOO_LONG` | The normalized instructions exceed the service's cap. Nothing is truncated. |
+| `CONVERSATION_PERSONA_VOICE` | The saved voice for this service is not offered, and `voice: "default"` was not sent. |
 
 Messages are fixed text and never contain the persona's name or instructions.
 A persona that names no voice for the service uses its default (P2), which the
@@ -4704,6 +4712,7 @@ and epoch replay fences, transport queues and native-request capacity guards are
 unchanged. Gemini contextual recognition remains unassigned; GPT correlation uses
 only its actual append-command identity, never timing or arrival guesses.
 
+
 The pending observation/byte bounds are centralized as
 `CONVERSATION_LIMITS.maxPendingDialogueObservations` (256) and
 `maxPendingDialogueBytes` (1,048,576). These optional advertised limit fields
@@ -4718,6 +4727,7 @@ typed review; unassigned manual context rolls with an explicit review notice.
 This also applies when the catalog omits optional native task/epoch recovery.
 Recognition groups and finish-only attachment use source stream plus saved/unsaved
 state, so a failed mid-utterance suffix cannot inherit the prefix's retention claim.
+
 
 The shared `TranscriptQualifiers` vocabulary includes **unsaved evidence** for
 an exact observed segment whose durable write failed or exceeded the pending
@@ -4738,6 +4748,7 @@ input/replies and retires capture/opening identities before playback cleanup;
 no old identity is sent on the new principal's connection. Leave/history errors
 preserve already observed local evidence for the same chat, without granting new
 capture consent or admitting a missing backend session.
+
 
 Same-native-conversation open/close transitions are ordered in the concrete
 journal. Reopening waits for that conversation's prior close and already
@@ -4928,11 +4939,11 @@ tools (#4213, #4214). Every mail card has `operation`,
 `effect: "reversible" | "irreversible"`, `tainted`, `entities`, strict
 `offers: { allow_always, allow_for_session }` booleans and a prepared `payload`:
 
-| Operation          | Payload                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gmail.modify`     | `message_ids`, `add_label_ids`, `remove_label_ids`                                                                                                                                                                                                                                                                                                        |
-| `gmail.trash`      | `message_ids`                                                                                                                                                                                                                                                                                                                                             |
-| `gmail.draft.save` | `action: "create"                                                                                                                                                                                                                                                                                                                                         | "reply" | "update"`, nullable `draft_id`and`thread_id`, complete `message`(exactly what the host composes); a reply only: optional`quoted_original: { appended_by: "google", message_id, body_text }`, the original's text as read, which Google quotes in a format of its own (#4213); an update only: optional `undo_unavailable: { reason: "undo_would_clear" | "snapshot_not_restorable", fields }`(undo would have to empty a field the draft held empty, or the draft holds a field`update_draft` would not take back) |
+| Operation | Payload |
+| --- | --- |
+| `gmail.modify` | `message_ids`, `add_label_ids`, `remove_label_ids` |
+| `gmail.trash` | `message_ids` |
+| `gmail.draft.save` | `action: "create" | "reply" | "update"`, nullable `draft_id` and `thread_id`, complete `message` (exactly what the host composes); a reply only: optional `quoted_original: { appended_by: "google", message_id, body_text }`, the original's text as read, which Google quotes in a format of its own (#4213); an update only: optional `undo_unavailable: { reason: "undo_would_clear" | "snapshot_not_restorable", fields }` (undo would have to empty a field the draft held empty, or the draft holds a field `update_draft` would not take back) |
 | `gmail.draft.send` | `draft_id` (the draft the fields were read from, never sent by id), nullable `thread_id` (the `replyThreadId` sent), complete `message` (exactly the `send_message` fields: plain addresses, From the connected account, empty `reply_to`, `in_reply_to` and `references`), `include_signature: false`, optional display-only `recipient_matches` (#4214) |
 
 The complete parsed message carries `digest`, `bytes`, `from`, `to`, `cc`,
@@ -4972,12 +4983,12 @@ result }`. `effect` is `reversible` or `irreversible`; `admission` is `card`,
 must agree. Each receipt is strict, bounded and structured; it carries no mail
 body, subject, address or arbitrary transport text:
 
-| Operation          | `result`                                                                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gmail.modify`     | Changed `message_ids`, `add_label_ids`, `remove_label_ids`                                                                                        |
-| `gmail.trash`      | Changed `message_ids`                                                                                                                             |
+| Operation | `result` |
+| --- | --- |
+| `gmail.modify` | Changed `message_ids`, `add_label_ids`, `remove_label_ids` |
+| `gmail.trash` | Changed `message_ids` |
 | `gmail.draft.save` | `draft_id`, SHA-256 `fingerprint` of the stored draft, optional `undo_unavailable` (an update whose undo cannot restore what it overwrote, #4213) |
-| `gmail.draft.send` | Reviewed `draft_id`, returned `message_id`, nullable `thread_id` (#4214; the draft stays, so there is no cleanup field)                           |
+| `gmail.draft.send` | Reviewed `draft_id`, returned `message_id`, nullable `thread_id` (#4214; the draft stays, so there is no cleanup field) |
 
 The refusal envelope is unchanged, except that a modify or a trash that
 stopped at a failed call adds `partial: { changed_message_ids,
@@ -5225,6 +5236,7 @@ host-only verdict store remains separate; this slice changes no effective-taint
 admission semantics or Settings policy. The semantic G6 break remains governed
 by the prior maintainer ruling in the session-safety ADR.
 
+
 Idle journal maintenance records scrub results in the existing `journal_scrub`
 Activity event payload. The optional numeric `capacityBlocked` field counts
 candidates whose quarantine charge could not fit this pass; those verified
@@ -5240,6 +5252,7 @@ quarantine schema could not be admitted within quota. That result uses existing
 `state: "skipped"` and `reason: "quarantine_pending"`, lists no files, and retries
 on a later idle pass. Ordinary journal writes remain available. This optional
 metadata ships in a minor.
+
 
 Routine-maintenance cron Activity adds a `git_publication` event and the optional
 `maintenance.git_publication` span attribute (a JSON string). Its small payload
@@ -5599,6 +5612,7 @@ storage diagnostics with `store` (`remembered_approvals` or
 The event supplies session, turn and time. A `grant` failure records that the standing choice was not kept. The detailed credential-redacted error is logged only on the host. These diagnostics never enter tool output
 or safety evidence. A database-wide recording failure can also prevent this
 audit; the structured host log remains the fallback in that case.
+
 
 If a standing grant cannot be stored, the exact approved call still runs once
 and its successful write receipt adds `standingChoice: "not_kept"`. A failed
@@ -6158,6 +6172,7 @@ answered line (#5215; `GoogleReadAnsweredLine`,
 live grants in the read-grant list (`GoogleReadGrantList`,
 `packages/ui-kit/src/google/GoogleReadGrantList.tsx`), which
 [the read-grant routes](http.md#google-read-grants-additive-4207) feed.
+
 
 ## Google training warning (additive, #5127)
 

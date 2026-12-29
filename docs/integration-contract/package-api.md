@@ -312,6 +312,7 @@ This is internal compatibility wiring under the internal-entry classification
 below. It changes no ordinary package signature, CLI/MCP/HTTP envelope,
 frontmatter meaning or credential authority, and requires a patch changeset.
 
+
 Workspace inspection adds optional `legacyWorkspaceNote` preparation and
 `WorkerNoteFacts.legacyWorkspaces` qualification facts for first-party read-only
 handoffs (#4295). The historical note retains refused alias/scan-limit results;
@@ -1071,7 +1072,8 @@ Gmail drafts, the account's label list and the rest-load outcomes with them
   line is "Content view · draft text · not checked". `GmailMessageProps`
   allows `message: null` only together with `draft`: Gmail returned the draft
   without its message, which is drawn with the draft id and no action.
-- `GmailLabelList` (`GmailLabelListProps`: `labels`, optional `limit`, default 12) draws an account's labels (`GmailAccountLabel`: `id`, `name` or `null`,
+- `GmailLabelList` (`GmailLabelListProps`: `labels`, optional `limit`, default
+  12) draws an account's labels (`GmailAccountLabel`: `id`, `name` or `null`,
   `type` `"system" | "user"`, and the four counts, each a number or `null`):
   system labels in Gmail's order, the owner's alphabetically, threads before
   messages, a `null` count as "—" and never 0, and "Show all N labels" after
@@ -1151,7 +1153,6 @@ Since 0.46.0 (#5703), the packages export what the
 
   The contract is not in `BRIDGE_TOOL_CONTRACTS`: like the Calendar tools,
   it is pinned per session.
-
 - `@schlessera/brain-ui-sdk/server`: `BackendBridge.requestSecret?(call)`, the
   host-owned card. It resolves with `{ name, stored, reason? }` and never
   with a value. The experimental toolkit helper
@@ -3209,11 +3210,11 @@ drawn. An empty state without it renders as before.
 
 ## Consumers
 
-| Consumer                                                                                                                             | Surfaces used                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Consumer | Surfaces used |
+|----------|---------------|
 | brain-ui (`packages/ui-server/src/brain/client.ts`, `packages/ui-server/src/core-queries.ts`, `packages/ui-server/src/cron/emit.ts`) | CLI `--json` commands, the [content-index query API](#content-index-query-api) through an optional core peer (voice keyterms and the knowledge graph), file paths |
-| Coding-agent sessions (MCP)                                                                                                          | MCP server tools, CLI                                                                                                                                             |
-| Cron on a hosting container                                                                                                          | `brain maintain`, module cron entries (`brain jobs scrape` …)                                                                                                     |
+| Coding-agent sessions (MCP) | MCP server tools, CLI |
+| Cron on a hosting container | `brain maintain`, module cron entries (`brain jobs scrape` …) |
 
 <a id="model-reranker-activation"></a>
 
@@ -3346,6 +3347,7 @@ The app's `POST /api/render` always enables it server-side for both formats,
 including raw/full/bare HTML; request content cannot opt out. Its injected
 `AppRenderer` implementations must honor the supplied option's final-visibility
 check. The request and response envelopes are unchanged.
+
 
 The deliberately public `createRenderer` API of
 `@schlessera/brain-render-puppeteer` accepts `RendererOptions` and returns a
@@ -3727,21 +3729,21 @@ still open under the id: a result or a runtime denial carries only the id; `end`
 which the backend appends to that result, or null. A backend that omits the
 calls, or a host without the member, adds no note.
 
-| Interface                  | Imported from                     |
-| -------------------------- | --------------------------------- |
-| `EmbeddingProvider`        | `@schlessera/brain`               |
-| `CompletionProvider`       | `@schlessera/brain`               |
-| `AgentRunner`              | `@schlessera/brain`               |
-| `SkillEmitter`             | `@schlessera/brain`               |
-| `Reranker`                 | `@schlessera/brain`               |
-| `ComputeProvider`          | `@schlessera/brain`               |
-| `AgentBackend`             | `@schlessera/brain-ui-sdk/server` |
-| `SpeechProvider`           | `@schlessera/brain-ui-sdk/server` |
+| Interface | Imported from |
+|-----------|---------------|
+| `EmbeddingProvider` | `@schlessera/brain` |
+| `CompletionProvider` | `@schlessera/brain` |
+| `AgentRunner` | `@schlessera/brain` |
+| `SkillEmitter` | `@schlessera/brain` |
+| `Reranker` | `@schlessera/brain` |
+| `ComputeProvider` | `@schlessera/brain` |
+| `AgentBackend` | `@schlessera/brain-ui-sdk/server` |
+| `SpeechProvider` | `@schlessera/brain-ui-sdk/server` |
 | `LiveConversationProvider` | `@schlessera/brain-ui-sdk/server` |
-| `AsrClient`                | `@schlessera/brain-ui-sdk/client` |
-| `ToolRenderer`             | `@schlessera/brain-ui-sdk/client` |
-| `ContentRenderer`          | `@schlessera/brain-ui-sdk/client` |
-| `SiteAdapter`              | `@schlessera/brain-scrape`        |
+| `AsrClient` | `@schlessera/brain-ui-sdk/client` |
+| `ToolRenderer` | `@schlessera/brain-ui-sdk/client` |
+| `ContentRenderer` | `@schlessera/brain-ui-sdk/client` |
+| `SiteAdapter` | `@schlessera/brain-scrape` |
 
 `tests/seam-list.test.ts` fails when this table, the one in
 extending/README.md and the tags in the source disagree.
@@ -4334,19 +4336,19 @@ then canonical ID in code-unit order. Ranks are ordinals, never weighted scores.
 The most severe contributing source determines severity; categories and model
 judgments assign no priority.
 
-| Source input                                                        | Severity class | Rank                     |
-| ------------------------------------------------------------------- | -------------- | ------------------------ |
-| Validation `level: error`; audit/module/extra `severity: error`     | `error`        | 0                        |
-| Validation `level: warning`; audit/module/extra `severity: warning` | `warning`      | 1                        |
-| No source severity (including silent edits/index table lag)         | `unknown`      | 2                        |
-| Audit/module/extra `severity: info`                                 | `info`         | 3; counted, not selected |
+| Source input | Severity class | Rank |
+| --- | --- | --- |
+| Validation `level: error`; audit/module/extra `severity: error` | `error` | 0 |
+| Validation `level: warning`; audit/module/extra `severity: warning` | `warning` | 1 |
+| No source severity (including silent edits/index table lag) | `unknown` | 2 |
+| Audit/module/extra `severity: info` | `info` | 3; counted, not selected |
 
-| Explicit source urgency                     | Rank          |
-| ------------------------------------------- | ------------- |
-| `immediate`                                 | 0             |
-| `overdue`                                   | 1             |
-| `due`                                       | 2             |
-| `upcoming`                                  | 3             |
+| Explicit source urgency | Rank |
+| --- | --- |
+| `immediate` | 0 |
+| `overdue` | 1 |
+| `due` | 2 |
+| `upcoming` | 3 |
 | Absent, `unknown`, or any unsupported value | 4 (`unknown`) |
 
 Urgency is known only from a candidate's explicit `urgency` input (currently
@@ -4437,14 +4439,14 @@ An existing brain's hygiene files therefore stay byte-identical.
 The count is `mediaReviewCounts`, read-only and shared by both callers. It
 does not trust the file an entry sits in:
 
-| Counted media finding's log state                   | `awaitingReview` | Set aside / kept |
-| --------------------------------------------------- | ---------------- | ---------------- |
-| open, resolved, or no entry                         | yes              | —                |
-| dismissed, fingerprint unchanged (or none recorded) | no               | `setAside`       |
-| snoozed, fingerprint unchanged and `now < dueAt`    | no               | `setAside`       |
-| snoozed and due, or fingerprint changed             | yes              | —                |
-| kept and valid                                      | no               | `kept`           |
-| kept and invalid                                    | yes              | —                |
+| Counted media finding's log state | `awaitingReview` | Set aside / kept |
+| --- | --- | --- |
+| open, resolved, or no entry | yes | — |
+| dismissed, fingerprint unchanged (or none recorded) | no | `setAside` |
+| snoozed, fingerprint unchanged and `now < dueAt` | no | `setAside` |
+| snoozed and due, or fingerprint changed | yes | — |
+| kept and valid | no | `kept` |
+| kept and invalid | yes | — |
 
 Hygiene review's Leave pending is per-pass operational state on the server,
 not a log state. It skips a finding while its fingerprint is unchanged
@@ -4496,17 +4498,17 @@ compensation, Undo and recovery, in the bounded change journal (Rollback A).
 
 Additive shapes in `@schlessera/brain-ui-sdk`:
 
-| Surface                                                     | Change                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `HygieneEffect.operation`                                   | gains `media-delete`, `media-move`, `media-persist`, `media-keep-copy`; the effect may carry `destination`, `premiseDigest` and `approvedBy` (the principal who previewed a broader config change, below)                                                                                                                                                                                                                                       |
-| `InboxOption.media`                                         | `HygieneMediaPlan`: the CLI plan (`action`, `premiseDigest`, `destination`, `files`, `captureBytes`, `links`, `references`, `rewrites`, `blockers`, `configDiff`, `copy`, `resultClass`, `refusals`), and optionally `scope` (`exact`\|`pattern`\|null), `pattern`, `ignoreAdjust`, `matches` (`{ track, ignore }` of `HygieneMediaMatches`), `approvalDigest` and `media` (`HygieneMediaProbe`, below, or null), which a CLI before them omits |
-| `HygieneMediaProbe`, `hygieneMediaProbeSchema`              | new (0.45.0): `{ width, height, durationMs }`, the source's pixel size and duration in whole milliseconds from the first 64 KiB of its header, each a positive integer or null when the header does not say                                                                                                                                                                                                                                     |
-| `HygienePreviewRequest.requestId`, `HygienePreviewResponse` | additive (0.45.0): the request's optional `requestId` (1–128 of `A-Z a-z 0-9 . _ : -`) is echoed in the response; `HygienePreviewResponse` is the preview's 200 body, below                                                                                                                                                                                                                                                                     |
-| `HygieneMediaMatches`, `hygieneMediaMatchesSchema`          | new (0.45.0): `{ pattern, anyFolder, count, bytes, changed, ignoredStill, sensitive, largest: [{ path, bytes, before, after }] (at most 5), digest }`, a list pattern's current matches among the files sync sees, with the class (`TRACK`\|`ARTIFACT`\|`SENSITIVE`\|null) the lists give each before and after                                                                                                                                 |
-| `HygieneAction.outcome.status`                              | gains `kept`, a confirmed Keep a permanent copy                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `HygieneReviewMediaUndoCommand`, `HygieneReviewRequest`     | new (0.45.0): `{ operation: "undo-media", journalId }`, Undo of a confirmed media effect from review (below); `HygieneReviewRequest` is it or the unchanged `HygieneReviewCommand`, parsed by the new `hygieneReviewMediaUndoCommandSchema` and `hygieneReviewRequestSchema`; `hygieneReviewCommandSchema` is unchanged                                                                                                                         |
-| `HygieneReviewRead.mediaUndo`                               | `HygieneMediaReceipt`, on the `undo-media` response only (0.45.0)                                                                                                                                                                                                                                                                                                                                                                               |
-| `HygieneAction.outcome.media`                               | `HygieneMediaReceipt`: `{ journalId, action, outcome: "pending"\|"applied"\|"kept"\|"compensated"\|"partial"\|"refused"\|"stale"\|"undone", reason?, refusals?, files: [{ path, state: "created"\|"changed"\|"removed"\|"restored"\|"unchanged"\|"left-changed"\|"conflict" }], copySha256?, undo: { available, reason?, path? } }`                                                                                                             |
+| Surface | Change |
+| --- | --- |
+| `HygieneEffect.operation` | gains `media-delete`, `media-move`, `media-persist`, `media-keep-copy`; the effect may carry `destination`, `premiseDigest` and `approvedBy` (the principal who previewed a broader config change, below) |
+| `InboxOption.media` | `HygieneMediaPlan`: the CLI plan (`action`, `premiseDigest`, `destination`, `files`, `captureBytes`, `links`, `references`, `rewrites`, `blockers`, `configDiff`, `copy`, `resultClass`, `refusals`), and optionally `scope` (`exact`\|`pattern`\|null), `pattern`, `ignoreAdjust`, `matches` (`{ track, ignore }` of `HygieneMediaMatches`), `approvalDigest` and `media` (`HygieneMediaProbe`, below, or null), which a CLI before them omits |
+| `HygieneMediaProbe`, `hygieneMediaProbeSchema` | new (0.45.0): `{ width, height, durationMs }`, the source's pixel size and duration in whole milliseconds from the first 64 KiB of its header, each a positive integer or null when the header does not say |
+| `HygienePreviewRequest.requestId`, `HygienePreviewResponse` | additive (0.45.0): the request's optional `requestId` (1–128 of `A-Z a-z 0-9 . _ : -`) is echoed in the response; `HygienePreviewResponse` is the preview's 200 body, below |
+| `HygieneMediaMatches`, `hygieneMediaMatchesSchema` | new (0.45.0): `{ pattern, anyFolder, count, bytes, changed, ignoredStill, sensitive, largest: [{ path, bytes, before, after }] (at most 5), digest }`, a list pattern's current matches among the files sync sees, with the class (`TRACK`\|`ARTIFACT`\|`SENSITIVE`\|null) the lists give each before and after |
+| `HygieneAction.outcome.status` | gains `kept`, a confirmed Keep a permanent copy |
+| `HygieneReviewMediaUndoCommand`, `HygieneReviewRequest` | new (0.45.0): `{ operation: "undo-media", journalId }`, Undo of a confirmed media effect from review (below); `HygieneReviewRequest` is it or the unchanged `HygieneReviewCommand`, parsed by the new `hygieneReviewMediaUndoCommandSchema` and `hygieneReviewRequestSchema`; `hygieneReviewCommandSchema` is unchanged |
+| `HygieneReviewRead.mediaUndo` | `HygieneMediaReceipt`, on the `undo-media` response only (0.45.0) |
+| `HygieneAction.outcome.media` | `HygieneMediaReceipt`: `{ journalId, action, outcome: "pending"\|"applied"\|"kept"\|"compensated"\|"partial"\|"refused"\|"stale"\|"undone", reason?, refusals?, files: [{ path, state: "created"\|"changed"\|"removed"\|"restored"\|"unchanged"\|"left-changed"\|"conflict" }], copySha256?, undo: { available, reason?, path? } }` |
 
 A media finding's card offers Persist here, Persist with a broader rule…
 (not for scratch or share-staged files), Move to a final location…, Keep a
@@ -4559,7 +4561,6 @@ option, `media`, the stored plan's `HygieneMediaProbe`. Named refusals are a
 200 result, never an error: a media plan's own `refusals`, the CLI's when it
 returned no plan (`not-detected`, `stale`), or one the route adds when it
 stored nothing:
-
 - `preview-busy`: one media preview scan runs per server, and another
   principal's is running. Nothing is queued or retried.
 - `preview-superseded`: a newer media preview from the same principal
@@ -4862,13 +4863,13 @@ sidecar and is insufficient.
 
 The deliberate toolkit is exported from `@schlessera/brain-ui-sdk/server`:
 
-| Operation                     | Public signature types / result                                                         |
-| ----------------------------- | --------------------------------------------------------------------------------------- |
-| `decideToolPermission`        | `ToolPermissionDecisionInput` → `ToolPermissionApproval                                 | null`       |
-| `createToolPermissionRequest` | `CreateToolPermissionRequestInput` → `PermissionRequest`                                |
-| `requestToolPermission`       | `Pick<BackendBridge, "requestPermission"                                                | "activity"> | null | undefined`, `PermissionRequest`, optional `RequestToolPermissionOptions`→`Promise<PermissionDecision>` |
-| `checkEditedApproval`         | `EditedApprovalCheckInput` → refusal message `string                                    | null`       |
-| `compileConfirmPatterns`      | `readonly ConfirmPatternSource[]`, invalid-source callback → `CompiledConfirmPattern[]` |
+| Operation | Public signature types / result |
+| --- | --- |
+| `decideToolPermission` | `ToolPermissionDecisionInput` → `ToolPermissionApproval | null` |
+| `createToolPermissionRequest` | `CreateToolPermissionRequestInput` → `PermissionRequest` |
+| `requestToolPermission` | `Pick<BackendBridge, "requestPermission" | "activity"> | null | undefined`, `PermissionRequest`, optional `RequestToolPermissionOptions` → `Promise<PermissionDecision>` |
+| `checkEditedApproval` | `EditedApprovalCheckInput` → refusal message `string | null` |
+| `compileConfirmPatterns` | `readonly ConfirmPatternSource[]`, invalid-source callback → `CompiledConfirmPattern[]` |
 
 These operations, their exported types and every signature-reachable bridge,
 activity and protocol type are intentional authoring surface. They remain
@@ -5236,14 +5237,14 @@ frontmatter contracts. Types are `GeoGeocodeOutput`, `GeoRouteOutput`,
 `GeoPoiOutput`, `GeoTrackOutput` and `GeoMapOutput` in core's geo command. Each
 machine invocation emits one JSON document; usage exceptions remain stderr-only.
 
-| Command                                                                             | JSON fields                                                                                                                                                                                   |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `geo geocode <query>`                                                               | Complete `GeoResult<GeocodeCandidate[]>` plus `operation: geocode`, `request: {query}`.                                                                                                       |
-| `geo geocode --reverse lat,lon`                                                     | Complete same result plus `operation: reverse`, `request: {lat,lon}`.                                                                                                                         |
-| `geo route lat,lon... --mode car\|foot\|bike`                                       | Complete `RoutingResult` plus `operation: route`.                                                                                                                                             |
-| `geo poi --near lat,lon \| --along file.gpx --radius-m metres --tag key[=value]...` | Complete `PoiResult` plus `operation: poi`, nullable brain-relative `sourceFile`.                                                                                                             |
-| `geo track file.gpx`                                                                | Complete `TrackSummary` plus `operation: track`, exact `omissions`, nullable `nearest: NearestTrackPoint` and nullable `comparison: {summary:TrackSummary,omissions,coverage:TrackCoverage}`. |
-| `geo map [file.gpx...] --out file.png`                                              | Complete `StaticMapResult` except `png`/`svg`, plus `operation: map`, nullable `artifact: {path,format:png,bytes}`.                                                                           |
+| Command | JSON fields |
+|---|---|
+| `geo geocode <query>` | Complete `GeoResult<GeocodeCandidate[]>` plus `operation: geocode`, `request: {query}`. |
+| `geo geocode --reverse lat,lon` | Complete same result plus `operation: reverse`, `request: {lat,lon}`. |
+| `geo route lat,lon... --mode car\|foot\|bike` | Complete `RoutingResult` plus `operation: route`. |
+| `geo poi --near lat,lon \| --along file.gpx --radius-m metres --tag key[=value]...` | Complete `PoiResult` plus `operation: poi`, nullable brain-relative `sourceFile`. |
+| `geo track file.gpx` | Complete `TrackSummary` plus `operation: track`, exact `omissions`, nullable `nearest: NearestTrackPoint` and nullable `comparison: {summary:TrackSummary,omissions,coverage:TrackCoverage}`. |
+| `geo map [file.gpx...] --out file.png` | Complete `StaticMapResult` except `png`/`svg`, plus `operation: map`, nullable `artifact: {path,format:png,bytes}`. |
 
 Coordinates are latitude,longitude in CLI arguments. Bbox order remains west,
 south,east,north. Route mode is required and ordered stops remain intact. POI
@@ -5371,7 +5372,6 @@ handler at the same action. The generated-host change is tracked separately in
 The example is checked through `registerShareTarget` and actual multipart parsing.
 
 <!-- track-share-target-example -->
-
 ```json
 {
   "share_target": {
@@ -5382,26 +5382,19 @@ The example is checked through `registerShareTarget` and actual multipart parsin
       "title": "title",
       "text": "text",
       "url": "url",
-      "files": [
-        {
-          "name": "files",
-          "accept": [
-            "application/gpx+xml",
-            ".gpx",
-            "application/vnd.google-earth.kml+xml",
-            ".kml",
-            "application/geo+json",
-            ".geojson",
-            "application/json",
-            ".json"
-          ]
-        }
-      ]
+      "files": [{
+        "name": "files",
+        "accept": [
+          "application/gpx+xml", ".gpx",
+          "application/vnd.google-earth.kml+xml", ".kml",
+          "application/geo+json", ".geojson",
+          "application/json", ".json"
+        ]
+      }]
     }
   }
 }
 ```
-
 <!-- /track-share-target-example -->
 
 A `.json` or generic MIME/name is identified by validated contents. Ordinary JSON
@@ -5590,9 +5583,8 @@ The JSON request definition is exactly:
 ```ts
 type ScheduleDefinitionInput = {
   prompt: string;
-  when:
-    | { kind: "at"; at: string; timeZone?: string }
-    | { kind: "cron"; cron: string; timeZone?: string; endAt?: string | null };
+  when: { kind: "at"; at: string; timeZone?: string }
+      | { kind: "cron"; cron: string; timeZone?: string; endAt?: string | null };
   scope: {
     operation: string;
     tools: { name: string; inputs: JsonObject }[];
@@ -5600,10 +5592,9 @@ type ScheduleDefinitionInput = {
     egress: string[];
     variableInputs: {
       pointer: string;
-      bound:
-        | { kind: "enum"; values: JsonScalar[] }
-        | { kind: "string"; maxBytes: number }
-        | { kind: "number"; min: number; max: number };
+      bound: { kind: "enum"; values: JsonScalar[] }
+          | { kind: "string"; maxBytes: number }
+          | { kind: "number"; min: number; max: number };
     }[];
   };
   limits?: { attemptTimeoutMs: number; maxOperations: number };
@@ -5664,67 +5655,31 @@ conservative billing evidence and daily admission still apply.
 
 ```ts
 type ScheduleDefinition = Omit<ScheduleDefinitionInput, "when" | "limits" | "notifyOnSuccess"> & {
-  when:
-    | { kind: "at"; at: string; timeZone: string }
-    | { kind: "cron"; cron: string; timeZone: string; endAt: string | null };
+  when: { kind: "at"; at: string; timeZone: string }
+      | { kind: "cron"; cron: string; timeZone: string; endAt: string | null };
   limits: { attemptTimeoutMs: number; maxOperations: number };
   notifyOnSuccess: boolean;
 };
-type OccurrenceState =
-  | "queued"
-  | "running"
-  | "unwinding"
-  | "waiting_for_action"
-  | "retrying"
-  | "completed"
-  | "failed"
-  | "cancelled"
-  | "expired"
-  | "unknown";
-type ScheduleResult = { state: "available" | "pruned" | "unavailable"; text: string | null }; // UTF-8 text <= 4096 bytes; available implies text != null
+type OccurrenceState = "queued" | "running" | "unwinding" | "waiting_for_action"
+  | "retrying" | "completed" | "failed" | "cancelled" | "expired" | "unknown";
+type ScheduleResult = { state: "available" | "pruned" | "unavailable";
+  text: string | null }; // UTF-8 text <= 4096 bytes; available implies text != null
 // pruned/unavailable require text == null; a reference is not result availability.
-type ScheduleOccurrence = {
-  id: string;
-  taskId: string;
-  dueAt: string;
-  expiresAt: string;
-  state: OccurrenceState;
-  operationsUsed: number;
-  maxOperations: number;
-  runIds: string[];
-  result: ScheduleResult;
-};
-type BlockedReason =
-  | "dispatch_disabled"
-  | "budget_disabled"
-  | "capacity"
-  | "authority_unusable"
-  | "definition_drift"
-  | "backend_unavailable"
-  | "unknown_effect"
-  | "occurrence_limit"
-  | "restore_pending";
-type ScheduleTask = {
-  id: string;
-  definition: ScheduleDefinition;
-  creatorPrincipalId: string;
-  createdAt: string;
+type ScheduleOccurrence = { id: string; taskId: string; dueAt: string;
+  expiresAt: string; state: OccurrenceState; operationsUsed: number;
+  maxOperations: number; runIds: string[]; result: ScheduleResult };
+type BlockedReason = "dispatch_disabled" | "budget_disabled" | "capacity"
+  | "authority_unusable" | "definition_drift" | "backend_unavailable"
+  | "unknown_effect" | "occurrence_limit" | "restore_pending";
+type ScheduleTask = { id: string; definition: ScheduleDefinition;
+  creatorPrincipalId: string; createdAt: string;
   zoneSource: "explicit" | "client" | "utc_fallback";
   state: "publishing" | "active" | "paused" | "cancelled" | "completed" | "failed" | "expired";
-  executionAvailable: boolean;
-  blockedReason: BlockedReason | null;
-  nextDueAt: string | null;
-  lastOccurrence: ScheduleOccurrence | null;
-  compensationPending: boolean;
-};
-type DueCandidate = {
-  taskId: string;
-  occurrenceId: string;
-  dueAt: string;
-  expiresAt: string;
-  admittable: boolean;
-  blockedReason: BlockedReason | null;
-};
+  executionAvailable: boolean; blockedReason: BlockedReason | null;
+  nextDueAt: string | null; lastOccurrence: ScheduleOccurrence | null;
+  compensationPending: boolean };
+type DueCandidate = { taskId: string; occurrenceId: string; dueAt: string;
+  expiresAt: string; admittable: boolean; blockedReason: BlockedReason | null };
 ```
 
 Returned `definition` includes all defaults/resolved zone, not optional omissions.
@@ -5766,18 +5721,10 @@ Exact response field types are:
 ```ts
 type AddScheduleResult = { ok: true; created: boolean; task: ScheduleTask };
 type ListSchedulesResult = { ok: true; tasks: ScheduleTask[]; nextCursor: string | null };
-type CancelScheduleResult = {
-  ok: true;
-  changed: boolean;
-  task: ScheduleTask;
-  runningOccurrences: ScheduleOccurrence[];
-}; // at most one started occurrence
-type DueSchedulesResult = {
-  ok: true;
-  due: DueCandidate[];
-  evaluatedAt: string;
-  nextCursor: string | null;
-};
+type CancelScheduleResult = { ok: true; changed: boolean; task: ScheduleTask;
+  runningOccurrences: ScheduleOccurrence[] }; // at most one started occurrence
+type DueSchedulesResult = { ok: true; due: DueCandidate[]; evaluatedAt: string;
+  nextCursor: string | null };
 type StopOccurrenceResult = { ok: true; requested: boolean; occurrence: ScheduleOccurrence };
 ```
 
@@ -5795,15 +5742,15 @@ Creation has proposal, verified review and publication stages in the same host.
 A proposal stores no authoritative definition and enables no execution. Proposed
 supported HTTP endpoints are all mounted behind normal auth/root/principal checks:
 
-| Method/path                               | Exact input                        | Exact success                                          |
-| ----------------------------------------- | ---------------------------------- | ------------------------------------------------------ |
-| POST /api/schedules/proposals             | `{key, definition}`                | `{ok:true,proposal}`; 201 new, 200 matched replay.     |
-| POST /api/schedules/proposals/:id/approve | `{fingerprint,decision:"approve"}` | `{ok:true,approvalId}`; 200.                           |
-| POST /api/schedules                       | `{proposalId,approvalId}`          | `{ok:true,created,task}`; 201 new, 200 matched replay. |
-| GET /api/schedules                        | list paging/filter query           | `{ok:true,tasks,nextCursor}`; 200.                     |
-| POST /api/schedules/:id/cancel            | `{key}`                            | `{ok:true,changed,task,runningOccurrences}`; 200.      |
-| GET /api/schedules/due                    | due paging query                   | `{ok:true,due,evaluatedAt,nextCursor}`; 200.           |
-| POST /api/schedules/occurrences/:id/stop  | `{key}`                            | `{ok:true,requested,occurrence}`; 200.                 |
+| Method/path | Exact input | Exact success |
+| --- | --- | --- |
+| POST /api/schedules/proposals | `{key, definition}` | `{ok:true,proposal}`; 201 new, 200 matched replay. |
+| POST /api/schedules/proposals/:id/approve | `{fingerprint,decision:"approve"}` | `{ok:true,approvalId}`; 200. |
+| POST /api/schedules | `{proposalId,approvalId}` | `{ok:true,created,task}`; 201 new, 200 matched replay. |
+| GET /api/schedules | list paging/filter query | `{ok:true,tasks,nextCursor}`; 200. |
+| POST /api/schedules/:id/cancel | `{key}` | `{ok:true,changed,task,runningOccurrences}`; 200. |
+| GET /api/schedules/due | due paging query | `{ok:true,due,evaluatedAt,nextCursor}`; 200. |
+| POST /api/schedules/occurrences/:id/stop | `{key}` | `{ok:true,requested,occurrence}`; 200. |
 
 `proposal` is exactly `{id,taskId,key,definition,zoneSource,executionPolicy,fingerprint,expiresAt,
 approvalState}`; fingerprint is 64 lowercase hex, expiry is 15 minutes from initial
@@ -5952,7 +5899,9 @@ not supplied by the model. Successful creation still reports disabled execution:
             }
           }
         ],
-        "targets": ["notes/ithaca.md"],
+        "targets": [
+          "notes/ithaca.md"
+        ],
         "egress": [],
         "variableInputs": []
       },
@@ -6001,7 +5950,9 @@ A subsequent list reads the same record:
               }
             }
           ],
-          "targets": ["notes/ithaca.md"],
+          "targets": [
+            "notes/ithaca.md"
+          ],
           "egress": [],
           "variableInputs": []
         },
@@ -6053,7 +6004,9 @@ work. Repeating this key returns changed:false and the same retained identity:
             }
           }
         ],
-        "targets": ["notes/ithaca.md"],
+        "targets": [
+          "notes/ithaca.md"
+        ],
         "egress": [],
         "variableInputs": []
       },
@@ -6158,14 +6111,14 @@ write guard. Repair previews and the configuration-blocker recheck remain read-o
 CLI invocation confirms an effect; server principal authorization and durable
 Action execution remain the server's responsibility. No inference runs.
 
-| Operation                                                                                                 | Input                                                 | JSON result / exit                                                                                                                                                                                       |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hygiene resolve <id> --handler <name> --input <json> --expect-fingerprint <fp> --dry-run`                | Handler and its typed JSON input                      | `status: "preview"`, `id`, `handler`, `diff`, `previewToken`; exit 0. No brain file, index or log is written.                                                                                            |
-| `hygiene resolve <id> --handler <name> --input <json> --expect-fingerprint <fp> --expect-preview <token>` | The same input and the preview's opaque premise token | `status: "fixed"`, `id`, `changedFiles`; exit 0, only after real file validation and detection succeed. `stale`, `refused`, `check_failed` exit 1.                                                       |
-| `hygiene undo <undoToken> --dry-run`                                                                      | Opaque receipt token from a failed post-check         | `status: "preview"`, `id`, inverse `diff`; exit 0, writes nothing.                                                                                                                                       |
-| `hygiene undo <undoToken>`                                                                                | Confirm that inverse effect                           | `status: "undone"`, `id`, `changedFiles`; exit 0. `stale` or `refused` exit 1 and writes no content.                                                                                                     |
-| `hygiene check <id>`                                                                                      | A logged finding ID                                   | `status: "still_detected"`, `id`, `handler`, or `status: "not_detected"`, `id`, `changedFiles`; exit 0. `check_failed` or `refused` exit 1. Still detected and failed checks write no brain file or log. |
-| `hygiene check configuration-blocker`                                                                     | Reserved configuration blocker identity               | `status: "blocked"` (exit 1) or `"ready"` (exit 0), `id`, `handler`; blocked also has `reason` (loader diagnostic). Both are read-only. Other hygiene commands still refuse invalid configuration.       |
+| Operation | Input | JSON result / exit |
+| --- | --- | --- |
+| `hygiene resolve <id> --handler <name> --input <json> --expect-fingerprint <fp> --dry-run` | Handler and its typed JSON input | `status: "preview"`, `id`, `handler`, `diff`, `previewToken`; exit 0. No brain file, index or log is written. |
+| `hygiene resolve <id> --handler <name> --input <json> --expect-fingerprint <fp> --expect-preview <token>` | The same input and the preview's opaque premise token | `status: "fixed"`, `id`, `changedFiles`; exit 0, only after real file validation and detection succeed. `stale`, `refused`, `check_failed` exit 1. |
+| `hygiene undo <undoToken> --dry-run` | Opaque receipt token from a failed post-check | `status: "preview"`, `id`, inverse `diff`; exit 0, writes nothing. |
+| `hygiene undo <undoToken>` | Confirm that inverse effect | `status: "undone"`, `id`, `changedFiles`; exit 0. `stale` or `refused` exit 1 and writes no content. |
+| `hygiene check <id>` | A logged finding ID | `status: "still_detected"`, `id`, `handler`, or `status: "not_detected"`, `id`, `changedFiles`; exit 0. `check_failed` or `refused` exit 1. Still detected and failed checks write no brain file or log. |
+| `hygiene check configuration-blocker` | Reserved configuration blocker identity | `status: "blocked"` (exit 1) or `"ready"` (exit 0), `id`, `handler`; blocked also has `reason` (loader diagnostic). Both are read-only. Other hygiene commands still refuse invalid configuration. |
 
 A `diff` carries `path` (brain-relative), `before` and `after` (complete exact
 UTF-8 text), and `changes: [{before, after, line}]` (every bounded replacement,
@@ -6537,15 +6490,15 @@ the [reference-worktree decision](../decisions/reference-worktrees.md). It
 enables no consumer: no acquisition, worktree tool or worker mount uses the
 pool in this release, and `ServerConfig` is unchanged.
 
-| Field                             | Meaning                                                                                                                                           |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storePath`, `devicePath`, `fsid` | Root-owned top-level mount, block device and UUID of a single-device Btrfs volume that is not the brain store.                                    |
-| `combinedLimitBytes`              | Combined allowance for source, worktrees and staging; default 10 GiB (10737418240).                                                               |
-| `operationLimitBytes`             | Per acquisition/snapshot/worktree allowance; default 2 GiB (2147483648).                                                                          |
-| `emergencyBytes`                  | Pool-local allocation released only to record recovery outcomes under ENOSPC; outside the combined allowance.                                     |
-| `physicalFloorBytes`              | Free space kept on the physical backing; never spendable budget.                                                                                  |
-| `headroomLedgerPath`              | Required for sparse loop backing: a file in a root-owned directory on the backing filesystem, shared by every consumer of that physical capacity. |
-| `maxIdentities`                   | Bound on retained pool identities, default 4096, at most 65536.                                                                                   |
+| Field | Meaning |
+| --- | --- |
+| `storePath`, `devicePath`, `fsid` | Root-owned top-level mount, block device and UUID of a single-device Btrfs volume that is not the brain store. |
+| `combinedLimitBytes` | Combined allowance for source, worktrees and staging; default 10 GiB (10737418240). |
+| `operationLimitBytes` | Per acquisition/snapshot/worktree allowance; default 2 GiB (2147483648). |
+| `emergencyBytes` | Pool-local allocation released only to record recovery outcomes under ENOSPC; outside the combined allowance. |
+| `physicalFloorBytes` | Free space kept on the physical backing; never spendable budget. |
+| `headroomLedgerPath` | Required for sparse loop backing: a file in a root-owned directory on the backing filesystem, shared by every consumer of that physical capacity. |
+| `maxIdentities` | Bound on retained pool identities, default 4096, at most 65536. |
 
 All byte values are explicit positive multiples of 4096; invalid values refuse
 startup. The operator provisions the volume with simple quotas enabled
@@ -6713,7 +6666,6 @@ and returns `NativePoolGrowth`:
 
   A basis or charge that cannot be read gives `state: "unavailable"` and null
   bytes, never zero, and is never flagged.
-
 - `sources` are `NativePoolGrowthSources`, one per published name: `name`,
   `roots` (`id`, `view`, `ownerBytes`), their summed `ownerBytes`, and
   `flagged` when more than `retainedSources` views publish the name. A root
@@ -6808,6 +6760,7 @@ Pi's internal `TOOL_RISK` classifies `reference_source` as `read` and
 Hosted admission state (`WsHost.governedTurns`) and the server's contention lock
 (`WsHost.workerLock`) are internal wiring. They do not extend the supported
 embedder surface of `WsHost`; generated API reports retain that classification.
+
 
 <a id="session-profile-picker-additive-1663"></a>
 
@@ -7082,7 +7035,6 @@ callbacks and perform no I/O. A row with a `null` size is the unknown row: a
 `?` mark, `? not measured` and its reason, never a bar or a zero. Rows have no
 Open action; the caller places Open in its inspect panel and the breadcrumb's
 `actions` slot.
-
 - `StorageConsumerRow` takes `action: "none"` (additive, #4549) for a row with
   nothing to open, such as a folder's own metadata. It renders as text, with
   no button, no glyph and no tab stop, in an interactive row's columns, and
@@ -7096,7 +7048,6 @@ Open action; the caller places Open in its inspect panel and the breadcrumb's
 `capacityDrawable`, `capacitySegments`, `percentLabel`, `thresholdsValid`,
 `tickLayout`, `CapacityFigures`, `CapacitySegment`, `CapacitySegmentKind`,
 `CapacityThresholds` and `TickLayout`.
-
 - The gauge draws used → reserved → available against total, with Low and Very
   low ticks at the fractions its caller passes.
 - An unknown total, or figures that do not add up, draws no bar and shows a
@@ -7107,7 +7058,6 @@ It exports `HistoryChart`, `EventList` and `Sparkline` with their props types,
 `SCENARIO_DASH`, `projectionReasonText`, and the types
 `HistoryEvidenceReason`, `HistoryMarker`, `HistoryPoint`, `HistoryScenario`,
 `HistoryScenarioWindow` and `HistoryThresholds`.
-
 - The chart is hand-rolled SVG with an equivalent data table.
 - A `null` point is a gap, never a zero.
 - Each qualified window is one dashed line (#4537 D9), and the chart never
@@ -7117,7 +7067,6 @@ It exports `HistoryChart`, `EventList` and `Sparkline` with their props types,
 It exports `ToolRow` and `ToolList` with their props types and the types
 `ToolRunState`, `ToolChange`, `ToolNotMeasuredReason`, `ToolOutcomeCounts`,
 `ToolHeadroom` and `ToolHeadroomFigure`.
-
 - A `ToolChange` is either a delta or a not-measured reason, never
   "unknown → unknown".
 - A missing headroom estimate shows a `?` mark, never a bar.
@@ -7132,6 +7081,7 @@ The ui-react Settings selection accepts `storage`. `openSettings("storage")`
 and the existing palette open the same lazy pane after Modules; Models remains
 the default. This adds no main destination or keyboard shortcut. Requests and
 local selections remain scoped to the current root and authentication lifetime.
+
 
 ### Storage history presentation (additive, #2059)
 
@@ -7151,19 +7101,19 @@ named numeric constants. The host's severity computation reads them, so a client
 drawing threshold ticks, bands or recovery copy stays in step with the severity
 `GET /api/storage/guidance` reports:
 
-| Constant                                           | Value    | Meaning                                                                        |
-| -------------------------------------------------- | -------- | ------------------------------------------------------------------------------ |
-| `STORAGE_PRESSURE_LOW_PERCENT`                     | 10       | Low enters at or below this percentage of total available.                     |
-| `STORAGE_PRESSURE_CRITICAL_PERCENT`                | 5        | Critical enters at or below this percentage.                                   |
-| `STORAGE_PRESSURE_LOW_RECOVERY_PERCENT`            | 12       | A Low capacity cause recovers only above this percentage.                      |
-| `STORAGE_PRESSURE_CRITICAL_RECOVERY_PERCENT`       | 7        | A Critical capacity cause recovers to Low only above this percentage.          |
-| `STORAGE_PRESSURE_LOW_FORECAST_DAYS`               | 30       | Low enters when either qualified scenario is within this many days.            |
-| `STORAGE_PRESSURE_CRITICAL_FORECAST_DAYS`          | 7        | Critical enters when both qualified scenarios are within this many days.       |
-| `STORAGE_PRESSURE_LOW_FORECAST_RECOVERY_DAYS`      | 45       | A Low forecast cause recovers when both scenarios are beyond this.             |
-| `STORAGE_PRESSURE_CRITICAL_FORECAST_RECOVERY_DAYS` | 10       | A Critical forecast cause recovers to Low when either scenario is beyond this. |
-| `STORAGE_PRESSURE_RECOVERY_OBSERVATIONS`           | 2        | Consecutive qualifying fresh observations a recovery needs.                    |
-| `STORAGE_PRESSURE_RECOVERY_SPACING_MS`             | 60000    | Minimum time from the first to the last of those observations.                 |
-| `STORAGE_PRESSURE_EVIDENCE_WINDOW_MS`              | 21600000 | Evidence or a refusal older than this (six hours) is not current.              |
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `STORAGE_PRESSURE_LOW_PERCENT` | 10 | Low enters at or below this percentage of total available. |
+| `STORAGE_PRESSURE_CRITICAL_PERCENT` | 5 | Critical enters at or below this percentage. |
+| `STORAGE_PRESSURE_LOW_RECOVERY_PERCENT` | 12 | A Low capacity cause recovers only above this percentage. |
+| `STORAGE_PRESSURE_CRITICAL_RECOVERY_PERCENT` | 7 | A Critical capacity cause recovers to Low only above this percentage. |
+| `STORAGE_PRESSURE_LOW_FORECAST_DAYS` | 30 | Low enters when either qualified scenario is within this many days. |
+| `STORAGE_PRESSURE_CRITICAL_FORECAST_DAYS` | 7 | Critical enters when both qualified scenarios are within this many days. |
+| `STORAGE_PRESSURE_LOW_FORECAST_RECOVERY_DAYS` | 45 | A Low forecast cause recovers when both scenarios are beyond this. |
+| `STORAGE_PRESSURE_CRITICAL_FORECAST_RECOVERY_DAYS` | 10 | A Critical forecast cause recovers to Low when either scenario is beyond this. |
+| `STORAGE_PRESSURE_RECOVERY_OBSERVATIONS` | 2 | Consecutive qualifying fresh observations a recovery needs. |
+| `STORAGE_PRESSURE_RECOVERY_SPACING_MS` | 60000 | Minimum time from the first to the last of those observations. |
+| `STORAGE_PRESSURE_EVIDENCE_WINDOW_MS` | 21600000 | Evidence or a refusal older than this (six hours) is not current. |
 
 Percentages compare caller-available bytes with the capacity total. Entry is
 inclusive and recovery strict; a non-depleting scenario counts as beyond every
@@ -7385,6 +7335,7 @@ idempotent, with first-claim dispatch. It never imports server-named code.
 `@schlessera/brain-ui-sdk` exports `ContentRendererDeclaration` for the
 [authenticated bootstrap metadata](http.md#content-renderer-bootstrap-declarations-additive-2087).
 
+
 ### Native persisted Claude memory observation (additive, #1658)
 
 `StartTurnRequest.persistClaudeMemory` is an optional host-only callback for
@@ -7558,6 +7509,7 @@ routes drive through the optional backend loader. The curated root dropped it
 in 0.41.0, so those routes threw on every request; restoring it changes no HTTP
 shape.
 
+
 The #3070 contextual conversation amendment adds optional `contextualTasks`
 evidence/open negotiation and `LiveConversationSession.bindContextualWork`.
 `ConversationWorkRef` and receipts discriminate contextual task/native identity
@@ -7568,6 +7520,7 @@ evidence instead of a provider interval. Exhaustive consumers must handle unknow
 work/delivery and `voice-context` message provenance. These pre-1.0 breaking
 changes ship in a minor under the October 28 #3070 ruling; see the normative
 [wire amendment](wire.md#contextual-conversation-tasks-3070-october-28-ruling).
+
 
 ### Conversation output recovery and control ownership (#3053)
 
@@ -7623,6 +7576,7 @@ retention supersession are defined in the [wire component](wire.md#durable-live-
 Optional history-owner metadata on conversation open/start and plain chat input
 is additive; legacy backend session IDs and native provider guards keep their
 meaning. No provider history-selection API is delivered by this slice.
+
 
 `DialogueEvidence` additionally includes `voice_interruption` and `voice_end`
 (#3729, additive in 0.45.0), with their runtime schemas in the same entry.
@@ -7742,6 +7696,7 @@ provider-free effective disclosure for hello, admission comparison and opened
 receipts. The host refuses undisclosed legacy starts before touching their scope;
 the wire section records the deliberate privacy admission compatibility correction.
 
+
 ## Indeterminate storage settlement (#3185)
 
 `StorageSettlementIndeterminate` is an additive error export from
@@ -7774,6 +7729,7 @@ This is an additive diagnostic/lifecycle clarification in a minor release.
 Existing successful close, FULL durability, archive retention and no-replay
 guarantees remain. The error supplements existing close rejection rather than
 turning a timeout into successful disposal.
+
 
 ## Local recording duration (breaking before 1.0, 0.44.0, #3225)
 
@@ -7843,6 +7799,7 @@ block margins (a 54px field), and the field aligns its controls to the last
 line of a multi-line draft. The `voice` variant keeps its own disc. Omitted,
 the composer renders exactly as before. No wire schema changes.
 `api-report/` records the added prop.
+
 
 <a id="spoken-turn-details-additive-0450-3728"></a>
 
@@ -8022,7 +7979,6 @@ migration 080 has no dependency on occurrence-ledger migration 079/081+;
 migration 094 adds the owner-boundary evidence without changing earlier applied
 migrations. The
 loader applies each unapplied filename in sorted order on every startup.
-
 ## Extraction classifier setting (additive, 0.45.0, #4088)
 
 The governance policy types reachable through ui-server's public signatures
@@ -8155,6 +8111,7 @@ count, byte and omission limits are in
 before Start; this adds no execution seam or startup host task. This is an
 additive minor SDK change, without a model-obedience or acoustic guarantee.
 
+
 ## Live safety admission (additive host input, #3602)
 
 `BackendBridge` accepts an optional internal `admissionSafety` host callback with
@@ -8268,6 +8225,7 @@ policy**. Auth loss, selection changes
 and retirement discard pending authority. Any retained detail during a same-chat
 refresh is read-only until the new snapshot completes.
 
+
 Transport loss retains already read evidence as **last read**, with review
 capability, pending request authority and normal-policy claims removed. The
 disc and the entry marks keep their geometry while the same owner obtains
@@ -8302,6 +8260,7 @@ The journal host's additive `cleanupStatus()` method (#3815) returns
 current accounting and historical diagnostic record exposed as
 [`journalCleanup` on authenticated status](http.md#checkpoint-cleanup-diagnostics-additive-3815).
 
+
 ### Unresolved recovery summaries (#3826)
 
 `NativeManagerReady.recovery` and `SystemStatus.nativeRecovery` add optional
@@ -8330,6 +8289,7 @@ the bullet (since 0.46.0, #6503 and #6511, a new session only when the host held
 same-commit API report records the additive types. See
 [the MCP component](mcp.md#raw-connections-to-githubs-api-0450-3799).
 
+
 ### Historical origin admission evidence (#3609)
 
 Safety occurrence DTOs add optional `admission` with `trusted`, `policyHash`
@@ -8344,6 +8304,7 @@ counts while keeping unrelated occurrences, coverage gaps and recording failures
 restrictive. Pruning preserves these minimal admission facts and their verified provenance. The UI names
 historical source trust separately and offers no safe-verdict action for it.
 Provider history remains byte-identical as an earlier prefix.
+
 
 ## Turn egress charge and cancellation
 
@@ -8588,6 +8549,7 @@ ceilings remain independently fenced. Outward callbacks retain their original
 {host, port, method} shape; transport metadata is confined to source/recipient
 matching and the corresponding Network-card identity.
 
+
 ## Google write engine contracts (additive, #4211)
 
 The real host runs every Gmail write through these contracts over the MCP
@@ -8633,6 +8595,7 @@ through the SQLite writer. Google cards retain their shapes; result receipts
 add only the optional standing-choice notice. Standing offers and admission variants now have
 runtime behavior described in [the wire contract](wire.md#google-standing-admission-additive-4212).
 
+
 The Google ledger opener returns a handle that reopens and validates the private
 file per operation. Missing-file reads are empty; only a grant creates it.
 Schema version 1 is checked before accessing authority. `googleBrainId` hashes
@@ -8640,6 +8603,7 @@ the canonical brain root for consistent host/CLI scope; `googleLedgerPath`
 validates an absolute ledger location outside that root. Additive write receipts
 may contain `standingChoice: "not_kept"` when the exact approved call ran but
 its standing grant failed to persist.
+
 
 ## Reversible Gmail implementation (additive, #4213)
 
@@ -8659,6 +8623,7 @@ transaction as their outward-action decision; these do not become reversible
 journal receipts. Draft provenance is scoped to session, principal, brain and
 real account, and missing, expired or unknown records cannot admit an update
 without its card. These are internal concrete facilities, not extension seams.
+
 
 ## Irreversible Gmail receipts (#4214)
 
@@ -8744,6 +8709,7 @@ strict revision checks and granting no exclusion. Provider tool definitions,
 prompts and earlier conversation bytes are unchanged. The same-commit API
 report records the additive callback type.
 
+
 The optional `inputSafety.allowed(toolUseId, validate?)` argument uses exported
 `InputSafetyAdmissionCheck`, a synchronous host-only refusal check returning a
 reason or null. The collector invokes it inside the serialized allowance step,
@@ -8752,6 +8718,7 @@ eligible for discharge instead of inventing a missing result. Omission preserves
 the existing allowance behavior. Backends also check before entering that step.
 Bash on Pi records allowance at its final execution admission after rewrites and
 locks; an earlier permission ticket alone is not evidence that Bash ran.
+
 
 `inputSafety.prepareDispatch(toolUseId)` is an additive optional asynchronous
 preparation method returning exported `InputSafetyDispatchTicket`. Preparation
@@ -8872,7 +8839,6 @@ binding wait (its approvals, host relays and the worker's own proxied
 connections) therefore does not wait for catalog writes submitted after the
 announcement. Two cases still delay it, up to the admission bound, after which
 the connection is refused:
-
 - An earlier write that stalls on the shared writer.
 - A taint event submitted before the announcement. It writes in two steps, a
   reservation and then a commit, and the commit is queued only when the

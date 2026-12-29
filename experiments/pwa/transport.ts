@@ -30,6 +30,9 @@ async function bundle() {
   return result.outputs[0]!;
 }
 
+const PACED = Array.from({ length: 20 }, (_, i) => "Row " + i + ". ");
+const BURST = Array.from({ length: 100 }, () => "West wind.");
+const uptoBurst = [...PACED, ...BURST].join("").length;
 const timestamp = Date.UTC(2026, 6, 12);
 const sessionId = "ithaca";
 const sessions = Array.from({ length: 50 }, (_, i) => ({
@@ -79,8 +82,8 @@ async function trial(run: number) {
         bridge.emit({ type: "text_delta", sessionId, text });
       };
       if (turn === 1)
-        for (let i = 0; i < 20; i++) {
-          text("Row " + i + ". ");
+        for (const row of PACED) {
+          text(row);
           await Bun.sleep(15);
         }
       if (turn === 2) {
@@ -95,7 +98,7 @@ async function trial(run: number) {
           bridge.emit({ type: "tool_result", sessionId, toolUseId, output, isError: false });
           message.toolCalls.push({ id: toolUseId, name: toolName, input, output });
         }
-        for (let i = 0; i < 100; i++) text("West wind.");
+        for (const wind of BURST) text(wind);
       }
       if (turn === 3) {
         text("The ship ");
@@ -127,7 +130,11 @@ async function trial(run: number) {
   const page = await context.newPage();
   const requests: string[] = [],
     frames: string[] = [],
-    textTimes: number[] = [];
+    // Fragments may share a frame, so text is counted by its length.
+    texts: { at: number; end: number }[] = [];
+  const received = () => texts.at(-1)?.end ?? 0;
+  /** When the client had more than `length` characters of streamed text. */
+  const textAfter = (length: number) => texts.find((t) => t.end > length)!.at;
   let payloadBytes = 0;
   try {
     seedServingDb(app.db, (db) => {
@@ -182,7 +189,8 @@ async function trial(run: number) {
         const frame = JSON.parse(payload.toString());
         if (frame.type === "server_hello" && !hello) hello = now();
         frames.push(frame.type + (frame.type === "status" ? ":" + frame.detail : ""));
-        if (frame.type === "text_delta") textTimes.push(now());
+        if (frame.type === "text_delta")
+          texts.push({ at: now(), end: received() + frame.text.length });
         if (
           frame.type === "activity_delta" &&
           ["tool_input", "tool_output"].includes(frame.event?.eventType)
@@ -252,17 +260,17 @@ async function trial(run: number) {
       }
     }
     const a = await send(1);
-    await until(() => textTimes.length >= 20);
+    await until(() => received() >= PACED.join("").length);
     await wait("!state().streaming");
     record("paced", now() - a);
     const b = await send(2);
-    await until(() => textTimes.length >= 120);
+    await until(() => received() >= uptoBurst);
     await wait("!state().streaming");
     record("burst", now() - b);
     const uninterrupted = link.bytes(),
       elapsed = now() - start;
     const c = await send(3);
-    await until(() => textTimes.length >= 121);
+    await until(() => received() > uptoBurst);
     const disconnect = now(),
       frameCount = frames.length;
     link.drop();
@@ -280,7 +288,11 @@ async function trial(run: number) {
     const recovered = now();
     await Bun.sleep(350);
     record("drop", recovered - c);
-    const first = [textTimes[0]! - a, textTimes[20]! - b, textTimes[120]! - c];
+    const first = [
+      textAfter(0) - a,
+      textAfter(PACED.join("").length) - b,
+      textAfter(uptoBurst) - c,
+    ];
     const waits = ready + history + first[0]! + first[1]!;
     assert.ok(requests.some((p) => p.includes("vpn-check")));
     assert.ok(payloadBytes > 0);
@@ -292,13 +304,14 @@ async function trial(run: number) {
         hello: hello - start,
         history,
         first,
-        burstBps: Math.round(1e6 / (textTimes[119]! - b)),
+        burstBps: Math.round((1000 * BURST.join("").length) / (textAfter(uptoBurst - 1) - b)),
         reattach,
         waits,
         dropWaits: waits + first[2]! + recovered - closed,
         elapsed,
         dropElapsed: recovered - start,
         payloadBytes,
+        textFrames: texts.length,
         uninterrupted,
         total: link.bytes(),
         chunks,
