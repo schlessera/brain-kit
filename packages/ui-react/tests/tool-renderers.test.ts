@@ -9,7 +9,6 @@ import { registerBuiltinRenderers, GENERIC_RENDERER } from "../src/components/ch
 import { registerHeavyRenderers } from "../src/components/chat/renderers/heavy.js";
 import { needsHeavyRenderer } from "../src/components/chat/renderers/heavy-names.js";
 import { getTouchedFile } from "../src/components/chat/touched-file.js";
-import type { ToolCall } from "../src/stores/chat-store.js";
 
 function toolCall(name: string, extra: Partial<ToolCallView> = {}): ToolCallView {
   return { id: "t1", name, input: {}, ...extra };
@@ -50,12 +49,10 @@ describe("tool-renderer resolution", () => {
     const tool = toolCall("write_file", { input: { path: "notes/a.md", content: "x" } });
     expect(write?.touchedFile?.(tool)).toBe("notes/a.md");
     expect(write?.semantics?.writePath?.(tool)).toBe("notes/a.md");
-    expect(getTouchedFile(tool as unknown as ToolCall)).toBe("notes/a.md");
-    expect(
-      getTouchedFile(
-        toolCall("edit_file", { input: { path: "notes/b.md" } }) as unknown as ToolCall,
-      ),
-    ).toBe("notes/b.md");
+    expect(getTouchedFile(tool)).toBe("notes/a.md");
+    expect(getTouchedFile(toolCall("edit_file", { input: { path: "notes/b.md" } }))).toBe(
+      "notes/b.md",
+    );
   });
 
   test("needsHeavyRenderer matches the exact tools registered by registerHeavyRenderers", () => {

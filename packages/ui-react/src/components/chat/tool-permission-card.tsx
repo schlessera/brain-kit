@@ -1,4 +1,4 @@
-import { pendingGoogleWrite } from "../../lib/tool-approval.js";
+import { effectOf, pendingGoogleWrite } from "../../lib/tool-approval.js";
 import { googleCalendarApprovalProps } from "./google-calendar-approval.js";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { googleMailApprovalProps } from "./google-mail-approval.js";
@@ -22,7 +22,7 @@ import { focusAfterDecision, singleKey } from "../../lib/single-key.js";
 import { RefusedPressFocus, useRefusedPressFocus } from "../../lib/refused-press-focus.js";
 import { GENERIC_RENDERER, registerBuiltinRenderers } from "./renderers/index.js";
 import type { ToolRenderer } from "@schlessera/brain-ui-sdk/client";
-import { effectOf, getToolLabel, PlainInputView } from "./tool-views.js";
+import { getToolLabel, PlainInputView } from "./tool-views.js";
 import { riskHints } from "./risk-hints.js";
 import { APIFY_APPROVAL_TOOLS, apifyApprovalTarget } from "./renderers/apify-tools.js";
 import { githubApproval } from "./renderers/github-tools.js";

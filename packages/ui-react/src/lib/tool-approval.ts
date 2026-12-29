@@ -433,3 +433,14 @@ export function requestNetworkRule(
   if (!sent) chat.setNetworkRule(sessionId, item.toolUseId, null);
   return sent;
 }
+
+/**
+ * What a confirmed command will do, in words, when the request said (#112).
+ * Only a "command" confirmation's description is an effect; a tool grant's
+ * is the runtime's own text, so it is not drawn.
+ */
+export function effectOf(
+  tool: Pick<ToolCall, "approvalKind" | "approvalDescription">,
+): string | undefined {
+  return tool.approvalKind === "command" ? tool.approvalDescription : undefined;
+}
