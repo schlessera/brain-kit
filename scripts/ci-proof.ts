@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { localChecks, requireRuntimeTools } from "./check-pr";
 import { runCommands, type Command } from "./ci-runner";
 import { git } from "./lib/git";
-import type { CheckPlan } from "./ci-plan";
+import { heavyFeedbackDispatch, type CheckPlan } from "./ci-plan";
 import { balanceTests, discoverTests, TEST_ROOTS, TOOLING_ROOT } from "./test-shards";
 import hostedCosts from "./unit-hosted-costs.json";
 import {
@@ -520,6 +520,55 @@ export function enduranceTierEnv(
     : {};
 }
 
+// TEMPORARY #6739 DIAGNOSTIC, NEVER MERGE. The one draft PR whose heavy feedback also runs the
+// focused scratch-mask proof (docs/process/testing.md). While this is null, nothing can opt in.
+const SCRATCH_DIAGNOSTIC_PR: number | null = null;
+
+/** Returns `commands` itself unless this is that PR's own heavy feedback at the checked-out head. */
+function withScratchDiagnostic(
+  commands: Command[],
+  pr: number | null,
+  run: { category: string; shard?: string; cadence?: string; sha?: string },
+  env: NodeJS.ProcessEnv,
+): Command[] {
+  if (pr === null || run.category !== "runtime_host" || run.shard !== "2/3") return commands;
+  if (run.cadence !== "feedback-heavy" || env.GITHUB_ACTIONS !== "true") return commands;
+  let event: { inputs?: { pr?: unknown; head_sha?: unknown } } | null;
+  try {
+    event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"));
+  } catch {
+    return commands;
+  }
+  if (!heavyFeedbackDispatch(env, event)) return commands;
+  if (event?.inputs?.pr !== String(pr) || !run.sha || event.inputs.head_sha !== run.sha)
+    return commands;
+  const [ordinary] = commands;
+  if (
+    commands.length !== 1 ||
+    ordinary?.name !== "native separate-UID worker identity" ||
+    ordinary.argv.slice(1).join(" ") !== "scripts/prove-worker-identity.ts"
+  )
+    throw new Error("#6739 diagnostic: the ordinary identity command is not the expected one");
+  // A second process after the ordinary proof; that script bounds and removes its own container.
+  return [
+    ordinary,
+    {
+      name: "native focused scratch-mask identity (temporary #6739 diagnostic)",
+      argv: [
+        ...ordinary.argv,
+        "--image=brain-kit-native-runtime:1",
+        "--shared-git",
+        "--private-git-inputs",
+        "--native-phase-only",
+        "--application-qualification",
+        "--scratch-mask",
+        "--boot-prune-capture",
+      ],
+      env: { ...ordinary.env },
+    },
+  ];
+}
+
 if (import.meta.main) {
   try {
     if (process.argv[2] === "aggregate") {
@@ -744,7 +793,13 @@ if (import.meta.main) {
       const phases: { name: string; elapsedSeconds: number; success: boolean }[] = [];
       try {
         const runOrdinary = async () => {
-          phases.push(...(await executeProofCommands(category, commands, root)));
+          const selected = withScratchDiagnostic(
+            commands,
+            SCRATCH_DIAGNOSTIC_PR,
+            { category, shard, cadence: plan.cadence, sha },
+            process.env,
+          );
+          phases.push(...(await executeProofCommands(category, selected, root)));
         };
         if (overlapDockerDrivers) {
           const runDockerDrivers = async () => {
