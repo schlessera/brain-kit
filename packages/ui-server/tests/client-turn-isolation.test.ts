@@ -525,6 +525,7 @@ test("a stalled terminal write cannot hold idle or the queued follow-up", async 
   catalog.persistSessionStub("ithaca", "Plan Ithaca", null, backend.id);
   await catalog.settled?.();
   const host = new Host({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog,
     activity: { store: writes, stream },

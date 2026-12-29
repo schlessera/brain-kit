@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
+import { registerFixtureSocket } from "../../../scripts/test-network-guard";
 import type { GovernanceEventInput } from "../src/governance/events.js";
 import { prepareTurnEgress } from "../src/brain/turn-egress.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
@@ -63,6 +64,7 @@ async function refusal(record: (commit: () => Promise<unknown>) => Promise<unkno
     credentials: {},
     egress: proxy,
   });
+  const revokeSocket = registerFixtureSocket(relay.socketPath);
   let answered = false;
   const answer = fetch("http://127.0.0.1/v1/messages", {
     unix: relay.socketPath,
@@ -85,6 +87,7 @@ async function refusal(record: (commit: () => Promise<unknown>) => Promise<unkno
         .all()
         .map((row) => JSON.parse((row as { payload: string }).payload)),
     async close() {
+      revokeSocket();
       relay.stop();
       proxy.stop();
       await upstream.stop(true);

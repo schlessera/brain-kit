@@ -7,6 +7,7 @@ import {
   startEgressProxy,
   startInferenceRelay,
 } from "@schlessera/brain-host-runtime/internal";
+import { registerFixtureSocket } from "../../../../scripts/test-network-guard";
 import { scopeFixture } from "./scope-fixture.js";
 
 type Worker = Parameters<NonNullable<StartTurnRequest["workerStarted"]>>[0];
@@ -123,6 +124,7 @@ export async function deferredHoldFixture(
       },
     },
   });
+  const revokeSocket = registerFixtureSocket(relay.socketPath);
   const child = Bun.spawn([process.execPath, "-e", CLIENT, relay.socketPath], {
     stdin: "pipe",
     stdout: "pipe",
@@ -249,6 +251,7 @@ export async function deferredHoldFixture(
         child.kill("SIGKILL");
       }
       await child.exited;
+      revokeSocket();
       relay.stop();
       proxy.stop();
       await upstream.stop(true);

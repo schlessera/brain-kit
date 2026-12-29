@@ -9,11 +9,17 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  ServerSessionHistory,
+  SessionHistoryMessage,
+  TurnJournalSummary,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createJournalAccounting } from "../src/brain/journal-accounting.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { createUiDb } from "../src/db/client.js";
+import { sendSessionHistory } from "../src/ws/history.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { WsHost } from "../src/ws/host.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
@@ -25,6 +31,27 @@ const facts = ({ codeChangesAllowed, workspacesWritable }: Partial<TurnJournalSu
   workspacesWritable,
 });
 const UNKNOWN = { codeChangesAllowed: undefined, workspacesWritable: undefined };
+
+const ANSWER = "The loom is mended, and the shroud can wait another night.";
+
+/** What a client that holds `sinceIndex` rows under `headDigest` is sent, and reads. */
+function replay(rows: SessionHistoryMessage[], resume: object = {}) {
+  const sent: string[] = [];
+  sendSessionHistory(
+    { send: (data) => void sent.push(data) },
+    "ithaca",
+    rows,
+    undefined,
+    undefined,
+    undefined,
+    null,
+    { resume, compact: true },
+  );
+  expect(sent).toHaveLength(1);
+  const parsed = parseServerMessage(sent[0]!);
+  if (!parsed.ok) throw new Error(parsed.error);
+  return { raw: sent[0]!, frame: parsed.message as ServerSessionHistory };
+}
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "odysseus-turn-access-")),
@@ -46,22 +73,23 @@ function fixture() {
       registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
       journal,
     });
+    const rows = (ids: readonly string[]) =>
+      host.prepareHistory(
+        "ithaca",
+        ids.map((turnId) => ({
+          role: "assistant" as const,
+          content: ANSWER,
+          toolCalls: [],
+          parts: [{ kind: "text" as const, text: ANSWER }],
+          turnId,
+        })),
+      );
     return {
       db,
       journal,
-      /** The facts a page gets with the chat's stored history. */
-      replayed: (ids: readonly string[]) =>
-        host
-          .prepareHistory(
-            "ithaca",
-            ids.map((turnId) => ({
-              role: "assistant" as const,
-              content: "The loom is mended.",
-              toolCalls: [],
-              turnId,
-            })),
-          )
-          .map((message) => facts(message.journal!)),
+      /** The rows a page gets with the chat's stored history. */
+      rows,
+      replayed: (ids: readonly string[]) => rows(ids).map((message) => facts(message.journal!)),
       async close() {
         host.close();
         await journal.close();
@@ -168,6 +196,50 @@ test("a turn from before the record, or written by an older server after it, is 
     for (const id of ["before-upgrade", "older-server", "never-recorded"])
       for (const name of Object.keys(UNKNOWN))
         expect(open.journal.summary(id), "UNKNOWN_IS_ABSENT_NEVER_FALSE").not.toHaveProperty(name);
+  } finally {
+    await open.close();
+    await f.close();
+  }
+});
+
+test("a compact or incremental replay names each turn's access, and proves the rows that did", async () => {
+  const f = fixture();
+  const open = await f.open();
+  try {
+    const admitted = {
+      inspect: { codeChangesAllowed: false, workspacesWritable: false },
+      older: {},
+      withheld: { codeChangesAllowed: true, workspacesWritable: false },
+    };
+    for (const [id, access] of Object.entries(admitted)) {
+      await open.journal.begin(id, { ...metadata, ...access }, (error) => {
+        throw error;
+      });
+      await open.journal.finish(id);
+    }
+    const rows = open.rows(Object.keys(admitted));
+    const expected = Object.values(admitted).map(facts);
+    const read = (frame: ServerSessionHistory) => frame.messages.map((row) => facts(row.journal!));
+
+    const whole = replay(rows);
+    expect(whole.raw, "THE_ANSWERS_ARE_ELIDED").toContain('"elided":{"content":"concat"}');
+    expect(read(whole.frame), "COMPACT_ROWS_NAME_EACH_TURN_S_ACCESS").toEqual(expected);
+    expect(whole.frame.messages[1]!.journal, "UNKNOWN_IS_NOT_FILLED_IN").not.toContainAnyKeys(
+      Object.keys(UNKNOWN),
+    );
+
+    const held = { sinceIndex: 1, headDigest: replay(rows.slice(0, 1)).frame.headDigest! };
+    const suffix = replay(rows, held).frame;
+    expect(suffix).toMatchObject({ incremental: true, startIndex: 1 });
+    expect(read(suffix), "A_SUFFIX_NAMES_EACH_TURN_S_ACCESS").toEqual(expected.slice(1));
+
+    // A page whose row says something else about the turn is not told that it is current.
+    const other = structuredClone(rows.slice(0, 1));
+    other[0]!.journal!.codeChangesAllowed = true;
+    const wrong = { sinceIndex: 1, headDigest: replay(other).frame.headDigest! };
+    const replaced = replay(rows, wrong).frame;
+    expect(replaced, "ANOTHER_ACCESS_IS_NOT_PROVEN").not.toHaveProperty("incremental");
+    expect(read(replaced)).toEqual(expected);
   } finally {
     await open.close();
     await f.close();
