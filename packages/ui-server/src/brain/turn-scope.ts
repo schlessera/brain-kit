@@ -288,17 +288,25 @@ export function createTurnScope(
     }
   };
   const stamp = () => timing(now) ?? null;
-  const overlap = (record: ActivityTurnHold, read: () => boolean | null | undefined) => {
-    const value = timing(read);
+  /** Every record of one stop carries the overlap read when that stop was first recorded. */
+  const overlap = (
+    record: ActivityTurnHold | undefined,
+    worker: Worker,
+    read: () => boolean | null | undefined,
+  ) => {
+    const stop = confirmedStops.get(worker);
+    const value = stop?.overlap !== undefined ? stop.overlap : (timing(read) ?? null);
+    if (stop) stop.overlap = value;
+    if (!record) return;
     record.inferenceInFlight =
       record.inferenceInFlight === true || value === true
         ? true
-        : value == null
+        : value === null
           ? null
           : record.inferenceInFlight;
   };
   const scopeCapRecords = new Map<string, ActivityTurnHold>();
-  const confirmedStops = new WeakMap<Worker, number | null>();
+  const confirmedStops = new WeakMap<Worker, { at: number | null; overlap?: boolean | null }>();
   const stoppedWorkers = new WeakMap<ActivityTurnHold, Set<Worker>>();
   const attachStopped = (record: ActivityTurnHold, workers: Worker[], at: number | null) => {
     if (!workers.length) return;
@@ -323,7 +331,7 @@ export function createTurnScope(
       if (performance.now() - started >= STOP_RETRY_WITHIN_MS) throw error;
       result = worker.freeze();
     }
-    if (result === true) confirmedStops.set(worker, stamp());
+    if (result === true) confirmedStops.set(worker, { at: stamp() });
     return result !== false; // Preserve legacy void control semantics without a timing mark.
   };
   /** Ends one turn whose worker could not be stopped. Its last observation still runs, at the turn's end. */
@@ -607,8 +615,8 @@ export function createTurnScope(
           if (!result) expectExit(turnId, turn, worker);
           if (hold && confirmed(worker))
             timing(() => {
-              attachStopped(hold, [worker], confirmedStops.get(worker) ?? null);
-              overlap(hold, () => options.journal.inferenceInFlight?.(turnId));
+              attachStopped(hold, [worker], confirmedStops.get(worker)?.at ?? null);
+              overlap(hold, worker, () => options.journal.inferenceInFlight?.(turnId));
             });
           return result;
         });
@@ -721,10 +729,10 @@ export function createTurnScope(
     if (!workers.length) return;
     hold.stoppedTurns.add(turnId);
     const record = hold.participant(turnId);
+    for (const worker of workers) overlap(record, worker, () => hold.inferenceInFlight(turnId));
     if (record) {
       for (const worker of workers)
-        attachStopped(record, [worker], confirmedStops.get(worker) ?? null);
-      overlap(record, () => hold.inferenceInFlight(turnId));
+        attachStopped(record, [worker], confirmedStops.get(worker)?.at ?? null);
       const records = holdRecords.get(turnId) ?? [];
       if (!records.includes(record)) records.push(record);
       holdRecords.set(turnId, records);
@@ -951,8 +959,8 @@ export function createTurnScope(
         const cap = scopeCapRecords.get(turnId);
         if (cap && confirmed(worker))
           timing(() => {
-            attachStopped(cap, [worker], confirmedStops.get(worker) ?? null);
-            overlap(cap, () => options.journal.inferenceInFlight?.(turnId));
+            attachStopped(cap, [worker], confirmedStops.get(worker)?.at ?? null);
+            overlap(cap, worker, () => options.journal.inferenceInFlight?.(turnId));
           });
         if (observationHolds > 0) {
           const held = periodicHeld.get(turnId) ?? { turn, workers: [] };

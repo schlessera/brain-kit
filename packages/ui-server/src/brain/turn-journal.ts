@@ -1233,7 +1233,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   ): Promise<T> {
     deferred.take();
     const holdId = cause.hold?.holdId ?? crypto.randomUUID(),
-      requestedAt = Date.now();
+      requestedAt = cause.hold?.requestedAt ?? Date.now();
     const interval: JournalHold = {
       records: new Map(),
       stoppedTurns: new Set(),

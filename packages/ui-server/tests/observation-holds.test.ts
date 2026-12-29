@@ -1180,3 +1180,125 @@ test("void worker controls leave stop and resume acknowledgements unknown", asyn
     await f.close();
   }
 });
+
+/** A worker whose stop answers through `freeze`. */
+function controlled(exited: Promise<number>, freeze: () => boolean, kill: () => void = () => {}) {
+  return { exited, freeze, resume: () => true, kill } as unknown as Parameters<
+    NonNullable<StartTurnRequest["workerStarted"]>
+  >[0];
+}
+
+test("a stop that was acknowledged stays recorded when a later worker's stop throws", async () => {
+  const f = scopeFixture(),
+    holds: ActivityTurnHold[] = [],
+    exited = Promise.withResolvers<number>(),
+    killed: string[] = [];
+  try {
+    await f.begin();
+    f.journal.evidence("voyage", (hold) => holds.push(hold));
+    f.scope.workerStarted(
+      "voyage",
+      controlled(
+        exited.promise,
+        () => true,
+        () => killed.push("argo"),
+      ),
+    );
+    f.scope.workerStarted(
+      "voyage",
+      controlled(
+        exited.promise,
+        () => {
+          throw Error("stop unavailable");
+        },
+        () => killed.push("loom"),
+      ),
+    );
+    await f.journal.toolEnded("voyage", "shell-stop");
+    expect(holds[0]!.stoppedAt, "ACKNOWLEDGED_STOP_SURVIVES_A_LATER_FAILURE").not.toBeNull();
+    expect(holds[0]!.resumedAt).toBeNull();
+    expect(new Set(killed), "FAILED_STOP_STILL_ENDS_BOTH").toEqual(new Set(["argo", "loom"]));
+    expect(f.stopped).toContain("stop unavailable");
+  } finally {
+    exited.resolve(0);
+    await f.close();
+  }
+});
+
+for (const atStop of [false, true])
+  test(`a nested hold keeps the inference overlap of the stop it inherits (${atStop})`, async () => {
+    const f = scopeFixture(),
+      holds: ActivityTurnHold[] = [],
+      exited = Promise.withResolvers<number>(),
+      entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const checkpoint = f.native.manager.checkpoint;
+    let inference = atStop;
+    try {
+      await f.begin();
+      f.journal.evidence(
+        "voyage",
+        (hold) => holds.push(hold),
+        () => inference,
+      );
+      f.scope.workerStarted(
+        "voyage",
+        controlled(exited.promise, () => true),
+      );
+      f.native.manager.checkpoint = async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return checkpoint(...args);
+      };
+      const first = f.journal.toolEnded("voyage", "shell-stop");
+      await entered.promise;
+      inference = !atStop;
+      const nested = f.journal.toolEnded("voyage", "shell-nested");
+      release.resolve();
+      await Promise.all([first, nested]);
+      expect(holds[1]!.stoppedAt, "NESTED_HOLD_INHERITS_THE_STOP").toBe(holds[0]!.stoppedAt);
+      expect(
+        holds.map((hold) => hold.inferenceInFlight),
+        "ONE_STOP_HAS_ONE_OVERLAP",
+      ).toEqual([atStop, atStop]);
+      // A new stop reads it again.
+      await f.journal.toolEnded("voyage", "shell-after");
+      expect(holds[2]!.inferenceInFlight, "NEW_STOP_SAMPLES_AGAIN").toBe(!atStop);
+    } finally {
+      release.resolve();
+      exited.resolve(0);
+      f.native.manager.checkpoint = checkpoint;
+      await f.close();
+    }
+  });
+
+test("every turn's record of one scope cap has the cap's request time", async () => {
+  let now = 1000;
+  const clock = spyOn(Date, "now").mockImplementation(() => ++now);
+  const f = scopeFixture({ max_tool_calls: 1 }, () => ++now);
+  const first: ActivityTurnHold[] = [],
+    second: ActivityTurnHold[] = [],
+    exited = Promise.withResolvers<number>();
+  try {
+    await f.begin();
+    await addLoom(f);
+    f.journal.evidence("voyage", (hold) => first.push(hold));
+    f.journal.evidence("loom", (hold) => second.push(hold));
+    f.scope.workerStarted(
+      "voyage",
+      controlled(exited.promise, () => true),
+    );
+    f.scope.workerStarted(
+      "loom",
+      controlled(exited.promise, () => true),
+    );
+    f.scope.toolCall("voyage", "shell-cap");
+    await f.journal.idle();
+    expect(second[0]!.holdId).toBe(first[0]!.holdId);
+    expect(second[0]!.requestedAt, "ONE_HOLD_HAS_ONE_REQUEST_TIME").toBe(first[0]!.requestedAt);
+  } finally {
+    exited.resolve(0);
+    await f.close();
+    clock.mockRestore();
+  }
+});
