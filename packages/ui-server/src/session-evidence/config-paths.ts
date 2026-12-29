@@ -32,24 +32,40 @@ const PATH_KEY = /^(?:file_path|filePath|notebook_path|path|paths|uri)(?:\[\])?$
 /** Path items one call may name before its result cannot be checked. */
 const PATH_ITEMS = 64;
 const CONFIG_NAME =
-  /^(?:\.env(?:\..*)?|.*\.key|.*\.pem|auth\.json|credentials.*|brain\.config\..*)$/i;
+  /^(?:\.env(?:\..*)?|.*\.key|.*\.pem|auth\.json|credentials.*|brain\.config\..*)$/is;
 const CONFIG_DIRECTORY = /^\.(?:claude|pi)$/i;
 
 const partsOf = (path: string) =>
   path.split("/").filter((part) => part !== "" && part !== "." && part !== "..");
 
+/** A path as the rules compare it: separators, spelling of accents and case do not tell files apart. */
+const comparable = (path: string): string =>
+  path.trim().replaceAll("\\", "/").normalize("NFC").toLowerCase();
+
+/** The path a `file:` address stands for; anything else as it is. */
+function filePath(written: string): string {
+  const address = /^file:(?:\/\/[^/]*)?(\/.*)$/is.exec(written)?.[1];
+  if (address === undefined) return written;
+  try {
+    return decodeURIComponent(address);
+  } catch {
+    return address;
+  }
+}
+
 /** Whether a path names a credential, runtime or settings file (exclusion rule 2). */
 function isConfigPath(stored: string, settingsFiles: readonly string[] = []): boolean {
   // Pi takes a leading `@` for the mark of a mentioned file.
-  const written = stored.trim().replace(/^@/, "").replaceAll("\\", "/"),
-    path = posix.normalize(written),
-    parts = partsOf(path);
+  const written = comparable(filePath(stored.trim().replace(/^@/, ""))),
+    parts = partsOf(posix.normalize(written));
   return (
     CONFIG_NAME.test((parts.at(-1) ?? "").trim()) ||
     partsOf(written).some((part) => CONFIG_DIRECTORY.test(part)) ||
     // A relative path is not resolved: any that could end at the settings file counts.
     (parts.length > 0 &&
-      settingsFiles.some((file) => posix.normalize(file).endsWith(`/${parts.join("/")}`)))
+      settingsFiles.some((file) =>
+        posix.normalize(comparable(file)).endsWith(`/${parts.join("/")}`),
+      ))
   );
 }
 

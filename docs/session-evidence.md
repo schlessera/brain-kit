@@ -66,8 +66,10 @@ Exclusion rules, version 1:
    becomes `{"excluded":"config-path","bytes":n}`. These are `.env`, `.env.*`,
    `*.key`, `*.pem`, `auth.json`, `credentials*`, `brain.config.*`, anything
    under `.claude/` or `.pi/`, and a settings file of this host. Names are
-   compared without regard to case. The arguments that count are `path`,
-   `paths`, `file_path`, `filePath`, `notebook_path` and `uri`, at any depth.
+   compared without regard to case or to how an accented letter is composed. The
+   arguments that count are `path`, `paths`, `file_path`, `filePath`,
+   `notebook_path` and `uri`, at any depth. A `file:` address counts as the path
+   it stands for.
 3. **Results that cannot be checked.** A result becomes
    `{"excluded":"unverifiable-call","bytes":n}` when its call is missing or was
    cut off, has a tool name longer than 256 characters, names more than 64

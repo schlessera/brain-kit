@@ -4,8 +4,9 @@
  * most `MAX_DEPTH`), tells its driver what to do with each byte, and applies
  * the credential-field rule while it does.
  *
- * Its whole state is fixed: a 257-byte stack, one short key and one captured
- * string of at most `CAPTURE_BYTES`. Chunk boundaries therefore cannot matter:
+ * Its whole state is bounded: a 257-byte stack with one short list name for
+ * each level, one short key and one captured string of at most
+ * `CAPTURE_BYTES`. Chunk boundaries therefore cannot matter:
  * a key split across two chunks is the same key.
  */
 
@@ -56,8 +57,9 @@ export interface JsonMachineOptions {
   readonly withheldKeys?: ReadonlyMap<string, string>;
   /**
    * Called when a string value ends, with its key, or `<key>[]` for an item of
-   * the array under that key, and how many containers are open around it.
-   * Null: longer than `CAPTURE_BYTES`.
+   * the array under that key, also in arrays inside it, and how many
+   * containers are open around it. The value is the text itself, however it was
+   * spelled. Null: longer than `CAPTURE_BYTES` in UTF-8.
    */
   readonly onString?: (key: string, depth: number, value: string | null) => void;
   /** Called when a member's value is `true`. */
@@ -72,9 +74,13 @@ export class JsonMachine {
   depth = 0;
   private inKey = false;
   private key = "";
-  private arrayKey = "";
+  /** For each open array, the name its items are reported under. */
+  private readonly itemKeys: string[] = [];
   private keyUsable = true;
+  /** The captured string's UTF-8, one character for each byte. */
   private capture = "";
+  /** The first half of a surrogate pair, until the escape after it. */
+  private highSurrogate = 0;
   private captureUsable = true;
   private hex = 0;
   private hexDigits = 0;
@@ -132,6 +138,7 @@ export class JsonMachine {
         this.key += latin1(bytes, from, to);
       else this.keyUsable = false;
     } else if (this.options.onString) {
+      this.endSurrogate();
       if (this.captureUsable && this.capture.length + (to - from) <= CAPTURE_BYTES)
         this.capture += latin1(bytes, from, to);
       else this.captureUsable = false;
@@ -156,6 +163,16 @@ export class JsonMachine {
     this.advance(byte);
     if (this.state === S.broken) return BROKEN;
     return mark | (suppressed ? 0 : EMIT);
+  }
+
+  /** Steps a character that was not stored as its own bytes: legal only inside a string. */
+  wide(code: number): number {
+    // Between tokens any byte outside ASCII breaks the grammar alike.
+    if (this.state !== S.string) return this.step(0xbf);
+    this.character(code);
+    if (this.withheld === undefined) return EMIT;
+    this.withheldBytes++;
+    return 0;
   }
 
   private beginWithheld(): boolean {
@@ -183,9 +200,13 @@ export class JsonMachine {
       this.state = S.broken;
       return;
     }
-    if (kind === 2)
-      this.arrayKey = this.stack[this.depth] === 1 && this.keyUsable ? `${this.key}[]` : "";
+    let items = "";
+    if (kind === 2) {
+      if (this.stack[this.depth] === 2) items = this.itemKeys[this.depth]!;
+      else if (this.stack[this.depth] === 1 && this.keyUsable) items = `${this.key}[]`;
+    }
     this.stack[++this.depth] = kind;
+    this.itemKeys[this.depth] = items;
     this.key = "";
     this.keyUsable = true;
     this.state = kind === 1 ? S.firstKey : S.firstItem;
@@ -198,7 +219,6 @@ export class JsonMachine {
     }
     this.depth--;
     this.key = "";
-    this.arrayKey = "";
     this.endValue();
   }
 
@@ -207,11 +227,33 @@ export class JsonMachine {
       if (code < 0x80 && this.key.length < KEY_BYTES) this.key += String.fromCharCode(code);
       else this.keyUsable = false;
     } else if (this.options.onString && this.withheld === undefined) {
-      if (this.capture.length < CAPTURE_BYTES)
-        // Path rules read only ASCII; anything else keeps its place.
-        this.capture += code < 0x80 ? String.fromCharCode(code) : "\u00bf";
-      else this.captureUsable = false;
+      const pair = this.highSurrogate !== 0 && (code & 0xfc00) === 0xdc00;
+      if (pair) code = 0x10000 + ((this.highSurrogate - 0xd800) << 10) + (code - 0xdc00);
+      else this.endSurrogate();
+      this.highSurrogate = (code & 0xfffffc00) === 0xd800 ? code : 0;
+      if (this.highSurrogate === 0) this.keep(code);
     }
+  }
+
+  /** A half that stands alone is what it becomes when it is written: the replacement character. */
+  private endSurrogate(): void {
+    if (this.highSurrogate === 0) return;
+    this.highSurrogate = 0;
+    this.keep(0xfffd);
+  }
+
+  private keep(code: number): void {
+    const text =
+      code < 0x80
+        ? String.fromCharCode(code)
+        : Buffer.from(String.fromCodePoint(code)).toString("latin1");
+    if (this.capture.length + text.length <= CAPTURE_BYTES) this.capture += text;
+    else this.captureUsable = false;
+  }
+
+  private captured(): string | null {
+    this.endSurrogate();
+    return this.captureUsable ? Buffer.from(this.capture, "latin1").toString() : null;
   }
 
   private startString(inKey: boolean): void {
@@ -222,6 +264,7 @@ export class JsonMachine {
     } else {
       this.capture = "";
       this.captureUsable = true;
+      this.highSurrogate = 0;
     }
     this.state = S.string;
   }
@@ -236,9 +279,13 @@ export class JsonMachine {
           } else {
             if (this.options.onString && this.withheld === undefined)
               this.options.onString(
-                this.stack[this.depth] !== 1 ? this.arrayKey : this.keyUsable ? this.key : "",
+                this.stack[this.depth] !== 1
+                  ? (this.itemKeys[this.depth] ?? "")
+                  : this.keyUsable
+                    ? this.key
+                    : "",
                 this.depth,
-                this.captureUsable ? this.capture : null,
+                this.captured(),
               );
             this.endValue();
           }

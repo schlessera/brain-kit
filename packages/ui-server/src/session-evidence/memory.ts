@@ -23,8 +23,8 @@ const KIB = 1024;
 export const SLOT_BYTES = {
   /** One read chunk, zlib's window and one output chunk, and the write buffer. */
   io: EVIDENCE_CHUNK_BYTES + 96 * KIB + WRITE_BUFFER_BYTES,
-  /** Two machines, each a 257-byte stack, a key and a captured string (UTF-16). */
-  tokenizer: 2 * (257 + 64 + 2 * 4096) + 16 * 2 * 4096,
+  /** Two machines, each a 257-byte stack with its list names, a key and a captured string (UTF-16). */
+  tokenizer: 2 * (257 * (1 + 80) + 64 + 2 * 4096) + 16 * 2 * 4096,
   /** A gap list of 1,000 entries and the counters. */
   coverage: 128 * KIB,
   /** One row's widest case: every column a full inline value, as UTF-16. */

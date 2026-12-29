@@ -37,7 +37,20 @@ interface Call {
 }
 
 /** The calls as one runtime stores them, and as the recorder stores them beside it. */
-async function exported(runtime: "claude" | "pi", calls: readonly Call[]): Promise<EvidenceRun> {
+async function exported(
+  runtime: "claude" | "pi",
+  calls: readonly Call[],
+  {
+    settingsFiles,
+    spell = (json) => json,
+    input: spellInput = (json) => json,
+  }: {
+    settingsFiles?: readonly string[];
+    /** Another spelling of the same stored JSON, and of an input's own inside Activity's. */
+    spell?: (json: string) => string;
+    input?: (json: string) => string;
+  } = {},
+): Promise<EvidenceRun> {
   host.root();
   const store = createActivityStore(host.db);
   calls.forEach(({ name, input, output }, index) => {
@@ -51,8 +64,16 @@ async function exported(runtime: "claude" | "pi", calls: readonly Call[]): Promi
       outcome: "error",
       outcome_reason: output,
     });
-    store.appendEvent(id, "tool_input", JSON.stringify(input), undefined, 4096);
+    store.appendEvent(id, "tool_input", spellInput(JSON.stringify(input)), undefined, 4096);
     store.appendEvent(id, "tool_output", output, undefined, 4096);
+    const stored = host.db
+      .query("SELECT payload FROM activity_events WHERE span_id = ? AND event_type = 'tool_input'")
+      .get(id) as { payload: string };
+    host.db
+      .query(
+        "UPDATE activity_events SET payload = ? WHERE span_id = ? AND event_type = 'tool_input'",
+      )
+      .run(spell(stored.payload), id);
   });
   const entries =
     runtime === "claude"
@@ -76,7 +97,10 @@ async function exported(runtime: "claude" | "pi", calls: readonly Call[]): Promi
             }),
           ]),
         ];
-  return host.prepare(lines(entries), { kind: runtime === "pi" ? "pi-jsonl" : "claude-jsonl" });
+  return host.prepare(spell(lines(entries)), {
+    kind: runtime === "pi" ? "pi-jsonl" : "claude-jsonl",
+    ...(settingsFiles ? { settingsFiles } : {}),
+  });
 }
 
 /** What became of each call's output: in the transcript, in the span's reason and in its event. */
@@ -218,6 +242,9 @@ describe("what a call must show before its result is exported", () => {
     ["read_file", { path: ["ships/.env"] }, "config-path"],
     ["read_file", { paths: "ships/.env" }, "config-path"],
     ["read_file", { path: 7 }, "unverifiable-call"],
+    ["read_file", { path: "ships/a\nb.key" }, "config-path"],
+    ["read_file", { paths: ["ships/board.md", { note: "oar" }, "ships/.env"] }, "config-path"],
+    ["read_file", { paths: ["ships/board.md", ["ships/.env"]] }, "config-path"],
     // A search returns lines of whatever lies below its path.
     ["grep", { pattern: "TOKEN" }, "unverifiable-call"],
     ["grep", { pattern: "TOKEN", path: "ships" }, "unverifiable-call"],
@@ -341,5 +368,55 @@ describe("what a call must show before its result is exported", () => {
     expect(
       run.records.filter(({ type }) => type === "tool_result").map(({ content }) => content),
     ).toEqual([...paths.map(() => ({ excluded: "config-path", bytes: SECRET.length })), SECRET]);
+  });
+
+  describe("a settings file whose path is not ASCII", () => {
+    const FILE = "/etc/Ἰθάκη/θησαυρός 🏛.json";
+    const escape = (text: string) =>
+      text.replace(
+        /[^\n\x20-\x7e]/g,
+        (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      );
+    const cases: [string, Record<string, unknown>, string][] = [
+      ["Read", { file_path: FILE }, "config-path"],
+      ["mcp__harbour__open", { path: FILE }, "config-path"],
+      ["Read", { file_path: FILE.normalize("NFD") }, "config-path"],
+      ["Read", { file_path: FILE.toUpperCase() }, "config-path"],
+      ["Read", { file_path: "../Ἰθάκη/θησαυρός 🏛.json" }, "config-path"],
+      ["brain_read_many", { paths: ["ships/board.md", FILE] }, "config-path"],
+      ["ReadMcpResourceTool", { uri: `file://${encodeURI(FILE)}` }, "config-path"],
+      ["ReadMcpResourceTool", { uri: `file://localhost${FILE}` }, "config-path"],
+      ["ReadMcpResourceTool", { uri: "file:///ships/%2Eenv" }, "config-path"],
+      // Another file whose name is as long, and names that only look encoded.
+      ["Read", { file_path: "/etc/Ἰθάκα/θησαυρός 🏛.json" }, "kept"],
+      ["Read", { file_path: "/etc/Ἰθάκη/θησαυρός 🏺.json" }, "kept"],
+      ["Read", { file_path: "ships/Ἰθάκη.md" }, "kept"],
+      ["Read", { file_path: "ships/%2Eenv" }, "kept"],
+      ["ReadMcpResourceTool", { uri: "file:///ships/100%.md" }, "kept"],
+    ];
+    const label = (index: number) => `${cases[index]![0]} ${JSON.stringify(cases[index]![1])}`;
+
+    for (const runtime of ["claude", "pi"] as const)
+      for (const spelled of ["raw", "escaped", "escaped twice"] as const)
+        test(`is known in a ${runtime} transcript and in Activity, ${spelled}`, async () => {
+          const run = await exported(
+            runtime,
+            cases.map(([name, input]) => ({ name, input, output: SECRET })),
+            {
+              settingsFiles: [FILE],
+              ...(spelled === "raw" ? {} : { spell: escape }),
+              ...(spelled === "escaped twice" ? { input: escape } : {}),
+            },
+          );
+          expect(outcomes(run).map((found, index) => [label(index), ...found])).toEqual(
+            cases.map(([, , mark], index) => [label(index), ...everywhere(mark)]),
+          );
+        });
+
+    test("is known when the configured path is the decomposed one", async () => {
+      const calls = [{ name: "Read", input: { file_path: FILE }, output: SECRET }];
+      const run = await exported("claude", calls, { settingsFiles: [FILE.normalize("NFD")] });
+      expect(outcomes(run)).toEqual([everywhere("config-path")]);
+    });
   });
 });

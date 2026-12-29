@@ -177,6 +177,18 @@ describe("JSON stored inside a string", () => {
     }
   });
 
+  test("a withheld value stays withheld when its characters are escapes", () => {
+    const source = String.raw`{"v":"{\"token\":\"\u00e9\ud83c\udfdb\",\"port\":\"\u00e9\"}"}`;
+    for (const size of [1, 4, Infinity]) {
+      const result = copy(source, options, size);
+      expect(JSON.parse(nested(result.text))).toEqual({
+        token: { excluded: "credential-field" },
+        port: "é",
+      });
+      expect(result.withheld).toEqual([["credential-field", 5]]);
+    }
+  });
+
   test("a document cut off at any byte never shows any of the value", () => {
     const inner = JSON.stringify({
       port: "Ithaca",
@@ -200,6 +212,102 @@ describe("JSON stored inside a string", () => {
 
   test("text that is not JSON is copied as it is", () => {
     expect(nested(copy(wrap('ls "the harbour"\n{'), options).text)).toBe('ls "the harbour"\n{');
+  });
+});
+
+describe("the strings a rule reads", () => {
+  const escaped = (text: string) =>
+    text.replace(
+      /[^\x20-\x7e]/g,
+      (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
+  const nesting = (json: string) => JSON.stringify({ v: json });
+  function strings(source: string, size: number) {
+    const seen: [string, string | null][] = [];
+    const onString = (key: string, _depth: number, value: string | null) =>
+      void seen.push([key, value]);
+    const copier = new JsonCopier(null, { nestedKey: "v", onString, onNestedString: onString });
+    const bytes = encoder.encode(source);
+    for (let at = 0; at < bytes.length; at += size)
+      copier.push(bytes.subarray(at, Math.min(bytes.length, at + size)));
+    expect(copier.complete && !copier.cutNested).toBe(true);
+    return seen.filter(([key]) => key !== "v");
+  }
+  /** One value, spelled raw and escaped, on its own and in a stored string that is raw or escaped. */
+  const spellings = (json: string) => [
+    json,
+    escaped(json),
+    nesting(json),
+    escaped(nesting(json)),
+    nesting(escaped(json)),
+  ];
+
+  test("are the text itself, however it is spelled, nested or split", () => {
+    for (const text of [
+      "/etc/Ἰθάκη/θησαυρός 🏛.json",
+      "é",
+      "🏛",
+      "naïve\u2028\u00ff",
+      "\u007f\u0080",
+    ])
+      for (const source of spellings(JSON.stringify({ path: text })))
+        for (const size of [1, 2, 3, 5, Infinity])
+          expect([source, size, strings(source, size)]).toEqual([source, size, [["path", text]]]);
+  });
+
+  test("have one replacement for each half of a pair that stands alone", () => {
+    for (const [source, text] of [
+      ['{"path":"a\\ud83cb"}', "a\ufffdb"],
+      ['{"path":"a\\udfdb"}', "a\ufffd"],
+      ['{"path":"\\ud83c"}', "\ufffd"],
+      ['{"path":"\\ud83c\\ud83c\\udfdb"}', "\ufffd🏛"],
+      ['{"path":"\\ud83cé"}', "\ufffdé"],
+    ] as const)
+      for (const value of [source, nesting(source)])
+        expect([value, strings(value, 1)]).toEqual([value, [["path", text]]]);
+    // Nor does one that was cut off join the next document.
+    const cut = JSON.stringify('{"path":"\\ud83c').slice(1, -1),
+      next = JSON.stringify('{"path":"\\udfdb"}').slice(1, -1);
+    const seen: unknown[] = [];
+    new JsonCopier(null, { nestedKey: "v", onNestedString: (...args) => seen.push(args) }).push(
+      encoder.encode(`{"v":"${cut}","v":"${next}"}`),
+    );
+    expect(seen).toEqual([["path", 1, "\ufffd"]]);
+    // A half never joins the next string.
+    expect(strings('{"path":"\\ud83c","uri":"\\udfdb"}', 1)).toEqual([
+      ["path", "\ufffd"],
+      ["uri", "\ufffd"],
+    ]);
+  });
+
+  test("are measured in bytes, the same for every spelling", () => {
+    for (const [text, known] of [
+      ["é".repeat(2_048), true],
+      ["é".repeat(2_048) + "a", false],
+      ["🏛".repeat(1_024), true],
+      ["a" + "🏛".repeat(1_024), false],
+    ] as const)
+      for (const source of spellings(JSON.stringify({ path: text })))
+        for (const size of [1, 7, Infinity])
+          expect(strings(source, size)).toEqual([["path", known ? text : null]]);
+  });
+
+  test("keep the name of their list after another list or object inside it", () => {
+    expect(
+      strings(
+        '{"paths":["a",["b",{"note":"c","list":["d"]},"e"],{"list":["f"]},"g"],"n":["h"]}',
+        1,
+      ),
+    ).toEqual([
+      ["paths[]", "a"],
+      ["paths[]", "b"],
+      ["note", "c"],
+      ["list[]", "d"],
+      ["paths[]", "e"],
+      ["list[]", "f"],
+      ["paths[]", "g"],
+      ["n[]", "h"],
+    ]);
   });
 });
 

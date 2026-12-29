@@ -170,9 +170,7 @@ export class JsonCopier {
       return;
     }
     const nested = this.nested!;
-    // The machine reads bytes. A character outside ASCII is legal only inside
-    // a string, where all of them mean the same.
-    const flags = nested.step(code < 0x80 ? code : 0xbf);
+    const flags = code < 0x80 ? nested.step(code) : nested.wide(code);
     if (flags & BROKEN) {
       this.nestedState = "withheld";
       this.nestedWithheld = to - from;
