@@ -471,6 +471,58 @@ test("Claude preserves the legacy server omission mark when state diagnostics fi
   expect(names.slice(0, 8)).toContain("mcp_connect:additional_servers_omitted");
 });
 
+for (const [script, fits, exceeds] of [
+  ["ASCII", "a".repeat(48), "b".repeat(49)],
+  // 24 and 25 UTF-16 units, so only a count of bytes tells them apart from a short name.
+  ["multibyte", "λ".repeat(24), `${"π".repeat(24)}a`],
+] as const)
+  test(`Claude samples an MCP server name of 48 UTF-8 bytes and omits one of 49: ${script}`, async () => {
+    expect([Buffer.byteLength(fits), Buffer.byteLength(exceeds)]).toEqual([48, 49]);
+    const backend = createClaudeBackend({
+      brainPath: "/tmp/odyssey",
+      queryFn: makeQueryFn(async function* () {
+        yield {
+          type: "system",
+          subtype: "init",
+          session_id: "ithaca",
+          model: "odyssey",
+          tools: [],
+          mcp_servers: [exceeds, fits].map((name) => ({ name, status: "connected" })),
+        };
+        yield {
+          type: "result",
+          subtype: "success",
+          session_id: "ithaca",
+          duration_ms: 1,
+          num_turns: 1,
+          total_cost_usd: 0,
+          usage: {},
+        };
+      }),
+    });
+    const seen: [name: string, omitted?: number][] = [];
+    await backend.startTurn(
+      makeReq(makeBridge().bridge, new AbortController().signal, {
+        startupTiming: {
+          start: () => () => {},
+          worker() {},
+          received() {},
+          missing(name, omitted) {
+            if (name.startsWith("mcp_connect:") && name !== "mcp_connect:brain-ui")
+              seen.push(omitted === undefined ? [name] : [name, omitted]);
+          },
+        },
+      }),
+    );
+    // All of them would fit the sample's 192 bytes, so only the limit on one name decides.
+    const names = [exceeds, fits, "brain-ui"].map((name) => `mcp_connect:${name}`);
+    expect(Buffer.byteLength(JSON.stringify(names))).toBeLessThanOrEqual(192);
+    expect(seen, "FORTY_EIGHT_BYTES_ARE_SAMPLED_AND_FORTY_NINE_COUNTED").toEqual([
+      [`mcp_connect:${fits}`],
+      ["mcp_connect:additional_servers_omitted", 1],
+    ]);
+  });
+
 test("Claude collects a bounded MCP name sample only from the first initialization frame", async () => {
   const missing: string[] = [],
     omittedCounts: number[] = [];
