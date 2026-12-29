@@ -23,19 +23,19 @@ import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.
  * A request re-sent after a cold resume can precede its tool's page. Until
  * then addExchange draws it on the last answer, or in a shell. Older reads
  * have no following request replay, so move that card (including any
- * intervening receipt or dismissal) onto the tool. A reconnect can also
- * replace a prompt's temporary shell with its newly saved tool. The host
- * still decides which questions await answers.
+ * intervening receipt or dismissal) onto the tool. A reconnect can also bring
+ * the tool of a question drawn on a prompt's shell or a running turn's
+ * empty answer. The host still says which questions await answers.
  */
 function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: SessionChat) {
   let slot = page?.askUser ?? null;
   const known = new Map<string, AskUserExchange>();
-  const shells = new Set<AskUserExchange>();
+  const loose = new Set<AskUserExchange>();
   for (const m of previous) {
     for (const e of m.askUserExchanges ?? []) {
       if (!e.turnId) continue;
       known.set(e.requestId, e);
-      if (m.turnShell) shells.add(e);
+      if (!m.toolCalls.some((t) => t.id === e.requestId)) loose.add(e);
     }
   }
   if (page?.askUser && !known.has(page.askUser.requestId))
@@ -60,10 +60,14 @@ function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: Sess
       if (binding && live.turnId && binding !== live.turnId) return saved;
       known.delete(saved.requestId);
       const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
-      // Moving the question off its shell remounts the card. Its exchange
-      // owns the draft. A saved outcome or a host deferral still wins.
-      const moving = shells.has(live) && !live.deferred && !saved.terminal;
-      const card = (page || moving) && !isSettledExchange(saved) ? live : bound;
+      // Older reads never re-announce requests. Keep a confirmed late
+      // answer or receipt, but a saved deferral ends a stale direct ask.
+      // On reconnect only a direct question moving onto its tool keeps
+      // its draft. The host must confirm an awaiting card again.
+      const moving = page
+        ? !saved.terminal || (saved.deferred && live.deferred) || isSettledExchange(live)
+        : loose.has(live) && !live.deferred && !saved.terminal;
+      const card = moving && !isSettledExchange(saved) ? live : bound;
       if (slot?.requestId === live.requestId && slot.turnId === live.turnId) slot = card;
       return card;
     });

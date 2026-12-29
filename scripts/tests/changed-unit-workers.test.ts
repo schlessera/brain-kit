@@ -17,7 +17,7 @@ import { junitFailures } from "../red-main/red-main";
 import { validateChangedUnitReports, validateUnitReports } from "../unit-proof-report";
 import { changedSelection, timingSeed } from "../changed-unit-worker";
 import { localUnitWorkerCount } from "../unit-workers";
-import { unitInputKey } from "../unit-worker-inputs";
+import { captureUnitInputs, unitInputKey } from "../unit-worker-inputs";
 import { unitWorkerFixture } from "../../tests/helpers/unit-worker-fixture";
 import { invocationFixture } from "../../tests/helpers/test-invocation-fixture";
 import { git as runGit } from "../../packages/core/tests/git-fixture";
@@ -346,6 +346,44 @@ test("a new HEAD invalidates unit input identity even when the worktree stays cl
     expect(unitInputKey(fixture.root)).not.toBe(before);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("a worktree whose tracked source or untracked files a test changed is retained, never removed", () => {
+  const fixture = unitWorkerFixture();
+  const { root } = fixture;
+  try {
+    const captured = captureUnitInputs(root, join(root, ".git/odysseus-inputs"));
+    const tracked = join(
+      root,
+      runGit(root, "ls-files")
+        .trim()
+        .split("\n")
+        .find((file) => file !== ".gitignore")!,
+    );
+    const bytes = readFileSync(tracked);
+    const probe = join(root, ".worker-host-probe-a1b2c3");
+    for (const [change, undo] of [
+      [
+        () => writeFileSync(tracked, "Odysseus rewrote this source.\n"),
+        () => writeFileSync(tracked, bytes),
+      ],
+      // A cancelled host probe's sentinel is no exception (#2815).
+      [
+        () => (mkdirSync(probe), writeFileSync(join(probe, "sentinel"), "")),
+        () => rmSync(probe, { recursive: true }),
+      ],
+    ] as const) {
+      change();
+      expect(() => captured.remove(root), "CHANGED_SOURCE_IS_RETAINED").toThrow(
+        "Unit worker changed captured source; retaining dirty worktree",
+      );
+      expect(existsSync(tracked)).toBe(true);
+      undo();
+    }
+    expect(unitInputKey(root)).toBe(captured.key);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

@@ -32,6 +32,7 @@ import {
   RESYNC_PREFIX,
   utf8,
 } from "./helpers/startup-context";
+import { hostBrain } from "./helpers/host-brain";
 
 const descriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
 const NativeWebSocket = WebSocket as unknown as new (
@@ -425,6 +426,7 @@ test("real adapter and host keep chat progress and a question interactive while 
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "fake"),
     catalog: createSessionCatalog(() => db),
     conversationProvider: f.provider,

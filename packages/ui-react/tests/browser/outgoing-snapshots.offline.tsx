@@ -19,6 +19,7 @@ import { OutgoingSnapshots } from "../../src/components/chat/outgoing-snapshots.
 import { UnconfirmedSends } from "../../src/components/chat/unconfirmed-sends.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
+import { sendReask } from "../../src/components/chat/reask-send.js";
 import { SESSION, snapshotHost, type SnapshotHost } from "../snapshot-host.js";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
@@ -110,7 +111,20 @@ const HELLO = {
   },
 };
 
-async function mount(fixture: SnapshotHost, width = 1280, height = 900) {
+const greet = (socket: FixtureSocket, hello: object = HELLO) => {
+  socket.deliver(hello);
+  socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false });
+  socket.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+  socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+};
+
+/** `greeting`: what the host says first; `false` for a host that says nothing yet. */
+async function mount(
+  fixture: SnapshotHost,
+  width = 1280,
+  height = 900,
+  greeting: ((socket: FixtureSocket) => void) | false = greet,
+) {
   await page.viewport(width, height);
   emulateOnline();
   const root = createBrainUiRoot({ storage: null, request: fixture.request });
@@ -119,10 +133,7 @@ async function mount(fixture: SnapshotHost, width = 1280, height = 900) {
   root.connection.connect();
   const socket = FixtureSocket.last!;
   flushSync(() => socket.open());
-  socket.deliver(HELLO);
-  socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false });
-  socket.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
-  socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+  if (greeting) greeting(socket);
   const host = document.createElement("div");
   document.body.append(host);
   const renderer = createRoot(host);
@@ -141,7 +152,8 @@ async function mount(fixture: SnapshotHost, width = 1280, height = 900) {
   );
   await new Promise((resolve) => setTimeout(resolve, 0));
   const field = () => host.querySelector<HTMLTextAreaElement>("[data-composer] textarea")!;
-  const sendButton = () => host.querySelector<HTMLElement>('[data-composer] [aria-label^="Send"]')!;
+  const sendButton = () =>
+    host.querySelector<HTMLElement>('[data-composer] [aria-label^="Send"]:not(textarea)')!;
   const bubbles = () => [...host.querySelectorAll<HTMLElement>("[data-outgoing-snapshot]")];
   const bubble = (text: string) =>
     bubbles().find((b) => b.querySelector(".chat-message-body")?.textContent === text);
@@ -955,4 +967,127 @@ test("a message refused because safety recording failed says so, not that the br
     await refuse("Steer for Ithaca.", { code: "BACKEND_ERROR", message: "refused" }),
     "other refusals keep their copy",
   ).toBe("The brain refused this message.");
+});
+
+// One Send in one frame (#6281): only a host that said it takes the command gets it.
+
+const COMBINED = { ...HELLO, capabilities: { ...HELLO.capabilities, draftSaveAndSend: true } };
+type CombinedSend = Extract<ClientMessage, { type: "draft_save_and_send" }>;
+const combined = (socket: FixtureSocket) =>
+  socket.sent
+    .map((raw) => JSON.parse(raw) as ClientMessage)
+    .filter((f): f is CombinedSend => f.type === "draft_save_and_send");
+const chatFrames = (s: Scene) => s.messages().length + combined(s.socket).length;
+const rows = (s: Scene) =>
+  s.root.stores.chat
+    .getState()
+    .buffers[SESSION]!.messages.filter((m) => m.role === "user" || m.content)
+    .map((m) => [m.role, m.content]);
+
+test("before the host's first frame no way of sending gets out; after its hello Send is one frame, and a late receipt adds nothing (#6281)", async () => {
+  const fixture = snapshotHost();
+  const s = await mount(fixture, 390, 844, false);
+  const reask = () =>
+    sendReask(s.root.stores, SESSION, "Which harbour first?", (msg) => s.root.connection.send(msg));
+  await typed(s, "Turn the ship for Aeaea.");
+  expect(s.sendButton().getAttribute("aria-disabled")).toBe("true");
+  s.sendButton().click();
+  await userEvent.keyboard("{Enter}");
+  expect(reask()).toBe(false);
+  expect(chatFrames(s), "nothing left before the first frame").toBe(0);
+  const text = s.field().value.trim();
+  expect(text).toBe("Turn the ship for Aeaea.");
+
+  greet(s.socket, COMBINED);
+  await expect.poll(() => s.sendButton().getAttribute("aria-disabled")).toBeNull();
+  expect(chatFrames(s), "nothing went by itself").toBe(0);
+  s.sendButton().click();
+  await expect.poll(() => combined(s.socket).length, { timeout: watchdogMs(5_000) }).toBe(1);
+  const [frame] = combined(s.socket);
+  expect(frame!.message.requestId).toBeTruthy();
+  expect(
+    (frame!.save.snapshots ?? []).map((x) => [x.requestId === frame!.message.requestId, x.state]),
+  ).toEqual([[true, "dispatched"]]);
+  expect(frame!.message.text).toBe(text);
+  expect(s.field().value, "the composer is clear at once").toBe("");
+  // The save's receipt is held up: the answer comes first.
+  const { receipt, message } = await fixture.command(frame!);
+  expect(fixture.accept(message!)).toBe("consumed");
+  const { requestId } = frame!.message;
+  s.socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId });
+  s.socket.deliver({
+    type: "text_delta",
+    sessionId: SESSION,
+    turnId: "turn-1",
+    text: "The rowers turn.",
+  });
+  const shown = [
+    ["user", "Turn the ship for Aeaea."],
+    ["assistant", "The rowers turn."],
+  ];
+  await expect.poll(() => rows(s)).toEqual(shown);
+  s.socket.deliver(receipt);
+  await expect.poll(() => s.bubbles().length).toBe(0);
+  expect(rows(s)).toEqual(shown);
+  expect(chatFrames(s)).toBe(1);
+});
+
+test("a held message sent by its own action waits for the hello too, and then goes in one frame (#6281)", async () => {
+  const fixture = snapshotHost();
+  fixture.seed("draft-ithaca", [
+    { snapshotId: "held-1", requestId: "r-held-1", text: "Wait for the west wind.", state: "held" },
+  ]);
+  const s = await mount(fixture, 390, 844, (socket) => greet(socket, COMBINED));
+  await expect.poll(() => s.bubble("Wait for the west wind.")).toBeDefined();
+  // The socket goes, and the next one is open but silent.
+  s.socket.readyState = 3;
+  s.socket.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+  await expect
+    .poll(() => FixtureSocket.last !== s.socket, { timeout: watchdogMs(10_000) })
+    .toBe(true);
+  const next = FixtureSocket.last!;
+  const send = () => action(s.bubble("Wait for the west wind.")!, "Send");
+  send()?.click();
+  flushSync(() => next.open());
+  send()?.click();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(combined(next)).toEqual([]);
+  expect(next.sent.filter((raw) => raw.includes("chat_message"))).toEqual([]);
+  expect(fixture.snapshotsOf("draft-ithaca")[0]!.state, "still held").toBe("held");
+  greet(next, COMBINED);
+  await expect.poll(() => send()?.getAttribute("aria-disabled") ?? null).toBeNull();
+  send()!.click();
+  await expect.poll(() => combined(next).length, { timeout: watchdogMs(5_000) }).toBe(1);
+  expect(combined(next)[0]!.message).toMatchObject({
+    requestId: "r-held-1",
+    text: "Wait for the west wind.",
+  });
+  expect(next.sent.filter((raw) => raw.startsWith('{"type":"chat_message"'))).toEqual([]);
+});
+
+test("an older host gets the path it knows: with a hello that lacks the command, and with none at all (#6281)", async () => {
+  const known = snapshotHost();
+  const s = await mount(known, 390, 844);
+  await typed(s, "Turn the ship for Aeaea.");
+  s.sendButton().click();
+  await expect.poll(() => s.messages().length, { timeout: watchdogMs(5_000) }).toBe(1);
+  expect(combined(s.socket)).toEqual([]);
+  expect(s.messages()[0]!.draftRef).toEqual({
+    draftId: expect.any(String),
+    revision: known.rows.get(s.messages()[0]!.draftRef!.draftId)!.revision,
+  });
+  s.reload();
+
+  const silent = await mount(snapshotHost(), 390, 844, false);
+  await typed(silent, "Turn the ship for Aeaea.");
+  silent.sendButton().click();
+  expect(chatFrames(silent)).toBe(0);
+  silent.socket.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+  silent.socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+  await expect.poll(() => silent.sendButton().getAttribute("aria-disabled")).toBeNull();
+  expect(chatFrames(silent), "the text waits for the reader").toBe(0);
+  silent.sendButton().click();
+  await expect.poll(() => silent.messages().length, { timeout: watchdogMs(5_000) }).toBe(1);
+  expect(silent.messages()[0]!.text).toBe("Turn the ship for Aeaea.");
+  expect(combined(silent.socket)).toEqual([]);
 });

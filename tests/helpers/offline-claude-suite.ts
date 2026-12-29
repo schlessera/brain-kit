@@ -20,10 +20,10 @@
  * the file has checked that the isolation it was promised is real.
  */
 import * as bun from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { wslPolicyMasks } from "../../scripts/measure/claude-runtime-isolation.ts";
+import { isolationGap } from "../../scripts/claude-launch.ts";
 import { deadlineFactor, watchdogMs } from "../../scripts/test-deadlines.js";
 import { inheritWorkspaceLease } from "../../scripts/workspace-lease.mjs";
 import { offlineIsolation, UNREACHABLE_MANAGED_SETTINGS } from "./provider-history";
@@ -41,29 +41,6 @@ type Registrars = Pick<
 
 /** Accepts any registration (`test.concurrent(...)`, `describe.each(t)(...)`) and runs nothing. */
 const inert: any = new Proxy(() => inert, { get: () => inert });
-
-/**
- * Why the current process is not the isolation a run inside promises, or
- * null. Reads the process's own network namespace and /etc, not a flag.
- */
-export function isolationGap(
-  read: (path: string) => string = (path) => readFileSync(path, "utf8"),
-  list: (path: string) => string[] = readdirSync,
-  exists: (path: string) => boolean = existsSync,
-): string | null {
-  const interfaces = read("/proc/net/dev")
-    .split("\n")
-    .slice(2)
-    .map((line) => line.split(":")[0]!.trim())
-    .filter(Boolean);
-  if (interfaces.join(",") !== "lo")
-    return `${interfaces.filter((name) => name !== "lo").length} network interface(s) besides loopback`;
-  if (exists("/etc/claude-code") && list("/etc/claude-code").length)
-    return "the host's /etc/claude-code is visible";
-  for (const path of wslPolicyMasks(exists))
-    if (list(path).length) return `the Windows-side policy path ${path} is visible`;
-  return null;
-}
 
 /** The nearest directory above `file` with a bunfig.toml: where its package's tests run. */
 function packageRoot(file: string): string {

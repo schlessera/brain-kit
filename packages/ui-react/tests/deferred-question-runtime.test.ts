@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * A question nobody answers within its grace window (#5691), in real Chrome,
@@ -27,6 +28,7 @@ import {
 } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
+import { EXPLICIT_RESUME_PARAM } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/server";
 import {
   ASK_DEFERRED_PAYLOAD,
@@ -303,21 +305,39 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     turnId?: string;
     startIndex?: number;
     roles?: string[];
+    unchanged?: boolean;
+    incremental?: boolean;
   }> = [];
-  const up: Array<{ type: string; requestId?: string; turnId?: string; sessionId?: string }> = [];
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  const up: Array<{
+    type: string;
+    requestId?: string;
+    turnId?: string;
+    sessionId?: string;
+    inHello?: boolean;
+  }> = [];
+  let drop!: () => void;
+  const explicitResumes: boolean[] = [];
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
+    explicitResumes.push(new URL(route.url()).searchParams.get(EXPLICIT_RESUME_PARAM) === "1");
     const upstream = route.connectToServer();
+    drop = () => {
+      void route.close({ code: 1006 });
+      void upstream.close();
+    };
     route.onMessage((message) => {
       let type: string | undefined;
       try {
-        const frame = JSON.parse(String(message));
-        type = frame.type;
-        up.push({
-          type: frame.type,
-          sessionId: frame.sessionId,
-          requestId: frame.requestId,
-          turnId: frame.turnId,
-        });
+        const carried = carriedFrames<(typeof up)[number]>(message);
+        type = carried[0]!.type;
+        up.push(
+          ...carried.map(({ type, sessionId, requestId, turnId }, index) => ({
+            type,
+            sessionId,
+            requestId,
+            turnId,
+            ...(index > 0 && carried[0]!.type === "client_hello" ? { inHello: true } : {}),
+          })),
+        );
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }
@@ -326,16 +346,15 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       else upstream.send(message);
     });
     upstream.onMessage((message) => {
-      const { type, sessionId, requestId, turnId, startIndex, messages } = JSON.parse(
-        String(message),
-      );
+      const { type, sessionId, requestId, turnId, startIndex, messages, incremental, unchanged } =
+        JSON.parse(String(message));
       const roles =
         type === "session_history" ? messages.map((m: { role: string }) => m.role) : undefined;
-      down.push({ type, sessionId, requestId, turnId, startIndex, roles });
+      down.push({ type, sessionId, requestId, turnId, startIndex, roles, incremental, unchanged });
       route.send(message);
     });
   });
-  return { context, up, down };
+  return { context, up, down, explicitResumes, drop: () => drop() };
 }
 
 async function openPage(context: BrowserContext, theme: "dark" | "light"): Promise<Page> {
@@ -355,14 +374,20 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
   for (const [prompt, publish] of [
     [PROMPT_ONLY, false],
     [WITH_TOOL, false],
-    [PROMPT_ONLY, true],
+    [PROMPT_ONLY, "full"],
+    [PROMPT_ONLY, "incremental"],
   ] as const) {
     test(
-      publish ? "The tool appears after a choice and keeps the selection" : prompt,
+      publish ? `The tool appears after a choice and keeps the selection (${publish})` : prompt,
       async () => {
-        const { context, up, down } = await newContext(390);
+        const { context, up, down, explicitResumes, drop } = await newContext(390);
+        const incremental = publish === "incremental";
+        // With two running sessions there is no connect snapshot to open
+        // an empty reply. A prompt alone must then grow its own card.
+        const peer = publish === "full" ? await newContext(390) : undefined;
         try {
           const page = await openPage(context, "light");
+          const other = peer && (await openPage(peer.context, "light"));
           await page.locator("textarea.bk-composer").fill(prompt);
           await page.getByRole("button", { name: "Send", exact: true }).click();
           const option = page.getByRole("radio", { name: /Ithaca/ });
@@ -370,34 +395,51 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           const { sessionId, requestId, turnId } = down.find((f) => f.type === "ask_user_request")!;
           if (!sessionId || !requestId || !turnId) throw new Error("Unbound question");
           expect(settlements.get(requestId)).toEqual([]);
+          if (other) {
+            await other.locator("textarea.bk-composer").fill(HOLD);
+            await other.getByRole("button", { name: "Send", exact: true }).click();
+            await other.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+          }
+          // A running turn's rows can still change. Only earlier rows are
+          // offered back to the host as a stable prefix on the next socket.
+          if (incremental)
+            histories
+              .get(sessionId)!
+              .unshift(
+                { role: "user", content: "Check our course.", toolCalls: [] },
+                { role: "assistant", content: "The strait is clear.", toolCalls: [] },
+              );
           down.length = 0;
           await page.reload();
-          // Wait for the pending slot independently of the visible controls.
-          // Ask for another real resume to repeat the frame even if the
-          // automatic resume and connect snapshot coalesce.
-          await page.waitForFunction("window.__answers?.activeAsk()");
+          // Observe the cold history and pending slot independently of the card.
+          await page.waitForFunction(
+            "window.__answers?.historyLoads() && window.__answers.activeAsk()",
+          );
+          expect(explicitResumes.at(-1), "RESUME_QUERY").toBe(true);
           expect(await page.evaluate<string>("window.__answers.activeSession()")).toBe(sessionId);
           expect(await page.evaluate<string>("window.__answers.activeAsk()")).toBe(requestId);
           const cardIds = () => page.evaluate<string[]>("window.__answers.activeCardRequestIds()");
           expect(await cardIds(), "CURRENT_QUESTION_VISIBLE").toEqual([requestId]);
-          const previous = await page.evaluate<number>("window.__answers.resume()");
-          await page.waitForFunction((before) => {
-            const { __answers } = window as unknown as {
-              __answers: { historyLoads(): number; activeAsk(): string | undefined };
-            };
-            return __answers.historyLoads() > before && !!__answers.activeAsk();
-          }, previous);
-          const replays = down.filter((f) => f.type === "ask_user_request");
-          expect(replays.length).toBeGreaterThanOrEqual(2);
-          for (const frame of replays)
-            expect(frame).toMatchObject({ sessionId, requestId, turnId });
-          const history = down.filter(
-            (f) => f.type === "session_history" && f.sessionId === sessionId,
-          );
-          expect(history.length).toBeGreaterThan(0);
-          for (const frame of history) {
-            expect(frame.startIndex ?? 0).toBe(0);
-            expect(frame.roles).toEqual(prompt === PROMPT_ONLY ? ["user"] : ["user", "assistant"]);
+          const history = () =>
+            down.filter((f) => f.type === "session_history" && f.sessionId === sessionId);
+          const cold = history()[0]!;
+          expect(cold.startIndex).toBe(0);
+          expect(cold.incremental || cold.unchanged).toBeFalsy();
+          expect(cold.roles).toEqual([
+            ...(incremental ? ["user", "assistant"] : []),
+            "user",
+            ...(prompt === WITH_TOOL ? ["assistant"] : []),
+          ]);
+          // With no earlier rows the running turn has to replay in full.
+          if (!incremental) {
+            const previous = await page.evaluate<number>("window.__answers.resume()");
+            await page.waitForFunction((before) => {
+              const { __answers } = window as unknown as {
+                __answers: { historyLoads(): number; activeAsk(): string | undefined };
+              };
+              return __answers.historyLoads() > before && !!__answers.activeAsk();
+            }, previous);
+            expect(history().at(-1)).toMatchObject({ startIndex: 0, roles: cold.roles });
           }
           expect(settlements.get(requestId)).toEqual([]);
           expect(await cardIds(), "ONE_QUESTION_AFTER_RESUME").toEqual([requestId]);
@@ -410,11 +452,36 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
               content: "Before we sail: ",
               toolCalls: [{ id: requestId, name: TOOL, input: { questions: QUESTIONS } }],
             });
-            await page.evaluate("window.__answers.resume()");
+            const before = up.length;
+            if (incremental) drop();
+            else await page.evaluate("window.__answers.resume()");
             await page.waitForFunction("window.__answers.activeAskOnTool()");
+            const reply = history().at(-1)!;
+            expect(reply.roles).toEqual(["user", "assistant"]);
+            if (incremental) {
+              const reconnected = up.slice(before);
+              expect(
+                reconnected.filter((f) => f.type === "client_hello"),
+                "HELLO_ENVELOPE",
+              ).toHaveLength(1);
+              expect(
+                reconnected
+                  .filter((f) => f.type === "session_resume")
+                  .map((f) => [f.sessionId, f.inHello]),
+              ).toEqual([[sessionId, true]]);
+              expect(reply).toMatchObject({ incremental: true, startIndex: 2 });
+              await page.getByText("The strait is clear.", { exact: false }).first().waitFor();
+            } else {
+              expect(reply.startIndex).toBe(0);
+              expect(reply.incremental || reply.unchanged).toBeFalsy();
+            }
             expect(await cardIds(), "ONE_QUESTION_AFTER_TOOL").toEqual([requestId]);
             expect(await option.getAttribute("aria-checked"), "KEEP_DRAFT_PICK").toBe("true");
           }
+          const replays = down.filter((f) => f.type === "ask_user_request");
+          expect(replays.length).toBeGreaterThanOrEqual(2);
+          for (const frame of replays)
+            expect(frame).toMatchObject({ sessionId, requestId, turnId });
           await page.getByRole("button", { name: "Submit", exact: true }).click();
           await page.waitForFunction(() =>
             document.body.textContent?.includes("I will wait for your answer."),
@@ -425,6 +492,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           expect(settlements.get(requestId)).toEqual([{ answers: { [QUESTION_TEXT]: "Ithaca" } }]);
         } finally {
           await context.close();
+          await peer?.context.close();
         }
       },
       120_000,
@@ -438,7 +506,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
     [390, "light"],
   ] as const) {
     test(`the card awaits its answer, which starts exactly one new turn and survives a reload (${width}px, ${theme})`, async () => {
-      const { context, up } = await newContext(width);
+      const { context, up, down } = await newContext(width);
       try {
         const page = await openPage(context, theme);
         const composer = page.locator("textarea.bk-composer");
@@ -490,6 +558,20 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
         await page.reload();
         await page.waitForFunction("window.__answers?.connected()");
         await page.waitForFunction(() => document.body.textContent?.includes("Ithaca it is."));
+        // The answered turn is now stable. An unchanged reply carries no
+        // rows but must still leave the record answered, never selectable.
+        const loaded = await page.evaluate<number>("window.__answers.resume()");
+        await page.waitForFunction(
+          (before) =>
+            (
+              window as unknown as { __answers: { historyLoads(): number } }
+            ).__answers.historyLoads() > before,
+          loaded,
+        );
+        expect(down.findLast((f) => f.type === "session_history")).toMatchObject({
+          unchanged: true,
+          roles: [],
+        });
         expect(await page.locator("[data-ask-awaiting]").count(), "RELOAD_NOT_AWAITING").toBe(0);
         expect(await page.locator("[data-ask-ended]").count(), "RELOAD_NOT_ENDED").toBe(0);
         expect(await page.locator("[data-ask-answer-turn]").count()).toBe(1);

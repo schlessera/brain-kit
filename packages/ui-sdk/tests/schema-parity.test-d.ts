@@ -100,6 +100,7 @@ interface SchemaProtocol {
   clientInboxResolveSchema: P.ClientInboxResolve;
   clientInboxSnoozeSchema: P.ClientInboxSnooze;
   clientInboxSubscribeSchema: P.ClientInboxSubscribe;
+  clientDraftSaveAndSendSchema: P.ClientDraftSaveAndSend;
   clientInboxUnsubscribeSchema: P.ClientInboxUnsubscribe;
   /** A bounded integer; the protocol carries sample rates as `number`. */
   conversationSampleRateSchema: number;
@@ -189,6 +190,8 @@ interface SchemaProtocol {
   inboxItemSchema: P.InboxItem;
   inboxChangeSchema: P.InboxChange;
   inboxSnapshotSchema: P.InboxSnapshot;
+  inboxCatchUpSchema: P.InboxCatchUp;
+  draftSaveReceiptSchema: P.ServerDraftSaveReceipt;
   inboxDeltaSchema: P.InboxDelta;
   conversationEvidenceSchema: P.ConversationEvidence;
   conversationCapabilitiesSchema: P.ConversationCapabilities;

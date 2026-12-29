@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { offlineCommand } from "../offline-command";
 import { isDockerTest } from "../docker-test-files";
+import { privateEtc } from "../../tests/helpers/provider-history";
 
 test("offline command setup refuses before the payload and records its cause", () => {
   const result = Bun.spawnSync(offlineCommand(["/bin/sh", "-c", "echo PAYLOAD_STARTED"]), {
@@ -521,3 +522,76 @@ with patch.object(m.os,'getuid',return_value=1000), patch.object(m.os,'getgid',r
   );
   expect(child.exitCode, child.stderr.toString()).toBe(0);
 });
+
+// Each launcher's own mask code runs over a stand-in host whose managed settings
+// configure a key helper, in a private user, mount and network namespace (#5716).
+const MASKS: Record<string, (command: string[]) => string[]> = {
+  "no mask": (command) => command,
+  "the offline launcher's mask": (command) => [
+    "/usr/bin/python3",
+    "-B",
+    "-I",
+    "-S",
+    "-c",
+    `import importlib.util,json,os,sys
+spec=importlib.util.spec_from_file_location('launcher',sys.argv[1])
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+m.setup(dict(unprivileged=True,uid=os.getuid(),gid=os.getgid(),groups=[],cwd=os.getcwd(),started='/tmp/started',env=dict(os.environ),argv=sys.argv[2:]))`,
+    join(import.meta.dir, "../offline-command.py"),
+    ...command,
+  ],
+  "the unit worker's mask": (command) => [
+    "/bin/bash",
+    join(import.meta.dir, "../unit-worker-entry.sh"),
+    "--offline-net",
+    "/tmp/ledger",
+    ...command,
+  ],
+};
+for (const [name, wrap] of Object.entries(MASKS))
+  test.skipIf(process.platform !== "linux")(
+    `with ${name}, managed settings are ${name === "no mask" ? "visible and refused" : "hidden behind an empty directory the Claude startup guard accepts"}`,
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "odysseus-managed-mask-"));
+      try {
+        mkdirSync(join(scratch, "tmp/ledger"), { recursive: true });
+        const etc = join(scratch, "etc");
+        const child = Bun.spawnSync(
+          [
+            "bwrap",
+            ...["--unshare-user", "--uid", "1000", "--gid", "1000", "--cap-add", "ALL"],
+            ...["--unshare-net", "--bind", "/", "/"],
+            ...privateEtc(etc, { apiKeyHelper: "odysseus-nonexistent" }),
+            // Not --dev: bubblewrap would then drop into a second user namespace, which may not mount.
+            ...["--proc", "/proc", "--dev-bind", "/dev", "/dev"],
+            ...["--bind", join(scratch, "tmp"), "/tmp"],
+            ...wrap([
+              process.execPath,
+              "--preload",
+              join(import.meta.dir, "../test-network-child-preload.ts"),
+              join(import.meta.dir, "../../tests/fixtures/managed-settings-mask-probe.ts"),
+            ]),
+          ],
+          {
+            env: { PATH: process.env.PATH!, HOME: "/tmp", TMPDIR: "/tmp" },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        expect(child.exitCode, child.stderr.toString()).toBe(0);
+        const seen = JSON.parse(child.stdout.toString());
+        if (name === "no mask") {
+          expect(seen.refusal, "THE_FIXTURE_HELPER_IS_REFUSED").toBe(
+            "effective settings configure an apiKeyHelper",
+          );
+          return;
+        }
+        expect(seen.entries, "MANAGED_SETTINGS_ARE_HIDDEN").toEqual([]);
+        expect(seen.refusal).toBe("ENOENT");
+        expect(seen.write, "THE_MASK_IS_READ_ONLY").toBe("EROFS");
+        expect(seen.startup, "THE_STARTUP_GUARD_ACCEPTS_THE_MASK").toBe("unchanged");
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );

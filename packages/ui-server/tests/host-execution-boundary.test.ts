@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
  * planted input also leaves a proof inside the brain that it did run, so a
  * missing sentinel is never a test that ran nothing.
  */
+import { hostFixtureDir } from "../../../tests/helpers/host-fixture-dir";
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
 import { Database } from "bun:sqlite";
@@ -73,8 +74,7 @@ function nativeManager(brain: string) {
 /** Whether this host runs the worker boundary at all; every test here needs it. */
 let supported = false;
 beforeAll(() => {
-  mkdirSync(join(ROOT, "tmp"), { recursive: true });
-  const probe = mkdtempSync(join(ROOT, "tmp/host-boundary-probe-"));
+  const probe = hostFixtureDir("host-boundary-probe-");
   try {
     supported = probeWorkerHost(probe).ok;
   } finally {
@@ -85,13 +85,13 @@ beforeAll(() => {
 });
 
 /**
- * A corpus brain under the repository's `tmp/`, which sits below `/home` or
- * another masked directory on every supported host… or not: the sentinel
- * directory is passed to every worker as an extra mask, so the proof holds
- * wherever the checkout lives.
+ * A corpus brain in a host directory outside `/tmp` ({@link hostFixtureDir}).
+ * The sentinel directory is passed to every worker as an extra mask, so it is
+ * masked wherever the checkout lives. Below `/tmp` the mask would prove
+ * nothing: the helper could make the same path in the worker's private `/tmp`.
  */
 function fixture(options: { config?: boolean | "plain" } = {}) {
-  const root = mkdtempSync(join(ROOT, "tmp/host-boundary-"));
+  const root = hostFixtureDir("host-boundary-");
   roots.push(root);
   const brain = join(root, "brain");
   const outside = join(root, "db", "sentinel");

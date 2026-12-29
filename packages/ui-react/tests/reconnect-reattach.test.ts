@@ -1165,6 +1165,64 @@ describe("a reconnect while the turn in view runs", () => {
     ).toBe("sent");
     expect(next.frames().filter((f) => f.type === "retry_turn")).toHaveLength(1);
   });
+  for (const [opens, asks] of [
+    ["a surface that only selects it", false],
+    ["one that asks for its history itself", true],
+  ] as const)
+    test(`a chat held in the background over a drop is read once when opened by ${opens}`, async () => {
+      const { root, socket } = running();
+      root.stores.chat.getState().stampTurn("s1", "turn-1");
+      root.stores.chat.getState().setActiveSession("s2");
+      const next = reconnect(root, socket);
+      // A host that is told this page resumes by itself names the running turn alone (#6278).
+      next.deliver({ type: "session_info", sessionId: "s1", isNew: false, turnId: "turn-1" });
+      next.deliver({ type: "status", sessionId: "s1", status: "thinking", turnId: "turn-1" });
+      const reads = () =>
+        next.frames().filter((f) => f.type === "session_resume" && f.sessionId === "s1");
+      expect(reads()).toEqual([]);
+      const open = async () => {
+        root.stores.chat.getState().setActiveSession("s1");
+        if (asks) root.connection.send({ type: "session_resume", sessionId: "s1" });
+        await Promise.resolve();
+      };
+      await open();
+      expect(reads()).toHaveLength(1);
+      next.deliver({
+        type: "session_history",
+        sessionId: "s1",
+        messages: [
+          history(SIRENS)[0],
+          { ...history(`${SIRENS} Wax in every ear.`)[1]!, turnId: "turn-1" },
+        ],
+      });
+      next.deliver({ type: "status", sessionId: "s1", status: "thinking", turnId: "turn-1" });
+      next.deliver({ type: "text_delta", sessionId: "s1", turnId: "turn-1", text: " Row." });
+      root.connection.flushChatDeltas();
+      expect(buffer(root).messages.map((m) => m.content)).toEqual([
+        history(SIRENS)[0]!.content,
+        `${SIRENS} Wax in every ear. Row.`,
+      ]);
+      expect(buffer(root).isStreaming).toBe(true);
+      // Whole again: looking away and back asks for nothing.
+      root.stores.chat.getState().setActiveSession("s2");
+      root.stores.chat.getState().setActiveSession("s1");
+      await Promise.resolve();
+      expect(reads()).toHaveLength(1);
+    });
+  test("a background chat opened and left at once is read when it is opened to stay", async () => {
+    const { root, socket } = running();
+    root.stores.chat.getState().setActiveSession("s2");
+    const next = reconnect(root, socket);
+    const reads = () =>
+      next.frames().filter((f) => f.type === "session_resume" && f.sessionId === "s1").length;
+    root.stores.chat.getState().setActiveSession("s1");
+    root.stores.chat.getState().setActiveSession("s2");
+    await Promise.resolve();
+    expect(reads()).toBe(0);
+    root.stores.chat.getState().setActiveSession("s1");
+    await Promise.resolve();
+    expect(reads()).toBe(1);
+  });
   test("an ordinary background resume ends the old answer when the host names a new turn", () => {
     const { root, socket } = running();
     root.stores.chat.getState().stampTurn("s1", "turn-1");
@@ -2737,6 +2795,128 @@ describe("an approval answered across a reconnect", () => {
   }
 });
 
+describe("a live turn's frames before the reconnect's history", () => {
+  const ASKED = { role: "user" as const, content: "Strait: Under the cliff", toolCalls: [] };
+  const TOOL = { id: "strait-7", name: "Read", input: { file_path: "charts/strait.md" } };
+  const ROWING = "Rowing. ";
+  const CLOSE = "Hold close to the cliff. ";
+  const of = (turnId: string, frame: object) => ({ ...frame, sessionId: "s1", turnId });
+  const frames = [
+    of("t2", { type: "text_delta", text: ROWING }),
+    of("t2", { type: "tool_use_start", toolUseId: TOOL.id, toolName: TOOL.name }),
+    of("t2", {
+      type: "tool_use_complete",
+      toolUseId: TOOL.id,
+      toolName: TOOL.name,
+      input: TOOL.input,
+    }),
+    of("t2", { type: "tool_result", toolUseId: TOOL.id, output: "Keep right.", isError: false }),
+    of("t2", { type: "text_delta", text: CLOSE }),
+  ];
+  /** The running answer as the host's transcript has it after the first `n` frames. */
+  const said = (n: number) => ({
+    role: "assistant" as const,
+    content: (n > 0 ? ROWING : "") + (n > 4 ? CLOSE : ""),
+    toolCalls: n > 2 ? [{ ...TOOL, ...(n > 3 ? { output: "Keep right." } : {}) }] : [],
+    parts: [
+      ...(n > 0 ? [{ kind: "text" as const, text: ROWING }] : []),
+      ...(n > 2 ? [{ kind: "tool" as const, toolIndex: 0 }] : []),
+      ...(n > 4 ? [{ kind: "text" as const, text: CLOSE }] : []),
+    ],
+  });
+
+  /** The page lost a first answer's socket once it was done; its next message is not drawn (#3733). */
+  function between() {
+    const { root, socket } = running("Noted.", true);
+    // The first answer is of a turn this page saw run.
+    const chat = root.stores.chat.getState();
+    chat.stampTurn("s1", "t1");
+    chat.finishAssistantMessage("s1");
+    return { root, socket: reconnect(root, socket, true) };
+  }
+
+  test("a tool joins the answer that the history already shows", () => {
+    const { root, socket } = between();
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [...history("Noted."), ASKED, said(1)],
+    });
+    socket.deliver(of("t2", { type: "status", status: "thinking" }));
+    socket.deliver(frames[1]!);
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0, 0, 1]);
+  });
+
+  test("a tool stays with its text in an answer that still runs", () => {
+    const { root, socket } = running("Noted. ", true);
+    root.stores.chat.getState().stampTurn("s1", "t1");
+    socket.deliver(frames[0]!);
+    socket.deliver(frames[1]!);
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 1]);
+  });
+
+  test("a tool opens its turn's answer below a message that is still drawn", () => {
+    const { root, socket } = between();
+    root.stores.chat.getState().addUserMessage("s1", ASKED.content);
+    frames.slice(1, 4).forEach((f) => socket.deliver(f));
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0, 0, 1]);
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [...history("Noted."), ASKED, said(4)],
+    });
+    socket.deliver(of("t2", { type: "status", status: "thinking" }));
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0, 0, 1]);
+  });
+
+  test("a subagent's tool opens no answer, and one without a turn goes to the last answer", () => {
+    const { root, socket } = between();
+    socket.deliver({ ...frames[1]!, parentToolUseId: "agent-1" });
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 0]);
+    socket.deliver({
+      type: "tool_use_start",
+      sessionId: "s1",
+      toolUseId: TOOL.id,
+      toolName: TOOL.name,
+    });
+    expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 1]);
+  });
+
+  // Every place the connection can come back in the turn, and every place its history can land after that.
+  const orders = frames.flatMap((_, from) =>
+    frames.slice(from).map((_f, k) => [from, from + k + 1] as const),
+  );
+  test.each(orders)("from frame %i on, with the history after frame %i", (from, at) => {
+    const { root, socket } = between();
+    frames.slice(from, at).forEach((f) => socket.deliver(f));
+    expect(buffer(root).messages[1]!.toolCalls, "the finished answer").toEqual([]);
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [...history("Noted."), ASKED, said(at)],
+    });
+    socket.deliver(of("t2", { type: "status", status: "thinking" }));
+    frames.slice(at).forEach((f) => socket.deliver(f));
+    socket.deliver(
+      of("t2", {
+        type: "result",
+        outcome: "success",
+        durationMs: 0,
+        numTurns: 1,
+        isError: false,
+      }),
+    );
+    const { messages, isStreaming } = buffer(root);
+    expect(isStreaming).toBe(false);
+    expect(messages[1]!.toolCalls, "the finished answer").toEqual([]);
+    const answers = messages.slice(3);
+    expect(answers.every((m) => m.role === "assistant")).toBe(true);
+    expect(answers.flatMap((m) => m.toolCalls.map((t) => [t.id, t.status, t.output]))).toEqual([
+      [TOOL.id, "complete", "Keep right."],
+    ]);
+  });
+});
+
 function pagedSession(supported = true) {
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
   const root = createBrainUiRoot({
@@ -2916,6 +3096,35 @@ describe("a pending question before its tool is saved (#6786)", () => {
     expect(messages[3]!.runtimeNotice?.cause).toBe("aborted");
     expect(messages.at(-1)!.toolCalls).toMatchObject([{ id: "wax-1", status: "pending_approval" }]);
     expect(messages.at(-1)!.askUserExchanges).toEqual([buffer(root).askUser!]);
+  });
+
+  test("the previous socket's awaiting confirmation is not renewed by a tool without a result", () => {
+    const { socket, root } = pagedSession(false);
+    const { rows, request } = askVoyage("ask_user", false);
+    socket.deliver(replay());
+    socket.deliver({ ...request, awaiting: true });
+    expect(questions(root)[0]?.awaiting).toBe(true);
+    const next = reconnect(root, socket, true);
+    next.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+    expect(questions(root)).toHaveLength(1);
+    expect(questions(root)[0]?.turnId).toBe("crossing");
+    expect(questions(root)[0]?.awaiting, "NO_STALE_AWAITING").toBeFalsy();
+    expect(buffer(root).askUser).toBeNull();
+  });
+
+  test("a saved deferral on the tool replaces a direct question on the prompt", () => {
+    const { socket, root } = pagedSession(false);
+    const { rows } = askVoyage("ask_user", true);
+    socket.deliver(replay());
+    socket.deliver(requestFrame("ask_user", "sail", "crossing"));
+    socket.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+    expect(questions(root)).toHaveLength(1);
+    expect(questions(root)[0]).toMatchObject({
+      turnId: "crossing",
+      deferred: true,
+      terminal: true,
+    });
+    expect(buffer(root).askUser).toBeNull();
   });
 
   test("a cancelled question stays cancelled when the tool is published without a result", () => {
@@ -3162,6 +3371,21 @@ describe("one ask across a history page boundary", () => {
   }
 
   for (const mode of ["prepend", "replace"] as const) {
+    test(`${mode} keeps a saved deferral when the last request was direct`, () => {
+      const { rows } = askVoyage("ask_user", true);
+      const opened = openTail();
+      const { socket, root } = opened;
+      socket.deliver(requestFrame("ask_user", "sail", "crossing"));
+      socket.deliver(olderReply(opened, mode, rows));
+      expect(questions(root)).toHaveLength(1);
+      expect(questions(root)[0], "NO_DIRECT_AFTER_DEFERRAL").toMatchObject({
+        turnId: "crossing",
+        deferred: true,
+        terminal: true,
+      });
+      expect(buffer(root).askUser).toBe(questions(root)[0]);
+    });
+
     test(`${mode} preserves a receipt and a closed question while the page is in flight`, () => {
       const { rows, request } = askVoyage("ask_user", true);
       const opened = openTail();
@@ -4217,4 +4441,175 @@ test("an older read keeps a pending card when history no longer has the attached
     messages: voyage.slice(0, -1),
   });
   expect(buffer(root).messages.flatMap((m) => m.toolCalls)).toEqual(pending);
+});
+
+/**
+ * A chat takes the next message as soon as a turn's result is in. What the
+ * host sent before it read that message is about the turn before it.
+ */
+describe("a question drawn on a running turn's empty answer (#6269)", () => {
+  // The history a hello asks for is answered after the connect snapshot, so the
+  // snapshot opens an empty answer and the question lands on it.
+  const prompts = [voyage[0]!, { ...voyage[1]!, turnId: "earlier" }, voyage[2]!];
+  const replay = (messages: SessionHistoryMessage[]) => ({
+    type: "session_history",
+    sessionId: "s1",
+    messages,
+  });
+  const running = { type: "status", sessionId: "s1", status: "thinking", turnId: "crossing" };
+  const drawn = (kind: Kind) => {
+    const { socket, root } = pagedSession(false);
+    const { rows, request } = askVoyage(kind, false);
+    root.stores.chat.getState().setMessages("s1", []);
+    socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+    socket.deliver(running);
+    socket.deliver(request);
+    const live = buffer(root).askUser!;
+    expect(questions(root), "ONE_PENDING_CARD").toEqual([live]);
+    expect(buffer(root).messages.at(-1)).toMatchObject({ role: "assistant", toolCalls: [] });
+    const saved = (output?: string, asks = true) => {
+      const tool = { ...rows[150]!.toolCalls[0]!, ...(output === undefined ? {} : { output }) };
+      socket.deliver(replay([...prompts, { ...rows[150]!, toolCalls: [tool] }, rows[151]!]));
+      if (asks) socket.deliver(request);
+    };
+    return { root, live, saved };
+  };
+
+  test.each([...KINDS])("%s keeps its unsent answer when its tool is saved", (kind) => {
+    const { root, live, saved } = drawn(kind);
+    saved();
+    expect(questions(root)).toHaveLength(1);
+    const owner = buffer(root).messages.find((m) => m.askUserExchanges?.length)!;
+    expect(owner.toolCalls.map((t) => t.id)).toContain("sail");
+    expect(owner.askUserExchanges![0], "KEEP_DRAFT_OWNER").toBe(live);
+    expect(buffer(root).askUser).toBe(live);
+    // Once on its tool, the saved row only teaches the binding, as before.
+    saved();
+    expect(questions(root)).toHaveLength(1);
+  });
+
+  test("a saved outcome replaces the pending card, and a deferral ends it", () => {
+    const answered = drawn("ask_user");
+    answered.saved(JSON.stringify({ answers: { "Which harbour first?": "Pylos" } }));
+    expect(questions(answered.root)).toHaveLength(1);
+    expect(questions(answered.root)[0]!.answers, "SAVED_ANSWER_WINS").toEqual({
+      "Which harbour first?": "Pylos",
+    });
+    const deferred = drawn("ask_user");
+    deferred.saved(JSON.stringify(ASK_DEFERRED_PAYLOAD), false);
+    expect(questions(deferred.root)).toHaveLength(1);
+    expect(questions(deferred.root)[0], "SAVED_DEFERRAL_WINS").toMatchObject({
+      deferred: true,
+      terminal: true,
+    });
+  });
+});
+
+describe("a message sent before the turn before it has closed", () => {
+  const ANSWER = `${SIRENS} Landed.`;
+  const of = (turnId: string, frame: object) => ({ ...frame, sessionId: "s1", turnId });
+  const result = (turnId: string) =>
+    of(turnId, {
+      type: "result",
+      outcome: "success",
+      durationMs: 0,
+      numTurns: 1,
+      isError: false,
+    });
+  const LOADED = { type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" };
+  const HELD = { type: "session_history", sessionId: "s1", messages: history(ANSWER) };
+
+  /** Turn t1 has its result, and the page has sent the next message on the same socket. */
+  function sentNext() {
+    const { root, socket } = running(SIRENS, true);
+    socket.deliver(of("t1", { type: "status", status: "thinking" }));
+    socket.deliver(of("t1", { type: "text_delta", text: " Landed." }));
+    socket.deliver(result("t1"));
+    const drafts = root.stores.drafts.getState();
+    const requestId = "second";
+    drafts.beginSend(
+      {
+        requestId,
+        draftId: drafts.idFor("s1"),
+        sessionId: "s1",
+        text: "Note: Hold the oars",
+        attachments: [],
+        message: { type: "chat_message", sessionId: "s1", text: "Note: Hold the oars", requestId },
+      },
+      "Note: Hold the oars",
+    );
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("s1", "Note: Hold the oars", "typed", undefined, { requestId });
+    chat.startAssistantMessage("s1", undefined, requestId);
+    return { root, socket };
+  }
+  function secondTurn(socket: Socket) {
+    socket.deliver(of("t2", { type: "session_info", isNew: false, requestId: "second" }));
+    socket.deliver(of("t2", { type: "text_delta", text: "Noted." }));
+    socket.deliver(result("t2"));
+    socket.deliver(of("t2", { type: "status", status: "idle", hostTurnComplete: true }));
+  }
+  const rows = (root: BrainUiRoot) => buffer(root).messages.map((m) => [m.role, m.content]);
+  const WHOLE = [
+    ["user", "Hold: Sail past the Sirens"],
+    ["assistant", ANSWER],
+    ["user", "Note: Hold the oars"],
+    ["assistant", "Noted."],
+  ];
+
+  test.each([
+    ["the closing status of the turn before", [of("t1", { type: "status", status: "idle" })]],
+    [
+      "the closing status of a cancelled turn before",
+      [of("t1", { type: "status", status: "cancelled", requestId: "first" })],
+    ],
+    ["the answer to a history request", [HELD, LOADED]],
+    [
+      "the closing status, then the answer to a history request",
+      [of("t1", { type: "status", status: "idle" }), HELD, LOADED],
+    ],
+  ])("%s leaves the message and its open reply", (_name, frames) => {
+    const { root, socket } = sentNext();
+    for (const frame of frames) socket.deliver(frame);
+    expect(rows(root), "before the next turn").toEqual([...WHOLE.slice(0, 3), ["assistant", ""]]);
+    expect(buffer(root).isStreaming, "the reply is still open").toBe(true);
+    secondTurn(socket);
+    expect(rows(root), "after it").toEqual(WHOLE);
+    expect(buffer(root).isStreaming).toBe(false);
+  });
+
+  test.each([
+    [
+      "that names the message itself",
+      [of("t2", { type: "status", status: "cancelled", requestId: "second" })],
+    ],
+    [
+      "of the turn that writes it, its receipt unseen",
+      [
+        of("t2", { type: "text_delta", text: "Noted." }),
+        of("t2", { type: "status", status: "idle" }),
+      ],
+    ],
+    ["of a start the host cancelled", [{ type: "status", sessionId: "s1", status: "idle" }]],
+    [
+      "of its own turn",
+      [
+        of("t2", { type: "session_info", isNew: false, requestId: "second" }),
+        of("t2", { type: "status", status: "idle" }),
+      ],
+    ],
+  ])("an end %s closes its reply", (_name, frames) => {
+    const { root, socket } = sentNext();
+    for (const frame of frames) socket.deliver(frame);
+    expect(buffer(root).isStreaming).toBe(false);
+  });
+
+  test("once the connection is lost, the host's history decides again", () => {
+    const { root, socket } = sentNext();
+    const next = reconnect(root, socket, true);
+    next.deliver(HELD);
+    next.deliver(LOADED);
+    expect(rows(root)).toEqual(WHOLE.slice(0, 2));
+    expect(buffer(root).isStreaming).toBe(false);
+  });
 });

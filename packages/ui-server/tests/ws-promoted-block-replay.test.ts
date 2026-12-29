@@ -13,6 +13,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const TABLE =
   "| | Ithaca | Pylos |\n|---|---|---|\n| Days at sea | 0 | 4 |\n| Host | Penelope | Nestor |";
@@ -130,6 +131,7 @@ for (const order of ["classification-first", "promotion-first", "no-promotion"] 
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       classifier,
@@ -274,6 +276,7 @@ test("delayed classification and promotion stay with their turn after queued slo
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     classifier,

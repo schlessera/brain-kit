@@ -20,6 +20,7 @@ import { flushSync } from "react-dom";
 import { installFaultNetwork, type FaultNetwork } from "./offline/fault-network.ts";
 import { createRoot, type Root } from "react-dom/client";
 import type { AsrClient, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import { EXPLICIT_RESUME_PARAM } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
@@ -286,8 +287,9 @@ test("offline, a tap records on the device: the sink gets ordered chunks and the
   ).toEqual([]);
   expect(s.net.frames.slice(before.frames), "no socket frame").toEqual([]);
   // The app keeps retrying its own socket while the host is away; nothing else opens one.
+  const own = `${s.ui.wsUrl()}?${EXPLICIT_RESUME_PARAM}=1`;
   expect(
-    s.net.sockets.slice(before.sockets).filter((socket) => socket.url !== s.ui.wsUrl()),
+    s.net.sockets.slice(before.sockets).filter((socket) => socket.url !== own),
     "no socket but the app's own retries",
   ).toEqual([]);
   expect(await commands.requestLog(), "no request on the browser's network").toEqual([]);
@@ -308,7 +310,7 @@ test("offline, a tap records on the device: the sink gets ordered chunks and the
   );
   new WebSocket("ws://local-capture.invalid/");
   expect(
-    s.net.sockets.slice(before.sockets).filter((socket) => socket.url !== s.ui.wsUrl()).length,
+    s.net.sockets.slice(before.sockets).filter((socket) => socket.url !== own).length,
     "and a socket of anyone else's",
   ).toBe(1);
 });

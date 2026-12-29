@@ -27,6 +27,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { heldWriter } from "./helpers/held-writer";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 function setup(sendImpl?: (sub: any, payload?: any) => Promise<unknown>) {
   const db = createUiDb(":memory:");
@@ -209,6 +210,7 @@ describe("push sender", () => {
     const stream = createActivityStream(store);
     const backend = makeFakeBackend({ id: "fake" });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       activity: { store, stream, pushSender: sender },

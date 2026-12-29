@@ -23,6 +23,7 @@ import { Database } from "bun:sqlite";
 import { resolveAmbientPrincipal } from "../src/db/principals";
 import { seedServingDb } from "./helpers/serving-seed.js";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 /** A fake adapter under its own id and disclosure; `sessions` records every `open`. */
 function double(
@@ -56,6 +57,7 @@ function setup(options: {
   let saved = options.saved ?? null;
   const backend = makeFakeBackend({ id: "fake" });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     ...(options.legacy
@@ -517,6 +519,7 @@ describe("Settings › Voice live default route", () => {
           revision: 2,
         });
         later = new WsHost({
+          brainPath: hostBrain(),
           registry: createStaticBackendRegistry([makeFakeBackend({ id: "fake" })], "fake"),
           catalog: createSessionCatalog(() => reader),
           conversationProviders: [gemini.provider],

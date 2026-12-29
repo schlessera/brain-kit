@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
@@ -788,7 +789,7 @@ async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene>
   page.on("websocket", (ws) =>
     ws.on("framesent", ({ payload }) => {
       try {
-        net.sent.push(String(JSON.parse(String(payload)).type));
+        net.sent.push(...carriedFrames(payload).map((f) => f.type));
       } catch {
         net.sent.push("unreadable");
       }
@@ -1585,7 +1586,7 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
           socketUrl = ws.url();
           ws.on("framereceived", ({ payload }) => frames.push(JSON.parse(String(payload))));
           ws.on("framesent", ({ payload }) =>
-            net.sent.push(String(JSON.parse(String(payload)).type)),
+            net.sent.push(...carriedFrames(payload).map((f) => f.type)),
           );
         });
         page.on("dialog", (dialog) => void dialog.dismiss());
@@ -1628,8 +1629,9 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
         expect(gates.has(first)).toBe(true);
         let preparation: { socket: number; cursor: number; heldResumes: number } | undefined;
         {
-          // The original captured snapshot and the current socket's initial
-          // resume reads must all have entered the same held backend gate.
+          // The current socket's initial resume reads must all have entered the
+          // same held backend gate. It resumes its chat itself, so the host
+          // reads no history of its own on connect (#6278).
           // This is a strengthened setup acknowledgement, not a drain.
           await page.evaluate("window.__continuity.preparation.restoring()");
           await until(
@@ -1642,7 +1644,7 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
             sessionId,
           );
           const heldDeadline = Date.now() + 5_000;
-          while (waiting.reads < preparation!.heldResumes + 1 && Date.now() < heldDeadline)
+          while (waiting.reads < preparation!.heldResumes && Date.now() < heldDeadline)
             await hostPoll(10);
           expect(
             preparation!.heldResumes,
@@ -1650,8 +1652,8 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
           ).toBeGreaterThan(0);
           expect(
             waiting.reads,
-            "the connect snapshot and every initial resume are held before old completion",
-          ).toBe(preparation!.heldResumes + 1);
+            "every initial resume, and nothing else, is held before old completion",
+          ).toBe(preparation!.heldResumes);
           await finishRender(page);
         }
         const beforeOldCompletion = frames.length;
