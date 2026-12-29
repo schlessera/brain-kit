@@ -19,6 +19,7 @@ import { runSession } from "../src/ws/run-session.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 /** Text a Gmail result carried, which the runtime's rejection repeats. */
 const MARKER = "ODYSSEUSMAILMARKER8b2f";
@@ -50,6 +51,7 @@ for (const chat of ["marked", "unreadable", "none"] as const)
     if (chat === "unreadable")
       db.run("ALTER TABLE google_chat_markers RENAME TO google_chat_markers_moved");
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "pi"),
       catalog,
       activity: { store, stream, governanceDb: db },

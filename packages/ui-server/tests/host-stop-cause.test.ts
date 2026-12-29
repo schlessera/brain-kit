@@ -105,6 +105,7 @@ async function stoppedTurn(
   });
   const store = createActivityStore(db);
   const host = new WsHost({
+    brainPath: root,
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: (id) => id === principal.id,

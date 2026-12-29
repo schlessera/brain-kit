@@ -1,9 +1,11 @@
+import { resultFrame } from "./helpers/fake-backend.js";
 import { expect, spyOn, test } from "bun:test";
 import { createUiDb } from "../src/db/client";
 import { createActivityStore } from "../src/activity/store";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle";
 import { teardownTurn } from "../src/ws/session-run/teardown";
 import type { TurnRun } from "../src/ws/session-run/types";
+import { hostBrain } from "./helpers/host-brain";
 
 function fixture() {
   const db = createUiDb(":memory:"),
@@ -220,6 +222,7 @@ test("backend failure attributes the first pending egress settlement on the erro
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "pi"),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -393,6 +396,7 @@ test("a failed index barrier leaves its closing step incomplete", async () => {
     store = createActivityStore(db),
     stream = createActivityStream(store);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -437,6 +441,7 @@ test("authority revoked during billing still times reached failure cleanup", asy
     store = createActivityStore(db),
     stream = createActivityStream(store);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -497,13 +502,7 @@ test("an answered turn through the real catalog ends failure recording once its 
     async startTurn(req) {
       req.bridge.emit({ type: "session_info", sessionId: "ithaca", isNew: true });
       answered = true;
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ithaca",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("ithaca", { outcome: undefined, costUsd: undefined }));
     },
   });
   const db = createUiDb(":memory:"),
@@ -511,6 +510,7 @@ test("an answered turn through the real catalog ends failure recording once its 
     stream = createActivityStream(store),
     catalog = createSessionCatalog(() => db);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "pi"),
     catalog,
     activity: { store, stream },
@@ -996,6 +996,7 @@ test("backend exit confirmation uses one clock read even across a ticking millis
     store = createActivityStore(db),
     stream = createActivityStream(store);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -1048,6 +1049,7 @@ test("failed egress recording leaves settlement incomplete on success and backen
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "pi"),
       catalog: createSessionCatalog(() => db),
       activity: { store, stream },

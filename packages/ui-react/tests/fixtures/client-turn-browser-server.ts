@@ -44,7 +44,7 @@ const backend = makeFakeBackend({ id: "odyssey", startTurn: async request => {
     earlyIdleHeld = false;
   }
 } });
-const host = new WsHost({ registry: createStaticBackendRegistry([backend], backend.id), catalog: createSessionCatalog(() => db, log, undefined, { pricing, store: activity.store, governance: activity.governanceWrites, writer, pricingConfig }), activity });
+const host = new WsHost({ brainPath: temporary, registry: createStaticBackendRegistry([backend], backend.id), catalog: createSessionCatalog(() => db, log, undefined, { pricing, store: activity.store, governance: activity.governanceWrites, writer, pricingConfig }), activity });
 type SocketData = { handlers: ReturnType<typeof createWsHandlers>; context: WSContext };
 const server = Bun.serve<SocketData>({ hostname: "127.0.0.1", port: 0,
   async fetch(request, server) {

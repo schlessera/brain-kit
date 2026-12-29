@@ -1,3 +1,4 @@
+import { installBrainWithRoot } from "./helpers/fake-brain-cli";
 import { git, withoutSigningForEach } from "../../core/tests/git-fixture";
 import { expect, test } from "bun:test";
 import { createElement } from "react";
@@ -19,7 +20,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { BRAIN_BIN } from "../../core/tests/cli-harness";
 import { createPrincipal } from "../src/db/principals";
 import { httpContractApp } from "./helpers/http-contract-app";
 import { seedServingDb } from "./helpers/serving-seed.js";
@@ -66,11 +66,7 @@ export default {name:"catalog",configSchema:z.object({limit:z.number().int().pos
     );
     const config = JSON.stringify({ modules: { "./modules/catalog": { limit: 3 } } });
     writeFileSync(join(t.brainPath, "brain.config.json"), config);
-    writeFileSync(
-      join(t.brainPath, "node_modules/.bin/brain"),
-      `#!${process.execPath}\nprocess.env.BRAIN_ROOT ??=${JSON.stringify(t.brainPath)}; await import(${JSON.stringify(BRAIN_BIN)});\n`,
-      { mode: 0o755 },
-    );
+    installBrainWithRoot(t.brainPath);
     git(t.brainPath, "init", "--initial-branch=main");
     git(t.brainPath, "config", "core.fsmonitor", "false");
     git(t.brainPath, "config", "user.name", "Odysseus");
@@ -221,11 +217,7 @@ test("mounted jobs migration preserves scores and prose, rolls back failed write
       modules: { "@schlessera/brain-module-jobs": { criteria: "career/criteria.md" } },
     });
     writeFileSync(configPath, config);
-    writeFileSync(
-      join(t.brainPath, "node_modules/.bin/brain"),
-      `#!${process.execPath}\nprocess.env.BRAIN_ROOT ??=${JSON.stringify(t.brainPath)}; await import(${JSON.stringify(BRAIN_BIN)});\n`,
-      { mode: 0o755 },
-    );
+    installBrainWithRoot(t.brainPath);
     git(t.brainPath, "init", "--initial-branch=main");
     git(t.brainPath, "config", "core.fsmonitor", "false");
     git(t.brainPath, "config", "user.name", "Odysseus");

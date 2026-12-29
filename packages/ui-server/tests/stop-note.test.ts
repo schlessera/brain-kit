@@ -31,6 +31,7 @@ import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
+import { hostBrain } from "./helpers/host-brain";
 
 /** What the Claude runtime writes into a tool it interrupts. */
 const RUNTIME_REFUSAL =
@@ -262,6 +263,7 @@ async function chat(endings: Ending[], turnTimeoutMs = 30_000) {
     },
   });
   host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: (id) => id === principal.id,

@@ -16,9 +16,10 @@ import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { queuedBytes } from "../src/ws/turns";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -44,18 +45,12 @@ function setup({ activity = false } = {}) {
         finishers.push(resolve);
         signal.addEventListener("abort", () => resolve(), { once: true });
       });
-      bridge.emit({
-        type: "result",
-        sessionId: SESSION,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame(SESSION, { costUsd: undefined }));
     },
   });
   const store = createActivityStore(db);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     ...(activity ? { activity: { store, stream: createActivityStream(store) } } : {}),

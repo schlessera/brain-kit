@@ -22,6 +22,7 @@ import { readSessionRecovery } from "../src/ws/recovery.js";
 import { until } from "../../../tests/helpers/until";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import type { GoogleReadAnswered } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const dispose: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -412,6 +413,7 @@ for (const path of ["fork", "import"] as const)
           : [],
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: h.catalog,
     });

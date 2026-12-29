@@ -1,7 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { TurnObservation } from "../scripts/measure/turn-surface-observation";
 import { captureSurface } from "../scripts/measure/capture-turn-surface";
 import { successfulSurfaceReceipt } from "../scripts/measure/turn-surface-admission";
+import { offlineClaudeSuite } from "../tests/helpers/offline-claude-suite";
+
+// These tests start the installed Claude Code CLI in this process (#6509).
+const { test } = offlineClaudeSuite(import.meta.path);
 const model = "claude-sonnet-5-5";
 function assistant(id: string, content: unknown[]) {
   return {

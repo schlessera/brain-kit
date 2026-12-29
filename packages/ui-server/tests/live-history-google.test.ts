@@ -34,6 +34,7 @@ import { GOOGLE_RESULT_WITHHELD } from "../src/ws/conversation";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE, type FakeLiveSession } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
+import { hostBrain } from "./helpers/host-brain";
 import { until } from "../../../tests/helpers/until";
 import { Hono } from "hono";
 import type { AppEnv } from "../src/app-env";
@@ -666,6 +667,7 @@ function hosted(
     return lookup(id);
   };
   const host = new Host({
+    brainPath: hostBrain(),
     registry,
     catalog: createSessionCatalog(() => db),
     conversationProvider: provider,

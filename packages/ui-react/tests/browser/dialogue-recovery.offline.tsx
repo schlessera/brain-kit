@@ -1,98 +1,16 @@
 /// <reference types="@vitest/browser-playwright" />
 import { startConversationFixture } from "./fixture-lifetime.js";
-import { test, expect, beforeAll, afterAll, vi, type TestContext } from "vitest";
+import { test, expect, vi, type TestContext } from "vitest";
 import { commands, page } from "vitest/browser";
-import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { createBrainUiRoot } from "../../src/root.js";
-import { BrainUiProvider } from "../../src/root-context.js";
 import { transcriptTimelineFor } from "../../src/lib/transcript-timeline.js";
-import { ChatPage } from "../../src/components/chat/chat-page.js";
-import { installFaultNetwork } from "./offline/fault-network.js";
+import { installConsumerStyles } from "./harness.js";
+import { microphone, view } from "./dialogue-scene.js";
 import { showHeldMessages } from "./transcript-window.js";
+
 const TASK_CARRIER_PREFIX = "Determine the appropriate task from this recent conversation context";
-let styles: HTMLStyleElement;
-beforeAll(async () => {
-  styles = document.createElement("style");
-  styles.textContent = await commands.formConsumerStyles();
-  document.head.append(styles);
-});
-afterAll(() => styles.remove());
-function microphone(ctx: TestContext) {
-  const audio = new AudioContext(),
-    oscillator = audio.createOscillator(),
-    destination = audio.createMediaStreamDestination();
-  oscillator.connect(destination);
-  oscillator.start();
-  void audio.resume();
-  const media = navigator.mediaDevices,
-    descriptor = Object.getOwnPropertyDescriptor(media, "getUserMedia"),
-    streams: MediaStream[] = [];
-  Object.defineProperty(media, "getUserMedia", {
-    configurable: true,
-    writable: true,
-    value: async () => {
-      const stream = destination.stream.clone();
-      streams.push(stream);
-      return stream;
-    },
-  });
-  ctx.onTestFinished(() => {
-    if (descriptor) Object.defineProperty(media, "getUserMedia", descriptor);
-    else Reflect.deleteProperty(media, "getUserMedia");
-    oscillator.stop();
-    streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
-    void audio.close();
-  });
-}
-async function view(ctx: TestContext, sessionId: string | null, ownerId?: string) {
-  const network = installFaultNetwork({
-    routes: (url) =>
-      url.pathname.endsWith("/sessions") ? Response.json({ sessions: [] }) : undefined,
-    onOpen(socket) {
-      socket.deliver({
-        type: "server_hello",
-        protocolRev: 5,
-        principalKey: "odysseus",
-        capabilities: {
-          liveConversation: true,
-          conversationPause: true,
-          sessionDialogue: true,
-        },
-      });
-    },
-  });
-  const ui = createBrainUiRoot({ storage: null, request: network.request });
-  if (sessionId && ownerId) ui.stores.chat.getState().setHistoryOwner(sessionId, ownerId);
-  ui.stores.chat.getState().setActiveSession(sessionId);
-  const element = document.createElement("div");
-  element.style.cssText = "position:fixed;inset:0;width:390px;height:700px";
-  document.body.append(element);
-  const renderer = createRoot(element);
-  flushSync(() =>
-    renderer.render(
-      <BrainUiProvider root={ui}>
-        <ChatPage />
-      </BrainUiProvider>,
-    ),
-  );
-  const release = ui.connection.connect();
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    flushSync(() => renderer.unmount());
-    release();
-    ui.dispose();
-    network.restore();
-    element.remove();
-    localStorage.removeItem("brain-ui:notice-client");
-  };
-  ctx.onTestFinished(close);
-  await expect.poll(() => ui.stores.connection.getState().wsStatus).toBe("connected");
-  return { ui, network, element, close, socket: network.socket()! };
-}
+installConsumerStyles();
 for (const first of ["gemini", "gpt"] as const)
   for (const second of ["gemini", "gpt"] as const)
     test(`${first} to ${second}: durable back-and-forth survives Leave, cold root, host restart and new native ID`, async (ctx) => {

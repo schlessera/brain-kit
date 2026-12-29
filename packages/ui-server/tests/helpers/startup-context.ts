@@ -146,3 +146,88 @@ export function rewrittenAggregate(fillers: number) {
   }));
   return { work, results };
 }
+
+/** A replacement must match results to the right conversation, epoch and turn. */
+export function replacementContext() {
+  const fact = 'The departure signal is a bronze owl.\n"Keep the blue sail."';
+  const receipt = {
+    conversationId: "ithaca",
+    epoch: 1,
+    utteranceId: "u1",
+    requestId: "r1",
+    turnId: "t1",
+    state: "completed" as const,
+    delivery: "unknown" as const,
+    recognized: "Find the signal.",
+    submitted: "Find the signal.",
+  };
+  const resync = {
+    work: [
+      receipt,
+      {
+        ...receipt,
+        requestId: "r2",
+        turnId: "t2",
+        state: "error" as const,
+        reason: "The read failed.",
+      },
+      ...(["cancelled", "refused"] as const).map((state) => ({
+        ...receipt,
+        requestId: state,
+        state,
+        delivery: "discarded" as const,
+      })),
+      { ...receipt, conversationId: "troy", requestId: "foreign", recognized: "Foreign request." },
+      { ...receipt, epoch: 2, requestId: "future", recognized: "Future request." },
+    ],
+    results: [
+      {
+        conversationId: "ithaca",
+        epoch: 1,
+        requestId: "r1",
+        turnId: "wrong-turn",
+        facts: "Wrong turn facts.",
+      },
+      {
+        conversationId: "ithaca",
+        epoch: 2,
+        requestId: "r1",
+        turnId: "t1",
+        facts: "Wrong epoch facts.",
+      },
+      { conversationId: "troy", epoch: 1, requestId: "r1", turnId: "t1", facts: "Foreign facts." },
+      { conversationId: "ithaca", epoch: 1, requestId: "r1", turnId: "t1", facts: fact },
+      {
+        conversationId: "ithaca",
+        epoch: 1,
+        requestId: "r2",
+        turnId: "t2",
+        facts: "Partial output cannot imply success.",
+      },
+    ],
+  };
+  return { fact, resync };
+}
+
+/** The same six results exercise the two providers' distinct byte limits. */
+export function oversizedResults(): ConversationResync {
+  const work = Array.from({ length: 6 }, (_, i) => ({
+    conversationId: "ithaca",
+    epoch: 1,
+    utteranceId: `u${i}`,
+    requestId: `r${i}`,
+    turnId: `t${i}`,
+    state: "completed" as const,
+    delivery: "discarded" as const,
+    recognized: `Find signal ${i}.`,
+    submitted: `Find signal ${i}.`,
+  }));
+  const results = work.map((w, i) => ({
+    conversationId: w.conversationId,
+    epoch: w.epoch,
+    requestId: w.requestId,
+    turnId: w.turnId,
+    facts: String(i).repeat(i === 5 ? 3900 : i < 2 ? 500 : 4100),
+  }));
+  return { work, results };
+}

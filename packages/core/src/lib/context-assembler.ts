@@ -287,7 +287,8 @@ type SourceReader = (relativePath: string) => SourceDoc | null;
 function readMarkdownContent(root: string, relativePath: string): SourceDoc | null {
   try {
     const fullPath = resolve(root, relativePath);
-    const raw = readFileSync(fullPath, "utf-8");
+    const bytes = readFileSync(fullPath);
+    const raw = bytes.toString("utf-8");
     const { content, data } = parseFrontmatter(raw, { dataOnly: true });
     // The summary opens a line of the output, so it must not open a block.
     const summary =
@@ -297,7 +298,7 @@ function readMarkdownContent(root: string, relativePath: string): SourceDoc | nu
     const leading = /^(?:[ \t]*\r?\n)*/.exec(content)![0];
     const body = content.slice(leading.length).trimEnd();
     const dropped = leading.split("\n").length - 1;
-    const hash = createHash("sha256").update(raw).digest("hex");
+    const hash = createHash("sha256").update(bytes).digest("hex");
     // The body is the file's tail after its frontmatter, so its first line
     // is counted in the file; otherwise it cannot be placed.
     const at = raw.endsWith(content) ? raw.length - content.length + leading.length : -1;

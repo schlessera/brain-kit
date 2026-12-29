@@ -8,6 +8,7 @@ import { testAuthorization, testPrincipal } from "./helpers/principal";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 function gate() {
   let release!: () => void;
@@ -30,6 +31,7 @@ function setup(start: (req: StartTurnRequest) => Promise<void>, routing = Promis
     return [{ id: "fake", label: "Fake" }];
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend]),
     catalog: {
       getStoredProviderId: () => null,

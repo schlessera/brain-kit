@@ -14,6 +14,7 @@ import { createGovernedTurns } from "../src/brain/governed-turn.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { replaceNativeStartupAcquisitionForFixture } from "./helpers/fixture-native-startup.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
+import { privateMaintenanceTest } from "./helpers/private-maintenance-test.js";
 
 type Step = NonNullable<ActivityTurnLifecycle["subPhases"]>[number];
 const names = (steps: Step[], phase: Step["phase"]) =>
@@ -75,6 +76,13 @@ test("steps persist with the next milestone and follow the phase failure rules",
 });
 
 test("real governed admission records each step inside governedAdmissionMs", async () => {
+  if (
+    await privateMaintenanceTest(
+      import.meta.path,
+      "real governed admission records each step inside governedAdmissionMs",
+    )
+  )
+    return;
   const brain = mkdtempSync(join(tmpdir(), "odysseus-admission-steps-"));
   writeFileSync(join(brain, ".gitignore"), ".brain/scratch/\n");
   // The shared stand-in copies the startup view and admits it at the managed-storage

@@ -101,6 +101,32 @@ Object.assign(window, {
       return (buffer?.messages ?? []).map((m) => `${m.role}: ${m.content}`);
     },
     streaming: (sessionId: string) => Boolean(root.stores.chat.getState().buffers[sessionId]?.isStreaming),
+    /**
+     * What a reader has of a session once nothing moves (#6269): its rows with
+     * their tools, its activity, its open cards and its unsent messages. Two
+     * pages of one host must agree on it, whatever happened to their sockets.
+     */
+    settled: (sessionId: string) => {
+      const buffer = root.stores.chat.getState().buffers[sessionId];
+      const drafts = root.stores.drafts.getState();
+      return {
+        rows: (buffer?.messages ?? []).map((m) => ({
+          role: m.role,
+          content: m.content,
+          tools: m.toolCalls.map((t) => ({ id: t.id, name: t.name, status: t.status, output: t.output })),
+        })),
+        streaming: Boolean(buffer?.isStreaming),
+        spans: Object.values(root.stores.activity.getState().spans).flatMap((byId) => Object.values(byId))
+          .filter((s) => s.sessionId === sessionId)
+          .map((s) => [s.spanId, s.name, s.outcome ?? null, s.endedAt ?? null])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        sends: Object.values(drafts.sends).filter((s) => s.sessionId === sessionId).map((s) => [s.text, s.state]),
+        draft: drafts.drafts[drafts.idFor(sessionId)]?.text ?? "",
+        outgoing: (drafts.drafts[drafts.idFor(sessionId)]?.snapshots ?? []).map((s) => [s.text, s.state]),
+      };
+    },
+    /** Every message this page has sent and not seen accepted, as text and state. */
+    sends: () => Object.values(root.stores.drafts.getState().sends).map((s) => [s.text, s.state]),
     /** Any view of this root holds a staged track. */
     staged: () => anyStagedTracks(root),
   },
