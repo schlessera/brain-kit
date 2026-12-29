@@ -430,6 +430,12 @@ export function App() {
 }
 ```
 
+Keep the CSS wrapper on React 18 and later. Hidden Chat still renders stream
+updates, but it keeps the socket open and lets the composer finish a send
+waiting for uploads. React 19.2 introduced `<Activity>`. Its hidden mode
+cleans up effects, which would release this example's only socket lease
+(`useWebSocket`) and pause the composer's pending send.
+
 ## Error boundaries
 
 A render error never blanks the whole app.
