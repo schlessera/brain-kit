@@ -13,17 +13,20 @@ import {
 registerStreamingMarkdownDom();
 
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import RealMarkdown from "react-markdown";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
 const parsed: string[] = [];
+let parsedWithHighlighter = false;
 // The function itself, before the mock replaces the module's binding.
 const realMarkdown = RealMarkdown;
 mock.module("react-markdown", () => ({
   default: (props: Parameters<typeof RealMarkdown>[0]) => {
     parsed.push(String(props.children ?? ""));
+    if (props.rehypePlugins?.length) parsedWithHighlighter = true;
     return realMarkdown(props);
   },
 }));
@@ -41,6 +44,7 @@ const root = createBrainUiRoot({
 afterEach(async () => {
   await act(async () => cleanup());
   parsed.length = 0;
+  parsedWithHighlighter = false;
 });
 afterAll(async () => {
   mock.restore();
@@ -54,23 +58,15 @@ const answer = (paragraphs: number) =>
       ? "```js\nconst day = " + i + ";\n\nconst port = 'Ithaca';\n```"
       : `Day ${i}: the raft drifts east past the headland, and Odysseus counts the stars to keep his course for Ithaca.`,
   ).join("\n\n");
-/**
- * Waits until rendering is quiet: the highlighter loads asynchronously and,
- * once it has, every block parses one more time with it. That is the first
- * render's cost, not streaming's; the appends below are measured after it.
- */
-async function settled() {
-  for (let quiet = 0, seen = -1; quiet < 3;) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    if (parsed.length === seen) quiet++;
-    else {
-      quiet = 0;
-      seen = parsed.length;
-    }
-  }
-}
+
+// The first render of a fenced block can precede the highlighter import by
+// any number of quiet frames. Its second parse belongs to setup. Both fixtures
+// have a fence, and highlighting is the only rehype plugin in this view.
+const waitForHighlight = () =>
+  waitFor(() => expect(parsedWithHighlighter, "a fence parsed with highlighting").toBe(true), {
+    timeout: watchdogMs(5_000),
+  });
+
 const view = (content: string) => (
   <BrainUiProvider root={root}>
     <BrainMarkdown content={content} fileLinks />
@@ -85,7 +81,7 @@ test("appending to the last block of a 24 KB answer parses only that block", asy
     100,
   );
   const r = render(view(text));
-  await settled();
+  await waitForHighlight();
   for (const word of [" and the wind", " turns west", " at dusk."]) {
     parsed.length = 0;
     text += word;
@@ -104,9 +100,13 @@ test("appending to the last block of a 24 KB answer parses only that block", asy
 test("a new block below leaves the earlier ones parsed once and their elements in place", async () => {
   let text = "```mermaid\ngraph LR; Troy-->Ithaca\n```\n\nThe voyage begins.";
   const r = render(view(text));
-  await settled();
-  const first = r.container.querySelector(".brain-prose")!.firstElementChild!;
-  expect(first, "the diagram block is drawn").toBeTruthy();
+  await waitForHighlight();
+  // The lazy Mermaid renderer replaces its code fallback independently of highlighting.
+  const firstBlock = () => r.container.querySelector(".brain-prose")!.firstElementChild;
+  await waitFor(() => expect(firstBlock()?.getAttribute("data-content-renderer")).toBe("mermaid"), {
+    timeout: watchdogMs(5_000),
+  });
+  const first = firstBlock();
   for (const more of ["\n\nDay one: calm.", "\n\nDay two: a storm.", " The mast holds."]) {
     parsed.length = 0;
     text += more;
@@ -116,10 +116,7 @@ test("a new block below leaves the earlier ones parsed once and their elements i
       parsed.some((source) => source.includes("mermaid")),
       "the diagram's block is not parsed again",
     ).toBe(false);
-    expect(
-      r.container.querySelector(".brain-prose")!.firstElementChild,
-      "its element is the same node: nothing remounted",
-    ).toBe(first);
+    expect(firstBlock(), "its element is the same node: nothing remounted").toBe(first);
   }
 });
 
