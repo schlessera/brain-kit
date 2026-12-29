@@ -114,6 +114,8 @@ afterEach(() => {
 const probe = (status: VpnStatus, key?: string) =>
   root.stores.connection.getState().setVpnStatus(status, key);
 const titles = () => root.stores.sessions.getState().sessions.map((s) => s.title);
+/** By id: a row without a title compares equal to no row at all. */
+const listed = () => root.stores.sessions.getState().sessions.map((s) => s.id);
 const refresh = () => root.stores.sessions.getState().refresh();
 const task = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -328,8 +330,60 @@ describe("chat deletion on a verified login", () => {
     expect(root.stores.deletions.known("s2"), "DELETED_CHAT_IS_CLOSED").toBe(true);
     expect(draftTexts()).toEqual([]);
     await until(() => !root.stores.sessions.getState().loading, "the late list");
-    expect(titles(), "THE_LATE_LIST_DOES_NOT_BRING_IT_BACK").toEqual([title]);
+    expect(listed(), "THE_LATE_LIST_DOES_NOT_BRING_IT_BACK").toEqual(["s1"]);
   });
+
+  for (const work of ["no local work", "a draft"] as const)
+    test(`an opening list still on its way at the first hello is read again, with ${work}`, async () => {
+      const held = Promise.withResolvers<void>();
+      bothChats();
+      const before = pages!(null);
+      let asked = 0;
+      pages = async () => {
+        if (++asked > 1) return { sessions: [{ id: "s1", title }], retainedConversations: [] };
+        await held.promise;
+        return before;
+      };
+      open();
+      await task();
+      void refresh();
+      await until(() => asked === 1, "the opening list's request");
+      if (work === "a draft") draftFor("s2", DUE);
+      histories.s2 = DELETED;
+      root.connection.connect();
+      last().open();
+      last().deliver(hello(LOGIN));
+      await until(
+        () => root.stores.connection.getState().wsStatus === "connected",
+        "the first connection",
+      );
+      held.resolve();
+      await until(() => !root.stores.sessions.getState().loading, "the lists");
+      await settled();
+      expect(listed(), "THE_DELETED_CHAT_HAS_NO_ROW").toEqual(["s1"]);
+      expect(draftTexts()).toEqual([]);
+      // The held list, the one after the hello, and the check when there is work to check.
+      expect(asked, "ONE_MORE_LIST").toBe(work === "a draft" ? 3 : 2);
+    });
+
+  for (const list of ["finished", "never asked for"] as const)
+    test(`the first hello reads no list again when the opening one ${list}`, async () => {
+      open();
+      await task();
+      if (list === "finished") await refresh();
+      reads = [];
+      root.connection.connect();
+      last().open();
+      last().deliver(hello(LOGIN));
+      await until(
+        () => root.stores.connection.getState().wsStatus === "connected",
+        "the first connection",
+      );
+      await settled();
+      await task();
+      // A finished list is what the check itself reads again.
+      expect(reads.length, "NO_EXTRA_LIST").toBe(list === "finished" ? 1 : 0);
+    });
 
   test("Check again reads the host again, however recent the last list is", async () => {
     // The first check learns nothing about s2, so it stays open to a check.

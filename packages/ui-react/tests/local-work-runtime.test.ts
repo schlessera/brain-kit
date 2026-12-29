@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { until as waitFor } from "../../../tests/helpers/until.js";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
@@ -1536,6 +1536,26 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
     }
   }, 60_000);
 
+  /** The same login deletes the chat with no page of this browser involved. Its cookie is
+   * `Secure`, so asking for the cookies of a plain HTTP origin would leave it out. */
+  async function removeElsewhere(context: BrowserContext, id: string) {
+    const cookies = await context.cookies();
+    const reply = await fetch(`${origin}/api/chat-deletions`, {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; "),
+      },
+      body: JSON.stringify({
+        operationId: crypto.randomUUID(),
+        target: { sessionId: id },
+        expected: { backendId: "local-scripted", generation: 1 },
+      }),
+    });
+    expect([reply.status, (await reply.json()).status]).toEqual([200, "removed"]);
+  }
+
   /** A page about to reload onto one chat, with an unsent message kept for another one behind it.
    * The chat in view is resumed, which the host refuses. Only a check or a frame reaches the other. */
   async function reopening(id: string) {
@@ -1572,25 +1592,7 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       page,
       frames: () => frames,
       reads: () => reads,
-      /** The same login deletes the chat with no page of this browser involved. Its cookie is
-       * `Secure`, so asking for the cookies of a plain HTTP origin would leave it out. */
-      async remove() {
-        const cookies = await context.cookies();
-        const reply = await fetch(`${origin}/api/chat-deletions`, {
-          method: "POST",
-          headers: {
-            origin,
-            "content-type": "application/json",
-            cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; "),
-          },
-          body: JSON.stringify({
-            operationId: crypto.randomUUID(),
-            target: { sessionId: id },
-            expected: { backendId: "local-scripted", generation: 1 },
-          }),
-        });
-        expect([reply.status, (await reply.json()).status]).toEqual([200, "removed"]);
-      },
+      remove: () => removeElsewhere(context, id),
       /** The deleted chat and its message are gone from the page and the device; other work stays. */
       async closed() {
         await until(page, `!f.texts().includes(${JSON.stringify(DRAFT)})`, watchdogMs(10_000));
@@ -1643,6 +1645,52 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
         await t.context.close();
       }
     }, 60_000);
+
+  test("a chat with no work here, deleted while the opening list was on its way, leaves no row", async () => {
+    const id = "odysseus-thrinacia";
+    const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const connecting = Promise.withResolvers<void>();
+    const arriving = Promise.withResolvers<void>();
+    try {
+      added.push(id);
+      host!.app.wsHost.catalog.persistSessionStub(id, "Cattle of the Sun", null, "local-scripted");
+      await host!.app.wsHost.catalog.settled!();
+      await signIn(page);
+      const answered = Promise.withResolvers<string>();
+      let reads = 0;
+      await page.route("**/api/sessions?**", async (route) => {
+        if (reads++) return route.continue();
+        const response = await route.fetch();
+        answered.resolve(await response.text());
+        await arriving.promise;
+        await route.fulfill({ response });
+      });
+      let frames = 0;
+      page.on("websocket", (socket) =>
+        socket.on("framereceived", ({ payload }) => {
+          if (String(payload).includes('"type":"chat_retired"')) frames++;
+        }),
+      );
+      holdUpgrades = connecting.promise;
+      await page.goto(origin);
+      expect(await answered.promise, "THE_OPENING_LIST_NAMES_IT").toContain(id);
+      await removeElsewhere(context, id);
+      connecting.resolve();
+      await until(page, "f.connected()");
+      arriving.resolve();
+      await page.locator('[data-session="odysseus-pylos"]').waitFor();
+      await page.waitForLoadState("networkidle");
+      expect(await page.locator(`[data-session="${id}"]`).count(), "NO_ROW_IS_LEFT").toBe(0);
+      expect(reads, "ONE_MORE_LIST").toBe(2);
+      expect(frames, "NO_FRAME_TOLD_IT").toBe(0);
+    } finally {
+      connecting.resolve();
+      arriving.resolve();
+      holdUpgrades = undefined;
+      await context.close();
+    }
+  }, 60_000);
 
   test("a chat deleted elsewhere after the socket opened and before the page spoke on it closes by its frame", async () => {
     const t = await reopening("odysseus-aeolia");

@@ -65,6 +65,8 @@ type Hooks = {
   purge(key: string, local: boolean, confirmed: boolean): void;
   retainedKeys(): string[];
   refresh(switched?: boolean): void;
+  /** The first hello that offers deletion: a list asked for before it may be old. */
+  relist(): void;
   resume(key: string): void;
   readOwner(key: string, replace: boolean): void;
 };
@@ -734,6 +736,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     // hidden, whichever login made it, until its host answers.
     if (!principal) quarantine();
     if (switched || hadHandles) hooks?.refresh(switched);
+    else if (changed && principal) hooks?.relist();
     if (!principal && !switched) legacy();
     if (!login) return;
     if (principal) handshake = true;

@@ -260,6 +260,12 @@ export function createWebSocketClient(root: BrainUiServices) {
       }
       void sessions.getState().refresh();
     },
+    relist() {
+      // A list still on its way may predate this socket, and so name a chat
+      // whose deletion no frame will report. The rows already here are checked.
+      const { sessions } = root.stores;
+      if (sessions.getState().loading) void sessions.getState().refresh();
+    },
     resume(key) {
       if (!isActive()) return;
       conversation.restored(key);
