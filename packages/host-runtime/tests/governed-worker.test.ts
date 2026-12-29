@@ -2,6 +2,8 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   constants,
   mkdtempSync,
+  chmodSync,
+  statSync,
   mkdirSync,
   openSync,
   writeFileSync,
@@ -323,6 +325,33 @@ test("a missing protection root reports a strict fallback instead of throwing", 
   } finally {
     rmSync(join(missing, ".."), { recursive: true, force: true });
   }
+});
+
+test("Git directories created at admission are readable whatever the server umask, and only those", () => {
+  const created = [".git", ".git/hooks", ".git/info", ".git/modules"];
+  const modes = (brain: string, paths: string[]) =>
+    Object.fromEntries(paths.map((path) => [path, statSync(join(brain, path)).mode & 0o777]));
+  const brain = fixture(),
+    existing = fixture();
+  mkdirSync(join(existing, ".git/hooks"), { recursive: true });
+  chmodSync(join(existing, ".git/hooks"), 0o700);
+  const umask = process.umask(0o077);
+  try {
+    expect(resolveWorkerProtection(brain).reason).toBeUndefined();
+    expect(resolveWorkerProtection(existing).reason).toBeUndefined();
+  } finally {
+    process.umask(umask);
+  }
+  expect(modes(brain, created), "ADMISSION_GIT_TARGETS_READABLE").toEqual(
+    Object.fromEntries(created.map((path) => [path, 0o755])),
+  );
+  expect(
+    modes(brain, [".brain-ui", ".brain-ui/attachments", "node_modules"]),
+    "PRIVATE_AREAS_KEEP_THE_UMASK",
+  ).toEqual({ ".brain-ui": 0o700, ".brain-ui/attachments": 0o700, node_modules: 0o700 });
+  expect(modes(existing, [".git/hooks"]), "EXISTING_GIT_TARGET_NEVER_WIDENED").toEqual({
+    ".git/hooks": 0o700,
+  });
 });
 
 test("chat attachment originals are mounted read-only for governed workers without becoming a protected path", () => {

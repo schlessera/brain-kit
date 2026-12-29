@@ -2,6 +2,7 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import {
   closeSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -52,6 +53,26 @@ const DIRECTORIES = new Set([
   "node_modules",
   ...HOST_READ_ONLY_AREAS,
 ]);
+
+/**
+ * Create one missing protected directory, narrowed by the server's umask as
+ * usual. The empty Git targets are the exception: maintenance reads them as the
+ * worker identity, which cannot open a 0700 one. The others can hold private
+ * content, so the operator's umask stands. An existing directory is never changed.
+ */
+function createDirectory(path: string | Buffer, rel: string): void {
+  mkdirSync(path, { mode: 0o755 });
+  if (rel !== ".git" && !rel.startsWith(".git/")) return;
+  const created = openDirectory(path);
+  try {
+    if (fstatSync(created).uid !== process.getuid?.())
+      throw new Error(`${rel} changed while it was created`);
+    fchmodSync(created, 0o755);
+  } finally {
+    closeSync(created);
+  }
+}
+
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code ?? String(error);
 
 /** Why a checkout with a failed capture is masked (#4504). Fixed text: the worker note renders it. */
@@ -217,7 +238,7 @@ export function resolveWorkerProtection(
               });
               continue protectedName;
             }
-            mkdirSync(path, { mode: 0o755 });
+            createDirectory(path, segments.slice(0, i + 1).join("/"));
           }
           const next = openDirectory(path);
           if (ownsFd) closeSync(fd);
@@ -228,7 +249,7 @@ export function resolveWorkerProtection(
         const path = at(fd, segments.at(-1)!);
         let info = lstatSync(path, { throwIfNoEntry: false });
         if (!info && DIRECTORIES.has(rel) && options.prepare !== false) {
-          mkdirSync(path, { mode: 0o755 });
+          createDirectory(path, rel);
           info = lstatSync(path);
         }
         let mode: ProtectedWorkerPath["mode"] = "absent";
