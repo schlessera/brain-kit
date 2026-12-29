@@ -44,7 +44,7 @@ async function scene(
         socket.deliver({
           type: "server_hello",
           protocolRev: PROTOCOL_REV,
-          capabilities: { historyPaging: true },
+          capabilities: { historyPaging: true, handoffAttachments: true },
         });
     },
     routes: () =>
@@ -303,7 +303,7 @@ test("390: a late first page clears the visible timeout and releases the compose
   expect(chatMessages(s)[0]).toMatchObject({ text: DRAFT, sessionId });
 });
 
-function deliverPage(s: Scene, start: number, read = resumes(s).at(-1)!) {
+function deliverPage(s: Scene, start: number, read = resumes(s).at(-1)!, includeFile = false) {
   const socket = s.net.socket()!;
   socket.deliver({
     type: "session_history",
@@ -318,6 +318,7 @@ function deliverPage(s: Scene, start: number, read = resumes(s).at(-1)!) {
     messages: Array.from({ length: 100 }, (_, i) => ({
       ...HISTORY[i % 2]!,
       content: `Crossing ${i + start}`,
+      ...(includeFile && start + i === 0 ? { attachmentFiles: [voyage] } : {}),
     })),
   });
   if (start === 200) socket.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
@@ -668,3 +669,126 @@ test("390: pressing Chat wins even if the outstanding page times out and then ar
   expect(resumes(s)).toHaveLength(2);
   expect(work.restore.getState().scroll).toBeNull();
 });
+
+const voyage = {
+  fileId: "11111111-1111-4111-8111-111111111111",
+  name: "ithaca-voyage.docx",
+  path: ".brain-ui/attachments/11111111-1111-4111-8111-111111111111/ithaca-voyage.docx",
+  mediaType: "application/octet-stream",
+  bytes: 18000,
+  sha256: "a".repeat(64),
+  kind: "archive",
+  reader: "none",
+};
+
+for (const failure of ["SESSION_LOAD_ERROR", "timeout", "timeout with late reply"] as const) {
+  test(`390: handoff recovers in place after a prior ${failure}`, async (ctx) => {
+    const s = await scene(ctx, 390, true);
+    const socket = s.net.socket()!;
+    flushSync(() => deliverPage(s, 200));
+    await revealTail(s);
+    s.ui.stores.provider.setState({
+      available: [
+        { id: "claude", label: "Claude", backendId: "claude" },
+        { id: "codex", label: "Codex", backendId: "pi" },
+      ],
+      backends: {
+        claude: {
+          id: "claude",
+          capabilities: { concurrentSessions: true, followUp: false, autonomous: true },
+        },
+        pi: {
+          id: "pi",
+          capabilities: { concurrentSessions: true, followUp: true, autonomous: false },
+        },
+      },
+      pinnedId: "claude",
+      loaded: true,
+    });
+    s.ui.stores.chat.getState().setSessionBackend(OGYGIA, "claude");
+    const earlier = page
+      .getByRole("button", { name: "Show earlier messages" })
+      .element() as HTMLElement;
+    const refuse = () =>
+      socket.deliver({
+        type: "error",
+        sessionId: OGYGIA,
+        code: "SESSION_LOAD_ERROR",
+        message: "Could not read",
+      });
+    const status = () => s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.status;
+    const dialog = page.getByRole("dialog");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      flushSync(() => earlier.click());
+      if (failure === "SESSION_LOAD_ERROR") flushSync(refuse);
+      else flushSync(() => vi.advanceTimersByTime(21_000));
+      expect(status()).toBe("failed");
+      flushSync(() => s.ui.stores.handoff.getState().open(OGYGIA, "h-ogygia-review-0001"));
+      await paint();
+      flushSync(() => vi.advanceTimersByTime(60_000));
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect.element(dialog).toBeVisible();
+    const sheet = dialog.element();
+    expect(resumes(s)).toHaveLength(2);
+    const original = resumes(s)[1]!;
+    expect(original.beforeIndex).toBe(200);
+    const retry = dialog.getByRole("button", { name: "Retry earlier messages" });
+    const start = dialog.getByRole("button", { name: /Start new chat on/ });
+    const draft = sheet.querySelector("textarea")!;
+    expect(draft.value).toBe("");
+    const edit = failure !== "timeout";
+    if (edit) await userEvent.fill(draft, DRAFT);
+    expect.soft(sheet.textContent).not.toContain("the rest of this chat (0 messages)");
+    expect.soft(start.element().getAttribute("aria-disabled")).toBe("true");
+    expect(sheet.textContent).toContain("Retry earlier messages");
+    if (failure !== "timeout with late reply") {
+      await retry.click();
+      expect(status()).toBe("loading");
+      expect(resumes(s)).toHaveLength(3);
+      expect(resumes(s)[2]!.beforeIndex).toBe(200);
+      expect(resumes(s)[2]!.pageId).not.toBe(original.pageId);
+      flushSync(() => deliverPage(s, 100, original));
+      expect(status()).toBe("loading");
+      flushSync(refuse);
+      await paint();
+      expect(status()).toBe("failed");
+      expect(resumes(s)).toHaveLength(3);
+      await retry.click();
+      expect(resumes(s)).toHaveLength(4);
+    }
+    const before = resumes(s).length;
+    flushSync(() => deliverPage(s, 100));
+    expect(resumes(s)).toHaveLength(before + 1);
+    expect(resumes(s).at(-1)?.beforeIndex).toBe(100);
+    expect(start.element().getAttribute("aria-disabled")).toBe("true");
+    flushSync(() => deliverPage(s, 0, resumes(s).at(-1)!, true));
+    await expect.poll(() => sheet.textContent).toContain("the rest of this chat (300 messages)");
+    expect(resumes(s)).toHaveLength(before + 1);
+    expect(sheet.textContent).not.toContain("Retry earlier messages");
+    expect(dialog.getByRole("checkbox").element().textContent).toContain(voyage.name);
+    if (!edit) {
+      expect(draft.value).toContain("Answer: Crossing 299");
+      expect(socket.frames("handoff_prepare")).toMatchObject([
+        { sourceSessionId: OGYGIA, turns: 150 },
+      ]);
+      return;
+    }
+    expect(draft.value).toBe(DRAFT);
+    expect(socket.frames("handoff_prepare")).toHaveLength(0);
+    await dialog.getByRole("button", { name: "Keep mine" }).click();
+    await start.click();
+    expect(socket.frames("chat_message")).toMatchObject([
+      {
+        text: DRAFT,
+        source: "handoff",
+        handoff: {
+          sourceSessionId: OGYGIA,
+          attachmentRefs: [{ kind: "attachment", fileId: voyage.fileId }],
+        },
+      },
+    ]);
+  });
+}
