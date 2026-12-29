@@ -377,8 +377,9 @@ test("a request that ends while it waits is not sent", () =>
     ).toEqual(["opening", "first"]);
   }));
 
-const answers: [string, (f: Fixture) => Promise<Response>, number][] = [
-  ["a refused route", (f) => f.ask("", "GET"), 405],
+const answers: [string, (f: Fixture) => Promise<Response>, number, object[]][] = [
+  // No request to record: the relay has no such route.
+  ["a refused route", (f) => f.ask("", "GET"), 405, []],
   [
     "a refused admission",
     (f) => {
@@ -386,6 +387,7 @@ const answers: [string, (f: Fixture) => Promise<Response>, number][] = [
       return f.ask("continuation");
     },
     403,
+    [{ outcome: "denied", reason: "call_not_admitted" }],
   ],
   [
     "a lost credential",
@@ -394,14 +396,16 @@ const answers: [string, (f: Fixture) => Promise<Response>, number][] = [
       return f.ask("continuation");
     },
     502,
+    [{ outcome: "failed", reason: "inference_credentials_unavailable" }],
   ],
 ];
-for (const [name, ask, status] of answers)
+for (const [name, ask, status, recorded] of answers)
   test(`${name} is answered only once the armed hold is taken`, () =>
     using({}, async (f) => {
       await f.converse();
       const open = f.holdCheckpoints(),
-        before = f.holds.length;
+        before = f.holds.length,
+        requests = f.records.length;
       const observed = f.tool("shell");
       expect((await ask(f)).status).toBe(status);
       expect(f.workerStopped(), "THE_ANSWER_FINDS_A_STOPPED_WORKER").toBe(true);
@@ -409,6 +413,9 @@ for (const [name, ask, status] of answers)
       expect(f.sent).toHaveLength(1);
       open();
       await observed;
+      const answered = f.records.slice(requests);
+      expect(answered, "THE_HOLD_KEEPS_THE_REQUESTS_OWN_REASON").toHaveLength(recorded.length);
+      expect(answered).toMatchObject(recorded);
     }));
 
 test("a large answer waits out a ten second observation and arrives whole", () => {
