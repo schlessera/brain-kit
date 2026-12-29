@@ -561,7 +561,11 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
       schemaVersion: 1,
       id: sha256(canonical([file.sha256, issue, arm])),
       identity,
-      kind: reused ? "reused" : measured && !rerun ? "shipped" : "comparison",
+      kind: reused
+        ? "reused"
+        : (measured && !rerun) || (issue === 3452 && arm === "balanced")
+          ? "shipped"
+          : "comparison",
       mode: file.path.includes("-offline-") ? "offline" : "live",
       date: date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
       dateSource: date ? "record" : "filename",

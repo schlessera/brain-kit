@@ -3,7 +3,7 @@
   "title": "Propagation policy",
   "purpose": "Acknowledgement policy on product dry runs.",
   "decision": "docs/decisions/propagation-triage.md",
-  "adoption": "Balanced default",
+  "adoption": "selected balanced as the default on 2026-11-08",
   "limits": "Reuses the reviewed triage corpus. Presets replay the same answers.",
   "sets": [
     {
@@ -22,7 +22,9 @@
           "sha256": "ff78c479366e69fc6a39f669341b14f940742164be05ca28120c0411eb8cfb5f",
           "commit": "3624e5cb1918c0e39f8e910f9d1c89e93a602757"
         }
-      ]
+      ],
+      "invocation": "bun evals/3452-propagation-policy/run.ts --run --max-usd 1",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges."
     }
   ]
 }

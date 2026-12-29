@@ -3,7 +3,7 @@
   "title": "Opportunity lifecycle",
   "purpose": "Exact opportunity updates and write safety.",
   "decision": "docs/decisions/opportunity-lifecycle.md",
-  "adoption": "Conditional go for the command",
+  "adoption": "go for scoped explicit-input command development",
   "limits": "Keep decisions requiring judgment with the skill.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "69c3357bc1074853eff893ae793754b807e391a02b6c308cc484147db20f39de",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/845-opportunity-lifecycle/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

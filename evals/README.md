@@ -152,3 +152,16 @@ and recomputed scores before recording it. Duplicates agree or fail.
 No-write and old-body losses survive semantic passes. Neither command
 modifies a prior result, changes an adoption decision or promotes pending
 work to evidence of safety.
+
+## Viewing recorded results
+
+Run `bun run evals:view` and open the printed loopback URL. The OS assigns
+a port to each launch. Ctrl-C or SIGTERM stops the foreground listener.
+Restart to refresh the snapshot. Browsing and downloading use no provider,
+keys or subscription. Measurement commands on detail pages are references
+only and require separate authorization.
+
+For an offline copy, use `bun run evals:view --export evals/.viewer-export`
+with an empty directory and open its `index.html`. This directory is ignored
+by Git. Keep exported evidence local and outside the public website.
+See [viewer routes and internal page JSON](viewer/README.md).

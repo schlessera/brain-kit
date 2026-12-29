@@ -3,7 +3,7 @@
   "title": "Canonical conflicts",
   "purpose": "Precision and recall of canonical conflict reports.",
   "decision": "docs/decisions/canonical-conflicts.md",
-  "adoption": "No-go at the frozen floor",
+  "adoption": "no-go for replacing the current Phase 2 pass with this candidate",
   "limits": "The zero-floor diagnostic is post hoc.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "83ab81b73785390a06e929f37f5e5302981a8dee89fedfe047b249c03e310caa",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/843-canonical-conflicts/run.ts --run",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

@@ -3,7 +3,7 @@
   "title": "Speaking lifecycle",
   "purpose": "Field correctness and effects of speaking updates.",
   "decision": "docs/decisions/speaking-lifecycle.md",
-  "adoption": "No-go for Jev",
+  "adoption": "No-go for unattended Jev speaking lifecycle updates.",
   "limits": "Explicit ownership changes the task.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "a7b24fce7f583357012073f14bbfc378d0378d0f6940ba1ff93b53066c146746",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/846-speaking-lifecycle/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

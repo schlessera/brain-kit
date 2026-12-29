@@ -21,6 +21,8 @@ const manifest = z.strictObject({
       z.strictObject({
         issue: z.number().int().positive(),
         harness: path,
+        invocation: label.optional(),
+        requirements: label.optional(),
         cases: z.array(input).min(1),
         tests: z.array(path).min(1),
         records: z.array(result),

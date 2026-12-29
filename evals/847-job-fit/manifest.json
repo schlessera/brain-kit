@@ -3,7 +3,7 @@
   "title": "Job fit",
   "purpose": "Job-fit decisions against reviewed labels.",
   "decision": "docs/decisions/job-fit.md",
-  "adoption": "No-go",
+  "adoption": "no-go for this candidate",
   "limits": "The isolated verification rerun is distinct from the first measurement.",
   "sets": [
     {
@@ -27,7 +27,9 @@
           "sha256": "ea75471d3ab38ea239c28d98776d5748f36c440726a68f761679e39419a8f13c",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/847-job-fit/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

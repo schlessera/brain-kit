@@ -3,7 +3,7 @@
   "title": "Routing only capture",
   "purpose": "Type and destination with a separate tag step.",
   "decision": "docs/decisions/routing-only-capture.md",
-  "adoption": "No-go as frozen",
+  "adoption": "No-go for adopting the split as frozen.",
   "limits": "Earlier capture cases are regression evidence only.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/1593-routing-only-capture/run.ts measure",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

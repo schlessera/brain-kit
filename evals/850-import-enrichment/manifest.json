@@ -3,7 +3,7 @@
   "title": "Import enrichment",
   "purpose": "Import type, tags and summaries against reviewed labels.",
   "decision": "docs/decisions/import-enrichment.md",
-  "adoption": "No-go",
+  "adoption": "no-go at the measured input framing and tuning-selected floor",
   "limits": "Summary quality needs cross-family judgments.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/850-import-enrichment/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

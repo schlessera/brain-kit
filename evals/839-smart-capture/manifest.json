@@ -3,7 +3,7 @@
   "title": "Smart capture",
   "purpose": "Routing, vocabulary and retained content after a capture.",
   "decision": "docs/decisions/smart-capture.md",
-  "adoption": "Conservative no-go",
+  "adoption": "No-go for replacing the full smart-capture path with this configuration.",
   "limits": "Whether to allow new tags remains open.",
   "sets": [
     {
@@ -42,7 +42,9 @@
           "sha256": "b37623391525e638a5c28ec94e5dc5c40476483d9825ad74e83af740d7d77c2d",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/839-smart-capture/run.ts measure",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

@@ -157,6 +157,7 @@ export function select(data: ChartData, query: URLSearchParams, theme: Theme) {
   }
   const horizontal = scale(x, "x"),
     vertical = scale(y, "y");
+  included.sort((a, b) => Number(b.kind === "shipped") - Number(a.kind === "shipped"));
   const groups = Map.groupBy(included, (r) => r.group);
   const points = [...groups.values()].flatMap((group) =>
     (view === "summary" ? [group] : group.map((r) => [r])).map((runs) => {

@@ -3,7 +3,7 @@
   "title": "Interpreted briefing",
   "purpose": "Factual completeness and agreement in interpreted briefings.",
   "decision": "docs/decisions/interpreted-briefing.md",
-  "adoption": "No-go",
+  "adoption": "no-go for\nthe tested hybrid",
   "limits": "Alternate model runs do not revise the shipped comparison.",
   "sets": [
     {
@@ -42,7 +42,9 @@
           "sha256": "af80375a71f7b67e6ccac13f7b59f1e391a12487be2b4af7c79df2013775a1de",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/1416-interpreted-briefing/measure.ts --scratch \"$EVAL_SCRATCH\" --live",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README. Free-text judgments also use OPENAI_API_KEY and may incur API charges."
     }
   ]
 }

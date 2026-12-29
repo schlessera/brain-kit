@@ -3,7 +3,7 @@
   "title": "Extraction classifier",
   "purpose": "Classifier calibration and separate band requalification.",
   "decision": "docs/decisions/governed-writable-workers.md",
-  "adoption": "Optional judge off by default",
+  "adoption": "setting stays off by default until the band is requalified (#4090) and a\nmaintainer rules on it.",
   "limits": "Requalification is a separate case set and protocol.",
   "sets": [
     {
@@ -27,7 +27,9 @@
           "sha256": "cabe3c7c230f08335c543d037ea9055e2e1caf33e5a29a75a00a41f2b8acbd4c",
           "commit": "80e5d372f96eaece849d0fdfac95f5a84925845c"
         }
-      ]
+      ],
+      "invocation": "bun evals/3434-extraction-classifier/run.ts --run --max-usd 10 --reps 3",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges."
     },
     {
       "issue": 4090,
@@ -50,7 +52,9 @@
           "sha256": "012bf2571c8739e1addc3d9a63fb4610d67f627ecff35037ca516a919740f3c4",
           "commit": "764d8d22763a8f925dc29da0b2bd1c6eba5775ac"
         }
-      ]
+      ],
+      "invocation": "bun evals/3434-extraction-classifier/requalify.ts --run --max-usd 10 --reps 3 --out <file>",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges."
     }
   ]
 }

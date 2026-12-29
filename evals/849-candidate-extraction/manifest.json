@@ -3,7 +3,7 @@
   "title": "Candidate extraction",
   "purpose": "Exact candidate values and invented fields.",
   "decision": "docs/decisions/candidate-extraction.md",
-  "adoption": "No-go",
+  "adoption": "No-go for replacing research extraction with this candidate.",
   "limits": "A plausible invented value is still an error.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "6fc4ae32b25fcbae12a1f3432889e5f82e423bd6e2bace3311d1654866fb8768",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/849-candidate-extraction/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README. Prepare a separate EVAL_RUNTIME."
     }
   ]
 }

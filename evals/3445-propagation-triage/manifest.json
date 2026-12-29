@@ -3,7 +3,7 @@
   "title": "Propagation triage",
   "purpose": "Forwarding stale or uncertain derivatives for review.",
   "decision": "docs/decisions/propagation-triage.md",
-  "adoption": "Conditional go for binary forwarding",
+  "adoption": "Conditional go for a scoped binary forwarding integration; no adoption of\nunattended date changes or a three-class semantic verdict.",
   "limits": "No unattended date changes. Explicit diffs change the input.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "f3082706988c00676a79df50b2c9db4251971f2d111e6cc152241461fcab6ec2",
           "commit": "3624e5cb1918c0e39f8e910f9d1c89e93a602757"
         }
-      ]
+      ],
+      "invocation": "bun evals/3445-propagation-triage/run.ts --run --max-usd 15",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage."
     }
   ]
 }

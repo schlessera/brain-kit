@@ -84,7 +84,34 @@ export function figure(s: Selection, phone = false, exporting = false) {
       for (const y of [lo, hi]) line(at - 5, y, at + 5, y);
     }
   }
-  const used: { x: number; y: number }[] = [];
+  const used: { left: number; right: number; y: number }[] = [];
+  const locations = X ? s.points.map((p) => ({ x: X(p.x!.median), y: Y(p.y.median) })) : [];
+  // Keep the measurements fixed. Move only labels, including for equal coordinates.
+  function annotate(x: number, y: number, marker: string, label: string) {
+    const choices = phone || label.length > 44 ? [marker] : [label, marker];
+    for (const content of choices) {
+      const width = content.length * (phone ? 6 : 8);
+      for (const dy of [-14, 22, 4, -28, 36, -42, 50]) {
+        const at = y + dy;
+        if (at < top - 16 || at > bottom - 4) continue;
+        for (const sign of x > (right + left) / 2 ? [-1, 1] : [1, -1]) {
+          const tx = x + sign * (dy === 4 ? 13 : 3);
+          const lo = tx - (sign === 1 ? 0 : width),
+            hi = lo + width;
+          if (lo < left - 10 || hi > w - 5) continue;
+          if (used.some((c) => hi + 4 > c.left && lo - 4 < c.right && Math.abs(at - c.y) < 15))
+            continue;
+          if (locations.some((c) => lo - 10 < c.x && hi + 10 > c.x && Math.abs(at - 4 - c.y) < 14))
+            continue;
+          if (Math.abs(dy) > 23) line(x, y + Math.sign(dy) * 9, tx, at + (dy > 0 ? -12 : 3), 0.65);
+          used.push({ left: lo, right: hi, y: at });
+          text(tx, at, content, sign === 1 ? "start" : "end");
+          return;
+        }
+      }
+    }
+    text(x, y - 13, marker, x > (right + left) / 2 ? "end" : "start");
+  }
   s.points.forEach((p, i) => {
     const x = X ? X(p.x!.median) : Y(p.y.median);
     const y = strip ? top + ((i + 0.5) * (bottom - top)) / s.points.length : Y(p.y.median);
@@ -113,20 +140,12 @@ export function figure(s: Selection, phone = false, exporting = false) {
       );
       if (!phone) text(right + 14, y + 4, p.pending ? "▲ pending" : p.runs.length + " run(s)");
     } else {
-      const label = marker + " " + p.label + " · " + p.runs.length;
-      const duplicate = used.some((c) => Math.abs(c.x - x) < 220 && Math.abs(c.y - y) < 27);
-      const short =
-        phone ||
-        duplicate ||
-        label.length > 45 ||
-        s.points.some(
-          (q, j) =>
-            i !== j && Math.abs(X!(q.x!.median) - x) < 280 && Math.abs(Y(q.y.median) - y) < 30,
-        );
-      let at = y - 13;
-      while (used.some((c) => Math.abs(c.x - x) < 38 && Math.abs(c.y - at) < 14)) at += 16;
-      used.push({ x, y: at });
-      text(x, at, short ? marker : label, x > (right + left) / 2 ? "end" : "start");
+      annotate(
+        x,
+        y,
+        marker,
+        marker + " " + p.label + " · " + p.runs.length + (p.pending ? " ▲ pending" : ""),
+      );
     }
     parts.push("</g>");
   });

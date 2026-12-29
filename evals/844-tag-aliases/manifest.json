@@ -3,7 +3,7 @@
   "title": "Tag aliases",
   "purpose": "Alias discovery and recognition through the complete pipeline.",
   "decision": "docs/decisions/tag-aliases.md",
-  "adoption": "No-go for the pipeline",
+  "adoption": "no-go for the tested retrieval-plus-Jev pipeline",
   "limits": "Candidate generation can miss aliases the judge recognizes.",
   "sets": [
     {
@@ -27,7 +27,9 @@
           "sha256": "87f24c4bd249f61974300aa1c17bd7be6be94622b23dee826648086f271cb0cf",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/844-tag-aliases/run.ts run --scratch \"$EVAL_SCRATCH\"",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }

@@ -3,7 +3,7 @@
   "title": "Mechanical hygiene",
   "purpose": "Exact source maps and destructive edits in mechanical hygiene.",
   "decision": "docs/decisions/mechanical-hygiene.md",
-  "adoption": "Go for code only",
+  "adoption": "Go for a bounded CLI repair command; no-go for the Jev gate.",
   "limits": "The result covers mechanical repairs only.",
   "sets": [
     {
@@ -31,7 +31,9 @@
           "sha256": "0ab9af1b350bcb6bde43ab6201b4430b692ba570e80aea010dea7b06c1e52195",
           "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
         }
-      ]
+      ],
+      "invocation": "bun evals/842-mechanical-hygiene/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
     }
   ]
 }
