@@ -58,7 +58,7 @@ import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
-import { autonomousCapabilities, makeFakeBackend } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import * as modelPricing from "../src/pricing/model-pricing.js";
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -655,14 +655,7 @@ test("restored resolution replay mints no second follow-up and a fixture dispatc
         writes++;
         writeFileSync(join(target, "duplicate-effect.md"), "An unwanted repeated write.");
       }
-      request.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      request.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   const id = f.records.get("claimed")!.itemId;

@@ -1,4 +1,4 @@
-import { autonomousCapabilities } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { afterEach, expect, test } from "bun:test";
@@ -671,14 +671,7 @@ test("expired Queue leases do not recover an actually running backend", async ()
       });
       held();
       await gate;
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   const turn = runAutonomousTurn(
