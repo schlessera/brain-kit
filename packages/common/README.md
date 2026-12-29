@@ -9,6 +9,7 @@ one; it arrives as their dependency.
 
 | Entry point | What it holds |
 | --- | --- |
+| `@schlessera/brain-common/internal/compute-cleanup` | Hosted cleanup evidence (#3347). Core checks it under the job lock. The server verifies the same record even with an older optional core peer. |
 | `@schlessera/brain-common/internal/env` | The environment descriptor contract (`EnvVarSpec`, `DynamicEnvReadSpec`), `readEnvVar`, and the boolean parsers `envFlag` and `envPresent`. Each package keeps its own `src/config/env.ts` chokepoint on top of it. |
 | `@schlessera/brain-common/internal/frontmatter` | `parseFrontmatter`, the only door to gray-matter's parser. It always passes an options object, so gray-matter's process-wide cache is never read or written ([decision](../../docs/decisions/frontmatter-parsing.md)). |
 | `@schlessera/brain-common/internal/frontmatter-block` | `frontmatterBlock` and `frontmatterLength`: where a frontmatter block starts and ends, by the rule `parseFrontmatter` reads by, without parsing it. It imports nothing, so browser code can use it; every package that needs only the fences asks it (#2507). |
