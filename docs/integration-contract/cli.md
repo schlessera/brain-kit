@@ -1727,9 +1727,12 @@ missing. Git itself has these limits:
 After a run that was stopped, the next `brain sync`, `brain sync
 pull` or `brain sync conclude` puts it back. If you edited the file again in
 between, sync keeps the newer edit and leaves the earlier one in
-`BRAIN_SYNC_CHECKPOINT-<UUID>`, which it names once. One case still stops the
-pull: a merge that was already in progress, whose own checkpoint conflict you
-have edited and not staged.
+`BRAIN_SYNC_CHECKPOINT-<UUID>`, which it names once. It does the same with a
+link you replaced while a merge waited. Such a record holds only data: its
+`state.json` has the target of the link as `link`, or as `links` those of the
+links in a directory, and the files are next to it. Sync never uses or
+removes it. One case still stops the pull: a merge that was already in
+progress, whose own checkpoint conflict you have edited and not staged.
 
 When the fetched main has corrected an invalid checkpoint in `HEAD`, sync
 takes the correction and restores to it any operation of the earlier valid

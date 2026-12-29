@@ -1,7 +1,9 @@
 /** What the owner did to the checkpoint here holds back acknowledgements, not
  * content, also once the remote has moved, and none of it is lost. */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -519,7 +521,7 @@ describe("an edit of the checkpoint left for the owner", () => {
     setCheckpointAside(root);
     expect(readFileSync(join(root, file), "utf8")).toBe(valid);
     write(root, file, "keel\n");
-    setCheckpointAside(root);
+    expect(setCheckpointAside(root)).toContain("edited again");
     expect(putCheckpointBack(root)).toBeNull();
     expect(readFileSync(join(root, file), "utf8")).toBe("keel\n");
     expect(asides(root)).toHaveLength(1);
@@ -712,14 +714,17 @@ describe("what the owner left in the way of the checkpoint, while a merge waits"
 
   for (const kind of ["linked cache", "linked checkpoint"] as const)
     test(`the owner's change of it meanwhile stands (${kind})`, async () => {
-      const { root, resolve } = await waiting(kind);
+      const { root, before, resolve } = await waiting(kind);
       const path = join(root, kind === "linked cache" ? ".brain-cache" : file);
       rmSync(path);
       symlinkSync("../harbor.json", path);
       resolve();
       expect((await syncJson(root, "conclude")).code).toBe(0);
       expect(readlinkSync(path)).toBe("../harbor.json");
-      expect(asides(root)).toEqual([]);
+      expect(asides(root)).toHaveLength(1);
+      noLinks(root);
+      const older = readFileSync(join(root, ".git", asides(root)[0]!, "state.json"), "utf8");
+      expect(JSON.parse(older).link).toBe(before[1]);
     });
 
   test("a pull after a stopped run merges a derived cache in the brain, not behind the link", async () => {
@@ -842,13 +847,16 @@ describe("what the owner left in the way of the checkpoint, while a merge waits"
   });
 
   test("a file the owner puts in place of a linked checkpoint stands", async () => {
-    const { root, resolve } = await waiting("linked checkpoint");
+    const { root, before, resolve } = await waiting("linked checkpoint");
     rmSync(join(root, file));
     write(root, file, BAD);
     resolve();
     expect((await syncJson(root, "conclude")).code).toBe(0);
     expect(readFileSync(join(root, file), "utf8")).toBe(BAD);
-    expect(asides(root)).toEqual([]);
+    expect(asides(root)).toHaveLength(1);
+    noLinks(root);
+    const older = readFileSync(join(root, ".git", asides(root)[0]!, "state.json"), "utf8");
+    expect(JSON.parse(older).link).toBe(before[1]);
   });
 
   test("a directory the owner removes is not made again", async () => {
@@ -873,6 +881,150 @@ describe("what the owner left in the way of the checkpoint, while a merge waits"
     noLinks(root);
     const record = readFileSync(join(root, ".git", asides(root)[0]!, "state.json"), "utf8");
     expect(JSON.parse(record).link).toBe(before[1]);
+  });
+});
+
+// ---- F43, F44: an older edit is kept as data --------------------------------
+
+describe("an older version of what the owner left", () => {
+  const record = (root: string, name = asides(root)[0]!) => join(root, ".git", name);
+  const recorded = (root: string, name?: string) =>
+    JSON.parse(readFileSync(join(record(root, name), "state.json"), "utf8"));
+
+  for (const stop of ["before the original is removed", "while the original is removed"])
+    test(`is complete when keeping it was stopped ${stop}`, async () => {
+      const { brain } = await revokedHistory();
+      const root = brain.root;
+      write(root, file, BAD);
+      setCheckpointAside(root);
+      write(root, file, "keel\n");
+      // Where a directory cannot be renamed it is copied, and then removed.
+      const dir = record(root);
+      const older = dir + "-00000000-0000-4000-8000-000000000006";
+      cpSync(dir, older, { recursive: true });
+      if (stop.startsWith("while")) rmSync(join(dir, "state.json"));
+      expect(putCheckpointBack(root) === null).toBe(stop.startsWith("while"));
+      expect(readFileSync(join(root, file), "utf8")).toBe("keel\n");
+      expect(readFileSync(join(older, "working"), "utf8")).toBe(BAD);
+      expect(asides(root)).not.toContain("BRAIN_SYNC_CHECKPOINT");
+      expect(putCheckpointBack(root)).toBeNull();
+    });
+
+  test("is kept once when its directory is copied and the removal stops", async () => {
+    const { brain } = await revokedHistory();
+    const root = brain.root;
+    write(root, file, BAD);
+    setCheckpointAside(root);
+    write(root, file, "keel\n");
+    const dir = record(root);
+    const { renameSync: rename, rmSync: remove } = fs;
+    const spies = [
+      spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (from === dir) throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+        rename(from, to);
+      }),
+      spyOn(fs, "rmSync").mockImplementation((path, options) => {
+        if (path === dir) throw new Error("stopped");
+        remove(path, options);
+      }),
+    ];
+    try {
+      expect(putCheckpointBack(root)).toContain("stopped");
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    expect(putCheckpointBack(root)).toBeNull();
+    expect(asides(root)).toHaveLength(1);
+    expect(readFileSync(join(record(root), "working"), "utf8")).toBe(BAD);
+    expect(readFileSync(join(root, file), "utf8")).toBe("keel\n");
+  });
+
+  const REPLACED = {
+    "linked cache by a directory": ["linked cache", ".brain-cache/charts.md"],
+    "linked checkpoint by a file": ["linked checkpoint", file],
+  } as const;
+  for (const [name, [kind, path]] of Object.entries(REPLACED))
+    test(`is a link kept as text once the owner replaced it (${name})`, async () => {
+      const { root, before, resolve } = await waiting(kind);
+      rmSync(join(root, kind === "linked cache" ? ".brain-cache" : file));
+      write(root, path, BAD);
+      const stands = (merged = false) => {
+        // A regular checkpoint file waits in the git directory until the end.
+        const waits = path === file && !merged;
+        expect(
+          readFileSync(
+            waits ? join(record(root, "BRAIN_SYNC_CHECKPOINT"), "working") : join(root, path),
+            "utf8",
+          ),
+        ).toBe(BAD);
+        noLinks(root);
+        expect(asides(root).map((dir) => recorded(root, dir).link)).toContain(before[1]);
+      };
+      for (let restarts = 0; restarts < 2; restarts++) {
+        const { body } = await syncJson(root, "run");
+        expect<unknown>(body.status, body.reason).toBe("needs-judgment");
+        stands();
+      }
+      resolve();
+      const { code, body } = await syncJson(root, "conclude");
+      expect(code, JSON.stringify(body)).toBe(0);
+      stands(true);
+      expect(asides(root)).toHaveLength(1);
+      expect(asides(root)).not.toContain("BRAIN_SYNC_CHECKPOINT");
+    });
+
+  for (const stop of ["recorded", "moved"])
+    test(`is a link kept as text when its replacement is not yet ${stop}`, async () => {
+      const { root, before, resolve } = await waiting("linked cache");
+      const cache = join(root, ".brain-cache");
+      rmSync(cache);
+      symlinkSync("../harbor.json", cache);
+      resolve();
+      const rename = fs.renameSync;
+      const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (stop === "moved" ? from === cache : String(to).endsWith("CHECKPOINT/state.json"))
+          throw new Error("stopped");
+        rename(from, to);
+      });
+      try {
+        expect(() => takeCheckpointAside(root)).toThrow("stopped");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(readlinkSync(cache)).toBe("../harbor.json");
+      expect((await syncJson(root, "conclude")).code).toBe(0);
+      expect(readlinkSync(cache)).toBe("../harbor.json");
+      expect(asides(root)).not.toContain("BRAIN_SYNC_CHECKPOINT");
+      expect(new Set(asides(root).map((name) => recorded(root, name).link))).toEqual(
+        new Set([before[1]!]),
+      );
+    });
+
+  test("a cache directory with an edited checkpoint in place of a link holds back no merge", async () => {
+    const { root, remote, before, resolve } = await waiting("linked cache");
+    rmSync(join(root, ".brain-cache"));
+    write(root, file, "keel\n");
+    resolve();
+    const { body } = await syncJson(root, "run");
+    expect<unknown>(body.checkpoint?.contentSynced, body.reason).toBe(true);
+    expect(git(remote, "show", "main:" + PLAN)).toBe("export const mast = 5;");
+    expect(parseCheckpoint(remoteText(remote))).toHaveLength(3);
+    expect(readFileSync(join(root, file), "utf8")).toBe("keel\n");
+    expect(recorded(root).link).toBe(before[1]);
+  });
+
+  test("a directory is kept with its links as text", async () => {
+    const { brain } = await revokedHistory();
+    const root = brain.root;
+    EDITS.directory(root);
+    mkdirSync(join(root, file, "charts"));
+    symlinkSync("../log.txt", join(root, file, "charts/latest"));
+    setCheckpointAside(root);
+    write(root, file, "keel\n");
+    expect(putCheckpointBack(root)).toContain(asides(root)[0]!);
+    noLinks(root);
+    expect(recorded(root).links).toEqual({ "charts/latest": "../log.txt" });
+    expect(existsSync(join(record(root), "working/log.txt"))).toBe(true);
   });
 });
 

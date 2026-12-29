@@ -10,7 +10,9 @@
  * directory and a directory in place of anything else. So while a merge waits,
  * what is not a regular file at the checkpoint's own path stands at its place,
  * and each sync command moves it aside only while it runs. A link is also
- * recorded as text: `git merge --abort` can put a directory in its place.
+ * recorded as text: `git merge --abort` can put a directory in its place, and
+ * so can the owner. An older version that a newer edit replaces is kept under a
+ * name of its own, as data only.
  */
 
 import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
@@ -46,6 +48,8 @@ interface Aside {
   working: "moved" | "absent" | "cache" | null;
   /** Where the link that was moved points. */
   link?: string;
+  /** The same for the links in a directory that is kept for good. */
+  links?: Record<string, string>;
   /** Put at its own place while a merge waits. */
   placed?: true;
 }
@@ -88,7 +92,8 @@ function workingEntry(root: string): string | null {
   return `${mode} ${hashed.stdout}`;
 }
 
-/** Rename, or copy and then remove where the git directory is elsewhere. */
+/** Rename, or copy and then remove: the git directory can be elsewhere, and an
+ * overlay renames no directory of its lower layer. */
 function move(from: string, to: string): void {
   try {
     renameSync(from, to);
@@ -97,6 +102,8 @@ function move(from: string, to: string): void {
     const partial = `${to}.${randomUUID()}`;
     cpSync(from, partial, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
     renameSync(partial, to);
+    // A record without its state is a leftover, also when this is stopped.
+    if (entryOf(from)?.isDirectory()) rmSync(join(from, "state.json"), { force: true });
     rmSync(from, { recursive: true });
   }
 }
@@ -115,32 +122,46 @@ const quietly = (root: string, args: string[]) => {
   if (done.code !== 0) throw new Error(`Cannot set ${MTIME_FILE} aside: ${done.stderr}`);
 };
 
-/** Give a record that a newer edit replaces a name of its own, for good. */
-function retire(dir: string, state: Aside): string {
+const editedAgain = (root: string, older: string) =>
+  `${MTIME_FILE} was edited again while a sync was unfinished; the earlier edit is kept in ${relative(root, older)}`;
+
+/** Give a record that a newer edit replaces a name of its own, for good, and
+ * say so. */
+function retire(root: string, dir: string, state: Aside): string {
   const kept = keptAt(dir, state);
-  const { link } = linkOf(kept);
-  if (link !== undefined) {
-    writeRecord(dir, { ...state, link });
-    rmSync(kept);
-  }
+  const links = entryOf(kept)?.isDirectory()
+    ? (readdirSync(kept, { recursive: true }) as string[]).filter((path) =>
+        entryOf(join(kept, path))!.isSymbolicLink(),
+      )
+    : [];
+  writeRecord(dir, {
+    ...state,
+    ...linkOf(kept),
+    ...(links.length
+      ? { links: Object.fromEntries(links.map((path) => [path, readlinkSync(join(kept, path))])) }
+      : {}),
+  });
+  if (entryOf(kept)?.isSymbolicLink()) rmSync(kept);
+  for (const path of links) rmSync(join(kept, path));
   const older = `${dir}-${randomUUID()}`;
-  renameSync(dir, older);
-  return older;
+  move(dir, older);
+  return editedAgain(root, older);
 }
 
 /** Leave the checkpoint as HEAD has it, and record what was there instead.
- * Call it with nothing pending: a merge's own index entries are not an edit. */
-export function setCheckpointAside(root: string): void {
-  if (!refExists(root, "HEAD")) return;
+ * Call it with nothing pending: a merge's own index entries are not an edit.
+ * Returns what `retire` said of an older record. */
+export function setCheckpointAside(root: string): string | null {
+  if (!refExists(root, "HEAD")) return null;
   const obstructed = cacheDirProblem(root) !== null;
   const head = treeEntry(root, "HEAD");
   const staged = indexEntry(root);
   const working = obstructed ? null : workingEntry(root);
-  if (staged === head && working === head) return;
+  if (staged === head && working === head) return null;
   const dir = gitPath(root, RECORD);
   // One that could not be put back is never given up for a newer edit.
   const older = readRecord(dir);
-  if (older) retire(dir, older);
+  const note = older ? retire(root, dir, older) : null;
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir);
   const state: Aside = {
@@ -162,6 +183,7 @@ export function setCheckpointAside(root: string): void {
     const kept = putCheckpointBack(root);
     throw new Error([(error as Error).message, kept].filter(Boolean).join("; "));
   }
+  return note;
 }
 
 /** Whether `.brain-cache/`, made for a pull, holds what neither Git nor an
@@ -219,10 +241,19 @@ function place(root: string, dir: string, state: Aside): void {
   const info = entryOf(kept);
   const cache = state.working === "cache";
   if (!info || (!cache && info.isFile())) return;
-  // An edit made while a stopped run had this one aside is never replaced.
-  if (cache && ownerFiles(root, true)) return;
-  const working = cacheDirProblem(root) ? null : workingEntry(root);
-  if (!knownEntries(root).add(indexEntry(root)).has(working)) return;
+  // What the owner put there meanwhile is never replaced. A link then waits as
+  // text: a host takes none from the git directory.
+  if (
+    (cache && ownerFiles(root, true)) ||
+    !knownEntries(root)
+      .add(indexEntry(root))
+      .has(cacheDirProblem(root) ? null : workingEntry(root))
+  ) {
+    if (!info.isSymbolicLink()) return;
+    writeRecord(dir, { ...state, ...linkOf(kept), placed: true });
+    rmSync(kept);
+    return;
+  }
   // Git aborts no merge while a file it would change is not as the index has
   // it. The union is computed again from both parents at the end.
   const incoming = refExists(root, "MERGE_HEAD") && isAncestor(root, "MERGE_HEAD", ORIGIN_MAIN);
@@ -245,38 +276,47 @@ export async function withCheckpointAside<T>(
   step: () => T | Promise<T>,
 ): Promise<[T, string | null]> {
   let done: T;
-  let kept: string | null = null;
+  const notes: (string | null)[] = [];
   try {
-    takeCheckpointAside(root);
+    notes.push(takeCheckpointAside(root));
     done = await step();
   } finally {
-    kept = putCheckpointBack(root);
+    notes.push(putCheckpointBack(root));
   }
-  return [done, kept];
+  return [done, notes.filter(Boolean).join("; ") || null];
 }
 
 /** Before a sync command works on a merge, or its end, that `place` prepared
- * for waiting: move the owner's object aside again. */
-export function takeCheckpointAside(root: string): void {
+ * for waiting: move the owner's object aside again. The owner may have changed
+ * it at its place, which makes that the edit. A link it replaced is kept as
+ * text, and the returned text names the record. */
+export function takeCheckpointAside(root: string): string | null {
   const dir = gitPath(root, RECORD);
   const state = readRecord(dir);
-  if (!state?.placed || pendingState(root).kind === "blocked") return;
-  const kept = keptAt(dir, state);
-  if (entryOf(kept)) return;
-  const target = placeOf(root, state);
-  const cache = state.working === "cache";
-  const there = cache
-    ? cacheDirProblem(root) !== null
-    : !cacheDirProblem(root) &&
-      !unmergedPaths(root).includes(MTIME_FILE) &&
-      !knownEntries(root).has(workingEntry(root));
-  // The owner may have changed it at its place, which makes that the edit.
-  const { link, placed: _, ...rest } = state;
-  if (there) {
-    writeRecord(dir, { ...rest, ...linkOf(target), placed: true });
-    move(target, kept);
-  } else if (link !== undefined) symlinkSync(link, kept);
-  fillFromIndex(root, cache ? CACHE_DIR : MTIME_FILE);
+  if (!state?.placed || pendingState(root).kind === "blocked") return null;
+  if (entryOf(keptAt(dir, state))) return null;
+  const { link, index } = state;
+  const edited = () =>
+    !unmergedPaths(root).includes(MTIME_FILE) &&
+    !knownEntries(root).add(indexEntry(root)).has(workingEntry(root));
+  const working = cacheDirProblem(root) ? "cache" : edited() ? "moved" : null;
+  let note: string | null = null;
+  if (working) {
+    const next: Aside = { index, working, placed: true };
+    const target = placeOf(root, next);
+    const found = linkOf(target);
+    if (link !== undefined && (working !== state.working || found.link !== link)) {
+      // The new record replaces this one in place, so a stop loses neither.
+      const older = `${dir}-${randomUUID()}`;
+      mkdirSync(older);
+      writeRecord(older, state);
+      note = editedAgain(root, older);
+    }
+    writeRecord(dir, { ...next, ...found });
+    move(target, keptAt(dir, next));
+  } else if (link !== undefined) symlinkSync(link, keptAt(dir, state));
+  fillFromIndex(root, (working ?? state.working) === "cache" ? CACHE_DIR : MTIME_FILE);
+  return note;
 }
 
 /**
@@ -292,44 +332,45 @@ export function putCheckpointBack(root: string): string | null {
     rmSync(dir, { recursive: true, force: true });
     return null;
   }
-  const cache = state.working === "cache";
-  const kept = keptAt(dir, state);
   try {
     if (pendingState(root).kind !== "none") {
       place(root, dir, state);
       return null;
     }
-    takeCheckpointAside(root);
-    if (!cache) ensureCacheDir(root);
-    // What Git itself can have left there, and what is about to be put back.
-    const known = knownEntries(root);
-    const moved = entryOf(kept) !== undefined;
-    const working = workingEntry(root);
-    const newer =
-      !known.has(indexEntry(root)) && indexEntry(root) !== state.index
-        ? true
-        : cache
-          ? moved && ownerFiles(root)
-          : (moved || state.working === "absent") && (working === null || !known.has(working));
-    if (newer) {
-      const older = retire(dir, state);
-      return `${MTIME_FILE} was edited again while a sync was unfinished; the earlier edit is kept in ${relative(root, older)}`;
-    }
-    if (state.index)
-      quietly(root, [
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        `${state.index.replace(" ", ",")},${MTIME_FILE}`,
-      ]);
-    else if (state.index === "")
-      quietly(root, ["rm", "--cached", "-q", "--ignore-unmatch", "--", MTIME_FILE]);
-    const target = join(root, cache ? CACHE_DIR : MTIME_FILE);
-    if (moved || state.working === "absent") rmSync(target, { recursive: true, force: true });
-    if (moved) move(kept, target);
-    rmSync(dir, { recursive: true });
-    return null;
+    const note = takeCheckpointAside(root);
+    return [note, restore(root, dir, readRecord(dir)!)].filter(Boolean).join("; ") || null;
   } catch (error) {
     return `your edit of ${MTIME_FILE} is still in ${relative(root, dir)}: ${(error as Error).message}`;
   }
+}
+
+function restore(root: string, dir: string, state: Aside): string | null {
+  const cache = state.working === "cache";
+  const kept = keptAt(dir, state);
+  if (!cache) ensureCacheDir(root);
+  // What Git itself can have left there, and what is about to be put back.
+  const known = knownEntries(root);
+  const moved = entryOf(kept) !== undefined;
+  const working = workingEntry(root);
+  const newer =
+    !known.has(indexEntry(root)) && indexEntry(root) !== state.index
+      ? true
+      : cache
+        ? moved && ownerFiles(root)
+        : (moved || state.working === "absent") && (working === null || !known.has(working));
+  if (newer) return retire(root, dir, state);
+  if (state.index)
+    quietly(root, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `${state.index.replace(" ", ",")},${MTIME_FILE}`,
+    ]);
+  else if (state.index === "")
+    quietly(root, ["rm", "--cached", "-q", "--ignore-unmatch", "--", MTIME_FILE]);
+  const target = join(root, cache ? CACHE_DIR : MTIME_FILE);
+  if (moved || state.working === "absent") rmSync(target, { recursive: true, force: true });
+  if (moved) move(kept, target);
+  rmSync(dir, { recursive: true });
+  return null;
 }

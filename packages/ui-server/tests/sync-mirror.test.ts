@@ -1316,6 +1316,165 @@ for (const [state, leave] of Object.entries(IN_THE_WAY))
     }
   }, 180_000);
 
+/** A clone whose note and a peer's conflict, over a published checkpoint. */
+function conflictFixture() {
+  const f = fixture();
+  seedCheckpoint(f.brain);
+  git(f.brain, "pull", "--no-rebase", "--no-edit", "origin", "main");
+  const plan = "notes/raft.ts";
+  writeFileSync(join(f.brain, plan), "export const mast = 1;\n");
+  git(f.brain, "add", "-A", "notes", checkpointFile);
+  git(f.brain, "commit", "-m", "Plan the raft");
+  git(f.brain, "push", "origin", "main");
+  const peer = join(f.root, "peer");
+  git(f.root, "clone", f.remote, peer);
+  git(peer, "config", "user.name", "Telemachus");
+  git(peer, "config", "user.email", "telemachus@example.test");
+  const push = (path: string, text: string) => {
+    git(peer, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
+    writeFileSync(join(peer, path), text);
+    git(peer, "add", path);
+    git(peer, "commit", "-qm", "Change the plan");
+    git(peer, "push", "origin", "main");
+  };
+  push(plan, "export const mast = 2;\n");
+  writeFileSync(join(f.brain, plan), "export const mast = 3;\n");
+  const server = fixtureRemote(f.root, f.remote);
+  git(f.brain, "remote", "set-url", "origin", `${server.url}remote.git`);
+  return {
+    ...f,
+    plan,
+    push,
+    /** A new host over what the last one published. */
+    async sync() {
+      const result = await createHostBoundary({
+        brainPath: f.brain,
+        nativeManager: f.nativeManager,
+        dbPath: f.dbPath,
+      }).run({
+        argv: [join(f.brain, "node_modules/.bin/brain"), "sync", "--json"],
+        env: { PATH: process.env.PATH },
+        credentials: false,
+        gate: "exclusive",
+        sync: true,
+        purpose: "owner edits over a conflict",
+      });
+      return JSON.parse(result.stdout).run;
+    },
+    settle() {
+      writeFileSync(join(f.brain, plan), "export const mast = 5;\n");
+      git(f.brain, "add", plan);
+    },
+    merging: () => existsSync(join(f.brain, ".git/MERGE_HEAD")),
+    records: () =>
+      readdirSync(join(f.brain, ".git"))
+        .filter((name) => name.startsWith("BRAIN_"))
+        .map((name) => join(f.brain, ".git", name)),
+    stop: () => server.stop(true),
+  };
+}
+
+for (const again of [false, true])
+  test(`hosted sync keeps every edit of the checkpoint around a conflict (edited again: ${again})`, async () => {
+    const f = conflictFixture();
+    const path = join(f.brain, checkpointFile);
+    try {
+      writeFileSync(path, "{first\n");
+      expect<unknown>((await f.sync()).status).toBe("needs-judgment");
+      if (again) writeFileSync(path, "{second\n");
+      f.settle();
+      const settled = await f.sync();
+      expect<unknown>(settled.checkpoint?.contentSynced, settled.reason).toBe(true);
+      expect(f.merging()).toBe(false);
+      const kept = () => {
+        expect(readFileSync(path, "utf8")).toBe(again ? "{second\n" : "{first\n");
+        expect(f.records()).toHaveLength(again ? 1 : 0);
+        if (again) expect(readFileSync(join(f.records()[0]!, "working"), "utf8")).toBe("{first\n");
+      };
+      kept();
+      if (again) expect(settled.reason).toContain(basename(f.records()[0]!));
+
+      // Content goes on both ways, and neither edit is published.
+      f.push("notes/oar.ts", "export const oar = 1;\n");
+      const pulled = await f.sync();
+      expect<unknown>(pulled.checkpoint?.contentSynced, pulled.reason).toBe(true);
+      expect(pulled.reason).not.toContain("edited again");
+      expect(existsSync(join(f.brain, "notes/oar.ts"))).toBe(true);
+      writeFileSync(join(f.brain, "notes/sail.ts"), "export const sail = 1;\n");
+      expect<unknown>((await f.sync()).checkpoint?.contentSynced).toBe(true);
+      expect(git(f.remote, "show", "main:notes/sail.ts")).toBe("export const sail = 1;");
+      expect(git(f.remote, "show", `main:${f.plan}`)).toBe("export const mast = 5;");
+      expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toHaveLength(
+        1,
+      );
+      kept();
+    } finally {
+      f.stop();
+    }
+  }, 180_000);
+
+for (const how of [
+  "untouched",
+  "replaced by a copy",
+  "replaced by an edited copy",
+  "pointed elsewhere",
+] as const)
+  test(`hosted sync keeps publishing a conflict whose linked cache is ${how}`, async () => {
+    const f = conflictFixture();
+    const cache = join(f.brain, ".brain-cache");
+    const outside = join(f.root, "elsewhere");
+    try {
+      renameSync(cache, outside);
+      writeFileSync(join(outside, "charts.md"), "Sea.\n");
+      symlinkSync(outside, cache);
+      expect<unknown>((await f.sync()).status).toBe("needs-judgment");
+      if (how !== "untouched") rmSync(cache);
+      if (how.includes("copy")) cpSync(outside, cache, { recursive: true });
+      if (how === "replaced by an edited copy")
+        writeFileSync(join(f.brain, checkpointFile), "{second\n");
+      if (how === "pointed elsewhere") symlinkSync("notes", cache);
+      const stands = () => {
+        if (how === "untouched") expect(readlinkSync(cache)).toBe(outside);
+        else if (how === "pointed elsewhere") expect(readlinkSync(cache)).toBe("notes");
+        else expect(readFileSync(join(cache, "charts.md"), "utf8")).toBe("Sea.\n");
+        expect(readFileSync(join(outside, "charts.md"), "utf8")).toBe("Sea.\n");
+      };
+      const older = () =>
+        f
+          .records()
+          .map((dir) => JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).link)
+          .filter(Boolean);
+      for (let restarts = 0; restarts < 2; restarts++) {
+        const waiting = await f.sync();
+        expect<unknown>(waiting.status, waiting.reason).toBe("needs-judgment");
+        expect(f.merging()).toBe(true);
+        stands();
+        expect(older()).toContain(outside);
+      }
+      f.settle();
+      const settled = await f.sync();
+      expect<unknown>(
+        settled.status === "complete" || settled.checkpoint?.contentSynced,
+        settled.reason,
+      ).toBe(true);
+      expect(f.merging()).toBe(false);
+      stands();
+      if (how === "replaced by an edited copy")
+        expect(readFileSync(join(f.brain, checkpointFile), "utf8")).toBe("{second\n");
+      expect(older()).toEqual(how === "untouched" ? [] : [outside]);
+      expect(git(f.remote, "show", `main:${f.plan}`)).toBe("export const mast = 5;");
+      expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toHaveLength(
+        1,
+      );
+      f.push("notes/oar.ts", "export const oar = 1;\n");
+      await f.sync();
+      expect(existsSync(join(f.brain, "notes/oar.ts"))).toBe(true);
+      stands();
+    } finally {
+      f.stop();
+    }
+  }, 180_000);
+
 test("an incoming policy edit still pauses for review past a damaged checkpoint", async () => {
   const f = fixture();
   seedCheckpoint(f.brain);

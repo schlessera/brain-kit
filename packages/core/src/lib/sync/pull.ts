@@ -579,8 +579,8 @@ export function pull(
   };
   try {
     const snapshot = checkIncoming(root, operations);
-    if (pendingState(root).kind === "none") setCheckpointAside(root);
-    else takeCheckpointAside(root);
+    const pending = pendingState(root).kind !== "none";
+    notes.push(pending ? takeCheckpointAside(root) : setCheckpointAside(root));
     integrated = pullOriginMain(root, strategy, snapshot);
     if (INTEGRATED.has(integrated.pass.status)) unapplied = importPulledOperations(root, before);
   } catch (error) {
