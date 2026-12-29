@@ -12,7 +12,7 @@ import * as protocol from "@schlessera/brain-ui-sdk/protocol";
 import * as schemas from "@schlessera/brain-ui-sdk/schemas";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { httpContractApp } from "./helpers/http-contract-app";
 import { ithacaPermitPdf, PERMIT_FACT } from "./helpers/odysseus-pdf";
 import { seedServingDb } from "./helpers/serving-seed.js";
@@ -51,7 +51,7 @@ async function harness() {
       for (const id of ids) await req.bridge.readAttachment!({ id, pages: "2" });
       // A read of another conversation's file is refused, and never recorded.
       if (readAlso) await req.bridge.readAttachment!({ id: readAlso });
-      req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
+      req.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
     },
   });
   const t = await httpContractApp({

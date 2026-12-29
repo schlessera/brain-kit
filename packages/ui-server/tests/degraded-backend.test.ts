@@ -1,3 +1,4 @@
+import { resultFrame } from "./helpers/fake-backend.js";
 import { mockWorkerHostForSdkStream } from "../../ui-backend-claude/tests/helpers/worker-host";
 mockWorkerHostForSdkStream();
 import { expect, spyOn, test } from "bun:test";
@@ -124,13 +125,7 @@ test.each(["resolution", "runtime"] as const)(
       const backend = await registry.getDefaultBackend();
       start = spyOn(backend, "startTurn").mockImplementation(async ({ bridge }) => {
         bridge.emit({ type: "session_info", sessionId: "ithaca-degraded", isNew: true });
-        bridge.emit({
-          type: "result",
-          sessionId: "ithaca-degraded",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        bridge.emit(resultFrame("ithaca-degraded", { outcome: undefined, costUsd: undefined }));
       });
       const sent: Array<{ type: string; isError?: boolean }> = [];
       const ws = {

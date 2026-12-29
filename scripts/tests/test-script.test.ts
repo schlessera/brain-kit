@@ -176,7 +176,7 @@ describe("root test script, run for real", () => {
         readFileSync(join(ledger, "state.json"), "utf8").includes('"holding"')
       ))
         await Bun.sleep(10);
-      const focused = await run(["other"], env);
+      const focused = await run(["./other"], env);
       expect(focused.ran).toEqual(["other"]);
       expect(focused.output).not.toContain("Waiting for a host admission slot");
       const pending = run([], env);

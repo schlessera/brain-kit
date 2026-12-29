@@ -50,7 +50,7 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
@@ -253,13 +253,7 @@ async function hostedTurn(
           sessionId: `tree-${crypto.randomUUID()}`,
           isNew: true,
         });
-        request.bridge.emit({
-          type: "result",
-          sessionId: "tree",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(resultFrame("tree", { outcome: undefined, costUsd: undefined }));
       },
     }),
     brainApplicationPolicy: claude.brainApplicationPolicy,

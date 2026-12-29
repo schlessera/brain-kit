@@ -4,7 +4,7 @@
  * host's minimum version unless told otherwise.
  */
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { tempDirs } from "../../../tests/helpers/temp";
@@ -57,4 +57,19 @@ test("the argv log records each call's arguments, and the body answers the rest"
       .filter(Boolean)
       .map((line) => JSON.parse(line)),
   ).toEqual([["search", "Ithaca", "--json"], ["--version"]]);
+});
+
+test("a private executable can record every call including the version probe", () => {
+  const root = tempDir("odysseus-probe-");
+  const marker = join(root, "probe");
+  const bin = installFakeBrain(root, {
+    mode: 0o700,
+    version: null,
+    body: `await Bun.write(${JSON.stringify(marker)}, JSON.stringify(args)); console.log("0.44.0");`,
+  });
+  expect(statSync(bin).mode & 0o777).toBe(0o700);
+  const probe = runWithoutBunOnPath(bin, "--version");
+  expect(probe.code, probe.stderr).toBe(0);
+  expect(probe.stdout.trim()).toBe("0.44.0");
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual(["--version"]);
 });
