@@ -34,13 +34,12 @@ import { parseProviderRecipientOrigins } from "../brain/provider-recipients.js";
 
 import { SEVERITIES, type Severity } from "../observability/types.js";
 import { envFlag, type DynamicEnvReadSpec } from "@schlessera/brain-common/internal/env";
+import { geoConfigSchema, type GeoConfigInput } from "@schlessera/brain-geo";
 import {
   type ConfirmPatternSource,
   DEPLOYMENT_CAPABILITIES,
   type DeploymentCapability,
   type ExecWrapperConfig,
-  geoConfigSchema,
-  type GeoConfigInput,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   NATIVE_MANAGER_OPERATION_TIMEOUT_MS,

@@ -5165,8 +5165,9 @@ never genuine empty matches. Attribution accompanies usable OSM replies.
 
 ### Shared background geometry and SDK adapters
 
-The geo root exports the existing SDK pure coastline helpers/types, without server
-I/O. SDK server exports retain their names/types and alias the shared implementation.
+The geo root exports the pure coastline helpers/types, without server I/O;
+`fetchCoastline` is on geo's `./server` entry. The SDK server entry no longer
+repeats them ([migration](#geo-names-left-the-sdk-server-entry-2770)).
 `CoastlineConfig` additively accepts optional canonical `geo: GeoConfigInput` and
 shared runtime `admissionDir`. Required legacy enabled/url/User-Agent and optional
 timeout/fetch injection remain supported. `fetchCoastline(request, config)` retains
@@ -5221,8 +5222,7 @@ images' `imagesDir`) validates with it, which refuses absolute, `~`,
 backslash and `..` paths before the module resolves the value under the brain
 root.
 
-SDK server additively exports `GeoConfig`, `GeoConfigInput` and `geoConfigSchema`
-from the concrete geo library. UI server `CoastlineConfig.geo` is optional for
+`GeoConfig`, `GeoConfigInput` and `geoConfigSchema` come from the geo root. UI server `CoastlineConfig.geo` is optional for
 existing explicit configurations; `BRAIN_GEO_CONFIG_JSON` supplies it from the
 environment, validated at startup. Relative response-cache paths resolve from
 `BRAIN_PATH`; invalid/empty/malformed configuration fails rather than silently
@@ -5230,6 +5230,25 @@ using legacy public endpoints. Canonical service settings take precedence over
 legacy Overpass settings. Legacy disabled prevents requests. Existing permanent
 geometry cache keys/results and 5-degree route bounds remain unchanged.
 The server environment setting is not forwarded to child processes by default.
+
+<a id="geo-names-left-the-sdk-server-entry-2770"></a>
+
+### Geo names left the SDK server entry (#2770)
+
+Breaking import migration. `@schlessera/brain-ui-sdk/server` no longer re-exports
+anything from `@schlessera/brain-geo`. Names, types and behavior are the same at
+the new entry; add `@schlessera/brain-geo` to your dependencies at the same
+version. There is no deprecated alias.
+
+| Removed from `@schlessera/brain-ui-sdk/server` | Import it from |
+| --- | --- |
+| `OSM_ATTRIBUTION`, `clipLine`, `closeAgainstViewport`, `closedRings`, `detailFor`, `prepare`, `prepareLand`, `signedArea`, `simplify`, `stitch`, `toleranceMetres` | `@schlessera/brain-geo` |
+| types `BBox`, `Coord`, `CoastlineConfig`, `CoastlineRequest`, `CoastlineResult`, `FetchLike`, `LandOptions`, `MapDetail` | `@schlessera/brain-geo` |
+| `geoConfigSchema`, types `GeoConfig`, `GeoConfigInput` | `@schlessera/brain-geo` |
+| `fetchCoastline` | `@schlessera/brain-geo/server` |
+
+`reverseGeocode`, `resolveReverseGeocodeConfig`, `REVERSE_GEOCODE_ENV_VARS` and
+their types stay on the SDK server entry: they are SDK behavior, not aliases.
 
 <a id="local-vector-static-maps"></a>
 

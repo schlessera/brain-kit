@@ -84,31 +84,6 @@ export { createWriteLock } from "./write-lock.js";
 export type { KeyedLock, KeyedLockAcquireOptions } from "./keyed-lock.js";
 export { createKeyedLock, LockBusyError } from "./keyed-lock.js";
 
-export {
-  OSM_ATTRIBUTION,
-  clipLine,
-  closeAgainstViewport,
-  closedRings,
-  detailFor,
-  fetchCoastline,
-  prepare,
-  prepareLand,
-  signedArea,
-  simplify,
-  stitch,
-  toleranceMetres,
-} from "./coastline.js";
-export type {
-  BBox,
-  Coord,
-  CoastlineConfig,
-  CoastlineRequest,
-  CoastlineResult,
-  FetchLike,
-  LandOptions,
-  MapDetail,
-} from "./coastline.js";
-
 export type { SpeechProvider, SpeechSession, SavedAudioTranscription } from "./speech.js";
 export { defineSpeechProvider, SpeechTranscriptionError } from "./speech.js";
 
@@ -226,8 +201,6 @@ export type { ReverseGeocodeConfig, ReverseGeocodeResult } from "./reverse-geoco
 export { REVERSE_GEOCODE_ENV_VARS, resolveReverseGeocodeConfig } from "./reverse-geocode-env.js";
 export type { ReverseGeocodeEnvVar } from "./reverse-geocode-env.js";
 export { reverseGeocode } from "./reverse-geocode.js";
-export { geoConfigSchema } from "@schlessera/brain-geo";
-export type { GeoConfig, GeoConfigInput } from "@schlessera/brain-geo";
 
 // The declarative half of the same tools — names, descriptions, input and
 // payload schemas, prompt briefs. Server-side importers get both halves from
