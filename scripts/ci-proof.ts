@@ -31,7 +31,6 @@ import {
 import { HOSTED_UNIT_WORKERS, RUNTIME_HOST_PROOFS } from "./proof-shards";
 import { startUnitMemorySampler } from "./unit-memory";
 import { diskSampler, floorProblem } from "./ci-disk";
-import { evidenceCommands } from "./native-proof/evidence-5964";
 import { runtimeBrowserSelection } from "./runtime-test-builds";
 
 /** Fail-closed markers for Bun test files that launch or render through real Chrome. */
@@ -787,14 +786,6 @@ if (import.meta.main) {
         } else {
           await runOrdinary();
         }
-        // TEMPORARY #5964 evidence for draft PR #6726 only, after the normal proof has passed; reverted before ready.
-        phases.push(
-          ...(await executeProofCommands(
-            category,
-            evidenceCommands(category, shard, plan, sha!),
-            root,
-          )),
-        );
       } finally {
         clearInterval(sampler);
         sample();
