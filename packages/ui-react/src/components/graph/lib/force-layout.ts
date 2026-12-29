@@ -57,7 +57,7 @@ export async function layoutForceGraph(
   graph: Graph,
   url: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<"worker" | "fallback" | undefined> {
   if (signal.aborted) return;
   const count = graph.order;
   const makeJob = (): ForceJob => ({
@@ -69,7 +69,7 @@ export async function layoutForceGraph(
   if (signal.aborted) return;
   if (result) {
     assignLayoutChanges(graph, result);
-    return;
+    return "worker";
   }
   const { nodes, edges, settings, iterations } = makeJob();
   for (let i = 0; i < iterations;) {
@@ -83,4 +83,5 @@ export async function layoutForceGraph(
     } while (i < limit && performance.now() < until);
   }
   assignLayoutChanges(graph, nodes);
+  return "fallback";
 }

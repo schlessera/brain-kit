@@ -29,7 +29,8 @@ test("500 nodes keep the synchronous ForceAtlas2 coordinates in a worker and acr
   ).toBe(golden);
   for (const url of [new URL("../src/graph-layout-worker.ts", import.meta.url).pathname, ""]) {
     const graph = fixture();
-    await layoutForceGraph(graph, url, new AbortController().signal);
+    const path = await layoutForceGraph(graph, url, new AbortController().signal);
+    expect(path).toBe(url ? "worker" : "fallback");
     expect(coordinates(graph)).toEqual(expected);
   }
 });
@@ -70,9 +71,9 @@ test("a superseded scene cannot apply a late worker result", () =>
     const [first, second] = HeldWorker.pending;
     second!.job.nodes[0] = 42;
     second!.onmessage({ data: second!.job.nodes });
-    await latest;
+    expect(await latest).toBe("worker");
     first!.onmessage({ data: first!.job.nodes });
-    await old;
+    expect(await old).toBeUndefined();
     expect(graph.getNodeAttribute("0", "x")).toBe(42);
     expect(HeldWorker.pending.map((w) => w.terminated)).toEqual([true, true]);
   }));
@@ -84,7 +85,7 @@ test("a worker error after transfer restarts from the original graph", () =>
     const worker = HeldWorker.pending[0]!;
     worker.job.nodes.fill(0);
     worker.onerror({ preventDefault() {} });
-    await running;
+    expect(await running).toBe("fallback");
     expect(
       new Bun.CryptoHasher("sha256")
         .update(new Float32Array(coordinates(graph).flat()))
