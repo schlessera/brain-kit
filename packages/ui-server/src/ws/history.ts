@@ -7,7 +7,7 @@ import {
   type SessionHistoryMessage,
   type StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { type WSContext, sendSerialized } from "./clients.js";
+import { forgetJournal, type WSContext, sendSerialized } from "./clients.js";
 import { HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 type EncodedRow = ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>;
@@ -122,4 +122,5 @@ export function sendSessionHistory(
     batch.push(message);
   }
   flush();
+  forgetJournal(ws, sessionId);
 }

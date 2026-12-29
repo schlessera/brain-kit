@@ -17,7 +17,7 @@ import {
 import { until } from "../../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../../src/agent/backend";
 import { createRecordingObservability } from "../../src/observability/index";
-import { makeFakeBackend } from "../helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "../helpers/fake-backend";
 import { createFixtureApp } from "../helpers/native-app-fixture.js";
 import { testServerConfig } from "../helpers/test-config";
 
@@ -32,11 +32,11 @@ const LOG: SessionHistoryMessage[] = Array.from({ length: 6 }, (_, i) => ({
   toolCalls: [],
 }));
 
-async function host() {
+async function host(options: Partial<Parameters<typeof makeFakeBackend>[0]> = {}) {
   const brain = mkdtempSync(join(tmpdir(), "odysseus-history-"));
   cleanups.push(() => rmSync(brain, { recursive: true, force: true }));
   const histories = { raft: LOG.slice() };
-  const backend = makeFakeBackend({ id: "fake", histories });
+  const backend = makeFakeBackend({ id: "fake", histories, ...options });
   const app = await createFixtureApp({
     config: testServerConfig({ brain, db: ":memory:" }, {}),
     dbPath: ":memory:",
@@ -64,6 +64,8 @@ async function peer(port: number | undefined, capabilities: Record<string, boole
   if (capabilities)
     socket.send(JSON.stringify({ type: "client_hello", protocolRev: 5, capabilities }));
   return {
+    socket,
+    frames,
     hello: frames.find((frame) => frame.type === "server_hello")!,
     /** The history frames one resume is answered with. */
     async resume(proof: object = {}) {
@@ -124,5 +126,79 @@ test("a client that declares nothing is answered as before, whatever it sends", 
     const [frame] = await old.resume(proofOf(LOG));
     expect(Object.keys(frame!).sort()).toEqual(["messages", "sessionId", "type"]);
     expect(frame!.messages).toHaveLength(6);
+  }
+});
+
+/** The streamed answer as a client shows it: a replacing history, then every fragment after it. */
+function shown(frames: ServerMessage[]) {
+  let answer = "";
+  for (const frame of frames)
+    if (frame.type === "session_history") answer = String(frame.messages.at(-1)?.content ?? "");
+    else if (frame.type === "text_delta") answer += frame.text;
+  return answer;
+}
+
+test("joined fragments lose and repeat nothing across a snapshot on resume or on connect", async () => {
+  let said = "";
+  let emit = (_text: string) => {};
+  let end = () => {};
+  const reading: (() => void)[] = [];
+  const { port } = await host({
+    startTurn: async ({ bridge }) => {
+      bridge.emit({ type: "session_info", sessionId: "raft", isNew: true });
+      emit = (text) => {
+        said += text;
+        bridge.emit({ type: "text_delta", text });
+      };
+      await new Promise<void>((resolve) => (end = resolve));
+      bridge.emit(resultFrame("raft"));
+    },
+    // The read is held open, and answers with everything said by the time it ends.
+    getHistory: async () => {
+      await new Promise<void>((resolve) => reading.push(resolve));
+      return [{ role: "assistant", content: said, toolCalls: [] }];
+    },
+  });
+  let word = 0;
+  const burst = (count = 20) => {
+    for (let i = 0; i < count; i++) emit(`oar-${word++} `);
+  };
+  const read = async () => {
+    await until(() => reading.length > 0, "the history read");
+    burst();
+    for (const answer of reading.splice(0)) answer();
+  };
+  const watcher = await peer(port, {});
+  watcher.socket.send(JSON.stringify({ type: "chat_message", text: "Row" }));
+  await until(
+    () =>
+      watcher.frames.some((frame) => frame.type === "session_info" && frame.sessionId === "raft"),
+    "the turn",
+  );
+  burst();
+
+  // One chat runs, so a connection gets its snapshot without asking.
+  const joined = await peer(port, {});
+  const both = [watcher, joined];
+  const histories = () =>
+    both.map(({ frames }) => frames.filter((frame) => frame.type === "session_history").length);
+  await read();
+  await until(() => histories()[1] === 1, "the snapshot on connect");
+  burst();
+  watcher.socket.send(JSON.stringify({ type: "session_resume", sessionId: "raft" }));
+  await read();
+  await until(() => histories()[0] === 1, "the resumed snapshot");
+  burst();
+  end();
+  await until(
+    () => both.every(({ frames }) => frames.some((frame) => frame.type === "result")),
+    "the result",
+  );
+  expect(word).toBe(100);
+  for (const { frames } of both) {
+    expect(shown(frames)).toBe(said);
+    const fragments = frames.filter((frame) => frame.type === "text_delta");
+    expect(fragments.length).toBeGreaterThan(1);
+    expect(fragments.length).toBeLessThan(40);
   }
 });
