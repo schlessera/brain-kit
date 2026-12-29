@@ -102,6 +102,14 @@ async function mount(width: number, theme: "dark" | "light", disabledReason?: st
 
 const profile = (name: string) =>
   host!.querySelector<HTMLInputElement>(`input[data-profile][value="${name}"]`);
+const access = (mode: string) =>
+  host!.querySelector<HTMLInputElement>(`input[data-code-mode][value="${mode}"]`);
+/** The composer's model chip: plain text while a chat's one model is fixed, else the picker's trigger. */
+const modelChip = () => host!.querySelector<HTMLElement>("[data-composer-hint] > span")!;
+const settled = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
 const limits = () =>
   [...host!.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
     el.textContent?.includes("Limits for this chat"),
@@ -222,6 +230,11 @@ async function mountComposer(
   vi.stubGlobal("WebSocket", ProfileSocket);
   const facts = new Map<string, SessionWorkerProfile>();
   const calls: { path: string; method: string; preference?: string }[] = [];
+  const codeCalls: { id: string; method: string; enabled?: boolean }[] = [];
+  const codeEnabled = new Map<string, boolean>();
+  let codeStatus = 200;
+  let deferCode = false;
+  let codeResponse: (() => void) | undefined;
   let saveResponse: ((response: Response) => void) | undefined;
   let fail = false;
   let deferRead: string | undefined;
@@ -249,6 +262,20 @@ async function mountComposer(
       return Response.json(
         facts.get(id) ?? profileFacts("governed", { draftPreferenceStored: false }),
       );
+    }
+    if (path.endsWith("/code-changes")) {
+      const id = decodeURIComponent(path.split("/").at(-2)!);
+      const method = init?.method ?? "GET";
+      if (method !== "PUT") {
+        codeCalls.push({ id, method });
+        return Response.json({ enabled: codeEnabled.get(id) ?? false });
+      }
+      const { enabled } = JSON.parse(String(init?.body)) as { enabled: boolean };
+      codeCalls.push({ id, method, enabled });
+      if (deferCode) await new Promise<void>((resolve) => (codeResponse = resolve));
+      if (codeStatus !== 200) return Response.json({ error: "Not saved" }, { status: codeStatus });
+      codeEnabled.set(id, enabled);
+      return Response.json({ enabled });
     }
     if (path.endsWith("/providers")) return Response.json({ providers, backends });
     if (path.endsWith("/sessions")) return Response.json({ sessions: [] });
@@ -330,6 +357,17 @@ async function mountComposer(
   return {
     socket,
     calls,
+    codeCalls,
+    codeEnabled,
+    deferCodeSaves(on = true) {
+      deferCode = on;
+    },
+    codeSaves(status: number) {
+      codeStatus = status;
+    },
+    finishCodeSave() {
+      codeResponse!();
+    },
     facts,
     trigger,
     openLimits,
@@ -394,6 +432,8 @@ for (const [width, theme] of [
     f.finishSave(profileFacts("strict"));
     await expect.poll(() => profile("strict")!.checked).toBe(true);
     expect(document.activeElement).toBe(profile("strict"));
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement, "Tab moves on to the repositories' choice").toBe(access("read"));
     await userEvent.keyboard("{Tab}");
     expect(document.activeElement).toBe(limits());
     await userEvent.keyboard("{Enter}");
@@ -595,4 +635,235 @@ test("an expired save follows the existing auth lock without exposing old confir
   await expect.poll(() => profile("governed")).toBeNull();
   expect(profile("strict"), "SESSION_PROFILE_EXPIRED_AUTH_NO_OLD_SELECTION").toBeNull();
   expect(f.socket.chats()).toEqual([]);
+});
+
+/** A finished or running turn of the active chat whose write failed as read-only. */
+function refusedTurn(
+  session: string,
+  options: { output?: string; failures?: number; turnId?: string } = {},
+) {
+  const turnId = options.turnId ?? "turn-loom";
+  const tools = Array.from({ length: options.failures ?? 1 }, (_, i) => ({
+    id: `${turnId}-edit-${i}`,
+    name: "Edit",
+    input: { file_path: "workspaces/loom/tension.ts" },
+    output: options.output ?? "EROFS: read-only file system, open 'workspaces/loom/tension.ts'",
+    isError: true,
+  }));
+  flushSync(() =>
+    ui!.stores.chat.getState().setMessages(session, [
+      {
+        id: `${turnId}-ask`,
+        role: "user",
+        content: "Mend the loom.",
+        parts: [{ kind: "text", text: "Mend the loom." }],
+        toolCalls: [],
+        timestamp: Date.now(),
+      },
+      {
+        id: `${turnId}-answer`,
+        role: "assistant",
+        content: "I could not.",
+        parts: [
+          ...tools.map((_, toolIndex) => ({ kind: "tool", toolIndex })),
+          { kind: "text", text: "I could not." },
+        ],
+        toolCalls: tools,
+        timestamp: Date.now(),
+        turnId,
+      },
+    ] as never),
+  );
+}
+const offers = () => [...host!.querySelectorAll<HTMLElement>("[data-read-only-notice]")];
+const allowButton = () =>
+  [...(offers()[0]?.querySelectorAll<HTMLElement>('[role="button"]') ?? [])].find((el) =>
+    el.textContent?.includes("Allow changes"),
+  );
+
+for (const width of [320, 1280])
+  test(`repositories stay read only until the host confirms the choice, ${width}`, async () => {
+    const f = await mountComposer("ithaca-chat", width);
+    await expect.poll(() => access("read")?.checked).toBe(true);
+    expect(modelChip().textContent, "CODE_CHANGES_DEFAULT_SHOWS_NOTHING").not.toContain("code");
+    f.deferCodeSaves();
+    access("read")!.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect
+      .poll(() => f.codeCalls.filter((c) => c.method === "PUT"))
+      .toEqual([{ id: "ithaca-chat", method: "PUT", enabled: true }]);
+    expect(access("read")!.checked, "CODE_CHANGES_PENDING_KEEPS_CONFIRMED").toBe(true);
+    expect(modelChip().textContent).not.toContain("changes code");
+    f.codeSaves(500);
+    f.finishCodeSave();
+    await expect.poll(() => host!.textContent).toContain("Couldn't save. Try again.");
+    expect(access("read")!.checked, "CODE_CHANGES_FAILED_SAVE_KEEPS_CONFIRMED").toBe(true);
+    f.codeSaves(200);
+    f.deferCodeSaves(false);
+    await userEvent.keyboard(" ");
+    await expect.poll(() => access("change")!.checked).toBe(true);
+    expect(document.activeElement).toBe(access("change"));
+    expect(modelChip().textContent, "CODE_CHANGES_TRIGGER_TEXT").toMatch(/· changes code$/);
+    const suffix = modelChip().querySelector<HTMLElement>("[data-model-suffix]")!;
+    const model = suffix.previousElementSibling!.getBoundingClientRect();
+    expect(
+      suffix.getBoundingClientRect().top >= model.bottom - 1,
+      "CODE_CHANGES_WRAPS_ONLY_WHEN_NARROW",
+    ).toBe(width === 320);
+    expect(suffix.scrollWidth).toBeLessThanOrEqual(suffix.offsetWidth);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    expect(
+      f.calls.filter((c) => c.method === "PUT"),
+      "the profile is untouched",
+    ).toEqual([]);
+    expect(f.socket.chats()).toEqual([]);
+  });
+
+test("a late repositories save or read never reaches another chat, and the choice survives coming back", async () => {
+  const f = await mountComposer();
+  const open = (id: string) =>
+    flushSync(() => {
+      ui!.stores.chat.getState().setActiveSession(id);
+      ui!.stores.chat.getState().setMessages(id, []);
+    });
+  f.deferCodeSaves();
+  await expect.poll(() => access("read")?.checked).toBe(true);
+  access("read")!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(() => f.codeCalls.some((c) => c.method === "PUT")).toBe(true);
+  open("harbor-chat");
+  await expect.poll(() => access("read")?.disabled).toBe(false);
+  f.finishCodeSave();
+  await expect.poll(() => f.codeEnabled.get("ithaca-chat")).toBe(true);
+  await settled();
+  expect(access("read")!.checked, "CODE_CHANGES_LATE_SAVE_SESSION_ISOLATION").toBe(true);
+  expect(modelChip().textContent).not.toContain("changes code");
+  open("ithaca-chat");
+  await expect
+    .poll(() => access("change")?.checked, { message: "CODE_CHANGES_RESUMED" })
+    .toBe(true);
+  expect(modelChip().textContent).toContain("changes code");
+});
+
+test("a new chat's choice waits to be saved and is named on its first send", async () => {
+  const f = await mountComposer(null);
+  const draftId = ui!.stores.drafts.getState().idFor(null);
+  await expect.poll(() => access("read")?.checked).toBe(true);
+  f.deferCodeSaves();
+  access("read")!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(() => f.codeCalls.some((c) => c.method === "PUT")).toBe(true);
+  await userEvent.keyboard("{Escape}");
+  const field = host!.querySelector<HTMLTextAreaElement>("[data-composer] textarea")!;
+  await userEvent.fill(field, "Mend the loom.");
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(f.socket.chats(), "CODE_CHANGES_SEND_HELD_WHILE_SAVING").toEqual([]);
+  f.finishCodeSave();
+  await expect.poll(() => modelChip().textContent).toContain("changes code");
+  await userEvent.click(field);
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => f.socket.chats().length).toBe(1);
+  expect(f.socket.chats()[0].profileDraftId, "CODE_CHANGES_FIRST_SEND_NAMES_THE_DRAFT").toBe(
+    draftId,
+  );
+});
+
+test("while a turn runs the choice names what that turn keeps", async () => {
+  const f = await mountComposer();
+  await expect.poll(() => access("read")?.checked).toBe(true);
+  flushSync(() => {
+    const chat = ui!.stores.chat.getState();
+    chat.setMessages("ithaca-chat", [
+      {
+        id: "turn-loom-ask",
+        role: "user",
+        content: "Mend the loom.",
+        parts: [{ kind: "text", text: "Mend the loom." }],
+        toolCalls: [],
+        timestamp: Date.now(),
+      },
+    ] as never);
+    chat.startAssistantMessage("ithaca-chat", "turn-loom");
+  });
+  await expect
+    .poll(() => host!.textContent)
+    .toContain("This turn keeps the access it started with.");
+  await userEvent.keyboard("{Escape}");
+  f.trigger().focus();
+  await userEvent.keyboard("{Enter}");
+  await f.openLimits();
+  await expect
+    .poll(() => host!.textContent, { message: "CODE_CHANGES_RUNNING_MODE_CONFIRMED" })
+    .toContain("This turn stays read only. The change applies to your next message.");
+  access("read")!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(() => access("change")!.checked).toBe(true);
+  expect(host!.textContent, "CODE_CHANGES_RUNNING_TURN_NEVER_CHANGES").toContain(
+    "This turn stays read only. The change applies to your next message.",
+  );
+});
+
+test("a read-only failure offers the switch once, for the next message", async () => {
+  const f = await mountComposer();
+  await userEvent.keyboard("{Escape}");
+  refusedTurn("ithaca-chat", { failures: 3 });
+  await expect.poll(() => offers().length, { message: "READ_ONLY_ONE_NOTICE_PER_TURN" }).toBe(1);
+  expect(offers()[0]!.textContent).toContain("This chat can only read repositories");
+  expect(offers()[0]!.textContent, "READ_ONLY_NAMES_NO_REPOSITORY").not.toContain("loom");
+  expect(offers()[0]!.querySelectorAll('[role="button"], button')).toHaveLength(1);
+  f.codeSaves(500);
+  allowButton()!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => offers()[0]!.textContent).toContain("Couldn't save. Try again.");
+  f.codeSaves(200);
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => offers()[0]!.querySelector('[role="status"]')!.textContent)
+    .toBe("Changes allowed from your next message.");
+  expect(allowButton()).toBeUndefined();
+  expect(offers()[0]!.textContent).toContain("This answer stays as it is.");
+  await expect
+    .poll(() => document.activeElement, { message: "READ_ONLY_FOCUS_STAYS_ON_THE_NOTICE" })
+    .toBe(offers()[0]);
+  expect(modelChip().textContent).toContain("changes code");
+  expect(f.socket.chats(), "READ_ONLY_SENDS_NOTHING").toEqual([]);
+  await userEvent.click(
+    [...offers()[0]!.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Change in chat settings"),
+    )!,
+  );
+  await expect
+    .poll(() => document.activeElement, { message: "READ_ONLY_SETTINGS_LINK_FOCUSES_THE_CHOICE" })
+    .toBe(access("change"));
+});
+
+test("the notice stays away without a read-only failure or in a chat that may change code", async () => {
+  const f = await mountComposer();
+  await userEvent.keyboard("{Escape}");
+  refusedTurn("ithaca-chat", { output: "ENOENT: no such file" });
+  await settled();
+  expect(offers(), "READ_ONLY_OTHER_FAILURES_SAY_NOTHING").toHaveLength(0);
+  f.codeEnabled.set("harbor-chat", true);
+  flushSync(() => ui!.stores.chat.getState().setActiveSession("harbor-chat"));
+  refusedTurn("harbor-chat");
+  await expect.poll(() => modelChip().textContent).toContain("changes code");
+  await settled();
+  expect(offers(), "READ_ONLY_CHANGE_MODE_SAYS_NOTHING").toHaveLength(0);
+});
+
+test("where the choice is fixed the notice gives the reason, not the button", async () => {
+  const f = await mountComposer();
+  await userEvent.keyboard("{Escape}");
+  f.facts.set("ithaca-chat", profileFacts("governed", { policyProfile: "strict" }));
+  f.trigger().focus();
+  await userEvent.keyboard("{Enter}");
+  await f.openLimits();
+  refusedTurn("ithaca-chat");
+  await expect.poll(() => offers()[0]?.textContent).toContain("Set by this brain's policy.");
+  expect(allowButton(), "READ_ONLY_FIXED_CHOICE_HAS_NO_BUTTON").toBeUndefined();
+  expect(access("change")!.disabled).toBe(true);
+  flushSync(() => ui!.stores.connection.getState().setWsStatus("disconnected"));
+  await expect.poll(() => offers()[0]?.textContent).toContain("Needs the host.");
+  expect(allowButton()).toBeUndefined();
 });

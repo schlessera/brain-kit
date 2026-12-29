@@ -196,6 +196,9 @@ interface ChatPolicyPanelController {
   /** The history that supplied the clicked mark, even during a refresh. */
   targetScope?: string;
   openAt(target?: readonly string[], targetScope?: string): void;
+  /** The last request asked for the chat's own settings, not the overview (#4296). */
+  limits?: boolean;
+  openLimits?(): void;
   close(): void;
 }
 
@@ -235,6 +238,7 @@ export function useChatPolicyController(): ChatPolicyPanelController {
     target: readonly string[] | null;
     targetScope?: string;
     request: number;
+    limits?: boolean;
   }>({
     open: false,
     target: null,
@@ -250,13 +254,20 @@ export function useChatPolicyController(): ChatPolicyPanelController {
       })),
     [],
   );
+  const openLimits = useCallback(
+    () => setState((s) => ({ open: true, target: null, limits: true, request: s.request + 1 })),
+    [],
+  );
   // A no-op when already closed: the same state keeps the controller stable.
   const close = useCallback(
     () =>
       setState((s) => (s.open || s.target ? { open: false, target: null, request: s.request } : s)),
     [],
   );
-  return useMemo(() => ({ ...state, openAt, close }), [state, openAt, close]);
+  return useMemo(
+    () => ({ ...state, openAt, openLimits, close }),
+    [state, openAt, openLimits, close],
+  );
 }
 
 /** The chat's profile facts, published by the composer's one `useSessionProfile` (D59 P5). */

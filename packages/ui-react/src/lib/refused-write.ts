@@ -1,0 +1,30 @@
+import type { ChatMessage, ToolCall } from "../stores/chat-store.js";
+
+/** The host's own rule for a read-only failure (`workspaceWriteRefusal`, `packages/host-runtime/src/server/workspace-refusal.ts`). */
+const READ_ONLY = /\bEROFS\b|read[- ]only/iu;
+
+/**
+ * The first tool of the latest turn that failed because something was
+ * read-only (#4296), so one notice stands for the whole turn. What the tool
+ * tried to change is not known.
+ */
+export function latestRefusedWrite(messages: readonly ChatMessage[]): ToolCall | undefined {
+  let found: ToolCall | undefined;
+  let turn: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role !== "assistant") {
+      // A question sent since has no answer yet: the notice goes with its turn.
+      break;
+    }
+    const id = message.turnId ?? message.streamTurnId;
+    if (turn !== undefined && id !== turn) break;
+    turn ??= id;
+    found =
+      message.toolCalls.find(
+        (tool) => tool.isError && tool.output !== undefined && READ_ONLY.test(tool.output),
+      ) ?? found;
+    if (id === undefined) break;
+  }
+  return found;
+}

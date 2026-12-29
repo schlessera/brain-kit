@@ -113,6 +113,12 @@ export interface ComposerProps {
   providerDetail?: string;
   /** Accessible explanation when the requested detail is unsupported. */
   providerDetailExplanation?: string;
+  /**
+   * A lasting fact about this chat, after the model in the same chip and in its
+   * accessible name: "changes code" (#4296). It wraps under the model name
+   * where the row is narrow, and is never cut.
+   */
+  providerSuffix?: string;
   providerExpanded?: boolean;
   providerControls?: string;
   /** Makes the provider chip a picker trigger (`aria-haspopup="dialog"`). */
@@ -355,6 +361,7 @@ const ComposerHintRow = memo(function ComposerHintRow({
   provider,
   providerDetail,
   providerDetailExplanation,
+  providerSuffix,
   providerControls,
   providerExpanded,
   onProvider,
@@ -367,6 +374,7 @@ const ComposerHintRow = memo(function ComposerHintRow({
   provider: string | undefined;
   providerDetail: string | undefined;
   providerDetailExplanation: string | undefined;
+  providerSuffix: string | undefined;
   providerControls: string | undefined;
   providerExpanded: boolean | undefined;
   onProvider: (() => void) | undefined;
@@ -383,6 +391,7 @@ const ComposerHintRow = memo(function ComposerHintRow({
           : undefined
       }
       data-composer-hint=""
+      data-suffixed={provider && providerSuffix ? "" : undefined}
       style={HINT_ROW_STYLE}
     >
       {provider ? (
@@ -391,7 +400,7 @@ const ComposerHintRow = memo(function ComposerHintRow({
             {
               flex: "0 1 auto",
               minWidth: 0,
-              ...ONE_LINE_STYLE,
+              ...(providerSuffix ? null : ONE_LINE_STYLE),
               border: `1px solid ${color.edge}`,
               borderRadius: 5,
               padding: "2px 6px",
@@ -402,11 +411,15 @@ const ComposerHintRow = memo(function ComposerHintRow({
               "--hv-fg": color.ink,
             } as CSSProperties
           }
-          className={onProvider ? "bk-control" : undefined}
+          className={
+            [onProvider ? "bk-control" : "", providerSuffix ? "bk-model-suffixed" : ""]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           role={onProvider ? "button" : undefined}
           aria-label={
             onProvider
-              ? `Model — ${provider}${providerDetail ? ` · effort ${providerDetail} for the next message${providerDetailExplanation ? ` (${providerDetailExplanation})` : ""}` : ""}`
+              ? `Model — ${provider}${providerDetail ? ` · effort ${providerDetail} for the next message${providerDetailExplanation ? ` (${providerDetailExplanation})` : ""}` : ""}${providerSuffix ? ` · ${providerSuffix}` : ""}`
               : undefined
           }
           aria-haspopup={onProvider ? (providerControls ? "dialog" : "listbox") : undefined}
@@ -417,10 +430,29 @@ const ComposerHintRow = memo(function ComposerHintRow({
           onClick={onProvider}
           onKeyDown={onProvider ? pressable(() => onProvider?.()) : undefined}
         >
-          {provider}
-          {providerDetail ? (
-            <span style={{ color: accent.amber.ink }}> · {providerDetail}</span>
-          ) : null}
+          {providerSuffix ? (
+            // Laid out by `.bk-model-suffixed`: the model gives way first,
+            // and a narrow row puts the suffix under it whatever else the
+            // row holds, so a reason that arrives never moves the field.
+            <>
+              <span style={{ ...ONE_LINE_STYLE, minWidth: 0 }}>
+                {provider}
+                {providerDetail ? (
+                  <span style={{ color: accent.amber.ink }}> · {providerDetail}</span>
+                ) : null}
+              </span>
+              <span data-model-suffix="" style={{ whiteSpace: "nowrap", color: color.ink }}>
+                · {providerSuffix}
+              </span>
+            </>
+          ) : (
+            <>
+              {provider}
+              {providerDetail ? (
+                <span style={{ color: accent.amber.ink }}> · {providerDetail}</span>
+              ) : null}
+            </>
+          )}
         </span>
       ) : null}
       {hint ? (
@@ -669,6 +701,7 @@ export function Composer(p: ComposerProps) {
           provider={p.provider}
           providerDetail={p.providerDetail}
           providerDetailExplanation={p.providerDetailExplanation}
+          providerSuffix={p.providerSuffix}
           providerControls={p.providerControls}
           providerExpanded={p.providerExpanded}
           onProvider={p.onProvider}

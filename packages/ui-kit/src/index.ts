@@ -378,9 +378,12 @@ export {
 export { ModelPicker, type ModelPickerProps } from "./chrome/ModelPicker.js";
 export {
   ChatProfileGroup,
+  type ChatCodeFacts,
+  type ChatCodeMode,
   type ChatProfileFacts,
   type ChatProfileGroupProps,
 } from "./chrome/ChatProfileGroup.js";
+export { ReadOnlyNotice, type ReadOnlyNoticeProps } from "./chrome/ReadOnlyNotice.js";
 export {
   PolicyDisc,
   chatPolicyName,

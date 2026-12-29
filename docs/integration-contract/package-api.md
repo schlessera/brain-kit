@@ -8798,6 +8798,16 @@ policy indicator ([D59](../decisions/design-kit/components-and-interactions.md#2
   `ChatProfileFacts`, the This chat radio group and Limits disclosure that
   `ModelPicker` draws for `chat`. `ModelPickerProps.chat?` is now typed as
   `ChatProfileFacts`, the same shape, and its DOM is unchanged.
+  `ChatProfileFacts.code?` (`ChatCodeFacts`: `mode` of `ChatCodeMode` `read`
+  or `change`, or `null` while unknown, `runningMode?`, `disabledReason?`,
+  `saving?`, `error?`, `onMode?`) adds the Repositories in this chat radio
+  group (`input[data-code-mode]`); omitted, nothing is drawn (#4296).
+- `ReadOnlyNotice` (`ReadOnlyNoticeProps`: `state` `offered` or `allowed`,
+  `reason?`, `saving?`, `error?`, `onAllow?`, `onSettings?`, `noticeRef?`),
+  the notice under a tool that failed as read-only (#4296).
+- `ComposerProps.providerSuffix?`: a lasting fact about the chat in the model
+  chip's text and accessible name. It is never cut, and a row narrower than
+  420px puts it under the model name (#4296).
 
 `DiscButtonProps` gains optional `tone: "amber"`, `anchor: "start"`, `badge?`,
 `pip?`, `ring?` (`pending` or `dashed`), `expanded?`, `controls?` and

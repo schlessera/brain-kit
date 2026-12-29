@@ -1,7 +1,14 @@
 import { noteTurnSend } from "../../ws-client/turn-clock.js";
 import { useStore } from "zustand";
 import { ConversationField } from "../voice/conversation-field.js";
-import { Button, Callout, InlineToast, photoCount, VoiceNotice } from "@schlessera/brain-ui-kit";
+import {
+  Button,
+  Callout,
+  type ChatCodeFacts,
+  InlineToast,
+  photoCount,
+  VoiceNotice,
+} from "@schlessera/brain-ui-kit";
 import { lostNote } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import {
@@ -191,6 +198,7 @@ import { HANDOFF_ENTRY_LABEL, useHandoffEntry } from "../../hooks/use-handoff-en
 import { DraftIndicator } from "./draft-indicator.js";
 import { focusOldestSnapshot } from "./outgoing-snapshots.js";
 import { WorkerHostNotice } from "./worker-host-notice.js";
+import { useCodeChanges, withCodeChanges } from "../../hooks/use-code-changes.js";
 import { useSessionProfile } from "../../hooks/use-session-profile.js";
 import { useChatProfileSlot } from "./chat-policy-state.js";
 import { useLocalWorkStatus, useWorkRestore } from "../../hooks/use-local-work.js";
@@ -653,7 +661,7 @@ export const Composer = memo(function Composer({
   }, [wsStatus, trackUploads, fileQueue]);
   const profilesSupported = useConnectionStore((s) => s.sessionProfiles);
   const profileEpoch = useConnectionStore((s) => s.profileEpoch);
-  const sessionProfile = useSessionProfile(
+  const profileFacts = useSessionProfile(
     sessionId,
     draftId,
     wsStatus === "connected",
@@ -661,6 +669,20 @@ export const Composer = memo(function Composer({
     profilesSupported,
     profileEpoch,
   );
+  // Whether this chat may change repositories (#4296): saved apart from the
+  // profile, and fixed under the same conditions.
+  const codeChanges = useCodeChanges(
+    sessionId,
+    draftId,
+    wsStatus === "connected",
+    profilesSupported,
+    profileEpoch,
+    // Without profile facts the host is only not known to forbid it.
+    profileFacts.chat.profile === null && wsStatus === "connected"
+      ? undefined
+      : profileFacts.chat.disabledReason,
+  );
+  const sessionProfile = withCodeChanges(profileFacts, codeChanges);
   // The chat policy panel draws these facts (D59 P5) from this one instance:
   // no second read and no second save path.
   const profileSlot = useChatProfileSlot();
@@ -675,7 +697,9 @@ export const Composer = memo(function Composer({
       lastPublishFn.current = publishProfile;
       return;
     }
-    const { onProfile: _onProfile, ...facts } = sessionProfile.chat;
+    const { onProfile: _onProfile, code, ...rest } = sessionProfile.chat;
+    const { onMode: _onMode, ...codeFacts } = code ?? {};
+    const facts = { ...rest, ...(code ? { code: codeFacts as ChatCodeFacts } : {}) };
     if (
       lastPublishFn.current === publishProfile &&
       lastPublishedFacts.current !== null &&
@@ -689,6 +713,14 @@ export const Composer = memo(function Composer({
       chat: {
         ...facts,
         onProfile: (preference) => profileActions.current.chat.onProfile?.(preference),
+        ...(facts.code
+          ? {
+              code: {
+                ...facts.code,
+                onMode: (mode) => profileActions.current.chat.code?.onMode?.(mode),
+              },
+            }
+          : {}),
       },
       refresh: () => profileActions.current.refresh(),
     });
@@ -1963,7 +1995,9 @@ export const Composer = memo(function Composer({
               !sessionProfile.awaitingDraftFacts
                 ? `${outgoingFull.limit} messages waiting · your text stays here`
                 : wsStatus === "connected" && sessionProfile.saving
-                  ? "saving this chat profile · your draft is kept"
+                  ? profileFacts.saving
+                    ? "saving this chat profile · your draft is kept"
+                    : "saving repository access · your draft is kept"
                   : wsStatus === "connected" && sessionProfile.awaitingDraftFacts
                     ? "waiting for this chat profile · open chat policy to retry"
                     : wsStatus === "connected" && restorePhase !== null
@@ -2077,6 +2111,7 @@ export const Composer = memo(function Composer({
                     defaultEffort: displayProvider?.thinkingLevel,
                     effortLevels,
                     selectedEffort,
+                    suffix: codeChanges.code?.mode === "change" ? "changes code" : undefined,
                     effortExplanation:
                       selectedEffort &&
                       effort.requested &&

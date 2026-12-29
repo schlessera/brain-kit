@@ -29,6 +29,7 @@ import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { ZoomableImage } from "../images/zoomable-image.js";
 import { AttachmentCount, ThinkingBlock, TurnHeader, UserTurn } from "./transcript-turn.js";
+import { ReadOnlyOffer } from "./read-only-offer.js";
 import { TurnNotice } from "./turn-notice.js";
 import { TurnJournal } from "./turn-journal.js";
 import { clockTime } from "../../lib/format-time.js";
@@ -152,6 +153,8 @@ export interface MessageBubbleProps {
   ) => void;
   closing?: boolean;
   latestTurn?: boolean;
+  /** The latest turn's first tool that failed as read-only: the offer goes under it (#4296). */
+  refusedWrite?: ToolCall;
   skipEntrance?: boolean;
   /** Optional hoisted chat-level session id to skip redundant per-row store hooks. */
   sessionId?: string | null;
@@ -174,6 +177,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
   closing = false,
   latestTurn = closing,
   revealStep,
+  refusedWrite,
   skipEntrance = false,
   anchor,
   journalVisible = true,
@@ -274,6 +278,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
       ) : (
         <AssistantContent
           revealStep={revealStep}
+          refusedWrite={refusedWrite}
           message={message}
           arrival={arrival}
           onToolApproval={onToolApproval}
@@ -477,6 +482,7 @@ function blocksFor(message: ChatMessage, textIndex: number, source = message.blo
 
 function AssistantContent({
   revealStep,
+  refusedWrite,
   message,
   arrival,
   onToolApproval,
@@ -515,6 +521,7 @@ function AssistantContent({
   latestTurn: boolean;
   slots: ChatSlots;
   revealStep?: ToolCall;
+  refusedWrite?: ToolCall;
 }) {
   const { BlockCard, DeliveredExchange, StatsAnswer } = slots;
   const semanticMessage = arrival?.source ?? message;
@@ -589,7 +596,7 @@ function AssistantContent({
                 return next;
               });
             const collapsed = !group.keys.some((key) => expandedTools.has(key));
-            return group.keys.map((key, toolIndex) => (
+            const steps = group.keys.map((key, toolIndex) => (
               <ToolCallTimelineCellView
                 key={key}
                 toolCalls={group.toolCalls}
@@ -603,6 +610,9 @@ function AssistantContent({
                 slots={slots}
               />
             ));
+            return refusedWrite && group.toolCalls.includes(refusedWrite)
+              ? [...steps, <ReadOnlyOffer key={`read-only:${refusedWrite.id}`} />]
+              : steps;
           }
           case "block":
             return (

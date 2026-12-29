@@ -21,7 +21,13 @@ import {
 
 export interface ChatPolicySheetProps extends ChatPolicyControlProps {
   factsResult: ChatPolicyFactsResult;
-  navigation: { request: string; scope: string; targetKey: string } | null;
+  navigation: {
+    request: string;
+    scope: string;
+    targetKey: string;
+    /** Opened for the chat's own settings: its Limits view, on the repositories' choice. */
+    limits?: boolean;
+  } | null;
   panelId: string;
   profile: ChatProfileSlot | null;
   disc: RefObject<HTMLButtonElement | null>;
@@ -62,6 +68,8 @@ export function ChatPolicyDisc({
       scope,
       targetKey:
         navigation?.request !== request && (targetScope ?? scope) === scope ? requested : "",
+      // A chat switch with the panel open is not that request again.
+      limits: navigation?.request !== request && p.controller.limits,
     });
   const [everOpened, setEverOpened] = useState(open);
   const [loadFailed, setLoadFailed] = useState(false);

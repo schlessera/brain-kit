@@ -50,6 +50,7 @@ import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { UnconfirmedSends } from "./unconfirmed-sends.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
+import { latestRefusedWrite } from "../../lib/refused-write.js";
 import { MessageBubbleView } from "./message-bubble-view.js";
 import { ChatSlotsProvider } from "./chat-slots.js";
 import { LAZY_CHAT_SLOTS, preloadToolCallEntry } from "./chat-slots-lazy.js";
@@ -1707,6 +1708,7 @@ export function ChatPage() {
       (activeChat(s).googleReadAnswers?.length ?? 0) > 0 ||
       (activeChat(s).calendarReceipts?.length ?? 0) > 0,
   );
+  const refusedWrite = useMemo(() => latestRefusedWrite(messages), [messages]);
   const closeSessionPanel = useCallback(() => setSessionPanelOpen(false), [setSessionPanelOpen]);
   const focusComposerEnd = useCallback(() => {
     composerRef.current?.focusEnd();
@@ -2030,6 +2032,11 @@ export function ChatPage() {
                                   revealStep={
                                     inputTarget?.step && msg.toolCalls.includes(inputTarget.step)
                                       ? inputTarget.step
+                                      : undefined
+                                  }
+                                  refusedWrite={
+                                    refusedWrite && msg.toolCalls.includes(refusedWrite)
+                                      ? refusedWrite
                                       : undefined
                                   }
                                   message={msg}

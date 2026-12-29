@@ -67,6 +67,8 @@ interface ComposerProvider {
   defaultEffort?: ThinkingLevel;
   effortLevels?: ThinkingLevel[];
   selectedEffort?: ThinkingLevel;
+  /** A lasting fact about this chat, in the model chip: "changes code" (#4296). */
+  suffix?: string;
   effortExplanation?: string;
   /** Under a locked model: continue on another backend (#61). */
   lockedAction?: { label: string; detail?: string; why?: string; onSelect: () => void };
@@ -514,6 +516,7 @@ export const ComposerView = memo(function ComposerView({
             provider={p.provider?.label}
             providerDetail={p.provider?.selectedEffort}
             providerDetailExplanation={p.provider?.effortExplanation}
+            providerSuffix={p.provider?.suffix}
             providerExpanded={p.provider?.menuOpen}
             providerControls={pickerId}
             onProvider={
@@ -546,6 +549,7 @@ export const ComposerView = memo(function ComposerView({
             provider={p.provider?.label}
             providerDetail={p.provider?.selectedEffort}
             providerDetailExplanation={p.provider?.effortExplanation}
+            providerSuffix={p.provider?.suffix}
             providerExpanded={p.provider?.menuOpen}
             providerControls={pickerId}
             onProvider={
