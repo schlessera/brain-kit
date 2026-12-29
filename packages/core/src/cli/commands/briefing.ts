@@ -299,7 +299,7 @@ export async function generateBriefing(
     }
 
     // 6. Silently modified (file changed but frontmatter `updated` not bumped).
-    // Mtimes baselined via `brain accept-mtime` are exempt.
+    // Content acknowledged via `brain accept-mtime` is exempt.
     const silentMods = silentEdits(db, { limit: 10 });
     if (silentMods.length > 0) {
       lines.push("\n## Silently Modified\n");

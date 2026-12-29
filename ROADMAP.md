@@ -69,8 +69,10 @@ These decisions are settled. Reopening one needs a reason that did not exist
 when it was made — not a preference.
 
 1. **Markdown is the source of truth; the index is disposable.** `brain index
-   --force` regenerates everything. This is also the upgrade story: there is no
-   such thing as a data migration for derived state.
+   --force` regenerates all derived state, including on upgrade. Only
+   [mechanical-edit acknowledgements](docs/decisions/mechanical-edit-checkpoints.md)
+   and their revocations recover through the last committed sync checkpoint.
+   Erasing the database can lose later operations.
 2. **A seam only where a second implementation is plausible within a year.**
    Seams exist for embeddings, completions, rerankers, agent runners, agent backends,
    speech, tool renderers, skill emitters and compute providers. Everywhere else, concrete code

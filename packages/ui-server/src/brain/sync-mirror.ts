@@ -252,9 +252,49 @@ export interface IncomingPolicyChange {
 /** Larger than the policy writer's 1 MiB bound, so an oversize policy is refused there, by name. */
 const INCOMING_POLICY_READ_BOUND = 1024 * 1024 + 1;
 
+const CONTENT_SYNCED = /^Content synced; only acknowledgements were withheld$/m;
+
+/** Whether a failed local workflow withheld only acknowledgements. Its content
+ * is complete, so it is published as after a success, and the sync still fails. */
+function contentSynced(local: ExecutionResult): boolean {
+  try {
+    const result = JSON.parse(local.stdout);
+    return (result?.run ?? result)?.checkpoint?.contentSynced === true;
+  } catch {
+    return CONTENT_SYNCED.test(local.stdout);
+  }
+}
+
+/** The worker pushes to a disposable mirror. Only publication of its
+ * outputs proves a local commit, and only outward transport proves remote
+ * durability. Keep the text report in step with the machine envelope. */
+function unpublishedCheckpoint(
+  local: ExecutionResult,
+  boundary: "none" | "local",
+): ExecutionResult {
+  const report = (text: string) =>
+    text
+      .replace(
+        /^(Mechanical-edit checkpoint: )(remote|local)(?= \(\d+ operations\))/gm,
+        `$1${boundary}`,
+      )
+      .replace(CONTENT_SYNCED, "Content was not published");
+  try {
+    const result = JSON.parse(local.stdout);
+    const run = result?.run ?? result;
+    if (!run?.checkpoint) return local;
+    delete run.checkpoint.contentSynced;
+    if (run.checkpoint.boundary !== "none") run.checkpoint.boundary = boundary;
+    if (typeof run.report === "string") run.report = report(run.report);
+    return { ...local, stdout: JSON.stringify(result) };
+  } catch {
+    return { ...local, stdout: report(local.stdout) };
+  }
+}
+
 /** A sync whose local workflow ran but whose output was refused: mark a JSON result failed too. */
 function refusedSync(local: ExecutionResult, reason: string): ExecutionResult {
-  let stdout = local.stdout;
+  let stdout = unpublishedCheckpoint(local, "none").stdout;
   try {
     const result = JSON.parse(stdout);
     if (result && typeof result === "object" && result.run && typeof result.run === "object") {
@@ -383,14 +423,16 @@ async function runLocalSync(
       output: outputs.output,
       ...(git ? { git } : {}),
     });
-    if (!result.killed) {
-      try {
-        await outputs.publish();
-      } catch (error) {
-        if (!(error instanceof ProtectedMaintenanceOutputError) || result.exitCode !== 0)
-          throw error;
-        return await protectedRefusal(result, error, { onPolicyChange, upstream, verify });
-      }
+    if (result.killed) return { ...unpublishedCheckpoint(result, "none"), exitCode: 1 };
+    try {
+      await outputs.publish();
+    } catch (error) {
+      if (
+        !(error instanceof ProtectedMaintenanceOutputError) ||
+        (result.exitCode !== 0 && !contentSynced(result))
+      )
+        throw error;
+      return await protectedRefusal(result, error, { onPolicyChange, upstream, verify });
     }
     return result;
   } finally {
@@ -482,14 +524,16 @@ async function executeMirrorSync(
   let last: ExecutionResult = { stdout: "", stderr: "", exitCode: 1 };
   for (let attempt = 0; attempt < 3; attempt++) {
     const integrity = await transport(["fsck", "--full", "--strict"]);
-    if (integrity.exitCode !== 0) return { ...integrity, exitCode: 1 };
+    if (integrity.killed || integrity.exitCode !== 0)
+      return attempt ? transportFailure(last, integrity) : { ...integrity, exitCode: 1 };
     const fetched = await transport([
       "fetch",
       "--no-tags",
       "$REMOTE",
       "+refs/heads/main:refs/heads/main",
     ]);
-    if (fetched.exitCode !== 0) return { ...fetched, exitCode: 1 };
+    if (fetched.killed || fetched.exitCode !== 0)
+      return attempt ? transportFailure(last, fetched) : { ...fetched, exitCode: 1 };
     // Entire config/commit/pull/merge/judgment/index flow stays in a worker
     // with no credential. Only objects and refs are writable in the mirror;
     // config, HEAD, hooks and the directory itself remain read-only.
@@ -539,13 +583,19 @@ async function executeMirrorSync(
       input.log,
       input.unreadableSubtrees,
     );
-    if (last.exitCode !== 0) return last;
+    if (last.exitCode !== 0 && !contentSynced(last)) {
+      // A conflict can stop before any mirror push. If its tip is still
+      // the fetched main, the worker's remote receipt applies upstream.
+      return upstream && mirrorHead(mirror) === upstream
+        ? last
+        : unpublishedCheckpoint(last, "local");
+    }
     // Maintenance awaits both monitor exit and namespace-owned output EOF.
     // A child may leave files during teardown: validate them before a key.
     const checked = await transport(["fsck", "--full", "--strict"]);
-    if (checked.exitCode !== 0) return transportFailure(last, checked);
+    if (checked.killed || checked.exitCode !== 0) return transportFailure(last, checked);
     const pushed = await transport(["push", "$REMOTE", "refs/heads/main:refs/heads/main"]);
-    if (pushed.exitCode === 0) return last;
+    if (!pushed.killed && pushed.exitCode === 0) return last;
     last = transportFailure(last, pushed);
     // Only a non-fast-forward race warrants another deterministic re-pull.
     if (!/\[rejected\].*(?:fetch first|non-fast-forward)/.test(pushed.stderr)) return last;
@@ -576,7 +626,7 @@ function mirrorHead(mirror: string): string | null {
 /** A local mirror push is not a successful external push; keep hosted status and exit evidence consistent. */
 function transportFailure(local: ExecutionResult, failed: ExecutionResult): ExecutionResult {
   const reason = `host Git transport failed: ${failed.stderr.trim() || failed.stdout.trim() || `exit ${failed.exitCode}`}`;
-  let stdout = local.stdout;
+  let stdout = unpublishedCheckpoint(local, "local").stdout;
   try {
     const result = JSON.parse(stdout);
     if (result && typeof result === "object" && result.run && typeof result.run === "object") {
