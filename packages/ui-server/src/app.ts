@@ -325,7 +325,7 @@ import { createScratchPins } from "./cron/scratch-pins.js";
 import { startScratchPrune } from "./cron/scratch-prune.js";
 import { WsHost } from "./ws/host.js";
 import { handoffInherits } from "./ws/handoff-links.js";
-import { createWsUpgrade, websocket } from "./ws/connection.js";
+import { answerQueueKey, createWsUpgrade, websocket } from "./ws/connection.js";
 import { createSessionCatalog } from "./ws/session-catalog.js";
 import { createJevClient, createTurnClassifier } from "./classification/index.js";
 import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
@@ -2463,7 +2463,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // supplies its own frame-ancestors directive. The one exception is a
     // successful interactive HTML preview (#1084): it carries the sandboxing
     // CSP with `frame-ancestors 'self'`, so the file viewer may frame it.
-    // Compressible HTTP responses >= 1 KiB are gzip-encoded here once headers
+    // Bounded HTTP responses negotiate content coding here once headers
     // are in place so WebSocket upgrades stay bypassed and the route inventory
     // stays unchanged.
     const compress = compressMiddleware();
@@ -2578,6 +2578,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // behind it: an unauthenticated client gets 401 (password/proxy) or 403
     // (tailscale) from /api/vpn-check and shows the login / VPN screen.
     app.use("/api/*", authGuard(authMode, auth, db));
+    // Bind concurrent boot reads to the login named by server_hello. This
+    // opaque comparison is never an account partition or an authorization.
+    for (const path of ["/api/vpn-check", "/api/sessions"])
+      app.use(path, async (c, next) => {
+        const principal = c.get("principal");
+        const startup = c.req.header("X-Brain-Startup") === "1";
+        // A later list refresh names its login too, and stays revalidatable.
+        const refresh = path === "/api/sessions" && c.req.header("X-Brain-Login") === "1";
+        if (principal && c.req.method === "GET" && (startup || refresh)) {
+          if (startup) c.header("Cache-Control", "private, no-store");
+          c.header("X-Brain-Principal", answerQueueKey(principal.id));
+        }
+        await next();
+      });
     // The account partition key rides on the probe every client already makes
     // before it mounts anything (#1014): an agent principal gets none.
     app.get("/api/vpn-check", (c) => {

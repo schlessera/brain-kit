@@ -87,9 +87,15 @@ Object.assign(window, {
         const shell = node.classList.contains("py-4") ? node : node.querySelector<HTMLElement>(":scope > .py-4");
         return shell ? [shell] : [];
       });
-      for (const [i, node] of rows.entries()) {
+      for (const node of rows) {
         const box = node.getBoundingClientRect();
-        if (box.bottom > top) return { anchor: String(i), offset: box.top - top, scrollTop: el.scrollTop };
+        if (box.bottom <= top) continue;
+        // The restored window can start mid-history. Read the fixture's own
+        // numbered prose so the measurement stays independent of DOM anchors.
+        const match = /(Question|Answer) (\d+)[.:]/.exec(node.textContent ?? "");
+        if (!match) throw new Error("Missing numbered transcript row");
+        const ordinal = 2 * (Number(match[2]) - 1) + Number(match[1] === "Answer");
+        return { anchor: String(ordinal), offset: box.top - top, scrollTop: el.scrollTop };
       }
       return null;
     },

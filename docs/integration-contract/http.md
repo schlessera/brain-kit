@@ -22,6 +22,10 @@ to real app mounting checks and named behavior tests. Its inventory also
 accounts for internal routes, conditional static serving, HEAD dispatch and
 configured CORS preflight without promoting internal payloads to guarantees.
 
+For bounded GET reads, see [response negotiation and conditional requests](../http-api.md#response-negotiation-and-conditional-requests)
+for the optional `Accept-Encoding` and `If-None-Match` inputs, weak validators,
+and the bodyless 304 and 406 responses.
+
 The detailed stats promises below remain binding. The specification records remaining gaps; a gap does not revoke a guarantee.
 Login, passkey registration/rename and capture refuse malformed/non-object JSON with JSON 400 errors.
 Capture validates content/type/title/tags before CLI dispatch; valid object defaults and pre-handler authentication/owner checks remain binding.
@@ -1768,6 +1772,27 @@ database has its own random seed) and between brain roots. It is a partition
 name, not a credential: holding it grants nothing on the host. A client must
 not parse it, and must not use `server_hello.principalKey` in its place,
 because that one changes at every sign-in.
+
+The same-origin client can opt in to a login comparison on
+authenticated GETs of `/api/vpn-check` and `/api/sessions` with
+`X-Brain-Startup: 1`. These responses carry `Cache-Control: private, no-store`
+and `X-Brain-Principal`, the opaque login key from `server_hello`. It grants
+no access. The client matches each pending read and socket against the probe
+in the same root and authentication epoch. Only the probe's `accountKey`
+can open the partition. Hosts without login evidence on the probe keep
+ordinary startup. After a probe establishes a login, the session list checks
+it again for each refresh and retained page with `X-Brain-Login: 1`. That
+opt-in applies to `/api/sessions` only. It adds the same `X-Brain-Principal`
+but keeps the list's `private, no-cache` revalidation, and the weak validator
+then covers the login too, so a 304 never confirms a list stored for another
+login. The check applies to every such read, including a refresh queued
+behind an earlier read. An answer that names another login, or a complete
+answer that names none, locks that login. A 2xx answer whose body cannot be
+read as that route's JSON, and which names no other login, neither locks the
+login nor confirms it: the client keeps its last state and asks again. A probe
+that fails or is refused with 403 names no other account, so it does not end
+the login either. List reads and socket frames continue and still prove it. The
+response bodies are unchanged.
 
 | Auth mode | Who gets a key | Same key across sign-out and sign-in |
 | --- | --- | --- |
