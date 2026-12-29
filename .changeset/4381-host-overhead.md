@@ -1,5 +1,5 @@
 ---
-"@schlessera/brain-ui-backend-claude": minor
+"@schlessera/brain-backend-claude": minor
 "@schlessera/brain": minor
 ---
 

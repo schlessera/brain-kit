@@ -1,5 +1,5 @@
 ---
-"@schlessera/brain-ui-backend-claude": patch
+"@schlessera/brain-backend-claude": patch
 "@schlessera/brain-ui-sdk": minor
 ---
 
