@@ -40,8 +40,11 @@ export interface DispatchContext {
   buffer: () => SessionChat | null | undefined;
   enqueueDelta: DeltaBuffer["enqueue"];
   ensureActivitySubscription: (sessionId: string | null | undefined) => void;
-  /** (Re-)subscribe one durable view; a repeat yields a fresh snapshot. */
-  subscribeInbox: (view: InboxView) => void;
+  /**
+   * (Re-)subscribe one durable view. A repeat brings it up to date, and
+   * `fresh` asks for a whole snapshot whatever is held.
+   */
+  subscribeInbox: (view: InboxView, fresh?: boolean) => void;
   requestBrowserLocation: (msg: Extract<ServerMessage, { type: "location_request" }>) => void;
   resyncIfNeeded: (sessionId: string | null) => void;
   /**
@@ -54,6 +57,8 @@ export interface DispatchContext {
   retryReceipt: (msg: Extract<ServerMessage, { type: "retry_receipt" }>) => void;
   /** The host's receipt for a queued answer (D52 §2). */
   answerReceipt: (msg: Extract<ServerMessage, { type: "ask_answer_receipt" }>) => void;
+  /** What the save of a combined send came to (#6281). */
+  draftSaved: (msg: Extract<ServerMessage, { type: "draft_save_receipt" }>) => void;
   /** A session's pending follow-ups, as the host holds them (#1002). */
   queueReport: (msg: Extract<ServerMessage, { type: "session_queue" }>) => void;
   /** The host's answers to an open edit of one (#6571). */

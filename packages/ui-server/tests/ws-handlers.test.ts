@@ -35,6 +35,7 @@ import {
   handleConversationStop,
 } from "../src/ws/handlers/conversation";
 import { handleDialogueRead } from "../src/ws/handlers/dialogue-read";
+import { handleDraftSaveAndSend } from "../src/ws/handlers/draft-send";
 import {
   handleHandoffPrepare,
   handleHandoffPrepareCancel,
@@ -894,6 +895,107 @@ describe("session_resume", () => {
     await handleSessionResume(h.ctx, frame({ type: "session_resume", sessionId: "s1" }));
     expect(h.sent).toMatchObject([{ type: "error", code: "SESSION_LOAD_ERROR", sessionId: "s1" }]);
     expect(h.calls).toEqual(["resume:error", "failed:SESSION_LOAD_ERROR"]);
+  });
+
+  for (const [read, more, status] of [
+    ["resume", {}, true],
+    ["opening page", { pageId: "voyage", limit: 100 }, true],
+    ["older page", { pageId: "voyage", limit: 100, beforeIndex: 200 }, false],
+  ] as const)
+    test(`a failed ${read} ${status ? "still names" : "says nothing of"} the running turn`, async () => {
+      const h = harness(
+        {
+          catalog: {
+            hasSession: () => true,
+            sessionOwnedBy: () => true,
+            getStoredBackendId: () => null,
+            getStoredProviderId: () => null,
+          },
+          registry: { getBackendForSession: () => ({}) },
+          publishHistory: async () => {
+            throw new Error("disk");
+          },
+        },
+        { capabilities: { historyPaging: true } },
+      );
+      h.coordinator.registerTurn(turn());
+      await handleSessionResume(h.ctx, frame({ type: "session_resume", sessionId: "s1", ...more }));
+      const sent = h.sent.filter((f) => f.type !== "session_info");
+      expect(sent).toMatchObject([
+        { type: "error", code: "SESSION_LOAD_ERROR", sessionId: "s1" },
+        ...(status ? [{ type: "status", status: "thinking", turnId: "t1" }] : []),
+      ]);
+    });
+});
+
+describe("draft_save_and_send", () => {
+  const command = () =>
+    frame({
+      type: "draft_save_and_send",
+      draftId: "draft-ithaca",
+      ifMatch: 0,
+      idempotencyKey: "send-1",
+      save: {
+        sessionId: null,
+        text: "",
+        attachmentIds: [],
+        snapshots: [
+          { snapshotId: "s-1", requestId: "r-1", text: "Sail", fileIds: [], state: "dispatched" },
+        ],
+      },
+      // Any answer of the chat path shows that the message went there.
+      message: { type: "chat_message", text: "Sail", requestId: "r-1", shareId: "sh1" },
+    });
+  const saved = { saved: { revision: 1, updatedAt: 1 }, repeated: false };
+
+  test("a login revoked while its save is written gets no turn", async () => {
+    for (const valid of [true, false]) {
+      const authorization = { ...testAuthorization() };
+      const h = harness(
+        {
+          drafts: {
+            async saveForSend() {
+              await Promise.resolve();
+              Object.defineProperty(authorization, "valid", { value: valid });
+              return saved;
+            },
+          },
+        },
+        { authorization: authorization as never },
+      );
+      await handleDraftSaveAndSend(h.ctx, command());
+      expect(
+        h.sent.map((f) => f.type),
+        `valid=${valid}`,
+      ).toEqual(valid ? ["draft_save_receipt", "error"] : ["draft_save_receipt"]);
+    }
+  });
+
+  test("a fault of the host answers 500, sends nothing and logs no draft text", async () => {
+    const h = harness({
+      drafts: {
+        async saveForSend() {
+          throw new Error("disk said: Sail");
+        },
+      },
+    });
+    await handleDraftSaveAndSend(h.ctx, command());
+    expect(h.sent).toEqual([
+      {
+        type: "draft_save_receipt",
+        draftId: "draft-ithaca",
+        requestId: "r-1",
+        status: 500,
+        error: { error: "INTERNAL_ERROR" },
+      },
+    ]);
+    expect(h.calls).toEqual(["log:draft save of a combined send failed"]);
+  });
+
+  test("a host without drafts refuses it", async () => {
+    const h = harness({ drafts: null });
+    await handleDraftSaveAndSend(h.ctx, command());
+    expect(h.sent).toMatchObject([{ status: 400, error: { error: "DRAFT_INVALID" } }]);
   });
 });
 

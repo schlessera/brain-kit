@@ -1231,7 +1231,9 @@ credential/IP policy, then connection capacity, then upgrade. Rejected origin:
 `WebSocket connection limit reached`; authenticated non-upgrade: 400
 `{ error:"WebSocket upgrade required" }`. A successful upgrade changes the
 transport; wire negotiation, frames and close behavior are governed by that
-existing contract, not by a JSON HTTP success envelope. There is no bearer-token
+existing contract, not by a JSON HTTP success envelope. The optional
+`explicitResume=1` query flag leaves out one unasked history
+([requests in the hello](integration-contract/wire.md#requests-in-the-hello-additive-0470-6278)). There is no bearer-token
 query parameter or new HTTP version negotiation in this inventory.
 
 ## Recorded gaps
