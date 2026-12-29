@@ -1520,6 +1520,84 @@ describe.each([
     },
   );
 
+  test("when the first message, never confirmed, is sent again: one starts the chat, the other follows", async () => {
+    const { host, page, id } = await held();
+    await reconnect(page);
+    stored(host, page, id);
+    await until(() => host.snapshotsOf(id).some((s) => s.fileIds.length === 1), "the file saved");
+    expect(page.ui.connection.drafts.resendSnapshot("rA")).toBe(true);
+    // Both are due in one save, so each leaves on its own, whatever the host can do.
+    await until(() => page.socket.messages().length === 1, "one of them");
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(page.socket.messages(), "the other waits for the chat").toHaveLength(1);
+    const one = page.socket.messages()[0]!;
+    expect(one.sessionId).toBeUndefined();
+    start(host, page, one);
+    await until(() => page.socket.messages().length + page.socket.combined().length === 2, "both");
+    const two = page.socket.messages()[1] ?? (await taken(host, page, 0));
+    expect(two.sessionId).toBe(NEW);
+    expect([one.text, two.text].sort()).toEqual(["Row past the Sirens.", "With the chart."]);
+    start(host, page, two);
+    await until(() => draftSnapshots(page.drafts().drafts[id]).length === 0, "nothing is left");
+    expect(host.saves.filter((s) => s.status !== 200)).toEqual([]);
+  });
+
+  test("starts the chat itself when the first message turns out never accepted", async () => {
+    const { host, page, id } = await held();
+    await reconnect(page);
+    stored(host, page, id);
+    await until(() => host.snapshotsOf(id).some((s) => s.fileIds.length === 1), "the file saved");
+    page.socket.deliver({
+      type: "error",
+      code: "TURN_FAILED",
+      message: "Refused.",
+      requestId: "rA",
+    });
+    const only = await taken(host, page, 0);
+    expect(only.requestId).toBe("rB");
+    expect(only.sessionId).toBeUndefined();
+    expect(sends(page)).toHaveLength(1);
+  });
+
+  test("the first message of a new chat, never confirmed, sent again by itself", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    await taken(host, page, 0);
+    await reconnect(page);
+    expect(page.ui.connection.drafts.resendSnapshot("rA")).toBe(true);
+    const again = await taken(host, page, 0);
+    expect(again.sessionId).toBeUndefined();
+    expect(start(host, page, again)).toBe(NEW);
+    expect(page.ui.stores.chat.getState().activeSessionId).toBe(NEW);
+    expect(
+      page.ui.stores.chat
+        .getState()
+        .buffers[NEW]!.messages.filter((m) => m.role === "user")
+        .map((m) => m.requestId),
+    ).toEqual([again.requestId]);
+  });
+
+  test("the message after a first one the host refused", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    await taken(host, page, 0);
+    page.socket.deliver({
+      type: "error",
+      code: "TURN_FAILED",
+      message: "Refused.",
+      requestId: "rA",
+    });
+    await until(() => page.drafts().sends.rA?.state === "refused", "refused");
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sC", requestId: "rC" }), "");
+    expect(await taken(host, page, 1)).toMatchObject({ requestId: "rC" });
+  });
+
   test("Send again of one whose answer was lost", async () => {
     const { host, page, id, first } = await held();
     start(host, page, first);

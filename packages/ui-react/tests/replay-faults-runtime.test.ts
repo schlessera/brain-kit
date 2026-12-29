@@ -687,6 +687,27 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
         expect(own(await hostDrafts())).toBeUndefined();
       }, wire);
     }, 120_000);
+
+    test("the first message of a new chat never arrived: Send again starts the chat", async () => {
+      const wire = wired();
+      await withDevice(async (a) => {
+        const text = `Note: Hail, Nestor, ${_name}`;
+        wire.onUp = (frame) =>
+          frame.type === "draft_save_and_send" || frame.type === "chat_message" ? "cut" : "pass";
+        await send(run, a.page, text);
+        await until(a.page, "!p.connected()");
+        wire.onUp = () => "pass";
+        await connected(a.page);
+        const again = a.page.getByRole("button", { name: /^Send again/ }).first();
+        await again.waitFor();
+        expect(starts(text), "nothing sent it by itself").toBe(0);
+        await press(run, again);
+        const shown = await agrees(a, await sessionOf(text));
+        expect(count(shown.rows, text)).toBe(1);
+        expect(shown).toMatchObject({ draft: "", outgoing: [], sends: [] });
+        expect(starts(text)).toBe(1);
+      }, wire);
+    }, 120_000);
   });
 
   test("all at once: a lost receipt, a stale digest, a cut history and a gap, with an approval waiting", async () => {

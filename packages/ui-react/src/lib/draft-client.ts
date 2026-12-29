@@ -867,7 +867,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           if (current()) {
             if (result.ok) saveAcknowledged(d.draftId, save, result.value);
             // Refused, so not sent: the message is due again, and the refusal says what becomes of it.
-            else if (result.status !== 0) takeBack(d.draftId, s, correlation);
+            else if (result.status !== 0) takeBack(d.draftId, s);
           }
           resolve(result);
         },
@@ -876,11 +876,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   }
 
   /** A combined send whose save was refused: its message was never sent. */
-  function takeBack(draftId: string, s: ComposerSnapshot, correlation: string | undefined) {
+  function takeBack(draftId: string, s: ComposerSnapshot) {
     const send = drafts.getState().sends[s.requestId];
-    if (send) withdraw(send);
-    if (correlation && chat.getState().pendingDraftId === correlation)
-      chat.setState({ pendingDraftId: null });
+    if (send) notSent(send);
     drafts.getState().patchSnapshot(draftId, s.snapshotId, { dispatch: "due" }, true);
     drafts.getState().abandonSend(s.requestId);
   }
@@ -1084,6 +1082,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const now = drafts.getState().drafts[draftId]!;
     for (const s of draftSnapshots(now)) {
+      // One of these may have started the chat the rest wait for (#6269).
+      if (!canDispatch(now)) return;
       if (
         s.state === "dispatched" &&
         s.dispatch === "due" &&
@@ -1169,7 +1169,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       ...(attachmentFiles.length ? { attachmentFiles } : {}),
       snapshotId: s.snapshotId,
       draftRef,
-      message,
+      message: { ...message, ...(correlation ? { draftId: correlation } : {}) },
     });
     // The transcript draws it as the composer always has: the bubble became the message.
     const previews = framePreviews(frames.attachments, attachmentFiles);
@@ -1218,7 +1218,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const sent = options.send({ ...message, ...(correlation ? { draftId: correlation } : {}) });
     if (!sent) {
       const send = drafts.getState().sends[s.requestId];
-      if (send) withdraw(send);
+      if (send) notSent(send);
       drafts.getState().sendFailed(s.requestId);
     }
   }
@@ -1378,6 +1378,16 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   function withdraw(send: DraftSend) {
     chat.getState().withdrawSend(send.sessionId, send.requestId);
     root.stores.followUp.getState().dropLocal(send.requestId);
+  }
+
+  /**
+   * A snapshot's send the host did not take: no new chat comes of it, and
+   * the messages after it do not wait for one (#6269).
+   */
+  function notSent(send: DraftSend) {
+    withdraw(send);
+    const asked = send.message.draftId;
+    if (asked && chat.getState().pendingDraftId === asked) chat.setState({ pendingDraftId: null });
   }
 
   /** The host accepted a send: its staged tracks are the message's, and a new chat's become its session's. */
@@ -1808,7 +1818,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       } else {
         drafts.getState().refused(requestId, reason);
         // Its bubble says it was not sent: the transcript does not say it twice.
-        if (send.snapshotId) withdraw(send);
+        if (send.snapshotId) notSent(send);
       }
       return true;
     },
@@ -1916,6 +1926,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       const send = store.sends[requestId];
       if (!send?.snapshotId || send.state !== "unconfirmed") return false;
       const draftId = store.sendDraftId(requestId) ?? send.draftId;
+      // The chat the lost one may have started is no longer waited for here (#6269).
+      if (send.sessionId === null && drafts.getState().drafts[draftId]?.sessionId === null)
+        openOwnNewChat(send);
       const nextRequestId = crypto.randomUUID();
       options.noteTurnSend?.(nextRequestId);
       const { draftRef: _r, attachmentRefs: _a, ...template } = send.message;
