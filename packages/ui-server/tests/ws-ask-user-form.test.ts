@@ -49,6 +49,7 @@ function formBackend(spec = SPEC, duplicate = false) {
   let settled: { result?: AskUserFormResult; error?: Error } | null = null;
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn(req) {

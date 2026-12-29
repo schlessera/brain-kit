@@ -116,6 +116,7 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "deferred-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: false,

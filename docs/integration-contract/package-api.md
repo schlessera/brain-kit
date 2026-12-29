@@ -3780,7 +3780,7 @@ through `COMPUTE_COLLECT_CONTRACT`), their names, the strict input schemas
 and the types `ComputeToolCall`, `ComputeToolResult`, `ComputeToolRefusalCode`,
 `ComputeToolName` and the three input types. The contracts join
 `BRIDGE_TOOL_CONTRACTS` after the reference tools, so
-`BRIDGE_TOOL_POSTURE.names` and `allowedTools(adapter)` end with them, and
+`BRIDGE_TOOL_POSTURE.names` and `allowedTools(prefix)` end with them, and
 `SurfaceTools` gains `computeHealth` through `computeCollect`. `/server` gains
 `handleComputeTool(name, input, bridge, toolUseId?)`, which validates the
 input and returns `{ text, isError }`, and `BackendBridge.compute?(call)`,
@@ -8947,3 +8947,42 @@ The optional `ChatMessage.fromHistory` flag marks rows reconstructed from
 native history for display ordering. It grants no turn identity. The SDK's
 `DialogueEvidence` includes the negotiated tool positions described in
 [the wire contract](wire.md).
+
+<a id="bridge-tool-naming"></a>
+
+## Bridge tool naming (breaking, #1371)
+
+A backend declares how its runtime spells the host's bridge tools, as one
+serializable prefix on its `AgentBackend`:
+`bridgeToolPrefix: string | null`. Every bridge tool's visible name is that
+prefix and the canonical name: `""` means bare names, null means the backend
+exposes no bridge tools. The registry checks it for discovered and injected
+backends alike and refuses one that is missing, is neither a string nor null,
+holds anything but letters, digits, `_` and `-` or more than 64 of them, or
+makes one tool read as another. The error names the backend and the reason.
+
+`/api/providers` carries it per backend ([wire contract](wire.md)), and the
+browser's `ToolCallView` gains optional `bridgeTool?: string | null`: the
+canonical tool a call is on the backend that ran it, null for a name that only
+looks like one, absent where the streamed name already says so. A renderer
+registered globally under a canonical name therefore draws the tool on every
+backend. `/tool-contracts` gains `HOST_BRIDGE_TOOL_NAMES`,
+`bridgeToolNameFor(visibleName, prefix)` (exact, or null) and
+`bridgeToolPrefixProblem(prefix)`. The names Claude and pi stream are unchanged.
+
+The closed adapter union is gone. There is no overload or default for the old
+calls:
+
+| Removed | Use instead |
+| --- | --- |
+| `type ToolAdapter = "claude" \| "pi"` | the backend's `bridgeToolPrefix` |
+| `visibleToolName(name, adapter)` | `visibleToolName(name, prefix)` |
+| `BRIDGE_TOOL_POSTURE.visibleName(name, adapter)` | `BRIDGE_TOOL_POSTURE.visibleName(name, prefix)` |
+| `BRIDGE_TOOL_POSTURE.allowedTools(adapter)` | `BRIDGE_TOOL_POSTURE.allowedTools(prefix)` |
+| `bridgeContractForToolName(name)`, which matched either spelling | `bridgeContractForToolName(name, prefix)` |
+| an `AgentBackend` without `bridgeToolPrefix` | declare it; it is required |
+
+Replace `"claude"` with `BRIDGE_MCP_PREFIX` and `"pi"` with `""`. Both arguments
+are strings, so a call left as `visibleToolName(name, "claude")` still compiles
+and names a tool `claudeask_user`: search for the old ids rather than relying on
+the compiler.

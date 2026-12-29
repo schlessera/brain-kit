@@ -83,6 +83,7 @@ const history = async () =>
 const sessions: ChatSession[] = [];
 const backend: AgentBackend = {
   id: "capture-scripted",
+  bridgeToolPrefix: "",
   capabilities: {
     resume: true,
     permissions: true,

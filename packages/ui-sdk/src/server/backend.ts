@@ -1355,6 +1355,13 @@ export interface FollowUpRequest {
 export interface AgentBackend {
   /** Stable identity, e.g. "pi" | "claude". Persisted per session (backend_id). */
   id: string;
+  /**
+   * The prefix this backend's model sees before each canonical bridge-tool
+   * name: `""` for bare names, null for a backend that exposes none. The host
+   * and its browser client recognize the backend's bridge tools by it alone,
+   * never by `id`; a registry refuses a backend that leaves it out.
+   */
+  bridgeToolPrefix: string | null;
   /** Selected configured interaction/capture guidance for live startup; no execution or surface prompt. */
   conversationGuidance?: readonly import("./conversation.js").ConversationGuidance[];
   capabilities: BackendCapabilities;

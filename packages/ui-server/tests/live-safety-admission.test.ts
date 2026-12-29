@@ -3507,6 +3507,7 @@ for (const seeded of [false, true])
             createBridgeContext(host, turn, {
               promptText: "Return to Ithaca",
               backendId: "claude",
+              bridgeToolPrefix: "mcp__brain-ui__",
             }),
             () => bridge,
           ),
@@ -3653,6 +3654,7 @@ for (const invalidation of ["evidence", "trust", "authority"] as const)
         createBridgeContext(host, turn, {
           promptText: "Return to Ithaca",
           backendId: "claude",
+          bridgeToolPrefix: "mcp__brain-ui__",
         }),
         () => bridge,
       ),
@@ -3869,6 +3871,7 @@ test("host policy card opened after pending recording settles records root revis
       createBridgeContext(host, turn, {
         promptText: "Return to Ithaca",
         backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
       }),
       () => bridge,
     ),
@@ -4015,6 +4018,7 @@ test("host card fails closed instead of substituting causal local revision when 
       createBridgeContext(host, turn, {
         promptText: "Return to Ithaca",
         backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
       }),
       () => bridge,
     ),

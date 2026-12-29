@@ -543,6 +543,15 @@ invalidates a known older allowance/dismissal until a fresh observation arrives;
 it is metadata, not a boolean capability or a new grant. Older clients ignore
 both optional additions. The protocol revision remains 5.
 
+Each entry of the roster's `backends` also carries `bridgeToolPrefix`
+(`string | null`, additive, #1371): what every bridge tool's streamed name
+starts with on that backend, `""` for bare names, or null for a backend without
+bridge tools. Tool names in frames and history are unchanged and keep the
+backend's own spelling; a client reads which bridge tool a call is from the
+prefix of the backend that owns the session. A host that predates the field
+omits it, and a client then recognizes the bare and `mcp__brain-ui__` names, as
+it recognizes the retired `mcp__brain_ui__` in old transcripts.
+
 ### Optional transcript pages (additive, #6706)
 
 Both hellos advertise `capabilities.historyPaging: true`. A reader opts in

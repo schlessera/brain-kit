@@ -34,6 +34,7 @@ import {
   GithubSearchCard,
 } from "../tool-cards/github-cards.js";
 import { bind } from "./bind.js";
+import { bridgeToolOf, type NamedTool } from "../../../lib/tool-names.js";
 
 /** Each contract with its result envelope as the payload `bind()` parses. */
 const READ = {
@@ -133,10 +134,10 @@ export const githubToolPack: RendererPack = {
   ],
 };
 
-/** The bare GitHub tool name behind any backend's spelling, or null. */
-function githubToolName(name: string): string | null {
-  const bare = name.replace(/^mcp__brain[-_]ui__/, "");
-  return bare === GITHUB_TOOL_NAMES.create || bare === GITHUB_TOOL_NAMES.comment ? bare : null;
+/** The canonical GitHub write tool a call is, or null. */
+function githubToolName(tool: NamedTool): string | null {
+  const name = bridgeToolOf(tool);
+  return name === GITHUB_TOOL_NAMES.create || name === GITHUB_TOOL_NAMES.comment ? name : null;
 }
 
 /**
@@ -147,7 +148,7 @@ function githubToolName(name: string): string | null {
 export function githubApproval(
   tool: Pick<ToolCallView, "name" | "input">,
 ): { target: string; allowLabel: string; denyLabel: string } | null {
-  const name = githubToolName(tool.name);
+  const name = githubToolName(tool);
   if (!name) return null;
   const input = (tool.input ?? {}) as { repository?: unknown; number?: unknown };
   const repository = typeof input.repository === "string" ? input.repository : "GitHub";

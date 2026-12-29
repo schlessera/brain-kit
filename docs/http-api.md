@@ -1152,11 +1152,14 @@ Model operations are protected. Roster IDs and discovered membership can evolve;
 clients use IDs as opaque selections and the declared metadata for presentation.
 
 **GET /api/providers.** No inputs. Returns
-`{ providers: ProviderInfo[], backends: Record<string, { id, capabilities, stateRoomAllowance?: { bytes, observedAt } }>, unavailable?: UnavailableProfileInfo[] }`.
+`{ providers: ProviderInfo[], backends: Record<string, { id, capabilities, bridgeToolPrefix: string | null, stateRoomAllowance?: { bytes, observedAt } }>, unavailable?: UnavailableProfileInfo[] }`.
 The optional allowance is current host metadata in bytes with a Unix-millisecond
 observation time. It invalidates older saved-state ratios when the allowance
 changes; it is not measured session usage. See
 [measured conversation state room](integration-contract/wire.md#measured-conversation-state-room-additive-1679).
+`bridgeToolPrefix` (additive, #1371) is what that backend's bridge tool names
+start with, or null when it has none
+([wire contract](integration-contract/wire.md#measured-conversation-state-room-additive-1679)).
 Visible profiles only; hidden profiles still resolve for pinned sessions.
 `providers` lists only profiles that can run now. `unavailable` (additive,
 #1044) lists visible profiles a backend is configured with but cannot run, each

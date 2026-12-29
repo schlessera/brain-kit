@@ -43,7 +43,12 @@ import { listPiSessions, getPiHistory } from "./history.js";
 import { listPiProfiles } from "./profiles.js";
 import { createSessionPool } from "./session-pool.js";
 import { createSessionRuntime } from "./session-runtime.js";
-import { DEFAULT_PI_ALLOWED_TOOLS, toolLockFromKeyed, toolLockFromWriteLock } from "./tools.js";
+import {
+  DEFAULT_PI_ALLOWED_TOOLS,
+  PI_BRIDGE_TOOL_PREFIX,
+  toolLockFromKeyed,
+  toolLockFromWriteLock,
+} from "./tools.js";
 import { createPiTurnRunner, toImages } from "./turn-runner.js";
 import { piInferenceOrigin } from "./worker-session.js";
 
@@ -114,6 +119,7 @@ export function createPiBackend(options: CreatePiBackendOptions): AgentBackend {
 
   return {
     id: PI_BACKEND_ID,
+    bridgeToolPrefix: PI_BRIDGE_TOOL_PREFIX,
     conversationGuidance: projectConversationGuidance(
       options.systemPromptAppend ?? "",
       "configured systemPromptAppend",

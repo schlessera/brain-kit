@@ -68,6 +68,7 @@ async function fixture(voice = false, backendId = "claude") {
   const bridge = await makeBridge(host, turn, {
     promptText: "Odysseus",
     backendId,
+    bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
     applicationPolicy: { lock: createKeyedLock(), available: ["write"], autoAllowed: ["write"] },
   });
   return {

@@ -107,6 +107,8 @@ export interface AgentBackend {
   /** Stable identity, e.g. "pi" | "claude". Persisted per session (backend_id). */
   id: string;
   capabilities: BackendCapabilities;
+  /** What every bridge tool's name starts with here; "" for bare names, null for no bridge tools. */
+  bridgeToolPrefix: string | null;
   /** Optional resolved admission allowance, for presentation only. */
   stateRoomAllowanceBytes?: number;
   /** Model/endpoint profiles this backend can run. Never exposes keys. */
@@ -122,6 +124,21 @@ export interface AgentBackend {
   getHistory(sessionId: string): Promise<SessionHistoryMessage[]>;
 }
 ```
+
+`bridgeToolPrefix` is the one place a backend says how its runtime spells the
+host's bridge tools (#1371). It is put in front of each canonical name:
+Claude declares `mcp__brain-ui__`, pi declares `""`. Declare the prefix your
+runtime really adds, `""` when it adds none, or `null` when the backend exposes
+no bridge tools. Build tool definitions with `visibleToolName(name, prefix)` and
+the auto-allowed list with `BRIDGE_TOOL_POSTURE.allowedTools(prefix)` from the
+same constant. The registry refuses a backend whose declaration is missing or
+unusable and names the reason; nothing is guessed from the backend's id. The
+host reads its own classifications (what is mail, what taints, what an inbox
+approval covers) and the browser reads its cards from the same declaration, so
+a prefix that differs from what your runtime streams loses both.
+
+Moving from the adapter-id calls: see
+[the migration table](../integration-contract/package-api.md#bridge-tool-naming).
 
 `BackendCapabilities` has a required, honest boolean set — `resume`,
 `permissions`, `thinking`, `attachments`, `askUser`, `costReporting`,
@@ -495,7 +512,7 @@ promises.
   maintenance worker (#5256). Pair them with the
   public contracts (`BRIDGE_TOOL_CONTRACTS`, the input schemas and briefs)
   for the tool definitions, and auto-allow them from
-  `BRIDGE_TOOL_POSTURE.allowedTools(adapter)`, never from a local list. A
+  `BRIDGE_TOOL_POSTURE.allowedTools(prefix)`, never from a local list. A
   `handleTurnTemp` (#1703) uses `TurnTempAccess` bound to the live worker's
   held private tmpfs descriptor and emits `TurnTempPurgeRecord` receipts;
   expose it only on interactive/voice turns. It needs no approval and cannot

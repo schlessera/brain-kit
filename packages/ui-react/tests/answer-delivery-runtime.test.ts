@@ -181,6 +181,7 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "answers-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: false,

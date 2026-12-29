@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   APIFY_TOOL_NAMES,
   GITHUB_TOOL_NAMES,
@@ -79,13 +80,17 @@ const interactive = new Set([
   GITHUB_TOOL_NAMES.comment,
 ]);
 
+/** A bridge tool's canonical name; any other name is unchanged. */
+const bareName = (toolName: string): string =>
+  toolName.startsWith(BRIDGE_MCP_PREFIX) ? toolName.slice(BRIDGE_MCP_PREFIX.length) : toolName;
+
 /**
  * The per-deployment capability a bridge tool belongs to (#6503), or undefined.
  * Each capability's bridge handler has the capability's own name.
  */
 function deploymentCapabilityOf(toolName: string): DeploymentCapability | undefined {
   // The same name forms `toolAvailabilityRefusal` reads: visible or bare.
-  const handler = handlers[toolName.replace(/^mcp__brain-ui__/, "")];
+  const handler = handlers[bareName(toolName)];
   return DEPLOYMENT_CAPABILITIES.find((capability) => capability === handler);
 }
 
@@ -113,7 +118,7 @@ export function toolAvailabilityRefusal(
   if (req.autonomous) return undefined;
   if (outsideSessionCapabilities(toolName, capabilities))
     return `Tool "${toolName}" is not in this session's roster: this deployment had not configured it when the session started.`;
-  const name = toolName.replace(/^mcp__brain-ui__/, "");
+  const name = bareName(toolName);
   if (
     NATIVE_WRITE_TOOLS.includes(name) &&
     (req.posture === "voice" || req.workerSandbox?.profile !== "governed")

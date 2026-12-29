@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
 import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
@@ -479,11 +480,11 @@ export function computeToolRoster(
   const hosted =
     (!req.autonomous && req.applicationAuthority === "server") || Boolean(req.bridge.applyBrain);
   const migrations: Record<string, string> = {
-    mcp__brain__brain_add: "mcp__brain-ui__brain_add",
-    mcp__brain__brain_update: "mcp__brain-ui__brain_update",
-    mcp__brain__brain_archive: "mcp__brain-ui__brain_archive",
-    Write: "mcp__brain-ui__write_file",
-    Edit: "mcp__brain-ui__edit_file",
+    mcp__brain__brain_add: `${BRIDGE_MCP_PREFIX}brain_add`,
+    mcp__brain__brain_update: `${BRIDGE_MCP_PREFIX}brain_update`,
+    mcp__brain__brain_archive: `${BRIDGE_MCP_PREFIX}brain_archive`,
+    Write: `${BRIDGE_MCP_PREFIX}write_file`,
+    Edit: `${BRIDGE_MCP_PREFIX}edit_file`,
   };
   // Registration is stable across interactive profiles/postures (#2048 A).
   // Native writers keep their auto-allow on governed typed turns; the hook
@@ -500,11 +501,11 @@ export function computeToolRoster(
       }),
     ),
   ];
-  if (req.bridge.readBrainBase) allowed.push("mcp__brain-ui__brain_read_base");
+  if (req.bridge.readBrainBase) allowed.push(`${BRIDGE_MCP_PREFIX}brain_read_base`);
   // Application permission lives in the server. These are callable tools,
   // never authority: every executor goes through the server-owned route.
   if (req.bridge.applyBrain && !req.noGrantSurface)
-    allowed.push("mcp__brain-ui__brain_archive", "mcp__brain-ui__apply_staged_changes");
+    allowed.push(`${BRIDGE_MCP_PREFIX}brain_archive`, `${BRIDGE_MCP_PREFIX}apply_staged_changes`);
   // An autonomous roster is exact server authority, including bridge tools.
   if (!req.autonomous) {
     // Auto-allow the in-process MCP tools so they never trip a permission
@@ -528,62 +529,66 @@ export function computeToolRoster(
       ["inbox_list", "inboxList"],
       ["inbox_get", "inboxGet"],
     ] as const)
-      if (req.bridge[handler]) allowed.push(visibleToolName(name, "claude"));
+      if (req.bridge[handler]) allowed.push(visibleToolName(name, BRIDGE_MCP_PREFIX));
     if (!req.noGrantSurface && req.posture !== "voice")
       for (const [name, handler] of [
         ["inbox_add", "inboxAdd"],
         ["resolve_action", "resolveAction"],
         ["complete_share", "completeShare"],
       ] as const)
-        if (req.bridge[handler]) allowed.push(visibleToolName(name, "claude"));
+        if (req.bridge[handler]) allowed.push(visibleToolName(name, BRIDGE_MCP_PREFIX));
     // The host owns reference authority and refuses per call (#2432); an
     // approval card would add nothing a grant does not already decide.
     if (req.bridge.referenceAccess)
       allowed.push(
-        visibleToolName("reference_source", "claude"),
-        visibleToolName("reference_worktree", "claude"),
-        visibleToolName("reference_read", "claude"),
+        visibleToolName("reference_source", BRIDGE_MCP_PREFIX),
+        visibleToolName("reference_worktree", BRIDGE_MCP_PREFIX),
+        visibleToolName("reference_read", BRIDGE_MCP_PREFIX),
       );
     // External compute (#3108): the host decides authority and shows its own
     // per-use approval card for a run, so a runtime card would ask twice.
     if (req.bridge.compute)
       allowed.push(
-        ...COMPUTE_TOOL_CONTRACTS.map((contract) => visibleToolName(contract.name, "claude")),
+        ...COMPUTE_TOOL_CONTRACTS.map((contract) =>
+          visibleToolName(contract.name, BRIDGE_MCP_PREFIX),
+        ),
       );
     // Apify (#3162): the host decides every call and asks per exact run; a
     // tool-level card would add a rememberable grant that authorizes nothing.
     if (req.bridge.apify && !req.noGrantSurface && req.posture !== "voice")
       allowed.push(
-        ...Object.values(APIFY_TOOL_NAMES).map((name) => visibleToolName(name, "claude")),
+        ...Object.values(APIFY_TOOL_NAMES).map((name) => visibleToolName(name, BRIDGE_MCP_PREFIX)),
       );
     // Attachment reads (#3154): the host authorizes each id against this
     // session's own references; a card would ask to read what the user sent.
     if (req.bridge.readAttachment)
-      allowed.push(visibleToolName(READ_ATTACHMENT_TOOL_NAME, "claude"));
+      allowed.push(visibleToolName(READ_ATTACHMENT_TOOL_NAME, BRIDGE_MCP_PREFIX));
     // GitHub reads (#3797): the host holds the credential and taints the
     // session; like the web tools they run without a card.
     if (req.bridge.github)
-      allowed.push(...GITHUB_READ_TOOL_NAMES.map((name) => visibleToolName(name, "claude")));
+      allowed.push(
+        ...GITHUB_READ_TOOL_NAMES.map((name) => visibleToolName(name, BRIDGE_MCP_PREFIX)),
+      );
     // GitHub writes (#3798): the host checks the policy allow-list and asks
     // per exact write on its own card; a runtime card would ask twice and
     // offer a rememberable grant. Voice and no-grant turns keep the runtime
     // gate, which refuses them before the host is reached.
     if (req.bridge.github && !req.noGrantSurface && req.posture !== "voice")
       allowed.push(
-        visibleToolName(GITHUB_TOOL_NAMES.create, "claude"),
-        visibleToolName(GITHUB_TOOL_NAMES.comment, "claude"),
+        visibleToolName(GITHUB_TOOL_NAMES.create, BRIDGE_MCP_PREFIX),
+        visibleToolName(GITHUB_TOOL_NAMES.comment, BRIDGE_MCP_PREFIX),
       );
     // Gmail (#4207): the host decides every call under the turn's policy,
     // posture included (a voice turn runs only what standing admission
     // admits, ruling 6), and asks on its own card where one is needed; a
     // runtime card would ask twice and offer a rememberable grant.
     if (req.bridge.google)
-      allowed.push(...GOOGLE_TOOL_NAMES.map((name) => visibleToolName(name, "claude")));
+      allowed.push(...GOOGLE_TOOL_NAMES.map((name) => visibleToolName(name, BRIDGE_MCP_PREFIX)));
     // The secret capture card (#5703): the card is the owner's own decision, so
     // a runtime card would only ask twice. Voice and no-grant turns keep the
     // runtime gate, which refuses them before the host is reached.
     if (req.bridge.requestSecret && !req.noGrantSurface && req.posture !== "voice")
-      allowed.push(visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude"));
+      allowed.push(visibleToolName(REQUEST_SECRET_TOOL_NAME, BRIDGE_MCP_PREFIX));
     // No side effect and no host handler: the block is part of the answer, and
     // an approval card for drawing a table would be the surface asking
     // permission to answer.
@@ -1013,10 +1018,14 @@ function assembleClaudeSdkTurn(
       }
     });
   const subscriptionOnly = profile.billing !== "api";
-  const secretToolName = visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude");
+  const secretToolName = visibleToolName(REQUEST_SECRET_TOOL_NAME, BRIDGE_MCP_PREFIX);
   const allowed = roster.allowed.filter(
     (name) =>
-      !(context && !calendarTools && name.startsWith("mcp__brain-ui__brain_google_calendar_")) &&
+      !(
+        context &&
+        !calendarTools &&
+        name.startsWith(`${BRIDGE_MCP_PREFIX}brain_google_calendar_`)
+      ) &&
       // A capability the session did not retain is no member of its roster (#6503).
       !outsideSessionCapabilities(name, capabilities) &&
       // Only a session that lists the card may auto-allow it (#5703).
@@ -1624,10 +1633,10 @@ function buildAppend(
       ...(tools.github
         ? {
             githubTools: {
-              read: visibleToolName(GITHUB_TOOL_NAMES.read, "claude"),
-              search: visibleToolName(GITHUB_TOOL_NAMES.search, "claude"),
-              create: visibleToolName(GITHUB_TOOL_NAMES.create, "claude"),
-              comment: visibleToolName(GITHUB_TOOL_NAMES.comment, "claude"),
+              read: visibleToolName(GITHUB_TOOL_NAMES.read, BRIDGE_MCP_PREFIX),
+              search: visibleToolName(GITHUB_TOOL_NAMES.search, BRIDGE_MCP_PREFIX),
+              create: visibleToolName(GITHUB_TOOL_NAMES.create, BRIDGE_MCP_PREFIX),
+              comment: visibleToolName(GITHUB_TOOL_NAMES.comment, BRIDGE_MCP_PREFIX),
             },
           }
         : {}),
@@ -1635,17 +1644,17 @@ function buildAppend(
       ...(tools.google
         ? {
             googleTools: {
-              search: visibleToolName(GMAIL_TOOL_NAMES.search, "claude"),
-              read: visibleToolName(GMAIL_TOOL_NAMES.read, "claude"),
-              modify: visibleToolName(GMAIL_TOOL_NAMES.modify, "claude"),
-              trash: visibleToolName(GMAIL_TOOL_NAMES.trash, "claude"),
-              draft: visibleToolName(GMAIL_TOOL_NAMES.draft, "claude"),
-              send: visibleToolName(GMAIL_TOOL_NAMES.send, "claude"),
+              search: visibleToolName(GMAIL_TOOL_NAMES.search, BRIDGE_MCP_PREFIX),
+              read: visibleToolName(GMAIL_TOOL_NAMES.read, BRIDGE_MCP_PREFIX),
+              modify: visibleToolName(GMAIL_TOOL_NAMES.modify, BRIDGE_MCP_PREFIX),
+              trash: visibleToolName(GMAIL_TOOL_NAMES.trash, BRIDGE_MCP_PREFIX),
+              draft: visibleToolName(GMAIL_TOOL_NAMES.draft, BRIDGE_MCP_PREFIX),
+              send: visibleToolName(GMAIL_TOOL_NAMES.send, BRIDGE_MCP_PREFIX),
               calendar: tools.calendarTools
                 ? {
-                    read: visibleToolName(CALENDAR_TOOL_NAMES.read, "claude"),
-                    event: visibleToolName(CALENDAR_TOOL_NAMES.event, "claude"),
-                    respond: visibleToolName(CALENDAR_TOOL_NAMES.respond, "claude"),
+                    read: visibleToolName(CALENDAR_TOOL_NAMES.read, BRIDGE_MCP_PREFIX),
+                    event: visibleToolName(CALENDAR_TOOL_NAMES.event, BRIDGE_MCP_PREFIX),
+                    respond: visibleToolName(CALENDAR_TOOL_NAMES.respond, BRIDGE_MCP_PREFIX),
                   }
                 : undefined,
             },
@@ -1653,10 +1662,10 @@ function buildAppend(
         : {}),
       // The secret capture card (#5703), in every new interactive roster.
       ...(tools.secretTool
-        ? { secretTool: visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude") }
+        ? { secretTool: visibleToolName(REQUEST_SECRET_TOOL_NAME, BRIDGE_MCP_PREFIX) }
         : {}),
       tools: {
-        policyChange: tools.policyChange ? "mcp__brain-ui__propose_policy_change" : undefined,
+        policyChange: tools.policyChange ? `${BRIDGE_MCP_PREFIX}propose_policy_change` : undefined,
         askUser: tools.askUser && ASK_USER_TOOL_NAME,
         askUserList: tools.askUserList && ASK_USER_LIST_TOOL_NAME,
         askUserRank: tools.askUserRank && ASK_USER_RANK_TOOL_NAME,
@@ -1665,20 +1674,21 @@ function buildAppend(
         mask: tools.mask && MASK_TOOL_NAME,
         markup: tools.markup && MARKUP_TOOL_NAME,
         activity: tools.activity && QUERY_ACTIVITY_TOOL_NAME,
-        inboxList: tools.inbox && visibleToolName("inbox_list", "claude"),
-        inboxGet: tools.inbox && visibleToolName("inbox_get", "claude"),
-        inboxAdd: tools.inbox && visibleToolName("inbox_add", "claude"),
-        resolveAction: tools.inbox && visibleToolName("resolve_action", "claude"),
-        completeShare: tools.inbox && visibleToolName("complete_share", "claude"),
+        inboxList: tools.inbox && visibleToolName("inbox_list", BRIDGE_MCP_PREFIX),
+        inboxGet: tools.inbox && visibleToolName("inbox_get", BRIDGE_MCP_PREFIX),
+        inboxAdd: tools.inbox && visibleToolName("inbox_add", BRIDGE_MCP_PREFIX),
+        resolveAction: tools.inbox && visibleToolName("resolve_action", BRIDGE_MCP_PREFIX),
+        completeShare: tools.inbox && visibleToolName("complete_share", BRIDGE_MCP_PREFIX),
         block: tools.block && SHOW_BLOCK_TOOL_NAME,
         turnTemp: tools.turnTemp && TURN_TEMP_TOOL_NAME,
-        referenceSource: tools.reference && visibleToolName("reference_source", "claude"),
-        referenceWorktree: tools.reference && visibleToolName("reference_worktree", "claude"),
-        referenceRead: tools.reference && visibleToolName("reference_read", "claude"),
+        referenceSource: tools.reference && visibleToolName("reference_source", BRIDGE_MCP_PREFIX),
+        referenceWorktree:
+          tools.reference && visibleToolName("reference_worktree", BRIDGE_MCP_PREFIX),
+        referenceRead: tools.reference && visibleToolName("reference_read", BRIDGE_MCP_PREFIX),
         ...Object.fromEntries(
           COMPUTE_SURFACE_KEYS.map(([key, name]) => [
             key,
-            tools.compute && visibleToolName(name, "claude"),
+            tools.compute && visibleToolName(name, BRIDGE_MCP_PREFIX),
           ]),
         ),
       },

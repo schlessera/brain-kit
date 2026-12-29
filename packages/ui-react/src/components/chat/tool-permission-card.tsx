@@ -95,7 +95,7 @@ function PermissionCard({
   const label =
     typeof renderer.label === "function"
       ? renderer.label(toolCall)
-      : (renderer.label ?? getToolLabel(toolCall.name));
+      : (renderer.label ?? getToolLabel(toolCall));
   const Input = renderer.Input;
   const input = toolCall.input ?? {};
   // An Apify card names its Actor or query; its review renders below, never as one JSON line (#3163).

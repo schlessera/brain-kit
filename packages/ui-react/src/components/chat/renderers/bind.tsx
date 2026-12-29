@@ -9,9 +9,10 @@
  * work already happened and the reader still wants to see it.
  *
  * One contract produces several renderers, because the same tool has a
- * different name on each backend — `mcp__brain-ui__x` on Claude, bare `x` on
- * pi, plus the pre-rename `mcp__brain_ui__x` that old transcripts carry. The
- * timeline resolves on the raw streamed name, so all three are registered
+ * different name on each backend. The canonical name serves every backend
+ * whose declared prefix the client knows (`ToolCallView.bridgeTool`). The
+ * `mcp__brain-ui__x` spelling and the pre-rename `mcp__brain_ui__x` that old
+ * transcripts carry resolve by themselves, so all three are registered
  * globally rather than scoped to one backend.
  *
  * `summary`, `meta` and `Output` share one parse per tool-call object
@@ -20,23 +21,22 @@
 
 import type { ComponentType } from "react";
 import {
+  BRIDGE_MCP_PREFIX,
   visibleToolName,
   type ToolCallView,
   type ToolComponentContract,
   type ToolPayload,
   type ToolRenderer,
 } from "@schlessera/brain-ui-sdk/client";
+import { LEGACY_MCP_PREFIX } from "../../../lib/tool-names.js";
 import { cachedToolPayload } from "./payload-cache.js";
 
-/** Pre-rename MCP server prefix, still present in resumed transcripts. */
-const LEGACY_MCP_PREFIX = "mcp__brain_ui__";
-
-/** Every spelling of a contract's tool name that can arrive in the stream. */
+/** The canonical name, and each spelling a transcript carries that says by itself which tool it is. */
 export function boundToolNames(contract: ToolComponentContract): string[] {
   return [
-    visibleToolName(contract.name, "pi"),
-    visibleToolName(contract.name, "claude"),
-    `${LEGACY_MCP_PREFIX}${contract.name}`,
+    contract.name,
+    visibleToolName(contract.name, BRIDGE_MCP_PREFIX),
+    visibleToolName(contract.name, LEGACY_MCP_PREFIX),
   ];
 }
 

@@ -46,7 +46,7 @@ function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: Sess
     const exchanges = row.askUserExchanges.map((saved) => {
       const live = known.get(saved.requestId);
       if (!live || !sameAskKind(live, saved)) return saved;
-      if (!row.toolCalls.some((t) => t.id === saved.requestId && isAskExchangeTool(t.name))) {
+      if (!row.toolCalls.some((t) => t.id === saved.requestId && isAskExchangeTool(t))) {
         if (saved === live) temporary.set(live, i);
         return saved;
       }

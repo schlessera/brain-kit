@@ -51,6 +51,7 @@ import {
   type SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import { hostToolFrame } from "../agent/host-tool-names.js";
 import { isBrowseablePath, safeResolve } from "../files/walker.js";
 import { resolveCarriedAttachments, restoreCarriedReferences } from "../attachments/carry.js";
 import { withFrames, type MessageAttachment } from "../attachments/context.js";
@@ -938,7 +939,7 @@ export async function prepareHandoff(
     const bridge: BackendBridge = {
       emit: (frame) => {
         if (frame.type === "session_info") return; // nonpersistent: never a session
-        recorder?.observeFrame(frame);
+        recorder?.observeFrame(hostToolFrame(frame, backend.bridgeToolPrefix));
         if (frame.type === "text_delta") text += frame.text;
         if (frame.type === "result") {
           if (typeof frame.costUsd === "number") costUsd = frame.costUsd;

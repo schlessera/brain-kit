@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
   REQUEST_IMAGE_MASK_DESCRIPTION,
@@ -63,4 +64,4 @@ export function createMaskTool(
 
 export { REQUEST_IMAGE_MASK_DESCRIPTION, REQUEST_IMAGE_MASK_INPUT_SCHEMA };
 
-export const MASK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+export const MASK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, BRIDGE_MCP_PREFIX);

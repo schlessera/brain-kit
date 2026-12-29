@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { isAbsolute, join, normalize } from "node:path";
 import { BRAIN_LOCK_KEY, bashLockKey } from "@schlessera/brain-ui-sdk/server";
 import { bashCommand } from "@schlessera/brain-ui-sdk/internal";
@@ -23,7 +24,7 @@ const BRAIN_MCP_PREFIX = "mcp__brain__";
  * as a mutating tool, AND gated on one input shape by the PreToolUse hook.
  * Three places that must agree.
  */
-export const BRAIN_UPDATE_TOOL = "mcp__brain-ui__brain_update";
+export const BRAIN_UPDATE_TOOL = `${BRIDGE_MCP_PREFIX}brain_update`;
 
 export const DEFAULT_ALLOWED_TOOLS = [
   "Bash",
@@ -76,7 +77,7 @@ export const DEFAULT_ALLOWED_TOOLS = [
   `${BRAIN_MCP_PREFIX}brain_graph`,
   // The bounded multi-read (#3642): brain_read's permission default, reviewed for the new name.
   `${BRAIN_MCP_PREFIX}brain_read_many`,
-  "mcp__brain-ui__brain_add",
+  `${BRIDGE_MCP_PREFIX}brain_add`,
   BRAIN_UPDATE_TOOL,
   // Direct backend consumers without a hosted application bridge retain
   // the original project MCP auto-allow posture. Hosted options shadow it.
@@ -139,7 +140,7 @@ export const VOICE_ALLOWED_TOOLS: readonly string[] = Object.freeze([
   `${BRAIN_MCP_PREFIX}jobs_review`,
   // Capture, the most valuable eyes-free action. A create destroys nothing:
   // the worst case is an unwanted document, visible in Files and removable.
-  "mcp__brain-ui__brain_add",
+  `${BRIDGE_MCP_PREFIX}brain_add`,
   // "Add this to my note about X". It never rewrites the body, only appends to
   // it, so no prose is lost. It can overwrite the six frontmatter fields, and
   // those are recoverable only if the document was committed.
@@ -183,9 +184,9 @@ export const MUTATING_TOOLS = new Set([
   "MultiEdit",
   "Write",
   "NotebookEdit",
-  "mcp__brain-ui__brain_add",
+  `${BRIDGE_MCP_PREFIX}brain_add`,
   BRAIN_UPDATE_TOOL,
-  "mcp__brain-ui__brain_archive",
+  `${BRIDGE_MCP_PREFIX}brain_archive`,
   `${BRAIN_MCP_PREFIX}brain_add`,
   `${BRAIN_MCP_PREFIX}brain_update`,
   `${BRAIN_MCP_PREFIX}brain_archive`,
@@ -259,7 +260,7 @@ export function lockKeyForTool(toolName: string, input: unknown, brainPath: stri
   }
   if (
     (toolName.startsWith(BRAIN_MCP_PREFIX) && !BRAIN_READ_TOOLS.has(toolName)) ||
-    (toolName.startsWith("mcp__brain-ui__") && MUTATING_TOOLS.has(toolName))
+    (toolName.startsWith(BRIDGE_MCP_PREFIX) && MUTATING_TOOLS.has(toolName))
   ) {
     return BRAIN_LOCK_KEY;
   }

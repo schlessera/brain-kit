@@ -116,6 +116,7 @@ function fixture(
   const ctx = createBridgeContext(host, turn, {
     promptText: "Odysseus builds a raft",
     backendId,
+    bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
     ...options.bridge,
   });
   return {
@@ -232,7 +233,7 @@ test("permissions: an approval card parks, a duplicate id is denied, a policy ch
     expect(
       await requestPermission({
         toolUseId: "policy",
-        toolName: "propose_policy_change",
+        toolName: "mcp__brain-ui__propose_policy_change",
         input: {},
       }),
     ).toEqual({ behavior: "deny", message: "Policy proposals are unavailable in this turn." });

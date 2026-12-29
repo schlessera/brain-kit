@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { tool, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import {
   BRIDGE_TOOL_POSTURE,
@@ -14,7 +15,10 @@ import {
 import { createTurnTempPressure } from "@schlessera/brain-host-runtime/internal";
 
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
-export const TURN_TEMP_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+export const TURN_TEMP_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(
+  SHARED_TOOL_NAME,
+  BRIDGE_MCP_PREFIX,
+);
 
 /**
  * `turn_temp` (#1703): usage and purge of the running worker's private `/tmp`,

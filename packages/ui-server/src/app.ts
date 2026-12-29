@@ -1,3 +1,4 @@
+import { hostToolHistory } from "./agent/host-tool-names.js";
 import { createGoogleApprovalRoutes } from "./routes/google-approvals.js";
 import {
   googleBrainId,
@@ -1288,12 +1289,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             brainPath: config.brainPath,
           })
         : undefined;
+    // The backends exist later in this start; until then only first-party names are known.
+    let declaredPrefixes = (): readonly (string | null)[] => [];
     const hygieneReview = createHygieneReview(db, {
       brain,
       timeZone: config.inbox?.budget?.timeZone,
       ...(worktreeHygiene ? { worktrees: worktreeHygiene } : {}),
       // Exact-operation approval stays fail-closed unless the gated engine runs.
-      ...(dispatchFixture ? { allowedOperations: createInboxOperationEnvelope(db) } : {}),
+      ...(dispatchFixture
+        ? { allowedOperations: createInboxOperationEnvelope(db, () => declaredPrefixes()) }
+        : {}),
     });
     await hygieneReview.recover();
 
@@ -1362,6 +1367,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         getBillingOverrides: () => getBillingOverrides(db, dbLog),
         log: observability.logger("agent"),
       });
+    declaredPrefixes = () =>
+      (registry.peekBackends?.() ?? []).map((backend) => backend.bridgeToolPrefix);
     const scratchPins = createScratchPins(config.brainPath, registry);
     disposal.own("scratch-pins", () => scratchPins.close());
     const scratchPrune = startScratchPrune({
@@ -2790,9 +2797,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           const stored = db
             .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
             .get(sessionId) as { backendId: string | null } | null;
-          return (await registry.getBackendForSession(stored?.backendId ?? null)).getHistory(
-            sessionId,
-          );
+          const backend = await registry.getBackendForSession(stored?.backendId ?? null);
+          return hostToolHistory(await backend.getHistory(sessionId), backend.bridgeToolPrefix);
         },
         settled: () => host.historySettled(),
       }),
@@ -2811,9 +2817,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           const stored = db
             .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
             .get(sessionId) as { backendId: string | null } | null;
-          return (await registry.getBackendForSession(stored?.backendId ?? null)).getHistory(
-            sessionId,
-          );
+          const backend = await registry.getBackendForSession(stored?.backendId ?? null);
+          return hostToolHistory(await backend.getHistory(sessionId), backend.bridgeToolPrefix);
         },
         settled: () => host.historySettled(),
         log: brainLog,

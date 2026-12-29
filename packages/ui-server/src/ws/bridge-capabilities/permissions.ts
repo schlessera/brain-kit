@@ -191,10 +191,8 @@ export function createPermissions(
     // Its handler later reads the SAME request receipt, without another write.
     if (
       req.kind !== "policy" &&
-      [
-        PROPOSE_POLICY_CHANGE_TOOL_NAME,
-        `mcp__brain-ui__${PROPOSE_POLICY_CHANGE_TOOL_NAME}`,
-      ].includes(req.toolName)
+      ctx.bridgeToolPrefix !== null &&
+      req.toolName === ctx.toolName(PROPOSE_POLICY_CHANGE_TOOL_NAME)
     ) {
       const bridge = self();
       if (!bridge.proposePolicyChange)

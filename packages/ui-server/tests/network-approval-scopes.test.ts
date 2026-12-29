@@ -171,6 +171,7 @@ async function openScopeHarness() {
     const bridge: BackendBridge = await makeBridge(host, turn, {
       promptText: "Odysseus sails.",
       backendId: backend.id,
+      bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
     });
     if (options.createSession && options.sessionId) {
       bridge.emit({ type: "session_info", sessionId: options.sessionId, isNew: true });

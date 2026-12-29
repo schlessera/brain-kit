@@ -210,6 +210,7 @@ function askingBackend(kind: Kind, timing: Timing) {
   const clock: { startedAt?: number; askedAt?: number; abortedAt?: number } = {};
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge, signal }) {

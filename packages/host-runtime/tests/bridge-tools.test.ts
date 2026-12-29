@@ -37,8 +37,8 @@ describe("bridge tool server primitives", () => {
       "brain_compute_cancel",
       "brain_compute_collect",
     ]);
-    expect(BRIDGE_TOOL_POSTURE.allowedTools("pi")).toEqual(BRIDGE_TOOL_POSTURE.names);
-    expect(BRIDGE_TOOL_POSTURE.allowedTools("claude")).toEqual([
+    expect(BRIDGE_TOOL_POSTURE.allowedTools("")).toEqual(BRIDGE_TOOL_POSTURE.names);
+    expect(BRIDGE_TOOL_POSTURE.allowedTools("mcp__brain-ui__")).toEqual([
       "mcp__brain-ui__inbox_list",
       "mcp__brain-ui__inbox_get",
       "mcp__brain-ui__inbox_add",

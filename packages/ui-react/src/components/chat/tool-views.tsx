@@ -17,13 +17,14 @@ import {
   ChevronRight,
 } from "../icons.js";
 import { DiffBlock } from "@schlessera/brain-ui-kit";
+import { GET_CURRENT_LOCATION_TOOL_NAME } from "@schlessera/brain-ui-sdk/client";
 import type { ToolCall } from "../../stores/chat-store.js";
 import { cn } from "../../lib/utils.js";
 import { CopyButton, useEnclosingCopy } from "./copy-button.js";
 import { linkifyPaths, FileLink } from "./brain-markdown-links.js";
 import { MarkdownContentView } from "./markdown-content-view.js";
 import { isInternalRepoPath } from "../../stores/file-store.js";
-import { GET_LOCATION_TOOL_NAME, getToolLabel, normalizeToolName } from "../../lib/tool-names.js";
+import { bridgeToolOf, getToolLabel } from "../../lib/tool-names.js";
 import { computeDiffRows, diffText } from "../../lib/diff.js";
 import { formatDuration } from "../../lib/duration.js";
 
@@ -97,11 +98,11 @@ const toolIcons: Record<string, typeof Terminal> = {
   Agent: Bot,
   Skill: Wand2,
   LSP: Braces,
-  [GET_LOCATION_TOOL_NAME]: MapPin,
+  [GET_CURRENT_LOCATION_TOOL_NAME]: MapPin,
 };
 
 export function getToolIcon(name: string): typeof Terminal {
-  return toolIcons[normalizeToolName(name)] || Terminal;
+  return toolIcons[bridgeToolOf({ name }) ?? name] || Terminal;
 }
 
 /** Extract a short inline summary from tool input for at-a-glance context. */

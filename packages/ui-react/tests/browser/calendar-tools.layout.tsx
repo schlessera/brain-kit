@@ -65,7 +65,10 @@ for (const [input, result, backend] of [
       registerBuiltinRenderers(root.renderers);
       const call = {
         id: "stored",
-        name: visibleToolName(CALENDAR_TOOL_NAMES.read, backend),
+        name: visibleToolName(
+          CALENDAR_TOOL_NAMES.read,
+          backend === "claude" ? "mcp__brain-ui__" : "",
+        ),
         input,
         output: output(result),
       };

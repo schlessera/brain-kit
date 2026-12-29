@@ -840,6 +840,7 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
     let receivedHandoff: unknown = "unset";
     const piBackend = {
       id: "pi",
+      bridgeToolPrefix: "",
       capabilities: {
         autonomous: true,
         restrictedAutonomous: true,

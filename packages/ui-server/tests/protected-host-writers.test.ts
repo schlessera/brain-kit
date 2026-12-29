@@ -161,6 +161,7 @@ async function autonomousApply(
     escalations = 0;
   const backend: AgentBackend = {
     id: "pi",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     startTurn: async (req) => {
       applied = await req.bridge.applyBrain!(proposal);

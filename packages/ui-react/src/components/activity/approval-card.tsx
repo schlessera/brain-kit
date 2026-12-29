@@ -263,7 +263,7 @@ export function approvalOutcome(
 }
 
 export function ApprovalCard(p: ApprovalCardProps) {
-  const label = getToolLabel(p.tool.name);
+  const label = getToolLabel(p.tool);
   const summary = getToolSummary(p.tool);
   const finePointer = useFinePointer();
   const printKeys = p.keys && finePointer;

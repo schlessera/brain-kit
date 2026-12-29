@@ -299,6 +299,7 @@ signatures (every public export and the types it is made of)
         getBackendsInfo(): Promise<Record<string, {
             id: string;
             capabilities: BackendCapabilities;
+            bridgeToolPrefix: string | null;
             stateRoomAllowance?: {
                 bytes: number;
                 observedAt: number;

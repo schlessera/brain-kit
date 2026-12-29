@@ -1267,6 +1267,7 @@ export "./client" (./src/client/index.ts)
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
   HISTORY_PAGING_CAPABILITY
+  HOST_BRIDGE_TOOL_NAMES
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -1711,7 +1712,6 @@ export "./client" (./src/client/index.ts)
   TURN_TEMP_MAX_PATHS
   TURN_TEMP_TOOL_NAME
   type ThinkingLevel
-  type ToolAdapter
   type ToolCallView
   type ToolComponentContract
   type ToolContract
@@ -1788,6 +1788,8 @@ export "./client" (./src/client/index.ts)
   askAnswerMessage
   askUserAnswerKey
   bridgeContractForToolName
+  bridgeToolNameFor
+  bridgeToolPrefixProblem
   composeHandoffText
   composeRetriedHandoffText
   createAsrClient
@@ -3749,6 +3751,7 @@ export "./server" (./src/server/index.ts)
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
   HISTORY_PAGING_CAPABILITY
+  HOST_BRIDGE_TOOL_NAMES
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -4228,7 +4231,6 @@ export "./server" (./src/server/index.ts)
   TURN_TEMP_MAX_PATHS
   TURN_TEMP_TOOL_NAME
   type ThinkingLevel
-  type ToolAdapter
   type ToolComponentContract
   type ToolContract
   type ToolDispatchAdmission
@@ -4335,6 +4337,8 @@ export "./server" (./src/server/index.ts)
   brainReadBaseInput
   brainReadBaseResult
   bridgeContractForToolName
+  bridgeToolNameFor
+  bridgeToolPrefixProblem
   buildSystemPromptAppend
   checkEditedApproval
   clipLine
@@ -4843,6 +4847,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type GoogleView
   type GoogleWriteApproval
   type GoogleWriteSuccess
+  HOST_BRIDGE_TOOL_NAMES
   IMAGE_MARKUP_PAYLOAD_SCHEMA
   IMAGE_MASK_PAYLOAD_SCHEMA
   INBOX_ADD_CONTRACT
@@ -4940,7 +4945,6 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   TURN_TEMP_INPUT_SCHEMA
   TURN_TEMP_MAX_PATHS
   TURN_TEMP_TOOL_NAME
-  type ToolAdapter
   type ToolComponentContract
   type ToolContract
   type ToolInput
@@ -4968,6 +4972,8 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   askAnswerMessage
   askUserAnswerKey
   bridgeContractForToolName
+  bridgeToolNameFor
+  bridgeToolPrefixProblem
   defineToolComponentContract
   defineToolContract
   githubBoundedList
@@ -5948,6 +5954,7 @@ signatures (every public export and the types it is made of)
   AgentBackend (packages/ui-sdk/src/server/backend.ts)
     export interface AgentBackend {
         id: string;
+        bridgeToolPrefix: string | null;
         conversationGuidance?: readonly import("./conversation.js").ConversationGuidance[];
         capabilities: BackendCapabilities;
         stateRoomAllowanceBytes?: number;
@@ -7855,10 +7862,10 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>>];
   BRIDGE_TOOL_POSTURE (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const BRIDGE_TOOL_POSTURE: Readonly<{
-        allowedTools(adapter: BridgeToolAdapter): readonly string[];
+        allowedTools(prefix: string): readonly string[];
         claudePrefix: "mcp__brain-ui__";
         names: readonly ("ask_user" | "ask_user_form" | "ask_user_list" | "ask_user_rank" | "brain_compute_cancel" | "brain_compute_collect" | "brain_compute_health" | "brain_compute_plan" | "brain_compute_run" | "brain_compute_status" | "complete_share" | "get_current_location" | "inbox_add" | "inbox_get" | "inbox_list" | "query_activity" | "reference_read" | "reference_source" | "reference_worktree" | "request_image_markup" | "request_image_mask" | "resolve_action" | "show_block" | "turn_temp")[];
-        visibleName(name: BridgeToolName, adapter: BridgeToolAdapter): string;
+        visibleName(name: BridgeToolName, prefix: string): string;
     }>;
   BUDGET_COMPUTE_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const BUDGET_COMPUTE_CAPABILITY: "budgetCompute";
@@ -17087,6 +17094,8 @@ signatures (every public export and the types it is made of)
     const HANDOFF_UNANSWERED_NOTE: "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
   HISTORY_PAGING_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const HISTORY_PAGING_CAPABILITY: "historyPaging";
+  HOST_BRIDGE_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
+    const HOST_BRIDGE_TOOL_NAMES: readonly string[];
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record", "photo_set"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
@@ -22370,12 +22379,11 @@ signatures (every public export and the types it is made of)
     const TURN_TEMP_TOOL_NAME: "turn_temp";
   ThinkingLevel (packages/ui-sdk/src/protocol.ts)
     export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-  ToolAdapter (packages/ui-sdk/src/tool-contracts/contract.ts)
-    export type ToolAdapter = "claude" | "pi";
   ToolCallView (packages/ui-sdk/src/client/renderers.ts)
     export interface ToolCallView {
         id: string;
         name: string;
+        bridgeTool?: string | null;
         input: Record<string, unknown>;
         output?: string;
         isError?: boolean;
@@ -23258,7 +23266,11 @@ signatures (every public export and the types it is made of)
         column?: number;
     }, budget?: number): BrainReadBaseResult;
   bridgeContractForToolName (packages/ui-sdk/src/tool-contracts/bridge.ts)
-    export function bridgeContractForToolName(name: string): (typeof BRIDGE_TOOL_CONTRACTS)[number] | undefined;
+    export function bridgeContractForToolName(name: string, prefix: string): (typeof BRIDGE_TOOL_CONTRACTS)[number] | undefined;
+  bridgeToolNameFor (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
+    export function bridgeToolNameFor(visibleName: string, prefix: string | null): string | null;
+  bridgeToolPrefixProblem (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
+    export function bridgeToolPrefixProblem(prefix: unknown): string | null;
   buildSystemPromptAppend (packages/ui-sdk/src/server/system-prompt.ts)
     export function buildSystemPromptAppend(opts?: {
         client?: ClientEnvironment;
@@ -26899,7 +26911,7 @@ signatures (every public export and the types it is made of)
   validateVersionMinimum (packages/ui-sdk/src/server/version-requirements.ts)
     export function validateVersionMinimum(value: unknown, owner: string, identity: string): string;
   visibleToolName (packages/ui-sdk/src/tool-contracts/contract.ts)
-    export function visibleToolName(name: string, adapter: ToolAdapter): string;
+    export function visibleToolName(name: string, prefix: string): string;
   voiceLiveSettingsSchema (packages/ui-sdk/src/schemas.ts)
     const voiceLiveSettingsSchema: z.ZodType<VoiceLiveSettings>;
   voiceSettingsResponseSchema (packages/ui-sdk/src/schemas.ts)

@@ -42,6 +42,7 @@ describe("closing a host settles pending mask requests", () => {
     const bridges: BackendBridge[] = [];
     const backend: AgentBackend = {
       id: "fake",
+      bridgeToolPrefix: "",
       capabilities: interactiveCapabilities(),
       listProfiles: () => [{ id: "default", label: "Default" }],
       async startTurn({ bridge, signal }) {

@@ -72,6 +72,7 @@ async function fixture(options: { followUp?: AgentBackend["followUp"] } = {}) {
   const finishers: (() => void)[] = [];
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,

@@ -344,7 +344,7 @@ host.clients.add({ send(text) {
   if (scenario === "mask-stale") writeFileSync(join(brainPath, "notes/raft.png"), "concurrently changed image");
   pending.resolve(png);
 } }, "odysseus");
-const maskBridge = await makeBridge(host, maskTurn, { promptText: "Odysseus worker proof", backendId: "pi", recorder: {
+const maskBridge = await makeBridge(host, maskTurn, { promptText: "Odysseus worker proof", backendId: "pi", bridgeToolPrefix: "", recorder: {
   recordApplication(result: BrainApplicationResult) {
     applicationReceipts.push(result);
     if (scenario === "mask-cancel-commit" && result.ok) controller.abort();

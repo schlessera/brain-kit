@@ -102,6 +102,7 @@ function scriptedBackend(
   const allowedTools = new Set(["shell"]);
   return {
     id: "scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: false,
       permissions: true,

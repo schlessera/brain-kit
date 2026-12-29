@@ -120,13 +120,13 @@ describe("tool-renderer resolution", () => {
 
     for (const name of sampleNames) {
       const actuallyRegistered = heavyOnly.resolve(toolCall(name), "pi") !== null;
-      expect(needsHeavyRenderer(name), name).toBe(actuallyRegistered);
+      expect(needsHeavyRenderer({ name }), name).toBe(actuallyRegistered);
     }
-    expect(needsHeavyRenderer("mcp__brain_ui__brain_google_gmail_read")).toBe(false);
-    expect(needsHeavyRenderer("mcp__brain_ui__brain_google_gmail_search")).toBe(false);
-    expect(needsHeavyRenderer("mcp__other__show_block")).toBe(false);
-    expect(needsHeavyRenderer("brain_github_unknown")).toBe(false);
-    expect(needsHeavyRenderer("brain_apify_unknown")).toBe(false);
+    expect(needsHeavyRenderer({ name: "mcp__brain_ui__brain_google_gmail_read" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "mcp__brain_ui__brain_google_gmail_search" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "mcp__other__show_block" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "brain_github_unknown" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "brain_apify_unknown" })).toBe(false);
   });
 
   test("an unknown tool name falls back to the generic renderer", () => {

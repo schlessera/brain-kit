@@ -20,6 +20,7 @@ import {
   BackendProfileConfigError,
 } from "@schlessera/brain-ui-sdk/server";
 import type { BackendRuntimeReport } from "@schlessera/brain-ui-sdk/server";
+import { bridgeToolPrefixProblem } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createRequire } from "module";
 
 import type { AgentConfig } from "../config/env.js";
@@ -111,6 +112,8 @@ export interface BackendRegistry {
       {
         id: string;
         capabilities: BackendCapabilities;
+        /** What its bridge tool names carry before the canonical name; null when it exposes none (#1371). */
+        bridgeToolPrefix: string | null;
         stateRoomAllowance?: { bytes: number; observedAt: number };
       }
     >
@@ -143,6 +146,12 @@ function buildSnapshot(
 ): RegistrySnapshot {
   if (backends.length === 0) {
     throw new Error("Backend registry requires at least one backend.");
+  }
+  // Untyped or older backends reach here too: an undeclared prefix would leave
+  // the host guessing which of their calls are bridge tools (#1371).
+  for (const backend of backends) {
+    const problem = bridgeToolPrefixProblem(backend.bridgeToolPrefix);
+    if (problem) throw new Error(`Backend "${backend.id}": bridgeToolPrefix ${problem}.`);
   }
   const byId = new Map(backends.map((backend) => [backend.id, backend]));
   const resolvedDefaultId = byId.has(defaultBackendId) ? defaultBackendId : backends[0].id;
@@ -913,6 +922,7 @@ function makeRegistry(
           {
             id: backend.id,
             capabilities: backend.capabilities,
+            bridgeToolPrefix: backend.bridgeToolPrefix,
             ...(backend.stateRoomAllowanceBytes !== undefined
               ? {
                   stateRoomAllowance: {

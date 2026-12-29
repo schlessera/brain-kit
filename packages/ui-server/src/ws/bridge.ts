@@ -1,3 +1,4 @@
+import { hostToolName } from "../agent/host-tool-names.js";
 import { createProviderExposures } from "../brain/provider-exposure.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -435,7 +436,11 @@ function applyExternalServices(
       isCurrent: () => !signal.aborted && isAuthorized(),
       connectedPrincipals: () => host.clients.principalIds(),
     };
-    bridge.googleNoteRule = (write) => guard.check(turnFacts, write);
+    bridge.googleNoteRule = (write) =>
+      guard.check(turnFacts, {
+        ...write,
+        toolName: hostToolName(write.toolName, ctx.bridgeToolPrefix),
+      });
   }
 }
 

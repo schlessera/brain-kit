@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   listArchivedSessions,
   removeClaudeSession,
@@ -137,6 +138,7 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
 
   return {
     id: BACKEND_ID,
+    bridgeToolPrefix: BRIDGE_MCP_PREFIX,
     conversationGuidance: projectConversationGuidance(
       options.systemPromptAppend ?? "",
       "configured systemPromptAppend",
@@ -159,12 +161,12 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
           DEFAULT_ALLOWED_TOOLS,
       );
       const names = {
-        add: ["mcp__brain-ui__brain_add", "mcp__brain__brain_add"],
-        update: ["mcp__brain-ui__brain_update", "mcp__brain__brain_update"],
-        archive: ["mcp__brain-ui__brain_archive", "mcp__brain__brain_archive"],
-        write: ["mcp__brain-ui__write_file", "Write"],
-        edit: ["mcp__brain-ui__edit_file", "Edit"],
-        staged: ["mcp__brain-ui__apply_staged_changes"],
+        add: [`${BRIDGE_MCP_PREFIX}brain_add`, "mcp__brain__brain_add"],
+        update: [`${BRIDGE_MCP_PREFIX}brain_update`, "mcp__brain__brain_update"],
+        archive: [`${BRIDGE_MCP_PREFIX}brain_archive`, "mcp__brain__brain_archive"],
+        write: [`${BRIDGE_MCP_PREFIX}write_file`, "Write"],
+        edit: [`${BRIDGE_MCP_PREFIX}edit_file`, "Edit"],
+        staged: [`${BRIDGE_MCP_PREFIX}apply_staged_changes`],
       };
       const autoAllowed = (Object.keys(names) as (keyof typeof names)[]).filter((op) =>
         names[op].some((n) => allowed.has(n)),

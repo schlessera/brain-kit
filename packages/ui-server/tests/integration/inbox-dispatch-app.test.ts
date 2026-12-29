@@ -71,6 +71,7 @@ function world() {
   const applied: unknown[] = [];
   const backend: AgentBackend = {
     id: "pi",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [{ id: "fixture", label: "Fixture" }],
     listSessions: async () => [],
