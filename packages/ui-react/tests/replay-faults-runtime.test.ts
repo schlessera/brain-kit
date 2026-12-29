@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { BrowserContext, Page, WebSocketRoute } from "playwright";
 import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
@@ -25,6 +25,7 @@ import {
   runs,
   send,
   settleCase,
+  startCase,
   setUp,
   started,
   tearDown,
@@ -40,24 +41,19 @@ import {
 // had no fault: both must show the same rows, tools, activity, cards and
 // drafts. The first case is the control: the same work with no fault at all.
 let server: ReturnType<typeof Bun.serve> | undefined;
+const hook = runtimeHookPhases("replay-faults-runtime.test.ts");
 beforeAll(
   () =>
-    setUp(
-      (repo) =>
-        runtimePackageBuild(
-          repo,
-          ["ui-react", "ui-server", "core"],
-          runtimeHookPhases("replay-faults-runtime.test.ts"),
-        ),
-      {
-        get: () => server,
-        set: (next) => {
-          server = next;
-        },
+    setUp((repo) => runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook), {
+      hook,
+      get: () => server,
+      set: (next) => {
+        server = next;
       },
-    ),
+    }),
   240_000,
 );
+beforeEach(startCase);
 afterEach(settleCase);
 afterAll(tearDown);
 
