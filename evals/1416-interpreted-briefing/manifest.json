@@ -1,0 +1,48 @@
+{
+  "id": "1416-interpreted-briefing",
+  "title": "Interpreted briefing",
+  "purpose": "Factual completeness and agreement in interpreted briefings.",
+  "decision": "docs/decisions/interpreted-briefing.md",
+  "adoption": "No-go",
+  "limits": "Alternate model runs do not revise the shipped comparison.",
+  "sets": [
+    {
+      "issue": 1416,
+      "harness": "evals/1416-interpreted-briefing/measure.ts",
+      "cases": [
+        {
+          "path": "evals/cases/1416-interpreted-briefing.json",
+          "sha256": "113b736ae5aa3f69bd1568faf301fdb7e8261ff934530992df66bab44e0467e0"
+        }
+      ],
+      "tests": ["experiments/eval-replay.test.ts"],
+      "records": [
+        {
+          "path": "evals/1416-interpreted-briefing/results-2026-10-11.json",
+          "sha256": "6cf89dcb9f2f1c48dc5d775d2bb7ed403f3d4a47da1f104182705d05fd1ef299",
+          "commit": "603234122c1d29fe338df806b4baf7ebd6a7877b"
+        },
+        {
+          "path": "evals/1416-interpreted-briefing/results-haiku-5-5-2026-10-11.json",
+          "sha256": "e0e6b63b53d386ff1bac3d16afb3e97e39f2e7022e447e5d7e8270a943d8da8d",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        },
+        {
+          "path": "evals/1416-interpreted-briefing/results-haiku-5-5-effort-high-2026-10-11.json",
+          "sha256": "01673848ec25bcecbad756711ab6a3a9314665135ca63bb154910c9d60938de8",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        },
+        {
+          "path": "evals/1416-interpreted-briefing/results-haiku-5-5-effort-max-2026-10-11.json",
+          "sha256": "89f7d14ceaf05d461be0cbfc1717b58c37509cc989c464ffb9203c480992c266",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        },
+        {
+          "path": "evals/1416-interpreted-briefing/results-haiku-5-5-effort-xhigh-2026-10-11.json",
+          "sha256": "af80375a71f7b67e6ccac13f7b59f1e391a12487be2b4af7c79df2013775a1de",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ]
+    }
+  ]
+}

@@ -24,3 +24,24 @@ Keep each compatible structured run beside its scenario. Follow the
 [retention and current-selection decision](../docs/decisions/eval-results.md)
 before superseding a configuration. Raw model and tool transcripts stay
 outside Git.
+
+## Find a scenario
+
+Open the [generated index](INDEX.md). Each scenario owns one `manifest.json`.
+Every case set identifies its issue, cases, harness, offline tests and original
+results by repository-relative path. Shared and historical inputs retain their
+cited paths, including the product fixture for #3452. Test files stay in the
+[on-demand experiment tier](../docs/decisions/experiment-release-decoupling.md).
+#3434 and #4090 have separate sets. The manifest hashes the inputs on disk.
+A result's commit identifies its checked-in bytes, which can differ from the
+source revision measured. Keep both identities.
+
+Run `bun evals/catalog.ts --json` to validate and inspect all manifests.
+Regenerate the index with `bun evals/catalog.ts > evals/INDEX.md`.
+Register new structured files explicitly after reviewing their contents.
+For a superseded configuration, first publish an append-only archive bundle
+with original paths, provenance and checksums, then fetch the archive ref.
+Run `bun evals/catalog.ts --archive <result-path> <full-archive-commit>`
+for each file before replacing its local reference with a pinned link.
+This verifies reachability from the fetched archive and checks the exact
+bytes without deleting anything. Keep local evidence on any failure.

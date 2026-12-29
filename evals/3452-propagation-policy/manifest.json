@@ -1,0 +1,28 @@
+{
+  "id": "3452-propagation-policy",
+  "title": "Propagation policy",
+  "purpose": "Acknowledgement policy on product dry runs.",
+  "decision": "docs/decisions/propagation-triage.md",
+  "adoption": "Balanced default",
+  "limits": "Reuses the reviewed triage corpus. Presets replay the same answers.",
+  "sets": [
+    {
+      "issue": 3452,
+      "harness": "evals/3452-propagation-policy/run.ts",
+      "cases": [
+        {
+          "path": "packages/core/tests/fixtures/propagation-cases.json",
+          "sha256": "74377acb4dc8f69d7230379be568edabb1497f0ac666890c151c216b7f1fb66e"
+        }
+      ],
+      "tests": ["experiments/eval-replay.test.ts"],
+      "records": [
+        {
+          "path": "evals/3452-propagation-policy/results-2026-11-03.json",
+          "sha256": "ff78c479366e69fc6a39f669341b14f940742164be05ca28120c0411eb8cfb5f",
+          "commit": "3624e5cb1918c0e39f8e910f9d1c89e93a602757"
+        }
+      ]
+    }
+  ]
+}

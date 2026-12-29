@@ -1,0 +1,33 @@
+{
+  "id": "847-job-fit",
+  "title": "Job fit",
+  "purpose": "Job-fit decisions against reviewed labels.",
+  "decision": "docs/decisions/job-fit.md",
+  "adoption": "No-go",
+  "limits": "The isolated verification rerun is distinct from the first measurement.",
+  "sets": [
+    {
+      "issue": 847,
+      "harness": "evals/847-job-fit/run.ts",
+      "cases": [
+        {
+          "path": "evals/cases/847-job-fit.json",
+          "sha256": "523468de7d397c10d9b66995f7f24a61999417070d13d2b039f9347092cb7ceb"
+        }
+      ],
+      "tests": ["experiments/job-fit-lean.test.ts"],
+      "records": [
+        {
+          "path": "evals/847-job-fit/results-2026-10-11.json",
+          "sha256": "33a354c9de44342b15bc20b15e9c581a941f8358727680ac37bfaf2919c9218e",
+          "commit": "bfe752ee734a31dc36030ddad146eb625aab508e"
+        },
+        {
+          "path": "evals/847-job-fit/results-haiku-5-5-2026-10-11.json",
+          "sha256": "ea75471d3ab38ea239c28d98776d5748f36c440726a68f761679e39419a8f13c",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ]
+    }
+  ]
+}

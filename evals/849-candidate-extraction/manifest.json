@@ -1,0 +1,37 @@
+{
+  "id": "849-candidate-extraction",
+  "title": "Candidate extraction",
+  "purpose": "Exact candidate values and invented fields.",
+  "decision": "docs/decisions/candidate-extraction.md",
+  "adoption": "No-go",
+  "limits": "A plausible invented value is still an error.",
+  "sets": [
+    {
+      "issue": 849,
+      "harness": "evals/849-candidate-extraction/run.ts",
+      "cases": [
+        {
+          "path": "evals/cases/849-candidate-extraction.json",
+          "sha256": "176808c30e689a02fe1468af236e7c6e7313adede235376979751b9d50c93726"
+        },
+        {
+          "path": "evals/cases/849-extra-positives.json",
+          "sha256": "a587778243f56a6feba87ff11d0eddba8b983175919465f482ff554980fb9ee3"
+        }
+      ],
+      "tests": ["experiments/849-candidate-scoring.test.ts"],
+      "records": [
+        {
+          "path": "evals/849-candidate-extraction/results-2026-10-11.json",
+          "sha256": "07bd31787b19da616757c067bf8be9eef2ea5417e9de75cc16c70ca9d0a22432",
+          "commit": "4b07c5bced6efecb9c49eac0a93fc89b47963f33"
+        },
+        {
+          "path": "evals/849-candidate-extraction/results-haiku-5-5-2026-10-11.json",
+          "sha256": "6fc4ae32b25fcbae12a1f3432889e5f82e423bd6e2bace3311d1654866fb8768",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ]
+    }
+  ]
+}

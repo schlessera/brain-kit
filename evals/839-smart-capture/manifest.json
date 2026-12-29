@@ -1,0 +1,48 @@
+{
+  "id": "839-smart-capture",
+  "title": "Smart capture",
+  "purpose": "Routing, vocabulary and retained content after a capture.",
+  "decision": "docs/decisions/smart-capture.md",
+  "adoption": "Conservative no-go",
+  "limits": "Whether to allow new tags remains open.",
+  "sets": [
+    {
+      "issue": 839,
+      "harness": "evals/839-smart-capture/run.ts",
+      "cases": [
+        {
+          "path": "evals/cases/839-smart-capture.json",
+          "sha256": "3a56d85f86dc56eccf89948f42abee8f763e9af16412f169a273873efc64883b"
+        }
+      ],
+      "tests": ["experiments/839-smart-capture.test.ts"],
+      "records": [
+        {
+          "path": "evals/839-smart-capture/results-2026-10-11.json",
+          "sha256": "ffa35b0cfbe58af5e2b9cae665ed6c709fb34eb6f46f5882157a4db409be35e5",
+          "commit": "876338871046a8ebb3d69b8ce3030609b859da8f"
+        },
+        {
+          "path": "evals/839-smart-capture/results-haiku-5-5-2026-10-11.json",
+          "sha256": "f1c4d5384375d004fd490442f1adc86616362ccba12073e276a91dcda024e3f3",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        },
+        {
+          "path": "evals/839-smart-capture/results-haiku-5-5-effort-high-2026-10-11.json",
+          "sha256": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        },
+        {
+          "path": "evals/839-smart-capture/results-haiku-5-5-effort-max-2026-10-11.json",
+          "sha256": "7db6d3ee89909a069a8204cff635225cfdeb247aaa925d5933539c7becfe395f",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        },
+        {
+          "path": "evals/839-smart-capture/results-haiku-5-5-effort-xhigh-2026-10-11.json",
+          "sha256": "b37623391525e638a5c28ec94e5dc5c40476483d9825ad74e83af740d7d77c2d",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "845-opportunity-lifecycle",
+  "title": "Opportunity lifecycle",
+  "purpose": "Exact opportunity updates and write safety.",
+  "decision": "docs/decisions/opportunity-lifecycle.md",
+  "adoption": "Conditional go for the command",
+  "limits": "Keep decisions requiring judgment with the skill.",
+  "sets": [
+    {
+      "issue": 845,
+      "harness": "evals/845-opportunity-lifecycle/run.ts",
+      "cases": [
+        {
+          "path": "evals/845-opportunity-lifecycle/cases.json",
+          "sha256": "f3e497381254dad8f82d7eeb68fd864d6de07550f3a5dbe914ddbe015ec1a506"
+        },
+        {
+          "path": "evals/cases/845-opportunity-lifecycle.json",
+          "sha256": "6b4f3c26278a517921adc6e8b73cdf4593ecb245bd622de4aabde211487437d3"
+        }
+      ],
+      "tests": ["experiments/845-opportunity-lifecycle-score.test.ts"],
+      "records": [
+        {
+          "path": "evals/845-opportunity-lifecycle/results-2026-10-11.json",
+          "sha256": "b6ea708d1ac6be1d89cc31cb9a9f29421082079cc5b920007b0fb69e40628357",
+          "commit": "5533a8d7a8f61e3cede45319a88cb3384b65de3b"
+        },
+        {
+          "path": "evals/845-opportunity-lifecycle/results-haiku-5-5-2026-10-11.json",
+          "sha256": "69c3357bc1074853eff893ae793754b807e391a02b6c308cc484147db20f39de",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ]
+    }
+  ]
+}
