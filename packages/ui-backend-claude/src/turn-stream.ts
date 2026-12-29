@@ -333,7 +333,7 @@ export async function runTurnStream(inputs: TurnStreamInputs): Promise<void> {
           // and the CLI drains it before it exits. It waits a moment first,
           // because closing also refuses any later follow-up of this turn.
           if (unacknowledged) {
-            const timers = inputs.ackGrace.timers ?? globalThis;
+            const timers: TurnTimers = inputs.ackGrace.timers ?? globalThis;
             timers.clearTimeout(inputs.ackGrace.timer);
             inputs.ackGrace.timer = timers.setTimeout(() => {
               if (input.unacknowledged()) input.close();
