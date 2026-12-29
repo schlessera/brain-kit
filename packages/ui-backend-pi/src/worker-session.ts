@@ -166,6 +166,8 @@ export async function openPiWorkerSession(
     const calendarTools = !resumeId || promptContext.calendarRoster();
     // The secret capture card (#5703): a new session lists it; one retained before it never does.
     const secretTools = !resumeId || promptContext.secretTools();
+    // The session export tools (#2778): the same rule.
+    const sessionExportTools = !resumeId || promptContext.sessionExportTools();
     // The per-deployment capabilities (#6511): chosen once, when the session is
     // created, from what the deployment has configured; a resumed session keeps
     // its own, so configuring one later reaches new sessions only.
@@ -183,7 +185,7 @@ export async function openPiWorkerSession(
     });
     env = {
       ...env,
-      caps: { ...kept(env.caps), calendarTools, secretTools },
+      caps: { ...kept(env.caps), calendarTools, secretTools, sessionExportTools },
       // The capabilities fact tells the session only what it carries.
       ...(env.currentCaps ? { currentCaps: kept(env.currentCaps) } : {}),
     };

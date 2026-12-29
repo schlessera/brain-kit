@@ -80,6 +80,9 @@ const INTERACTIVE_GRANT_SURFACE_TOOLS: ReadonlySet<string> = new Set([
   GITHUB_TOOL_NAMES.comment,
   // The secret capture card (#5703) needs someone to read it and type.
   "request_secret",
+  // An export of the conversation (#2778) is asked for and picked up by someone reading it.
+  "session_export",
+  "session_export_fetch",
 ]);
 
 /** Bridge method required by each registered bridge tool. */
@@ -115,6 +118,8 @@ const PI_TOOL_BRIDGE_HANDLERS: Readonly<Record<string, string>> = {
   // Gmail (#4207): the host decides posture per call (ruling 6), so no membership here beyond its handler.
   ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
   request_secret: "requestSecret",
+  session_export: "exportSession",
+  session_export_fetch: "fetchSessionExport",
 };
 
 const EMPTY_COMPILED_COMMAND_POLICY = compileWorkerCommandPolicy(undefined);

@@ -897,6 +897,29 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
       expect(seen, "PROMOTION_GATE_ASKS_ONCE").toHaveLength(2);
     }));
 
+  test("a fetched session export is refused unread, by every name it has, and its neighbour is copied (#2778)", () =>
+    withFixture(async (f) => {
+      const { p, seen } = gated(f);
+      mkdirSync(join(f.tmp, "brain-exports"));
+      const copy = "session-export-11111111-9dd4c1aa.jsonl";
+      writeFileSync(join(f.tmp, "brain-exports", copy), "{}\n");
+      const answer = `[record](/tmp/brain-exports/${copy}) [again](/tmp/brain-worker-scratch/../brain-exports/${copy}) [voyage](/tmp/brain-worker-scratch/report.pdf)`;
+      await p.check(answer);
+      const rewritten = p.rewrite(answer);
+      expect(rewritten, "EXPORT_COPY_LINK_KEPT").toContain(`[record](/tmp/brain-exports/${copy})`);
+      expect(tree(promotedDir(f.brain)), "EXPORT_COPY_NEVER_PROMOTED").toEqual(["report.pdf"]);
+      expect(
+        seen.map(({ source }) => source),
+        "EXPORT_COPY_NEVER_SHOWN_TO_THE_GATE",
+      ).toEqual(["/tmp/brain-worker-scratch/report.pdf"]);
+      expect(p.records[0], "EXPORT_COPY_REFUSAL_NAMED").toMatchObject({
+        kind: "promotion_refused",
+        // tmp-path: the worker's name for the copy; nothing is created there
+        source: `/tmp/brain-exports/${copy}`,
+        reason: "export_copy",
+      });
+    }));
+
   test("a gate that fails refuses that file only", () =>
     withFixture(async (f) => {
       seed(f);

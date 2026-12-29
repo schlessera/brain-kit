@@ -252,6 +252,8 @@ test("#4325: static core reads survive non-blocking startup and graph discovery 
     "apply_staged_changes",
     "brain_read_base",
     "request_secret",
+    "session_export",
+    "session_export_fetch",
   ];
   expect(
     first.tools

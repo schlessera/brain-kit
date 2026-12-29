@@ -327,6 +327,26 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     effects:
       "Independent session seed or principal-scoped draft preference and durable next-admission code access.",
   },
+  "GET /api/sessions/:id/exports": {
+    shared: true,
+    effects: "None: a chat this host does not hold is refused before the export store is read.",
+  },
+  "POST /api/sessions/:id/exports": {
+    shared: true,
+    effects: "None: a chat this host does not hold is refused before the export store is read.",
+  },
+  "GET /api/sessions/:id/exports/:exportId": {
+    shared: true,
+    effects: "None: a chat this host does not hold is refused before the export store is read.",
+  },
+  "DELETE /api/sessions/:id/exports/:exportId": {
+    shared: true,
+    effects: "None: a chat this host does not hold is refused before the export store is read.",
+  },
+  "GET /api/sessions/:id/exports/:exportId/file": {
+    shared: true,
+    effects: "None: a chat this host does not hold is refused before the export store is read.",
+  },
   "GET /api/sessions/:id/profile": {
     shared: false,
     effects:

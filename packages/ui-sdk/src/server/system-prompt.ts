@@ -21,6 +21,10 @@ import {
   type BridgeToolName,
 } from "../tool-contracts/index.js";
 import { REQUEST_SECRET_CONTRACT } from "../tool-contracts/secret.js";
+import {
+  SESSION_EXPORT_CONTRACT,
+  SESSION_EXPORT_FETCH_CONTRACT,
+} from "../tool-contracts/session-export.js";
 import { WEB_TOOL_UNAVAILABLE_FEATURES, type WebSearchBrief } from "./web-search.js";
 
 /**
@@ -304,6 +308,7 @@ function toolSection(
   githubTools?: GithubToolsBrief,
   googleTools?: GoogleToolsBrief,
   secretTool?: string,
+  sessionExportTools?: { export: string; fetch: string },
 ): string {
   const lines = toolBriefLines(
     BRIDGE_TOOL_CONTRACTS,
@@ -314,6 +319,12 @@ function toolSection(
   if (googleTools) lines.push(googleToolsLine(googleTools));
   // The secret capture card (#5703): fixed text, new sessions only.
   if (secretTool) lines.push(REQUEST_SECRET_CONTRACT.brief(secretTool));
+  // The session export tools (#2778): fixed text, new sessions only.
+  if (sessionExportTools)
+    lines.push(
+      SESSION_EXPORT_CONTRACT.brief(sessionExportTools.export),
+      SESSION_EXPORT_FETCH_CONTRACT.brief(sessionExportTools.fetch),
+    );
   if (webSearch) lines.push(webSearchLine(webSearch));
   return lines.length ? `\n${lines.join("\n")}` : "";
 }
@@ -547,10 +558,15 @@ export function buildSystemPromptAppend(
      * brief says where credentials never go and what to do with a pasted one.
      */
     secretTool?: string;
+    /**
+     * The session lists the session export tools (#2778) under these names;
+     * the brief sends a request for a transcript through them.
+     */
+    sessionExportTools?: { export: string; fetch: string };
   } = {},
 ): string {
   const device = opts.client ? describeClient(opts.client) : UNKNOWN_DEVICE;
-  return `${BRAIN_UI_SYSTEM_PROMPT_APPEND}${turnLifecycleSection(opts.turnBudgetMs, opts.execution)}${toolSection(opts.tools ?? {}, opts.webSearch, opts.webTools, opts.githubTools, opts.googleTools, opts.secretTool)}
+  return `${BRAIN_UI_SYSTEM_PROMPT_APPEND}${turnLifecycleSection(opts.turnBudgetMs, opts.execution)}${toolSection(opts.tools ?? {}, opts.webSearch, opts.webTools, opts.githubTools, opts.googleTools, opts.secretTool, opts.sessionExportTools)}
 
 # Who is reading
 

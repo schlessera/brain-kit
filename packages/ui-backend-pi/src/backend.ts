@@ -39,6 +39,7 @@ import { DEFAULT_CONFIRM_BASH_PATTERNS } from "@schlessera/brain-ui-sdk/server";
 import { assertPiSdks } from "./version-requirements.js";
 
 import type { CreatePiBackendOptions } from "./backend-options.js";
+import { openPiEvidence } from "./session-evidence.js";
 import { listPiSessions, getPiHistory } from "./history.js";
 import { listPiProfiles } from "./profiles.js";
 import { createSessionPool } from "./session-pool.js";
@@ -185,6 +186,9 @@ export function createPiBackend(options: CreatePiBackendOptions): AgentBackend {
     },
     getHistory(sessionId: string): Promise<SessionHistoryMessage[]> {
       return getPiHistory(brainPath, sessionId, sessionDir, retirement);
+    },
+    openEvidence(sessionId, signal) {
+      return openPiEvidence({ brainPath, sessionDir, retirement }, sessionId, signal);
     },
     removeSessionHistory(req) {
       return retirement.remove(req, {

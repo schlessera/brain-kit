@@ -43,12 +43,13 @@ export function observeTrackerSeen(
     ui.paletteOpen
   )
     return false;
-  // The other modal surfaces that cover Chat: the mask editor and the handoff sheet.
+  // The other modal surfaces that cover Chat: the mask editor the handoff sheet and the export sheet.
   if (
     root.stores.mask.getState().request ||
     root.stores.markup.getState().request ||
     root.stores.secrets.getState().request ||
-    root.stores.handoff.getState().sheet
+    root.stores.handoff.getState().sheet ||
+    root.stores.sessionExport.getState().sheet
   )
     return false;
   if (typeof document === "undefined" || document.visibilityState !== "visible") return false;

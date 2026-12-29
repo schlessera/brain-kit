@@ -20,6 +20,7 @@ import { compileConfirmPatterns, createKeyedLock } from "@schlessera/brain-ui-sd
 import { DEFAULT_ALLOWED_TOOLS, VOICE_ALLOWED_TOOLS } from "./tool-policy.js";
 import { DEFAULT_CONFIRM_BASH_PATTERNS } from "@schlessera/brain-ui-sdk/server";
 
+import { openClaudeEvidence } from "./session-evidence.js";
 import { createHistory } from "./history.js";
 import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
 import { resolveClaudeProfiles } from "./options.js";
@@ -205,6 +206,9 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
     },
     getHistory(sessionId: string): Promise<SessionHistoryMessage[]> {
       return history.getHistory(sessionId);
+    },
+    openEvidence(sessionId, signal) {
+      return openClaudeEvidence({ brainPath: options.brainPath, retirement }, sessionId, signal);
     },
     removeSessionHistory(req) {
       return retirement.remove(req, {

@@ -195,6 +195,7 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
           !resumed,
           !resumed,
           resumed ? undefined : capabilities,
+          !resumed,
         );
       state.model = msg.model as Model<any> | undefined;
       state.cost = msg.cost;

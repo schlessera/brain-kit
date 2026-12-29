@@ -25,7 +25,10 @@
   "engines": {
     "bun": ">=1.3.5"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./src/db/sqlite-bootstrap.ts",
+    "./dist/db/sqlite-bootstrap.js"
+  ],
   "type": "module",
   "bin": {
     "brain-ui-cron": "./dist/bin/brain-ui-cron.js",
@@ -41,6 +44,11 @@
       "bun": "./src/internal.ts",
       "types": "./dist/internal.d.ts",
       "default": "./dist/internal.js"
+    },
+    "./sqlite-bootstrap": {
+      "bun": "./src/db/sqlite-bootstrap.ts",
+      "types": "./dist/db/sqlite-bootstrap.d.ts",
+      "default": "./dist/db/sqlite-bootstrap.js"
     },
     "./package.json": "./package.json"
   },

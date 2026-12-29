@@ -162,6 +162,9 @@ const LazyAddPanel = eagerLazyChunk(() =>
 const LazyHandoffSheet = eagerLazyChunk(() =>
   import("./handoff-sheet.js").then((m) => ({ default: m.HandoffSheet })),
 );
+const LazySessionExportSheet = eagerLazyChunk(() =>
+  import("./session-export-sheet.js").then((m) => ({ default: m.SessionExportSheet })),
+);
 const LazyChatApprovalStack = eagerLazyChunk(() =>
   import("./approval-stack.js").then((m) => ({ default: m.ChatApprovalStack })),
 );
@@ -471,6 +474,26 @@ function HandoffSheetGate() {
   const sheet = useHandoffStore((s) => s.sheet);
   if (!sheet) return null;
   return <HandoffSheetOpened key={sheet.handoffId} sourceSessionId={sheet.sourceSessionId} />;
+}
+
+/** The session export sheet (#2778), for the one session it was opened on. */
+function SessionExportSheetGate() {
+  const root = useBrainUiRoot();
+  const sheet = useRootStore("sessionExport", (s) => s.sheet);
+  if (!sheet) return null;
+  const close = () => root.stores.sessionExport.getState().close();
+  return (
+    <LazyChunkBoundary
+      key={sheet.sessionId}
+      label="session-export-sheet"
+      variant="dialog"
+      title="Export session evidence"
+      message="Couldn’t load the export sheet. Retry when back online."
+      onDismiss={close}
+    >
+      <LazySessionExportSheet target={sheet} onClose={close} />
+    </LazyChunkBoundary>
+  );
 }
 
 /**
@@ -1665,7 +1688,8 @@ export function ChatPage() {
       root.stores.mask.getState().request !== null ||
       root.stores.markup.getState().request !== null ||
       root.stores.secrets.getState().request !== null ||
-      root.stores.handoff.getState().sheet !== null;
+      root.stores.handoff.getState().sheet !== null ||
+      root.stores.sessionExport.getState().sheet !== null;
     if (chat.activeSessionId !== intent.sessionId || covered) {
       opening.current = null;
       return;
@@ -2128,6 +2152,7 @@ export function ChatPage() {
                 </div>
 
                 <HandoffSheetGate />
+                <SessionExportSheetGate />
                 <ChatComposerRow wide={wide} onOpenTracker={openTracker} />
                 <StateRoomNotice onDismissFocus={focusComposerEnd} />
                 <ChatApprovalStackGate send={send} />

@@ -120,6 +120,8 @@ export interface AgentBackend {
   listSessions(): Promise<ChatSession[]>;
   /** Normalized-at-read history; backends own raw transcripts. */
   getHistory(sessionId: string): Promise<SessionHistoryMessage[]>;
+  /** The stored transcript as a held, bounded byte stream, for the evidence export. */
+  openEvidence?(sessionId: string, signal: AbortSignal): Promise<EvidenceStream | null>;
 }
 ```
 
@@ -153,6 +155,16 @@ Backends own their transcripts. `listSessions()` / `getHistory()` read from
 the backend's own store (the SDK ships a shared JSONL implementation:
 `createTranscriptStore` in `packages/ui-sdk/src/server/transcript-store.ts`),
 normalizing to `SessionHistoryMessage` at read time.
+
+`openEvidence()` is optional. It hands over the session's transcript exactly as
+stored, for the [evidence file](../session-evidence.md): the host does the
+decompressing, parsing and exclusions. Open the file once, fix `storedBytes`
+from that descriptor, and yield chunks of at most `EVIDENCE_CHUNK_BYTES` until
+`close()`. Do not build it from `getHistory()`, and do not restore, migrate or
+write the transcript to serve it. Return `null` for a session you cannot
+supply. The host reads three layouts (`claude-jsonl`, `claude-jsonl-gz`,
+`pi-jsonl`); a backend with another one omits the method, and an export of its
+sessions is refused as `source-unsupported`.
 
 The optional store quarantines damaged files from `list()` and throws
 `TranscriptCorruptionError` for their ordinary history/append operations.

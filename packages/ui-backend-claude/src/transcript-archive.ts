@@ -264,6 +264,18 @@ function archivedBytes(root: string, id: string, file: Manifest["files"][number]
   return bytes;
 }
 
+/**
+ * The archived main transcript's path, for a read that leaves it in place
+ * (#2776). Undefined without a committed manifest naming it, or once retired.
+ */
+export function archivedTranscript(archive: string, id: string): string | undefined {
+  if (!existsSync(join(archive, id, "manifest.json")) || retiredOnDisk(archive, id))
+    return undefined;
+  return manifest(archive, id).files.some((file) => file.path === `${id}.jsonl`)
+    ? join(archive, id, `${id}.jsonl.gz`)
+    : undefined;
+}
+
 /** A live transcript that differs from its archived copy is the newer one: keep
  * it in place, set the archived copy aside under a conflict name, reindex. */
 function setAside(archive: string, id: string, options: ArchiveOptions) {

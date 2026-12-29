@@ -17,7 +17,7 @@ import { useUIStore } from "../../stores/ui-store.js";
 import { useChatStore, activeChat } from "../../stores/chat-store.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { HANDOFF_ENTRY_LABEL, useHandoffEntry } from "../../hooks/use-handoff-entry.js";
-import { useBrainUiRoot } from "../../root-context.js";
+import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { useDesktopRoutes } from "./desktop-routes.js";
 
@@ -52,6 +52,10 @@ export function DesktopPaletteBody({
   const hasSettledTurn = useChatStore((s) =>
     activeChat(s).messages.some((m) => m.role === "assistant" && !m.isStreaming),
   );
+  const exportTitle = useRootStore(
+    "sessions",
+    (s) => s.sessions.find(({ id }) => id === activeSessionId)?.title || "Untitled",
+  );
   const handoff = useHandoffEntry(activeSessionId, hasSettledTurn);
   const finePointer = useFinePointer();
   const routes = useDesktopRoutes();
@@ -62,9 +66,10 @@ export function DesktopPaletteBody({
     afterClose.current = undefined;
     setPaletteOpen(false);
   }, [setPaletteOpen]);
-  function run(fn: () => void) {
+  /** `keepFocus` gives focus back first, so what opens next returns it there too. */
+  function run(fn: () => void, keepFocus = false) {
     return () => {
-      setRestoreFocus(false);
+      setRestoreFocus(keepFocus);
       afterClose.current = fn;
       setPaletteOpen(false);
     };
@@ -92,7 +97,7 @@ export function DesktopPaletteBody({
     if (open && held) boxRef.current?.querySelector("input")?.setSelectionRange(...held.selection);
   }, [open, held]);
 
-  type CommandEntry = Omit<PaletteItem, "onClick"> & { action: () => void };
+  type CommandEntry = Omit<PaletteItem, "onClick"> & { action: () => void; keepFocus?: boolean };
   const jumpTo: CommandEntry[] = [
     ...routes.destinations.map((d) => ({
       icon: d.icon,
@@ -153,6 +158,21 @@ export function DesktopPaletteBody({
       },
     },
     { icon: "add", label: "Add a note", tone: "teal", action: routes.add },
+    // Bound to the chat in view by name (#2778); the sheet then keeps that session.
+    {
+      icon: "history",
+      label: activeSessionId ? `Export this session · ${exportTitle}` : "Export this session",
+      tone: "neutral",
+      ...(activeSessionId ? {} : { why: "Open a session first" }),
+      keepFocus: true,
+      action: () => {
+        if (!activeSessionId) return;
+        root.stores.ui.getState().setActiveView("chat");
+        root.stores.sessionExport
+          .getState()
+          .open({ sessionId: activeSessionId, title: exportTitle });
+      },
+    },
     // A chat with a selected session can continue on another backend (#61).
     // Opening its review drafts a summary with a model, so it spends.
     ...(handoff.shown
@@ -177,7 +197,7 @@ export function DesktopPaletteBody({
     .map((g) => ({
       label: g.label,
       items: (q ? g.items.filter((it) => it.label.toLowerCase().includes(q)) : g.items).map(
-        ({ action, ...item }) => ({ ...item, onClick: run(action) }),
+        ({ action, keepFocus, ...item }) => ({ ...item, onClick: run(action, keepFocus) }),
       ),
     }))
     .filter((g) => g.items.length > 0);

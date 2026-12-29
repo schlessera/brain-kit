@@ -35,6 +35,13 @@ import { hasAsciiStringEscape, parse, treeFiles } from "../lib/source";
 // they are built on (@schlessera/brain-common), whose `readEnvVar` defaults
 // its parameter to `process.env`. Both are deliberate chokepoint files;
 // nothing else in a package may touch the environment.
+//
+// One file outside a chokepoint may read one name. The SQLite bootstrap runs
+// before any module that could open a database, so it imports nothing but
+// `bun:sqlite` (#2776); the chokepoint imports half of the server.
+const SINGLE_READS: ReadonlyMap<string, string> = new Map([
+  ["packages/ui-server/src/db/sqlite-bootstrap.ts", "BRAIN_SQLITE_LIBRARY"],
+]);
 const CHOKEPOINT = /^packages\/(?:[^/]+\/src\/config\/env|common\/src\/env-core)\.ts$/;
 
 interface Finding {
@@ -81,6 +88,18 @@ function isImportMetaEnv(node: ts.Node): boolean {
     else break;
   }
   return ts.isMetaProperty(target) && target.keywordToken === ts.SyntaxKind.ImportKeyword;
+}
+
+/** True for `process.env.NAME` where NAME is the one name this file may read. */
+function isSingleRead(file: string, node: ts.Node): boolean {
+  const name = SINGLE_READS.get(file);
+  const { parent } = node;
+  return (
+    name !== undefined &&
+    ts.isPropertyAccessExpression(parent) &&
+    parent.expression === node &&
+    parent.name.text === name
+  );
 }
 
 /** The assignment / delete construct this access participates in, if any. */
@@ -159,7 +178,7 @@ export function scanSource(file: string, text: string): Finding[] {
       if (write) {
         record(node, 3, `${write} — process.env is process-global state; never mutate it`);
       }
-      if (!CHOKEPOINT.test(file)) {
+      if (!CHOKEPOINT.test(file) && !isSingleRead(file, node)) {
         record(
           node,
           1,

@@ -1003,7 +1003,7 @@ export function createActivityStore(
         else {
           const root = db
             .query(
-              "SELECT principal_id FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
+              "SELECT principal_id FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at, rowid LIMIT 1",
             )
             .get(runId) as { principal_id: string | null } | null;
           // A root or rollup naming nobody leaves the run to its turn's acceptance.
@@ -1451,7 +1451,7 @@ export function createActivityStore(
           db
             .query(
               rootOnly
-                ? "SELECT * FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL AND outcome IS NULL"
+                ? "SELECT * FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL AND outcome IS NULL ORDER BY started_at, rowid"
                 : ACTIVITY_SQL.spansByRun,
             )
             .all(runId) as SpanDbRow[]

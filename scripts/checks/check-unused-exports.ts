@@ -168,6 +168,11 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: INFERRED("usePrincipalStore and createBrainStores"),
   },
   {
+    file: "packages/ui-react/src/stores/session-export-state.ts",
+    name: "SessionExportState",
+    reason: INFERRED("createBrainStores"),
+  },
+  {
     file: "packages/ui-react/src/stores/session-list-state.ts",
     name: "SessionListState",
     reason: INFERRED("createBrainStores"),
@@ -242,6 +247,18 @@ export const ALLOWLIST: AllowlistEntry[] = [
     name: "resetVerificationReservations",
     kind: "test-only",
     reason: "test seam: resets the module-level verification reservations between tests",
+  },
+  {
+    file: "packages/ui-server/src/db/evidence-activity.ts",
+    name: "EVIDENCE_STATEMENTS",
+    kind: "test-only",
+    reason: "proof: every Activity statement of a session export is served by an index (#2776)",
+  },
+  {
+    file: "packages/ui-server/src/db/evidence-activity.ts",
+    name: "EVIDENCE_COLUMNS",
+    kind: "test-only",
+    reason: "proof: every migrated Activity column is either exported or named as left out (#2776)",
   },
   {
     file: "packages/ui-server/src/db/write-worker.ts",

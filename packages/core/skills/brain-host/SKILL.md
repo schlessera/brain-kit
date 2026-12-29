@@ -73,6 +73,14 @@ curl -fsS https://<host>/api/health
 Then walk the user through a browser login and one chat message that reads something back from
 the brain. If any step fails, use the troubleshooting table rather than guessing.
 
+A chat's stored record can be exported from the app (**Export session evidence…** in a
+session's menu) when the server's SQLite is 3.43 or later. Read the server's startup log for the
+line that begins with `session export: SQLite`. When it says `unsupported`, or an export is
+refused with `activity-size-unenforceable`, tell the user the server's SQLite has to be updated
+as brain-kit's `docs/hosting/README.md` describes under "Session evidence export", and stop:
+there is no fallback, and a transcript written from memory or from other files is not the
+original.
+
 ## CLI it relies on
 
 - `gh` — `gh auth status`, `gh repo create --private`, visibility verification.

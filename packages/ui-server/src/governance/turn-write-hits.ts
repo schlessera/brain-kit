@@ -59,6 +59,9 @@ const READ_ONLY = new Set([
   "get_current_location",
   // Writes only the host secret store, outside the brain root (#5703).
   "request_secret",
+  // Session exports (#2778) go to the host's private store and turn temp, both outside the brain root.
+  "session_export",
+  "session_export_fetch",
 ]);
 
 /** Writers and the input key naming the one path they write. */

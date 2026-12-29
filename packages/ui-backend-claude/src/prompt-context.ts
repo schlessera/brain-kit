@@ -72,6 +72,7 @@ export function claudePromptContext(
       calendarTools = false,
       secretTools = false,
       capabilities?: readonly DeploymentCapability[],
+      sessionExportTools = false,
     ) {
       const retained = context.retainAppend(
         candidate,
@@ -79,6 +80,7 @@ export function claudePromptContext(
         calendarTools,
         secretTools,
         capabilities,
+        sessionExportTools,
       );
       // Record provenance before returning any append to SDK assembly. A failed
       // marker write releases no prompt; retry retains the already-saved append.

@@ -204,7 +204,7 @@ const entryPoints = {
     const body = within(document.body);
     fireEvent.click(body.getByRole("button", { name: `More for ${SESSION.title}` }));
     await tick();
-    const entry = body.getByRole("menuitem");
+    const entry = body.getByRole("menuitem", { name: /^Continue on another backend/ });
     return { ...ctx, entry };
   },
   async "the desktop palette"() {

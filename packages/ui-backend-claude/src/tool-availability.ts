@@ -49,6 +49,8 @@ const handlers: Record<string, string> = {
   ...Object.fromEntries(Object.values(APIFY_TOOL_NAMES).map((name) => [name, "apify"])),
   read_attachment: "readAttachment",
   request_secret: "requestSecret",
+  session_export: "exportSession",
+  session_export_fetch: "fetchSessionExport",
   ...Object.fromEntries(GITHUB_TOOL_NAME_LIST.map((name) => [name, "github"])),
   // Gmail (#4207): the host decides posture per call (ruling 6), so no membership here beyond its handler.
   ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
@@ -77,6 +79,9 @@ const interactive = new Set([
   ...Object.values(APIFY_TOOL_NAMES),
   GITHUB_TOOL_NAMES.create,
   GITHUB_TOOL_NAMES.comment,
+  // An export of the conversation (#2778) is asked for and picked up by someone reading it.
+  "session_export",
+  "session_export_fetch",
 ]);
 
 /**

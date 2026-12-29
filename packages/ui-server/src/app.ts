@@ -1,3 +1,15 @@
+// First: SQLite loads once per process, with the library chosen here.
+import { sqliteLibraryRequest } from "./db/sqlite-bootstrap.js";
+import { probeSqlite } from "./db/evidence-activity.js";
+import { mayExport } from "./session-evidence/authorization.js";
+import {
+  sqliteRequestLine,
+  sqliteStartupLine,
+  sqliteStatus,
+} from "./session-evidence/capability.js";
+import { SessionExports } from "./session-evidence/exports.js";
+import { settingsPlaces } from "./session-evidence/settings-places.js";
+import { parseSessionExportSettings } from "./config/session-exports.js";
 import { createGoogleApprovalRoutes } from "./routes/google-approvals.js";
 import {
   googleBrainId,
@@ -131,6 +143,7 @@ import {
   referenceCredentialValues,
   resolveComputeConfig,
   resolveServerConfig,
+  resolveRuntimeSettingsEnv,
   resolveWebSearchEnv,
   subprocessEnv,
   type ServerConfig,
@@ -172,6 +185,7 @@ import { createBrainRoutes } from "./routes/brain.js";
 import { createOwnerPolicyReviews, OwnerPolicyReviewError } from "./brain/owner-policy-reviews.js";
 import { createSessionProfiles } from "./ws/session-profiles.js";
 import { createSessionProfileRoutes } from "./routes/session-profiles.js";
+import { createSessionExportRoutes } from "./routes/session-exports.js";
 import { createSessionRoutes } from "./routes/sessions.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
 import { createChatDeletion } from "./ws/chat-deletion.js";
@@ -988,6 +1002,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const dbLog = observability.logger("db");
     const db = createUiDb(config.dbPath, { log: dbLog });
     disposal.own("db", () => db.close());
+    const sqlite = probeSqlite(db),
+      sqliteCheckedAt = Date.now();
+    const refusedLibrary = sqliteRequestLine(sqliteLibraryRequest);
+    if (refusedLibrary) dbLog.emit({ severityText: "WARN", body: refusedLibrary });
+    dbLog.emit({
+      severityText: sqlite.octetLength === "supported" ? "INFO" : "WARN",
+      body: sqliteStartupLine(sqlite),
+    });
     // The app connection writes only until the write worker opens (#5262), so
     // these boot writes come first. A database with a restore still pending is
     // refused before any of them: the restore compares it with its image.
@@ -2157,7 +2179,41 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         });
       }
     }
+    const exportLog = observability.logger("session-export");
+    const sessionExports = new SessionExports({
+      dbPath: config.dbPath,
+      settings: config.sessionExports ?? parseSessionExportSettings(undefined),
+      authorize: (requester) =>
+        mayExport(requester, {
+          principal: (id) => {
+            const current = resolvePrincipal(db, id);
+            return current && isUsablePrincipal(current, Date.now()) ? current : null;
+          },
+          retired: (sessionId) => host.catalog.chatRetired?.({ sessionId }) === true,
+          ownsHeldChat,
+          mayActOnSession: (sessionId, principalId) =>
+            mayActOnSession(host, sessionId, principalId),
+        }),
+      backend: async (sessionId) => {
+        // The turn that just ended may still be writing its transcript's last line.
+        await host.historySettled();
+        const stored = db
+          .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
+          .get(sessionId) as { backendId: string | null } | null;
+        return registry.getBackendForSession(stored?.backendId ?? null);
+      },
+      sqlite: () => sqliteStatus(sqlite, sqliteCheckedAt),
+      settingsPlaces: settingsPlaces({
+        brainPath: config.brainPath,
+        env: resolveRuntimeSettingsEnv(),
+        files: [config.inbox?.pokeTokenFile ?? undefined],
+        directories: [webExecutorRoot, googleEnv.home, secretsEnv.home],
+      }),
+      log: (body) => exportLog.emit({ severityText: "WARN", body }),
+    });
+    disposal.own("session-exports", () => sessionExports.close());
     const host = new WsHost({
+      sessionExports,
       ...(webTools ? { webTools } : {}),
       safetyHistory,
       ownerSafetyReviews,
@@ -2315,13 +2371,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     // Every unsettled hosted compute job is reattached before any turn can run (#3108).
     await computeHost.recover();
-    // A retired conversation's compute jobs are cancelled with it.
+    // A retired conversation's compute jobs are cancelled with it, and its exports are removed.
     const retireChat = catalog.retireChat?.bind(catalog);
     if (retireChat)
       catalog.retireChat = async (input, busy) => {
         const result = await retireChat(input, busy);
         if (result.status === "retired")
           for (const sessionId of result.identities.sessions) {
+            void sessionExports.discardSession(sessionId);
             void computeHost.cancelSession(sessionId).catch((error) =>
               brainLog.emit({
                 severityText: "WARN",
@@ -2769,6 +2826,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         owns: ownsSession,
       }),
     );
+    app.route("/api", createSessionExportRoutes(sessionExports));
     // GitHub detail pages and avatars for the chat components (#3796): display
     // data under the tools' dedicated credential, never provider context.
     app.route(

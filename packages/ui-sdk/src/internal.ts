@@ -77,6 +77,7 @@ export {
 } from "./server/outward-actions.js";
 export { DIRECTORY, at as noFollowAt, noFollowParent } from "./server/no-follow-walk.js";
 export { rewriteInstalledRtk } from "./server/rtk.js";
+export { SESSION_EXPORT_COPY_DIR } from "./session-export.js";
 export { rewriteLinkDestinations } from "./markdown-links.js";
 export {
   safetyChangeCause,

@@ -8,6 +8,7 @@ import { registerGithubTools } from "./github-tools.js";
 import { registerGoogleTools } from "./google-tools.js";
 import { registerReadAttachmentTool } from "./read-attachment-tool.js";
 import { registerSecretTool } from "./secret-tool.js";
+import { registerSessionExportTools, type SessionExportHandlers } from "./session-export-tools.js";
 import { registerBrainApplicationTools } from "./brain-application-tools.js";
 import type { AskUserFormLimits } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createAskUserFormTool, type AskUserFormHandler } from "./ask-user-form-tool.js";
@@ -161,6 +162,8 @@ export function createBrainUiMcpServer(handlers: {
   attachments?: Pick<BackendBridge, "readAttachment">;
   /** The secret capture card (#5703); interactive sessions opened with it only. */
   secret?: Pick<BackendBridge, "requestSecret">;
+  /** The session export tools (#2778), in sessions opened with them. */
+  sessionExport?: SessionExportHandlers;
   application?: Pick<BackendBridge, "applyBrain" | "readBrainBase" | "applyImageMask">;
   askUser?: AskUserHandler;
   askUserList?: AskUserListHandler;
@@ -206,6 +209,7 @@ export function createBrainUiMcpServer(handlers: {
       google: handlers.google ?? {},
       attachments: handlers.attachments ?? {},
       ...(handlers.secret ? { secret: handlers.secret } : {}),
+      ...(handlers.sessionExport ? { sessionExport: handlers.sessionExport } : {}),
     };
   }
   const compact = handlers.compactSchemas === true;
@@ -297,6 +301,8 @@ export function createBrainUiMcpServer(handlers: {
       observe,
     );
   if (handlers.secret) registerSecretTool(server.instance, handlers.secret, observe);
+  if (handlers.sessionExport)
+    registerSessionExportTools(server.instance, handlers.sessionExport, observe);
   if (rosterComplete) {
     try {
       handlers.observeTools?.(roster);

@@ -63,6 +63,59 @@ describe("what the gate leaves alone", () => {
   });
 });
 
+describe("one module chooses the SQLite library (#2776)", () => {
+  const BOOTSTRAP = "packages/ui-server/src/db/sqlite-bootstrap.ts";
+  const CALL =
+    'import { Database } from "bun:sqlite";\nDatabase.setCustomSQLite("/opt/lib.dylib");\n';
+
+  test("naming setCustomSQLite is refused in every package but the bootstrap", () => {
+    for (const file of [
+      "packages/core/src/index/open.ts",
+      "packages/ui-server/src/db/open.ts",
+      "packages/ui-backend-pi/src/backend.ts",
+    ])
+      expect({ file, lines: run(CALL, file).map((f) => f.line) }).toEqual({ file, lines: [2] });
+    expect(run('export const f = (d: Record<string, any>) => d["setCustomSQLite"];\n').length).toBe(
+      1,
+    );
+    expect(run(CALL, BOOTSTRAP)).toEqual([]);
+    expect(run("// Database.setCustomSQLite\nexport const a = 1;\n")).toEqual([]);
+  });
+
+  test("app.ts must import the bootstrap before anything that could open a database", () => {
+    const app = "packages/ui-server/src/app.ts";
+    const first = 'import { sqliteLibraryRequest } from "./db/sqlite-bootstrap.js";\n';
+    const opens = 'import { createUiDb } from "./db/client.js";\n';
+    expect(run(first + opens, app)).toEqual([]);
+    expect(run(opens + first, app).map((f) => [f.line, f.message])).toEqual([
+      [2, expect.stringContaining("before anything else")],
+    ]);
+    expect(
+      run(opens, app).map((f) => f.line),
+      "an app without it",
+    ).toEqual([1]);
+  });
+
+  test("so must every other file that loads the bootstrap, by any of its names", () => {
+    const opens = 'import { ledger } from "./ledger.js";\n';
+    for (const load of [
+      'import "@schlessera/brain-ui-server/sqlite-bootstrap";\n',
+      'import "../../../src/db/sqlite-bootstrap.js";\n',
+      'import { sqliteLibraryRequest } from "./sqlite-bootstrap.ts";\n',
+      'export { sqliteLibraryRequest } from "./sqlite-bootstrap";\n',
+    ]) {
+      expect({ load, lines: run(load + opens).map((f) => f.line) }).toEqual({ load, lines: [] });
+      expect({ load, lines: run(opens + load).map((f) => f.line) }).toEqual({ load, lines: [2] });
+    }
+    for (const harmless of [
+      'import type { SqliteLibraryRequest } from "./sqlite-bootstrap.js";\n',
+      'export const note = "./sqlite-bootstrap.js";\n',
+      'import "./not-sqlite-bootstrap-at-all.js";\n',
+    ])
+      expect({ harmless, found: run(opens + harmless) }).toEqual({ harmless, found: [] });
+  });
+});
+
 test("the tree passes: every ui-server connection opens under src/db/", () => {
   expect(scanTree(ROOT)).toEqual([]);
 });

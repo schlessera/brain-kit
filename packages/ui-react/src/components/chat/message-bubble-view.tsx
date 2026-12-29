@@ -19,7 +19,7 @@ import { ToolCallTimelineCellView } from "./tool-call-timeline-view.js";
 import { TurnStatus } from "./turn-status.js";
 import { MarkdownContentView } from "./markdown-content-view.js";
 import { linkifyPaths } from "./brain-markdown-links.js";
-import { isAskExchangeTool, isShowBlockTool } from "../../lib/tool-names.js";
+import { isAskExchangeTool, isReadySessionExport, isShowBlockTool } from "../../lib/tool-names.js";
 import { LocalExchangeNote } from "./local-exchange-note.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
 import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
@@ -37,6 +37,11 @@ import type { NetworkTurnScroll } from "./network-turns.js";
 
 import { SentFiles, SentTrackFiles } from "./message-attachments.js";
 
+const LazySessionExportInlineCard = eagerLazyChunk(() =>
+  import("./tool-cards/session-export-card.js").then((m) => ({
+    default: m.SessionExportInlineCard,
+  })),
+);
 const LazyMessageShareMenuInner = eagerLazyChunk(() =>
   import("./message-share-menu.js").then((m) => ({ default: m.MessageShareMenu })),
 );
@@ -387,6 +392,7 @@ type PartGroup =
   | { kind: "text"; text: string; isLast: boolean; isLastText: boolean; textIndex: number }
   | { kind: "tools"; toolCalls: ToolCall[]; keys: string[]; isLast: boolean }
   | { kind: "askUser"; exchange: AskUserExchange; isLast: boolean }
+  | { kind: "sessionExport"; tool: ToolCall; isLast: boolean }
   | { kind: "block"; payload: ShowBlockPayload; isLast: boolean };
 
 function groupParts(
@@ -436,6 +442,8 @@ function groupParts(
       } else {
         groups.push({ kind: "tools", toolCalls: [tool], keys: [toolKey(tool.id)], isLast: false });
       }
+      // The step stays in the timeline; its file is offered where the reader sees it.
+      if (isReadySessionExport(tool)) groups.push({ kind: "sessionExport", tool, isLast: false });
     } else if (part.text.trim()) {
       if (part.kind === "text") {
         textOffsets.push(textOffset);
@@ -604,6 +612,16 @@ function AssistantContent({
               />
             ));
           }
+          case "sessionExport":
+            return (
+              <LazyChunkBoundary
+                key={i}
+                label="session-export-card"
+                message="Couldn’t load the session export card. Retry when back online."
+              >
+                <LazySessionExportInlineCard tool={group.tool} />
+              </LazyChunkBoundary>
+            );
           case "block":
             return (
               <Suspense key={i} fallback={null}>

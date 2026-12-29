@@ -42,7 +42,7 @@ import type { IconName, Tone } from "@schlessera/brain-ui-kit";
  *
  * **Keyboard.** Two tab stops: `New conversation`, then one roving list
  * across Working and the date groups (↑↓ / Home / End). A row's overflow
- * (Continue on another backend) is a stop only beside the row that holds the
+ * (Export session evidence, Continue on another backend) is a stop only beside the row that holds the
  * list's stop, so Tab leaves the list in one or two steps however long it is.
  */
 interface SessionRowData {
@@ -119,6 +119,8 @@ export interface SessionListProps {
   onOpenTracker?: (sessionId: string) => void;
   onRetry: () => void;
   onHandoff?: (sessionId: string) => void;
+  /** Open the evidence export sheet for one row's session (#2778). */
+  onExport?: (sessionId: string, title: string) => void;
 }
 
 const ITEM =
@@ -375,10 +377,23 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
                           onClick={() => p.onResume(session.id)}
                         />
                       </span>
-                      {session.handoff && p.onHandoff ? (
+                      {(session.handoff && p.onHandoff) || p.onExport ? (
                         <SessionOverflow
                           title={session.title || "Untitled"}
-                          why={session.handoff.why}
+                          {...(session.handoff && p.onHandoff
+                            ? {
+                                handoff: {
+                                  ...session.handoff,
+                                  run: () => p.onHandoff!(session.id),
+                                },
+                              }
+                            : {})}
+                          {...(p.onExport
+                            ? {
+                                onExport: () =>
+                                  p.onExport!(session.id, session.title || "Untitled"),
+                              }
+                            : {})}
                           tabStop={session.id === tabStop}
                           open={isOverflowOpen}
                           onOpenChange={(next) =>
@@ -387,7 +402,6 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
                             )
                           }
                           onFocus={() => setStop(session.id)}
-                          onHandoff={() => p.onHandoff!(session.id)}
                         />
                       ) : null}
                     </span>
@@ -402,27 +416,33 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
   );
 });
 
+interface SessionActions {
+  /** Continue on another backend (#61); `why` is why it cannot run now. */
+  handoff?: { why?: string; run: () => void };
+  /** Export session evidence (#2778). */
+  onExport?: () => void;
+}
+
 /**
- * A session row's overflow (#61 §1): its one action is Continue on another
- * backend. Without another backend the item stays, announced as dimmed,
- * with its reason printed.
+ * A session row's overflow: Export session evidence (#2778) and, for a
+ * session with a settled turn, Continue on another backend (#61 §1). Without
+ * another backend that item stays, announced as dimmed, with its reason
+ * printed.
  */
 function SessionOverflow({
   title,
-  why,
+  handoff,
+  onExport,
   tabStop,
   open,
   onOpenChange,
   onFocus,
-  onHandoff,
-}: {
+}: SessionActions & {
   title: string;
-  why?: string;
   tabStop: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onFocus: () => void;
-  onHandoff: () => void;
 }) {
   const menuId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -443,43 +463,62 @@ function SessionOverflow({
         <SessionOverflowMenu
           menuId={menuId}
           title={title}
-          why={why}
           trigger={trigger}
           onClose={(refocus) => {
             onOpenChange(false);
             if (refocus) trigger.current?.focus();
           }}
-          onHandoff={() => {
-            onOpenChange(false);
-            onHandoff();
-          }}
+          {...(onExport
+            ? {
+                onExport: () => {
+                  // The sheet gives focus back to what had it: this row's button.
+                  trigger.current?.focus();
+                  onOpenChange(false);
+                  onExport();
+                },
+              }
+            : {})}
+          {...(handoff
+            ? {
+                handoff: {
+                  ...handoff,
+                  run: () => {
+                    onOpenChange(false);
+                    handoff.run();
+                  },
+                },
+              }
+            : {})}
         />
       ) : null}
     </span>
   );
 }
 
+const MENU_ITEM =
+  "bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground";
+
 function SessionOverflowMenu({
   menuId,
   title,
-  why,
+  handoff,
+  onExport,
   trigger,
   onClose,
-  onHandoff,
-}: {
+}: SessionActions & {
   menuId: string;
   title: string;
-  why?: string;
   trigger: RefObject<HTMLButtonElement | null>;
   onClose: (refocus: boolean) => void;
-  onHandoff: () => void;
 }) {
-  const item = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const items = () => [...menu.current!.querySelectorAll<HTMLElement>('[role="menuitem"]')];
   useEffect(() => {
-    item.current?.focus();
+    items()[0]?.focus();
   }, []);
   return (
     <div
+      ref={menu}
       id={menuId}
       role="menu"
       aria-label={`Actions for ${title}`}
@@ -488,7 +527,19 @@ function SessionOverflowMenu({
         if (e.key === "Escape" || e.key === "Tab") {
           e.preventDefault();
           onClose(true);
+          return;
         }
+        const all = items();
+        const here = all.indexOf(e.target as HTMLElement);
+        const next = {
+          ArrowDown: (here + 1) % all.length,
+          ArrowUp: (here - 1 + all.length) % all.length,
+          Home: 0,
+          End: all.length - 1,
+        }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        all[next]?.focus();
       }}
       onBlur={(e) => {
         if (
@@ -499,22 +550,43 @@ function SessionOverflowMenu({
       }}
       className="bk-focus-clip absolute right-0 top-full z-popover mt-1 w-64 overflow-hidden rounded-xl border border-border bg-surface-raised shadow-2xl"
     >
-      <button
-        // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
-        ref={item}
-        type="button"
-        role="menuitem"
-        aria-disabled={why ? true : undefined}
-        onClick={() => {
-          if (why) return;
-          onHandoff();
-        }}
-        className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground"
-        style={{ "--hv-bg": why ? "transparent" : "var(--bk-hover-veil-strong)" } as CSSProperties}
-      >
-        <span>Continue on another backend…</span>
-        {why ? <span className="font-mono text-[11px] text-muted-foreground">{why}</span> : null}
-      </button>
+      {handoff ? (
+        <button
+          // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          aria-disabled={handoff.why ? true : undefined}
+          onClick={() => {
+            if (!handoff.why) handoff.run();
+          }}
+          className={MENU_ITEM}
+          style={
+            {
+              "--hv-bg": handoff.why ? "transparent" : "var(--bk-hover-veil-strong)",
+            } as CSSProperties
+          }
+        >
+          <span>Continue on another backend…</span>
+          {handoff.why ? (
+            <span className="font-mono text-[11px] text-muted-foreground">{handoff.why}</span>
+          ) : null}
+        </button>
+      ) : null}
+      {onExport ? (
+        <button
+          // raw-button: row — menu item; ListRow cannot draw its menu role
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          aria-label={`Export session evidence for ${title}`}
+          onClick={onExport}
+          className={MENU_ITEM}
+          style={{ "--hv-bg": "var(--bk-hover-veil-strong)" } as CSSProperties}
+        >
+          Export session evidence…
+        </button>
+      ) : null}
     </div>
   );
 }

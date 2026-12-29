@@ -66,6 +66,8 @@ import {
   GOOGLE_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
   REQUEST_SECRET_TOOL_NAME,
+  SESSION_EXPORT_FETCH_TOOL_NAME,
+  SESSION_EXPORT_TOOL_NAME,
   visibleToolName,
 } from "@schlessera/brain-ui-sdk/server";
 import { createBrainUiMcpServer, ASK_USER_TOOL_NAME } from "./ask-user-tool.js";
@@ -584,6 +586,10 @@ export function computeToolRoster(
     // runtime gate, which refuses them before the host is reached.
     if (req.bridge.requestSecret && !req.noGrantSurface && req.posture !== "voice")
       allowed.push(visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude"));
+    // Session exports (#2778): the host binds the session and checks its owner
+    // for every step; a card would ask to read what this conversation holds.
+    if (req.bridge.exportSession && !req.noGrantSurface && req.posture !== "voice")
+      allowed.push(...SESSION_EXPORT_NAMES);
     // No side effect and no host handler: the block is part of the answer, and
     // an approval card for drawing a table would be the surface asking
     // permission to answer.
@@ -794,6 +800,9 @@ export function assemblePromptContext(
   const calendarTools = !!context && (req.sessionId === undefined || context.calendarRoster());
   // The secret capture card (#5703): a new session lists it; one retained before it never does.
   const secretTools = !!context && (req.sessionId === undefined || context.secretTools());
+  // The session export tools (#2778): the same rule.
+  const sessionExportTools =
+    !!context && (req.sessionId === undefined || context.sessionExportTools());
   // The per-deployment capabilities (#6503): chosen once, when the session is
   // created, from what the deployment has configured; a resumed session keeps
   // its own, so configuring one later reaches new sessions only.
@@ -830,6 +839,7 @@ export function assemblePromptContext(
             google: capabilities!.includes("google"),
             calendarTools,
             secretTool: secretTools,
+            sessionExportTools,
           },
           undefined,
         ),
@@ -841,6 +851,7 @@ export function assemblePromptContext(
       Boolean(calendarTools),
       secretTools,
       capabilities,
+      sessionExportTools,
     );
   } else {
     const brief =
@@ -927,7 +938,16 @@ export function assemblePromptContext(
         );
       }
     : undefined;
-  return { contextId, context, append, prepare, calendarTools, secretTools, capabilities };
+  return {
+    contextId,
+    context,
+    append,
+    prepare,
+    calendarTools,
+    secretTools,
+    sessionExportTools,
+    capabilities,
+  };
 }
 
 function assembleClaudeSdkTurn(
@@ -974,44 +994,52 @@ function assembleClaudeSdkTurn(
   }
   let retained: ReturnType<typeof retainSessionRequestShape> | undefined;
   let bridgeReservation: ReturnType<typeof createBridgedTurnReservation> | undefined;
-  const { contextId, context, append, prepare, calendarTools, secretTools, capabilities } =
-    assemblePromptContext(backend, req, roster, sandbox, sandboxNote, (id) => {
-      // Validate before prepare() persists this turn. Refused retries must leave
-      // the saved prompt and pending-turn journal byte-identical.
-      retained = retainSessionRequestShape(
-        backend.brainPath,
-        id,
-        req.sessionId !== undefined,
-        [...mandatory, ...(hosted ? HOST_UNUSED_BUILTINS : [])],
-        mandatory,
-        undefined,
-        bridgeEligible ? bridgedToolSearch(options.hostInference, inheritedEnv) : "false",
-        bridgeEligible ? 1 : undefined,
-        hosted,
-      );
-      if (retained.toolSearch === "true") {
-        // Only the relay qualifies the route tool search needs; a direct turn's
-        // inherited URL does not show where its native settings send it. Turning
-        // the setting off would change the session's retained roster, so the
-        // resume is refused by name instead (#4306, #4894 round 4 F2).
-        if (!options.hostInference)
-          throw new Error(
-            "This session's tool search requires its relay to the first-party inference upstream, which this turn does not have.",
-          );
-        if (!firstPartyInferenceUpstream(inheritedEnv))
-          throw new Error(
-            "This session's tool search requires its qualified first-party inference upstream.",
-          );
-        if (!retained.brainBridge)
-          throw new Error(
-            "This session's tool search is not qualified for production MCP startup (#4306).",
-          );
-      }
-      if (retained.brainBridge === 1) {
-        bridgeReservation = createBridgedTurnReservation(stateLimits, turnTempLimits);
-        return renderSandboxNote(bridgeReservation.runtimeTemp);
-      }
-    });
+  const {
+    contextId,
+    context,
+    append,
+    prepare,
+    calendarTools,
+    secretTools,
+    sessionExportTools,
+    capabilities,
+  } = assemblePromptContext(backend, req, roster, sandbox, sandboxNote, (id) => {
+    // Validate before prepare() persists this turn. Refused retries must leave
+    // the saved prompt and pending-turn journal byte-identical.
+    retained = retainSessionRequestShape(
+      backend.brainPath,
+      id,
+      req.sessionId !== undefined,
+      [...mandatory, ...(hosted ? HOST_UNUSED_BUILTINS : [])],
+      mandatory,
+      undefined,
+      bridgeEligible ? bridgedToolSearch(options.hostInference, inheritedEnv) : "false",
+      bridgeEligible ? 1 : undefined,
+      hosted,
+    );
+    if (retained.toolSearch === "true") {
+      // Only the relay qualifies the route tool search needs; a direct turn's
+      // inherited URL does not show where its native settings send it. Turning
+      // the setting off would change the session's retained roster, so the
+      // resume is refused by name instead (#4306, #4894 round 4 F2).
+      if (!options.hostInference)
+        throw new Error(
+          "This session's tool search requires its relay to the first-party inference upstream, which this turn does not have.",
+        );
+      if (!firstPartyInferenceUpstream(inheritedEnv))
+        throw new Error(
+          "This session's tool search requires its qualified first-party inference upstream.",
+        );
+      if (!retained.brainBridge)
+        throw new Error(
+          "This session's tool search is not qualified for production MCP startup (#4306).",
+        );
+    }
+    if (retained.brainBridge === 1) {
+      bridgeReservation = createBridgedTurnReservation(stateLimits, turnTempLimits);
+      return renderSandboxNote(bridgeReservation.runtimeTemp);
+    }
+  });
   const subscriptionOnly = profile.billing !== "api";
   const secretToolName = visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude");
   const allowed = roster.allowed.filter(
@@ -1020,7 +1048,8 @@ function assembleClaudeSdkTurn(
       // A capability the session did not retain is no member of its roster (#6503).
       !outsideSessionCapabilities(name, capabilities) &&
       // Only a session that lists the card may auto-allow it (#5703).
-      !(!secretTools && name === secretToolName),
+      !(!secretTools && name === secretToolName) &&
+      !(!sessionExportTools && SESSION_EXPORT_NAMES.includes(name)),
   );
   // An unanswered question ends an interactive turn (#5691): the model stops,
   // guarded and backstopped by hooks. Voice keeps the blocking ask.
@@ -1157,6 +1186,7 @@ function assembleClaudeSdkTurn(
       turnTemp,
       calendarTools,
       secretTools,
+      sessionExportTools,
       // Only a session that retained them is listed the compact schemas (#6504).
       retained?.bridgeSchemas === "compact",
       capabilities,
@@ -1446,6 +1476,10 @@ function deferrableAsks(roster: ClaudeToolRoster, deferral: AskDeferral): Claude
   };
 }
 
+const SESSION_EXPORT_NAMES = [SESSION_EXPORT_TOOL_NAME, SESSION_EXPORT_FETCH_TOOL_NAME].map(
+  (name) => visibleToolName(name, "claude"),
+);
+
 /** The in-process brain-ui MCP server, with the bridge handlers the roster bound. */
 function turnMcpServer(
   backend: ClaudeBackendOptions,
@@ -1454,6 +1488,7 @@ function turnMcpServer(
   turnTemp: TurnTempAccess,
   calendarTools: CalendarRoster,
   secretTools: boolean,
+  sessionExportTools: boolean,
   compactSchemas: boolean,
   capabilities: readonly DeploymentCapability[] | undefined,
   observeTools: (tools: unknown[]) => void,
@@ -1500,6 +1535,10 @@ function turnMcpServer(
     ...(!req.autonomous ? { attachments: req.bridge } : {}),
     // Every new interactive session, whether or not the host holds a secret (#5703).
     ...(!req.autonomous && secretTools ? { secret: req.bridge } : {}),
+    // The same for the session export tools (#2778).
+    ...(!req.autonomous && sessionExportTools
+      ? { sessionExport: { bridge: req.bridge, turnTemp } }
+      : {}),
     ...(turnTempTool
       ? {
           turnTemp: createTurnTempTool(turnTemp, (event) => {
@@ -1609,6 +1648,7 @@ function buildAppend(
     google: boolean;
     calendarTools?: CalendarRoster;
     secretTool?: boolean;
+    sessionExportTools?: boolean;
   },
   turnBudgetMs: number | undefined,
 ): string {
@@ -1654,6 +1694,15 @@ function buildAppend(
       // The secret capture card (#5703), in every new interactive roster.
       ...(tools.secretTool
         ? { secretTool: visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude") }
+        : {}),
+      // The session export tools (#2778), in every new interactive roster.
+      ...(tools.sessionExportTools
+        ? {
+            sessionExportTools: {
+              export: visibleToolName(SESSION_EXPORT_TOOL_NAME, "claude"),
+              fetch: visibleToolName(SESSION_EXPORT_FETCH_TOOL_NAME, "claude"),
+            },
+          }
         : {}),
       tools: {
         policyChange: tools.policyChange ? "mcp__brain-ui__propose_policy_change" : undefined,

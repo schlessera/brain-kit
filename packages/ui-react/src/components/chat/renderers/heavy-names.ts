@@ -5,7 +5,7 @@ const CLAUDE_MCP_PREFIX = "mcp__brain-ui__";
  * Exact set of tool names bound by `registerHeavyRenderers` (`renderers/heavy.ts`).
  *
  * Kept strictly in sync with:
- * - `brainUiToolPack` (`bind`: bare, `mcp__brain-ui__`, `mcp__brain_ui__`), `request_secret` included
+ * - `brainUiToolPack` (`bind`: bare, `mcp__brain-ui__`, `mcp__brain_ui__`), `request_secret` and the session export tools included
  * - `githubToolPack` (`bind`: bare, `mcp__brain-ui__`, `mcp__brain_ui__`)
  * - `calendarToolPack` (`boundToolNames`: bare, `mcp__brain-ui__`, `mcp__brain_ui__`)
  * - `gmailToolPack` (`everySpelling`: bare and `mcp__brain-ui__` ONLY — legacy `mcp__brain_ui__` is intentionally excluded)
@@ -23,6 +23,8 @@ const EXACT_HEAVY_NAMES: ReadonlySet<string> = (() => {
     "request_image_mask",
     "request_image_markup",
     "request_secret",
+    "session_export",
+    "session_export_fetch",
     "brain_github_issue_read",
     "brain_github_issue_search",
     "brain_github_issue_create",

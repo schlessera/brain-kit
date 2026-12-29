@@ -211,6 +211,7 @@ export "./internal" (./src/internal.ts)
   nativeWorkerStartupInput
   observeOutwardPlan
   onUnqualifiedLaunch
+  openEvidenceFile
   outputStagingLimit
   ownedNames
   parseCliProviderOrigins

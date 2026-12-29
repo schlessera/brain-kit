@@ -1335,6 +1335,7 @@ signatures (every public export and the types it is made of)
             message: string;
             success: boolean;
         }>;
+        checkSessionExportFile: (sessionId: string, exportId: string) => Promise<void>;
         checkWorkerHost: () => Promise<WorkerHostStatus>;
         codeChangePreview: (sessionId: string, turnId: string, checkout: string, signal?: AbortSignal) => Promise<{
             diff?: string;
@@ -1383,6 +1384,7 @@ signatures (every public export and the types it is made of)
         endGoogleReadGrant: (sessionId: string, id: string) => Promise<{
             ended: boolean;
         }>;
+        endSessionExport: (sessionId: string, exportId: string) => Promise<SessionExportStatus>;
         fileResolve: (path: string) => Promise<{
             ancestors: string[];
             exists: boolean;
@@ -3097,6 +3099,9 @@ signatures (every public export and the types it is made of)
         saveDictationSettings: (settings: DictationSettings) => Promise<DictationSettings>;
         saveLivePersonaSelection: (value: string, revision: number) => Promise<VoiceSettingsResponse>;
         saveLiveSettings: (update: VoiceLiveSettingsUpdate) => Promise<VoiceLiveSettings>;
+        sessionExport: (sessionId: string, exportId: string) => Promise<SessionExportStatus>;
+        sessionExportFileUrl: (sessionId: string, exportId: string) => string;
+        sessionExports: (sessionId: string) => Promise<SessionExportList>;
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<SessionRecoveryResult>;
@@ -3158,6 +3163,7 @@ signatures (every public export and the types it is made of)
         skillsList: () => Promise<{
             skills: SkillEntry[];
         }>;
+        startSessionExport: (sessionId: string) => Promise<SessionExportStatus>;
         status: () => Promise<{
             activeSession: boolean;
             contentRenderers?: ContentRendererDeclaration[];
@@ -3510,6 +3516,7 @@ signatures (every public export and the types it is made of)
             message: string;
             success: boolean;
         }>;
+        checkSessionExportFile: (sessionId: string, exportId: string) => Promise<void>;
         checkWorkerHost: () => Promise<import("@schlessera/brain-ui-sdk").WorkerHostStatus>;
         codeChangePreview: (sessionId: string, turnId: string, checkout: string, signal?: AbortSignal) => Promise<{
             diff?: string;
@@ -3558,6 +3565,7 @@ signatures (every public export and the types it is made of)
         endGoogleReadGrant: (sessionId: string, id: string) => Promise<{
             ended: boolean;
         }>;
+        endSessionExport: (sessionId: string, exportId: string) => Promise<import("@schlessera/brain-ui-sdk").SessionExportStatus>;
         fileResolve: (path: string) => Promise<{
             ancestors: string[];
             exists: boolean;
@@ -5272,6 +5280,9 @@ signatures (every public export and the types it is made of)
         saveDictationSettings: (settings: import("@schlessera/brain-ui-sdk").DictationSettings) => Promise<import("@schlessera/brain-ui-sdk").DictationSettings>;
         saveLivePersonaSelection: (value: string, revision: number) => Promise<import("@schlessera/brain-ui-sdk").VoiceSettingsResponse>;
         saveLiveSettings: (update: import("@schlessera/brain-ui-sdk").VoiceLiveSettingsUpdate) => Promise<import("@schlessera/brain-ui-sdk").VoiceLiveSettings>;
+        sessionExport: (sessionId: string, exportId: string) => Promise<import("@schlessera/brain-ui-sdk").SessionExportStatus>;
+        sessionExportFileUrl: (sessionId: string, exportId: string) => string;
+        sessionExports: (sessionId: string) => Promise<import("@schlessera/brain-ui-sdk").SessionExportList>;
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<import("@schlessera/brain-ui-sdk").SessionRecoveryResult>;
@@ -5333,6 +5344,7 @@ signatures (every public export and the types it is made of)
         skillsList: () => Promise<{
             skills: import("./lib/api-client.js").SkillEntry[];
         }>;
+        startSessionExport: (sessionId: string) => Promise<import("@schlessera/brain-ui-sdk").SessionExportStatus>;
         status: () => Promise<{
             activeSession: boolean;
             contentRenderers?: import("@schlessera/brain-ui-sdk").ContentRendererDeclaration[];

@@ -516,6 +516,51 @@ A host connected to Google has two more pieces of state, the Google home and
 the Google ledger; [Google tools](google.md#backups) says what backing them up
 and restoring them does.
 
+## Session evidence export
+
+Exporting a session's retained evidence needs SQLite 3.43 or later in the
+server process ([why](../session-evidence.md#the-sqlite-requirement)). Check
+the running server: at startup it logs one line that begins with
+`session export: SQLite` and names the library its own database connection
+found. `limits.sqlite` of `GET /api/sessions/:id/exports` has the same answer
+until an export is prepared, and then what the latest export found:
+`octetLength` is `supported`, `unsupported` or `unknown`. A separate `bun -e` command can load another library, so it proves
+nothing about the server.
+
+- **Linux and Windows.** Bun carries its own SQLite. Update Bun.
+- **macOS.** Bun uses the system's SQLite. When that is too old, install a
+  newer one and set `BRAIN_SQLITE_LIBRARY` to the absolute path of its
+  `.dylib`. SQLite loads once per process, so this must happen before anything
+  opens a database. Make it the first import of the server's entry:
+
+  ```ts
+  import "@schlessera/brain-ui-server/sqlite-bootstrap";
+  ```
+
+  A host that does not control its entry's import order can name the same
+  module in Bun's `preload`. Restart, then read the startup line again. The
+  line reports what loaded, not what was asked for; a library Bun refused is
+  logged as a warning, and the server continues with the one it has.
+
+Exports live in `<DB_PATH>.exports`, a directory only the server's account can
+read. They expire on their own, so leave it out of backups. Set
+`BRAIN_UI_SESSION_EXPORT_LIMITS` to a JSON object to change its limits, and
+restart; every key is optional:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `outputBytes` | 134217728 | The largest finished file. Each preparation reserves this much. |
+| `sourceBytes` | 268435456 | The most one export may read. |
+| `recordBytes` | 16777216 | The largest stored record. One is held in memory at a time. |
+| `indexEntries` | 200000 | Pi entries whose branch can be worked out. |
+| `poolBytes` | 536870912 | Disk for all exports together. It must hold one export of `outputBytes`. |
+| `ttlSeconds` | 3600 | How long a finished export can be fetched. |
+| `transfers` | 2 | Fetches at the same time. |
+| `transferSeconds` | 3600 | The longest one fetch may take. |
+
+An unknown key or a value out of range stops the server at startup and names
+the key. A change does not affect exports that are already prepared.
+
 ## See also
 
 - [quickstart.md](../quickstart.md) — the local-first starting point.

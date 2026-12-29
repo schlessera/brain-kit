@@ -528,6 +528,18 @@ export "." (./src/index.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCopyRefusal
+  type SessionExportCoverage
+  type SessionExportGap
+  type SessionExportLimits
+  type SessionExportList
+  type SessionExportOmission
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportRefusalText
+  type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -647,6 +659,8 @@ export "." (./src/index.ts)
   approximateTokens
   composeHandoffText
   composeRetriedHandoffText
+  describeSessionExportRefusal
+  formatExportBytes
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -1486,6 +1500,18 @@ export "./client" (./src/client/index.ts)
   SAFETY_READ_CAPABILITIES
   SECRET_CAPTURE_CAPABILITY
   SESSION_DRAFT_LIMITS
+  SESSION_EXPORT_CONTRACT
+  SESSION_EXPORT_COPY_DIR
+  SESSION_EXPORT_DESCRIPTION
+  SESSION_EXPORT_FETCH_CONTRACT
+  SESSION_EXPORT_FETCH_DESCRIPTION
+  SESSION_EXPORT_FETCH_INPUT_SCHEMA
+  SESSION_EXPORT_FETCH_PAYLOAD_SCHEMA
+  SESSION_EXPORT_FETCH_TOOL_NAME
+  SESSION_EXPORT_INPUT_SCHEMA
+  SESSION_EXPORT_PAYLOAD_SCHEMA
+  SESSION_EXPORT_TOOL_CONTRACTS
+  SESSION_EXPORT_TOOL_NAME
   SESSION_NOT_FOUND
   SESSION_RECOVERY_CAPABILITY
   SESSION_RECOVERY_FAILED
@@ -1617,6 +1643,20 @@ export "./client" (./src/client/index.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCopyRefusal
+  type SessionExportCoverage
+  type SessionExportFetchPayload
+  type SessionExportGap
+  type SessionExportLimits
+  type SessionExportList
+  type SessionExportOmission
+  type SessionExportPayload
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportRefusalText
+  type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -1784,6 +1824,8 @@ export "./client" (./src/client/index.ts)
   defaultContentRendererRegistry
   defineToolComponentContract
   defineToolContract
+  describeSessionExportRefusal
+  formatExportBytes
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
@@ -1867,6 +1909,7 @@ export "./internal" (./src/internal.ts)
   type QuestionObservation
   RTK_WORKER_ENV
   SAFETY_ADMISSION_REFUSALS
+  SESSION_EXPORT_COPY_DIR
   SESSION_PROMPT_CONTEXT_MAX_BYTES
   STALE_SAFETY_ADMISSION
   SUBPROCESS_ENV
@@ -2658,6 +2701,18 @@ export "./protocol" (./src/protocol.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCopyRefusal
+  type SessionExportCoverage
+  type SessionExportGap
+  type SessionExportLimits
+  type SessionExportList
+  type SessionExportOmission
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportRefusalText
+  type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -2777,6 +2832,8 @@ export "./protocol" (./src/protocol.ts)
   approximateTokens
   composeHandoffText
   composeRetriedHandoffText
+  describeSessionExportRefusal
+  formatExportBytes
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -3446,9 +3503,12 @@ export "./server" (./src/server/index.ts)
   type DraftSnapshotState
   type DraftSnapshotWrite
   type DraftSummary
+  EVIDENCE_CHUNK_BYTES
   EXEC_KILLER_ENV
   EXEC_WRAPPER_ENV
   type EditedApprovalCheckInput
+  type EvidenceStream
+  type EvidenceStreamKind
   type ExecWrapperConfig
   type ExecutionBrief
   FETCH_CONTENT_INPUT_SCHEMA
@@ -3976,6 +4036,18 @@ export "./server" (./src/server/index.ts)
   SEND_TIME_FACT
   SEND_TIME_GAP_MS
   SESSION_DRAFT_LIMITS
+  SESSION_EXPORT_CONTRACT
+  SESSION_EXPORT_COPY_DIR
+  SESSION_EXPORT_DESCRIPTION
+  SESSION_EXPORT_FETCH_CONTRACT
+  SESSION_EXPORT_FETCH_DESCRIPTION
+  SESSION_EXPORT_FETCH_INPUT_SCHEMA
+  SESSION_EXPORT_FETCH_PAYLOAD_SCHEMA
+  SESSION_EXPORT_FETCH_TOOL_NAME
+  SESSION_EXPORT_INPUT_SCHEMA
+  SESSION_EXPORT_PAYLOAD_SCHEMA
+  SESSION_EXPORT_TOOL_CONTRACTS
+  SESSION_EXPORT_TOOL_NAME
   SESSION_NOT_FOUND
   SESSION_RECOVERY_CAPABILITY
   SESSION_RECOVERY_FAILED
@@ -4109,6 +4181,20 @@ export "./server" (./src/server/index.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCopyRefusal
+  type SessionExportCoverage
+  type SessionExportFetchPayload
+  type SessionExportGap
+  type SessionExportLimits
+  type SessionExportList
+  type SessionExportOmission
+  type SessionExportPayload
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportRefusalText
+  type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionHistoryRemovalOutcome
   type SessionHistoryRemovalRequest
@@ -4329,10 +4415,12 @@ export "./server" (./src/server/index.ts)
   defineToolContract
   describeClient
   describeRetry
+  describeSessionExportRefusal
   detailFor
   fetchCoastline
   filterSubprocessEnv
   formatAttachmentRead
+  formatExportBytes
   formatSendTime
   geoConfigSchema
   githubBoundedList
@@ -4355,6 +4443,7 @@ export "./server" (./src/server/index.ts)
   handleReferenceTool
   handleRequestImageMarkup
   handleRequestSecret
+  handleSessionExport
   handleShowBlock
   handleTurnTemp
   handleWebTool
@@ -4900,12 +4989,26 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type RequestSecretPayload
   type RequestSecretPlacement
   type ResolveActionInput
+  SESSION_EXPORT_CONTRACT
+  SESSION_EXPORT_COPY_DIR
+  SESSION_EXPORT_DESCRIPTION
+  SESSION_EXPORT_FETCH_CONTRACT
+  SESSION_EXPORT_FETCH_DESCRIPTION
+  SESSION_EXPORT_FETCH_INPUT_SCHEMA
+  SESSION_EXPORT_FETCH_PAYLOAD_SCHEMA
+  SESSION_EXPORT_FETCH_TOOL_NAME
+  SESSION_EXPORT_INPUT_SCHEMA
+  SESSION_EXPORT_PAYLOAD_SCHEMA
+  SESSION_EXPORT_TOOL_CONTRACTS
+  SESSION_EXPORT_TOOL_NAME
   SHOW_BLOCK_CONTRACT
   SHOW_BLOCK_DESCRIPTION
   SHOW_BLOCK_INPUT_SCHEMA
   SHOW_BLOCK_PAYLOAD_SCHEMA
   SHOW_BLOCK_TOOL_NAME
   SOURCE_CHECK_INPUT_SCHEMA
+  type SessionExportFetchPayload
+  type SessionExportPayload
   type ShowBlockInput
   type ShowBlockPayload
   type SourceCheckInput
@@ -5930,6 +6033,7 @@ signatures (every public export and the types it is made of)
         }[];
         listSessions(): Promise<ChatSession[]>;
         getHistory(sessionId: string): Promise<SessionHistoryMessage[]>;
+        openEvidence?(sessionId: string, signal: AbortSignal): Promise<import("./session-evidence.js").EvidenceStream | null>;
         removeSessionHistory?(req: SessionHistoryRemovalRequest): Promise<SessionHistoryRemovalResult>;
     }
   AgentPolicyRead (packages/ui-sdk/src/protocol.ts)
@@ -8024,6 +8128,8 @@ signatures (every public export and the types it is made of)
         requestMask?(imagePath: string, instruction?: string): Promise<Uint8Array>;
         requestImageMarkup?(input: import("../tool-contracts/bridge.js").RequestImageMarkupInput): Promise<import("../tool-contracts/bridge.js").ImageMarkupPayload>;
         requestSecret?(call: import("../tool-contracts/secret.js").RequestSecretCall): Promise<import("../tool-contracts/secret.js").RequestSecretPayload>;
+        exportSession?(): Promise<import("../tool-contracts/session-export.js").SessionExportPayload>;
+        fetchSessionExport?(exportId: string, turnTemp: import("./turn-temp-access.js").TurnTempAccess | undefined): Promise<import("../tool-contracts/session-export.js").SessionExportFetchPayload>;
         pruneScratch?(produced?: readonly string[]): Promise<void>;
         activity?(event: BackendActivityEvent): void;
         queryActivity?(query: ActivityQuery): Promise<ActivityQueryResult>;
@@ -10552,6 +10658,8 @@ signatures (every public export and the types it is made of)
         readonly name: "MAX_CONCURRENT_SESSIONS";
         readonly required: false;
     }];
+  EVIDENCE_CHUNK_BYTES (packages/ui-sdk/src/server/session-evidence.ts)
+    const EVIDENCE_CHUNK_BYTES: number;
   EXEC_KILLER_ENV (packages/ui-sdk/src/server/exec-wrapper.ts)
     const EXEC_KILLER_ENV: "BRAIN_UI_EXEC_KILLER";
   EXEC_WRAPPER_ENV (packages/ui-sdk/src/server/exec-wrapper.ts)
@@ -10561,6 +10669,19 @@ signatures (every public export and the types it is made of)
         originalInput: unknown;
         editedInput: unknown;
     }
+  EvidenceStream (packages/ui-sdk/src/server/session-evidence.ts)
+    export interface EvidenceStream {
+        readonly kind: EvidenceStreamKind;
+        readonly admitted: {
+            readonly storedBytes: number;
+            readonly compressed: boolean;
+        };
+        readonly subordinateFiles?: number;
+        chunks(): AsyncIterable<Uint8Array>;
+        close(): Promise<void>;
+    }
+  EvidenceStreamKind (packages/ui-sdk/src/server/session-evidence.ts)
+    export type EvidenceStreamKind = "claude-jsonl" | "claude-jsonl-gz" | "pi-jsonl";
   ExecWrapperConfig (packages/ui-sdk/src/server/exec-wrapper.ts)
     export interface ExecWrapperConfig {
         wrapper?: string;
@@ -19213,6 +19334,198 @@ signatures (every public export and the types it is made of)
     const SEND_TIME_GAP_MS: number;
   SESSION_DRAFT_LIMITS (packages/ui-sdk/src/protocol.ts)
     const SESSION_DRAFT_LIMITS: Readonly<SessionDraftLimits>;
+  SESSION_EXPORT_CONTRACT (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_CONTRACT: import("./contract.js").ToolComponentContract<"session_export", z.ZodObject<{}, z.core.$strict>, z.ZodDiscriminatedUnion<[z.ZodObject<{
+        bytes: z.ZodNumber;
+        coverage: z.ZodObject<{
+            gaps: z.ZodArray<z.ZodObject<{
+                count: z.ZodNumber;
+                kind: z.ZodString;
+            }, z.core.$strip>>;
+            omissions: z.ZodArray<z.ZodObject<{
+                bytes: z.ZodNumber;
+                count: z.ZodNumber;
+                reason: z.ZodString;
+            }, z.core.$strip>>;
+            records: z.ZodNumber;
+            retained: z.ZodString;
+            subordinateFiles: z.ZodNumber;
+            trailingPartial: z.ZodBoolean;
+        }, z.core.$strip>;
+        expiresAt: z.ZodString;
+        exportId: z.ZodString;
+        filename: z.ZodString;
+        sessionId: z.ZodString;
+        sha256: z.ZodString;
+        status: z.ZodLiteral<"ready">;
+    }, z.core.$strip>, z.ZodObject<{
+        message: z.ZodString;
+        refusal: z.ZodObject<{
+            code: z.ZodString;
+            freesAt: z.ZodOptional<z.ZodString>;
+            limitBytes: z.ZodOptional<z.ZodNumber>;
+            observedBytes: z.ZodOptional<z.ZodNumber>;
+            reason: z.ZodOptional<z.ZodString>;
+            retry: z.ZodBoolean;
+        }, z.core.$loose>;
+        status: z.ZodLiteral<"refused">;
+    }, z.core.$strip>], "status">>;
+  SESSION_EXPORT_COPY_DIR (packages/ui-sdk/src/session-export.ts)
+    const SESSION_EXPORT_COPY_DIR: "/tmp/brain-exports";
+  SESSION_EXPORT_DESCRIPTION (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_DESCRIPTION: string;
+  SESSION_EXPORT_FETCH_CONTRACT (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_FETCH_CONTRACT: import("./contract.js").ToolComponentContract<"session_export_fetch", z.ZodObject<{
+        exportId: z.ZodString;
+    }, z.core.$strict>, z.ZodDiscriminatedUnion<[z.ZodObject<{
+        bytes: z.ZodNumber;
+        path: z.ZodString;
+        sha256: z.ZodString;
+        status: z.ZodLiteral<"complete">;
+    }, z.core.$strip>, z.ZodObject<{
+        message: z.ZodString;
+        refusal: z.ZodObject<{
+            code: z.ZodString;
+            freesAt: z.ZodOptional<z.ZodString>;
+            limitBytes: z.ZodOptional<z.ZodNumber>;
+            observedBytes: z.ZodOptional<z.ZodNumber>;
+            reason: z.ZodOptional<z.ZodString>;
+            retry: z.ZodBoolean;
+        }, z.core.$loose>;
+        residual: z.ZodOptional<z.ZodObject<{
+            bytes: z.ZodNumber;
+            path: z.ZodString;
+        }, z.core.$strip>>;
+        status: z.ZodLiteral<"refused">;
+    }, z.core.$strip>], "status">>;
+  SESSION_EXPORT_FETCH_DESCRIPTION (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_FETCH_DESCRIPTION: string;
+  SESSION_EXPORT_FETCH_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_FETCH_INPUT_SCHEMA: z.ZodObject<{
+        exportId: z.ZodString;
+    }, z.core.$strict>;
+  SESSION_EXPORT_FETCH_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_FETCH_PAYLOAD_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        bytes: z.ZodNumber;
+        path: z.ZodString;
+        sha256: z.ZodString;
+        status: z.ZodLiteral<"complete">;
+    }, z.core.$strip>, z.ZodObject<{
+        message: z.ZodString;
+        refusal: z.ZodObject<{
+            code: z.ZodString;
+            freesAt: z.ZodOptional<z.ZodString>;
+            limitBytes: z.ZodOptional<z.ZodNumber>;
+            observedBytes: z.ZodOptional<z.ZodNumber>;
+            reason: z.ZodOptional<z.ZodString>;
+            retry: z.ZodBoolean;
+        }, z.core.$loose>;
+        residual: z.ZodOptional<z.ZodObject<{
+            bytes: z.ZodNumber;
+            path: z.ZodString;
+        }, z.core.$strip>>;
+        status: z.ZodLiteral<"refused">;
+    }, z.core.$strip>], "status">;
+  SESSION_EXPORT_FETCH_TOOL_NAME (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_FETCH_TOOL_NAME: "session_export_fetch";
+  SESSION_EXPORT_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_INPUT_SCHEMA: z.ZodObject<{}, z.core.$strict>;
+  SESSION_EXPORT_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_PAYLOAD_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        bytes: z.ZodNumber;
+        coverage: z.ZodObject<{
+            gaps: z.ZodArray<z.ZodObject<{
+                count: z.ZodNumber;
+                kind: z.ZodString;
+            }, z.core.$strip>>;
+            omissions: z.ZodArray<z.ZodObject<{
+                bytes: z.ZodNumber;
+                count: z.ZodNumber;
+                reason: z.ZodString;
+            }, z.core.$strip>>;
+            records: z.ZodNumber;
+            retained: z.ZodString;
+            subordinateFiles: z.ZodNumber;
+            trailingPartial: z.ZodBoolean;
+        }, z.core.$strip>;
+        expiresAt: z.ZodString;
+        exportId: z.ZodString;
+        filename: z.ZodString;
+        sessionId: z.ZodString;
+        sha256: z.ZodString;
+        status: z.ZodLiteral<"ready">;
+    }, z.core.$strip>, z.ZodObject<{
+        message: z.ZodString;
+        refusal: z.ZodObject<{
+            code: z.ZodString;
+            freesAt: z.ZodOptional<z.ZodString>;
+            limitBytes: z.ZodOptional<z.ZodNumber>;
+            observedBytes: z.ZodOptional<z.ZodNumber>;
+            reason: z.ZodOptional<z.ZodString>;
+            retry: z.ZodBoolean;
+        }, z.core.$loose>;
+        status: z.ZodLiteral<"refused">;
+    }, z.core.$strip>], "status">;
+  SESSION_EXPORT_TOOL_CONTRACTS (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_TOOL_CONTRACTS: readonly [import("./contract.js").ToolComponentContract<"session_export", z.ZodObject<{}, z.core.$strict>, z.ZodDiscriminatedUnion<[z.ZodObject<{
+        bytes: z.ZodNumber;
+        coverage: z.ZodObject<{
+            gaps: z.ZodArray<z.ZodObject<{
+                count: z.ZodNumber;
+                kind: z.ZodString;
+            }, z.core.$strip>>;
+            omissions: z.ZodArray<z.ZodObject<{
+                bytes: z.ZodNumber;
+                count: z.ZodNumber;
+                reason: z.ZodString;
+            }, z.core.$strip>>;
+            records: z.ZodNumber;
+            retained: z.ZodString;
+            subordinateFiles: z.ZodNumber;
+            trailingPartial: z.ZodBoolean;
+        }, z.core.$strip>;
+        expiresAt: z.ZodString;
+        exportId: z.ZodString;
+        filename: z.ZodString;
+        sessionId: z.ZodString;
+        sha256: z.ZodString;
+        status: z.ZodLiteral<"ready">;
+    }, z.core.$strip>, z.ZodObject<{
+        message: z.ZodString;
+        refusal: z.ZodObject<{
+            code: z.ZodString;
+            freesAt: z.ZodOptional<z.ZodString>;
+            limitBytes: z.ZodOptional<z.ZodNumber>;
+            observedBytes: z.ZodOptional<z.ZodNumber>;
+            reason: z.ZodOptional<z.ZodString>;
+            retry: z.ZodBoolean;
+        }, z.core.$loose>;
+        status: z.ZodLiteral<"refused">;
+    }, z.core.$strip>], "status">>, import("./contract.js").ToolComponentContract<"session_export_fetch", z.ZodObject<{
+        exportId: z.ZodString;
+    }, z.core.$strict>, z.ZodDiscriminatedUnion<[z.ZodObject<{
+        bytes: z.ZodNumber;
+        path: z.ZodString;
+        sha256: z.ZodString;
+        status: z.ZodLiteral<"complete">;
+    }, z.core.$strip>, z.ZodObject<{
+        message: z.ZodString;
+        refusal: z.ZodObject<{
+            code: z.ZodString;
+            freesAt: z.ZodOptional<z.ZodString>;
+            limitBytes: z.ZodOptional<z.ZodNumber>;
+            observedBytes: z.ZodOptional<z.ZodNumber>;
+            reason: z.ZodOptional<z.ZodString>;
+            retry: z.ZodBoolean;
+        }, z.core.$loose>;
+        residual: z.ZodOptional<z.ZodObject<{
+            bytes: z.ZodNumber;
+            path: z.ZodString;
+        }, z.core.$strip>>;
+        status: z.ZodLiteral<"refused">;
+    }, z.core.$strip>], "status">>];
+  SESSION_EXPORT_TOOL_NAME (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    const SESSION_EXPORT_TOOL_NAME: "session_export";
   SESSION_NOT_FOUND (packages/ui-sdk/src/protocol.ts)
     const SESSION_NOT_FOUND: "SESSION_NOT_FOUND";
   SESSION_RECOVERY_CAPABILITY (packages/ui-sdk/src/protocol.ts)
@@ -21356,6 +21669,135 @@ signatures (every public export and the types it is made of)
         maxDraftFilesBytes?: number;
         maxOutgoingSnapshots?: number;
     }
+  SessionExportCopyRefusal (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportCopyRefusal extends Omit<SessionExportRefusal, "code"> {
+        readonly code: SessionExportRefusalCode | "no-worker" | "worker-capacity" | "incomplete" | "unknown-export";
+    }
+  SessionExportCoverage (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportCoverage {
+        readonly retained: "all-supported" | "partial";
+        readonly records: number;
+        readonly storedBytesRead: number;
+        readonly inspectedBytes: number;
+        readonly cutoff: {
+            readonly storedBytes: number;
+        };
+        readonly trailingPartial: boolean;
+        readonly concurrentEdits: "not-detected";
+        readonly subordinateFiles: number;
+        readonly omissions: readonly {
+            readonly reason: SessionExportOmission;
+            readonly count: number;
+            readonly bytes: number;
+        }[];
+        readonly gaps: {
+            readonly kinds: readonly {
+                readonly kind: SessionExportGap;
+                readonly count: number;
+            }[];
+            readonly list: readonly {
+                readonly kind: SessionExportGap;
+                readonly seq: number;
+            }[];
+            readonly listComplete: boolean;
+        };
+        readonly activity: {
+            readonly runs: number;
+            readonly prunedRuns: number;
+            readonly events: number;
+            readonly payloadTruncated: number;
+            readonly typeAnomalies: readonly {
+                readonly column: string;
+                readonly count: number;
+            }[];
+        };
+        readonly lookup: {
+            readonly keys: number;
+        };
+    }
+  SessionExportFetchPayload (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    export type SessionExportFetchPayload = z.infer<typeof SESSION_EXPORT_FETCH_PAYLOAD_SCHEMA>;
+  SessionExportGap (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportGap = "record-unsupported" | "broken-parent" | "activity-pruned";
+  SessionExportLimits (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportLimits {
+        readonly outputBytes: number;
+        readonly sourceBytes: number;
+        readonly recordBytes: number;
+        readonly ttlSeconds: number;
+        readonly transfers: number;
+        readonly effectiveMaxSizeAllowances: number;
+        readonly sqlite: SessionExportSqlite;
+    }
+  SessionExportList (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportList {
+        readonly limits: SessionExportLimits;
+        readonly exports: readonly SessionExportStatus[];
+    }
+  SessionExportOmission (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportOmission = "reasoning" | "credential-field" | "config-path" | "unverifiable-call" | "attachment" | "runtime-config" | "unsupported" | "principal";
+  SessionExportPayload (packages/ui-sdk/src/tool-contracts/session-export.ts)
+    export type SessionExportPayload = z.infer<typeof SESSION_EXPORT_PAYLOAD_SCHEMA>;
+  SessionExportRefusal (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportRefusal {
+        readonly code: SessionExportRefusalCode;
+        readonly retry: boolean;
+        readonly limitBytes?: number;
+        readonly observedBytes?: number;
+        readonly source?: "transcript" | "activity";
+        readonly column?: string;
+        readonly reason?: "sqlite-version" | "probe-mismatch" | "probe-error" | "closing" | "no-database-file" | "unsafe-directory" | "busy" | "damaged" | "io";
+        readonly sqlite?: {
+            readonly version: string | null;
+            readonly sourceId: string | null;
+        };
+        readonly required?: string;
+        readonly freesAt?: string;
+    }
+  SessionExportRefusalCode (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportRefusalCode = "source-unsupported" | "source-changed" | "source-too-large" | "record-too-large" | "output-too-large" | "artifact-capacity" | "activity-size-unenforceable" | "activity-snapshot-unavailable" | "activity-changed" | "cancelled" | "revoked" | "not-permitted" | "interrupted" | "preparation-failed" | "preparation-busy" | "transfer-busy" | "storage-full" | "store-unavailable" | "artifact-lost" | "expired";
+  SessionExportRefusalText (packages/ui-sdk/src/session-export-copy.ts)
+    export interface SessionExportRefusalText {
+        readonly title: string;
+        readonly text: string;
+    }
+  SessionExportSqlite (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportSqlite {
+        readonly version: string | null;
+        readonly sourceId: string | null;
+        readonly octetLength: "supported" | "unsupported" | "unknown";
+        readonly checkedAt: string;
+    }
+  SessionExportState (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportState = "preparing" | "ready" | "refused" | "cancelled" | "expired";
+  SessionExportStatus (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportStatus {
+        readonly id: string;
+        readonly sessionId: string;
+        readonly surface: "api" | "bridge";
+        readonly state: SessionExportState;
+        readonly createdAt: string;
+        readonly progress?: {
+            readonly inspectedBytes: number;
+            readonly limitBytes: number;
+        };
+        readonly artifact?: {
+            readonly bytes: number;
+            readonly sha256: string;
+            readonly filename: string;
+            readonly readyAt: string;
+            readonly expiresAt: string;
+            readonly coverage: SessionExportCoverage;
+        };
+        readonly outcome?: SessionExportRefusal;
+        readonly transfer?: {
+            readonly surface: "api" | "bridge";
+            readonly state: "active" | "sent" | "incomplete";
+            readonly bytesSent: number;
+            readonly startedAt: string;
+            readonly endedAt?: string;
+        };
+    }
   SessionHistoryMessage (packages/ui-sdk/src/protocol.ts)
     export interface SessionHistoryMessage {
         files?: SharedFileMeta[];
@@ -22691,7 +23133,7 @@ signatures (every public export and the types it is made of)
   TurnTempInput (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export type TurnTempInput = z.infer<typeof TURN_TEMP_INPUT_SCHEMA>;
   TurnTempPromotionRefusal (packages/ui-sdk/src/server/backend.ts)
-    export type TurnTempPromotionRefusal = "file_too_large" | "turn_too_large" | "not_regular_file" | "symlink" | "multiple_links" | "missing" | "io_error" | "scratch_unavailable" | "google_note_rule";
+    export type TurnTempPromotionRefusal = "file_too_large" | "turn_too_large" | "not_regular_file" | "symlink" | "multiple_links" | "missing" | "io_error" | "scratch_unavailable" | "google_note_rule" | "export_copy";
   TurnTempPurgeRecord (packages/ui-sdk/src/server/bridge-tools/turn-temp.ts)
     export type TurnTempPurgeRecord = Extract<BackendActivityEvent, {
         kind: "turn_temp_purge";
@@ -23187,6 +23629,10 @@ signatures (every public export and the types it is made of)
         githubTools?: GithubToolsBrief;
         googleTools?: GoogleToolsBrief;
         secretTool?: string;
+        sessionExportTools?: {
+            export: string;
+            fetch: string;
+        };
     }): string;
   checkEditedApproval (packages/ui-sdk/src/server/permission-gate.ts)
     export function checkEditedApproval(options: EditedApprovalCheckInput): string | null;
@@ -23406,6 +23852,11 @@ signatures (every public export and the types it is made of)
     export function describeClient(env: ClientEnvironment): string;
   describeRetry (packages/ui-sdk/src/protocol-helpers.ts)
     export function describeRetry(retry: TurnRetry): string;
+  describeSessionExportRefusal (packages/ui-sdk/src/session-export-copy.ts)
+    export function describeSessionExportRefusal(refusal: SessionExportRefusal | SessionExportCopyRefusal, options?: {
+        time?: (iso: string) => string;
+        allowances?: number;
+    }): SessionExportRefusalText;
   detailFor (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   dialogueEvidenceSchema (packages/ui-sdk/src/schemas.ts)
     const dialogueEvidenceSchema: z.ZodType<DialogueEvidence>;
@@ -23430,6 +23881,8 @@ signatures (every public export and the types it is made of)
     export function filterSubprocessEnv(env: Readonly<Record<string, string | undefined>>, audience: SubprocessEnvAudience, extraNames?: readonly string[]): Record<string, string | undefined>;
   formatAttachmentRead (packages/ui-sdk/src/server/bridge-tools/attachment.ts)
     export function formatAttachmentRead(result: AttachmentReadResult, nonce?: string): string;
+  formatExportBytes (packages/ui-sdk/src/session-export-copy.ts)
+    export function formatExportBytes(bytes: number): string;
   formatSendTime (packages/ui-sdk/src/server/send-time.ts)
     export function formatSendTime(at: number, timeZone: string | undefined): {
         stamp: string;
@@ -23521,6 +23974,11 @@ signatures (every public export and the types it is made of)
     export function handleRequestImageMarkup(input: RequestImageMarkupInput, bridge: Pick<BackendBridge, "requestImageMarkup">): Promise<ImageMarkupPayload>;
   handleRequestSecret (packages/ui-sdk/src/server/bridge-tools/secret.ts)
     export function handleRequestSecret(input: unknown, bridge: Pick<BackendBridge, "requestSecret">): Promise<{
+        text: string;
+        isError: boolean;
+    }>;
+  handleSessionExport (packages/ui-sdk/src/server/bridge-tools/session-export.ts)
+    export function handleSessionExport(name: typeof SESSION_EXPORT_TOOL_NAME | typeof SESSION_EXPORT_FETCH_TOOL_NAME, input: unknown, bridge: Pick<BackendBridge, "exportSession" | "fetchSessionExport">, turnTemp: TurnTempAccess | undefined): Promise<{
         text: string;
         isError: boolean;
     }>;
@@ -26732,9 +27190,10 @@ signatures (every public export and the types it is made of)
         };
         queueNote(key: string, text: string, id?: string): void;
         queueOnce(key: string, value: () => string | undefined): boolean;
-        retainAppend(candidate: string, initialFacts?: SessionPromptFacts, calendarTools?: boolean, secretTools?: boolean, capabilities?: readonly DeploymentCapability[]): string;
+        retainAppend(candidate: string, initialFacts?: SessionPromptFacts, calendarTools?: boolean, secretTools?: boolean, capabilities?: readonly DeploymentCapability[], sessionExportTools?: boolean): string;
         retained(keys: readonly string[], update: (values: Record<string, unknown>) => Record<string, unknown> | undefined): void;
         secretTools(): boolean;
+        sessionExportTools(): boolean;
         userText(providerId: string, wire: string): string;
         userTexts(): (providerId: string, wire: string) => string;
     };

@@ -58,6 +58,88 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
   origin grouping and truthful expiry receipts. No existing export is removed
   or narrowed.
 
+<a id="session-evidence-additive-0470-2776"></a>
+
+## Session evidence (additive, 0.47.0, #2776)
+
+The [session evidence file](../session-evidence.md) is a contract: its record
+types, `version` 1, exclusion rules `exclusions` 1, coverage and refusals. New
+record types, optional fields, omission reasons, gap kinds and refusal codes
+are additive; a reader skips what it does not know. A change to what a rule
+excludes raises `exclusions`.
+
+`@schlessera/brain-ui-sdk/protocol` gains `SessionExportCoverage`,
+`SessionExportGap`, `SessionExportOmission`, `SessionExportRefusal`
+(`{ code, retry, limitBytes?, observedBytes?, source?, column?, reason?,
+sqlite?, required? }`), `SessionExportRefusalCode` and `SessionExportSqlite`
+(`{ version, sourceId, octetLength, checkedAt }`).
+`activity-size-unenforceable` carries `reason` (`sqlite-version`,
+`probe-mismatch` or `probe-error`), the `sqlite` that answered and
+`required: "octet_length (SQLite ≥ 3.43)"`. `sqlite-version` is reported only
+when the function is missing and the version read is below 3.43.
+
+`@schlessera/brain-ui-sdk/server` gains the optional
+`AgentBackend.openEvidence?(sessionId, signal)`, `EvidenceStream`
+(`{ kind, admitted: { storedBytes, compressed }, subordinateFiles?, chunks(),
+close() }`), `EvidenceStreamKind` and `EVIDENCE_CHUNK_BYTES`. A backend without
+the method keeps working; its sessions cannot be exported. The Claude and Pi
+backends implement it.
+
+`@schlessera/brain-ui-server/sqlite-bootstrap` is a new entry with a side
+effect: with `BRAIN_SQLITE_LIBRARY` set, it asks Bun to load that SQLite
+library. It exports `sqliteLibraryRequest` (`{ path, error }`), which records
+the request and is not evidence of what loaded. `createApp` logs the library
+its own database connection found. Migration 137 adds four Activity indexes. Two
+replace `idx_activity_spans_run` and `idx_activity_rollups_session`, and start
+with the same column.
+
+## Stored session exports (additive, 0.47.0, #2777)
+
+The server prepares, stores and hands out evidence files under the
+[limits and refusals](../session-evidence.md#preparing-storing-and-fetching)
+its document states. `@schlessera/brain-ui-sdk/protocol` gains
+`SessionExportLimits`, `SessionExportState` (`preparing`, `ready`, `refused`,
+`cancelled` or `expired`; treat an unknown one as not fetchable) and
+`SessionExportStatus` (`{ id, sessionId, surface, state, createdAt, progress?,
+artifact?, outcome?, transfer? }`). `artifact` carries `bytes`, `sha256`,
+`filename`, `readyAt`, `expiresAt` and `coverage`. `SessionExportRefusalCode`
+gains `preparation-busy`, `transfer-busy`, `storage-full`, `store-unavailable`,
+`artifact-lost`, `expired`, `revoked`, `not-permitted` and `interrupted`;
+`SessionExportRefusal` gains `freesAt?`, and its `reason` also names why the
+store is unavailable.
+
+`BRAIN_UI_SESSION_EXPORT_LIMITS` is trusted host configuration, a JSON object
+whose keys the [hosting guide](../hosting/README.md#session-evidence-export)
+lists; `ServerConfig.sessionExports?` carries the parsed settings, and an
+absent one means the defaults. `<DB_PATH>.exports` is private, disposable
+server state with no format promise.
+
+## Exporting a session (additive, 0.47.0, #2778)
+
+- `@schlessera/brain-ui-sdk/protocol` adds `SessionExportList`
+  (`{ limits, exports }`), `SessionExportCopyRefusal` (a `SessionExportRefusal`
+  whose `code` can also be `no-worker`, `worker-capacity`, `incomplete` or
+  `unknown-export`), `describeSessionExportRefusal`, `formatExportBytes` and
+  `SessionExportRefusalText`. `SessionExportStatus.transfer` gains `surface`,
+  `api` or `bridge`.
+- `@schlessera/brain-ui-sdk/tool-contracts` adds the `SESSION_EXPORT_*` and
+  `SESSION_EXPORT_FETCH_*` contracts, schemas, names and descriptions,
+  `SESSION_EXPORT_TOOL_CONTRACTS`, `SESSION_EXPORT_COPY_DIR`
+  (`/tmp/brain-exports`) and the types `SessionExportPayload` and
+  `SessionExportFetchPayload`.
+- `@schlessera/brain-ui-sdk/server` adds the optional
+  `BackendBridge.exportSession?()` and
+  `BackendBridge.fetchSessionExport?(exportId, turnTemp)`, the
+  `handleSessionExport` helper, and `export_copy` as a
+  `TurnTempPromotionRefusal`. A bridge without the two methods keeps working;
+  the tools then answer with an error.
+- `@schlessera/brain-ui-react`: `BrainApi` adds `sessionExports`,
+  `startSessionExport`, `sessionExport`, `endSessionExport`,
+  `checkSessionExportFile` and `sessionExportFileUrl`.
+
+The routes are in [http.md](http.md#session-exports-additive-0470-2778), the
+tools in [mcp.md](mcp.md#session-export-tools-additive-0470-2778).
+
 <a id="deleting-a-pending-follow-up-additive-0470-6568"></a>
 
 ## Deleting a pending follow-up (additive, 0.47.0, #6568)

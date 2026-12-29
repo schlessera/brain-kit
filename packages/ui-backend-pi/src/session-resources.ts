@@ -7,6 +7,8 @@ import {
   buildSystemPromptAppend,
   GITHUB_TOOL_NAMES,
   REQUEST_SECRET_TOOL_NAME,
+  SESSION_EXPORT_FETCH_TOOL_NAME,
+  SESSION_EXPORT_TOOL_NAME,
   CALENDAR_TOOL_NAMES,
   GMAIL_TOOL_NAMES,
 } from "@schlessera/brain-ui-sdk/server";
@@ -75,6 +77,7 @@ export function createSessionResources(options: {
         google: caps.google,
         calendarTools: caps.calendarTools,
         secretTools: caps.secretTools,
+        sessionExportTools: caps.sessionExportTools,
       },
     });
     return { tools, turnContext };
@@ -138,6 +141,7 @@ export function createSessionResources(options: {
                 google: env.caps.google === true,
                 calendarTools: env.caps.calendarTools,
                 secretTools: env.caps.secretTools,
+                sessionExportTools: env.caps.sessionExportTools,
               },
             },
             subagentTool,
@@ -262,6 +266,15 @@ function buildAppend(
         : {}),
       // The secret capture card (#5703), listed in every new interactive session.
       ...(env.caps.secretTools ? { secretTool: REQUEST_SECRET_TOOL_NAME } : {}),
+      // The session export tools (#2778), the same.
+      ...(env.caps.sessionExportTools
+        ? {
+            sessionExportTools: {
+              export: SESSION_EXPORT_TOOL_NAME,
+              fetch: SESSION_EXPORT_FETCH_TOOL_NAME,
+            },
+          }
+        : {}),
       // Named only when the bridge actually provides the handler — the toolkit
       // registers each tool on the same condition.
       tools: {

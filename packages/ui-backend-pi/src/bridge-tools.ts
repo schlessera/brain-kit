@@ -21,8 +21,11 @@ import {
   handleReadAttachment,
   handleReferenceTool,
   handleRequestSecret,
+  handleSessionExport,
   handleWebTool,
   REQUEST_SECRET_CONTRACT,
+  SESSION_EXPORT_CONTRACT,
+  SESSION_EXPORT_TOOL_CONTRACTS,
 } from "@schlessera/brain-ui-sdk/server";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -137,6 +140,8 @@ export interface PiBridgeToolOptions {
     calendarTools?: CalendarRoster;
     /** The secret capture card (#5703), in sessions opened with it. */
     secretTools?: boolean;
+    /** The session export tools (#2778), in sessions opened with them. */
+    sessionExportTools?: boolean;
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];
@@ -173,6 +178,8 @@ export function piBridgeToolNames(capabilities?: PiBridgeToolOptions["capabiliti
   if (capabilities?.github) for (const contract of GITHUB_TOOL_CONTRACTS) names.add(contract.name);
   for (const contract of googleContracts(capabilities)) names.add(contract.name);
   if (capabilities?.secretTools) names.add(REQUEST_SECRET_CONTRACT.name);
+  if (capabilities?.sessionExportTools)
+    for (const contract of SESSION_EXPORT_TOOL_CONTRACTS) names.add(contract.name);
   return names;
 }
 
@@ -596,6 +603,28 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
         return textResult(result.text);
       },
     });
+  // The session export tools (#2778) run on the host, which binds the session;
+  // a named refusal is an answer the card draws too, not a tool error.
+  if (capabilities?.sessionExportTools)
+    for (const contract of SESSION_EXPORT_TOOL_CONTRACTS)
+      tools.push({
+        name: contract.name,
+        label: contract === SESSION_EXPORT_CONTRACT ? "Export session" : "Fetch session export",
+        description: contract.description,
+        parameters: toPiParameters(contract),
+        async execute(_id: string, input: unknown) {
+          if (turn.noGrantSurface || turn.posture === "voice")
+            throw new Error(`${contract.name} needs an interactive typed turn.`);
+          const result = await handleSessionExport(
+            contract.name,
+            input,
+            turn.bridge ?? {},
+            turn.turnTemp,
+          );
+          if (result.isError) throw new Error(result.text);
+          return textResult(result.text);
+        },
+      });
   return tools;
 }
 

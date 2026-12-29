@@ -89,6 +89,10 @@ export "./internal" (./src/internal.ts)
 
 export "./package.json" (./package.json) [asset]
 
+export "./sqlite-bootstrap" (./src/db/sqlite-bootstrap.ts)
+  type SqliteLibraryRequest
+  sqliteLibraryRequest
+
 signatures (every public export and the types it is made of)
   AcceptedWork (packages/ui-server/src/ws/session-work.ts)
     export interface AcceptedWork {
@@ -665,6 +669,13 @@ signatures (every public export and the types it is made of)
         default: string | null;
         required: false | string;
     }
+  EvidencePolicy (packages/ui-server/src/session-evidence/policy.ts)
+    export interface EvidencePolicy {
+        readonly outputBytes: number;
+        readonly sourceBytes: number;
+        readonly recordBytes: number;
+        readonly indexEntries: number;
+    }
   FlatAttributes (packages/ui-server/src/observability/types.ts)
     export type FlatAttributes = Record<string, string | number | boolean>;
   GMAIL_OPERATIONS (packages/common/src/google/catalog.ts)
@@ -1134,6 +1145,7 @@ signatures (every public export and the types it is made of)
                 limitBytes: z.ZodNullable<z.ZodNumber>;
                 originalLink: z.ZodString;
                 reason: z.ZodEnum<{
+                    export_copy: "export_copy";
                     file_too_large: "file_too_large";
                     google_note_rule: "google_note_rule";
                     io_error: "io_error";
@@ -2709,6 +2721,7 @@ signatures (every public export and the types it is made of)
             stateDir: string | null;
             workerEnvExtra: readonly string[];
         };
+        sessionExports?: SessionExportSettings;
         storage?: {
             backupRoots: readonly string[];
             gitRoots: readonly string[];
@@ -2872,6 +2885,14 @@ signatures (every public export and the types it is made of)
         bindGovernanceEvents?(turnId: string, sessionId: string): void;
         recordGovernanceEvent?(event: GovernanceEventInput): void;
     }
+  SessionExportSettings (packages/ui-server/src/config/session-exports.ts)
+    export interface SessionExportSettings {
+        readonly policy: EvidencePolicy;
+        readonly poolBytes: number;
+        readonly ttlMs: number;
+        readonly transfers: number;
+        readonly transferMs: number;
+    }
   Severity (packages/ui-server/src/observability/types.ts)
     export type Severity = (typeof SEVERITIES)[number];
   SpanEventRow (packages/ui-server/src/activity/store.ts)
@@ -2918,6 +2939,11 @@ signatures (every public export and the types it is made of)
         cacheCreationTokens?: number;
         costUsd?: number;
         model?: string;
+    }
+  SqliteLibraryRequest (packages/ui-server/src/db/sqlite-bootstrap.ts)
+    export interface SqliteLibraryRequest {
+        readonly path: string | null;
+        readonly error: string | null;
     }
   SqliteWriter (packages/ui-server/src/db/write-worker.ts)
     export interface SqliteWriter {
@@ -3735,6 +3761,8 @@ signatures (every public export and the types it is made of)
             token: "token";
         }>;
     }, z.core.$strict>;
+  sqliteLibraryRequest (packages/ui-server/src/db/sqlite-bootstrap.ts)
+    const sqliteLibraryRequest: SqliteLibraryRequest;
   summaries (packages/ui-server/src/brain/turn-journal.ts)
     function summaries(turnIds: readonly string[]): Map<string, TurnJournalSummary>;
   summary (packages/ui-server/src/brain/turn-journal.ts)

@@ -100,7 +100,7 @@ test("every budget read of a receipt and a day observation searches an index, ne
       true,
     );
     expect(
-      steps.some(({ step }) => step.includes("idx_activity_rollups_session (session_id=?)")),
+      steps.some(({ step }) => step.includes("idx_activity_rollups_session_order (session_id=?)")),
     ).toBe(true);
     expect(
       steps.some(({ step }) =>
