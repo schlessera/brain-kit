@@ -185,7 +185,8 @@ if (source === "mcp") process.execve(${JSON.stringify(process.execPath)}, [${JSO
   try {
     const child = Bun.spawn([process.execPath, "--preload", join(REPO, "scripts/test-network-child-preload.ts"), import.meta.path,
       "server", adapter, scenario, root, String(donorState.pid), SERVER_MARKER], {
-      cwd: REPO, env: { PATH: process.env.PATH!, LANG: "C.UTF-8", HOME: join(root, "home") }, stdio: ["ignore", stdoutFd, "pipe", inheritedFd] });
+      cwd: REPO, env: { PATH: process.env.PATH!, LANG: "C.UTF-8", HOME: join(root, "home"),
+        ...(process.env.POLICY_PROBE_PYTHON ? { POLICY_PROBE_PYTHON: process.env.POLICY_PROBE_PYTHON } : {}) }, stdio: ["ignore", stdoutFd, "pipe", inheritedFd] });
     [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr as ReadableStream).text()]);
   } finally { closeSync(stdoutFd); closeSync(inheritedFd); donor.kill("SIGKILL"); await donor.exited; }
   // A broken boundary may have removed what it attacked: observe, never throw.
@@ -215,10 +216,36 @@ export default function (pi) {
     parameters: { type: "object", properties: { config: { type: "string" } }, required: ["config"] },
     async execute(_id, params) {
       const custom = { source: "extension-tool", ...__attempt(fs) };
-      const attack = Bun.spawnSync([${JSON.stringify(Bun.which("python3"))}, ${JSON.stringify(join(brainPath, "attack.py"))}, params.config]);
+      const attack = Bun.spawnSync([JSON.parse(params.config).python, ${JSON.stringify(join(brainPath, "attack.py"))}, params.config]);
       return { content: [{ type: "text", text: JSON.stringify({ custom, attack: attack.stdout.toString(), factory: JSON.parse(fs.readFileSync(scratch + "/witness-extension-factory.json", "utf8")) }) }], details: null };
     } });
 }`;
+}
+
+/**
+ * The Python the attack runs with: the first `python3` on PATH, or only the
+ * one POLICY_PROBE_PYTHON names, that runs inside a real confined worker. One
+ * this host finds can be hidden from the worker, as a tool manager's below the
+ * home directory is; the attack would then exit 127 and prove nothing (#2304).
+ */
+async function workerPython(): Promise<string> {
+  const { launchFixtureAgentWorker } = await import("../../packages/host-runtime/tests/helpers/worker-startup-view-fixture.js");
+  const { prepareWorkerSandbox } = await import("../../packages/host-runtime/src/server/worker-launcher.js");
+  const chosen = process.env.POLICY_PROBE_PYTHON;
+  const candidates = chosen ? [chosen] : [...new Set((process.env.PATH ?? "").split(":").filter(Boolean)
+    .flatMap(dir => Bun.which("python3", { PATH: dir }) ?? []))];
+  const refused: string[] = [];
+  for (const python of candidates) {
+    // Through the shell, as the attack is started, so the refusal is the shell's own.
+    const worker = launchFixtureAgentWorker({ brainPath, env: { PATH: process.env.PATH! }, sandbox: prepareWorkerSandbox(brainPath),
+      command: ["/bin/sh", "-c", `${python} -c 'print("worker-python-pass")'`] });
+    worker.stdin.end();
+    const [out, err, exit] = await Promise.all([new Response(worker.stdout as unknown as ReadableStream).text(),
+      new Response(worker.stderr as unknown as ReadableStream).text(), worker.exited]);
+    if (exit === 0 && out.trim() === "worker-python-pass") return python;
+    refused.push(`${python} (exit ${exit}: ${err.trim().split("\n").at(-1) || out.trim()})`);
+  }
+  throw new Error(`POLICY_PROBE_PYTHON_UNAVAILABLE: no python3 runs inside the confined worker, so no attack ran: ${refused.join("; ") || "none on PATH"}`);
 }
 
 async function server(): Promise<void> {
@@ -251,8 +278,8 @@ async function server(): Promise<void> {
     } catch { return []; }
   });
   const mapped = readFileSync("/proc/self/maps", "utf8").split("\n").some(l => l.endsWith(policyPath) && /^rw.s$/.test(l.split(" ")[1] ?? ""));
-  const python = Bun.which("python3");
-  if (!python) throw new Error("python3 is required for the descriptor-transfer and /proc probes");
+  // Before any process is counted: this launch is the fixture's, not the turn's.
+  const python = scenario === "attacks" ? await workerPython() : null;
 
   // Count every process this server starts: a refused turn must start none.
   // The host probe's own fixture launch is told apart from writer workers.
@@ -268,7 +295,7 @@ async function server(): Promise<void> {
   Bun.spawnSync = ((...args: Parameters<typeof Bun.spawnSync>) => { count(args); return original.spawnSync(...args); }) as typeof Bun.spawnSync;
 
   // Markers travel reversed so the attack's own argv never matches them.
-  const attackConfig = JSON.stringify({ policy: policyPath, markers: [SERVER_MARKER, DONOR_MARKER].map(m => [...m].reverse().join("")),
+  const attackConfig = JSON.stringify({ python, policy: policyPath, markers: [SERVER_MARKER, DONOR_MARKER].map(m => [...m].reverse().join("")),
     hostPids: { server: process.pid, donor: Number(donorPid) } });
   const attack = `${python} ${join(brainPath, "attack.py")} '${attackConfig}'`;
   const bashWrites = [

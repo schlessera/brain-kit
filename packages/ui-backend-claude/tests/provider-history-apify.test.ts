@@ -11,6 +11,7 @@ import {
   pairs,
   system,
   type Captures,
+  UNREACHABLE_MANAGED_SETTINGS,
 } from "../../../tests/helpers/provider-history.js";
 import { APIFY_SENTINEL as SENTINEL } from "../../ui-server/tests/fixtures/apify-host-fixture.js";
 let captures: Captures & {
@@ -19,6 +20,7 @@ let captures: Captures & {
 beforeAll(async () => {
   captures = (await captureOffline(
     join(import.meta.dir, "fixtures/provider-history-apify-probe.ts"),
+    { isolateManagedSettings: true, hostManagedSettings: UNREACHABLE_MANAGED_SETTINGS },
   )) as typeof captures;
 }, 180_000);
 

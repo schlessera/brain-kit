@@ -25,6 +25,7 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { fakeLiveProvider } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const STEWARD =
   "---\nschema: 1\nname: Ithaca steward\nvoices:\n  fake-live: Calypso\n---\nCalm, brief, plain words.\n";
@@ -52,6 +53,7 @@ function setup(options: { personas?: boolean } = {}) {
     providers: () => [live.provider],
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "fake" })], "fake"),
     catalog: createSessionCatalog(() => db),
     conversationProvider: live.provider,

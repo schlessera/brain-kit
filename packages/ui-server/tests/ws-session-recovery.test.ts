@@ -47,6 +47,7 @@ import { recoveryDeadline } from "./helpers/recovery-deadline";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const QUESTIONS: AskUserQuestion[] = [
   {
@@ -165,6 +166,7 @@ function world(
       }),
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -1010,7 +1012,11 @@ describe("a stalled backend", () => {
     const hosts: { host: WsHost; db: Database }[] = [];
     const makeHost = () => {
       const db = createUiDb(":memory:");
-      const host = new WsHost({ registry, catalog: createSessionCatalog(() => db) });
+      const host = new WsHost({
+        brainPath: hostBrain(),
+        registry,
+        catalog: createSessionCatalog(() => db),
+      });
       hosts.push({ host, db });
       return host;
     };

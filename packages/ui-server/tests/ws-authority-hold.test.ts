@@ -26,6 +26,7 @@ import type { TurnScope } from "../src/brain/turn-scope.js";
 import type { AuthorityHold } from "../src/brain/authority-hold.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const { createFixtureHostBoundary } = installNativeHostFixtures();
 
@@ -457,6 +458,7 @@ test("afterHolds skips timer and setImmediate when journal is synchronously idle
   });
   await journal.ready;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     journal,
@@ -543,6 +545,7 @@ test("afterHolds never runs an effect whose hold cleared only once its bound pas
   const db = createUiDb(":memory:");
   let authorized = true;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => authorized,
@@ -680,6 +683,7 @@ async function journalBound() {
     idle: () => work.promise,
   } as unknown as TurnJournal;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     journal,

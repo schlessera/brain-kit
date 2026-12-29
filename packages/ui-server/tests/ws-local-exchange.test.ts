@@ -26,6 +26,7 @@ import {
   useTestDb,
 } from "./helpers/test-host";
 import { until as waitFor } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 /**
  * A command the client answers itself (/stats) becomes part of the session
@@ -269,6 +270,7 @@ describe("a /stats exchange in an existing session", () => {
     const catalog = createSessionCatalog(() => getDb());
     delete catalog.recordLocalExchange;
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([fake.backend], "claude"),
       catalog,
     });

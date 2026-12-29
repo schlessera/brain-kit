@@ -20,10 +20,17 @@ inspecting CI on a PR live in the `work-issue` skill's
   permit `localhost`, IPv4 loopback addresses in `127.0.0.0/8`, IPv6 `::1`,
   Unix sockets and adoption of existing sockets. Real HTTP(S) fetches permit
   only the parsed hosts `localhost`, `127.0.0.1` and `[::1]`; every followed
-  redirect is checked before dispatch, and explicit proxies are refused. A
+  redirect is checked before dispatch, and explicit proxies are refused. A fetch
+  over a Unix socket (Bun's `unix` option) reaches only a socket its fixture
+  listens on and has registered with `registerFixtureSocket`
+  (`scripts/test-network-guard.ts`), never TCP instead; teardown ends the
+  registration. A
   fetch to Google's Workspace MCP endpoints or its OAuth token endpoint is
   refused by name before that check. Real curl execution is refused, including absolute executable paths and both
-  spawn argument forms. No test process holds its host's credentials: before
+  spawn argument forms. A real host probe that writes its sentinel into the checkout
+  (outside the ignored `tmp/`) fails its test, naming the file: give the test's
+  host its own `brainPath` with `hostBrain`
+  (`packages/ui-server/tests/helpers/host-brain.ts`). No test process holds its host's credentials: before
   any test code loads, the guard drops every host-only name it inherited
   (ui-sdk's `HOST_ONLY_SECRET_ENV` and `HOST_ONLY_ENV_PREFIXES`, the Google
   home and token key included) and points each XDG base it inherited at an
@@ -56,6 +63,16 @@ inspecting CI on a PR live in the `work-issue` skill's
   curl. A socket sentinel redirects the deliberate non-loopback TCP attempt
   to an owned loopback listener, retaining real connection evidence without
   allowing the failing-first or mutated guard to dispatch externally.
+- The preload refuses to start the Claude Code CLI from a process that is not
+  isolated: a network interface besides loopback, or a visible managed Claude
+  settings directory, either of which could send a fixture turn to a real model
+  (`claudeLaunchRefusal`, `scripts/claude-launch.ts`). It covers a direct spawn,
+  the Agent SDK, a worker launch, and either of these behind a wrapper such as
+  `env` or `timeout` or in a shell's `-c` string, by path or by name. It does not
+  see a Bun Shell command, or a script file or other program that starts the CLI
+  itself. `--version` alone is allowed. Run a probe with `captureOffline`
+  (`tests/helpers/provider-history.ts`), or a whole test file with
+  `offlineClaudeSuite` (`tests/helpers/offline-claude-suite.ts`).
 - The shared preload disables fixture Git auto-maintenance with command-scope
   `maintenance.auto=false` and `gc.auto=0`. Guarded spawns carry those settings
   even when callers replace the environment, preserving their other Git
@@ -71,7 +88,8 @@ managed settings. Mixed ordinary/browser/Docker selections run separately. Their
 JUnit reports merge into the requested output. Each batch reads the caller's
 `--timings` inputs unchanged unless `--update-timings` requests an aggregate
 in the first timing file. Additional timing files stay input-only.
-`/etc/claude-code` is covered, inherited provider credentials are
+`/etc/claude-code` is covered by an empty read-only directory that stays readable
+(the Claude startup guard lists and watches it), inherited provider credentials are
 removed, and HOME/config storage is private. Setup uses unprivileged namespaces
 when UID and GID match. Supplementary groups may display as the overflow group
 inside that namespace; the kernel still uses the caller’s real supplementary

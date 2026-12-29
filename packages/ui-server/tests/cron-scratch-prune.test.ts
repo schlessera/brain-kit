@@ -21,6 +21,7 @@ import {
 } from "../src/cron/scratch-prune";
 import { createRecordingObservability } from "../src/observability/index";
 import { createTestApp } from "./helpers/test-app";
+import { privateMaintenanceTest } from "./helpers/private-maintenance-test.js";
 
 const { createFixtureBrainClient: createBrainClient } = installNativeBrainClientFixtures();
 
@@ -385,6 +386,13 @@ async function withBootPruneApp(
 
 describe("BrainUiApp.close", () => {
   test("resolves only once a scratch prune in flight has been killed and has exited", async () => {
+    if (
+      await privateMaintenanceTest(
+        import.meta.path,
+        "resolves only once a scratch prune in flight has been killed and has exited",
+      )
+    )
+      return;
     await withBootPruneApp(`await Bun.sleep(60_000);\n`, async ({ app, bin, observability }) => {
       const pids = await observeBootPrune(bin, observability);
       expect(pids.length).toBeGreaterThan(0);
@@ -395,6 +403,13 @@ describe("BrainUiApp.close", () => {
   });
 
   test("boot-prune refusal reports a named outcome and removes owned app state", async () => {
+    if (
+      await privateMaintenanceTest(
+        import.meta.path,
+        "boot-prune refusal reports a named outcome and removes owned app state",
+      )
+    )
+      return;
     let ownedRoot = "",
       ownedApp: Awaited<ReturnType<typeof createApp>> | undefined;
     let failure: unknown;
@@ -421,6 +436,13 @@ describe("BrainUiApp.close", () => {
 
   for (const mode of ["deadline", "observer-error"] as const) {
     test(`boot-prune ${mode} reports a named failure and reaps its real owned child`, async () => {
+      if (
+        await privateMaintenanceTest(
+          import.meta.path,
+          `boot-prune ${mode} reports a named failure and reaps its real owned child`,
+        )
+      )
+        return;
       let ownedRoot = "",
         pids: number[] = [],
         ownedApp: Awaited<ReturnType<typeof createApp>> | undefined;

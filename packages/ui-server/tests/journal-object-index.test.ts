@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -80,15 +81,41 @@ function seed(db: Database, pins: number, freed: number) {
   }).immediate();
 }
 
+/**
+ * Counts the object directory's durability barriers in place of flushing. Any other flush is refused, so the fixture
+ * replaces nothing it does not name.
+ */
+function countDirectoryBarriers(objects: string) {
+  const directory = statSync(objects);
+  let count = 0;
+  const flush = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    const { dev, ino } = fs.fstatSync(fd);
+    if (dev !== directory.dev || ino !== directory.ino)
+      throw new Error("COLLECTION_FLUSHES_ONLY_ITS_OBJECT_DIRECTORY");
+    count++;
+  });
+  return { count: () => count, restore: () => flush.mockRestore() };
+}
+
+/*
+ * What the timing below establishes: with the reference index, collecting 2,000 objects does not visit every pin once
+ * per object. Everything else in the collection is production code on the migrated schema, in memory, but each object's
+ * directory flush is counted and not performed: 2,000 real flushes take as long as the host's disk makes them (#6780).
+ * So it says nothing about how long a collection takes on a real disk, about file-backed SQLite, or about removing
+ * files that exist, and an overloaded CPU can still delay it. "an object's removal waits for its directory barrier"
+ * in journal-objects.test.ts covers the real flush, and journal-scrub.test.ts a charge kept while that flush fails.
+ */
 test("ordinary collection uses indexed foreign-key checks, independently of pin count (#2913)", () => {
   const timings: { pins: number; candidates: number; collection: number }[] = [];
   for (const pins of [1_000, 100_000]) {
     const root = mkdtempSync(join(tmpdir(), "journal-object-index-odysseus-")),
       db = createUiDb(":memory:");
     let store: ReturnType<typeof journalStore.setup> | undefined;
+    let barriers: ReturnType<typeof countDirectoryBarriers> | undefined;
     try {
       seed(db, pins, 2_000);
-      store = journalStore.setup(db, { dbPath: ":memory:", objectsRoot: join(root, "objects") });
+      const objects = join(root, "objects");
+      store = journalStore.setup(db, { dbPath: ":memory:", objectsRoot: objects });
       const candidatePlan = plan(db, CANDIDATES);
       const deletePlan = plan(
         db,
@@ -97,12 +124,16 @@ test("ordinary collection uses indexed foreign-key checks, independently of pin 
       );
       const started = performance.now();
       expect(db.query(CANDIDATES).all()).toHaveLength(2_000);
+      barriers = countDirectoryBarriers(objects);
       const selected = performance.now();
       store.collectObjects!();
       const collected = performance.now();
+      barriers.restore();
       const timing = { pins, candidates: selected - started, collection: collected - selected };
       timings.push(timing);
       console.log(JSON.stringify({ ...timing, candidatePlan, deletePlan }));
+      // How many barriers a collection takes is production's choice; that it takes one is not.
+      expect(barriers.count(), "COLLECTION_REACHES_THE_DIRECTORY_BARRIER").toBeGreaterThan(0);
       expect(
         db.query("SELECT count(*) AS n FROM turn_journal_objects").get(),
         "COLLECTION_KEEPS_ALL_PINNED_OBJECTS",
@@ -123,6 +154,7 @@ test("ordinary collection uses indexed foreign-key checks, independently of pin 
         );
       expect(db.query("PRAGMA journal.foreign_key_check").all()).toEqual([]);
     } finally {
+      barriers?.restore();
       store?.close?.();
       db.close();
       rmSync(root, { recursive: true, force: true });
