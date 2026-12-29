@@ -16,7 +16,7 @@ import {
 import { mergeOperations, readOperations, type MtimeOperation } from "../mtime-operations.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { applyCommitPlan } from "./commit.js";
-import { git, ORIGIN_MAIN, refExists } from "./git.js";
+import { blobHashes, git, ORIGIN_MAIN, refExists } from "./git.js";
 
 export interface CheckpointReport {
   operations: number;
@@ -135,23 +135,23 @@ function entryAt(root: string, revision: string): string {
   return entry.stdout;
 }
 
-function mergeBases(root: string, tip: string): string[] {
-  const bases = git(root, ["merge-base", "--all", "HEAD", tip]);
+function mergeBases(root: string, tip: string, head: string): string[] {
+  const bases = git(root, ["merge-base", "--all", head, tip]);
   if (bases.code > 1) throw new Error(`Cannot find merge base for ${MTIME_FILE}`);
   return bases.stdout.split("\n").filter(Boolean);
 }
 
 /**
- * Which of HEAD and `tip` still has the version their history shares while
+ * Which of `head` and `tip` still has the version their history shares while
  * the other has replaced it. When that version is invalid, the other one is
  * its correction, and it must not veto that.
  */
-function superseded(root: string, tip: string): "HEAD" | "tip" | null {
-  const head = entryAt(root, "HEAD");
+function superseded(root: string, tip: string, head = "HEAD"): "head" | "tip" | null {
+  const own = entryAt(root, head);
   const other = entryAt(root, tip);
-  if (head === other) return null;
-  const shared = mergeBases(root, tip).map((base) => entryAt(root, base));
-  if (shared.includes(head)) return "HEAD";
+  if (own === other) return null;
+  const shared = mergeBases(root, tip, head).map((base) => entryAt(root, base));
+  if (shared.includes(own)) return "head";
   return shared.includes(other) ? "tip" : null;
 }
 
@@ -161,19 +161,19 @@ function superseded(root: string, tip: string): "HEAD" | "tip" | null {
  * say what it was to hold. Content still syncs around it. When both sides
  * changed the file, that is a conflict to decide, and this throws.
  */
-export function unusableHead(root: string, tip?: string): string | null {
-  if (!refExists(root, "HEAD")) return null;
+export function unusableHead(root: string, tip?: string, head = "HEAD"): string | null {
+  if (!refExists(root, head)) return null;
   try {
-    committed(root, "HEAD");
+    committed(root, head);
     return null;
   } catch (error) {
     if (!(error instanceof InvalidCheckpoint)) throw error;
-    if (tip && entryAt(root, tip) !== entryAt(root, "HEAD")) {
-      const older = superseded(root, tip);
-      if (older === "HEAD") return null;
+    if (tip && entryAt(root, tip) !== entryAt(root, head)) {
+      const older = superseded(root, tip, head);
+      if (older === "head") return null;
       if (!older) throw error;
     }
-    return `${error.message} in HEAD. Correct the file, then run \`brain sync\``;
+    return `${error.message} in ${head === "HEAD" ? head : "main"}. Correct the file, then run \`brain sync\``;
   }
 }
 
@@ -227,7 +227,7 @@ function operationsAcross(root: string, tips: string[]): MtimeOperation[] {
   const older = new Set<string>();
   for (const tip of tips) {
     const side = superseded(root, tip);
-    if (side) older.add(side === "HEAD" ? "HEAD" : tip);
+    if (side) older.add(side === "head" ? "HEAD" : tip);
   }
   const corrected: string[] = [];
   const valid = ["HEAD", ...tips].map((revision) => {
@@ -244,11 +244,16 @@ function operationsAcross(root: string, tips: string[]): MtimeOperation[] {
   return known;
 }
 
-function withHistory(root: string, known: MtimeOperation[], tip: string): MtimeOperation[] {
-  const versions = versionsIn(root, `HEAD...${tip}`).filter((id) => id !== null);
+function withHistory(
+  root: string,
+  known: MtimeOperation[],
+  tip: string,
+  head = "HEAD",
+): MtimeOperation[] {
+  const versions = versionsIn(root, `${head}...${tip}`).filter((id) => id !== null);
   return withAgreeing(known, [
     ...versions.map((id) => () => parseCheckpoint(checkpointBlob(root, id))),
-    ...mergeBases(root, tip).map((base) => () => recoverable(root, base)),
+    ...mergeBases(root, tip, head).map((base) => () => recoverable(root, base)),
   ]);
 }
 
@@ -257,12 +262,17 @@ function withHistory(root: string, known: MtimeOperation[], tip: string): MtimeO
  * be corrected by the next fetch. An invalid HEAD contributes what is behind
  * it (`unusableHead` decides whether to go on). */
 function committedOperations(root: string, fetched: boolean): MtimeOperation[] {
-  const head = refExists(root, "HEAD");
   if (fetched && !unusableHead(root, ORIGIN_MAIN)) return operationsAcross(root, [ORIGIN_MAIN]);
-  if (!head) return [];
-  const known = recoverable(root, "HEAD");
+  return reachableOperations(root, "HEAD");
+}
+
+/** What `head` and the main last fetched hold between them, as far as it can
+ * be read. */
+function reachableOperations(root: string, head: string): MtimeOperation[] {
+  if (!refExists(root, head)) return [];
+  const known = recoverable(root, head);
   if (!refExists(root, ORIGIN_MAIN)) return known;
-  return withAgreeing(withHistory(root, known, ORIGIN_MAIN), [
+  return withAgreeing(withHistory(root, known, ORIGIN_MAIN, head), [
     () => recoverable(root, ORIGIN_MAIN),
   ]);
 }
@@ -316,15 +326,9 @@ function publishable(
 ): MtimeOperation[] {
   const public_ = new Set(known.map(identity));
   if (snapshot.every((op) => public_.has(identity(op)))) return snapshot;
-  const tracked = trackedFiles(root);
-  return snapshot.filter((op) => {
-    const key = identity(op);
-    if (public_.has(key)) return true;
-    const blob = tracked.get(op.path);
-    if (!blob || !holdsContent(root, op, blob)) return false;
-    public_.add(key);
-    return true;
-  });
+  const pending = snapshot.filter((op) => !public_.has(identity(op)));
+  const held = heldContent(root, pending, trackedFiles(root));
+  return snapshot.filter((op) => public_.has(identity(op)) || held.has(identity(op)));
 }
 
 /** The blob of each regular file HEAD tracks. */
@@ -340,35 +344,87 @@ function trackedFiles(root: string): Map<string, string> {
   return files;
 }
 
-/** Whether `blob` is the committed form of the content `op` names. */
-function holdsContent(root: string, op: MtimeOperation, blob: string): boolean {
-  const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
-  const path = join(root, op.path);
-  if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
-    const bytes = readFileSync(path);
-    if (sha256(bytes) === op.hash) {
-      const id = createHash(blob.length === 64 ? "sha256" : "sha1")
+const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+
+function workingBytes(root: string, path: string): Uint8Array | null {
+  const full = join(root, path);
+  return lstatSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full) : null;
+}
+
+/**
+ * The `identity` of each operation whose content is what HEAD tracks at its
+ * path. Those withheld are asked about again on every sync, for good, so the
+ * number of Git processes does not depend on how many there are.
+ */
+function heldContent(
+  root: string,
+  operations: MtimeOperation[],
+  tracked: Map<string, string>,
+): Set<string> {
+  const held = new Set<string>();
+  const byPath = Map.groupBy(
+    operations.filter((op) => tracked.has(op.path)),
+    (op) => op.path,
+  );
+  const converted: MtimeOperation[] = [];
+  const edited: MtimeOperation[] = [];
+  for (const [path, ops] of byPath) {
+    const blob = tracked.get(path)!;
+    const bytes = workingBytes(root, path);
+    const hash = bytes && sha256(bytes);
+    const same =
+      bytes &&
+      createHash(blob.length === 64 ? "sha256" : "sha1")
         .update(`blob ${bytes.length}\0`)
         .update(bytes)
-        .digest("hex");
-      if (id === blob) return true;
+        .digest("hex") === blob;
+    for (const op of ops) {
+      if (op.hash !== hash) edited.push(op);
+      else if (same) held.add(identity(op));
       // Git may store another form of the file, such as other line endings.
-      const filtered = git(root, ["hash-object", "--stdin", `--path=${op.path}`], {
-        stdin: bytes,
-      });
-      return filtered.code === 0 && filtered.stdout === blob;
+      else converted.push(op);
     }
   }
-  // Edited since, while HEAD still has the acknowledged content.
-  try {
-    const stored = git(root, ["cat-file", "blob", blob], { raw: true, strictUtf8: true });
-    return stored.code === 0 && sha256(stored.stdout) === op.hash;
-  } catch (error) {
-    if (error instanceof TypeError) return false; // Not UTF-8: no other proof.
-    throw error;
+  const stored = storedForms(root, new Set(converted.map((op) => op.path)));
+  for (const op of converted) {
+    if (stored.get(op.path) !== tracked.get(op.path)) continue;
+    // Git read the file after this did, so it must still be the same.
+    const bytes = workingBytes(root, op.path);
+    if (bytes && sha256(bytes) === op.hash) held.add(identity(op));
+  }
+  // Edited since, while HEAD can still have the acknowledged content.
+  const hashes = blobHashes(
+    root,
+    edited.map((op) => tracked.get(op.path)!),
+  );
+  for (const op of edited)
+    if (hashes.get(tracked.get(op.path)!) === op.hash) held.add(identity(op));
+  return held;
+}
+
+/** The blob Git would store for each working file, after its filters. */
+function storedForms(root: string, paths: Set<string>): Map<string, string> {
+  const forms = new Map<string, string>();
+  // One path a line, and a leading quote starts an escaped one.
+  const plain = [...paths].filter((path) => !/^"|[\r\n]/.test(path));
+  if (plain.length) {
+    const all = git(root, ["hash-object", "--stdin-paths"], {
+      stdin: Buffer.from(plain.join("\n") + "\n"),
+    });
+    const blobs = all.stdout.split("\n");
+    if (all.code === 0 && blobs.length === plain.length)
+      plain.forEach((path, at) => forms.set(path, blobs[at]!));
+  }
+  // An unusual name, or a file that made the whole batch fail.
+  for (const path of paths) {
+    const bytes = forms.has(path) ? null : workingBytes(root, path);
+    if (!bytes) continue;
+    const one = git(root, ["hash-object", "--stdin", `--path=${path}`], { stdin: bytes });
+    if (one.code === 0) forms.set(path, one.stdout);
   }
 }
 
+  return forms;
 /** Describe every operation this sync would publish, and the best commit
  * that alone holds them all. */
 export function reportCheckpoint(
@@ -391,21 +447,23 @@ export function reportCheckpoint(
         : "none";
 }
 
-/** Why HEAD must not be pushed as it is, or null. A commit made outside sync
- * can drop operations that this clone's history still holds. */
-export function droppedOperations(root: string): string | null {
+/** Why the branch `head` must not be pushed as it is, or null. A commit made
+ * outside sync can drop operations that its history still holds. The branch
+ * checked out can be another one. */
+export function droppedOperations(root: string, head: string): string | null {
+  if (!refExists(root, head)) return null; // Git reports it.
   try {
-    const unusable = unusableHead(root);
+    const unusable = unusableHead(root, undefined, head);
     // Pushing content past an invalid version the remote also has is safe.
-    if (unusable) return entryAt(root, "HEAD") === entryAt(root, ORIGIN_MAIN) ? null : unusable;
-    const head = committed(root, "HEAD");
+    if (unusable) return entryAt(root, head) === entryAt(root, ORIGIN_MAIN) ? null : unusable;
+    const own = committed(root, head);
     // An ID the remote gave another meaning is a contradiction to refuse. A
     // remote version that is itself invalid is what this push may correct.
     if (refExists(root, ORIGIN_MAIN))
-      unionOperations(head, ifValid(() => committed(root, ORIGIN_MAIN)) ?? []);
-    const missing = committedOperations(root, false).length - head.length;
+      unionOperations(own, ifValid(() => committed(root, ORIGIN_MAIN)) ?? []);
+    const missing = reachableOperations(root, head).length - own.length;
     return missing > 0
-      ? `HEAD lacks ${missing} committed operation(s) of ${MTIME_FILE}; run \`brain sync\` to restore them`
+      ? `main lacks ${missing} committed operation(s) of ${MTIME_FILE}; run \`brain sync\` on main to restore them`
       : null;
   } catch (error) {
     return (error as Error).message;
@@ -426,11 +484,20 @@ export function checkIncoming(root: string, snapshot?: MtimeOperation[]): MtimeO
 export function needsCheckpointMerge(root: string, localAhead: number): boolean {
   if (unusableHead(root, ORIGIN_MAIN)) return false;
   const incoming = committed(root, ORIGIN_MAIN);
-  if (committedOperations(root, true).length !== incoming.length) return true;
-  // The remote has everything. A fast-forward keeps it, and so does a rebase
-  // of commits that leave the checkpoint alone. Replaying one that wrote it
-  // can repeat an omission, and drops the merge that had repaired it.
-  return localAhead > 0 && versionsIn(root, `${ORIGIN_MAIN}..HEAD`).length > 0;
+  const all = committedOperations(root, true).length;
+  // A fast-forward takes the remote's version, and so does a rebase of commits
+  // that leave the checkpoint alone.
+  if (!localAhead || !versionsIn(root, `${ORIGIN_MAIN}..HEAD`).length)
+    return incoming.length !== all;
+  // A rebase of commits that wrote it ends with HEAD's version, provided the
+  // remote never did: then no replay conflicts, repeats the remote's change or
+  // is skipped as one. A local merge is not replayed, nor what it resolved.
+  const merges = git(root, ["rev-list", "--merges", "--count", `${ORIGIN_MAIN}..HEAD`]);
+  return !(
+    merges.stdout === "0" &&
+    versionsIn(root, `HEAD..${ORIGIN_MAIN}`).length === 0 &&
+    committed(root, "HEAD").length === all
+  );
 }
 
 /** The incoming diff can omit the checkpoint when only the local history
@@ -458,7 +525,7 @@ export function stageCheckpointUnion(
   const staged = stagedFile(root);
   const union = unionOperations(
     operationsAcross(root, parents),
-    staged === null ? [] : parseCheckpoint(staged),
+    staged === null || joinedByGit(root, parents, staged) ? [] : parseCheckpoint(staged),
   );
   if (!union.length) return;
   // A prior run or manual resolution may have staged a record that
@@ -475,6 +542,15 @@ export function stageCheckpointUnion(
 
 function stageCheckpoint(root: string, bytes: string): void {
   ensureCacheDir(root);
+/** Whether `staged` is invalid only because Git joined the parents' versions by
+ * line, as the owner's `merge` attribute can ask for. Nobody wrote that. */
+function joinedByGit(root: string, parents: string[], staged: string): boolean {
+  if (parents.length !== 1 || ifValid(() => parseCheckpoint(staged))) return false;
+  const merged = git(root, ["merge-tree", "--write-tree", "--no-messages", "HEAD", parents[0]!]);
+  const tree = merged.stdout.split("\n")[0]!;
+  return merged.code <= 1 && ifValid(() => checkpointAt(root, tree)) === staged;
+}
+
   writeFileSafely(inCanonicalDir(join(root, MTIME_FILE)), bytes);
   const added = git(root, ["add", "--", MTIME_FILE]);
   if (added.code !== 0 || stagedFile(root) !== bytes)

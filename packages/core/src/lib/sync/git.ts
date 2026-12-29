@@ -4,6 +4,7 @@
  */
 
 import { existsSync } from "fs";
+import { createHash } from "crypto";
 import { constants as osConstants } from "os";
 import { join } from "path";
 import { inheritedEnv } from "../../config/env.js";
@@ -35,6 +36,9 @@ interface GitResult {
   /** Signal that terminated the git subprocess, when it did not exit normally. */
   signal?: string;
 }
+
+/** Bounds how much content one `blobHashes` read holds in memory. */
+const BLOB_BATCH = 256;
 
 const REMOTE_SUBCOMMANDS = new Set(["fetch", "push", "pull", "ls-remote", "clone"]);
 
@@ -123,6 +127,31 @@ export function git(
     code,
     ...(signal ? { signal } : {}),
   };
+}
+
+/** The SHA-256 of each blob's content, by blob ID, read by one git per batch. */
+export function blobHashes(root: string, ids: Iterable<string>): Map<string, string> {
+  const hashes = new Map<string, string>();
+  const all = [...new Set(ids)];
+  for (let at = 0; at < all.length; at += BLOB_BATCH) {
+    const proc = Bun.spawnSync(["git", "-C", root, "cat-file", "--batch"], {
+      env: inheritedEnv({ GIT_TERMINAL_PROMPT: "0" }),
+      stdin: Buffer.from(all.slice(at, at + BLOB_BATCH).join("\n") + "\n"),
+    });
+    if (proc.exitCode !== 0) throw new Error(`Cannot read blobs: ${proc.stderr.toString().trim()}`);
+    const out = proc.stdout;
+    for (let start = 0; start < out.length;) {
+      const end = out.indexOf(10, start);
+      const header = /^([0-9a-f]+) blob (\d+)$/.exec(out.toString("latin1", start, end));
+      start = end + 1;
+      if (!header) continue; // Missing here, as in a partial clone.
+      const size = Number(header[2]);
+      const content = out.subarray(start, start + size);
+      hashes.set(header[1]!, createHash("sha256").update(content).digest("hex"));
+      start += size + 1;
+    }
+  }
+  return hashes;
 }
 
 /**

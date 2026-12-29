@@ -1609,11 +1609,19 @@ Both full sync and `brain sync pull` validate incoming records before moving
 HEAD. A pull preserves the committed union even without a database, including
 when one side omits the file. If a fast-forward would drop an operation,
 sync holds both parents until it can commit their union. An interrupted merge
-can recover from the parents after resolving any other conflicts. Before
+can recover from the parents after resolving any other conflicts. It also
+does when a `merge` attribute of the owner had Git join both versions into an
+invalid file. Anything else staged there must be valid. Before
 committing a resolution, sync checks for conflicting IDs in pending local
 operations. A standalone pull or conclusion leaves these database writes
 for the next full sync. Revocations remain
 indefinitely.
+
+Under the default [`sync.pull: "rebase"`](../configuration.md#sync), local
+commits that wrote the checkpoint are rebased while the fetched main has not
+written it since the merge base, `HEAD` has every operation and no local
+commit is a merge. Otherwise replaying them could drop an operation, so sync
+merges, as it does when a rebase stops.
 
 The union covers the two heads, their merge base and every version committed
 since, so two heads with the same stale copy cannot discard a revocation,
@@ -1621,10 +1629,11 @@ whatever their JSON formatting or the owner's Git diff settings. An invalid or c
 later commit replaced loses only what is invalid or contradicts the heads. `brain sync commit` commits the union of
 the edited file and those versions, without pending database operations, and
 only restores the file when the edit adds nothing. An invalid edit fails
-that commit. No sync verb pushes a `HEAD` that lacks an operation its history
+that commit. No sync verb pushes a `main` that lacks an operation its history
 holds: `brain sync push` reports `rejected` with the reason in `detail`, and
-a full sync repairs `HEAD` first. Nor does one push a `HEAD` that gives an
-ID another meaning than the remote does. A merge that sync or `brain sync conclude`
+a full sync repairs `main` first. Nor does one push a `main` that gives an
+ID another meaning than the remote does. The check reads `main`, the branch
+that is pushed, whichever branch is checked out. A merge that sync or `brain sync conclude`
 commits is imported into an existing database, so a later acceptance
 observes its revocations.
 

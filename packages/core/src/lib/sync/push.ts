@@ -5,13 +5,13 @@ import { git, ORIGIN_MAIN } from "./git.js";
 
 /**
  * Push the main branch to origin's main. Both are named in full, so a tag
- * called `main` cannot make the push ambiguous. Nothing is pushed while HEAD
+ * called `main` cannot make the push ambiguous. Nothing is pushed while main
  * lacks checkpoint operations its own history holds. Git records the new
  * remote head only when `remote.origin.fetch` maps main, so a push that
  * succeeded always records it here.
  */
 export function pushBranch(root: string): { pushed: boolean; detail: string } {
-  const dropped = droppedOperations(root);
+  const dropped = droppedOperations(root, "refs/heads/main");
   if (dropped) return { pushed: false, detail: dropped };
   const head = git(root, ["rev-parse", "-q", "--verify", "refs/heads/main"]);
   const result = git(root, ["push", "origin", "refs/heads/main:refs/heads/main"]);

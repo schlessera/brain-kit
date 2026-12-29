@@ -140,11 +140,14 @@ for (const verb of ["run", "pull"]) {
     expect(ids(headOps(root))).toEqual(ids(parseCheckpoint(valid)));
     git(root, "config", "--unset", "core.hooksPath");
 
-    // Both checkpoints are now equal. A rebase would drop the merge's
-    // resolution and replay the omission, and its repair is refused.
+    // Both checkpoints are now equal. After a pull, a rebase would drop the
+    // merge's resolution and replay the omission, and its repair is refused. A
+    // run had committed the repair by itself, which a rebase replays too.
+    const merged = git(root, "rev-list", "--merges", "origin/main..HEAD") !== "";
+    expect(merged).toBe(verb === "pull");
     commitAndPush(peer, { [SCRIPT]: "#!/bin/sh\necho raft and sail\n" }, "Update it again");
     const refusing = hook(root, "pre-commit", "exit 1");
-    expect((await syncJson(root, verb)).code).toBe(1);
+    expect((await syncJson(root, verb)).code).toBe(merged ? 1 : 0);
     expect(ids(headOps(root))).toEqual(ids(parseCheckpoint(valid)));
     rmSync(refusing);
     await sync(root);
