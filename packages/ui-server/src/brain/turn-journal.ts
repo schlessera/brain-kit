@@ -1227,7 +1227,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       /** Restricts a checkout before any capture of it, naming where its cause was found. */
       const refuse = async (path: string, message: string, callSite: string) => {
         const error = new CheckoutCaptureRefused(message);
-        await admitReceiptTables();
+        try {
+          await admitReceiptTables();
+        } catch (refusal) {
+          // Storage refuses the turn, and this checkout keeps its own cause.
+          await recordCheckoutFailure(turnId, path, error, { callSite });
+          throw refusal;
+        }
         await recordCheckoutFailure(turnId, path, error, { callSite });
         restrict(path, error);
       };

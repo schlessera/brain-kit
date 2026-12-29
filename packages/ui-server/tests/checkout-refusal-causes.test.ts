@@ -1,7 +1,8 @@
 /** Checkout failures the journal cannot store, and what the owner can still read (#4450). */
 import { afterEach, expect, test } from "bun:test";
-import { renameSync, rmSync } from "node:fs";
+import { linkSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { git } from "../../core/tests/git-fixture";
 import { JournalStorageUnavailable } from "../src/brain/journal-accounting.js";
 import { JOURNAL_CODE_GUARDS } from "../src/db/journal-database.js";
 import {
@@ -38,14 +39,21 @@ async function fixture() {
     },
     /** Every write-worker channel the journal opened so far. */
     channels: () => writers!.opened.length,
-    async refuse() {
+    /** Refuses from the start, or once `stored` checkout failure rows were kept. */
+    async refuse(stored = 0) {
       await current.close();
-      writers = refusingWriter(f, (name, statements) =>
-        name === "ensureCodeReceiptTables" ||
-        statements.some((entry) => entry.sql.includes("INTO turn_journal_code_failures"))
+      writers = refusingWriter(f, (name, statements) => {
+        const row = statements.some((entry) =>
+          entry.sql.includes("INTO turn_journal_code_failures"),
+        );
+        if (stored > 0) {
+          if (row) stored--;
+          return undefined;
+        }
+        return name === "ensureCodeReceiptTables" || row
           ? new JournalStorageUnavailable(PINNED)
-          : undefined,
-      );
+          : undefined;
+      });
       current = f.open({ writer: writers.writer });
       await current.ready;
     },
@@ -54,17 +62,35 @@ async function fixture() {
       current = f.open();
       await current.ready;
     },
-    /** One turn whose only checkout is `workspaces/<name>`; the error its admission ends with. */
-    async sail(turn: string, name: string): Promise<unknown> {
-      const next = join(f.brain, "workspaces", name);
-      renameSync(checkout, next);
-      checkout = next;
-      return current
+    /** Drops the guards a journal with receipt tables may lack. */
+    async tablesWithoutGuards() {
+      await current.begin("first", codeMetadata, () => {});
+      await current.finish("first");
+      for (const guard of JOURNAL_CODE_GUARDS) f.db.exec(`DROP TRIGGER journal.${guard.name}`);
+    },
+    /** A second checkout, `workspaces/raft`. */
+    raft() {
+      const raft = join(f.brain, "workspaces", "raft");
+      mkdirSync(raft);
+      git(raft, "init", "-q", "-b", "main");
+      writeFileSync(join(raft, "mast.md"), "Pine\n");
+      git(raft, "add", ".");
+      git(raft, "commit", "-qm", "Fell the pines");
+      return raft;
+    },
+    begin: (turn: string): Promise<unknown> =>
+      current
         .begin(turn, codeMetadata, () => {})
         .then(
           () => undefined,
           (error: unknown) => error,
-        );
+        ),
+    /** One turn whose only checkout is `workspaces/<name>`; the error its admission ends with. */
+    sail(turn: string, name: string): Promise<unknown> {
+      const next = join(f.brain, "workspaces", name);
+      renameSync(checkout, next);
+      checkout = next;
+      return this.begin(turn);
     },
     missing: (turn: string) => current.details("ithaca", turn)!.missing,
   };
@@ -77,11 +103,7 @@ const cause = (name: string) => ({
 for (const tables of ["absent", "without their guards"] as const)
   test(`each refused checkout keeps its cause across a restart, with the receipt tables ${tables}`, async () => {
     const f = await fixture();
-    if (tables !== "absent") {
-      expect(await f.sail("first", "argo")).toBeUndefined();
-      await f.journal.finish("first");
-      for (const guard of JOURNAL_CODE_GUARDS) f.db.exec(`DROP TRIGGER journal.${guard.name}`);
-    }
+    if (tables !== "absent") await f.tablesWithoutGuards();
     await f.refuse();
     const channels = f.channels();
     const names = ["argo", "raft", "skiff"];
@@ -111,6 +133,89 @@ for (const tables of ["absent", "without their guards"] as const)
     expect(f.missing("home")).toEqual([]);
     expect(f.missing("sail-skiff")).toContainEqual(cause("skiff"));
   });
+
+/** Checkouts restricted before any capture of them, each with the check that found the cause. */
+const known = {
+  "bad ignore rules": {
+    callSite: "freezeNativeJournalPolicy",
+    reason: "ignore rules require a bounded regular file. (workspaces/raft/.gitignore)",
+    damage: (raft: string) => writeFileSync(join(raft, ".gitignore"), "build/\n".repeat(200_000)),
+    repair: (raft: string) => rmSync(join(raft, ".gitignore")),
+  },
+  "uncertain discovery": {
+    callSite: "listCodeCheckouts",
+    reason: "Checkout discovery is uncertain: Git metadata outside workspaces/ is unsupported",
+    damage(raft: string) {
+      const modules = join(raft, "../../.git/modules");
+      mkdirSync(modules, { recursive: true });
+      renameSync(join(raft, ".git"), join(modules, "raft"));
+      writeFileSync(join(raft, ".git"), "gitdir: ../../.git/modules/raft\n");
+    },
+    repair(raft: string) {
+      rmSync(join(raft, ".git"));
+      renameSync(join(raft, "../../.git/modules/raft"), join(raft, ".git"));
+    },
+  },
+};
+for (const [name, { callSite, reason, damage, repair }] of Object.entries(known))
+  for (const tables of ["absent", "without their guards"] as const)
+    test(`a checkout with ${name} keeps its own cause when storage refuses the turn, with the receipt tables ${tables}`, async () => {
+      const f = await fixture();
+      // Only the damaged checkout is there, so no capture meets the refusal first.
+      if (tables !== "absent") await f.tablesWithoutGuards();
+      rmSync(f.checkout, { recursive: true });
+      const raft = f.raft();
+      damage(raft);
+      await f.refuse();
+      const refusal = await f.begin("sail");
+      expect(refusal, "STORAGE_STILL_REFUSES_THE_TURN").toBeInstanceOf(JournalStorageUnavailable);
+      expect((refusal as Error).message, "THE_STORAGE_REFUSAL_IS_KEPT").toBe(
+        new JournalStorageUnavailable(PINNED).message,
+      );
+      const named = { path: "workspaces/raft", reason: expect.stringContaining(reason) };
+      expect(f.missing("sail"), "THE_CHECKOUT_IS_NAMED").toContainEqual(named);
+      const notice = {
+        kind: "code_capture_failed",
+        turnId: "sail",
+        checkout: "workspaces/raft",
+        callSite,
+        cause: expect.stringContaining(reason),
+      };
+      expect(f.journal.cleanupStatus().lastFailure, "THE_NOTICE_NAMES_IT").toMatchObject(notice);
+      await f.reopen();
+      expect(f.missing("sail"), "IT_IS_NAMED_AFTER_THE_RESTART").toContainEqual(named);
+      expect(f.journal.summary("sail").state, "THE_REFUSED_TURN_IS_NOT_COMPLETE").not.toBe(
+        "complete",
+      );
+      repair(raft);
+      expect(await f.begin("home"), "A_LATER_TURN_CAPTURES").toBeUndefined();
+      await f.journal.finish("home");
+      expect(f.missing("home")).toEqual([]);
+      expect(f.missing("sail"), "AN_EARLIER_CAUSE_STAYS").toContainEqual(named);
+    });
+
+test("a checkout linked to a failed one keeps its own cause when storage refuses the turn", async () => {
+  const f = await fixture(),
+    raft = f.raft();
+  // The capture of `raft` fails and its row is stored. Storage refuses from then on.
+  writeFileSync(join(raft, ".gitattributes"), "*.md filter=lfs\n");
+  linkSync(join(raft, "mast.md"), join(f.checkout, "mast.md"));
+  await f.refuse(1);
+  const refusal = await f.begin("sail");
+  expect(refusal, "STORAGE_STILL_REFUSES_THE_TURN").toBeInstanceOf(JournalStorageUnavailable);
+  expect((refusal as Error).message, "THE_STORAGE_REFUSAL_IS_KEPT").toBe(
+    new JournalStorageUnavailable(PINNED).message,
+  );
+  await f.reopen();
+  expect(f.missing("sail"), "THE_LINKED_CHECKOUT_IS_NAMED_AFTER_THE_RESTART").toContainEqual({
+    path: "workspaces/argo",
+    reason: expect.stringContaining("hard-linked files with workspaces/raft"),
+  });
+  expect(f.missing("sail"), "THE_FAILED_CHECKOUT_KEEPS_ITS_OWN").toContainEqual({
+    path: "workspaces/raft",
+    reason: expect.stringContaining("Filter and encoding receipts are unsupported"),
+  });
+});
 
 test("a failure notice that cannot be stored leaves the capture's own error and the next turn", async () => {
   const f = await fixture();
