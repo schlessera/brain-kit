@@ -8,6 +8,7 @@
  * `BRAIN_REQUIRE_CHROME=1`, which CI sets, turns a missing Chrome into a
  * failed file rather than a skipped one.
  */
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { inflateSync } from "node:zlib";
@@ -22,10 +23,7 @@ import { countPdfPages } from "../packages/core/src/cli/commands/render.ts";
 const chromePath = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ].find((p) => p && existsSync(p));
 if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1") {
   throw new Error("BRAIN_REQUIRE_CHROME=1, but no Chrome/Chromium executable was found.");
