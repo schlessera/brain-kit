@@ -8,7 +8,10 @@ type UnrepresentableName = (path: string, directory: boolean) => void;
  * 1.4.4 (encoding: buffer returns bare Buffers there). Decode only names
  * whose UTF-8 round-trip is exact; never reopen a replacement-character alias.
  */
-function readDiscoveryDirectory(path: string, onUnrepresentable?: UnrepresentableName): Dirent[] {
+export function readDiscoveryDirectory(
+  path: string,
+  onUnrepresentable?: UnrepresentableName,
+): Dirent[] {
   return readdirSync(path, { withFileTypes: true, encoding: "latin1" }).flatMap((entry) => {
     const raw = Buffer.from(entry.name, "latin1"),
       name = raw.toString("utf8");

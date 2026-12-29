@@ -11,7 +11,7 @@ import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter"
 import { resolve } from "path";
 
 import { CHUNKER_VERSION } from "../chunker.js";
-import { gitIgnoredMatcher, isAssetPath } from "../git-ignore.js";
+import { isAssetPath, unignoredFiles } from "../git-ignore.js";
 import { nameKey } from "../name-key.js";
 import { aliasKeys } from "./parse.js";
 import { ASSET_EXTENSIONS } from "../types.js";
@@ -48,24 +48,23 @@ const MIME_TYPES: Record<string, string> = {
  * An ignored asset exists on this clone only, so indexing it would pay a
  * vision call and an embedding for something the other clones never see, and
  * make their search results differ. One that becomes ignored drops out of
- * this scan, and the deletion sweep removes it like a deleted file. Markdown
+ * this scan, and the deletion sweep removes it like a deleted file. A
+ * directory git ignores as a whole is not even opened (#4644). Markdown
  * is not filtered this way: gitignored local notes stay searchable.
  */
 export function getAssetFiles(root: string, taxonomy: Taxonomy): Asset[] {
   const assets: Asset[] = [];
-  const candidates = [...discoveryFiles(root, (path) => taxonomy.isExcludedDirectory(path))].filter(
-    (path) => !taxonomy.isExcludedPath(path),
+  // The path as it is on disk, the way the markdown scan, the stats corpus
+  // walk and the MCP listing test it: exclude entries are literal. Only the
+  // extension below is case-folded. Lowercasing here made `dirs: ["drafts"]`
+  // take the assets out of `Drafts/` while keeping its notes (#234).
+  const paths = unignoredFiles(
+    root,
+    (path) => taxonomy.isExcludedDirectory(path),
+    (path) => isAssetPath(path) && !taxonomy.isExcludedPath(path),
   );
-  const ignored = gitIgnoredMatcher(root, candidates.filter(isAssetPath));
 
-  for (const path of candidates) {
-    // The path as it is on disk, the way the markdown scan, the stats corpus
-    // walk and the MCP listing test it: exclude entries are literal. Only the
-    // extension below is case-folded. Lowercasing here made `dirs: ["drafts"]`
-    // take the assets out of `Drafts/` while keeping its notes (#234).
-    if (taxonomy.isExcludedPath(path)) continue;
-    if (ignored(path)) continue;
-
+  for (const path of paths) {
     // Skip Zone.Identifier files (Windows WSL metadata)
     if (path.includes(":Zone.Identifier")) continue;
 

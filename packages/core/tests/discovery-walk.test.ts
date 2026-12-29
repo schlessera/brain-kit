@@ -12,9 +12,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { buildTaxonomy } from "../src/lib/taxonomy.js";
 import { discoveryFiles } from "../src/lib/discovery-walk.js";
+import { unignoredFiles } from "../src/lib/git-ignore.js";
 import { getMarkdownFiles, getAssetFiles } from "../src/lib/indexer/scan.js";
 import { ASSET_EXTENSIONS } from "../src/lib/types.js";
 import { git } from "./git-fixture";
@@ -355,23 +356,21 @@ test("tracked descendants cannot make Git open taxonomy-excluded trees", () => {
   }
 });
 
-test("stdin ignore batching remains effective beyond the operating system argv limit", async () => {
-  const { gitIgnoredMatcher } = await import("../src/lib/git-ignore.js");
+test("stdin ignore batching remains effective beyond the operating system argv limit", () => {
   const root = mkdtempSync(join(tmpdir(), "odysseus-ignore-argmax-"));
   try {
-    expect(Bun.spawnSync(["git", "-C", root, "init", "-q"]).exitCode).toBe(0);
+    git(root, "init", "-q");
     writeFileSync(join(root, ".gitignore"), "*.jpg\n");
-    const candidates = [
-      "chart.jpg",
-      ...Array.from({ length: 12000 }, (_, n) => `${"a".repeat(180)}${n}/chart.jpg`),
-    ];
+    const names = Array.from({ length: 12000 }, (_, n) => `${"a".repeat(180)}${n}.jpg`);
+    for (const name of [...names, "voyage.png"]) writeFileSync(join(root, name), "");
     expect(
-      Buffer.byteLength(candidates.join("\u0000")),
+      Buffer.byteLength(names.join("\u0000")),
       "ARGMAX_FIXTURE_EXCEEDS_TWO_MIB",
     ).toBeGreaterThan(2 * 1024 ** 2);
-    const ignored = gitIgnoredMatcher(root, candidates);
-    expect(ignored("chart.jpg"), "STDIN_GIT_IGNORE_SURVIVES_ARGMAX").toBe(true);
-    expect(ignored(candidates.at(-1)!)).toBe(true);
+    expect(
+      getAssetFiles(root, buildTaxonomy({})).map((row) => row.path),
+      "STDIN_GIT_IGNORE_SURVIVES_ARGMAX",
+    ).toEqual(["voyage.png"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -399,19 +398,15 @@ test("asset and statistics ignore matchers neutralize inherited Git pathspec mod
     for (const enabled of [...modes.map((key) => [key]), modes]) {
       for (const key of modes) delete process.env[key];
       for (const key of enabled) process.env[key] = "1";
-      const asset = gitIgnoredMatcher(root, [
-          "chart.jpg",
-          "chart[1].jpg",
-          "chart1.jpg",
-          ":(literal)athena.png",
-        ]),
-        statistics = gitIgnoredMatcher(root);
-      for (const matcher of [asset, statistics]) {
-        expect(matcher("chart.jpg"), `GIT_PATHSPEC_ENVIRONMENT_SANITIZED ${enabled}`).toBe(true);
-        expect(matcher("chart[1].jpg")).toBe(true);
-        expect(matcher("chart1.jpg")).toBe(false);
-        expect(matcher(":(literal)athena.png")).toBe(false);
-      }
+      expect(
+        getAssetFiles(root, buildTaxonomy({})).map((row) => row.path),
+        `GIT_PATHSPEC_ENVIRONMENT_SANITIZED ${enabled}`,
+      ).toEqual([":(literal)athena.png", "chart1.jpg"]);
+      const statistics = gitIgnoredMatcher(root);
+      expect(statistics("chart.jpg"), `STATISTICS_PATHSPEC_SANITIZED ${enabled}`).toBe(true);
+      expect(statistics("chart[1].jpg")).toBe(true);
+      expect(statistics("chart1.jpg")).toBe(false);
+      expect(statistics(":(literal)athena.png")).toBe(false);
     }
   } finally {
     for (const [key, descriptor] of saved)
@@ -473,6 +468,170 @@ test("a non-UTF-8 directory cannot block valid discovery siblings", () => {
       getAssetFiles(root, taxonomy).map((row) => row.path),
       "INVALID_UTF8_DIRECTORY_PRESERVES_ASSETS",
     ).toEqual(["chart.jpg"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A brain with every way git can ignore a directory, and the assets that stay listed. */
+function ignoredTreesFixture() {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-ignored-trees-"));
+  const put = (path: string) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), path);
+  };
+  const repository = (path: string, ignore: string) => {
+    mkdirSync(join(root, path), { recursive: true });
+    git(join(root, path), "init", "-q");
+    writeFileSync(join(root, path, ".gitignore"), ignore);
+  };
+  git(root, "init", "-q");
+  writeFileSync(
+    join(root, ".gitignore"),
+    "/exports/\ncache\n/salvage/\n/skerry/\n/reef/\n/atolls/*\n!/atolls/kept/\n",
+  );
+  writeFileSync(
+    join(root, ".gitmodules"),
+    ["fleet", "reef", "salvage/hull"]
+      .map((path) => `[submodule "${path}"]\n path = ${path}\n`)
+      .join(""),
+  );
+  repository("fleet", "holds/\n");
+  repository("reef", "");
+  repository("salvage/hull", "bilge/\n");
+  repository("skerry", "");
+  repository("harbour", "charts/\n");
+  // Named so that no ignored directory sorts, or is read, only after the kept ones.
+  const kept = [
+    "atolls/kept/map.png",
+    "fleet/deck/plan.pdf",
+    "harbour/charts/coast.png",
+    "notes/ithaca.jpg",
+    "salvage/chest/crown.png",
+    "salvage/hull/keel.png",
+    "voyage.png",
+  ];
+  const never = [
+    "exports",
+    "notes/cache",
+    "salvage/loot",
+    "salvage/chest/cache",
+    "salvage/hull/bilge",
+    "skerry",
+    "reef",
+    "fleet/holds",
+    "atolls/lost",
+  ];
+  for (const path of kept) put(path);
+  for (const path of never) put(`${path}/deep/hidden.png`);
+  put("salvage/chest/untracked.png");
+  git(root, "add", "-f", "salvage/chest/crown.png");
+  // The gitlink a real `submodule add` records, without needing a remote.
+  const commit = "1".repeat(40);
+  for (const path of ["fleet", "salvage/hull"])
+    git(root, "update-index", "--add", "--cacheinfo", `160000,${commit},${path}`);
+  return { root, kept, never };
+}
+
+test("asset discovery never opens a directory git ignores as a whole", () => {
+  const { root, kept, never } = ignoredTreesFixture();
+  const reads = spyOn(fs, "readdirSync");
+  try {
+    for (const path of never) utimesSync(join(root, path), 0, 0);
+    const listed = () => getAssetFiles(root, buildTaxonomy({})).map((row) => row.path);
+    expect(listed(), "ASSETS_BESIDE_IGNORED_TREES").toEqual(kept);
+    const opened = reads.mock.calls.map(([path]) => relative(root, String(path)));
+    expect(opened, "THE_READ_COUNTER_SEES_THE_WALK").toContain("salvage/chest");
+    expect(
+      opened.filter((path) => never.some((dir) => path === dir || path.startsWith(`${dir}/`))),
+      "IGNORED_DIRECTORY_NEVER_OPENED",
+    ).toEqual([]);
+    // Git reads through its own process, which the counter cannot see.
+    for (const path of never)
+      expect(statSync(join(root, path)).atimeMs, `GIT_NEVER_OPENS_IGNORED ${path}`).toBe(0);
+    // Only now: an unreadable directory also hides the `.git` that makes it a repository.
+    for (const path of never) chmodSync(join(root, path), 0);
+    expect(listed(), "ASSETS_BESIDE_UNREADABLE_IGNORED_TREES").toEqual(kept);
+  } finally {
+    reads.mockRestore();
+    for (const path of never) chmodSync(join(root, path), 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pruning ignored directories keeps force-tracked, submodule and nested repository assets in order", () => {
+  const { root, kept } = ignoredTreesFixture();
+  try {
+    const taxonomy = buildTaxonomy({});
+    expect(
+      getAssetFiles(root, taxonomy).map((row) => row.path),
+      "PRUNED_LIST_IS_THE_FORMER_LIST",
+    ).toEqual(kept);
+    // The walk's own order, which decides ties the asset sort leaves.
+    expect(
+      unignoredFiles(
+        root,
+        () => false,
+        (path) => path.endsWith(".png"),
+      ),
+      "WALK_ORDER_IS_THE_DISCOVERY_ORDER",
+    ).toEqual(
+      [...discoveryFiles(root, () => false)].filter(
+        (path) => path.endsWith(".png") && kept.includes(path),
+      ),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("git is asked once per level of the tree, however many directories a level has", () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-ignore-levels-"));
+  try {
+    git(root, "init", "-q");
+    for (let n = 0; n < 40; n++) {
+      mkdirSync(join(root, `isle-${n}/bay/cove`), { recursive: true });
+      writeFileSync(join(root, `isle-${n}/bay/cove/chart.png`), "");
+    }
+    const spawn = spyOn(Bun, "spawnSync");
+    try {
+      expect(getAssetFiles(root, buildTaxonomy({}))).toHaveLength(40);
+      const calls = spawn.mock.calls.filter(([argv]) => Array.isArray(argv) && argv[0] === "git");
+      // One tracked-name listing, then isle-*, bay, cove and chart.png.
+      expect(calls, "ONE_IGNORE_BATCH_PER_LEVEL").toHaveLength(5);
+    } finally {
+      spawn.mockRestore();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a git failure midway leaves nothing in that work tree ignored", () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-ignore-failure-"));
+  try {
+    git(root, "init", "-q");
+    writeFileSync(join(root, ".gitignore"), "exports/\n*.jpg\n");
+    for (const path of ["exports/hull.png", "notes/bay/chart.jpg", "notes/ithaca.png"]) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), "");
+    }
+    const real = Bun.spawnSync;
+    let batches = 0;
+    const spawn = spyOn(Bun, "spawnSync").mockImplementation(((argv: string[], options: never) => {
+      if (argv.includes("check-ignore") && ++batches === 2)
+        return real(["git", "-C", join(root, "absent"), "status"], options);
+      return real(argv, options);
+    }) as never);
+    try {
+      expect(
+        getAssetFiles(root, buildTaxonomy({})).map((row) => row.path),
+        "FAILED_GIT_IGNORES_NOTHING",
+      ).toEqual(["exports/hull.png", "notes/bay/chart.jpg", "notes/ithaca.png"]);
+      expect(batches, "THE_SECOND_BATCH_FAILED").toBe(2);
+    } finally {
+      spawn.mockRestore();
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
