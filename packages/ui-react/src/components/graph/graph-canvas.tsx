@@ -314,6 +314,72 @@ function makeDrawNodeHover(theme: GraphTheme): NodeHoverDrawingFunction {
   };
 }
 
+// Sigma otherwise compiles all shaders, resizes all layers and renders an
+// empty graph synchronously in its constructor. Force scenes are detached
+// during setup, so install the real programs before publishing any nodes.
+class EmptyProgram {
+  drawLabel = undefined;
+  drawHover = undefined;
+  reallocate() {}
+  process() {}
+  render() {}
+  kill() {}
+}
+
+class ForceRenderer extends Sigma {
+  private ready = false;
+
+  // Sigma's constructor creates layers in stacking order and ignores the
+  // returned context. Reserve each canvas there, but give each GL driver
+  // call its own task. No program can use a layer until prepare completes.
+  // These hooks run during super(), before subclass field initializers.
+  declare private initialContext: WebGLRenderingContext;
+  declare private layers: (() => void)[];
+  override createWebGLContext(id: string, options?: Parameters<Sigma["createWebGLContext"]>[1]) {
+    if (this.ready) return super.createWebGLContext(id, options);
+    if (!this.initialContext) {
+      this.layers = [];
+      this.initialContext = super.createWebGLContext(id, options);
+    } else {
+      const canvas = this.createCanvas(id);
+      this.layers.push(() => super.createWebGLContext(id, { canvas, picking: options?.picking }));
+    }
+    return this.initialContext;
+  }
+
+  override resize(force?: boolean) {
+    return this.ready ? super.resize(force) : this;
+  }
+  override refresh(options?: Parameters<Sigma["refresh"]>[0]) {
+    return this.ready ? super.refresh(options) : this;
+  }
+  override scheduleRender() {
+    return this.ready ? super.scheduleRender() : this;
+  }
+
+  async prepare(nodeProgram: ReturnType<typeof outlinedNodeProgram>, signal: AbortSignal) {
+    for (const create of this.layers) {
+      await yieldTask();
+      if (signal.aborted) return;
+      create();
+    }
+    this.layers = [];
+    await yieldTask();
+    if (signal.aborted) return;
+    super.resize();
+    await yieldTask();
+    if (signal.aborted) return;
+    this.setSetting("nodeProgramClasses", { circle: nodeProgram });
+    await yieldTask();
+    if (signal.aborted) return;
+    this.setSetting("edgeProgramClasses", { arrow: EdgeArrowProgram });
+    await yieldTask();
+    if (signal.aborted) return;
+    this.ready = true;
+    this.refresh();
+  }
+}
+
 export default function GraphCanvas({
   data,
   layout,
@@ -333,6 +399,8 @@ export default function GraphCanvas({
   const radialRoot = useRef<string | null>(null);
   const ringCanvasRef = useRef<HTMLCanvasElement>(null);
   const sigmaRef = useRef<Sigma | null>(null);
+  const [ready, setReady] = useState(layout !== "force" || data.nodes.length <= 2);
+  const [mount, setMount] = useState(ready);
   const theme = useGraphTheme();
   const { graphLayoutWorkerUrl = "" } = useBrainConfig();
   const [forceRevision, setForceRevision] = useState(0);
@@ -373,12 +441,25 @@ export default function GraphCanvas({
   const callbacksRef = useRef({ onSelect, onHover });
   callbacksRef.current = { onSelect, onHover };
 
+  // First render the page shell, then start WebGL in a separate task.
+  useEffect(() => {
+    if (mount) return;
+    const controller = new AbortController();
+    void yieldTask().then(() => {
+      if (!controller.signal.aborted) setMount(true);
+    });
+    return () => controller.abort();
+  }, [mount]);
+
   // Mount sigma once.
   useEffect(() => {
+    if (!mount) return;
     const container = containerRef.current;
     if (!container) return;
     const graph = new Graph({ type: "directed", multi: false });
-    const renderer = new Sigma(graph, container, {
+    const nodeProgram = outlinedNodeProgram(() => themeRef.current.background);
+    const Renderer = ready ? Sigma : ForceRenderer;
+    const renderer = new Renderer(graph, container, {
       allowInvalidContainer: true,
       renderLabels: true,
       labelFont: "Plus Jakarta Sans, system-ui, sans-serif",
@@ -393,8 +474,10 @@ export default function GraphCanvas({
         viewportRef,
       ),
       defaultDrawNodeHover: makeDrawNodeHover(theme),
-      nodeProgramClasses: { circle: outlinedNodeProgram(() => themeRef.current.background) },
-      edgeProgramClasses: { arrow: EdgeArrowProgram },
+      nodeProgramClasses: { circle: ready ? nodeProgram : EmptyProgram },
+      edgeProgramClasses: ready
+        ? { arrow: EdgeArrowProgram }
+        : { arrow: EmptyProgram, line: EmptyProgram },
       defaultEdgeType: "arrow",
       minEdgeThickness: 0,
       minCameraRatio: 0.05,
@@ -497,15 +580,34 @@ export default function GraphCanvas({
     mouseCaptor.on("mousemovebody", clearHoverDuringGesture);
     touchCaptor.on("touchmovebody", clearHoverDuringGesture);
 
-    sigmaRef.current = renderer;
+    const controller = new AbortController();
+    if (renderer instanceof ForceRenderer) {
+      // The captors must not pick against partially initialized layers.
+      mouseCaptor.container.style.pointerEvents = "none";
+      void renderer
+        .prepare(nodeProgram, controller.signal)
+        .then(() => {
+          if (controller.signal.aborted) return;
+          mouseCaptor.container.style.pointerEvents = "";
+          sigmaRef.current = renderer;
+          setReady(true);
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted)
+            setReady(() => {
+              throw error;
+            });
+        });
+    } else sigmaRef.current = renderer;
     appliedThemeRef.current = theme;
     return () => {
+      controller.abort();
       renderer.kill();
       sigmaRef.current = null;
       lastBuiltStyleRef.current = null;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mount Sigma once; the theme effect below swaps theme settings in place when theme changes.
-  }, []);
+  }, [mount]);
 
   // A theme switch re-applies the colours sigma was configured with — the
   // label ink and the two label drawers — in place. Node and edge colours
@@ -527,7 +629,7 @@ export default function GraphCanvas({
       defaultDrawNodeHover: makeDrawNodeHover(theme),
     });
     renderer.refresh({ skipIndexation: true });
-  }, [theme]);
+  }, [ready, theme]);
 
   // (Re)build the graph when the scene changes.
   useEffect(() => {
@@ -764,9 +866,11 @@ export default function GraphCanvas({
       if (layout !== "radial" || radialRoot.current !== identity) {
         // Discovery scene changes and initial empty mounts cut cleanly; later
         // non-radial scene resets animate smoothly from the prior view.
-        if (layout === "radial" || previous.size === 0)
-          renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
-        else renderer.getCamera().animatedReset({ duration: 250 });
+        const camera = renderer.getCamera();
+        const reset = { x: 0.5, y: 0.5, ratio: 1, angle: 0 };
+        if (layout === "radial" || previous.size === 0) camera.setState(reset);
+        else if (layout !== "force" || camera.isAnimated() || !camera.hasState(reset))
+          camera.animatedReset({ duration: 250 });
       }
       radialRoot.current = layout === "radial" ? identity : null;
       // Run synchronously so Sigma indexes the graph and populates its
@@ -799,7 +903,7 @@ export default function GraphCanvas({
     // change never re-runs layout or resets the camera. The transition belongs
     // to this data update; clearing a notice/loading state does not rebuild it.
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- restyle effect applies display-only props in place without re-running layout or resetting the camera.
-  }, [data, layout, sceneKey, graphLayoutWorkerUrl]);
+  }, [ready, data, layout, sceneKey, graphLayoutWorkerUrl]);
 
   // Restyle in place when a display-only prop changes (color-by, size-by).
   // Runs after every rebuild too, which is idempotent and keeps one source of
@@ -852,7 +956,7 @@ export default function GraphCanvas({
     if (sizesChanged && layout !== "radial") separateDisplayedNodes(renderer, false);
     appliedSizes.current = sizes;
     renderer.refresh({ skipIndexation: !sizesChanged });
-  }, [forceRevision, data, layout, sceneKey, nodeColor, edgeColor, sizes, theme]);
+  }, [ready, forceRevision, data, layout, sceneKey, nodeColor, edgeColor, sizes, theme]);
 
   // Interaction + label policy updates (no graph rebuild).
   useEffect(() => {
@@ -948,7 +1052,7 @@ export default function GraphCanvas({
       renderer.getCamera().off("updated", onCameraUpdate);
       if (pending) window.clearTimeout(pending);
     };
-  }, [forceRevision, data, layout, selectedId, hoveredId, matchIds]);
+  }, [ready, forceRevision, data, layout, selectedId, hoveredId, matchIds]);
 
   // Distance rings under the radial layout — an underlay canvas redrawn in
   // sync with sigma's camera (the sigma canvases are transparent, so it shows
@@ -1030,7 +1134,7 @@ export default function GraphCanvas({
       const ctx = canvas.getContext("2d");
       ctx?.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [ringCount, theme, data]);
+  }, [ready, ringCount, theme, data]);
 
   return (
     <div aria-hidden="true" className="absolute inset-0">

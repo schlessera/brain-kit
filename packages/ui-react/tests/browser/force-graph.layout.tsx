@@ -3,6 +3,9 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import workerUrl from "@schlessera/brain-ui-react/graph-layout-worker?url";
 import { expect, test, type TestContext, vi } from "vitest";
 import { commands } from "vitest/browser";
+import { Profiler } from "react";
+import { GraphPage } from "../../src/components/graph/graph-page.js";
+import type { ForceJob } from "../../src/components/graph/lib/force-layout.js";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import Graph from "graphology";
@@ -10,7 +13,6 @@ import Sigma from "sigma";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { separateNodes } from "../../src/components/graph/lib/separate-nodes.js";
-import type { ForceJob } from "../../src/components/graph/lib/force-layout.js";
 import GraphCanvas from "../../src/components/graph/graph-canvas.js";
 
 const data = {
@@ -26,26 +28,42 @@ const data = {
   truncated: false,
 };
 
-async function mountGraph(ctx: TestContext, configured: boolean) {
+const meta = {
+  available: true,
+  schemaVersion: 8,
+  computedAt: "2026-07-12T00:00:00Z",
+  stale: false,
+  nodeCount: 500,
+  edgeCount: 500,
+  communities: [],
+  defaultRoot: { path: "notes/ithaca-0.md", virtual: false },
+};
+async function setup(ctx: TestContext, configured: boolean) {
   const host = document.createElement("div");
-  host.style.cssText = "position:fixed;inset:0;width:900px;height:700px";
+  host.style.cssText = "position:fixed;inset:0;display:flex;width:900px;height:700px";
   const style = document.createElement("style");
   style.textContent = await commands.formConsumerStyles();
   document.head.append(style);
   document.body.append(host);
   const ui = createBrainUiRoot({
     storage: null,
+    request: async (url) => Response.json(url.endsWith("/meta") ? meta : data),
     config: { graphLayoutWorkerUrl: configured ? workerUrl : "" },
   });
   const react = createRoot(host);
-  const spy = vi.spyOn(Sigma.prototype, "refresh");
   ctx.onTestFinished(() => {
     flushSync(() => react.unmount());
     ui.dispose();
     host.remove();
     style.remove();
-    spy.mockRestore();
   });
+  return { host, ui, react };
+}
+
+async function mountGraph(ctx: TestContext) {
+  const { host, ui, react } = await setup(ctx, true);
+  const spy = vi.spyOn(Sigma.prototype, "refresh");
+  ctx.onTestFinished(() => spy.mockRestore());
   const show = (force: boolean) =>
     flushSync(() =>
       react.render(
@@ -63,7 +81,7 @@ async function mountGraph(ctx: TestContext, configured: boolean) {
         </BrainUiProvider>,
       ),
     );
-  // Initialise WebGL before measuring the scene update.
+  // Controlled races use the canvas directly. Timing starts at GraphPage below.
   show(false);
   const scene = spy.mock.contexts[0] as Sigma;
   spy.mockRestore();
@@ -75,7 +93,7 @@ for (const configured of [true, false]) {
     "500-node force layout avoids long tasks " +
       (configured ? "in a module worker" : "in yielding batches"),
     async (ctx) => {
-      const { scene, show } = await mountGraph(ctx, configured);
+      const { ui, react } = await setup(ctx, configured);
       // Long tasks carry frame attribution only. Mark every task in the
       // update, including the worker reply, each continuation and the label
       // refresh after publication. Unrelated work can run while we wait.
@@ -83,7 +101,8 @@ for (const configured of [true, false]) {
       const long: { phase: string; duration: number }[] = [];
       const record = (entries: PerformanceEntry[]) => {
         for (const { startTime, duration } of entries) {
-          if (duration <= 50) continue;
+          // Chromium truncates a 50.4 ms task to 50. Count it conservatively.
+          if (duration < 50) continue;
           const mark = marks.find(({ at }) => startTime <= at && at <= startTime + duration + 1);
           if (mark) long.push({ phase: mark.phase, duration });
         }
@@ -96,7 +115,6 @@ for (const configured of [true, false]) {
         record(observer.takeRecords());
         const at = performance.now();
         marks.push({ phase, at });
-        return at;
       };
       const postMessage = Worker.prototype.postMessage;
       let reply: Float32Array | undefined;
@@ -104,6 +122,7 @@ for (const configured of [true, false]) {
         this: Worker,
         ...args
       ) {
+        mark("worker start");
         this.addEventListener(
           "message",
           (event) => {
@@ -128,75 +147,131 @@ for (const configured of [true, false]) {
         assign.mockRestore();
         yieldTask.mockRestore();
       });
-      const refresh = scene.refresh.bind(scene);
-      const refreshSpy = vi.spyOn(scene, "refresh").mockImplementation((options) => {
-        mark("refresh");
-        return refresh(options);
+      let observing = false;
+      let painted: Graph | undefined;
+      let labeling: Graph | undefined;
+      const createContext = Sigma.prototype.createWebGLContext;
+      const contexts = vi.spyOn(Sigma.prototype, "createWebGLContext").mockImplementation(function (
+        this: Sigma,
+        id,
+        options,
+      ) {
+        mark("WebGL " + id);
+        return createContext.call(this, id, options);
+      });
+      ctx.onTestFinished(() => contexts.mockRestore());
+      const refresh = Sigma.prototype.refresh;
+      const refreshSpy = vi.spyOn(Sigma.prototype, "refresh").mockImplementation(function (
+        this: Sigma,
+        options,
+      ) {
+        mark(observing ? "refresh" : "first refresh");
+        // On update the old label set may already match some new nodes.
+        // Wait for this scene's own synchronous label pass after setGraph.
+        if (options?.skipIndexation && options.schedule === false) labeling = this.getGraph();
+        if (!observing) {
+          observing = true;
+          this.on("beforeRender", () => mark("render"));
+          // beforeRender marks the entire synchronous draw. A second marker
+          // at its end can land on the next task's rounded start timestamp.
+          this.on("afterRender", () => {
+            if (
+              labeling === this.getGraph() &&
+              this.getGraph().order === 500 &&
+              this.getNodeDisplayedLabels().size
+            )
+              painted = this.getGraph();
+          });
+        }
+        return refresh.call(this, options);
       });
       ctx.onTestFinished(() => refreshSpy.mockRestore());
-      let painted = 0;
-      scene.on("beforeRender", () => mark("render"));
-      scene.on("afterRender", () => {
-        const at = mark("rendered");
-        if (!painted && scene.getGraph().order === 500) painted = at;
-      });
       await new Promise(requestAnimationFrame);
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       expect(PerformanceObserver.supportedEntryTypes).toContain("longtask");
-      observer.observe({ type: "longtask" });
-      const started = await new Promise<number>((resolve) =>
-        setTimeout(() => {
-          resolve(mark("setup"));
-          show(true);
-        }, 0),
-      );
-      await expect
-        .poll(() => scene.getNodeDisplayedLabels().size, { timeout: watchdogMs(15_000) })
-        .toBeGreaterThan(0);
-      expect(painted).toBeGreaterThan(started);
-      await new Promise(requestAnimationFrame);
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      record(observer.takeRecords());
-      expect(long).toEqual([]);
-      expect(post).toHaveBeenCalledTimes(configured ? 1 : 0);
-      expect(assign).toHaveBeenCalledTimes(1);
-      const assigned = assign.mock.invocationCallOrder[0]!;
-      const yields = yieldTask.mock.invocationCallOrder;
-      const beforeAssign = yields.filter((order) => order < assigned);
-      if (configured) {
-        expect(reply).toBeInstanceOf(Float32Array);
-        expect(reply).toHaveLength(500 * 10);
-        expect(beforeAssign).toHaveLength(1);
-        expect(beforeAssign[0]).toBeLessThan(post.mock.invocationCallOrder[0]!);
-      } else {
-        expect(beforeAssign.length).toBeGreaterThanOrEqual(16);
-      }
-      expect(yields.length - beforeAssign.length).toBeGreaterThanOrEqual(3);
+      for (const phase of ["opening", "update"]) {
+        const previous = painted;
+        marks.length = 0;
+        post.mockClear();
+        assign.mockClear();
+        yieldTask.mockClear();
+        reply = undefined;
+        observer.observe({ type: "longtask" });
+        await new Promise<void>((resolve) =>
+          setTimeout(() => {
+            mark(phase);
+            if (phase === "opening") {
+              react.render(
+                <BrainUiProvider root={ui}>
+                  <Profiler id="page" onRender={() => mark("page commit")}>
+                    <GraphPage />
+                  </Profiler>
+                </BrainUiProvider>,
+              );
+            } else {
+              flushSync(() => ui.stores.graph.setState({ subgraph: { ...data } }));
+            }
+            resolve();
+          }, 0),
+        );
+        await expect
+          .poll(() => !!painted && painted !== previous, { timeout: watchdogMs(15_000) })
+          .toBe(true);
+        await new Promise(requestAnimationFrame);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        record(observer.takeRecords());
+        observer.disconnect();
+        expect(long, phase).toEqual([]);
+        expect(contexts.mock.calls.map(([id]) => id)).toEqual(["edges", "nodes", "hoverNodes"]);
+        expect(post).toHaveBeenCalledTimes(configured ? 1 : 0);
+        expect(assign).toHaveBeenCalledTimes(1);
+        const assigned = assign.mock.invocationCallOrder[0]!;
+        const yields = yieldTask.mock.invocationCallOrder;
+        const initialized = refreshSpy.mock.invocationCallOrder[0]!;
+        const beforeAssign = yields.filter((order) => order > initialized && order < assigned);
+        if (configured) {
+          expect(reply).toBeInstanceOf(Float32Array);
+          expect(reply).toHaveLength(500 * 10);
+          expect(beforeAssign).toHaveLength(1);
+          expect(beforeAssign.at(-1)).toBeLessThan(post.mock.invocationCallOrder[0]!);
+        } else {
+          expect(beforeAssign.length).toBeGreaterThanOrEqual(16);
+        }
+        expect(yields.filter((order) => order > assigned).length).toBeGreaterThanOrEqual(3);
 
-      // Compare only after measuring. Slicing must preserve every pass and
-      // the original order of the links and nodes, including collision ties.
-      const display = scene.getGraph();
-      const positions = (graph: Graph) =>
-        graph.mapNodes((id, { x, y }) => ({
-          id,
-          x,
-          y,
-          size: display.getNodeAttribute(id, "size"),
+        // Compare only after measuring. Slicing must preserve every pass and
+        // the original order of the links and nodes, including collision ties.
+        const scene = refreshSpy.mock.contexts[0] as Sigma;
+        const display = scene.getGraph();
+        const matrix = assign.mock.contexts[0] as Graph;
+        if (configured) {
+          const rows: Float32Array = reply!;
+          expect(matrix.mapNodes((_, { x, y }) => [x, y])).toEqual(
+            data.nodes.map(({ id }) => [rows[id * 10], rows[id * 10 + 1]]),
+          );
+        }
+        const positions = (graph: Graph) =>
+          graph.mapNodes((id, { x, y }) => ({
+            id,
+            x,
+            y,
+            size: display.getNodeAttribute(id, "size"),
+          }));
+        const { width, height } = scene.getDimensions();
+        const links = data.edges.map(({ source, target }) => ({
+          source: String(source),
+          target: String(target),
         }));
-      const { width, height } = scene.getDimensions();
-      const links = data.edges.map(({ source, target }) => ({
-        source: String(source),
-        target: String(target),
-      }));
-      expect(positions(display)).toEqual(
-        separateNodes(positions(assign.mock.contexts[0] as Graph), width, height, 0.5, links),
-      );
+        expect(positions(display)).toEqual(
+          separateNodes(positions(matrix), width, height, 0.5, links),
+        );
+      }
     },
   );
 }
 
 test("a superseded force scene cannot publish after its last yield", async (ctx) => {
-  const { scene, show } = await mountGraph(ctx, true);
+  const { scene, show } = await mountGraph(ctx);
   const publish = vi.spyOn(scene, "setGraph");
   const addEdge = vi.spyOn(Graph.prototype, "addEdge");
   const resume = window.scheduler.yield.bind(window.scheduler);
@@ -222,6 +297,7 @@ test("a superseded force scene cannot publish after its last yield", async (ctx)
   expect(publish).not.toHaveBeenCalled();
   expect(scene.getGraph().order).toBe(0);
 });
+
 // Hold a real Worker at its message boundary. The timing tests above require
 // real replies. Here a manual reply controls exactly where the scene changes.
 function holdJobs(ctx: TestContext) {
@@ -244,7 +320,7 @@ function holdJobs(ctx: TestContext) {
 }
 
 test("successive force updates retain the visible graph and its survivor seeds", async (ctx) => {
-  const { scene, show } = await mountGraph(ctx, true);
+  const { scene, show } = await mountGraph(ctx);
   show(true);
   await expect.poll(() => scene.getNodeDisplayedLabels().size).toBeGreaterThan(0);
   const visible = scene.getGraph();
@@ -265,29 +341,77 @@ test("successive force updates retain the visible graph and its survivor seeds",
   expect(scene.getGraph().order).toBe(500);
 });
 
-test("resizing during layout uses current radii and separation at publication", async (ctx) => {
-  const { host, scene, show } = await mountGraph(ctx, true);
-  const job = holdJobs(ctx);
-  show(true);
-  const { nodes, finish } = await job(0);
-  host.style.width = "320px";
-  finish();
-  await expect.poll(() => scene.getGraph().order).toBe(500);
-  const graph = scene.getGraph();
-  expect(scene.getDimensions()).toEqual({ width: 320, height: 700 });
-  const size = 4 * ((320 - 80) / Math.sqrt(500 * 600));
-  expect(graph.getNodeAttribute("0", "size")).toBe(size);
-  const points = data.nodes.map(({ id }) => ({
-    id: String(id),
-    x: nodes[10 * id]!,
-    y: nodes[10 * id + 1]!,
-    size,
-  }));
-  const links = data.edges.map(({ source, target }) => ({
-    source: String(source),
-    target: String(target),
-  }));
-  expect(graph.mapNodes((id, { x, y, size }) => ({ id, x, y, size }))).toEqual(
-    separateNodes(points, 320, 700, 0.5, links),
+for (const at of ["worker", "last yield"])
+  test(
+    "a resize at the " + at + " uses current radii and separation at publication",
+    async (ctx) => {
+      const { host, scene, show } = await mountGraph(ctx);
+      const job = holdJobs(ctx);
+      show(true);
+      const { nodes, finish } = await job(0);
+      if (at === "worker") {
+        host.style.width = "320px";
+      } else {
+        const resume = window.scheduler.yield.bind(window.scheduler);
+        const add = vi.spyOn(Graph.prototype, "addEdge");
+        const resize = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
+          if (add.mock.calls.length === 500) host.style.width = "320px";
+          return resume();
+        });
+        ctx.onTestFinished(() => {
+          resize.mockRestore();
+          add.mockRestore();
+        });
+      }
+      finish();
+      await expect.poll(() => scene.getGraph().order).toBe(500);
+      const graph = scene.getGraph();
+      expect(scene.getDimensions()).toEqual({ width: 320, height: 700 });
+      const size = 4 * ((320 - 80) / Math.sqrt(500 * 600));
+      expect(graph.getNodeAttribute("0", "size")).toBe(size);
+      const points = data.nodes.map(({ id }) => ({
+        id: String(id),
+        x: nodes[10 * id]!,
+        y: nodes[10 * id + 1]!,
+        size,
+      }));
+      const links = data.edges.map(({ source, target }) => ({
+        source: String(source),
+        target: String(target),
+      }));
+      expect(graph.mapNodes((id, { x, y, size }) => ({ id, x, y, size }))).toEqual(
+        separateNodes(points, 320, 700, 0.5, links),
+      );
+    },
   );
+
+test("unmount cancels WebGL setup before the next layer or any worker", async (ctx) => {
+  const { ui, react } = await setup(ctx, true);
+  const post = vi.spyOn(Worker.prototype, "postMessage");
+  const contexts = vi.spyOn(Sigma.prototype, "createWebGLContext");
+  const kill = vi.spyOn(Sigma.prototype, "kill");
+  const resume = window.scheduler.yield.bind(window.scheduler);
+  const gate = Promise.withResolvers<void>();
+  const pause = vi
+    .spyOn(window.scheduler, "yield")
+    .mockImplementation(() => (contexts.mock.calls.length ? gate.promise : resume()));
+  ctx.onTestFinished(() => {
+    gate.resolve();
+    pause.mockRestore();
+    kill.mockRestore();
+    contexts.mockRestore();
+    post.mockRestore();
+  });
+  react.render(
+    <BrainUiProvider root={ui}>
+      <GraphPage />
+    </BrainUiProvider>,
+  );
+  await expect.poll(() => contexts.mock.calls.length).toBe(1);
+  flushSync(() => react.render(null));
+  gate.resolve();
+  await resume();
+  expect(kill).toHaveBeenCalledTimes(1);
+  expect(contexts).toHaveBeenCalledTimes(1);
+  expect(post).not.toHaveBeenCalled();
 });
