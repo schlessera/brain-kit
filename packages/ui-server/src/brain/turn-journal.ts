@@ -1204,6 +1204,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       turnId: string | null;
       toolUseId?: string;
       hold?: ActivityTurnHold;
+      /** Whether nothing the other turns depend on is still unobserved, whatever a later step did. */
+      observed?: () => boolean;
     } = { kind: "scope", turnId: null },
   ): Promise<T> {
     const holdId = cause.hold?.holdId ?? crypto.randomUUID(),
@@ -1271,8 +1273,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         } finally {
           // A cancelled/refused new admission made no worker writes. Existing
           // participants resume when their shared observation itself succeeded,
-          // even if reclaiming a superseded checkpoint failed.
-          const safe = completed || (admission && observationFailures === failedBefore);
+          // even if reclaiming a superseded checkpoint failed. Neither does an
+          // ended turn's refused terminal record: it concerns that turn alone (#4448).
+          const safe =
+            completed ||
+            (admission && observationFailures === failedBefore) ||
+            cause.observed?.() === true;
           holds--;
           for (const holder of holders) holder.after(safe, interval);
           currentHold = undefined;
@@ -1827,6 +1833,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       // Retry unresolved dead-producer barriers while idle, not on admission.
       // Refresh the authenticated status once the existing recovery path settles.
       recoveryStatus = await call("recover");
+      await retryFinishes();
       await scrub().catch(() => {});
       if (active.size) return;
       await capture.initialize(shutdown.signal, { workspaces: false });
@@ -1883,6 +1890,93 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     failedAdmissions.delete(turnId);
     await collectObjects();
     publish(turnId);
+  }
+  /**
+   * Turns whose terminal record storage refused. Their workers are gone and
+   * their observation is over; only the record is missing, so it is retried
+   * at the next admission, a repeated finish and idle maintenance (#4448).
+   */
+  type PendingFinish = {
+    endedAt: number;
+    checkpoint: NonNullable<ReturnType<typeof active.get>>["finalCheckpoint"];
+  };
+  const pendingFinishes = new Map<string, PendingFinish>();
+  async function recordFinish(turnId: string, pending: PendingFinish) {
+    const { endedAt, checkpoint } = pending;
+    await write([
+      ...(codeReceiptTablesExist(db)
+        ? [
+            statement(
+              "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND json_extract(receipt,'$.state')='recording'",
+              turnId,
+            ),
+            statement(
+              "UPDATE turn_journal_turns SET state='partial' WHERE turn_id=? AND EXISTS (SELECT 1 FROM turn_journal_code_failures WHERE turn_id=?)",
+              turnId,
+              turnId,
+            ),
+          ]
+        : []),
+      ...(failures.has(turnId)
+        ? [
+            statement(
+              "UPDATE turn_journal_turns SET state='partial',failure=? WHERE turn_id=?",
+              failures.get(turnId)!.padEnd(64),
+              turnId,
+            ),
+          ]
+        : []),
+      statement(
+        "UPDATE turn_journal_turns SET ended_at=?,failure=trim(failure),state=CASE WHEN state='partial' OR missing!='[]' THEN 'partial' ELSE 'complete' END WHERE turn_id=?",
+        endedAt,
+        turnId,
+      ),
+      statement("DELETE FROM turn_journal_manifests WHERE turn_id=?", turnId),
+      statement(
+        codeReceiptTablesExist(db)
+          ? FINISH_REFERENCE_CLEANUP
+          : FINISH_REFERENCE_CLEANUP_WITHOUT_CODE,
+        turnId,
+      ),
+    ]);
+    pendingFinishes.delete(turnId);
+    // Keep the preallocated partial/ended marker independent of any
+    // extra storage. A failed diagnostic write leaves the cause unknown.
+    if (!checkpoint) return;
+    // Losing independent detail later cannot make this a sole refusal.
+    const retained = diagnostic(() => {
+      const row = db
+        .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
+        .get(turnId) as TurnRow | null;
+      if (!row) return;
+      const turn = {
+        row: { ...row, summary: JSON.stringify(checkpoint) },
+        configuration: configurationOf(row),
+      };
+      const projected = checkpointFailures([turn], codeReceiptTablesExist(db)).get(turnId);
+      if (projected)
+        return JSON.stringify({ ...checkpoint, multipleFailures: projected.multipleFailures });
+    });
+    if (retained)
+      await write([
+        statement(
+          "UPDATE turn_journal_turns SET summary=? WHERE turn_id=? AND state='partial' AND ended_at IS NOT NULL",
+          retained,
+          turnId,
+        ),
+      ]).catch(() => {});
+  }
+  /** Retry one refused terminal record, reclaiming older ended turns when capacity refused it. */
+  async function retryFinish(turnId: string) {
+    const pending = pendingFinishes.get(turnId);
+    if (!pending) return;
+    await retain(() => recordFinish(turnId, pending));
+    await collectObjects();
+    publish(turnId);
+  }
+  /** A record storage still refuses stays pending; it refuses neither an admission nor maintenance. */
+  async function retryFinishes() {
+    for (const turnId of [...pendingFinishes.keys()]) await retryFinish(turnId).catch(() => {});
   }
   const pin = (turnId: string, entry: JournalVersion | null): JournalStatement[] =>
     entry?.hash
@@ -2230,6 +2324,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           if (failedAdmissions.size) {
             end = steps?.("refused_admissions");
             for (const refused of failedAdmissions) await finalizeRefusedAdmission(refused);
+            end?.();
+          }
+          if (pendingFinishes.size) {
+            end = steps?.("refused_finishes");
+            await retryFinishes();
             end?.();
           }
           end = steps?.("observe");
@@ -2634,10 +2733,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       );
     },
     finish(turnId: string, lifecycle?: PhaseTimer) {
+      let observed = false;
       return held(
         async (timing) => {
           if (!active.has(turnId)) {
+            // Nothing is left to observe: only this turn's own record can be refused.
+            observed = true;
             if (failedAdmissions.has(turnId)) await finalizeRefusedAdmission(turnId);
+            else await retryFinish(turnId);
             return;
           }
           try {
@@ -2660,6 +2763,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             // or another checkout's independently recoverable endpoint. A successful
             // shared observation must resume other turns' held workers.
             await observe(false, timing, undefined, turnId);
+            observed = true;
             end?.();
           } catch (error) {
             await fail(turnId, error);
@@ -2681,76 +2785,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               scopeTimer = undefined;
             }
             step = timing?.("finish_record");
-            await write([
-              ...(codeReceiptTablesExist(db)
-                ? [
-                    statement(
-                      "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND json_extract(receipt,'$.state')='recording'",
-                      turnId,
-                    ),
-                    statement(
-                      "UPDATE turn_journal_turns SET state='partial' WHERE turn_id=? AND EXISTS (SELECT 1 FROM turn_journal_code_failures WHERE turn_id=?)",
-                      turnId,
-                      turnId,
-                    ),
-                  ]
-                : []),
-              ...(failures.has(turnId)
-                ? [
-                    statement(
-                      "UPDATE turn_journal_turns SET state='partial',failure=? WHERE turn_id=?",
-                      failures.get(turnId)!.padEnd(64),
-                      turnId,
-                    ),
-                  ]
-                : []),
-              statement(
-                "UPDATE turn_journal_turns SET ended_at=?,failure=trim(failure),state=CASE WHEN state='partial' OR missing!='[]' THEN 'partial' ELSE 'complete' END WHERE turn_id=?",
-                now(),
-                turnId,
-              ),
-              statement("DELETE FROM turn_journal_manifests WHERE turn_id=?", turnId),
-              statement(
-                codeReceiptTablesExist(db)
-                  ? FINISH_REFERENCE_CLEANUP
-                  : FINISH_REFERENCE_CLEANUP_WITHOUT_CODE,
-                turnId,
-              ),
-            ]).catch(async (error) => {
+            const pending: PendingFinish = { endedAt: now(), checkpoint };
+            await recordFinish(turnId, pending).catch(async (error) => {
+              pendingFinishes.set(turnId, pending);
               await fail(turnId, error);
               throw error;
             });
-            // Keep the preallocated partial/ended marker independent of any
-            // extra storage. A failed diagnostic write leaves the cause unknown.
-            if (checkpoint) {
-              // Losing independent detail later cannot make this a sole refusal.
-              const retained = diagnostic(() => {
-                const row = db
-                  .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
-                  .get(turnId) as TurnRow | null;
-                if (!row) return;
-                const turn = {
-                  row: { ...row, summary: JSON.stringify(checkpoint) },
-                  configuration: configurationOf(row),
-                };
-                const projected = checkpointFailures([turn], codeReceiptTablesExist(db)).get(
-                  turnId,
-                );
-                if (projected)
-                  return JSON.stringify({
-                    ...checkpoint,
-                    multipleFailures: projected.multipleFailures,
-                  });
-              });
-              if (retained)
-                await write([
-                  statement(
-                    "UPDATE turn_journal_turns SET summary=? WHERE turn_id=? AND state='partial' AND ended_at IS NOT NULL",
-                    retained,
-                    turnId,
-                  ),
-                ]).catch(() => {});
-            }
             step?.();
             step = timing?.("finish_collect");
             await collectObjects();
@@ -2763,7 +2803,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         false,
         traceFor("finish", turnId),
         lifecycle,
-        { kind: "finish", turnId },
+        { kind: "finish", turnId, observed: () => observed },
       );
     },
     /** Ordinary current coverage only; never adds selected paths to ignored content. */
