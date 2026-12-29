@@ -2410,6 +2410,14 @@ backend alone without the SDK, the host server or the host runtime sharing it.
 ([the ruling](../decisions/bridge-tool-availability.md)). Both shipped backends
 decide with it; which tools a posture refuses is unchanged.
 
+**Additive (0.47.0, #2491): the application policy.**
+`@schlessera/brain-ui-sdk/server` gains `brainApplicationPolicyFor`
+(`@experimental`), which builds the result of
+`AgentBackend.brainApplicationPolicy` from the request's allowlist, the names
+that grant each operation, and the write lock. It considers every operation in
+`BRAIN_APPLICATION_TOOLS`. Both shipped backends use it; which operations a
+request may run is unchanged.
+
 **Additive (0.47.0, #2489): the rest of the shared worker toolkit.** What both
 shipped backends still imported from `@schlessera/brain-host-runtime/internal`
 is public and `@experimental` until 1.0

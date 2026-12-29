@@ -4330,6 +4330,7 @@ export "./server" (./src/server/index.ts)
   autonomousYieldLatch
   bashLockKey
   brainApplicationInput
+  brainApplicationPolicyFor
   brainReadBaseInput
   brainReadBaseResult
   bridgeContractForToolName
@@ -23266,6 +23267,13 @@ signatures (every public export and the types it is made of)
         operation: z.ZodLiteral<"archive">;
         path: z.ZodString;
     }, z.core.$strict>], "operation">;
+  brainApplicationPolicyFor (packages/ui-sdk/src/server/brain-application.ts)
+    export function brainApplicationPolicyFor(options: {
+        allowed: ReadonlySet<string>;
+        namesFor: (operation: BrainApplicationOperation) => readonly string[];
+        req: Pick<StartTurnRequest, "autonomous" | "noGrantSurface" | "enforceAllowedTools">;
+        lock: BrainApplicationPolicy["lock"];
+    }): BrainApplicationPolicy;
   brainReadBaseInput (packages/ui-sdk/src/server/brain-read-base.ts)
     const brainReadBaseInput: z.ZodObject<{
         column: z.ZodOptional<z.ZodNumber>;

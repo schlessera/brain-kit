@@ -533,6 +533,11 @@ promises.
   (`BRIDGE_TOOL_HANDLERS`) or outside the session's capabilities
   (`bridgeToolOutsideCapabilities`). Pass tools only your backend routes through
   the bridge as `handlers`.
+- **Application policy** (#2491). Build `brainApplicationPolicy` with
+  `brainApplicationPolicyFor({ allowed, namesFor, req, lock })`. `allowed` is
+  the allowlist you chose for the request; `namesFor(operation)` gives the names
+  that grant an operation, taken from `BRAIN_APPLICATION_TOOLS` with your prefix
+  and any older alias. Do not list the operations yourself.
 - **Subprocesses.** Read the wrapper with `validateExecWrapper` from
   `EXEC_WRAPPER_ENV` (the killer from `EXEC_KILLER_ENV`), launch through
   `wrapCommand`, and cancel with `killWrapped`. Build every child environment

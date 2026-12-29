@@ -32,6 +32,8 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import {
   BackendRequestError,
+  BRAIN_APPLICATION_TOOLS,
+  brainApplicationPolicyFor,
   compileConfirmPatterns,
   createKeyedLock,
 } from "@schlessera/brain-ui-sdk/server";
@@ -136,26 +138,12 @@ export function createPiBackend(options: CreatePiBackendOptions): AgentBackend {
     // it never leaves a configured profile out and has none to report.
     brainApplicationPolicy(req) {
       const allowed = new Set(req.autonomous?.allowedTools ?? [...allowedTools]);
-      const names = {
-        add: "brain_add",
-        update: "brain_update",
-        archive: "brain_archive",
-        write: "write_file",
-        edit: "edit_file",
-        staged: "apply_staged_changes",
-      };
-      const autoAllowed = (Object.keys(names) as (keyof typeof names)[]).filter((op) =>
-        allowed.has(names[op]),
-      );
-      return {
-        autoAllowed,
-        enforceAllowedTools: req.enforceAllowedTools,
-        available:
-          req.noGrantSurface || req.autonomous
-            ? autoAllowed
-            : (Object.keys(names) as (keyof typeof names)[]),
+      return brainApplicationPolicyFor({
+        allowed,
+        namesFor: (operation) => [BRAIN_APPLICATION_TOOLS[operation]],
+        req,
         lock: { withLock: (key, fn, admission) => lock.withKey(key, fn, admission) },
-      };
+      });
     },
     inferenceOrigin: async (req) =>
       req.sessionId !== undefined && retirement.isRetired(req.sessionId)

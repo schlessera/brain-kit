@@ -263,7 +263,11 @@ export type {
   BrainApplicationResult,
   BrainApplicationPolicy,
 } from "./brain-application.js";
-export { BRAIN_APPLICATION_TOOLS, BRAIN_APPLICATION_DESCRIPTIONS } from "./brain-application.js";
+export {
+  BRAIN_APPLICATION_TOOLS,
+  BRAIN_APPLICATION_DESCRIPTIONS,
+  brainApplicationPolicyFor,
+} from "./brain-application.js";
 export {
   brainReadBaseInput,
   brainReadBaseResult,

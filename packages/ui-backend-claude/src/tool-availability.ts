@@ -1,5 +1,6 @@
 import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
+  BRAIN_APPLICATION_TOOLS,
   bridgeToolAvailabilityRefusal,
   bridgeToolOutsideCapabilities,
   type BackendBridge,
@@ -26,14 +27,9 @@ export const NATIVE_WRITE_TOOLS: readonly string[] = Object.freeze([
  * be native writes, so the shared table leaves the application tools out
  * (docs/decisions/bridge-tool-availability.md).
  */
-const APPLICATION_HANDLERS: Readonly<Record<string, keyof BackendBridge>> = {
-  brain_add: "applyBrain",
-  brain_update: "applyBrain",
-  brain_archive: "applyBrain",
-  write_file: "applyBrain",
-  edit_file: "applyBrain",
-  apply_staged_changes: "applyBrain",
-};
+const APPLICATION_HANDLERS: Readonly<Record<string, keyof BackendBridge>> = Object.fromEntries(
+  Object.values(BRAIN_APPLICATION_TOOLS).map((name) => [name, "applyBrain"]),
+);
 
 /** A bridge tool's canonical name; any other name is unchanged. */
 const bareName = (toolName: string): string =>

@@ -1,4 +1,3 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   workspaceWriteRefusal,
   NativeFileVersions,
@@ -13,6 +12,7 @@ import {
   OUTWARD_VOICE_REFUSAL,
   type OutwardPlan,
 } from "@schlessera/brain-host-runtime";
+import { HOSTED_APPLICATION_TOOL_NAMES } from "./application-tool-names.js";
 import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
 import { createHash } from "node:crypto";
 import {
@@ -636,15 +636,7 @@ export function createPermissionContext(
   const updateName = (name: string) =>
     name === "mcp__brain__brain_update" ? name : BRAIN_UPDATE_TOOL;
   const routed = (name: string) =>
-    Boolean(req.bridge.applyBrain) &&
-    [
-      "brain_add",
-      "brain_update",
-      "brain_archive",
-      "write_file",
-      "edit_file",
-      "apply_staged_changes",
-    ].some((tool) => name === `${BRIDGE_MCP_PREFIX}${tool}`);
+    Boolean(req.bridge.applyBrain) && HOSTED_APPLICATION_TOOL_NAMES.includes(name);
   // The turn declared its allowlist is a boundary, not merely an auto-allow
   // list (StartTurnRequest.enforceAllowedTools). Everything below that would
   // otherwise admit a tool WITHOUT a permission decision is evaluated against

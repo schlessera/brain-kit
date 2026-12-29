@@ -72,6 +72,12 @@ import {
   REQUEST_SECRET_TOOL_NAME,
   visibleToolName,
 } from "@schlessera/brain-ui-sdk/server";
+import {
+  HOSTED_APPLICATION_TOOL_NAMES,
+  hostedApplicationToolName,
+  LEGACY_APPLICATION_TOOL_NAMES,
+} from "./application-tool-names.js";
+import { DEFAULT_ALLOWED_TOOLS } from "./tool-policy.js";
 import { createBrainUiMcpServer, ASK_USER_TOOL_NAME } from "./ask-user-tool.js";
 import { ASK_USER_LIST_TOOL_NAME } from "./ask-user-list-tool.js";
 import { ASK_USER_RANK_TOOL_NAME } from "./ask-user-rank-tool.js";
@@ -440,6 +446,11 @@ interface ClaudeToolRoster {
   allowed: string[];
 }
 
+/** The host's application tools that the default allowlist already grants. */
+const DEFAULT_APPLICATION_GRANTS: ReadonlySet<string> = new Set(
+  DEFAULT_ALLOWED_TOOLS.map(hostedApplicationToolName),
+);
+
 export function computeToolRoster(
   req: StartTurnRequest,
   allowedTools: readonly string[],
@@ -476,13 +487,6 @@ export function computeToolRoster(
   const turnTempTool = !req.autonomous;
   const hosted =
     (!req.autonomous && req.applicationAuthority === "server") || Boolean(req.bridge.applyBrain);
-  const migrations: Record<string, string> = {
-    mcp__brain__brain_add: `${BRIDGE_MCP_PREFIX}brain_add`,
-    mcp__brain__brain_update: `${BRIDGE_MCP_PREFIX}brain_update`,
-    mcp__brain__brain_archive: `${BRIDGE_MCP_PREFIX}brain_archive`,
-    Write: `${BRIDGE_MCP_PREFIX}write_file`,
-    Edit: `${BRIDGE_MCP_PREFIX}edit_file`,
-  };
   // Registration is stable across interactive profiles/postures (#2048 A).
   // Native writers keep their auto-allow on governed typed turns; the hook
   // refuses them on strict/voice turns before any settings or remembered grant.
@@ -491,7 +495,7 @@ export function computeToolRoster(
     ...new Set(
       allowedTools.flatMap((name) => {
         if (!hosted) return [name];
-        const migrated = migrations[name] ?? name;
+        const migrated = hostedApplicationToolName(name);
         return !req.autonomous && (name === "Write" || name === "Edit")
           ? [name, migrated]
           : [migrated];
@@ -499,10 +503,13 @@ export function computeToolRoster(
     ),
   ];
   if (req.bridge.readBrainBase) allowed.push(`${BRIDGE_MCP_PREFIX}brain_read_base`);
-  // Application permission lives in the server. These are callable tools,
-  // never authority: every executor goes through the server-owned route.
+  // Application permission lives in the server. The operations the default
+  // allowlist leaves out are callable tools here, never authority: every
+  // executor goes through the server-owned route.
   if (req.bridge.applyBrain && !req.noGrantSurface)
-    allowed.push(`${BRIDGE_MCP_PREFIX}brain_archive`, `${BRIDGE_MCP_PREFIX}apply_staged_changes`);
+    allowed.push(
+      ...HOSTED_APPLICATION_TOOL_NAMES.filter((name) => !DEFAULT_APPLICATION_GRANTS.has(name)),
+    );
   // An autonomous roster is exact server authority, including bridge tools.
   if (!req.autonomous) {
     // Auto-allow the in-process MCP tools so they never trip a permission
@@ -953,9 +960,7 @@ function assembleClaudeSdkTurn(
     "AskUserQuestion",
     ...IN_WORKER_COMPUTE_TOOLS,
     ...IN_WORKER_APIFY_TOOLS,
-    ...(hosted || req.autonomous
-      ? ["mcp__brain__brain_add", "mcp__brain__brain_update", "mcp__brain__brain_archive"]
-      : []),
+    ...(hosted || req.autonomous ? LEGACY_APPLICATION_TOOL_NAMES : []),
     ...(hosted && req.autonomous && (sandbox.profile !== "governed" || req.posture === "voice")
       ? NATIVE_WRITE_TOOLS
       : []),

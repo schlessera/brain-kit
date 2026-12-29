@@ -17,10 +17,15 @@ import type {
   SessionHistoryMessage,
   UnavailableProfile,
 } from "@schlessera/brain-ui-sdk/server";
-import { compileConfirmPatterns, createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import {
+  brainApplicationPolicyFor,
+  compileConfirmPatterns,
+  createKeyedLock,
+} from "@schlessera/brain-ui-sdk/server";
 import { DEFAULT_ALLOWED_TOOLS, VOICE_ALLOWED_TOOLS } from "./tool-policy.js";
 import { DEFAULT_CONFIRM_BASH_PATTERNS } from "@schlessera/brain-ui-sdk/server";
 
+import { applicationGrantNames } from "./application-tool-names.js";
 import { createHistory } from "./history.js";
 import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
 import { resolveClaudeProfiles } from "./options.js";
@@ -157,26 +162,12 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
           options.allowedTools ??
           DEFAULT_ALLOWED_TOOLS,
       );
-      const names = {
-        add: [`${BRIDGE_MCP_PREFIX}brain_add`, "mcp__brain__brain_add"],
-        update: [`${BRIDGE_MCP_PREFIX}brain_update`, "mcp__brain__brain_update"],
-        archive: [`${BRIDGE_MCP_PREFIX}brain_archive`, "mcp__brain__brain_archive"],
-        write: [`${BRIDGE_MCP_PREFIX}write_file`, "Write"],
-        edit: [`${BRIDGE_MCP_PREFIX}edit_file`, "Edit"],
-        staged: [`${BRIDGE_MCP_PREFIX}apply_staged_changes`],
-      };
-      const autoAllowed = (Object.keys(names) as (keyof typeof names)[]).filter((op) =>
-        names[op].some((n) => allowed.has(n)),
-      );
-      return {
-        autoAllowed,
-        enforceAllowedTools: req.enforceAllowedTools,
-        available:
-          req.noGrantSurface || req.autonomous
-            ? autoAllowed
-            : (Object.keys(names) as (keyof typeof names)[]),
+      return brainApplicationPolicyFor({
+        allowed,
+        namesFor: applicationGrantNames,
+        req,
         lock: writeLock,
-      };
+      });
     },
     async inferenceOrigin(req) {
       // The same profile and route the turn runner selects (#2695).
