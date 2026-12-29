@@ -5853,6 +5853,7 @@ signatures (every public export and the types it is made of)
         firstFrameAt: number | null;
         failureObservedAt: number | null;
         endedAt: number | null;
+        endedAtLowerBound?: true;
         outcome: ActivitySpanOutcome | null;
         reason: string | null;
         totalElapsedMs: number | null;
@@ -26747,6 +26748,11 @@ signatures (every public export and the types it is made of)
         capabilities(): readonly DeploymentCapability[];
         prepare(original: string, facts: SessionPromptFacts, turn?: {
             byLine?: readonly string[];
+            queue?: readonly {
+                id: string;
+                key: string;
+                text: string;
+            }[];
             sendTime?: TurnSendTime;
             timeZone?: string;
         }): {

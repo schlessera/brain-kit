@@ -236,6 +236,9 @@ export "./internal/graph" (./src/internal-graph.ts)
   computeClusterLayout
   computeMetrics
 
+export "./internal/module-tool-inventory" (./src/internal-module-tool-inventory.ts)
+  moduleToolInventory
+
 export "./internal/read-definitions" (./src/internal-read-definitions.ts)
   BRAIN_READ_DEFINITION_VERSION
   brainReadDefinitions

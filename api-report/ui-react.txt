@@ -345,6 +345,31 @@ signatures (every public export and the types it is made of)
         toleranceM: number;
         attribution: string;
     }
+  CodeRevertPaths (packages/ui-react/src/lib/api-client.ts)
+    export type CodeRevertPaths = {
+        paths: {
+            path: string;
+            kind: string;
+        }[];
+        paths_total?: number;
+        paths_truncated?: boolean;
+    };
+  CodeRevertResult (packages/ui-react/src/lib/api-client.ts)
+    export type CodeRevertResult = {
+        id: string;
+        status: "restored" | "conflict" | "unknown" | "failed";
+        expected?: string;
+        currentPreview?: {
+            inline: boolean;
+            diff?: string;
+            reason?: string;
+        };
+        current?: {
+            tree_after: string;
+        } & CodeRevertPaths;
+        residual?: CodeRevertPaths;
+        error?: string;
+    };
   ConnectionGate (packages/ui-react/src/components/connectivity/connection-gate.tsx)
     export function ConnectionGate({ children }: {
         children: ReactNode;
@@ -1348,42 +1373,8 @@ signatures (every public export and the types it is made of)
             inline: boolean;
             reason?: string;
         }>;
-        codeChangeRevert: (sessionId: string, turnId: string, checkout: string, id: string) => Promise<{
-            current?: {
-                paths: {
-                    kind: string;
-                    path: string;
-                }[];
-                tree_after: string;
-            };
-            currentPreview?: {
-                diff?: string;
-                inline: boolean;
-                reason?: string;
-            };
-            error?: string;
-            expected?: string;
-            id: string;
-            status: "conflict" | "failed" | "restored" | "unknown";
-        }>;
-        codeChangeRevertStatus: (sessionId: string, turnId: string, id: string) => Promise<{
-            current?: {
-                paths: {
-                    kind: string;
-                    path: string;
-                }[];
-                tree_after: string;
-            };
-            currentPreview?: {
-                diff?: string;
-                inline: boolean;
-                reason?: string;
-            };
-            error?: string;
-            expected?: string;
-            id: string;
-            status: "conflict" | "failed" | "restored" | "unknown";
-        }>;
+        codeChangeRevert: (sessionId: string, turnId: string, checkout: string, id: string) => Promise<CodeRevertResult>;
+        codeChangeRevertStatus: (sessionId: string, turnId: string, id: string) => Promise<CodeRevertResult>;
         createLivePersona: (request: LivePersonaCreateRequest) => Promise<LivePersona>;
         deleteLivePersona: (id: string, baseRevision: string) => Promise<void>;
         dictationSettings: () => Promise<DictationSettings>;
@@ -3523,42 +3514,8 @@ signatures (every public export and the types it is made of)
             inline: boolean;
             reason?: string;
         }>;
-        codeChangeRevert: (sessionId: string, turnId: string, checkout: string, id: string) => Promise<{
-            current?: {
-                paths: {
-                    kind: string;
-                    path: string;
-                }[];
-                tree_after: string;
-            };
-            currentPreview?: {
-                diff?: string;
-                inline: boolean;
-                reason?: string;
-            };
-            error?: string;
-            expected?: string;
-            id: string;
-            status: "conflict" | "failed" | "restored" | "unknown";
-        }>;
-        codeChangeRevertStatus: (sessionId: string, turnId: string, id: string) => Promise<{
-            current?: {
-                paths: {
-                    kind: string;
-                    path: string;
-                }[];
-                tree_after: string;
-            };
-            currentPreview?: {
-                diff?: string;
-                inline: boolean;
-                reason?: string;
-            };
-            error?: string;
-            expected?: string;
-            id: string;
-            status: "conflict" | "failed" | "restored" | "unknown";
-        }>;
+        codeChangeRevert: (sessionId: string, turnId: string, checkout: string, id: string) => Promise<import("./lib/api-client.js").CodeRevertResult>;
+        codeChangeRevertStatus: (sessionId: string, turnId: string, id: string) => Promise<import("./lib/api-client.js").CodeRevertResult>;
         createLivePersona: (request: import("@schlessera/brain-ui-sdk").LivePersonaCreateRequest) => Promise<import("@schlessera/brain-ui-sdk").LivePersona>;
         deleteLivePersona: (id: string, baseRevision: string) => Promise<void>;
         dictationSettings: () => Promise<import("@schlessera/brain-ui-sdk").DictationSettings>;

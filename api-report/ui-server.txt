@@ -3495,7 +3495,7 @@ signatures (every public export and the types it is made of)
     }): BackendRegistry;
   createTurnJournal (packages/ui-server/src/brain/turn-journal.ts)
     export function createTurnJournal(db: Database, options: TurnJournalOptions): {
-        attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<void>;
+        attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<boolean>;
         begin(turnId: string, metadata: {
             actor: "interactive" | "user" | "voice";
             coveredPaths?: readonly string[];
@@ -3528,6 +3528,7 @@ signatures (every public export and the types it is made of)
         }>;
         configurationCoverage(): ConfigurationCoverageRead;
         coverPaths(turnId: string, paths: readonly string[]): void;
+        detachWorktree(turnId: string, worktreeId: string, reached: boolean): Promise<void>;
         details(sessionId: string, turnId: string): TurnJournalDetails | null;
         evidence(turnId: string, record?: (hold: ActivityTurnHold) => void, inference?: () => boolean): void;
         finish(turnId: string, lifecycle?: PhaseTimer): Promise<void>;
