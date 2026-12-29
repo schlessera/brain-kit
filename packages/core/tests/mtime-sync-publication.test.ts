@@ -1,6 +1,6 @@
 /** What reaches the remote, in which shape, and at what cost. */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
@@ -218,3 +218,82 @@ test("an invalid checkpoint the owner staged in a merge still waits for the owne
   expect(readFileSync(join(root, file), "utf8")).toBe("{mast\n");
   expect(git(root, "show", "HEAD:" + file)).toBe(valid.trim());
 });
+
+test("a commit hook that formats the checkpoint does not stop sync", async () => {
+  const brain = brainWithRemote();
+  const { root, remote } = brain;
+  await index(root);
+  writeFileSync(
+    join(root, ".git/hooks/pre-commit"),
+    `#!/bin/sh\n[ -f ${file} ] || exit 0\n/usr/bin/sed -i 's/^{"version"/{ "version"/' ${file}\ngit add ${file}\n`,
+    { mode: 0o755 },
+  );
+  for (const [round, args] of [[FIELD_NOTE], ["--revoke", FIELD_NOTE], []].entries()) {
+    if (args.length) await cli(root, "accept-mtime", ...args);
+    write(root, `notes/oar-${round}.md`, note(`Oar ${round}`));
+    await sync(root);
+    expect(remoteText(remote)).toStartWith('{ "version"');
+    expect(parseCheckpoint(remoteText(remote))).toEqual(state(root).operations);
+    expect(git(root, "status", "--porcelain")).toBe("");
+    expect(git(remote, "ls-tree", "--name-only", "main", `notes/oar-${round}.md`)).not.toBe("");
+  }
+});
+
+// ---- F50: an edit of the mode alone ---------------------------------------
+
+const modeAt = (root: string, revision: string) =>
+  git(root, "ls-tree", revision, "--", file).split(" ")[0];
+
+for (const staged of [false, true])
+  test(`a changed mode of the checkpoint is published like that of a note (staged: ${staged})`, async () => {
+    const { brain, peer, valid } = await revokedHistory();
+    const { root, remote } = brain;
+    for (const [mode, bits] of [
+      ["100755", 0o755],
+      ["100644", 0o644],
+    ] as const) {
+      chmodSync(join(root, file), bits);
+      if (staged) git(root, "add", file);
+      write(root, `notes/raft-${mode}.md`, note("Raft"));
+      const run = await sync(root);
+      expect(run.checkpoint).toEqual({ operations: 2, boundary: "remote" });
+      expect(modeAt(remote, "main")).toBe(mode);
+      expect(remoteText(remote)).toBe(valid.trim());
+      expect(git(root, "status", "--porcelain")).toBe("");
+      const head = git(root, "rev-parse", "HEAD");
+      await sync(root);
+      expect(git(root, "rev-parse", "HEAD")).toBe(head);
+    }
+    git(peer, "pull", "-q", "--ff-only");
+    expect(readFileSync(join(peer, file), "utf8")).toBe(valid);
+  });
+
+for (const how of ["Git ignores modes", "a hook refuses it"])
+  test(`a changed mode that cannot be committed does not hold back notes (${how})`, async () => {
+    const { brain, valid } = await revokedHistory();
+    const { root, remote } = brain;
+    if (how === "Git ignores modes") {
+      git(root, "config", "core.fileMode", "false");
+      git(root, "update-index", "--chmod=+x", file);
+    } else {
+      chmodSync(join(root, file), 0o755);
+      writeFileSync(
+        join(root, ".git/hooks/pre-commit"),
+        `#!/bin/sh\ngit diff --cached --quiet -- ${file}\n`,
+        { mode: 0o755 },
+      );
+    }
+    const index = git(root, "ls-files", "-s", file);
+    for (const title of ["Raft", "Oar"]) {
+      write(root, `notes/${title}.md`, note(title));
+      const { code, body } = await syncJson(root, "run");
+      expect(code, body.reason).toBe(1);
+      expect(body.reason).toContain(
+        `checkpoint: Cannot commit the changed mode or format of ${file}`,
+      );
+      expect(body.checkpoint).toEqual({ operations: 2, boundary: "remote", contentSynced: true });
+      expect(git(remote, "show", `main:notes/${title}.md`)).toBe(note(title).trim());
+    }
+    expect(git(root, "ls-files", "-s", file)).toBe(index);
+    expect(remoteText(remote)).toBe(valid.trim());
+  });

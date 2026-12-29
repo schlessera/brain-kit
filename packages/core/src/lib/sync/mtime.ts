@@ -771,10 +771,9 @@ function plannedExport(
   fetched: boolean,
 ): {
   carried: MtimeOperation[];
-  write?: { bytes: string; old: string | null; head: string | null | undefined };
+  write?: { bytes: string; old: string | null; added: boolean; complete: boolean };
 } {
   reportCheckpoint(root, snapshot, report, fetched);
-  const unedited = () => git(root, ["diff", "--quiet", "HEAD", "--", MTIME_FILE]).code === 0;
   // Undefined for an invalid version: it equals nothing, and is not absent.
   const head = unusableHead(root) ? undefined : checkpointAt(root, "HEAD");
   // The owner keeps the file out of Git, so its operations stay local too.
@@ -799,27 +798,36 @@ function plannedExport(
   const diff = git(root, ["diff", "--cached", "--quiet", "--", MTIME_FILE]);
   // git add may have finished just before an interrupted first commit.
   // Never substitute working bytes for a different staged version.
-  if (
-    diff.code !== 0 &&
-    (diff.code !== 1 || stagedFile(root) !== bytes || old !== bytes || head === bytes)
-  )
+  if (diff.code !== 0 && (diff.code !== 1 || stagedFile(root) !== bytes || old !== bytes))
     throw new InvalidCheckpoint(
       !inIndex() && ignoredAt(root, "HEAD")
         ? `${MTIME_FILE} is ignored and taken out of the index; commit its removal to keep acknowledgements out of Git`
         : `Cannot replace a separately staged ${MTIME_FILE}`,
     );
   if (!operations.length && head === null && old === null) return { carried };
+  const complete = typeof head === "string" && sameButFormat(head, bytes);
   // The owner may have changed only line endings, which `workingFile` ignores.
-  if (head === bytes && old === bytes && unedited()) return { carried };
-  return { carried, write: { bytes, old, head } };
+  if (complete && old === head && unedited(root)) return { carried };
+  return { carried, write: { bytes, old, added: head === null, complete } };
 }
+
+/** Whether `text` holds what `bytes` does, in the same order. A commit hook can
+ * have formatted it, which loses nothing. */
+const sameButFormat = (text: string, bytes: string) =>
+  JSON.stringify(parseCheckpoint(text)) === JSON.stringify(parseCheckpoint(bytes));
+
+/** Whether the working file is as HEAD has it, its mode included. */
+const unedited = (root: string) =>
+  git(root, ["diff", "--quiet", "HEAD", "--", MTIME_FILE]).code === 0;
 
 /**
  * Commit the union of what is committed, what the working file adds and what
  * of `snapshot` may be published. A fast-forward or a clean Git merge can omit
- * operations just as a conflicted merge can. Returns the snapshot with the
- * committed operations added, for the next call. An invalid checkpoint in HEAD
- * stays as it is until the owner corrects or deletes the working file.
+ * operations just as a conflicted merge can. When HEAD has them all, an edit
+ * of the file's mode alone is committed like that of a note. Returns the
+ * snapshot with the committed operations added, for the next call. An invalid
+ * checkpoint in HEAD stays as it is until the owner corrects or deletes the
+ * working file.
  */
 export function commitCheckpoint(
   root: string,
@@ -829,16 +837,16 @@ export function commitCheckpoint(
 ): MtimeOperation[] {
   const { carried, write } = oneReading(() => plannedExport(root, snapshot, report, fetched));
   if (!write) return carried;
-  const { bytes, old, head } = write;
+  const { bytes, old, added, complete } = write;
   const path = exportCheckpoint(root, bytes, old);
-  if (head === bytes) return carried;
+  if (complete && unedited(root)) return carried;
   const [result] = applyCommitPlan(
     root,
     {
       commits: [
         {
           domains: ["hygiene"],
-          files: [{ path: MTIME_FILE, status: head === null ? "A" : "M" }],
+          files: [{ path: MTIME_FILE, status: added ? "A" : "M" }],
           subject: "Checkpoint mechanical-edit acknowledgements",
           body: "",
         },
@@ -852,9 +860,20 @@ export function commitCheckpoint(
       if (old === null) rmSync(path);
       else writeFileSafely(path, old);
     }
+    // HEAD has every operation, so only the owner's edit of the file waits.
+    if (complete)
+      throw new InvalidCheckpoint(
+        `Cannot commit the changed mode or format of ${MTIME_FILE}: ${result.error}`,
+      );
     throw new Error(`Checkpoint commit failed: ${result.error}`);
   }
-  if (checkpointAt(root, "HEAD") !== bytes) throw new Error(`Commit did not persist ${MTIME_FILE}`);
+  const stored = checkpointAt(root, "HEAD");
+  if (stored !== bytes) {
+    if (!stored || !ifValid(() => sameButFormat(stored, bytes)))
+      throw new Error(`Commit did not persist ${MTIME_FILE}`);
+    // Git leaves what a hook replaced in the index. A pull needs it as in HEAD.
+    if (stagedFile(root) === bytes && unedited(root)) git(root, ["add", "--", MTIME_FILE]);
+  }
   if (report.boundary !== "remote") report.boundary = "local";
   return carried;
 }

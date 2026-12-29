@@ -261,8 +261,8 @@ export function planTracked(env: SyncEnv, files: AssessedFile[]): CommitPlan {
  * Take the mechanical-edit checkpoint out of a `plan` that `refusePlan`
  * accepted: a group that named only it is dropped here. Committing its bytes as
  * given could drop operations, so `commit` commits their union with what is
- * committed, and nothing when that adds none. It reads no database: pending
- * operations are a full sync's to publish.
+ * committed, and otherwise only a changed mode of the file. It reads no
+ * database: pending operations are a full sync's to publish.
  */
 function checkpointCommit(
   root: string,

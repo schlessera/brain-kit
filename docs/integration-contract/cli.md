@@ -1653,9 +1653,9 @@ The union covers the two heads, their merge base and every version committed
 since, so two heads with the same stale copy cannot discard a revocation,
 whatever their JSON formatting or the owner's Git diff settings. An invalid or contradictory version that a
 later commit replaced loses only what is invalid or contradicts the heads. `brain sync commit` commits the union of
-the edited file and those versions, without pending database operations, and
-only restores the file when the edit adds nothing. An invalid edit fails
-that commit. `brain sync commit --plan-file` checks the whole plan first,
+the edited file and those versions, without pending database operations. An
+edit that adds nothing is undone, except that a changed file mode is committed.
+An invalid edit fails that commit. `brain sync commit --plan-file` checks the whole plan first,
 before it takes out the checkpoint. A path outside the tracked set, a file in
 two commits, an empty subject or an empty commit refuses every commit and
 changes nothing. A commit that Git rejects fails alone. No sync verb pushes a `main` that lacks an operation its history
@@ -1703,6 +1703,11 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   the remote does not have, so in that case content waits too.
 - An edit of the working file that is invalid, not a regular file, or staged
   in another version. It stays uncommitted, and stays yours: see below.
+- A changed mode of the file, or another JSON format of it, that Git or a
+  commit hook refuses to commit while `HEAD` has every operation. Otherwise
+  sync commits a changed mode, as it does that of a note. A hook can also
+  format the file as it is committed: the same operations in the same order
+  count as committed, and the hook's format stays.
 - A checkpoint that sync cannot read or write, for example in a read-only
   `.brain-cache`. The operations stay in the index, and the next sync after
   you correct the permissions publishes them. Content waits too when the
