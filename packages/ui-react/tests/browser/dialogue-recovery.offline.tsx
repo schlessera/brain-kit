@@ -10,6 +10,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { transcriptTimelineFor } from "../../src/lib/transcript-timeline.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { installFaultNetwork } from "./offline/fault-network.js";
+import { showHeldMessages } from "./transcript-window.js";
 const TASK_CARRIER_PREFIX = "Determine the appropriate task from this recent conversation context";
 let styles: HTMLStyleElement;
 beforeAll(async () => {
@@ -256,14 +257,16 @@ for (const first of ["gemini", "gpt"] as const)
         distinctiveFact,
         "What was that signal?",
       ];
-      const exact = () =>
-        [
+      const exact = async () => {
+        await showHeldMessages(s.element);
+        return [
           ...s.element.querySelectorAll(
             "[data-recognized-text],[data-conversation-output],.chat-message-body",
           ),
         ]
           .map((e) => e.textContent ?? "")
           .join("\n");
+      };
       for (const text of expected) await expect.poll(exact).toContain(text);
       const rawVoice = result.rows
         .map((r: any) => JSON.parse(r.payload))
@@ -302,8 +305,8 @@ for (const first of ["gemini", "gpt"] as const)
           return exact();
         })
         .toContain(expected[0]!);
-      for (const text of expected) expect(exact()).toContain(text);
-      const body = exact();
+      const body = await exact();
+      for (const text of expected) expect(body).toContain(text);
       expect(expected.map((t) => body.indexOf(t))).toEqual(
         expected.map((t) => body.indexOf(t)).sort((a, b) => a - b),
       );
@@ -467,6 +470,7 @@ for (const provider of ["gemini", "gpt"] as const)
     await expect
       .poll(async () => {
         await pump();
+        await showHeldMessages(s.element);
         return s.element.textContent;
       })
       .toContain("Keep the mast in mind.");
@@ -1138,6 +1142,7 @@ for (const quota of [false, true])
       messages.filter((m) => m.role === "assistant").at(-1)!.content,
       "NATIVE_FINAL_ANSWER_IS_COMPLETE",
     ).toBe("The mast is ready. " + answer);
+    await showHeldMessages(s.element);
     const notices = [...s.element.querySelectorAll("p")].filter(
       (e) => e.textContent === "Original discussion position unknown.",
     );

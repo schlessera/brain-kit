@@ -394,7 +394,7 @@ function SnapshotBubble({
   onDelete: () => void;
 }) {
   const root = useBrainUiRoot();
-  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const connected = useConnectionStore((s) => s.wsStatus === "connected" && !s.awaitingFirstFrame);
   const heading = useRef<HTMLHeadingElement>(null);
   const { s, draftId, kind, send } = b;
   const label = head(b);

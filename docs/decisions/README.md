@@ -109,6 +109,9 @@ somebody already learn the hard way?*
 | [calendar-write-approval.md](calendar-write-approval.md) | Why each Calendar change needs its own approval, how full event comparisons limit stale edits and why compensation requires a new card. |
 | [google-workspace.md](google-workspace.md) | Why Gmail and Google Calendar reach hosted turns only through governed host tools over Google's Workspace MCP servers: per-call effect classes, structured reads that do not taint, session allowances, the G5/G6 amendment, standalone limits, integration-branch delivery, Google's data rules and its read approvals. |
 | [google-standing-approvals.md](google-standing-approvals.md) | Private shared Google approval storage and session-allowance continuity through safety changes. |
+| [hosted-compute-budget-coverage.md](hosted-compute-budget-coverage.md) | Why clients opt in separately to budget receipts that name hosted compute. |
+| [hosted-compute-abandonment.md](hosted-compute-abandonment.md) | Why only the authenticated owner can abandon an uncertain hosted job over HTTP. |
+| [hosted-compute-credential-containment.md](hosted-compute-credential-containment.md) | Why a compute credential name forwarded to workers stops every new hosted run but holds only the jobs admitted under that name. Supersedes external-compute.md's host-wide stop for admitted jobs. |
 | [external-compute.md](external-compute.md) | Why external compute is a public `ComputeProvider` seam with explicit provider instances, host-owned job lifecycle, finite leases, unknown-cost admission and Boat as a separate first package. |
 | [design-feedback.md](design-feedback.md) | The design defects building the kit found, the measurement behind each, and the ruling that settled it. Cited by section number from `packages/ui-kit` source. |
 | [geo-operations.md](geo-operations.md) | Why one independent concrete geo library owns shared operations, with strict travel compatibility and explicit recovered-track evidence. |
@@ -187,6 +190,7 @@ somebody already learn the hard way?*
 | [index-query-api.md](index-query-api.md) | Why supported query results, a lazy optional core peer and root-bound hygiene queries replace direct SQL only after verified consumer migration. |
 | [document-renderer-adapter.md](document-renderer-adapter.md) | Why core's DocumentRenderer is an internal adapter for its one optional Puppeteer dependency rather than a public renderer seam, with public rendering behavior and the Puppeteer API unaffected. |
 | [renderer-budgets.md](renderer-budgets.md) | Why queue waiting, browser acquisition and rendering have separate deadlines, the cold-start measurements behind their defaults, and who owns late resources and shutdown. |
+| [route-discovery.md](route-discovery.md) | Why public route discovery returns bounded facts and links, keeps only geography sitemaps and leaves geometry to a user export. |
 | [travel-module.md](travel-module.md) | Why travel owns journeys, trips and places, canonical visit identity and unknown values, and the explicit lossless speaking configuration migration. |
 | [frontmatter-parsing.md](frontmatter-parsing.md) | Why every frontmatter parse goes through one cache-free helper, copied into each package that parses, with a lint gate instead of a convention. |
 | [code-formatting.md](code-formatting.md) | Why the repository adopts `oxfmt` via a staged directory rollout starting with high-risk security/runtime directories, paired with citation sync and `.git-blame-ignore-revs`. |

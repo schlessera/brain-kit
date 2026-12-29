@@ -601,6 +601,20 @@ describe("retries are paced", () => {
 });
 
 describe("redirects", () => {
+  test("followRedirects false returns the first response without touching the target", async () => {
+    const source = "https://ithaca.example/harbour";
+    const calls = routeFetch((url) =>
+      url === source ? redirect("/palace") : new Response("arrived"),
+    );
+    const client = new ScrapeClient({ robots: robotsFor("User-agent: *\nAllow: /") });
+    const response = await client.get(source, { followRedirects: false });
+    expect(response.status).toBe(301);
+    expect(response.headers.get("location")).toBe("/palace");
+    expect(await response.text()).toBe("moved");
+    expect(calls.map((c) => c.url)).toEqual([source]);
+    expect(await client.getText(source)).toBe("arrived");
+  });
+
   test("a redirect to a disallowed path throws before the target is requested", async () => {
     const calls = routeFetch((url) =>
       url.endsWith("/jobs") ? redirect("https://example.com/private") : new Response("secret"),
@@ -1185,6 +1199,110 @@ describe("maxBytes bounds the bodies the helpers read (#4768)", () => {
       ).toEqual({ cancelled: true, finished: false });
     },
   );
+
+  // A raw socket, because Bun.serve cannot cut a response off after its headers.
+  // Bun delivers the headers and then fails the body, even when both arrive together.
+  const cutOff = async (
+    status: string,
+    coding: string,
+    body: string,
+    use: (url: string) => Promise<void>,
+  ) => {
+    let answered = 0;
+    const socket = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(connection) {
+          answered++;
+          connection.write(`HTTP/1.1 ${status}\r\nLocation: /login\r\n${coding}\r\n\r\n${body}`);
+          connection.flush();
+          connection.terminate();
+        },
+      },
+    });
+    try {
+      await use(`http://127.0.0.1:${socket.port}/ithaca`);
+      expect(answered, "ONE_REQUEST_PER_CALL").toBe(1);
+    } finally {
+      socket.stop(true);
+    }
+  };
+
+  test.each(
+    (Object.keys(call) as Array<keyof typeof call>).flatMap((name) =>
+      ["302 Found", "401 Unauthorized", "403 Forbidden", "404 Not Found", "451 Refused"].map(
+        (status) => [name, status] as const,
+      ),
+    ),
+  )("%s keeps the status of a %s whose body cannot be read", async (name, status) => {
+    for (const [coding, body, code] of [
+      ["Content-Length: 100", "", "ECONNRESET"],
+      ["Content-Length: 100", "part", "ECONNRESET"],
+      ["Transfer-Encoding: chunked", "4\r\npart\r\n", "ECONNRESET"],
+      ["Content-Encoding: gzip\r\nContent-Length: 4", "part", "ZlibError"],
+    ] as const)
+      await cutOff(status, coding, body, async (url) => {
+        const scraper = client();
+        const options = { retries: 0, followRedirects: false, maxBytes: MAX };
+        const outcome = await scraper[name](url, options).then(
+          () => new Error("resolved"),
+          (error: Error) => error,
+        );
+        expect(outcome.message, `${name}_KEEPS_STATUS`).toStartWith(
+          `HTTP ${status.slice(0, 3)} from ${url}: (`,
+        );
+        expect((outcome.cause as { code?: string }).code, `${name}_KEEPS_CAUSE`).toBe(code);
+      });
+  });
+
+  test.each([
+    ["Content-Encoding: gzip\r\nConnection: close", "ZlibError"],
+    ["Content-Encoding: br\r\nConnection: close", "BrotliDecompressionError"],
+    ["Content-Encoding: zstd\r\nConnection: close", "ZstdDecompressionError"],
+    ["Transfer-Encoding: chunked", "InvalidHTTPResponse"],
+  ])("a 200 whose body cannot be decoded (%s) fails with %s", async (coding, code) => {
+    await cutOff("200 OK", coding, "part of the logbook", async (url) => {
+      const outcome = await client()
+        .getText(url, { retries: 0, maxBytes: MAX })
+        .then(
+          () => "read",
+          (error: Error & { code?: string }) => error.code,
+        );
+      expect(outcome).toBe(code);
+    });
+  });
+
+  // Bun reports no status here, so a caller cannot rule out a refusal.
+  test.each([
+    ["Content-Length: many", "InvalidContentLength"],
+    ["not a header", "Malformed_HTTP_Response"],
+    ["Transfer-Encoding: papyrus", "UnsupportedTransferEncoding"],
+  ])("a 403 with an unreadable header (%s) fails by its code alone", async (header, code) => {
+    await cutOff("403 Forbidden", header, "no entry", async (url) => {
+      const outcome = await client()
+        .getText(url, { retries: 0, maxBytes: MAX })
+        .then(
+          () => ({ message: "resolved", code: undefined }),
+          (error: Error & { code?: string }) => error,
+        );
+      expect(outcome.code).toBe(code);
+      expect(outcome.message).not.toContain("HTTP 403");
+    });
+  });
+
+  test("a 200 whose body is cut off keeps the transport error", async () => {
+    await cutOff("200 OK", "Content-Length: 100", "part", async (url) => {
+      const outcome = await client()
+        .getText(url, { retries: 0, maxBytes: MAX })
+        .then(
+          () => ({ message: "resolved", code: undefined }),
+          (error: Error & { code?: string }) => error,
+        );
+      expect(outcome.code).toBe("ECONNRESET");
+      expect(outcome.message).not.toContain("HTTP 200");
+    });
+  });
 
   // Before #4963, NaN and Infinity read the whole body and a negative bound let an empty one through.
   test.each(

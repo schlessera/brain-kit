@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { commands, page } from "vitest/browser";
+import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
@@ -135,9 +135,11 @@ for (const { theme, width } of [
         </BrainUiProvider>,
       ),
     );
-    await new Promise((done) => setTimeout(done, 500));
-    await frame();
     const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+    // Exercise recovery with the entire locally expanded transcript drawn.
+    await userEvent.click(page.getByRole("button", { name: /Show 22 earlier messages/ }));
+    await expect.poll(() => column.querySelectorAll(":scope > [data-arrival-key]").length).toBe(30);
+    await frame();
     const scroller = column.parentElement!;
     scroller.scrollTop = 500;
     scroller.dispatchEvent(new Event("scroll"));

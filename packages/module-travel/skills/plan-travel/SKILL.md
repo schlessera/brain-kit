@@ -76,6 +76,54 @@ requirements into the itinerary.
 6. **Optional companion files** — only when there's real content (directory
    convention in `travel/_index.md`): `accommodation.md`, `logistics.md`, `budget.md`, `checklist.md`.
 
+7. **Offer route discovery** only if the trip includes a walk, hike or ride.
+   If the traveler wants help finding a route for private use, follow the
+   steps below. Otherwise finish planning as usual.
+
+## Find a route for the itinerary
+
+Confirm the place and activity. Explain that discovery checks public
+Outdooractive pages and sends the place to the configured geocoder, if any.
+Ask about distance (`--min-km`, `--max-km`), ascent (`--max-ascent-m`),
+duration (`--max-duration-min`), `--difficulty` and round trip (`--shape loop`)
+or one way (`--shape one_way`). Pass only requested constraints. Activities
+are `hiking`, `walking`, `cycling`, `mtb`, `trail-running` and `via-ferrata`.
+
+For Penelope's hike on Ithaca on 2026-07-12, for example, run
+
+```sh
+brain travel discover Ithaca --activity hiking --max-km 8 --max-ascent-m 250 --json
+```
+
+Leave fetching, parsing and filtering to the CLI. Candidate lists stay in the
+conversation and are never written to a file. On exit 1, report the stderr
+diagnostic and stop discovery. Respect a robots.txt or Content-Signal refusal
+without trying another way to reach the source.
+
+On success check `discovery.status` and `discovery.partial`.
+
+- For `ambiguous`, show the `regions` by `name` and `url`. Mention incomplete
+  coverage if `partial` is true. Ask which region to use, then repeat with
+  `--region-id` and the numeric ID at the end of the chosen region URL.
+- For `empty`, say there were no matches and ask whether to change the place
+  or a constraint.
+- For `partial`, explain that coverage was incomplete, even with no matches.
+  Give `counts.results` and `counts.fetches`. Ask whether to consider these
+  results, refine the request or stop.
+- For `ok` or accepted partial results, present each entry in `candidates`
+  with its `name`, `region`, `distance_km`, `ascent_m`, `descent_m`,
+  `duration_min`, `difficulty`, `shape`, `start` (`lat`, `lon`), source `url`
+  and `attribution`. Leave nulls unknown. Ask which route, if any, to keep.
+
+Save only the chosen route. Ask the traveler to export its GPX themselves
+from the linked page and place the file inside the brain. Never fetch
+geometry through discovery or pass the page URL to import. With their local
+file, run `brain travel route <file> --to <dir> --json` using the trip's
+routes directory. On success, link the returned `route.gpx` from the
+itinerary's Day-by-Day entry, making the brain-root path relative to the
+itinerary. Include the chosen facts, source link and Outdooractive credit.
+If import fails, report the diagnostic and leave the entry unchanged.
+
 ## References
 
 ### Files to Read

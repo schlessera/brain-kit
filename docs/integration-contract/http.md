@@ -22,6 +22,10 @@ to real app mounting checks and named behavior tests. Its inventory also
 accounts for internal routes, conditional static serving, HEAD dispatch and
 configured CORS preflight without promoting internal payloads to guarantees.
 
+For bounded GET reads, see [response negotiation and conditional requests](../http-api.md#response-negotiation-and-conditional-requests)
+for the optional `Accept-Encoding` and `If-None-Match` inputs, weak validators,
+and the bodyless 304 and 406 responses.
+
 The detailed stats promises below remain binding. The specification records remaining gaps; a gap does not revoke a guarantee.
 Login, passkey registration/rename and capture refuse malformed/non-object JSON with JSON 400 errors.
 Capture validates content/type/title/tags before CLI dispatch; valid object defaults and pre-handler authentication/owner checks remain binding.
@@ -1439,6 +1443,114 @@ kind's `source` gains `compute_output` (both additive, #3108): a hosted
 external compute run's approval decision, its target the instance id, and a
 collected job's output. Version 1 is unchanged otherwise.
 
+<a id="hosted-compute-abandonment"></a>
+
+**Hosted compute abandonment.** Only an authenticated host owner can
+`POST /api/compute/jobs/:id/abandon` (#3347). This includes a current owner
+login and the operator admitted by Tailscale authentication. The host
+refuses unauthenticated `none` mode, proxy users and delegated agents.
+Use the host origin policy and
+`application/json` with `{ reason: string, acceptLostRecord?: true }` and no
+other field. The reason is trimmed, 1–500 characters, and the body at most
+4096 bytes. The host supplies the original job identity.
+Under the job lock it records the owner's decision in governance as
+`compute_abandon` v1, actor `user`, payload `{ jobId, principalId, reason }`,
+plus `lostRecord: true` when the owner accepted a lost record.
+Credential-shaped text in the reason is redacted. Before accepting the
+outcome or releasing a sandbox, the host verifies the persisted actor,
+job, owner and redacted reason. A missing or changed decision aborts the
+write and leaves the job uncertain. This is a host decision
+outside any session or turn. Activity reports the subsequent outcome.
+
+A job whose own record is permanently gone needs a separate decision. It
+qualifies once `computeRecovery` has reported it and the host confirms that
+the job file does not exist. The request must then carry
+`acceptLostRecord: true`. The host records that decision, calls no provider
+and claims no release: the run ends `error` with cleanup `unknown` and unknown
+cost, and the reserved amount keeps counting. A sandbox that still runs is the
+owner's to check with the provider. A price or outcome that committed before
+the loss stands. Unfinished local writes retry, including after a restart,
+under the same decision. If the record returns first, the host withdraws the
+decision and the record decides again. The flag changes nothing for a job
+whose record exists.
+
+If only the host's own row is missing, the owner can still accept an uncertain
+outcome from the job's record. The host has no admission to call the provider
+under, so `brain compute reconcile` on the same state directory releases a
+known sandbox. The host then settles by itself.
+
+Refusals are `{ error }`. A job the host does not know is 404
+`COMPUTE_JOB_UNKNOWN`. The rest are 409 unless noted:
+`COMPUTE_JOB_RECORD_LOST` for a lost record without the flag,
+`COMPUTE_JOB_RECORD_UNUSABLE` for a record that is damaged or does not match
+its admission, `COMPUTE_JOB_CONFLICT` for a job that is not waiting for this
+decision, and 503 `COMPUTE_ABANDON_UNAVAILABLE` when the host cannot act.
+
+A 200 response is `{ jobId, state, cleanup, settled }`. State and cleanup are
+the [compute job](cli.md#external-compute-additive-0450-3107) state and cleanup
+state. Only an uncertain job can be abandoned. The host still releases a
+known sandbox and retries unfinished cleanup. A known sandbox requires
+a recorded release or confirmed retention. Missing or contradictory cleanup
+keeps the reservation and Activity run open, including on replay. The host
+rechecks the evidence after repair. The ledger records unknown
+actual cost and preserves any reserved amount for budgeting. The host reports
+`settled: true` only after cleanup, a matching budget settlement, Activity
+closure and the host's own settlement record have committed. A missing
+reservation, a changed reserved amount (including zero in place of unknown)
+or a conflicting price cannot prove settlement. The host retries
+incomplete writes, including after restart. No further owner decision is needed.
+The admission records the charge once for the original turn, session and UTC
+day. A missing, reduced or moved reservation cannot free that allowance.
+Settlement verifies the original admission time and the UTC day it determines.
+Only a verified complete price replaces the admitted amount. Hosted
+abandonment always keeps the price unknown, including when an older CLI
+reconciles the shared pool and publishes a provider reading. A provider
+price supplied by an older core peer before the result arrives is subject to
+the same rule. When an earlier peer omits the reservation on an unknown
+price, the host verifies the retry against the charge recorded at admission,
+including a null reservation. Hosted run, status, cancel and collect results keep
+`settled: false` until the host commits its own settlement. If the optional
+core package cannot load during recovery, the host keeps the job open and
+retries cleanup when core becomes available. A missing or unreadable job
+record keeps the hosted job open. If the admission configuration is damaged,
+the host can end a run at unknown cost only when the current record confirms
+the same unfinished job and state with no uncertainty, decision, release or
+settlement underway. An uncertain command or allocation stays open for
+reconciliation or an authenticated owner decision after repair.
+A stale observation cannot hide an outstanding release.
+After waiting for the job lock, hosted operations verify the current
+record before acting. A failed read cannot authorize a provider action
+from an earlier snapshot.
+
+Abandonment ends the Activity run and its rollup with `error`. A retry
+checks the retained reason, cleanup, stuck flag, cost coverage and price
+against the terminal job. A verified provider charge appears only as a direct
+cost. Compute has no inference billing mode or pricing estimate. Its rollup
+keeps `effectiveCostUsd` null, including after a sweep or pruning. Both
+costs remain null for abandonment. The host checks these facts on replay
+and when committing settlement. Conflicting history stays intact and keeps the
+job open. If a stale writer sweep already closed the run as `interrupted`,
+that historical outcome stands. While detail is retained, Activity appends
+a `compute_settlement` event with
+`{ outcome: "error", state: "abandoned", cleanup, actualUsd: null }`
+in the same transaction as the host's settlement record. The host verifies
+that exactly one complete, matching event is stored. After detail pruning
+the interrupted rollup stands alone. The interruption itself stays unpriced,
+even when the later event reports a known price for another kind of job.
+The host never recreates pruned detail. The hard retention ceiling can mark
+a pruned success or cancellation with `digest coverage gap`. That marker
+preserves the job outcome and allows the pending host write to finish.
+
+The usual authentication, origin and body guards apply (401, 403, 413, 415).
+The route answers `{ error }` with 400 `INVALID_COMPUTE_ABANDON` for invalid
+input, 404 `COMPUTE_JOB_UNKNOWN` for an unknown or foreign job, 409
+`COMPUTE_JOB_CONFLICT` for a busy or ineligible job and 503
+`COMPUTE_ABANDON_UNAVAILABLE` when the service or recording is unavailable.
+The latter includes a job whose own credential name would reach a worker.
+Another binding's forwarded name does not block the decision.
+After an interruption check Activity before retrying. No agent tool can
+perform this operation.
+
 Authenticated `GET /api/status` gains `runtime.compute` (additive, #3108):
 `{ enabled, reason, core, stateDir, stateMasked, bindings, instances,
 openJobs }`. `reason` says why hosted compute refuses every run, or is `null`.
@@ -1447,7 +1559,67 @@ package, remoteExpiry, defaultKeyEnv, credentials }`, with each credential `{
 name, implicit, present, leakedToWorkers }` (names only, never a value).
 `instances` is the last configuration a turn read, each `{ id, provider,
 builtin, credential, bound, present, refusal }`, or `null` before any read.
-No vendor is called to produce it.
+Later calls and job visits retry a missing built-in package. When it loads,
+readiness reflects the recovered default credential name. Only a listed
+provider can use that default, subject to the same worker isolation checks.
+No vendor is called to produce readiness.
+
+The host owner also receives `computeRecovery` on `GET /api/status` (#3347).
+It contains `{ unresolvedJobs, firstCause }` for open jobs and orphaned
+reservations that entered slow reconciliation after repeated failures.
+A reservation left without a host record at boot uses its job ID. The
+host remembers unfinished jobs separately until host settlement commits.
+Losing the original binding keeps that job in recovery even after the
+budget has settled. Restoring it lets a later visit finish Activity and
+host settlement without a restart. Restoring it is not needed once the job's
+own record proves the end: a terminal state, a verified release or retention,
+a completed reservation settlement, and the turn, conversation and amount of
+the admission charge. The host then settles by itself from that record, at its
+price, without a provider call. `brain compute reconcile` can bring a record to
+that point. A damaged admission recovers the same way. Only a reservation with no unfinished
+job, job file or Activity evidence can settle locally at unknown cost.
+A failed ledger write uses the `budget` site. If Activity
+still records the run or the host cannot establish that the job file is
+absent, the reservation stays active. The host reports the failed `visit`
+and makes no provider call without the binding. Restoring that binding
+lets normal reconciliation resume. The reservation keeps counting against
+its original limits and retries automatically. It does not add a hosted job
+to `runtime.compute.openJobs`.
+With nothing in slow reconciliation the count is zero and `firstCause` is
+null. Otherwise the earliest recorded cause
+is `{ jobId, at, site, errorClass, errorCode, message }`. The timestamp is epoch
+milliseconds. The site identifies the failed step. It is `budget`, `activity`, `host`,
+`publication` (saving the job after ledger commit), `observation` (saving the
+state seen by the host) or `visit` for other failed visits. A blocked
+provider or an unconfirmed failed release counts as a failed visit even
+when the host can read the job. A running command or an uncertain outcome
+awaiting a decision alone does not. The message names the failed operation.
+`errorClass` and `errorCode` say what kind of failure it was, each from a fixed
+set. The class is the caught error's, such as `SQLiteError`, `Error` or
+`ComputeVerificationError` for a write whose stored result was missing or
+different, or one of the host's own findings: `AdmissionMissing`,
+`AdmissionUnreadable`, `CleanupUnverified`, `CoreUnavailable`,
+`JobRecordMissing`, `JobRefused`, `ProviderBlocked` or `ReleaseFailed`. The
+code is a system or primary SQLite code such as `EACCES` or `SQLITE_BUSY`, or
+null. A class outside the set, or a cause recorded before the host kept it, is
+`unknown`. New values can be added. The recovery event and stuck span use the same message. The host excludes
+raw exception text from these diagnostics, logs and ledger failure receipts.
+The field is absent if the
+owner check or diagnostic read fails.
+
+A `running` or `uncertain` job leaves the count when a later visit reaches
+it. The visit must hold the job's lock and read its credential. For a
+running job the provider must also report the command running. For a lost
+allocation the provider must answer the search for it. A visit that proves
+none of this is neither a success nor a failure. It keeps the cause and
+the slow retries. Recovery clears the cause and the open run's stuck flag
+in one transaction, or neither. An `uncertain` job's run stays stuck with
+its own reason until the uncertainty ends. Repeated failures after recovery
+record a new cause and a new event, and `firstCause` never returns a
+resolved one. The host keeps resolved causes in its database. A `releasing`
+or ended job leaves the count when its host settlement commits. An orphan
+leaves when its ledger settlement commits. This also applies after a restart. The read does not depend on
+Activity detail retention.
 
 The kinds and each kind's payload are versioned separately. A payload change
 that is not purely additive bumps that kind's `schemaVersion`, and stored
@@ -1600,6 +1772,27 @@ database has its own random seed) and between brain roots. It is a partition
 name, not a credential: holding it grants nothing on the host. A client must
 not parse it, and must not use `server_hello.principalKey` in its place,
 because that one changes at every sign-in.
+
+The same-origin client can opt in to a login comparison on
+authenticated GETs of `/api/vpn-check` and `/api/sessions` with
+`X-Brain-Startup: 1`. These responses carry `Cache-Control: private, no-store`
+and `X-Brain-Principal`, the opaque login key from `server_hello`. It grants
+no access. The client matches each pending read and socket against the probe
+in the same root and authentication epoch. Only the probe's `accountKey`
+can open the partition. Hosts without login evidence on the probe keep
+ordinary startup. After a probe establishes a login, the session list checks
+it again for each refresh and retained page with `X-Brain-Login: 1`. That
+opt-in applies to `/api/sessions` only. It adds the same `X-Brain-Principal`
+but keeps the list's `private, no-cache` revalidation, and the weak validator
+then covers the login too, so a 304 never confirms a list stored for another
+login. The check applies to every such read, including a refresh queued
+behind an earlier read. An answer that names another login, or a complete
+answer that names none, locks that login. A 2xx answer whose body cannot be
+read as that route's JSON, and which names no other login, neither locks the
+login nor confirms it: the client keeps its last state and asks again. A probe
+that fails or is refused with 403 names no other account, so it does not end
+the login either. List reads and socket frames continue and still prove it. The
+response bodies are unchanged.
 
 | Auth mode | Who gets a key | Same key across sign-out and sign-in |
 | --- | --- | --- |

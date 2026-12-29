@@ -26,6 +26,11 @@
   "type": "module",
   "exports": {
     "./package.json": "./package.json",
+    "./internal/compute-cleanup": {
+      "bun": "./src/compute-cleanup.ts",
+      "types": "./dist/compute-cleanup.d.ts",
+      "default": "./dist/compute-cleanup.js"
+    },
     "./internal/env": {
       "bun": "./src/env-core.ts",
       "types": "./dist/env-core.d.ts",

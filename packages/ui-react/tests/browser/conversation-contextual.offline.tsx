@@ -1234,12 +1234,12 @@ test("mixed transcript window, reading anchor, history resync and session isolat
   const output = (id: string, text: string, epoch = 1) =>
     s.event({ kind: "output_transcript", outputId: id, sequence: 0, text }, epoch);
   for (let i = 0; i < 45; i++) output(`voyage-${i}`, `Voyage exchange ${i}.`);
-  await expect.poll(() => s.host.querySelectorAll("[data-conversation-output]").length).toBe(40);
+  await expect.poll(() => s.host.querySelectorAll("[data-conversation-output]").length).toBe(8);
   const scroll = s.host.querySelector("[data-conversation-output]")!.parentElement!
     .parentElement as HTMLElement;
   scroll.scrollTop = 0;
   scroll.dispatchEvent(new Event("scroll"));
-  const anchor = s.host.querySelector('[data-output-id="voyage-5"]')!;
+  const anchor = s.host.querySelector('[data-output-id="voyage-37"]')!;
   const top = anchor.getBoundingClientRect().top;
   await userEvent.click(page.getByRole("button", { name: /Show .*earlier/ }));
   await expect.poll(() => s.host.querySelectorAll("[data-conversation-output]").length).toBe(45);
@@ -2101,6 +2101,7 @@ for (const provider of ["gemini", "gpt"] as const)
       .toBe(true);
     await expect.poll(() => s.host.textContent).toContain("bronze owl");
     await s.pump([recognize(4, "Explain that comparison.")]);
+    await userEvent.click(page.getByRole("button", { name: /Show .*earlier/ }));
     const rows = [
       ...s.host.querySelectorAll(
         "[data-conversation-recognition],[data-conversation-output],.chat-message-body",
@@ -2211,7 +2212,7 @@ for (const theme of ["light", "dark"] as const)
         path: `../../.vitest-attachments/conversation/inline-enlarged-${theme}-${width}.png`,
       });
       enlarged.remove();
-      // End active qualifier reading before measuring the ordinary 40-row tail.
+      // End active qualifier reading before measuring the ordinary eight-row tail.
       trigger.closest<HTMLElement>("[data-reading-column]")!.focus();
       for (let n = 2; n < 47; n++) {
         s.event({
@@ -2222,7 +2223,7 @@ for (const theme of ["light", "dark"] as const)
         });
         input(n, `Repeated question ${n}.`);
       }
-      await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(40);
+      await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(8);
       const scroll =
         s.host.querySelector<HTMLElement>("[data-arrival-key]")!.parentElement!.parentElement!;
       scroll.scrollTop = 0;
