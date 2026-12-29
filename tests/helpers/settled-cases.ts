@@ -16,6 +16,7 @@
  * included. `tests/settled-cases.test.ts` holds both the wait and that order.
  */
 import { afterEach, test as bunTest } from "bun:test";
+import { format } from "node:util";
 import { until } from "./until";
 
 interface CaseBody {
@@ -25,6 +26,8 @@ interface CaseBody {
   capped: boolean;
 }
 type Body = () => void | Promise<void>;
+/** Bun spreads an array row over the body's parameters and passes any other row whole. */
+type RowArguments<T> = T extends readonly unknown[] ? [...T] : [T];
 
 /** `settleMs` is a hang watchdog, scaled once by `until`; only the helper's own control shortens it. */
 export function installSettledCases(settleMs = 20_000) {
@@ -53,9 +56,15 @@ export function installSettledCases(settleMs = 20_000) {
       bunTest(name, () => tracked(name, body), timeout),
     {
       each:
-        <T>(rows: T[]) =>
-        (name: string, body: (row: T) => void | Promise<void>) =>
-          bunTest.each(rows)(name, (row) => tracked(name, () => body(row))),
+        <T>(rows: readonly T[]) =>
+        (name: string, body: (...row: RowArguments<T>) => void | Promise<void>, timeout?: number) =>
+          bunTest.each([...rows])(
+            name,
+            // The row goes into the tracked name: every row shares one template.
+            (...row: unknown[]) =>
+              tracked(format(name, ...row), () => body(...(row as RowArguments<T>))),
+            timeout,
+          ),
     },
   );
 }

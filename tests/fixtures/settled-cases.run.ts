@@ -40,3 +40,23 @@ test("the next case starts clean", async () => {
   expect(open).toBe(false);
   await Bun.sleep(500);
 });
+test.each([
+  ["Ithaca", "harbor"],
+  ["Ogygia", "raft"],
+] as const)(
+  "row %s holds",
+  async (island, cargo) => {
+    open = true;
+    await Bun.sleep(300);
+    read(`${island} with ${cargo}`);
+    if (island === "Ogygia") throw new Error("LATE_ROW");
+  },
+  50,
+);
+// Far past the helper's wait, yet finite: a lost cap then fails by name instead of hanging the run.
+test.each(["Scylla"])("row %s outlasts the wait", () => Bun.sleep(15_000), 50);
+test.each([12, 108])("a row of %i keeps the ordinary cap", async (suitors) => {
+  await Bun.sleep(200);
+  expect(open).toBe(false);
+  expect(suitors, "ORDINARY_ROW_ASSERTION").toBe(108);
+});

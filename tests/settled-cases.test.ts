@@ -28,5 +28,19 @@ test("a capped body ends over its open fixture, keeps its late error, and is nam
   );
   expect(seen).toContain("ORDINARY_ASSERTION");
   expect(seen).toContain("(pass) the next case starts clean");
+  // Parameterized cases: the whole row, its own cap, and the row that failed.
+  for (const row of ["Ithaca with harbor", "Ogygia with raft"])
+    expect(seen, "A_ROW_IS_SPREAD_OVER_ITS_BODY").toContain(`READ_OPEN_FIXTURE: ${row}`);
+  for (const row of ["row Ithaca holds", "row Ogygia holds", "row Scylla outlasts the wait"])
+    expect(seen, "THE_ROW_CAP_STILL_FAILS_ITS_CASE").toContain(`(fail) ${row}`);
+  expect(seen, "A_LATE_ERROR_NAMES_ITS_ROW").toContain(
+    '"row Ogygia holds raft" passed its cap, then threw:',
+  );
+  expect(seen, "A_STUCK_ROW_IS_NAMED").toContain(
+    'waiting for the body of "row Scylla outlasts the wait" to end',
+  );
+  expect(seen).toContain("(fail) a row of 12 keeps the ordinary cap");
+  expect(seen).toContain("ORDINARY_ROW_ASSERTION");
+  expect(seen).toContain("(pass) a row of 108 keeps the ordinary cap");
   expect(code).toBe(1);
 });

@@ -1,7 +1,7 @@
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   existsSync,
@@ -55,6 +55,7 @@ import {
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 import { until } from "../../../tests/helpers/until";
 import { DEADLINE_FACTOR_ENV } from "../../../scripts/test-deadlines";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
@@ -70,6 +71,8 @@ const operation: InboxOperation = {
   targetPath: "notes/harbor.md",
   input: { path: "notes/harbor.md", content: "Odysseus returned." },
 };
+// First, so a capped case's body ends before its database, directories and clock go (#6805).
+const test = installSettledCases();
 beforeEach(() => {
   const clock = spyOn(Date, "now").mockReturnValue(AT);
   cleanup.push(() => clock.mockRestore());
