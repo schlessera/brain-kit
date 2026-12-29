@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Page, Request, Response, Route } from "playwright";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { deadlineFactor, watchdogMs } from "../../../scripts/test-deadlines.ts";
@@ -7,6 +7,7 @@ import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import {
   aborted,
+  app,
   button,
   clearHostDrafts,
   composer,
@@ -32,6 +33,7 @@ import {
   SESSION_WAIT_MS,
   send,
   settleCase,
+  startCase,
   setUp,
   started,
   tearDown,
@@ -47,28 +49,49 @@ import {
 // a staged track on a host without composer files (#1112), the connectivity
 // control, and the staged-track leave guard (#1150, `leaveRuns`).
 let server: ReturnType<typeof Bun.serve> | undefined;
+const hook = runtimeHookPhases("parallel-sessions-drafts-runtime.test.ts");
 beforeAll(
   () =>
-    setUp(
-      (repo) =>
-        runtimePackageBuild(
-          repo,
-          ["ui-react", "ui-server", "core"],
-          runtimeHookPhases("parallel-sessions-drafts-runtime.test.ts"),
-        ),
-      {
-        get: () => server,
-        set: (next) => {
-          server = next;
-        },
+    setUp((repo) => runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook), {
+      hook,
+      get: () => server,
+      set: (next) => {
+        server = next;
       },
-    ),
+    }),
   240_000,
 );
+beforeEach(startCase);
 afterEach(settleCase);
 afterAll(tearDown);
 
 describe.skipIf(!executablePath)("mounted parallel sessions", () => {
+  test("an interrupted drain cannot restart a listener behind the next case", async () => {
+    const current = app!;
+    const close = current.close;
+    const held = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    current.close = async () => {
+      await close();
+      held.resolve();
+      await resume.promise;
+    };
+    const cleanup = settleCase();
+    try {
+      await Promise.race([held.promise, cleanup]);
+      expect(server).toBeUndefined();
+      const error = await startCase().catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain("host transition pending");
+    } finally {
+      current.close = close;
+      resume.resolve();
+      await cleanup;
+    }
+    expect(server, "late cleanup never binds a listener").toBeUndefined();
+    expect(app).toBeUndefined();
+  });
+
   test("a failing staged-track upload restores the preceding offline descriptor", async () => {
     const a = await device(runs[0]!);
     const failure = new Error("the fixture deliberately stops before upload");

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Route } from "playwright";
 import type { SessionRecovery } from "@schlessera/brain-ui-sdk/protocol";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
@@ -27,6 +27,7 @@ import {
   runs,
   send,
   settleCase,
+  startCase,
   setUp,
   tearDown,
   terminalRecovery,
@@ -41,24 +42,19 @@ import {
 
 // Summary and recovery across reconnect, reload and host restart.
 let server: ReturnType<typeof Bun.serve> | undefined;
+const hook = runtimeHookPhases("parallel-sessions-summary-runtime.test.ts");
 beforeAll(
   () =>
-    setUp(
-      (repo) =>
-        runtimePackageBuild(
-          repo,
-          ["ui-react", "ui-server", "core"],
-          runtimeHookPhases("parallel-sessions-summary-runtime.test.ts"),
-        ),
-      {
-        get: () => server,
-        set: (next) => {
-          server = next;
-        },
+    setUp((repo) => runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook), {
+      hook,
+      get: () => server,
+      set: (next) => {
+        server = next;
       },
-    ),
+    }),
   240_000,
 );
+beforeEach(startCase);
 afterEach(settleCase);
 afterAll(tearDown);
 

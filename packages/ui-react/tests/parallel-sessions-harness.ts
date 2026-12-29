@@ -13,6 +13,7 @@ import {
   type Page,
   type Request as BrowserRequest,
 } from "playwright";
+import type { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -72,7 +73,7 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 // parallel-sessions-approval-recovery-runtime.test.ts the refused approval
 // sends; parallel-sessions-drafts-runtime.test.ts the drafts, the staged
 // tracks and the leave guard. Each file registers its own hooks around
-// `setUp`, `settleCase` and `tearDown`. Bun evaluates this module once per
+// `setUp`, `startCase`, `settleCase` and `tearDown`. Bun evaluates this module once per
 // process and shares it between every test file that process runs, so each
 // file's setup starts from `resetState`.
 const candidates = [
@@ -123,18 +124,16 @@ type Server = ReturnType<typeof Bun.serve>;
  * restart and teardown read and write the server through it.
  */
 export interface ServerBinding {
+  hook: ReturnType<typeof runtimeHookPhases>;
   get(): Server | undefined;
   set(server: Server | undefined): void;
 }
-let serverBinding: ServerBinding | undefined;
-const host = {
-  get server() {
-    return serverBinding?.get();
-  },
-  set server(server: Server | undefined) {
-    serverBinding!.set(server);
-  },
-};
+interface Fixture extends ServerBinding {
+  caseNumber: number;
+  stopping: boolean;
+  pending?: Promise<void>;
+}
+let fixture: Fixture | undefined;
 
 /**
  * Every binding above that setup, a hook or a case changes, compact enough to
@@ -144,7 +143,7 @@ const host = {
 const sharedState = () => ({
   browser: browser !== undefined,
   app: app !== undefined,
-  serverBinding: serverBinding !== undefined,
+  fixture: fixture !== undefined,
   scratch,
   config: config !== undefined,
   backend: backend !== undefined,
@@ -170,7 +169,7 @@ const PRISTINE = sharedState();
 function resetState() {
   browser = undefined;
   app = undefined;
-  serverBinding = undefined;
+  fixture = undefined;
   scratch = undefined;
   config = undefined;
   backend = undefined;
@@ -550,9 +549,11 @@ function observeMessages(websocket: NonNullable<typeof app>["websocket"]): typeo
   };
 }
 
-async function startHost() {
+async function startHost(owner: Fixture) {
+  const { caseNumber, hook } = owner;
+  hook.report("host-start", "start", { caseNumber, port });
   seedTestUiDb(config!.dbPath);
-  app = await withCachedOrdinaryHostProbe(() =>
+  const next = await withCachedOrdinaryHostProbe(() =>
     createApp({
       config: config!,
       staticRoot: assets,
@@ -561,38 +562,88 @@ async function startHost() {
       turnTimeoutMs: 120_000,
     }),
   );
-  host.server = Bun.serve({
-    hostname: "127.0.0.1",
-    port,
-    fetch: app.fetch,
-    websocket: observeMessages(app.websocket),
-  });
-  port = host.server!.port!;
-  origin = `http://127.0.0.1:${port}`;
+  // Bun can leave a timed-out hook running, even across files. A late boot
+  // must close its own app without publishing it to the next file or case.
+  try {
+    if (owner !== fixture || owner.stopping)
+      throw new Error("Parallel fixture retired during boot");
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port,
+      fetch: next.fetch,
+      websocket: observeMessages(next.websocket),
+    });
+    owner.set(server);
+    app = next;
+    port = server.port!;
+    origin = `http://127.0.0.1:${port}`;
+    hook.report("listener", "bound", { caseNumber, port });
+  } catch (error) {
+    await next.close();
+    throw error;
+  }
 }
 
 /** A dropped connection: the same host, every socket closed, then listening again. */
 export async function dropConnections() {
-  host.server!.stop(true);
+  const owner = fixture!;
+  const active = app!;
+  await owner.get()!.stop(true);
   await Bun.sleep(200);
-  host.server = Bun.serve({
-    hostname: "127.0.0.1",
-    port,
-    fetch: app!.fetch,
-    websocket: observeMessages(app!.websocket),
-  });
+  if (owner !== fixture || owner.stopping || active !== app)
+    throw new Error("Parallel fixture retired during reconnect");
+  owner.set(
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port,
+      fetch: active.fetch,
+      websocket: observeMessages(active.websocket),
+    }),
+  );
 }
 
-/** A normal host restart: the process's turns end, its database stays. */
-export async function restartHost() {
-  host.server?.stop(true);
-  app!.cancelActiveTurns();
+async function stopHost(owner: Fixture) {
+  const active = app;
+  if (!active) return;
+  const server = owner.get();
+  const details = { caseNumber: owner.caseNumber, port, listener: !!server };
+  owner.set(undefined);
+  app = undefined;
+  owner.hook.report("listener", "stopping", details);
+  const stopped = server?.stop(true).then(() => owner.hook.report("listener", "stopped", details));
+  active.cancelActiveTurns();
   // Shutdown drains admitted turns. Resolve the fixture waits after cancellation
   // so unfinished work cannot be reported successful while close waits for it.
   for (const release of gates.values()) release("ok");
   gates.clear();
-  await app!.close();
-  await startHost();
+  owner.hook.report("turn-drain", "start", details);
+  const drained = active.close().then(() => owner.hook.report("turn-drain", "complete", details));
+  const results = await Promise.allSettled([stopped, drained]);
+  for (const result of results) if (result.status === "rejected") throw result.reason;
+}
+
+/** Only an explicit in-case restart or the next case's setup may bind a listener. */
+async function changeHost(owner: Fixture, action: "start" | "restart" | "stop") {
+  if (owner.pending || owner.stopping)
+    throw new Error(`Parallel host unavailable after case ${owner.caseNumber}`);
+  const task = (async () => {
+    if (action !== "start") await stopHost(owner);
+    if (action !== "stop" && !owner.stopping) await startHost(owner);
+  })();
+  owner.pending = task;
+  try {
+    await task;
+  } catch (error) {
+    owner.stopping = true;
+    throw error;
+  } finally {
+    owner.pending = undefined;
+  }
+}
+
+/** A normal host restart: the process's turns end, its database stays. */
+export async function restartHost() {
+  await changeHost(fixture!, "restart");
 }
 
 /** A test file's own `runtimePackageBuild`, whose hook receipts name that file. */
@@ -602,7 +653,8 @@ export type ProofBuild = (repo: string) => Promise<[string, string, number]>;
 export async function setUp(build: ProofBuild, server: ServerBinding) {
   resetState();
   expect(sharedState(), "FRESH_PARALLEL_SESSIONS_STATE").toEqual(PRISTINE);
-  serverBinding = server;
+  const owner: Fixture = { ...server, caseNumber: 0, stopping: false };
+  fixture = owner;
   if (!executablePath) return;
   const [out, err, code] = await build(repo);
   if (code !== 0)
@@ -650,32 +702,68 @@ export async function setUp(build: ProofBuild, server: ServerBinding) {
     { brain, db: resolve(scratch, "ui.db") },
     { MAX_CONCURRENT_SESSIONS: "12" },
   );
-  await startHost();
+  // Cold startup belongs to the file build, as before. Later cases open
+  // their own host against the same database only after the previous drain.
+  await changeHost(owner, "start");
   browser = await launchTestBrowser(chromium, {
     executablePath,
     headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
     timeout: 120_000,
   });
+  const cdp = await browser.newBrowserCDPSession();
+  const { processInfo } = await cdp.send("SystemInfo.getProcessInfo").finally(() => cdp.detach());
+  const childPid = processInfo.find((p) => p.type === "browser")?.id;
+  owner.hook.report("browser", "connected", { childPid });
+  browser.once("disconnected", () => {
+    owner.hook.report("browser", "disconnected", {
+      childPid,
+      caseNumber: owner.caseNumber,
+      stopping: owner.stopping,
+    });
+  });
+}
+
+export async function startCase() {
+  const owner = fixture!;
+  if (owner.pending || owner.stopping || !browser?.isConnected()) {
+    const reason = owner.pending
+      ? "host transition pending"
+      : owner.stopping
+        ? "fixture stopped"
+        : "browser disconnected";
+    throw new Error(`PARALLEL_FIXTURE_UNAVAILABLE after case ${owner.caseNumber}: ${reason}`);
+  }
+  owner.caseNumber++;
+  if (!app) await changeHost(owner, "start");
+  if (!browser.isConnected())
+    throw new Error("PARALLEL_FIXTURE_UNAVAILABLE: browser disconnected during setup");
 }
 
 /**
- * After each case. A result is visible before the host releases its turn.
- * Closing a page does not drain that turn, and a following page can receive
- * its connect snapshot. Await the real host's cancellation and close before
- * another case connects.
+ * A result can precede the host releasing a turn. Drain it before another
+ * page connects. Never rebind from afterEach: Bun may have timed it out and
+ * advanced to the next case while close was still pending (#6741).
  */
 export async function settleCase() {
-  if (app) await restartHost();
+  const owner = fixture!;
+  if (owner.pending) {
+    // An interrupted setup or in-case restart must never publish a late listener.
+    owner.stopping = true;
+    return;
+  }
+  if (app) await changeHost(owner, "stop");
 }
 
 export async function tearDown() {
-  app?.cancelActiveTurns();
-  for (const release of gates.values()) release("ok");
-  await browser?.close();
-  host.server?.stop(true);
-  await app?.close();
-  if (scratch) await rm(scratch, { recursive: true, force: true });
+  const owner = fixture;
+  if (!owner) return;
+  owner.stopping = true;
+  const directory = scratch;
+  const shutdown = owner.pending ?? stopHost(owner);
+  const results = await Promise.allSettled([browser?.close(), shutdown]);
+  if (directory) await rm(directory, { recursive: true, force: true });
+  for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
 export type View = {
@@ -932,7 +1020,15 @@ export async function device(
   run: Run,
   opts: { clock?: boolean; update?: boolean; legacyHost?: boolean } = {},
 ): Promise<Device> {
-  const context = await browser!.newContext(run.options);
+  const owner = fixture!;
+  const context = await browser!.newContext(run.options).catch((error) => {
+    owner.hook.report("newContext", "rejected", {
+      caseNumber: owner.caseNumber,
+      connected: browser?.isConnected(),
+      listener: !!owner.get(),
+    });
+    throw error;
+  });
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );

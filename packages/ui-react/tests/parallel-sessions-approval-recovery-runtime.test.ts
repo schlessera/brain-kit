@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
@@ -19,6 +19,7 @@ import {
   runs,
   send,
   settleCase,
+  startCase,
   setUp,
   tearDown,
   terminalRecovery,
@@ -30,24 +31,19 @@ import {
 // split by case (#5808): on every surface and for every decision, a
 // disconnected approval send is refused and recovers for one explicit decision.
 let server: ReturnType<typeof Bun.serve> | undefined;
+const hook = runtimeHookPhases("parallel-sessions-approval-recovery-runtime.test.ts");
 beforeAll(
   () =>
-    setUp(
-      (repo) =>
-        runtimePackageBuild(
-          repo,
-          ["ui-react", "ui-server", "core"],
-          runtimeHookPhases("parallel-sessions-approval-recovery-runtime.test.ts"),
-        ),
-      {
-        get: () => server,
-        set: (next) => {
-          server = next;
-        },
+    setUp((repo) => runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook), {
+      hook,
+      get: () => server,
+      set: (next) => {
+        server = next;
       },
-    ),
+    }),
   240_000,
 );
+beforeEach(startCase);
 afterEach(settleCase);
 afterAll(tearDown);
 

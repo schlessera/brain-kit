@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import {
@@ -25,6 +25,7 @@ import {
   scrollUp,
   send,
   settleCase,
+  startCase,
   setUp,
   started,
   tearDown,
@@ -35,24 +36,19 @@ import {
 
 // Actor approvals and trackers during parallel turns and a queued follow-up.
 let server: ReturnType<typeof Bun.serve> | undefined;
+const hook = runtimeHookPhases("parallel-sessions-trackers-runtime.test.ts");
 beforeAll(
   () =>
-    setUp(
-      (repo) =>
-        runtimePackageBuild(
-          repo,
-          ["ui-react", "ui-server", "core"],
-          runtimeHookPhases("parallel-sessions-trackers-runtime.test.ts"),
-        ),
-      {
-        get: () => server,
-        set: (next) => {
-          server = next;
-        },
+    setUp((repo) => runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook), {
+      hook,
+      get: () => server,
+      set: (next) => {
+        server = next;
       },
-    ),
+    }),
   240_000,
 );
+beforeEach(startCase);
 afterEach(settleCase);
 afterAll(tearDown);
 
