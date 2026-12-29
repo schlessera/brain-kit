@@ -15,6 +15,7 @@
  * judgment it does not return means the conservative default.
  */
 
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from "fs";
 import { dirname, resolve } from "path";
 
@@ -62,6 +63,7 @@ import {
 import { currentBranch, git, isAncestor, ORIGIN_MAIN, unmergedPaths } from "./git.js";
 import { FILE_HEAD_MAX_BYTES, type SyncJudge, type SyncJudgeReport } from "./judge.js";
 import { conclude, pendingState, rememberResolvedExtras, type Conclusion } from "./merge-state.js";
+import { checkpointAside, putCheckpointBack } from "./mtime-aside.js";
 import { pull, type PullEnvelope } from "./pull.js";
 import { pushBranch } from "./push.js";
 import { renderReport } from "./report.js";
@@ -612,6 +614,9 @@ function unpushable(env: SyncEnv): { unresolved: Unresolved[] } | { error: strin
   return { unresolved };
 }
 
+/** The checkpoint, or a file below a directory that took its place. */
+const atCheckpoint = (path: string) => isWithin(MTIME_FILE, path);
+
 /** Why a stash drop or pop that git refused fails the run. */
 function stashFailure(report: StashReport): string {
   return `stash: ${report.failed.map((entry) => `${entry.ref} (${entry.sha.slice(0, 12)}) ${entry.reason}`).join("; ")}`;
@@ -681,6 +686,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
   let uncaptured: string | null = null;
   let unexported: string | null = null;
   let contentSynced = false;
+  let displaced: string | null = null;
   const checkpoint: CheckpointReport = { operations: 0, boundary: "none" };
   let exporting = false;
   let captured = false;
@@ -740,6 +746,8 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       if (status === "complete") status = "failed";
       reason = [reason, `checkpoint: ${withheld}`].filter(Boolean).join("; ");
     }
+    for (const note of [displaced, checkpointAside(root)])
+      if (note && !reason?.includes(note)) reason = [reason, note].filter(Boolean).join("; ");
     const envelope: RunEnvelope = {
       status,
       ...(exporting || checkpoint.operations || checkpoint.contentSynced ? { checkpoint } : {}),
@@ -777,7 +785,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     if (assessed.fixed.committed?.status === "failed")
       return `the .gitignore commit failed: ${assessed.fixed.committed.reason}`;
     // `persist` alone commits the checkpoint, or left it for the owner.
-    const content = assessed.files.filter((file) => file.path !== MTIME_FILE);
+    const content = assessed.files.filter((file) => !atCheckpoint(file.path));
     const committed = await timed("commit", () => commitTracked(env, content));
     steps.commit.push(committed);
     for (const path of committed.conflicted) {
@@ -801,6 +809,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
   if (branch !== "main") return finish("failed", `not on main branch (current: ${branch})`);
 
   try {
+    displaced = putCheckpointBack(root);
     const settled = await timed("stash", () => reconcileStashes(root));
     steps.stash.push(settled);
     if (settled.failed.length > 0) return finish("failed", stashFailure(settled));
@@ -849,6 +858,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
             "failed",
             `could not finish the pending ${pending.kind}: ${done.detail ?? done.outcome}`,
           );
+        displaced ??= putCheckpointBack(root);
       }
 
       pulls++;
@@ -879,6 +889,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
             `could not conclude the resolved merge: ${done.detail ?? done.outcome}`,
           );
         }
+        displaced ??= putCheckpointBack(root);
       }
 
       if (commitAfterPull) {
@@ -920,7 +931,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         .flatMap((assess) => ("skipped" in assess ? [] : assess.files))
         .filter((file) => file.class !== "TRACK" && file.class !== "DERIVED")
         .map((file) => file.path),
-      ...(unexported === null ? [] : [MTIME_FILE]),
+      ...(unexported === null ? [] : post.treeDirty.filter(atCheckpoint)),
     ]);
     // An index that could not be read cannot be refreshed either.
     const content = uncaptured === null ? post : { ...post, index: "" };

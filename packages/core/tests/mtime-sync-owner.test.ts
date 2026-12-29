@@ -16,6 +16,7 @@ import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { openDatabase } from "../src/lib/db";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
 import type { MtimeOperation } from "../src/lib/mtime-operations";
+import { putCheckpointBack, setCheckpointAside } from "../src/lib/sync/mtime-aside";
 import { runSync } from "../src/lib/sync/run";
 import { withoutSigningForEach } from "./git-fixture";
 import { cli, clone, file, index, other, revokedHistory, state, sync } from "./mtime-sync-fixture";
@@ -96,6 +97,288 @@ describe("a local correction of a malformed checkpoint", () => {
         expect(remoteText(brain.remote)).toBe(valid.trim());
         expect(holds(brain.remote, LOCAL)).toBe(true);
       });
+});
+
+// ---- F39: .brain-cache is not a directory ---------------------------------
+
+const OBSTACLES = {
+  link: (root: string) => {
+    const target = join(root, "..", "elsewhere");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "mtime-acknowledgements.json"), BAD);
+    symlinkSync(target, join(root, ".brain-cache"));
+  },
+  file: (root: string) => writeFileSync(join(root, ".brain-cache"), "mast\n"),
+};
+const obstructed = (root: string, kind: keyof typeof OBSTACLES) => {
+  const entry = lstatSync(join(root, ".brain-cache"));
+  return kind === "link" ? entry.isSymbolicLink() : entry.isFile();
+};
+
+describe("a .brain-cache that is not a directory", () => {
+  for (const kind of ["link", "file"] as const) {
+    for (const ignored of [true, false])
+      test(`does not hold back content without acknowledgements (${kind}, ignored: ${ignored})`, async () => {
+        const { root, remote } = brainWithRemote();
+        rmSync(join(root, ".brain-cache"), { recursive: true, force: true });
+        if (ignored) write(root, ".git/info/exclude", ".brain-cache\n");
+        OBSTACLES[kind](root);
+        write(root, LOCAL, note("Raft"));
+        const { code, body } = await syncJson(root, "run");
+        expect(code, body.reason).toBe(0);
+        expect(body.checkpoint).toBeUndefined();
+        expect(holds(remote, LOCAL)).toBe(true);
+        expect(obstructed(root, kind)).toBe(true);
+      });
+
+    test(`withholds an acknowledgement recorded here (${kind})`, async () => {
+      const { root, remote } = brainWithRemote();
+      await index(root);
+      await cli(root, "accept-mtime", FIELD_NOTE);
+      rmSync(join(root, ".brain-cache"), { recursive: true, force: true });
+      OBSTACLES[kind](root);
+      write(root, LOCAL, note("Raft"));
+      const { code, body } = await syncJson(root, "run");
+      expect(code).toBe(1);
+      expect(body.reason).toContain(".brain-cache");
+      expect<unknown>(body.checkpoint.contentSynced, body.reason).toBe(true);
+      expect(holds(remote, LOCAL)).toBe(true);
+      expect(holds(remote, file)).toBe(false);
+      rmSync(join(root, ".brain-cache"));
+      await sync(root);
+      expect(parseCheckpoint(remoteText(remote))).toHaveLength(1);
+    });
+
+    for (const change of [null, ...CHANGES])
+      test(`does not hold back content over a published checkpoint (${kind}, ${change})`, async () => {
+        const { brain, peer, valid } = await revokedHistory();
+        const root = brain.root;
+        // Another tracked file there is not what the owner changed either.
+        commitAndPush(root, { ".brain-cache/README.md": "Sea charts.\n" }, "Describe the caches");
+        git(peer, "pull", "-q", "--ff-only");
+        write(root, ".git/info/exclude", ".brain-cache\n");
+        rmSync(join(root, ".brain-cache"), { recursive: true });
+        OBSTACLES[kind](root);
+        if (change) commitAndPush(peer, PEER_CHANGES[change](valid), "Describe the oar");
+        write(root, LOCAL, note("Raft"));
+        const { body } = await syncJson(root, "run");
+        expect<unknown>(body.checkpoint?.contentSynced, body.reason).toBe(true);
+        expect(holds(brain.remote, LOCAL)).toBe(true);
+        expect(obstructed(root, kind)).toBe(true);
+        expect(asides(root)).toEqual([]);
+        if (change) expect(gitMayFail(root, "cat-file", "-e", "HEAD:" + PEER)).toBe(0);
+        for (const op of parseCheckpoint(valid))
+          expect(parseCheckpoint(remoteText(brain.remote))).toContainEqual(op);
+        if (kind === "link")
+          expect(
+            readFileSync(join(root, "..", "elsewhere", "mtime-acknowledgements.json"), "utf8"),
+          ).toBe(BAD);
+      });
+  }
+});
+
+// ---- F40: an edit left for the owner --------------------------------------
+
+/** Ways the owner may leave the file, and what must still be there after. */
+const EDITS = {
+  unstaged: (root: string) => write(root, file, BAD),
+  staged: (root: string) => {
+    write(root, file, BAD);
+    git(root, "add", file);
+  },
+  "staged and changed again": (root: string) => {
+    write(root, file, BAD);
+    git(root, "add", file);
+    write(root, file, BAD + "yard\n");
+  },
+  "staged, then restored": (root: string, valid: string) => {
+    write(root, file, BAD);
+    git(root, "add", file);
+    write(root, file, valid);
+  },
+  link: (root: string) => {
+    rmSync(join(root, file));
+    symlinkSync("../../ithaca.json", join(root, file));
+  },
+  directory: (root: string) => {
+    rmSync(join(root, file));
+    write(root, file + "/log.txt", "oars\n");
+  },
+};
+type Edit = keyof typeof EDITS;
+
+/** The file and its index entry, exactly. */
+function left(root: string) {
+  const path = join(root, file);
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  const working = !entry
+    ? null
+    : entry.isSymbolicLink()
+      ? ["link", readlinkSync(path)]
+      : entry.isDirectory()
+        ? ["directory", readFileSync(join(path, "log.txt"), "utf8")]
+        : ["file", entry.mode, readFileSync(path, "utf8")];
+  return { working, staged: staged(root) };
+}
+
+describe("an edit of the checkpoint left for the owner", () => {
+  for (const edit of Object.keys(EDITS) as Edit[])
+    for (const change of CHANGES)
+      for (const ahead of [true, false])
+        test(`holds back no content after a ${change} (${edit}, ahead: ${ahead})`, async () => {
+          const { brain, peer, valid } = await revokedHistory();
+          const root = brain.root;
+          commitAndPush(peer, PEER_CHANGES[change](valid), "Describe the oar");
+          EDITS[edit](root, valid);
+          const before = left(root);
+          if (ahead) write(root, LOCAL, note("Raft"));
+          for (const _ of [1, 2]) {
+            const { code, body } = await syncJson(root, "run");
+            expect(code).toBe(1);
+            expect(body.reason).toContain("checkpoint: ");
+            expect(body.reason).not.toContain("merge-failed");
+            expect<unknown>(body.checkpoint.contentSynced, body.reason).toBe(true);
+            // An index entry the owner left as HEAD had it follows HEAD.
+            const after = left(root);
+            // So does a file the owner left as HEAD had it.
+            if (edit === "staged, then restored")
+              expect(after.working?.[2]).toBe(git(root, "show", "HEAD:" + file) + "\n");
+            else expect(after.working).toEqual(before.working);
+            if (edit.startsWith("staged")) expect(after.staged).toBe(before.staged);
+            else expect(gitMayFail(root, "diff", "--cached", "--quiet")).toBe(0);
+          }
+          expect(existsSync(join(root, PEER))).toBe(true);
+          expect(holds(brain.remote, LOCAL)).toBe(ahead);
+          const published = parseCheckpoint(remoteText(brain.remote));
+          expect(published).toHaveLength(change === "peer note" ? 2 : 3);
+          expect(state(root).operations.length).toBeGreaterThanOrEqual(published.length);
+          expect(asides(root)).toEqual([]);
+          // Once the owner discards it, sync completes.
+          rmSync(join(root, file), { recursive: true });
+          git(root, "checkout", "HEAD", "--", file);
+          await sync(root);
+        });
+
+  for (const edit of ["unstaged", "staged"] as Edit[])
+    test(`survives sync pull (${edit})`, async () => {
+      const { brain, peer, valid } = await revokedHistory();
+      const root = brain.root;
+      commitAndPush(peer, PEER_CHANGES["peer checkpoint"](valid), "Describe the oar");
+      EDITS[edit](root, valid);
+      const before = left(root);
+      const { code, body } = await syncJson(root, "pull");
+      expect(code, body.reason).toBe(0);
+      expect(body.status).toBe("fast-forwarded");
+      expect(left(root).working).toEqual(before.working);
+      if (edit === "staged") expect(staged(root)).toBe(before.staged);
+      expect(asides(root)).toEqual([]);
+    });
+
+  test("survives a conflict in content that sync resolves", async () => {
+    const { brain, peer, valid } = await revokedHistory();
+    const root = brain.root;
+    commitAndPush(
+      peer,
+      { [LOCAL]: note("Raft of cedar"), [file]: extended(valid) },
+      "Describe a cedar raft",
+    );
+    EDITS.staged(root);
+    const before = left(root);
+    write(root, LOCAL, note("Raft"));
+    const { body } = await syncJson(root, "run");
+    expect(body.steps.pull[0].status).toBe("conflicted");
+    expect<unknown>(body.checkpoint.contentSynced, body.reason).toBe(true);
+    expect(left(root)).toEqual(before);
+    expect(parseCheckpoint(remoteText(brain.remote))).toHaveLength(3);
+  });
+
+  for (const meanwhile of [false, true])
+    test(`waits while a conflict needs judgment (edited meanwhile: ${meanwhile})`, async () => {
+      const { brain, peer, valid } = await revokedHistory();
+      const root = brain.root;
+      const code_ = "notes/raft.ts";
+      commitAndPush(brain.root, { [code_]: "export const mast = 1;\n" }, "Plan the raft");
+      git(peer, "pull", "-q", "--ff-only");
+      commitAndPush(
+        peer,
+        { [code_]: "export const mast = 2;\n", [file]: extended(valid) },
+        "Raise the mast",
+      );
+      write(root, code_, "export const mast = 3;\n");
+      EDITS.staged(root);
+      const before = left(root);
+      const { body } = await syncJson(root, "run");
+      expect<unknown>(body.status, body.reason).toBe("needs-judgment");
+      expect(body.reason).toContain("BRAIN_SYNC_CHECKPOINT");
+      expect(asides(root)).toHaveLength(1);
+      write(root, code_, "export const mast = 5;\n");
+      git(root, "add", code_);
+      if (meanwhile) write(root, file, "keel\n");
+      const done = await syncJson(root, "conclude");
+      if (meanwhile) {
+        // The newer edit stays, and so does the older one.
+        expect(readFileSync(join(root, file), "utf8")).toBe("keel\n");
+        expect(asides(root)).toHaveLength(1);
+        expect(readFileSync(join(root, ".git", asides(root)[0]!, "working"), "utf8")).toBe(BAD);
+        return;
+      }
+      expect(done.code, JSON.stringify(done.body)).toBe(0);
+      expect(left(root)).toEqual(before);
+      expect(asides(root)).toEqual([]);
+      const again = await syncJson(root, "run");
+      expect<unknown>(again.body.checkpoint.contentSynced, again.body.reason).toBe(true);
+      expect(parseCheckpoint(remoteText(brain.remote))).toHaveLength(3);
+      expect(left(root)).toEqual(before);
+    });
+
+  test("returns when a run that was stopped left it aside", async () => {
+    const { brain, peer, valid } = await revokedHistory();
+    const root = brain.root;
+    commitAndPush(peer, PEER_CHANGES["peer checkpoint"](valid), "Describe the oar");
+    EDITS.staged(root);
+    const before = left(root);
+    // The process dies inside the pull, after git moved HEAD.
+    const hook = join(root, ".git/hooks/post-merge");
+    writeFileSync(hook, `#!/bin/sh\nkill -9 "$(cut -d' ' -f4 /proc/$PPID/stat)"\n`, {
+      mode: 0o755,
+    });
+    const killed = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "../src/cli/brain.ts"), "sync", "pull", "--json"],
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(killed.signalCode, killed.stderr.toString()).toBe("SIGKILL");
+    expect(asides(root)).toHaveLength(1);
+    expect(left(root)).not.toEqual(before);
+    rmSync(hook);
+    write(root, LOCAL, note("Raft"));
+    const { body } = await syncJson(root, "run");
+    expect<unknown>(body.checkpoint.contentSynced, body.reason).toBe(true);
+    expect(left(root)).toEqual(before);
+    expect(asides(root)).toEqual([]);
+    expect(holds(brain.remote, LOCAL)).toBe(true);
+  });
+
+  test("one that could not be put back is not given up for a newer one", async () => {
+    const { brain, valid } = await revokedHistory();
+    const root = brain.root;
+    write(root, file, BAD);
+    setCheckpointAside(root);
+    expect(readFileSync(join(root, file), "utf8")).toBe(valid);
+    write(root, file, "keel\n");
+    setCheckpointAside(root);
+    expect(putCheckpointBack(root)).toBeNull();
+    expect(readFileSync(join(root, file), "utf8")).toBe("keel\n");
+    expect(asides(root)).toHaveLength(1);
+    expect(readFileSync(join(root, ".git", asides(root)[0]!, "working"), "utf8")).toBe(BAD);
+  });
+
+  test("a valid edit is committed, never set aside", async () => {
+    const { brain, peer, valid } = await revokedHistory();
+    commitAndPush(peer, PEER_CHANGES["peer note"](), "Describe the oar");
+    write(brain.root, file, extended(valid));
+    await sync(brain.root);
+    expect(parseCheckpoint(remoteText(brain.remote))).toHaveLength(3);
+  });
 });
 
 // ---- F41: unusable operations in a readable index -------------------------
@@ -203,4 +486,15 @@ describe("invalid operations in the index", () => {
     expect(stderr).not.toContain("Discarded");
     expect(state(brain.root).operations).toEqual(before);
   });
+});
+
+test("a push the remote refuses leaves the owner's edit where it was", async () => {
+  const { brain, valid } = await revokedHistory();
+  prePushHook(brain.root, "exit 1");
+  EDITS.staged(brain.root);
+  const before = left(brain.root);
+  write(brain.root, LOCAL, note("Raft"));
+  expect((await syncJson(brain.root, "run")).code).toBe(1);
+  expect(left(brain.root)).toEqual(before);
+  expect(remoteText(brain.remote)).toBe(valid.trim());
 });

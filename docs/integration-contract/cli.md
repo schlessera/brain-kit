@@ -1553,7 +1553,8 @@ stops sync before a push. The usual failure exit and reason apply. A failed
 export or commit leaves the previous checkpoint committed. A rejected push
 leaves a new commit local. A retry can finish an interrupted export when
 the staged and working bytes both match the intended checkpoint. Sync
-refuses to overwrite a different staged version. The report follows a
+never overwrites a different staged version: it [holds back the
+acknowledgements](#invalid-checkpoints). The report follows a
 concluded or refused merge: `none` when no commit holds both sides.
 
 On a hosted sync the worker's mirror is intermediate. A refused local
@@ -1677,7 +1678,23 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   format. Correct or delete the file and sync again: the valid versions behind
   it supply what the correction lacks. A clone never pushes an invalid version
   the remote does not have, so in that case content waits too.
-- An invalid edit of the working file. It stays uncommitted.
+- An edit of the working file that is invalid, not a regular file, or staged
+  in another version. It stays uncommitted, and stays yours: see below.
+- A link or a file at `.brain-cache` where a directory belongs. Sync never
+  reads or writes behind it. Without an operation to publish or a committed
+  checkpoint it makes no difference, and the run can complete.
+
+A pull sets such an edit, or what is at `.brain-cache`, aside in the Git
+directory as `BRAIN_SYNC_CHECKPOINT`, so that Git can integrate the remote.
+It then puts back the file and its index entry, each as it was. A side that
+was as `HEAD` had it follows the new `HEAD`. When a conflict leaves the merge
+in progress, the edit stays there until the merge is finished, and `reason`
+says so. After a run that was stopped, the next `brain sync`, `brain sync
+pull` or `brain sync conclude` puts it back. If you edited the file again in
+between, sync keeps the newer edit and leaves the earlier one in
+`BRAIN_SYNC_CHECKPOINT-<UUID>`, which it names once. One case still stops the
+pull: a merge that was already in progress, whose own checkpoint conflict you
+have edited and not staged.
 
 When the fetched main has corrected an invalid checkpoint in `HEAD`, sync
 takes the correction and restores to it any operation of the earlier valid

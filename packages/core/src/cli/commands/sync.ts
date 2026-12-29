@@ -9,6 +9,7 @@ import { assess, classifyPostSyncDirt, domainFor, workingTreeDirt } from "../../
 import { currentBranch, git, ORIGIN_MAIN, unmergedPaths } from "../../lib/sync/git.js";
 import { createSyncJudge, type SyncJudge } from "../../lib/sync/judge.js";
 import { conclude } from "../../lib/sync/merge-state.js";
+import { putCheckpointBack } from "../../lib/sync/mtime-aside.js";
 import { pull } from "../../lib/sync/pull.js";
 import { pushBranch } from "../../lib/sync/push.js";
 import { planFromFile, serializePlan } from "../../lib/sync/commit.js";
@@ -465,6 +466,8 @@ export const syncCommand: CoreCommand = {
 
       case "conclude": {
         const done = conclude(root);
+        const kept = putCheckpointBack(root);
+        if (kept) done.detail = [done.detail, kept].filter(Boolean).join("; ");
         emit(cli.json, done, () => {
           console.log(`OUTCOME=${done.outcome}`);
           console.log(`KIND=${done.kind}`);

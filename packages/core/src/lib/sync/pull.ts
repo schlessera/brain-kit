@@ -18,6 +18,7 @@ import {
   checkIncoming,
   needsCheckpointMerge,
 } from "./mtime.js";
+import { checkpointAside, putCheckpointBack, setCheckpointAside } from "./mtime-aside.js";
 import type { MtimeOperation } from "../mtime-operations.js";
 import { MTIME_FILE } from "../mtime-checkpoint.js";
 import { git, isAncestor, ORIGIN_MAIN, unmergedPaths } from "./git.js";
@@ -565,8 +566,15 @@ export function pull(
   const before = git(root, ["rev-parse", "HEAD"]).stdout;
   let integrated;
   let unapplied: string | null = null;
+  // What a stopped run left aside first, then this pull's own.
+  const notes = [putCheckpointBack(root)];
+  const reasonWith = (reason: string | null | undefined) => {
+    notes.push(putCheckpointBack(root) ?? checkpointAside(root));
+    return [reason, ...notes].filter(Boolean).join("; ") || undefined;
+  };
   try {
     const snapshot = checkIncoming(root, operations);
+    if (pendingState(root).kind === "none") setCheckpointAside(root);
     integrated = pullOriginMain(root, strategy, snapshot);
     if (INTEGRATED.has(integrated.pass.status)) unapplied = importPulledOperations(root, before);
   } catch (error) {
@@ -577,12 +585,12 @@ export function pull(
       conflicts: unmergedPaths(root),
       mergedCaches: [],
       concluded: null,
-      reason: (error as Error).message,
+      reason: reasonWith((error as Error).message),
     };
   }
   const { pass, concluded } = integrated;
   const { status, conflicts, mergedCaches } = pass;
-  const reason = pass.reason ?? unapplied ?? undefined;
+  const reason = reasonWith(pass.reason ?? unapplied);
   moveIncomingLegacyCaches(root, before, status);
   return {
     status,

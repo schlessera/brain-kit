@@ -29,10 +29,22 @@ function encode(operations: MtimeOperation[]): string {
   return JSON.stringify({ version: 1, operations }) + "\n";
 }
 
+/** Never read or write through a link, or over a file, at `.brain-cache`. The
+ * content has no use for it, so it holds back only acknowledgements. */
+export function cacheDirProblem(root: string): string | null {
+  try {
+    requireCacheDir(root);
+    return null;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
 /** The file as Git would store it: `core.autocrlf` may have converted its one
  * line ending on checkout. Valid JSON escapes any other carriage return. */
 function workingFile(root: string): string | null {
-  requireCacheDir(root);
+  const problem = cacheDirProblem(root);
+  if (problem) throw new InvalidCheckpoint(problem);
   const path = join(root, MTIME_FILE);
   const entry = lstatSync(path, { throwIfNoEntry: false });
   if (!entry) return null;
@@ -659,6 +671,8 @@ export function commitCheckpoint(
   // The owner keeps the file out of Git, so its operations stay local too.
   if (head === null && git(root, ["check-ignore", "-q", "--", MTIME_FILE]).code === 0)
     return snapshot;
+  // Nothing to write, so it does not matter whether it could be written.
+  if (head === null && !report.operations && cacheDirProblem(root)) return snapshot;
   const old = workingFile(root);
   const known = committedOperations(root, fetched);
   const operations = unionOperations(
@@ -679,7 +693,7 @@ export function commitCheckpoint(
     diff.code !== 0 &&
     (diff.code !== 1 || stagedFile(root) !== bytes || old !== bytes || head === bytes)
   )
-    throw new Error(`Cannot replace a separately staged ${MTIME_FILE}`);
+    throw new InvalidCheckpoint(`Cannot replace a separately staged ${MTIME_FILE}`);
   if (!operations.length && head === null && old === null) return carried;
   // The owner may have changed only line endings, which `workingFile` ignores.
   if (head === bytes && old === bytes && unedited()) return carried;
