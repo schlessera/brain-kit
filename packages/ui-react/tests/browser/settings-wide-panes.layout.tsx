@@ -21,6 +21,9 @@ import type { SettingsTab } from "../../src/stores/ui-state.js";
 import type { TrustSettingsRead } from "../../src/lib/trust-settings.js";
 import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
+import { pinBrowserOnline } from "./harness.js";
+
+pinBrowserOnline();
 
 const trustRead = {
   revision: "0",

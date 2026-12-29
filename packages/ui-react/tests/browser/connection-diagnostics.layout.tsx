@@ -10,11 +10,13 @@ import {
   expectNoAxeViolations,
   installConsumerStyles,
   mount,
+  pinBrowserOnline,
   setDocumentTheme,
   sizeViewport,
 } from "./harness.js";
 
 installConsumerStyles();
+pinBrowserOnline();
 afterEach(() => vi.restoreAllMocks());
 
 const COMMIT = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
