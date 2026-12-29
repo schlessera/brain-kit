@@ -366,9 +366,11 @@ export function createTurnScope(
         let frozen = false,
           freezeFailure: string | undefined;
         try {
-          frozen = [...turn.workers]
-            .map((worker) => freeze(worker) || void expectExit(turnId, turn, worker))
-            .some(Boolean);
+          const stops = [...turn.workers].map((worker) => freeze(worker));
+          frozen = stops.some(Boolean);
+          [...turn.workers].forEach(
+            (worker, i) => stops[i] || void expectExit(turnId, turn, worker),
+          );
         } catch (error) {
           freezeFailure = `Scope freeze failed; the turn stopped: ${String(error)}`;
           for (const worker of turn.workers) killWorker(worker);
