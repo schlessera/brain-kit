@@ -592,6 +592,33 @@ test("project settings alone cannot turn off a first-party bridge session", () =
   expect(control.exchanges, "CONTROL_SENDS_NO_REQUEST").toHaveLength(0);
 });
 
+test("project settings alone cannot turn on search for a session the host pins off (#4418)", () => {
+  const capture = captures["project-on"]!,
+    control = captures["project-on-unpinned"]!;
+  for (const { qualification } of [capture, control])
+    expect(qualification!.projectToolSearch, "PROJECT_CASE_REQUESTS_TRUE").toBe("true");
+  for (const input of capture.budgets as any[])
+    expect([input.env, input.settings], "HOST_PINS_SEARCH_OFF").toEqual(["false", "false"]);
+  expect(capture.qualification!.effectiveToolSearch, "EFFECTIVE_VALUE_IS_THE_HOST_PIN").toBe(
+    "false",
+  );
+  // One captured request per turn, so the absence below is seen on the wire.
+  expect(
+    main(capture).map((exchange) => exchange.turn),
+    "EVERY_TURN_SENT_ITS_REQUEST",
+  ).toEqual([0, 1, 2]);
+  for (const exchange of main(capture)) {
+    const names = body(exchange).tools.map((tool: any) => tool.name);
+    expect(names, "THE_BRIDGE_ROSTER_WAS_SENT").toContain("mcp__brain__brain_graph");
+    expect(names, "PROJECT_CANNOT_ENABLE_WIRE_DISCOVERY").not.toContain("ToolSearch");
+  }
+  expect(control.qualification!.effectiveToolSearch, "CONTROL_RESOLVES_THE_PROJECT_VALUE").toBe(
+    "true",
+  );
+  expect(control.qualification!.promptReleased, "CONTROL_PROMPT_WITHHELD").toBe(false);
+  expect(control.exchanges, "CONTROL_SENDS_NO_REQUEST").toHaveLength(0);
+});
+
 test("incompatible authority refuses before inference and compatible resume preserves every writer definition", () => {
   const capture = captures["authority-upgrade"]!,
     exchanges = main(capture);

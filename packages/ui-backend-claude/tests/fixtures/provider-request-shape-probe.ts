@@ -193,7 +193,10 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
     join(brain, ".claude/settings.json"),
     JSON.stringify({
       enableAllProjectMcpServers: true,
-      env: scenario === "legacy-inherited" ? {} : { ENABLE_TOOL_SEARCH: "false" },
+      env:
+        scenario === "legacy-inherited"
+          ? {}
+          : { ENABLE_TOOL_SEARCH: String(scenario.startsWith("project-on")) },
     }),
   );
   if (!scenario.startsWith("legacy") && scenario !== "builtins") {
@@ -249,7 +252,8 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         : scenario === "fast-thirdparty" ||
             scenario === "managed-gateway" ||
             scenario === "module-stdio" ||
-            scenario === "project-off-unpinned"
+            scenario === "project-off-unpinned" ||
+            scenario === "project-on-unpinned"
           ? 1
           : 3;
     for (let turnIndex = 0; turnIndex < turnCount; turnIndex++) {
@@ -330,7 +334,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         ...(scenario === "legacy-inherited"
           ? { ENABLE_TOOL_SEARCH: turnIndex === 0 ? "true" : "false" }
           : {}),
-        ...(scenario.endsWith("gateway") ? { ANTHROPIC_BASE_URL: "https://gateway.example.com" } : {}),
+        ...(scenario.endsWith("gateway") || scenario.startsWith("project-on") ? { ANTHROPIC_BASE_URL: "https://gateway.example.com" } : {}),
       };
       const requestsBeforeAssembly = capture.exchanges.length;
       let turn: ReturnType<typeof createClaudeSdkTurn> | ReturnType<typeof legacySdkTurn>;
@@ -506,8 +510,8 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         }
       }
       // #4894 round 5 F4 control: without the host pin the runtime resolves the
-      // project's own "false", so the pin is what wins in "project-off".
-      if (scenario === "project-off-unpinned") {
+      // project's own value, so the pin is what wins in "project-off" and "project-on".
+      if (scenario === "project-off-unpinned" || scenario === "project-on-unpinned") {
         delete turn.options.env!.ENABLE_TOOL_SEARCH;
         delete (turn.options.settings as any).env.ENABLE_TOOL_SEARCH;
       }
@@ -532,7 +536,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         if (
           scenario === "managed-gateway" ||
           scenario === "discovery" ||
-          scenario.startsWith("project-off")
+          scenario.startsWith("project-o")
         ) {
           gateTerminal = new TurnTerminal({
             frames: new TurnFrames(
@@ -597,14 +601,14 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
             success = true;
           }
         }
-        // The project-off pair records a withheld prompt for the test to judge.
-        if ((scenario === "managed-gateway" || scenario.startsWith("project-off")) && gateTerminal?.withheld)
+        // A project-off or project-on pair records a withheld prompt for the test to judge.
+        if ((scenario === "managed-gateway" || scenario.startsWith("project-o")) && gateTerminal?.withheld)
           continue;
         if (!success || !sessionId) throw new Error("Missing successful SDK result");
         capture.sessions.push(sessionId);
       } catch (error) {
         if (
-          (scenario === "managed-gateway" || scenario.startsWith("project-off")) &&
+          (scenario === "managed-gateway" || scenario.startsWith("project-o")) &&
           controller.signal.aborted &&
           capture.qualification?.promptReleased === false
         ) {
@@ -880,6 +884,8 @@ const STANDARD_SCENARIOS = [
   "gateway",
   "project-off",
   "project-off-unpinned",
+  "project-on",
+  "project-on-unpinned",
   "authority-upgrade",
   "removed",
   "builtins",

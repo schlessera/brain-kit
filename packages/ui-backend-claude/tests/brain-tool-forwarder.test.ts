@@ -87,8 +87,6 @@ test("an early core read waits for readiness, then forwards unchanged; ready rea
         .map((tool) => tool.name)
         .sort(),
     ).toEqual(["brain_context", "brain_list", "brain_read", "brain_read_many", "brain_search"]);
-    forward.start();
-    await started.promise;
     let completed = false;
     const early = client
       .callTool({ name: "brain_read", arguments: { path: "notes/raft.md" } })
@@ -96,6 +94,10 @@ test("an early core read waits for readiness, then forwards unchanged; ready rea
         completed = true;
         return value;
       });
+    // Nothing else has started the brain, so its start is the handler receiving
+    // the call (#4418). The host's own start then joins the same process.
+    await started.promise;
+    forward.start();
     // Give a call that did not wait every chance to finish first (#4325 F16).
     await Bun.sleep(50);
     expect(completed, "READ_CANNOT_COMPLETE_BEFORE_SANDBOX_READY").toBe(false);
