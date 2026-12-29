@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -437,6 +438,22 @@ test("a commit hook that formats the checkpoint does not stop sync", async () =>
   const head = git(root, "rev-parse", "HEAD");
   await sync(root);
   expect(git(root, "rev-parse", "HEAD")).toBe(head);
+
+  const [operation] = state(root).operations;
+  const added = { ...operation!, id: "00000000-0000-4000-8000-000000000001" };
+  write(
+    root,
+    file,
+    JSON.stringify({ version: 1, operations: [added, ...state(root).operations] }) + "\n",
+  );
+  expect((await syncJson(root, "commit")).code).toBe(0);
+  // Without the hook too, a new mode is no reason to undo its format.
+  rmSync(join(root, ".git/hooks/pre-commit"));
+  chmodSync(join(root, file), 0o755);
+  await sync(root);
+  expect(modeAt(remote, "main")).toBe("100755");
+  expect(remoteText(remote)).toStartWith('{ "version"');
+  expect(parseCheckpoint(remoteText(remote))).toHaveLength(3);
 });
 
 // ---- F50: an edit of the mode alone ---------------------------------------
@@ -551,6 +568,145 @@ test("a refused repair of main holds the push, and nothing before it", async () 
   expect(git(remote, "rev-parse", "main")).toBe(published);
   expect(git(peer, "rev-parse", "HEAD")).toBe(published);
   rmSync(hook);
+  await sync(root);
+  expect(remoteText(remote)).toBe(valid.trim());
+});
+
+// ---- F52: the form Git gives a checkpoint on checkout ---------------------
+
+for (const how of ["a filter for every file", "another encoding"] as const)
+  for (const arrival of ["a pull", "a clone"])
+    test(`what Git itself wrote is no edit, before and after the exemption (${how}, ${arrival})`, async () => {
+      const { brain, valid } = await revokedHistory();
+      const { remote } = brain;
+      const stored = {
+        ...STORED[how],
+        attributes: `${file} ${how === "another encoding" ? "working-tree-encoding=UTF-16LE" : "filter=rot"}\n`,
+      };
+      let root = brain.root;
+      for (const [key, value] of Object.entries(stored.config)) git(root, "config", key, value);
+      write(root, ".gitattributes", stored.attributes);
+      git(root, "add", ".gitattributes");
+      git(root, "commit", "-qm", "Protect the log");
+      git(root, "push", "-q", "origin", "main");
+      root = clone(brain, "third");
+      for (const [key, value] of Object.entries(stored.config)) git(root, "config", key, value);
+      rmSync(join(root, file));
+      git(root, "checkout", "-q", "--", file);
+      if (arrival === "a pull") {
+        // The version Git writes is one that a pull brought.
+        const [operation] = parseCheckpoint(valid);
+        const added = { ...operation!, id: "00000000-0000-4000-8000-000000000001" };
+        const operations = [added, ...parseCheckpoint(valid)];
+        const text = JSON.stringify({ version: 1, operations }) + "\n";
+        write(brain.root, ".gitattributes", EXEMPT);
+        write(brain.root, file, text);
+        git(brain.root, "add", file);
+        write(brain.root, ".gitattributes", stored.attributes);
+        git(brain.root, "commit", "-qm", "Accept it again");
+        git(brain.root, "push", "-q", "origin", "main");
+        git(root, "pull", "-q", "--ff-only");
+      }
+      const written = readFileSync(join(root, file));
+      expect(written.toString()).not.toStartWith('{"version"');
+      const published = remoteText(remote);
+      await index(root);
+      write(root, "notes/raft.md", note("Raft"));
+      // Nothing to publish, so nothing to refuse.
+      const idle = await sync(root);
+      expect(idle.checkpoint?.boundary).toBe("remote");
+      await cli(root, "accept-mtime", other);
+      write(root, "notes/oar.md", note("Oar"));
+      const { code, body } = await syncJson(root, "run");
+      expect(code).toBe(1);
+      expect(body.reason).toStartWith(`checkpoint: Git would not store ${file} as written`);
+      expect(body.checkpoint.contentSynced).toBe(true);
+      expect(git(remote, "show", "main:notes/oar.md")).toBe(note("Oar").trim());
+      expect(remoteText(remote)).toBe(published);
+      expect(readFileSync(join(root, file))).toEqual(written);
+
+      write(root, ".gitattributes", EXEMPT);
+      if (arrival === "a clone") {
+        // `git commit -a` takes the converted file along once Git looks at it.
+        utimesSync(join(root, file), 0, 0);
+        git(root, "commit", "-qam", "Exempt the log");
+        expect(git(root, "show", "HEAD:" + file)).not.toStartWith('{"version"');
+      } else git(root, "commit", "-qm", "Exempt the log", ".gitattributes");
+      await sync(root);
+      expect(parseCheckpoint(remoteText(remote))).toEqual(state(root).operations);
+      expect(remoteText(remote)).not.toBe(published);
+      expect(readFileSync(join(root, file), "utf8").trim()).toBe(remoteText(remote));
+      expect(git(root, "status", "--porcelain")).toBe("");
+    });
+
+test("an exemption that a pull brings leaves nothing of the earlier form behind", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  const push = (path: string, text: string) => {
+    write(peer, path, text);
+    git(peer, "add", path);
+    git(peer, "commit", "-qm", "Tend the log");
+    git(peer, "push", "-q", "origin", "main");
+  };
+  const converted = (root: string) =>
+    Buffer.from(git(root, "show", "HEAD:" + file) + "\n", "utf16le");
+  const [operation] = parseCheckpoint(stale);
+  const grown = (id: number, from: string) => {
+    const added = { ...operation!, id: `00000000-0000-4000-8000-00000000000${id}` };
+    const operations = [added, ...parseCheckpoint(from)];
+    return JSON.stringify({ version: 1, operations }) + "\n";
+  };
+  const attributes = `${file} working-tree-encoding=UTF-16LE\n`;
+  push(".gitattributes", attributes);
+  const [idle, moved, merged] = ["idle", "moved", "merged"].map((name) => clone(brain, name));
+  for (const root of [idle!, moved!, merged!])
+    expect(readFileSync(join(root, file))).toEqual(converted(root));
+  // This clone's own commit omits the revocation, so its pull must merge.
+  write(merged!, ".gitattributes", EXEMPT);
+  write(merged!, file, stale);
+  git(merged!, "add", file);
+  write(merged!, ".gitattributes", attributes);
+  git(merged!, "commit", "-qm", "Omit the revocation");
+  rmSync(join(merged!, file));
+  git(merged!, "checkout", "-q", "--", file);
+  const form = converted(merged!);
+  expect(readFileSync(join(merged!, file))).toEqual(form);
+  // So old that Git has no reason to compare it again.
+  utimesSync(join(idle!, file), 0, 0);
+  git(idle!, "status");
+
+  push(".gitattributes", EXEMPT);
+  for (const root of [idle!, moved!, merged!]) {
+    const { code, body } = await syncJson(root, "pull");
+    expect(code, body.reason).toBe(0);
+    expect(body.reason).toBeUndefined();
+  }
+  expect(readFileSync(join(merged!, file), "utf8")).toBe(valid);
+  // Nothing to publish, and Git itself does not look at the file again.
+  await sync(idle!);
+  expect(readFileSync(join(idle!, file), "utf8")).toBe(valid);
+
+  // Git would not pull over it, and it is not set aside as an edit.
+  for (const [path, text, checkpoint] of [
+    ["notes/raft.md", note("Raft"), valid],
+    [file, grown(1, valid), grown(1, valid)],
+  ] as const) {
+    writeFileSync(join(moved!, file), Buffer.from(valid, "utf16le"));
+    push(path, text);
+    const { code, body } = await syncJson(moved!, "pull");
+    expect(code, body.reason).toBe(0);
+    expect(readFileSync(join(moved!, file), "utf8")).toBe(checkpoint);
+    expect(git(moved!, "status", "--porcelain")).toBe("");
+  }
+  expect(readdirSync(join(moved!, ".git")).filter((name) => name.startsWith("BRAIN_"))).toEqual([]);
+});
+
+test("a conversion set only in this clone is no edit either", async () => {
+  const { brain, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  writeFileSync(join(root, ".git/info/attributes"), `${file} working-tree-encoding=UTF-16LE\n`);
+  rmSync(join(root, file));
+  git(root, "checkout", "-q", "--", file);
+  expect(readFileSync(join(root, file))).toEqual(Buffer.from(valid, "utf16le"));
   await sync(root);
   expect(remoteText(remote)).toBe(valid.trim());
 });

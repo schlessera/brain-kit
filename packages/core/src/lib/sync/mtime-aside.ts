@@ -42,7 +42,7 @@ import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { DERIVED_CACHES } from "./assess.js";
 import { git, gitPath, isAncestor, ORIGIN_MAIN, refExists, unmergedPaths } from "./git.js";
 import { pendingState } from "./merge-state.js";
-import { blobId, cacheDirProblem, stagedParentUnion } from "./mtime.js";
+import { blobId, cacheDirProblem, stagedParentUnion, writtenByGit } from "./mtime.js";
 
 /** A directory: `state.json`, and the `working` file or the `cache` moved here. */
 const RECORD = "BRAIN_SYNC_CHECKPOINT";
@@ -52,7 +52,7 @@ interface Aside {
   /** `<mode> <blob>`, or "" for a file taken out of the index. */
   index: string | null;
   working: "moved" | "absent" | "cache" | null;
-  /** The entry of HEAD whose very bytes were moved, which are no edit. */
+  /** The entry of HEAD whose version was moved, which is no edit. */
   same?: string;
   /** Where the link that was moved points. */
   link?: string;
@@ -87,24 +87,29 @@ const indexEntry = (root: string) => entry(root, ["ls-files", "-s"], /^(\d+) ([0
 
 /** The entry Git would record for the working file; "" when there is none,
  * and null for what Git cannot record at this path or cannot read. The bytes
- * of a version Git has are that one, whatever a filter would make of them. */
-function workingEntry(root: string): string | null {
+ * of a version Git has are that one, whatever a filter would make of them, and
+ * so are those Git writes for it. `expected` is the entry it most likely has. */
+function workingEntry(root: string, expected?: string): string | null {
   const found = filteredEntry(root);
-  if (found === "" || !entryOf(join(root, MTIME_FILE))?.isFile()) return found;
-  const [mode, id] = (found ?? "").split(" ");
+  if (found === "" || found === expected || !entryOf(join(root, MTIME_FILE))?.isFile())
+    return found;
+  const [mode] = (found ?? "").split(" ");
   let bytes: Uint8Array;
   try {
     bytes = readFileSync(join(root, MTIME_FILE));
   } catch {
     return found;
   }
-  if (id && blobId(bytes, id) === id) return found;
-  const versions = [...knownEntries(root), indexEntry(root)];
-  const same = versions.find((version) => {
+  const versions = [...knownEntries(root), indexEntry(root)].filter((version) => {
     const [asMode, like] = (version ?? "").split(" ");
-    return like && (!mode || mode === asMode) && blobId(bytes, like) === like;
-  });
-  return same ?? found;
+    return like && (!mode || mode === asMode);
+  }) as string[];
+  if (found && versions.includes(found)) return found;
+  const idOf = (version: string) => version.split(" ")[1]!;
+  const written = () => writtenByGit(root, bytes, versions.map(idOf));
+  const like =
+    versions.map(idOf).find((version) => blobId(bytes, version) === version) ?? written();
+  return versions.find((version) => idOf(version) === like) ?? found;
 }
 
 /** The same, where only what Git's filters make of the file counts. */
@@ -190,7 +195,7 @@ export function setCheckpointAside(root: string): string | null {
   const staged = indexEntry(root);
   let working: string | null;
   try {
-    working = obstructed ? null : workingEntry(root);
+    working = obstructed ? null : workingEntry(root, head);
   } catch (error) {
     throw new InvalidCheckpoint((error as Error).message);
   }
@@ -391,10 +396,13 @@ function restore(root: string, dir: string, state: Aside): string | null {
   const kept = keptAt(dir, state);
   if (!cache) ensureCacheDir(root);
   if (state.same) {
-    // Where HEAD still has them, over what a filter made of them meanwhile.
+    // Where HEAD still has them, over what a filter made of them meanwhile. Not
+    // those a filter made that no longer applies, where Git wrote others.
+    const id = state.same.split(" ")[1]!;
+    const place = workingEntry(root);
     if (
       treeEntry(root, "HEAD") === state.same &&
-      ["", state.same].includes(workingEntry(root) ?? "other")
+      (place === "" || (place === state.same && blobId(readFileSync(kept), id) === id))
     )
       move(kept, join(root, MTIME_FILE));
     else rmSync(kept, { force: true });

@@ -1722,7 +1722,13 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   - [Ignore it](#opting-out), which keeps acknowledgements out of Git.
 
   Commit that change, and the next sync publishes what waited or withdraws the
-  file. Operations of other clones still arrive. A version that you committed
+  file. Until then the converted file that Git checks out is no edit of yours.
+  After an exemption, sync replaces it with the committed bytes, also when
+  `git commit -a` took the converted file along. It recognizes the file by the
+  attributes in the history of `HEAD`, for which it needs Git 2.41. If you
+  changed something else, such as `.git/info/attributes` or the filter command,
+  and sync calls the file invalid, run `git checkout HEAD -- .brain-cache/mtime-acknowledgements.json`.
+  Operations of other clones still arrive. A version that you committed
   through the filter yourself is an invalid checkpoint, as above.
 - A checkpoint that sync cannot read or write, for example in a read-only
   `.brain-cache`. The operations stay in the index, and the next sync after

@@ -21,7 +21,15 @@ import {
 } from "../mtime-operations.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { applyCommitPlan } from "./commit.js";
-import { blobHashes, git, oneReading, ORIGIN_MAIN, readGit, refExists } from "./git.js";
+import {
+  blobHashes,
+  checkoutForm,
+  git,
+  oneReading,
+  ORIGIN_MAIN,
+  readGit,
+  refExists,
+} from "./git.js";
 
 export interface CheckpointReport {
   operations: number;
@@ -45,26 +53,74 @@ export function cacheDirProblem(root: string): string | null {
   }
 }
 
+/** The first of the blobs `ids` for which Git itself wrote `bytes`. A filter or
+ * an encoding of the owner can give a version another form on checkout, and
+ * that form stays when a later commit exempts the file. So earlier attributes
+ * count too, and only the exact bytes: anything else is an edit. */
+export function writtenByGit(root: string, bytes: Uint8Array, ids: string[]): string | undefined {
+  const writes = (source?: string) =>
+    ids.find((id) => {
+      const form = checkoutForm(root, id, MTIME_FILE, source);
+      return form !== null && Buffer.compare(form, bytes) === 0;
+    });
+  const now = writes();
+  if (now || !refExists(root, "HEAD")) return now;
+  const rules = [".gitattributes", join(dirname(MTIME_FILE), ".gitattributes")];
+  const log = readGit(root, ["rev-list", "--full-history", "HEAD", "--", ...rules]);
+  for (const commit of log.stdout.split("\n").filter(Boolean)) {
+    const then = writes(commit);
+    if (then) return then;
+  }
+  return undefined;
+}
+
+/** The versions Git can have written to the working tree: the index's and
+ * HEAD's. Where an exemption was committed together with the converted file,
+ * HEAD has that form instead, and the last valid version is where it came from. */
+function writtenVersions(root: string): string[] {
+  const valid = (id: string | null) =>
+    !!id && ifValid(() => parseCheckpoint(checkpointBlob(root, id))) !== null;
+  const ids = [":0", "HEAD"].map(
+    (name) => git(root, ["rev-parse", "-q", "--verify", `${name}:${MTIME_FILE}`]).stdout,
+  );
+  const found = [...new Set(ids)].filter(valid);
+  if (found.length || !refExists(root, "HEAD")) return found;
+  return versionsIn(root, "HEAD")
+    .filter((id) => id !== null)
+    .filter(valid)
+    .slice(0, 1);
+}
+
 /** The file as Git would store it: `core.autocrlf` may have converted its one
- * line ending on checkout. Valid JSON escapes any other carriage return. */
+ * line ending on checkout. Valid JSON escapes any other carriage return. What
+ * only a filter or an encoding makes unreadable is the version it came from. */
 function workingFile(root: string): string | null {
+  const bytes = workingCheckpoint(root);
+  if (bytes === null) return null;
+  const read = () => {
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      return text.replaceAll("\r\n", "\n");
+    } catch {
+      throw new InvalidCheckpoint(`Invalid UTF-8 in ${MTIME_FILE}`);
+    }
+  };
+  if (ifValid(() => parseCheckpoint(read()))) return read();
+  const id = writtenByGit(root, bytes, writtenVersions(root));
+  return id ? checkpointBlob(root, id) : read();
+}
+
+function workingCheckpoint(root: string): Uint8Array | null {
   const problem = cacheDirProblem(root);
   if (problem) throw new InvalidCheckpoint(problem);
   const path = join(root, MTIME_FILE);
-  let bytes: Uint8Array;
   try {
     const entry = lstatSync(path, { throwIfNoEntry: false });
     if (!entry) return null;
     if (!entry.isFile()) throw new Error("it must be a regular file");
-    bytes = readFileSync(path);
+    return readFileSync(path);
   } catch (error) {
     throw new InvalidCheckpoint(`Cannot read ${MTIME_FILE}: ${(error as Error).message}`);
-  }
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    return text.replaceAll("\r\n", "\n");
-  } catch {
-    throw new InvalidCheckpoint(`Invalid UTF-8 in ${MTIME_FILE}`);
   }
 }
 
@@ -816,7 +872,10 @@ function plannedExport(
     old === null || old === head ? [] : parseCheckpoint(old),
   );
   const carried = unionOperations(snapshot, operations);
-  const bytes = encode(operations);
+  const union = encode(operations);
+  const complete = typeof head === "string" && sameButFormat(head, union);
+  // As HEAD has it, it needs no new format.
+  const bytes = complete && old === head ? head : union;
   if (operations.length !== report.operations) {
     report.operations = operations.length;
     report.boundary = "none";
@@ -831,7 +890,6 @@ function plannedExport(
         : `Cannot replace a separately staged ${MTIME_FILE}`,
     );
   if (!operations.length && head === null && old === null) return { carried };
-  const complete = typeof head === "string" && sameButFormat(head, bytes);
   // The owner may have changed only line endings, which `workingFile` ignores.
   if (complete && old === head && unedited(root)) return { carried };
   return { carried, write: { bytes, old, added: head === null, complete } };

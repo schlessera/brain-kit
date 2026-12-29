@@ -15,6 +15,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -1549,6 +1550,20 @@ test("hosted sync publishes a changed mode of the checkpoint, and notes past a f
     await publishes("tar", "complete");
     expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toHaveLength(2);
     expect(published()).toStartWith("100755");
+
+    // Exempted again while the file is still as Git converted it on checkout.
+    const text = readFileSync(path);
+    writeFileSync(attributes, `/${checkpointFile} working-tree-encoding=UTF-16LE\n`);
+    git(f.brain, "add", ".gitattributes");
+    git(f.brain, "commit", "-qm", "Encode the log");
+    rmSync(path);
+    git(f.brain, "checkout", "-q", "--", checkpointFile);
+    expect(readFileSync(path)).toEqual(Buffer.from(text.toString(), "utf16le"));
+    rmSync(attributes);
+    git(f.brain, "commit", "-qm", "Exempt it again", ".gitattributes");
+    utimesSync(path, 0, 0);
+    await publishes("keel", "complete");
+    expect(readFileSync(path)).toEqual(text);
   } finally {
     f.stop();
   }

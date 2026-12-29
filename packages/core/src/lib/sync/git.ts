@@ -184,6 +184,23 @@ export function blobHashes(root: string, ids: Iterable<string>): Map<string, str
   return hashes;
 }
 
+/** The bytes Git writes on checkout for the blob `id` at `path`: by the
+ * attributes now in the working tree or, with `source`, by those of that
+ * commit. Null when a filter fails, or Git is too old for `--attr-source`. */
+export function checkoutForm(
+  root: string,
+  id: string,
+  path: string,
+  source?: string,
+): Uint8Array | null {
+  const attributes = source === undefined ? [] : [`--attr-source=${source}`];
+  const proc = Bun.spawnSync(
+    ["git", "-C", root, ...attributes, "cat-file", "--filters", `--path=${path}`, id],
+    { env: inheritedEnv({ GIT_TERMINAL_PROMPT: "0" }) },
+  );
+  return proc.exitCode === 0 ? proc.stdout : null;
+}
+
 /**
  * The paths the index holds unmerged, once each. `-z` because without it git
  * quotes and escapes a non-ASCII or unusual path (`core.quotePath`), and the
