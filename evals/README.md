@@ -17,3 +17,10 @@ baseline rows from the Sonnet results and writes
 [the Haiku investigation](../docs/investigations/haiku-5-5-current-path-investigation.md).
 The [eval lab epic](https://github.com/schlessera/brain-kit/issues/1603)
 replaces these per-harness overrides with one interface and runner.
+
+## Recorded evidence
+
+Keep each compatible structured run beside its scenario. Follow the
+[retention and current-selection decision](../docs/decisions/eval-results.md)
+before superseding a configuration. Raw model and tool transcripts stay
+outside Git.
