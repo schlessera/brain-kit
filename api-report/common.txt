@@ -32,6 +32,9 @@ export "./internal/claude-subscription" (./src/claude-subscription.ts)
   settingsRefusal
   subscriptionVerdict
 
+export "./internal/compute-cleanup" (./src/compute-cleanup.ts)
+  hostedCleanup
+
 export "./internal/env" (./src/env-core.ts)
   type DynamicEnvReadSpec
   type EnvVarSpec

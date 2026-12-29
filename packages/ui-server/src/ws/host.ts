@@ -24,7 +24,9 @@ import { sameAccount } from "../middleware/account-partition.js";
 import { assertLive, ChatRetiredError, type RetiredChatIdentities } from "./chat-lifecycle.js";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnClassifier } from "../classification/classify-turn.js";
-import { ClientSet, sendTo, type WSContext } from "./clients.js";
+import { BUDGET_COMPUTE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
+import { legacyBudget } from "../brain/budget-coverage.js";
+import { ClientSet, type WSContext } from "./clients.js";
 import {
   keepsNetworkTurns,
   networkCardEntry,
@@ -1150,6 +1152,7 @@ export class WsHost {
     sessionId: string,
     messages: SessionHistoryMessage[],
     strictSources = false,
+    ws?: WSContext,
   ): SessionHistoryMessage[] {
     // The last synchronous step before any history is published (#3230):
     // a chat retired while its native history was read publishes nothing.
@@ -1161,6 +1164,7 @@ export class WsHost {
       const turnIds = messages.flatMap((message) =>
         message.role === "assistant" && message.turnId ? [message.turnId] : [],
       );
+      const compute = ws && this.clients.declares(ws, BUDGET_COMPUTE_CAPABILITY);
       const summaries = this.journal.summaries(turnIds),
         receipts = this.budgets?.savedReceipts(turnIds);
       messages = messages.map((message) => {
@@ -1168,7 +1172,10 @@ export class WsHost {
         const budget = receipts?.get(message.turnId);
         return {
           ...message,
-          journal: { ...summaries.get(message.turnId)!, ...(budget ? { budget } : {}) },
+          journal: {
+            ...summaries.get(message.turnId)!,
+            ...(budget ? { budget: compute ? budget : legacyBudget(budget) } : {}),
+          },
         };
       });
     }
@@ -1532,6 +1539,6 @@ export class WsHost {
    * @internal Host wiring (#1053).
    */
   sendMessage(ws: WSContext, msg: ServerMessage): void {
-    sendTo(ws, msg);
+    this.clients.send(ws, msg);
   }
 }
