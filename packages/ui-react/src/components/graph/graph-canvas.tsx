@@ -337,6 +337,7 @@ export default function GraphCanvas({
   const { graphLayoutWorkerUrl = "" } = useBrainConfig();
   const [forceRevision, setForceRevision] = useState(0);
   const labelledForceRevision = useRef(0);
+  const pendingForce = useRef(false);
   const sizes = useMemo(() => graphNodeSizes(data.nodes, sizeBy), [data.nodes, sizeBy]);
   const appliedSizes = useRef(sizes);
   // The reducers are registered once at mount and read the theme through this
@@ -568,9 +569,10 @@ export default function GraphCanvas({
     current.forEachNode((node, attrs) =>
       previous.set(node, { x: attrs.x as number, y: attrs.y as number }),
     );
-    // Clearing an already empty live graph queues an unnecessary WebGL frame
-    // while the detached scene is still being laid out.
-    if (graph === current || current.order > 0) current.clear();
+    // Keep the published graph intact until its replacement is complete.
+    // A superseding update must seed from the same visible survivors.
+    pendingForce.current = graph !== current;
+    if (graph === current) current.clear();
 
     const radial = layout === "radial" ? radialLayout(data.nodes, 1, data.edges) : null;
     const targets = new Map<string, { x: number; y: number }>();
@@ -697,27 +699,33 @@ export default function GraphCanvas({
 
       // The final batch or worker reply, separation, graph construction
       // and Sigma's synchronous indexing/render can together block a frame.
-      const passes = separationPasses(
-        preparedNodes,
-        containerWidth,
-        containerHeight,
-        0.5,
-        preparedEdges,
-      );
-      let step: ReturnType<typeof passes.next>;
-      do {
+      const container = containerRef.current!;
+      for (;;) {
+        // The viewport can change while the worker runs or between any two
+        // display passes. Retry only display work from the same FA2 result.
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+        for (let i = 0; i < nodeCount; i++) {
+          preparedNodes[i]!.size = displayNodeSize(data.nodes[i]!, sizes, nodeCount, width, height);
+        }
+        const passes = separationPasses(preparedNodes, width, height, 0.5, preparedEdges);
+        let step: ReturnType<typeof passes.next>;
+        do {
+          await yieldTask();
+          if (signal.aborted) return;
+          const until = performance.now() + 12;
+          step = passes.next();
+          while (!step.done && performance.now() < until) step = passes.next();
+        } while (!step.done);
+
         await yieldTask();
         if (signal.aborted) return;
-        const until = performance.now() + 12;
-        step = passes.next();
-        while (!step.done && performance.now() < until) step = passes.next();
-      } while (!step.done);
-
-      await yieldTask();
-      if (signal.aborted) return;
-      buildGraph(step.value);
-      await yieldTask();
-      if (signal.aborted) return;
+        buildGraph(step.value);
+        await yieldTask();
+        if (signal.aborted) return;
+        if (width === container.clientWidth && height === container.clientHeight) break;
+        graph.clear();
+      }
       publish();
       // Reapply any styling or selection changed while the scene was pending.
       setForceRevision((value) => value + 1);
@@ -749,6 +757,7 @@ export default function GraphCanvas({
 
     function publish() {
       if (!renderer) return;
+      pendingForce.current = false;
       appliedSizes.current = sizes;
       lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
 
@@ -814,7 +823,7 @@ export default function GraphCanvas({
     lastBuiltStyleRef.current = null;
     const graph = renderer.getGraph();
     // A detached force scene applies the latest styles after publication.
-    if (layout === "force" && data.nodes.length > 2 && !graph.order) return;
+    if (pendingForce.current) return;
     const sizesChanged = appliedSizes.current !== sizes;
     const { width, height } = renderer.getDimensions();
     for (const node of data.nodes) {
@@ -849,6 +858,7 @@ export default function GraphCanvas({
   useEffect(() => {
     const renderer = sigmaRef.current;
     if (!renderer) return;
+    if (pendingForce.current) return;
     const state = interactionRef.current;
     state.selectedId = selectedId;
     state.hoveredId = hoveredId;
@@ -865,10 +875,6 @@ export default function GraphCanvas({
       }
     }
 
-    if (layout === "force" && data.nodes.length > 2 && !renderer.getGraph().order) {
-      state.forced.clear();
-      return;
-    }
     const recomputeLabels = (skipIndexation = true, schedule = true) => {
       const viewport = renderer.getDimensions();
       const labelSize = graphLabelSize(viewport.width, viewport.height);

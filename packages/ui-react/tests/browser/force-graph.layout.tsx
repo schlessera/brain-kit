@@ -10,6 +10,7 @@ import Sigma from "sigma";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { separateNodes } from "../../src/components/graph/lib/separate-nodes.js";
+import type { ForceJob } from "../../src/components/graph/lib/force-layout.js";
 import GraphCanvas from "../../src/components/graph/graph-canvas.js";
 
 const data = {
@@ -50,7 +51,7 @@ async function mountGraph(ctx: TestContext, configured: boolean) {
       react.render(
         <BrainUiProvider root={ui}>
           <GraphCanvas
-            data={force ? data : { nodes: [], edges: [], truncated: false }}
+            data={force ? { ...data } : { nodes: [], edges: [], truncated: false }}
             layout="force"
             selectedId={null}
             hoveredId={null}
@@ -66,7 +67,7 @@ async function mountGraph(ctx: TestContext, configured: boolean) {
   show(false);
   const scene = spy.mock.contexts[0] as Sigma;
   spy.mockRestore();
-  return { scene, show };
+  return { host, scene, show };
 }
 
 for (const configured of [true, false]) {
@@ -220,4 +221,73 @@ test("a superseded force scene cannot publish after its last yield", async (ctx)
   await resume();
   expect(publish).not.toHaveBeenCalled();
   expect(scene.getGraph().order).toBe(0);
+});
+// Hold a real Worker at its message boundary. The timing tests above require
+// real replies. Here a manual reply controls exactly where the scene changes.
+function holdJobs(ctx: TestContext) {
+  const jobs: { worker: Worker; nodes: Float32Array }[] = [];
+  const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker,
+    job: ForceJob,
+  ) {
+    jobs.push({ worker: this, nodes: job.nodes });
+  });
+  ctx.onTestFinished(() => post.mockRestore());
+  return async (index: number) => {
+    await expect.poll(() => jobs.length).toBe(index + 1);
+    const { worker, nodes } = jobs[index]!;
+    return {
+      nodes,
+      finish: () => worker.dispatchEvent(new MessageEvent("message", { data: nodes })),
+    };
+  };
+}
+
+test("successive force updates retain the visible graph and its survivor seeds", async (ctx) => {
+  const { scene, show } = await mountGraph(ctx, true);
+  show(true);
+  await expect.poll(() => scene.getNodeDisplayedLabels().size).toBeGreaterThan(0);
+  const visible = scene.getGraph();
+  const seeds = visible.mapNodes((_, { x, y }) => [Math.fround(x), Math.fround(y)]);
+  const job = holdJobs(ctx);
+  show(true);
+  const stale = await job(0);
+  show(true);
+  const latest = await job(1);
+  stale.finish();
+  expect.soft(scene.getGraph()).toBe(visible);
+  expect.soft(visible.order).toBe(500);
+  expect(
+    seeds.findIndex(([x, y], i) => latest.nodes[10 * i] !== x || latest.nodes[10 * i + 1] !== y),
+  ).toBe(-1);
+  latest.finish();
+  await expect.poll(() => scene.getGraph() !== visible).toBe(true);
+  expect(scene.getGraph().order).toBe(500);
+});
+
+test("resizing during layout uses current radii and separation at publication", async (ctx) => {
+  const { host, scene, show } = await mountGraph(ctx, true);
+  const job = holdJobs(ctx);
+  show(true);
+  const { nodes, finish } = await job(0);
+  host.style.width = "320px";
+  finish();
+  await expect.poll(() => scene.getGraph().order).toBe(500);
+  const graph = scene.getGraph();
+  expect(scene.getDimensions()).toEqual({ width: 320, height: 700 });
+  const size = 4 * ((320 - 80) / Math.sqrt(500 * 600));
+  expect(graph.getNodeAttribute("0", "size")).toBe(size);
+  const points = data.nodes.map(({ id }) => ({
+    id: String(id),
+    x: nodes[10 * id]!,
+    y: nodes[10 * id + 1]!,
+    size,
+  }));
+  const links = data.edges.map(({ source, target }) => ({
+    source: String(source),
+    target: String(target),
+  }));
+  expect(graph.mapNodes((id, { x, y, size }) => ({ id, x, y, size }))).toEqual(
+    separateNodes(points, 320, 700, 0.5, links),
+  );
 });
