@@ -3,7 +3,8 @@
  * real processes: a member that forks while it is being stopped leaves a child
  * that only a later scan can find.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,10 @@ import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { until } from "../../../tests/helpers/until.js";
 
 const owned: Bun.Subprocess[] = [];
+let hiding: { mockRestore(): void } | undefined;
 afterEach(async () => {
+  hiding?.mockRestore();
+  hiding = undefined;
   for (const child of owned.splice(0)) {
     for (const { pid } of procChildren(child.pid)) process.kill(pid, "SIGKILL");
     child.kill("SIGKILL");
@@ -82,7 +86,11 @@ test("a broker receipt for a worker that has gone is no confirmation", async () 
 async function forkingWorker(
   script: string,
   size: number,
-  check: (freezer: ReturnType<typeof createWorkerFreezer>, members: () => number[]) => void,
+  check: (
+    freezer: ReturnType<typeof createWorkerFreezer>,
+    members: () => number[],
+    sandbox: number,
+  ) => void,
 ) {
   const brain = mkdtempSync(join(tmpdir(), "odysseus-freezer-"));
   const worker = launchAgentWorker({
@@ -110,7 +118,7 @@ async function forkingWorker(
           }
         });
     await until(() => members().length >= size, "the worker to start forking", 12_000);
-    check(createWorkerFreezer(sandbox), members);
+    check(createWorkerFreezer(sandbox), members, sandbox);
   } finally {
     worker.kill("SIGKILL");
     await worker.exited;
@@ -190,6 +198,95 @@ signal.pause()`,
     },
   );
 }, 30_000);
+
+/**
+ * Refuses to show these processes' namespaces, as the kernel does for a program
+ * whose file the worker may run but not read. No test can own such a file
+ * without privilege, and the sandbox makes every other worker readable.
+ */
+function hideNamespaces(pids: number[]) {
+  const paths = pids.map((pid) => `/proc/${pid}/ns/pid`);
+  const read = fs.readlinkSync;
+  hiding = spyOn(fs, "readlinkSync").mockImplementation(((path: fs.PathLike, options?: never) => {
+    if (paths.includes(String(path)))
+      throw Object.assign(new Error(`EACCES: ${path}`), { code: "EACCES" });
+    return read(path, options);
+  }) as typeof fs.readlinkSync);
+}
+
+const HIDDEN_WORKER = `if os.fork() == 0:
+    os.fork()
+signal.pause()`;
+
+test("a worker process with an unreadable namespace is stopped and resumed with the rest", async () => {
+  await forkingWorker(HIDDEN_WORKER, 3, (freezer, members) => {
+    const all = members();
+    // The child and its own child: the second is known by a hidden parent only.
+    hideNamespaces(all.slice(1));
+    expect(freezer.freeze()).toBe(true);
+    expect(running(all), "HIDDEN_MEMBER_IS_STOPPED_TOO").toEqual([]);
+    freezer.resume();
+    expect(running(all).length, "HIDDEN_MEMBER_IS_RESUMED").toBe(3);
+  });
+});
+
+test("a worker process that hides its namespace after its stop is resumed all the same", async () => {
+  await forkingWorker(HIDDEN_WORKER, 3, (freezer, members) => {
+    const all = members();
+    expect(freezer.freeze()).toBe(true);
+    expect(running(all)).toEqual([]);
+    hideNamespaces(all);
+    expect(freezer.resume()).toBe(true);
+    expect(running(all).length, "NEWLY_HIDDEN_MEMBER_IS_RESUMED").toBe(3);
+  });
+});
+
+test.each(["start time", "namespace"])(
+  "a PID that now has another %s is not signalled",
+  async (changed) => {
+    await forkingWorker(HIDDEN_WORKER, 3, (freezer, members) => {
+      const all = members();
+      const recycled = all.at(-1)!;
+      expect(freezer.freeze()).toBe(true);
+      if (changed === "namespace") {
+        const read = fs.readlinkSync;
+        hiding = spyOn(fs, "readlinkSync").mockImplementation(((
+          path: fs.PathLike,
+          options?: never,
+        ) =>
+          path === `/proc/${recycled}/ns/pid`
+            ? "pid:[1]"
+            : read(path, options)) as typeof fs.readlinkSync);
+      } else {
+        const read = fs.readFileSync;
+        hiding = spyOn(fs, "readFileSync").mockImplementation(((
+          path: fs.PathLike,
+          options?: never,
+        ) => {
+          const text = read(path, options) as unknown as string;
+          if (path !== `/proc/${recycled}/stat`) return text;
+          const at = text.lastIndexOf(")") + 2;
+          const fields = text.slice(at).split(" ");
+          fields[19] = String(Number(fields[19]) + 1);
+          return text.slice(0, at) + fields.join(" ");
+        }) as typeof fs.readFileSync);
+      }
+      expect(freezer.resume()).toBe(true);
+      hiding!.mockRestore();
+      expect(running([recycled]), "ANOTHER_PROCESS_IS_NOT_SIGNALLED").toEqual([]);
+      expect(running(all).length).toBe(2);
+    });
+  },
+);
+
+test("a worker whose own namespace is unreadable is not stopped or confirmed", async () => {
+  await forkingWorker(HIDDEN_WORKER, 3, (_freezer, members, sandbox) => {
+    const all = members();
+    hideNamespaces([sandbox]);
+    expect(createWorkerFreezer(sandbox).freeze(), "UNREADABLE_ROOT_IS_NO_RECEIPT").toBe(false);
+    expect(running(all).length).toBe(3);
+  });
+});
 
 // A process that hands over without a pause can be listed and gone before it is
 // read. Many stops, so that this happens while the rest of the tree has settled.

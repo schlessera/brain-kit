@@ -220,9 +220,12 @@ export function createWorkerFreezer(pid: number) {
     throw error;
   }
   let frozen: Task[] = [];
+  // A process never changes its own PID namespace, but one that runs an unreadable program hides it.
   const current = (entry: Task) => {
     const now = task(entry.pid);
-    return now?.start === entry.start && now.namespace === entry.namespace ? now : undefined;
+    if (now?.start !== entry.start) return undefined;
+    const differs = now.namespace && entry.namespace && now.namespace !== entry.namespace;
+    return differs ? undefined : now;
   };
   const signal = (entry: Task, name: NodeJS.Signals) => {
     if (!current(entry)) return false;
