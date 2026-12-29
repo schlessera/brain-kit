@@ -266,6 +266,8 @@ test("new conflict metadata cannot bypass physical journal admission on a full e
       )
       .run(),
   );
+  // Present but empty, so the startup check of its rows is what finds nothing to do.
+  ledger.ensureCodeReceiptTables();
   const store = setup(db, { dbPath: path, objectsRoot: join(root, "objects"), capBytes: 0 });
   let journal: ReturnType<typeof createTurnJournal> | undefined;
   const brain = join(root, "brain");

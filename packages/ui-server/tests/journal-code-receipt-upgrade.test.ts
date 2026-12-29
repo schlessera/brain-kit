@@ -89,6 +89,19 @@ test("upgrading a near-cap journal preserves writes and admits receipt tables on
     await expect(
       journal.withCodeEvidence("ithaca", "missing", "workspaces/argo", async () => {}),
     ).rejects.toThrow("checkout receipt unavailable");
+    // A completed turn passes the turn check, so only the absent table refuses it.
+    accounting.write(() =>
+      db
+        .query(
+          "INSERT INTO turn_journal_turns(turn_id,session_id,actor,profile,started_at,ended_at,state) VALUES ('ended','ithaca','interactive','governed',0,1,'complete')",
+        )
+        .run(),
+    );
+    expect(journal.summary("ended").state).toBe("complete");
+    await expect(
+      journal.withCodeEvidence("ithaca", "ended", "workspaces/argo", async () => {}),
+      "ABSENT_RECEIPT_TABLES_REFUSE_A_COMPLETED_TURN",
+    ).rejects.toThrow("checkout receipt unavailable");
     accounting.write(() => db.query("DELETE FROM turn_journal_reservations WHERE id=?").run(id));
     const checkout = join(brain, "workspaces/argo");
     mkdirSync(checkout, { recursive: true });
