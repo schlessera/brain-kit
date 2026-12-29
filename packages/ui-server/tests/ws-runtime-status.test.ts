@@ -20,6 +20,7 @@ import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
+import { hostBrain } from "./helpers/host-brain";
 
 describe("the runtime status over the ws path", () => {
   test("a turn's runtime report and auth failure are kept for /api/status, on that turn's run", async () => {
@@ -55,6 +56,7 @@ describe("the runtime status over the ws path", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability: createRecordingObservability(),

@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { MARKERS } from "./fixtures/autonomous-containment-markers";
+import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const TIMEOUT = 180_000;
@@ -51,15 +52,7 @@ async function probe(adapter: "claude" | "pi", scenario: string): Promise<any> {
       );
       const child = Bun.spawn(
         [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
+          ...offlineClaudeSandbox(root),
           process.execPath,
           "--preload",
           join(ROOT, "scripts/test-network-child-preload.ts"),

@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { MARKERS } from "./fixtures/autonomous-containment-markers";
+import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const POLICY = "---\ntype: policy\n---\nAthena alone reviews the crew policy.\n";
@@ -26,15 +27,7 @@ async function probe(adapter: string, scenario: string): Promise<any> {
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...offlineClaudeSandbox(root),
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),

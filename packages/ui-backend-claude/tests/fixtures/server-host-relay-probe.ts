@@ -10,6 +10,7 @@ import { isSessionTitleRequest, nativeModelReply } from "../helpers/native-model
 import { startEgressProxy, prepareNativeWorkerStartupView } from "@schlessera/brain-host-runtime/internal";
 import { createNativeBrainManagerClient } from "../../../host-runtime/src/server/native-brain-manager-client.js";
 import { Database } from "bun:sqlite";
+import { TEST_MANAGED_SETTINGS } from "../../../../scripts/claude-launch.ts";
 
 
 const root = mkdtempSync(join(tmpdir(), "odysseus-server-inference-"));
@@ -62,6 +63,7 @@ if (mode === "server-custom-project-same" || mode === "server-custom-project-oth
 if (mode === "server-custom-other-port") process.env.BRAIN_UI_CLAUDE_OAUTH_ORIGINS = "https://gateway.ithaca.invalid:8443";
 if (mode === "managed-custom") {
   mkdirSync("/etc/claude-code");
+  writeFileSync(`/etc/claude-code/${TEST_MANAGED_SETTINGS}`, "");
   writeFileSync("/etc/claude-code/managed-settings.json", JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://ithaca.invalid" } }));
 }
 if (mode === "api-key-project-credential") {

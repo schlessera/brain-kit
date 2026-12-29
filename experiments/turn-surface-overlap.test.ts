@@ -1,10 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { captureSurface, type CapturedRequest } from "../scripts/measure/capture-turn-surface";
 import type { SurfaceDecision } from "../scripts/measure/turn-surface-overlap";
 import { observedSkills } from "../scripts/measure/turn-surface-skills";
 import { deferredToolNames } from "../scripts/measure/turn-surface-token-groups";
 import { STABLE_BRIDGE_ROSTER } from "../scripts/measure/turn-surface-fixture";
 import { inlineReads, deferredCore } from "./turn-surface-inventory";
+import { offlineClaudeSuite } from "../tests/helpers/offline-claude-suite";
+
+// These tests start the installed Claude Code CLI in this process (#6509).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 const completeBridgeNames = STABLE_BRIDGE_ROSTER.map((name) => `mcp__brain-ui__${name}`);
 const eagerMcp = (request: CapturedRequest) =>

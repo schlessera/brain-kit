@@ -55,6 +55,7 @@ import { createInboxResolver } from "../src/inbox/resolve.js";
 import { registerInboxWrites } from "../src/inbox/write-runtime.js";
 import { holdSiblingEvidence } from "./helpers/pending-sibling-evidence.js";
 import { testAuthorization } from "./helpers/principal.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const { createFixtureHostBoundary } = installNativeHostFixtures();
 
@@ -286,6 +287,7 @@ test("a note card whose owner's last client leaves before it is shown is withdra
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => true,

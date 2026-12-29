@@ -74,6 +74,7 @@ export async function safetyHistoryFixture(
     },
   });
   const host = new WsHost({
+    brainPath: root,
     registry: createStaticBackendRegistry([backend]),
     catalog: createSessionCatalog(() => db),
     safetyHistory: history,

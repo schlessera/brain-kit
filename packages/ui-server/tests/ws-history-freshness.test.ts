@@ -12,6 +12,7 @@ import { handleClientMessage } from "../src/ws/dispatch";
 import { WsHost } from "../src/ws/host";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
+import { hostBrain } from "./helpers/host-brain";
 
 const SESSION = "sirens";
 const original: SessionHistoryMessage[] = [
@@ -95,6 +96,7 @@ function world() {
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: {
       getStoredProviderId: () => null,
