@@ -13,6 +13,7 @@ const runtimeTestBuilds: Readonly<Record<string, readonly string[]>> = Object.fr
     "auth-expiry",
     "chat-focus",
     "connection-continuity",
+    "connection-diagnostics",
     "deferred-question",
     "dictation-selection",
     "draft",

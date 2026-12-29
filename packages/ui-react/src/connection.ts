@@ -14,6 +14,7 @@ import {
   handleSocketClose,
   registerAuthLifecycle,
 } from "./ws-client/account.js";
+import { connectionLogOf, observeConnection } from "./ws-client/connection-log.js";
 import { createDeltaBuffer } from "./ws-client/delta-buffer.js";
 import { createFollowUpPlacement } from "./ws-client/follow-ups.js";
 import { createHistoryPages } from "./ws-client/history-pages.js";
@@ -49,6 +50,8 @@ export function createWebSocketClient(root: BrainUiServices) {
 
   const turnClock = createTurnClock(send);
   const unbindTurnClock = bindTurnClock(root.stores, turnClock);
+  const log = connectionLogOf(root);
+  const stopObserving = observeConnection(root);
 
   const lease = createSocketLease({
     url: () => root.wsUrl(),
@@ -57,6 +60,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     active: isActive,
     noteSocketCreated: () => root.stores.connection.getState().noteSocketCreated(),
     onMessage: (message) => {
+      log.alive("message");
       const bound = verifiedLogin(root);
       if (
         bound &&
@@ -82,8 +86,15 @@ export function createWebSocketClient(root: BrainUiServices) {
       )
         root.stores.connection.setState({ awaitingFirstFrame: false });
     },
-    onStatusChange: (status) => handleStatusChange(status),
-    onClose: (close) => handleSocketClose(root, close, services.trackers),
+    onStatusChange: (status) => {
+      log.transport(status);
+      handleStatusChange(status);
+    },
+    onClose: (close) => {
+      log.closed(close);
+      handleSocketClose(root, close, services.trackers);
+    },
+    onPong: () => log.alive("pong"),
     onProtocolError: (err) => {
       root.stores.connection
         .getState()
@@ -254,6 +265,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   function disconnect(): void {
     restoration.socketClosed();
     lease.close();
+    log.ended();
     handleStatusChange("disconnected");
     root.stores.activity.getState().setSupported(false);
     root.stores.activity.getState().resetSubscriptions();
@@ -324,6 +336,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       retries.clearTimers();
       followUps.edits.dispose();
       disconnect();
+      stopObserving();
       services.dispose();
       healing.dispose();
       restoration.dispose();

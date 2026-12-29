@@ -1,0 +1,362 @@
+/**
+ * The connection evidence of #577 in real Chrome against the real host: the
+ * mounted app, its own socket client and its own probe. Faults are real: the
+ * host refuses the upgrade, cuts the socket without a close frame, withholds
+ * its pongs, or stops listening, and Chrome goes offline. Hiding and freezing
+ * the page go through the document's own events.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { statSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+import {
+  createRecordingObservability,
+  createStaticBackendRegistry,
+} from "@schlessera/brain-ui-server";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import { watchdogMs } from "../../../scripts/test-deadlines.ts";
+import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
+import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
+import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
+import type { ConnectionLogSnapshot } from "../src/stores/connection-log.js";
+import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
+import { runtimePackageBuild } from "./fixtures/runtime-package-build";
+
+const executablePath = [
+  process.env.PUPPETEER_EXECUTABLE_PATH,
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
+if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
+  throw new Error("Connection-diagnostics runtime proof requires real Chrome");
+if (!executablePath)
+  console.warn(
+    "SKIPPING connection-diagnostics runtime proof: no Chrome; connection evidence is unverified locally.",
+  );
+
+const repo = resolve(import.meta.dir, "../../..");
+const hook = runtimeHookPhases("connection-diagnostics-runtime");
+const SESSION = "odysseus-voyage";
+const LETTER = "Penelope still weaves by day at Ithaca.";
+type App = Awaited<ReturnType<typeof createApp>>;
+type HostSocket = Bun.ServerWebSocket<
+  App["websocket"] extends Bun.WebSocketHandler<infer Data> ? Data : never
+>;
+let browser: Browser | undefined;
+let app: App | undefined;
+let server: Bun.Server<HostSocket["data"]> | undefined;
+let scratch: string | undefined;
+let origin = "";
+let port = 0;
+const sockets = new Set<HostSocket>();
+/** What the host does wrong right now. */
+const fault = { refuse: false, silent: false };
+
+function listen() {
+  const { websocket: handlers, fetch } = app!;
+  server = Bun.serve<HostSocket["data"]>({
+    hostname: "127.0.0.1",
+    port,
+    fetch: (request, server) =>
+      fault.refuse && request.headers.get("upgrade")
+        ? new Response("The harbour is closed", { status: 503 })
+        : fetch(request, server),
+    websocket: {
+      ...handlers,
+      open(ws) {
+        sockets.add(ws);
+        return handlers.open?.(ws);
+      },
+      message(ws, raw) {
+        if (fault.silent && JSON.parse(String(raw)).type === "ping") return;
+        return handlers.message(ws, raw as string);
+      },
+      close(ws, code, reason) {
+        sockets.delete(ws);
+        return handlers.close?.(ws, code, reason);
+      },
+    },
+  });
+  port = server.port!;
+  origin = `http://127.0.0.1:${port}`;
+}
+
+beforeAll(async () => {
+  if (!executablePath) return;
+  const [out, err, code] = await runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook);
+  if (code !== 0) throw new Error(`Diagnostics fixture build failed (${code}): ${out}\n${err}`);
+  scratch = await mkdtemp(resolve(tmpdir(), "odysseus-diagnostics-"));
+  const brain = resolve(scratch, "brain");
+  await hook.phase("fixture-brain", () => createFixtureBrain(repo, brain));
+  const assets = resolve(scratch, "client");
+  await mkdir(assets);
+  const bundle = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      'const result = await Bun.build({entrypoints:[process.argv[1]],target:"browser",outdir:process.argv[2],naming:{entry:"client.js",chunk:"[name]-[hash].js"},splitting:true}); if(!result.success){console.error(result.logs);process.exit(1);}',
+      resolve(import.meta.dir, "fixtures/connection-diagnostics-client.tsx"),
+      assets,
+    ],
+    { cwd: repo, stdout: "pipe", stderr: "pipe" },
+  );
+  const [bundleOut, bundleErr, bundleCode] = await hook.child("client-build", bundle);
+  if (bundleCode !== 0)
+    throw new Error(`Diagnostics client build failed (${bundleCode}): ${bundleOut}\n${bundleErr}`);
+  await writeFile(
+    resolve(assets, "index.html"),
+    '<!doctype html><html data-theme="dark"><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
+  );
+  for (const [file, pkg] of [
+    ["kit.css", "ui-kit"],
+    ["app.css", "ui-react"],
+  ])
+    await writeFile(
+      resolve(assets, file!),
+      await readFile(resolve(repo, `packages/${pkg}/dist/styles.css`)),
+    );
+  const backend: AgentBackend = {
+    id: "diagnostics-scripted",
+    capabilities: {
+      resume: true,
+      permissions: false,
+      thinking: false,
+      attachments: false,
+      askUser: false,
+      costReporting: false,
+      concurrentSessions: true,
+      followUp: false,
+    },
+    listProfiles: () => [{ id: "diagnostics-scripted", label: "Local fixture" }],
+    listSessions: async () => [
+      {
+        id: SESSION,
+        title: "The voyage home",
+        createdAt: Date.parse("2026-07-12T08:00:00Z"),
+        lastActiveAt: Date.parse("2026-07-12T09:00:00Z"),
+        totalCostUsd: 0,
+        numTurns: 1,
+      },
+    ],
+    getHistory: async () => [
+      { role: "user", content: "What news from home?", toolCalls: [] },
+      { role: "assistant", content: LETTER, toolCalls: [] },
+    ],
+    startTurn: async () => {
+      throw new Error("This fixture runs no turn");
+    },
+  };
+  app = await hook.phase("host-start", () =>
+    createApp({
+      config: testServerConfig({ brain, db: resolve(scratch!, "ui.db") }),
+      staticRoot: assets,
+      registry: createStaticBackendRegistry([backend], backend.id),
+      observability: createRecordingObservability(),
+    }),
+  );
+  listen();
+  browser = await hook.phase("chrome-launch", () =>
+    launchTestBrowser(chromium, {
+      executablePath,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      timeout: 120_000,
+    }),
+  );
+}, 240_000);
+
+afterAll(() =>
+  hook.phase("cleanup", async () => {
+    await browser?.close();
+    server?.stop(true);
+    await app?.close();
+    if (scratch) await rm(scratch, { recursive: true, force: true });
+  }),
+);
+
+type Seen = ConnectionLogSnapshot["events"][number];
+type Probe = {
+  log(): ConnectionLogSnapshot;
+  clear(): void;
+  dispose(): void;
+  hide(hidden: boolean): void;
+  freeze(frozen: boolean): void;
+};
+const probe = <T>(page: Page, fn: (p: Probe) => T) =>
+  page.evaluate(`(${fn.toString()})(window.__diagnostics)`) as Promise<T>;
+const log = (page: Page) => probe(page, (p) => p.log());
+
+/** Wait until the newest matching event after `seq` exists, and return it. */
+async function event(page: Page, type: Seen["type"], after = 0): Promise<Seen> {
+  const found = await page.waitForFunction(
+    ({ type, after }) =>
+      (window as unknown as { __diagnostics: Probe }).__diagnostics
+        .log()
+        .events.find((event) => event.type === type && event.seq > after),
+    { type, after },
+  );
+  return (await found.jsonValue()) as Seen;
+}
+const last = async (page: Page) => (await log(page)).events.at(-1)?.seq ?? 0;
+
+/** The app with an open socket and an answered probe, in a page of its own. */
+async function withPage(run: (page: Page) => Promise<void>, options = {}) {
+  const context = await browser!.newContext(options);
+  try {
+    await context.route("**/*", (route) =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+    );
+    const page = await context.newPage();
+    page.setDefaultTimeout(watchdogMs(20_000));
+    await context.setOffline(false);
+    expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    await page.goto(origin);
+    await page.waitForFunction("window.__diagnostics");
+    await event(page, "open");
+    await event(page, "host");
+    await run(page);
+  } finally {
+    fault.refuse = fault.silent = false;
+    await context.close();
+  }
+}
+/** Cut every socket the host holds, without a close frame. */
+const cut = () => {
+  for (const socket of [...sockets]) socket.terminate();
+};
+describe.skipIf(!executablePath)("connection evidence in the mounted app", () => {
+  test("a cut socket, refused upgrades and the next open stay separate events, apart from the answering probe", () =>
+    withPage(async (page) => {
+      const from = await last(page);
+      fault.refuse = true;
+      cut();
+      const closed = await event(page, "closed", from);
+      expect(closed).toMatchObject({ code: 1006 });
+      expect(closed).not.toHaveProperty("unseen");
+      const first = await event(page, "failed", closed.seq);
+      const second = await event(page, "failed", first.seq);
+      expect([first, second]).toMatchObject([{ code: 1006 }, { code: 1006 }]);
+      expect(await log(page)).toMatchObject({
+        host: { status: "connected" },
+        live: { transport: expect.stringMatching(/closed|connecting/), down: true },
+      });
+      fault.refuse = false;
+      await event(page, "open", second.seq);
+      expect((await log(page)).events.filter((e) => e.type === "closed")).toHaveLength(1);
+      expect((await log(page)).live.failures).toBe(0);
+    }));
+
+  test("Chrome's network hint is its own event and says nothing about the socket", () =>
+    withPage(async (page) => {
+      const from = await last(page);
+      await page.context().setOffline(true);
+      const offline = await event(page, "network", from);
+      expect(offline).toMatchObject({ online: false });
+      await page.context().setOffline(false);
+      expect(await event(page, "network", offline.seq)).toMatchObject({ online: true });
+    }));
+
+  for (const background of ["hidden", "frozen"] as const) {
+    const away = async (page: Page) => {
+      if (background === "frozen") {
+        await probe(page, (p) => p.freeze(true));
+        return () => probe(page, (p) => p.freeze(false));
+      }
+      await probe(page, (p) => p.hide(true));
+      return () => probe(page, (p) => p.hide(false));
+    };
+    const change = background === "hidden" ? "visibility" : "lifecycle";
+
+    test(`${background}: a socket that proves nothing after the return has no known loss time`, () =>
+      withPage(async (page) => {
+        const from = await last(page);
+        fault.silent = true;
+        const back = await away(page);
+        await back();
+        const left = await event(page, change, from);
+        const returned = await event(page, change, left.seq);
+        // The client gives the socket up only once its probe goes unanswered,
+        // seconds after the return: no fixed window would call that unseen.
+        const closed = await event(page, "closed", returned.seq);
+        expect(closed).toMatchObject({
+          code: 4000,
+          unseen: { from: left.at, resumedAt: returned.at },
+        });
+        expect((await log(page)).events.filter((e) => e.type === "alive")).toEqual([]);
+      }));
+
+    test(`${background}: a pong after the return makes a later loss a known time`, () =>
+      withPage(async (page) => {
+        const from = await last(page);
+        const back = await away(page);
+        await back();
+        const alive = await event(page, "alive", from);
+        expect(alive).toMatchObject({ via: expect.stringMatching(/pong|message/) });
+        cut();
+        const closed = await event(page, "closed", alive.seq);
+        expect(closed).toMatchObject({ code: 1006 });
+        expect(closed).not.toHaveProperty("unseen");
+      }));
+  }
+
+  test("a host restart shows the probe and the socket failing and returning, each on its own", () =>
+    withPage(async (page) => {
+      const from = await last(page);
+      server!.stop(true);
+      try {
+        const closed = await event(page, "closed", from);
+        await event(page, "failed", closed.seq);
+        // The probe asks on its own cadence; a return to the page asks now.
+        await probe(page, (p) => p.hide(true));
+        await probe(page, (p) => p.hide(false));
+        expect(await event(page, "host", from)).toMatchObject({ status: "unreachable" });
+      } finally {
+        listen();
+      }
+      await event(page, "open", from);
+      await page.waitForFunction(
+        () =>
+          (window as unknown as { __diagnostics: Probe }).__diagnostics.log().host?.status ===
+          "connected",
+      );
+    }));
+
+  test("the log stays in memory: nothing stored or requested, gone on reload, silent after dispose", () =>
+    withPage(async (page) => {
+      const before = await log(page);
+      expect(before.events.length).toBeGreaterThan(0);
+      const stored = await page.evaluate(() =>
+        JSON.stringify({ ...localStorage, ...sessionStorage }),
+      );
+      expect(stored).not.toContain('"mono"');
+      const requests: string[] = [];
+      page.on("request", (request) => requests.push(request.url()));
+      const cleared = await probe(page, (p) => {
+        p.clear();
+        return p.log();
+      });
+      expect(cleared).toMatchObject({ events: [], cleared: true, live: { transport: "open" } });
+      expect(requests).toEqual([]);
+      await page.reload();
+      await page.waitForFunction("window.__diagnostics");
+      const opened = await event(page, "open");
+      const reloaded = await log(page);
+      expect(reloaded.cleared).toBe(false);
+      expect(reloaded.since.at).toBeGreaterThan(before.since.at);
+      expect(reloaded.events.filter((e) => e.type === "open")).toHaveLength(1);
+      expect(opened.seq).toBeLessThanOrEqual(reloaded.events.length);
+      const after = await probe(page, (p) => {
+        p.dispose();
+        const seq = p.log().events.at(-1)!.seq;
+        p.hide(true);
+        window.dispatchEvent(new Event("offline"));
+        return [seq, p.log().events.at(-1)!.seq];
+      });
+      expect(after[1]).toBe(after[0]!);
+    }));
+});

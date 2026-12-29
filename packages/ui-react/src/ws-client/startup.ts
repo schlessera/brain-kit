@@ -1,6 +1,7 @@
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainUiServices } from "../root.js";
 import type { BrainApi } from "../lib/api-client.js";
+import { connectionLogOf } from "./connection-log.js";
 
 // At most one upgrade and one catalogue per root. No SDK, liveness probes,
 // retries or application callbacks until the gate admits a lease.
@@ -259,6 +260,9 @@ function prepare(root: BrainUiServices) {
     if (open && event.code === 1008 && current()) {
       const connection = root.stores.connection.getState();
       connection.recordWsClose(true, event.code);
+      const log = connectionLogOf(root);
+      log.transport("connected");
+      log.closed({ code: event.code, opened: true });
       void root.authLock.expire(event.reason);
       // A cold page has no work to snapshot or lock. Invalidate the held
       // probe explicitly so it cannot make this revoked login active.
