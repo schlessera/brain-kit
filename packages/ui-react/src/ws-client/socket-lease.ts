@@ -8,6 +8,7 @@ import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/prot
 
 interface SocketLeaseOptions {
   url: () => string;
+  initialSocket?: () => Promise<BrainUiClientOptions["socketFactory"]> | undefined;
   disposed: () => boolean;
   /** The account is unlocked: only then may a frame reach the page. */
   active: () => boolean;
@@ -36,17 +37,19 @@ interface SocketLeaseOptions {
 export function createSocketLease(options: SocketLeaseOptions) {
   let generation = 0;
   let owners = 0;
+  let awaitingStartup = false;
   let socket: BrainUiClient | null = null;
   let removeListeners: (() => void) | undefined;
   const createClient =
     options.createClient ?? ((clientOptions) => new BrainUiClient(clientOptions));
 
-  function open(): void {
+  function open(socketFactory?: BrainUiClientOptions["socketFactory"]): void {
     const connectedGeneration = ++generation;
     const current = () => !options.disposed() && connectedGeneration === generation;
     options.noteSocketCreated();
     const client = createClient({
       url: options.url(),
+      socketFactory,
       handlers: {
         onAny: (message) => {
           if (current() && options.active()) options.onMessage(message);
@@ -118,7 +121,19 @@ export function createSocketLease(options: SocketLeaseOptions) {
   function acquire(onLastRelease: () => void): () => void {
     if (options.disposed()) throw new Error("Cannot connect a disposed UI root");
     owners++;
-    if (!socket) open();
+    if (!awaitingStartup && !socket) {
+      const first = options.initialSocket?.();
+      if (!first) open();
+      else {
+        awaitingStartup = true;
+        const waiting = ++generation;
+        void first.then((factory) => {
+          if (waiting !== generation) return;
+          awaitingStartup = false;
+          if (owners > 0 && !options.disposed() && options.active()) open(factory);
+        });
+      }
+    }
     let released = false;
     return () => {
       if (released) return;
@@ -130,6 +145,7 @@ export function createSocketLease(options: SocketLeaseOptions) {
   /** Close the current socket; its callbacks stop reaching the page at once. */
   function close(): void {
     generation++;
+    awaitingStartup = false;
     removeListeners?.();
     removeListeners = undefined;
     const client = socket;

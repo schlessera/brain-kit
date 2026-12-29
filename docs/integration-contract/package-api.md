@@ -2616,6 +2616,11 @@ Module configuration reads use this view while content reads use the data
 root. Jobs scoring reads both `settings/jobs.json` and relative criteria
 Markdown from this frozen view. This addition ships in a minor.
 
+Module commands can call the optional `CommandContext.geoConfig()` to
+resolve the canonical `GeoConfig` on demand. Core supplies this method and
+applies the same defaults and cache path checks as `brain geo`. An unconfigured
+brain has no enabled geocoder.
+
 <a id="module-state-area"></a>
 
 **Additive module state area (0.45.0, #3380).** `CommandContext` gains an
@@ -3322,6 +3327,11 @@ pin the address and documents its remaining window in the package README. A
 supplied `robots` cache must carry the same policy, or the constructor
 throws a `TypeError`.
 
+A name that cannot be resolved is refused with the same `NonPublicAddressError`.
+Its `cause` is then the resolver's error (additive, #1103; ships in a minor). An
+address that was found and refused leaves `cause` unset. The class constructor
+takes optional `ErrorOptions` for this.
+
 `RobotsCacheOptions` gains `userAgent`, `maxBytes` (default 1 MiB),
 `maxRedirects` (default 5), `addressPolicy` and `lookup`, and `RobotsCache`
 exposes a readonly `addressPolicy`. The network robots.txt fetch now sends
@@ -3333,6 +3343,28 @@ into the cache they construct. Every HTTP redirect to a URL with embedded
 credentials is now refused. All of this is additive and ships in a minor.
 Browser navigation had no address policy until
 [#5252](#browser-session-address-policy-5252).
+
+`FetchOptions.followRedirects` defaults to true. With false, `ScrapeClient.get`
+returns the redirect response without contacting its target. The text, page
+and JSON helpers report that response as a non-success status.
+
+The rules from `await cache.forUrl(url)` expose
+`contentSignals?.(url, userAgent)`. The method is optional on `RobotsRules`
+so existing implementations remain valid. Its `ContentSignals` map records
+`search`, `ai-input`, `ai-train` and other declared names with `"yes"` or
+`"no"` values. Names and values are lowercased. Malformed pairs are ignored,
+and a line without a valid pair does not establish a group.
+The named product group takes precedence over `*`. Matching path-specific
+and general declarations in that group combine, with `no` winning conflicts.
+No applicable signals, unavailable rules or a different origin yield an empty
+map. Check `loaded` separately. The lookup is informational and never changes
+`isAllowed`, pacing or request policy.
+
+The optional `RobotsRules.recognized` is true when a loaded body is plain text
+with at least one user-agent group and directive. An HTML error page or other
+unrecognizable HTTP 200 body gives false, as do unavailable rules. It is also
+informational. `isAllowed` keeps permitting what no rule disallows, so a caller
+that must verify a policy before a request checks `recognized` itself.
 
 <a id="robots-txt-cache-lifetime-additive-0450-4813"></a>
 
@@ -3388,6 +3420,19 @@ and names the timeout in place of the body). A body timeout is not retried.
 `get` still returns its `Response` with an unread body that has no deadline.
 `FetchOptions.timeoutMs` gains documentation for both. A behaviour correction;
 ships in a patch.
+
+<a id="scrape-broken-error-body-1103"></a>
+
+## Status of a response whose body breaks off (#1103)
+
+`ScrapeClient.getJson`, `getPage` and `getText` now reject with the `HTTP N`
+error for every non-2xx response whose body cannot be read. Before, a
+connection reset or a decoding failure in that body replaced the status with
+the transport error. The message names the read failure in place of the body and
+the error keeps it as `cause`, for an oversized or late body too. A 2xx response
+whose body breaks off still rejects with the transport error. A request sent
+through `FetchOptions.proxy` is unchanged: curl reports no status for a transfer
+that fails. A behaviour correction; ships in a patch.
 
 <a id="browser-session-address-policy-5252"></a>
 
@@ -3706,7 +3751,7 @@ and the types `ComputeToolCall`, `ComputeToolResult`, `ComputeToolRefusalCode`,
 input and returns `{ text, isError }`, and `BackendBridge.compute?(call)`,
 through which a backend hands the host only the tool, its parsed input and the
 model's call id. `/protocol` gains `ACTIVITY_COMPUTE_CAPABILITY`, and
-`ActivitySpanOrigin` gains `compute`; the shipped `BrainWsClient` declares the
+`ActivitySpanOrigin` gains `compute`; the shipped `BrainUiClient` declares the
 capability. `JournalOutwardAction.action` gains `compute_run`. `/internal`
 gains `hostComputeCredential(name)`, the env chokepoint for a bound compute
 credential. Pi's internal `TOOL_RISK` classifies `brain_compute_run` and
@@ -3728,6 +3773,21 @@ drive, so nothing is allocated. `@schlessera/brain-ui-server`
 gains the server settings `BRAIN_UI_COMPUTE_KEYS` and
 `BRAIN_UI_COMPUTE_STATE_DIR`, and `ServerConfig.compute`. The tools are
 specified in the [MCP contract](mcp.md#external-compute-bridge-tools-additive-0450-3108).
+
+**Hosted compute settlement (additive, #3347).** The UI SDK adds optional
+`SystemStatus.computeRecovery` for the
+[host owner's recovery diagnostics](http.md#hosted-compute-abandonment).
+Its `firstCause.errorCode` is optional in the type because a host older than
+this field sends none.
+Core and the server use `hostedCleanup` from
+`@schlessera/brain-common/internal/compute-cleanup` to verify the same
+sandbox release evidence even when the host loads an earlier core peer.
+This helper is internal to the lockstep packages.
+
+**Hosted compute budget coverage (additive, #3349).** The UI SDK exports
+`BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
+`BrainUiClient` declares it. `TurnBudgetCoverage` and receipt validation accept
+the three additional [coverage statements](wire.md#completed-inference-usage-and-budgets-additive-1669).
 
 ### Boat compute provider (additive, #3106)
 

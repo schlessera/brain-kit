@@ -1126,3 +1126,19 @@ describe("a Google read card's resolution marked withheld (#5604 item 9)", () =>
       ).toEqual({ ok: true, message: granted });
   });
 });
+
+test("usage preserves all seven budget coverage literals through frame validation", () => {
+  const usage = SAMPLES.find((f) => f.type === "usage")!;
+  for (const coverage of [
+    "Built-in inference only; provider and tool spend is not metered",
+    "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered",
+    "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
+  ]) {
+    const frame = { ...usage, budget: { ...usage.budget, coverage } };
+    expect(parse(frame)).toMatchObject({ ok: true, message: frame });
+  }
+});

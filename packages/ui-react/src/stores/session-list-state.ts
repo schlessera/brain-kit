@@ -1,3 +1,4 @@
+import { verifiedSessions } from "../ws-client/startup.js";
 import { createStore } from "zustand/vanilla";
 import type { BrainApi } from "../lib/api-client.js";
 import type { StoreEnvironment } from "./store-environment.js";
@@ -44,23 +45,24 @@ export function createSessionListStore(
   let inFlight: Promise<void> | null = null;
   let followUp: Promise<void> | null = null;
   return createStore<SessionListState>((set) => {
-    async function chain() {
+    async function chain(guard: ReturnType<typeof verifiedSessions>) {
       const mine = ++latest;
       set({ loading: true });
       try {
-        const data = await env.api.sessions();
+        const sessions = guard?.read ?? env.api.sessions.bind(env.api);
+        const data = await sessions();
         // Merged by id: each row's id is its React key, so a page that
         // repeats a conversation must not draw it twice.
         const retained = new Map((data.retainedConversations ?? []).map((h) => [h.id, h]));
         let cursor = data.retainedAfter;
         while (cursor && mine === latest) {
-          const next = await env.api.sessions(cursor);
+          const next = await sessions(cursor);
           for (const h of next.retainedConversations ?? [])
             if (!retained.has(h.id)) retained.set(h.id, h);
           if (next.retainedAfter === cursor) throw new Error("Repeated history cursor");
           cursor = next.retainedAfter;
         }
-        if (mine !== latest) return;
+        if (mine !== latest || (guard && !guard.current())) return;
         onList?.(data.sessions);
         set({
           sessions: [
@@ -87,8 +89,8 @@ export function createSessionListStore(
         if (mine === latest && !followUp) set({ loading: false });
       }
     }
-    function start(): Promise<void> {
-      const running: Promise<void> = chain().finally(() => {
+    function start(guard: ReturnType<typeof verifiedSessions>): Promise<void> {
+      const running: Promise<void> = chain(guard).finally(() => {
         // A marked follow-up keeps the chain counted as in flight until it
         // starts, so a call made in between joins it instead of starting a
         // chain beside it.
@@ -103,10 +105,12 @@ export function createSessionListStore(
       loaded: false,
       warning: null,
       refresh() {
-        if (!inFlight) return start();
-        followUp ??= inFlight.then(() => {
+        if (followUp) return followUp;
+        const guard = verifiedSessions(env.api);
+        if (!inFlight) return start(guard);
+        followUp = inFlight.then(() => {
           followUp = null;
-          return start();
+          return start(guard);
         });
         return followUp;
       },

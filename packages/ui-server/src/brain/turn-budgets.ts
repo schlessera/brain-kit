@@ -9,6 +9,15 @@ import type { ProviderRelayReceipt } from "@schlessera/brain-host-runtime/intern
 import type { BudgetObservation, TurnBudgetReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { procedureCaller, trackedCaller, type SqliteWriter } from "../db/write-worker.js";
 import type { ApifyInferenceSpend } from "@schlessera/brain-apify/internal";
+import { hasComputeActivity, requireSettledReservation } from "./compute-host-writes.js";
+import {
+  computeCoverage,
+  legacyBudget,
+  TURN_BUDGET_COVERAGE,
+  TURN_BUDGET_APIFY_COVERAGE,
+  TURN_BUDGET_APIFY_UNAVAILABLE_COVERAGE,
+} from "./budget-coverage.js";
+
 export class BudgetUnavailable extends Error {
   constructor() {
     super(
@@ -58,20 +67,11 @@ const tokensOf = (usage: TurnUsage): number | null => {
   if (!Number.isSafeInteger(sum)) throw new Error("Completed inference token total overflow");
   return sum;
 };
-/**
- * What a budget receipt covers: the agent's own inference and the CLI's
- * relayed providers (#1673). Hosted external compute reservations (#3108)
- * count in the same scopes; the text is a closed enum on the wire, so it is
- * left unchanged rather than refused by older clients (see the compute ADR).
- */
-export const TURN_BUDGET_COVERAGE =
-  "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered" as const;
-/** With an Apify ledger wired and read: its admitted liability counts too (#3307). */
-export const TURN_BUDGET_APIFY_COVERAGE =
-  "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered" as const;
-/** With an Apify ledger wired but unreadable: its spend is unknown, never zero, and not counted. */
-export const TURN_BUDGET_APIFY_UNAVAILABLE_COVERAGE =
-  "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered" as const;
+export {
+  TURN_BUDGET_COVERAGE,
+  TURN_BUDGET_APIFY_COVERAGE,
+  TURN_BUDGET_APIFY_UNAVAILABLE_COVERAGE,
+} from "./budget-coverage.js";
 
 /** Admitted Apify liability in the global budget scopes, USD: this turn, its session and this brain's UTC day. */
 export interface ApifyBudgetLiability {
@@ -302,13 +302,18 @@ export function budgetLedger(db: Database) {
     COALESCE(SUM(CASE WHEN cost_usd IS NULL AND tokens IS NOT NULL THEN 1 ELSE 0 END), 0) AS unpriced_measured
     FROM provider_relay_usage WHERE ${where}`)
       .get(value) as ProviderTotals;
-  /** Hosted compute jobs in one scope (#3108); see `ComputeTotals`. */
+  // Scope and price come from admission and its verified settlement. A
+  // damaged reservation must never move or discount that job. Include a
+  // surviving reservation on its own only if there is no corresponding charge.
   const computeTotals = (where: string, value: string | number): ComputeTotals =>
     db
-      .query(`SELECT COUNT(*) AS jobs,
-    COALESCE(SUM(amount), 0) AS cost, COUNT(amount) AS priced FROM (SELECT CASE WHEN status = 'active' THEN reserved_usd
-      ELSE COALESCE(actual_usd, reserved_usd) END AS amount FROM compute_budget_reservations WHERE ${where})`)
-      .get(value) as ComputeTotals;
+      .query(`SELECT COUNT(*) AS jobs, COALESCE(SUM(amount), 0) AS cost, COUNT(amount) AS priced FROM (
+        SELECT COALESCE(actual_usd, reserved_usd) AS amount FROM compute_budget_charges WHERE ${where}
+        UNION ALL
+        SELECT CASE WHEN status = 'active' THEN reserved_usd ELSE COALESCE(actual_usd, reserved_usd) END
+        FROM compute_budget_reservations r WHERE ${where}
+        AND NOT EXISTS (SELECT 1 FROM compute_budget_charges WHERE job_id = r.job_id))`)
+      .get(value, value) as ComputeTotals;
   const saved = (id: string): TurnBudgetReceipt => {
     const row = db.query("SELECT receipt FROM turn_budget_usage WHERE turn_id = ?").get(id) as {
       receipt: string | null;
@@ -329,6 +334,7 @@ export function budgetLedger(db: Database) {
     };
     const all = rows(id, ownRow.session_id, day),
       own = all.find((row) => row.turn_id === id)!;
+    let hasCompute = false;
     const scopes = (["turn", "session", "day"] as const).map((scope) => {
       const selected =
         scope === "turn"
@@ -355,6 +361,7 @@ export function budgetLedger(db: Database) {
               ? NO_COMPUTE_JOBS
               : computeTotals("session_id = ?", own.session_id)
             : computeTotals("day_start = ?", day);
+      hasCompute ||= compute.jobs > 0;
       return observation(scope, selected, provider, policy, day, apifyIn(apify, scope), compute);
     });
     return {
@@ -362,7 +369,7 @@ export function budgetLedger(db: Database) {
       listPriceIsEstimate: own.pricing_estimate === null ? null : Boolean(own.pricing_estimate),
       tokens: own.tokens,
       observedAt: now,
-      coverage: coverageOf(apify),
+      coverage: hasCompute ? computeCoverage[coverageOf(apify)] : coverageOf(apify),
       scopes,
     };
   };
@@ -587,6 +594,26 @@ export function budgetLedger(db: Database) {
           db.query(
             "INSERT INTO compute_budget_reservations (job_id, turn_id, session_id, day_start, reserved_usd, status, reserved_at) VALUES (?,?,?,?,?,'active',?)",
           ).run(jobId, turnId, sessionId, utcBudgetDay(now), usd, now);
+          db.query(`INSERT INTO compute_budget_charges
+            (job_id, turn_id, session_id, reserved_at, reserved_usd) VALUES (?,?,?,?,?)`).run(
+            jobId,
+            turnId,
+            sessionId,
+            now,
+            usd,
+          );
+          if (
+            !db
+              .query(`SELECT 1 FROM compute_budget_charges c
+              JOIN compute_budget_reservations r USING(job_id)
+              WHERE c.job_id = ? AND c.turn_id = ? AND c.session_id IS ? AND c.reserved_at = ?
+                AND c.reserved_usd IS ? AND c.actual_usd IS NULL AND c.settled_at IS NULL
+                AND r.turn_id = c.turn_id AND r.session_id IS c.session_id AND r.reserved_at = c.reserved_at
+                AND r.day_start = c.day_start AND r.reserved_usd IS c.reserved_usd
+                AND r.status = 'active' AND r.actual_usd IS NULL AND r.settled_at IS NULL`)
+              .get(jobId, turnId, sessionId, now, usd)
+          )
+            throw new Error("Missing or inconsistent compute budget admission");
           const after = receipt(turnId, policy, now, apify);
           db.query("UPDATE turn_budget_usage SET receipt = ? WHERE turn_id = ?").run(
             JSON.stringify(after),
@@ -602,14 +629,57 @@ export function budgetLedger(db: Database) {
         .immediate();
     },
     /** Settle a hosted compute reservation once; a second settle changes nothing. No active turn is needed. */
-    settleCompute(jobId: string, actualUsd: number | null, now: number): boolean {
-      return (
-        db
-          .query(
-            "UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ? WHERE job_id = ? AND status = 'active'",
+    settleCompute(
+      jobId: string,
+      actualUsd: number | null,
+      now: number,
+      reservedUsd?: number | null,
+      orphanRunId?: string,
+    ): boolean {
+      return db
+        .transaction(() => {
+          // A trigger can write a row while suppressing this update.
+          const [updated] = db
+            .query<
+              { reserved_usd: number | null },
+              [number | null, number, string]
+            >(`UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ?
+            WHERE job_id = ? AND status = 'active' AND actual_usd IS NULL AND settled_at IS NULL RETURNING reserved_usd`)
+            .all(actualUsd, now, jobId);
+          // A direct caller may be repeating an earlier, different price.
+          // Preserve that write-once result. Hosted callers require an exact
+          // replay even if a trigger suppressed the outer update.
+          const original =
+            updated ??
+            db
+              .query<{ reserved_usd: number | null }, [string, number | null]>(
+                "SELECT reserved_usd FROM compute_budget_reservations WHERE job_id = ? AND status = 'settled' AND actual_usd IS ?",
+              )
+              .get(jobId, actualUsd);
+          if (!original && reservedUsd === undefined) return false;
+          // A direct update must persist our timestamp. A competing writer
+          // owns the timestamp only if it settled before our update.
+          db.query(`UPDATE compute_budget_charges AS c SET actual_usd = r.actual_usd, settled_at = COALESCE(?, r.settled_at)
+            FROM compute_budget_reservations r WHERE r.job_id = ? AND r.job_id = c.job_id
+            AND c.settled_at IS NULL AND r.status = 'settled'`).run(updated ? now : null, jobId);
+          requireSettledReservation(
+            db,
+            jobId,
+            actualUsd,
+            reservedUsd === undefined ? original!.reserved_usd : reservedUsd,
+          );
+          // Evidence can reappear after the recovery read. Never
+          // settle a published job as a pre-creation orphan.
+          if (
+            orphanRunId !== undefined &&
+            (db.query("SELECT 1 FROM compute_hosted_jobs WHERE job_id = ?").get(jobId) ||
+              db.query("SELECT 1 FROM compute_unfinished_jobs WHERE job_id = ?").get(jobId) ||
+              hasComputeActivity(db, orphanRunId))
           )
-          .run(actualUsd, now, jobId).changes > 0
-      );
+            throw new Error("Hosted job appeared during orphan recovery");
+          return !!updated;
+        })
+        .immediate();
     },
   };
 }
@@ -938,8 +1008,13 @@ export function createTurnBudgets(
           apifyReading(turnId, now),
         );
       },
-      settle(jobId: string, actualUsd: number | null): Promise<boolean> {
-        return call("settleCompute", jobId, actualUsd, clock());
+      settle(
+        jobId: string,
+        actualUsd: number | null,
+        reservedUsd?: number | null,
+        orphanRunId?: string,
+      ): Promise<boolean> {
+        return call("settleCompute", jobId, actualUsd, clock(), reservedUsd, orphanRunId);
       },
     },
     /**
@@ -966,7 +1041,7 @@ export function createTurnBudgets(
 export type TurnBudgets = ReturnType<typeof createTurnBudgets>;
 /** Configured limits only: no observation timestamp, reset time or running usage. */
 export function inferenceBudgetLimits(receipt: TurnBudgetReceipt): string {
-  return `Host inference limits (list-price limits, not subscription invoices; ${receipt.coverage}): ${receipt.scopes.map((item) => `${item.scope}: warn $${item.warnUsd}; stop $${item.blockUsd}; unpriced token warn ${item.warnTokens ?? "unconfigured"}; stop ${item.blockTokens}`).join(". ")}. Stops preserve partial work for review.`;
+  return `Host inference limits (list-price limits, not subscription invoices; ${legacyBudget(receipt).coverage}): ${receipt.scopes.map((item) => `${item.scope}: warn $${item.warnUsd}; stop $${item.blockUsd}; unpriced token warn ${item.warnTokens ?? "unconfigured"}; stop ${item.blockTokens}`).join(". ")}. Stops preserve partial work for review.`;
 }
 /** Actionable state only; a stable warning does not become a routine usage ticker. */
 export function inferenceBudgetContext(receipt: TurnBudgetReceipt): string | undefined {

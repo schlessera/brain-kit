@@ -79,6 +79,8 @@ export function computeFixture(
     credentials?: Record<string, string>;
     workerEnvExtra?: string[];
     budgets?: boolean;
+    beforeProviderLoad?: () => void | Promise<void>;
+    beforePublish?: (path: string) => void;
     blockUsd?: number;
     /** Another fixture's vendor and its clock, for a host restarted over the same state. */
     vendor?: { fake: FakeBoat; clock: { now: number } };
@@ -137,8 +139,14 @@ export function computeFixture(
     credential: (name) =>
       (options.credentials ?? { BOAT_CI_KEY: SENTINEL, BOAT_HEAVY_KEY: SENTINEL })[name],
     serviceOptions: {
+      storeHooks: { beforePublish: options.beforePublish },
       registry: {
-        boat: { load: async () => ({ provider, keyEnv: "BRAIN_COMPUTE_BOAT_API_KEY" }) },
+        boat: {
+          load: async () => {
+            await options.beforeProviderLoad?.();
+            return { provider, keyEnv: "BRAIN_COMPUTE_BOAT_API_KEY" };
+          },
+        },
       },
       fetch: fake.fetch,
       callTimeoutMs: 5_000,
