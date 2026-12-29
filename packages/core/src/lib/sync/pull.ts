@@ -246,8 +246,12 @@ interface PullPass {
 /** The statuses that claim origin/main is in HEAD. */
 const INTEGRATED = new Set(["synced", "fast-forwarded", "rebased", "merged"]);
 
-function countCommits(root: string, range: string): number {
-  return parseInt(git(root, ["rev-list", "--count", range]).stdout || "0", 10);
+/** The commits only HEAD has, and those only origin/main has. */
+function divergence(root: string): { localAhead: number; remoteAhead: number } {
+  const range = `HEAD...${ORIGIN_MAIN}`;
+  const counted = git(root, ["rev-list", "--count", "--left-right", range]).stdout;
+  const [localAhead = 0, remoteAhead = 0] = counted ? counted.split("\t").map(Number) : [];
+  return { localAhead, remoteAhead };
 }
 
 /**
@@ -260,8 +264,7 @@ function mergeOriginMain(
   strategy: "rebase" | "merge",
   snapshot: MtimeOperation[],
 ): PullPass {
-  const localAhead = countCommits(root, `${ORIGIN_MAIN}..HEAD`);
-  const remoteAhead = countCommits(root, `HEAD..${ORIGIN_MAIN}`);
+  const { localAhead, remoteAhead } = divergence(root);
 
   // A cache this clone's reindex rewrote blocks a merge that touches it,
   // and post-sync pushes caches, so the other clone's commit usually does.
@@ -566,8 +569,7 @@ export function pull(
     };
   }
   // Measured before anything below moves HEAD.
-  const localAhead = countCommits(root, `${ORIGIN_MAIN}..HEAD`);
-  const remoteAhead = countCommits(root, `HEAD..${ORIGIN_MAIN}`);
+  const { localAhead, remoteAhead } = divergence(root);
   const before = git(root, ["rev-parse", "HEAD"]).stdout;
   let integrated;
   let unapplied: string | null = null;

@@ -16,7 +16,15 @@ import type { MtimeOperation } from "../mtime-operations.js";
 import { MTIME_FILE } from "../mtime-checkpoint.js";
 import { importCommittedOperations, stageCheckpointUnion, stagedParentUnion } from "./mtime.js";
 import { DERIVED_CACHES, SENSITIVE_PATTERNS } from "./assess.js";
-import { git, gitPath, isAncestor, ORIGIN_MAIN, refExists, unmergedPaths } from "./git.js";
+import {
+  git,
+  gitPath,
+  gitPaths,
+  isAncestor,
+  ORIGIN_MAIN,
+  refExists,
+  unmergedPaths,
+} from "./git.js";
 
 /**
  * The stash leftover's paths, under the git directory beside git's own
@@ -26,6 +34,9 @@ import { git, gitPath, isAncestor, ORIGIN_MAIN, refExists, unmergedPaths } from 
 const STASH_MARKER = "BRAIN_SYNC_STASH";
 
 export type PendingKind = "none" | "merge" | "squash" | "stash" | "blocked";
+
+/** The files in the git directory that `pendingState` looks for. */
+const TRACES = ["rebase-apply", "rebase-merge", "sequencer/todo", "SQUASH_MSG", STASH_MARKER];
 
 interface PendingState {
   kind: PendingKind;
@@ -47,16 +58,18 @@ interface PendingState {
  * commits keeps `sequencer/todo` between its stops, after its `*_HEAD` is
  * gone, and git status still reports it as in progress until `--continue`.
  */
-function blockerOf(root: string): PendingState["blocker"] {
-  if (existsSync(gitPath(root, "rebase-apply"))) {
+function blockerOf(
+  root: string,
+  [rebaseApply, rebaseMerge, todo]: readonly string[],
+): PendingState["blocker"] {
+  if (existsSync(rebaseApply!)) {
     return existsSync(gitPath(root, "rebase-apply/applying")) ? "am" : "rebase";
   }
-  if (existsSync(gitPath(root, "rebase-merge"))) return "rebase";
+  if (existsSync(rebaseMerge!)) return "rebase";
   if (refExists(root, "CHERRY_PICK_HEAD")) return "cherry-pick";
   if (refExists(root, "REVERT_HEAD")) return "revert";
-  const todo = gitPath(root, "sequencer/todo");
-  if (existsSync(todo))
-    return /^revert\s/.test(readFileSync(todo, "utf-8")) ? "revert" : "cherry-pick";
+  if (existsSync(todo!))
+    return /^revert\s/.test(readFileSync(todo!, "utf-8")) ? "revert" : "cherry-pick";
   return undefined;
 }
 
@@ -72,14 +85,15 @@ function blockerOf(root: string): PendingState["blocker"] {
  */
 export function pendingState(root: string): PendingState {
   const unmerged = unmergedPaths(root);
-  const blocker = blockerOf(root);
+  const traces = gitPaths(root, TRACES);
+  const blocker = blockerOf(root, traces);
   if (blocker) return { kind: "blocked", unmerged, blocker };
   if (refExists(root, "MERGE_HEAD")) return { kind: "merge", unmerged };
-  if (existsSync(gitPath(root, "SQUASH_MSG"))) {
+  if (existsSync(traces[3]!)) {
     const staged = git(root, ["diff", "--cached", "--quiet"]).code === 1;
     if (unmerged.length > 0 || staged) return { kind: "squash", unmerged };
   }
-  const remembered = rememberedStash(root);
+  const remembered = rememberedStash(root, traces[4]!);
   if (unmerged.length === 0 && remembered.length === 0) return { kind: "none", unmerged };
   return { kind: "stash", unmerged, stashPaths: [...new Set([...remembered, ...unmerged])] };
 }
@@ -89,8 +103,7 @@ function headSha(root: string): string {
 }
 
 /** The paths a STASH_MARKER written at the current HEAD names, else none. */
-function rememberedStash(root: string): string[] {
-  const marker = gitPath(root, STASH_MARKER);
+function rememberedStash(root: string, marker: string): string[] {
   if (!existsSync(marker)) return [];
   try {
     const saved = JSON.parse(readFileSync(marker, "utf-8")) as { head?: unknown; paths?: unknown };

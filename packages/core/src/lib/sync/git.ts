@@ -208,6 +208,15 @@ export function gitPath(root: string, name: string): string {
   return git(root, ["rev-parse", "--path-format=absolute", "--git-path", name]).stdout;
 }
 
+/** `gitPath` of every name, from one process. */
+export function gitPaths(root: string, names: readonly string[]): string[] {
+  const asked = names.flatMap((name) => ["--git-path", name]);
+  const found = git(root, ["rev-parse", "--path-format=absolute", ...asked]).stdout;
+  const paths = found.split("\n");
+  // Git failed, or the git directory has a line break in its name.
+  return paths.length === names.length ? paths : names.map((name) => gitPath(root, name));
+}
+
 /** True when `ref` resolves to an object. */
 export function refExists(root: string, ref: string): boolean {
   return readGit(root, ["rev-parse", "-q", "--verify", ref]).code === 0;

@@ -1,6 +1,8 @@
 /** A decision asks Git each question once, and the next one asks again. */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { oneReading, readGit, refExists } from "../src/lib/sync/git";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { gitPath, gitPaths, oneReading, readGit, refExists } from "../src/lib/sync/git";
 import { unusableHead } from "../src/lib/sync/mtime";
 import { MTIME_FILE } from "../src/lib/mtime-checkpoint";
 import { withoutSigningForEach } from "./git-fixture";
@@ -89,8 +91,37 @@ test("a sync with nothing to do reads the checkpoint of HEAD a few times, not on
   const asked = await commands(async () => {
     expect((await runSync(env)).status).toBe("complete");
   });
+  // Where Git keeps an unfinished merge is one question each time it matters:
+  // 27 when every file was looked up on its own.
+  expect(asked.filter((line) => line.includes("--git-path")).length).toBeLessThanOrEqual(9);
   const reads = asked.filter((line) => line.includes("ls-tree HEAD -- " + MTIME_FILE));
   // One for each decision: 29 when every question asked Git again.
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.length).toBeLessThanOrEqual(12);
+});
+
+test("several names in the git directory are found by one command, as each is on its own", async () => {
+  const { root, base } = brainWithRemote();
+  const linked = join(base, "linked");
+  git(root, "worktree", "add", "-q", "--detach", linked);
+  const names = ["rebase-apply", "sequencer/todo", "SQUASH_MSG"];
+  for (const place of [root, linked]) {
+    let found: string[] = [];
+    expect(await commands(() => (found = gitPaths(place, names)))).toHaveLength(1);
+    expect(found).toEqual(names.map((name) => gitPath(place, name)));
+    expect(found.every((path) => path.startsWith("/"))).toBe(true);
+  }
+  expect(gitPath(linked, "SQUASH_MSG")).toContain("/worktrees/linked/");
+});
+
+test("a git directory with a line break in its name is still found, and none is no path", () => {
+  const { base } = brainWithRemote();
+  const root = join(base, "mast\nand sail");
+  mkdirSync(root);
+  expect(gitPaths(root, ["SQUASH_MSG", "rebase-merge"])).toEqual(["", ""]);
+  git(root, "init", "-q");
+  expect(gitPaths(root, ["SQUASH_MSG", "rebase-merge"])).toEqual([
+    join(root, ".git/SQUASH_MSG"),
+    join(root, ".git/rebase-merge"),
+  ]);
 });
