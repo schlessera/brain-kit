@@ -160,7 +160,7 @@ import type {
   BillingMode,
   ModelCatalogResponse,
   ThinkingLevel,
-  ActivityRunSummary,
+  ActivityRunList,
   ActivitySpanOrigin,
   ActivityRunDetail,
   ActivityRollups,
@@ -1061,7 +1061,7 @@ export function createBrainApi(
           label?: string;
         }>;
       }>(
-        `/sessions?includeRetainedConversations=true${retainedAfter ? `&retainedAfter=${encodeURIComponent(retainedAfter)}` : ""}`,
+        `/sessions?includeRetainedConversations=true${retainedAfter ? `&retainedAfter=${encodeURIComponent(retainedAfter)}&retainedOnly=true` : ""}`,
         // Always revalidated: never stale, and an unchanged list costs a 304 (#6276).
         { cache: "no-cache", signal },
       ),
@@ -1585,12 +1585,9 @@ export function createBrainApi(
       status?: string;
       limit?: number;
       before?: number;
+      includeSpans?: boolean;
     }) =>
-      fetchJson<{
-        live: ActivityRunSummary[];
-        history: ActivityRunSummary[];
-        lifecycles?: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle[];
-      }>(
+      fetchJson<ActivityRunList>(
         "/activity/runs?" +
           [
             // This client parses compute-origin runs (#3108), as its WebSocket hello declares.
@@ -1601,6 +1598,7 @@ export function createBrainApi(
             opts?.status && `status=${encodeURIComponent(opts.status)}`,
             opts?.limit && `limit=${opts.limit}`,
             opts?.before && `before=${opts.before}`,
+            opts?.includeSpans && "include=spans",
           ]
             .filter(Boolean)
             .join("&"),
@@ -1611,10 +1609,13 @@ export function createBrainApi(
      * excluded by default — the session-history fetch only needs span timings —
      * and opted into by the drill-in views via `includePayloads`.
      */
-    activityRun: (runId: string, opts?: { includePayloads?: boolean }) =>
+    activityRun: (runId: string, opts?: { includePayloads?: boolean; payloadSpanId?: string }) =>
       fetchJson<ActivityRunDetail>(
         `/activity/runs/${encodeURIComponent(runId)}?activityCompute=1` +
-          (opts?.includePayloads ? "&include=payloads" : ""),
+          (opts?.includePayloads ? "&include=payloads" : "") +
+          (opts?.includePayloads && opts.payloadSpanId !== undefined
+            ? "&payloadSpanId=" + encodeURIComponent(opts.payloadSpanId)
+            : ""),
       ),
 
     /** The runtime half of /stats; `days` is clamped to 1-90 server-side, default 30. */
@@ -1744,4 +1745,10 @@ export function createBrainApi(
 export type BrainApi = ReturnType<typeof createBrainApi>;
 
 /** Default application client; configuration remains late-bound. */
-export const api = createBrainApi(apiBase);
+let applicationRequest: Request = (url, init) => fetch(url, init);
+export const api = createBrainApi(apiBase, (url, init) => applicationRequest(url, init));
+
+/** @internal Let the singleton use the same guarded transport as its other stores. */
+export function bindApplicationRequest(request: Request) {
+  applicationRequest = request;
+}

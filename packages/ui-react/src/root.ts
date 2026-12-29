@@ -1,3 +1,4 @@
+import { bootstrapTransport } from "./lib/bootstrap.js";
 import { browserRequest, type ProgressRequestInit } from "./lib/upload-request.js";
 import { createToolRendererRegistry } from "@schlessera/brain-ui-sdk/internal/client";
 import {
@@ -147,12 +148,21 @@ export function createRoot(
   asr = createAsrClientRegistry(),
 ): BrainUiRoot {
   registerBuiltinContentRenderers();
-  const transport = options.request ?? browserRequest;
+  const apiBase = () => apiBaseFor(config);
   let authLock: ReturnType<typeof createAuthLock> | undefined;
   // A socket can identify a replacement login without an intervening
   // auth lock. Invalidate the earlier login before handling even a 401.
   let rootStores: BrainStores | undefined;
   const context = () => `${authLock?.epoch()}:${rootStores?.deletions.getState().loginEpoch ?? 0}`;
+  const scope = () => {
+    if (!authLock || !rootStores) return null;
+    const phase = authLock.state.getState().phase;
+    if (phase !== "active" && phase !== "restoring") return null;
+    const conn = rootStores.connection.getState();
+    if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
+    return `${phase}:${context()}:${conn.accountKey ?? ""}`;
+  };
+  const transport = bootstrapTransport(options.request ?? browserRequest, apiBase, scope);
   const request = async (url: string, init?: ProgressRequestInit): Promise<Response> => {
     const path = new URL(url, "http://localhost").pathname;
     const authRoute =
@@ -190,15 +200,7 @@ export function createRoot(
       },
     });
   };
-  bindApiCoalescingScope(request, () => {
-    if (!authLock || !rootStores) return null;
-    const phase = authLock.state.getState().phase;
-    if (phase !== "active" && phase !== "restoring") return null;
-    const conn = rootStores.connection.getState();
-    if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
-    return `${phase}:${context()}:${conn.accountKey ?? ""}`;
-  });
-  const apiBase = () => apiBaseFor(config);
+  bindApiCoalescingScope(request, scope);
   // Injected clients (including the legacy default application API) have
   // their own transports. Apply the same lifetime guard at their boundary.
   const api = options.api

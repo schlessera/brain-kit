@@ -1598,10 +1598,13 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       }
     }),
     stores.chat.subscribe((s, prev) => {
-      if (s.activeSessionId !== prev.activeSessionId) {
-        if (deferredContext) deferredContext.selected = null;
-        changed();
-      }
+      if (s.activeSessionId === prev.activeSessionId) return;
+      // Leaving a chat while its saved row is still loading retires that
+      // one-shot restore, even if the reader switches straight back.
+      if (restore.getState().scroll?.sessionId === prev.activeSessionId)
+        restore.setState({ scroll: null });
+      if (deferredContext) deferredContext.selected = null;
+      changed();
     }),
     options.watchTracks(changed),
     ...(options.watchUploads ? [options.watchUploads(changed)] : []),

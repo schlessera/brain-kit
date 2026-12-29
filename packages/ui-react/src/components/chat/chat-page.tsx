@@ -22,6 +22,7 @@ import {
   ConversationRecognitionRow,
   ConversationTaskContext,
 } from "../voice/conversation-outputs.js";
+import { currentAsk } from "../../lib/ask-exchanges.js";
 import { replyToToolApproval, type GoogleReadChoice } from "../../lib/tool-approval.js";
 import type { AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -840,13 +841,63 @@ export function ChatPage() {
   // replayed history holds the anchor, it is brought into the window during
   // render so the scroll-restore effect below finds it in the DOM immediately.
   const pendingScroll = useWorkRestore((s) => s.scroll);
+  // A reload can leave a usable tail on screen while the saved row is
+  // several pages away. A newer reading choice wins both before that row
+  // arrives and during the short layout hold. Programmatic scroll events
+  // (including the initial jump to the tail) are not reader input.
+  const holdFrame = useRef<number | null>(null);
+  const stopHold = useCallback(() => {
+    if (holdFrame.current !== null) cancelAnimationFrame(holdFrame.current);
+    holdFrame.current = null;
+  }, []);
+  const cancelRestore = useCallback(() => {
+    stopHold();
+    const restore = root.localWork?.restore;
+    if (restore?.getState().scroll?.sessionId === sessionId) restore.setState({ scroll: null });
+  }, [root, sessionId, stopHold]);
+  useLayoutEffect(() => stopHold, [sessionId, stopHold]);
+  const historyPage = useChatStore((s) => activeChat(s).historyPage);
+  const historyStart = historyPage?.startIndex ?? 0;
+  const historyLoading = historyPage?.status === "loading";
+  // Retry can be visible while the original request can still deliver.
+  // Keep the reading position until that request completes or is retired.
+  const historyInFlight = historyPage?.liveFrom !== undefined;
+  const historySettling = useChatStore((s) => !!sessionId && !!s.historyReplaying[sessionId]);
+  const reviewing = useHandoffStore((s) => !!sessionId && s.sheet?.sourceSessionId === sessionId);
   const restoreOrdinal = root.localWork
-    ? resolvePendingScrollOrdinal(pendingScroll, sessionId, messages)
+    ? resolvePendingScrollOrdinal(pendingScroll, sessionId, messages, historyStart)
     : null;
+  const loadHistory = useCallback(
+    () =>
+      !!sessionId &&
+      !!historyStart &&
+      send({
+        type: "session_resume",
+        sessionId,
+        beforeIndex: historyStart,
+        limit: 100,
+      }),
+    [sessionId, historyStart, send],
+  );
+  // Restore by absolute ordinal. Turn counts for forward markers and the
+  // review's source attachments need the complete prefix.
+  // Browser Find sees mounted text only. Expose the full log on explicit
+  // request and keep ordinary paging on the bounded rendering window.
+  const [findSession, setFindSession] = useState<string | null>(null);
+  const finding = !!sessionId && findSession === sessionId;
+  const needEarlier =
+    finding ||
+    reviewing ||
+    forward.length > 0 ||
+    (pendingScroll?.sessionId === sessionId && restoreOrdinal === null);
+  useEffect(() => {
+    if (connected && needEarlier && historyPage && !historySettling && !historyPage.status)
+      loadHistory();
+  }, [connected, needEarlier, historyPage, historySettling, loadHistory]);
   // Only the tail of a long transcript is rendered; the rest is one tap away.
   const [visibleCount, setVisibleCount] = useState(WINDOW_SIZE);
   const [earlierRead, setEarlierRead] = useState<{
-    cursor: string | true;
+    cursor: string | true | number;
     firstKey?: ReadingSource;
   } | null>(null);
   const dialogueReads = dialogueReadsFor(root.connection.conversation.state);
@@ -866,15 +917,21 @@ export function ChatPage() {
     setVisibleCount(WINDOW_SIZE);
     setReadingKey(null);
     setEarlierRead(null);
+    setFindSession(null);
+  } else if (finding && !historyPage) {
+    activeVisibleCount = entries.length;
+    setVisibleCount(activeVisibleCount);
+    setFindSession(null);
   } else if (earlierRead) {
     const { cursor, firstKey } = earlierRead;
-    const received = cursor !== earlierCursor;
+    const backend = typeof cursor === "number";
+    const received = cursor !== (backend ? historyStart : earlierCursor);
     // Keep the first row mounted across live arrivals. Once the saved page
     // arrives, reveal up to one step before it, even in a mixed transcript.
     const first = firstKey ? entries.findIndex((entry) => containsSource(entry, firstKey)) : -1;
     // A click can span several pages of position records. A notice before
     // the first message can give it a nonzero index even before any arrive.
-    if (!connected || !loadingEarlier) setEarlierRead(null);
+    if (!connected || !(backend ? historyInFlight : loadingEarlier)) setEarlierRead(null);
     if (first >= 0) {
       const start = connected && received ? Math.max(0, first - WINDOW_STEP) : first;
       activeVisibleCount = Math.max(received ? WINDOW_SIZE : visibleCount, entries.length - start);
@@ -886,7 +943,7 @@ export function ChatPage() {
       ? entries.findIndex(
           (entry) =>
             entry.kind === "message" &&
-            entry.index === restoreOrdinal &&
+            entry.index + historyStart === restoreOrdinal &&
             entry.section !== "answer",
         )
       : -1;
@@ -913,10 +970,14 @@ export function ChatPage() {
       entry.section !== "tool-start" &&
       entry.message === messages.at(-1),
   );
-  const beginReading = useCallback((opener: HTMLElement) => {
-    autoScrollRef.current = false;
-    setReadingKey(opener.closest<HTMLElement>("[data-arrival-key]")?.dataset.arrivalKey ?? null);
-  }, []);
+  const beginReading = useCallback(
+    (opener: HTMLElement) => {
+      cancelRestore();
+      autoScrollRef.current = false;
+      setReadingKey(opener.closest<HTMLElement>("[data-arrival-key]")?.dataset.arrivalKey ?? null);
+    },
+    [cancelRestore],
+  );
   const readingFallback = useCallback(() => columnRef.current, []);
   useEffect(() => {
     if (!activeReadingKey) return;
@@ -946,14 +1007,18 @@ export function ChatPage() {
   useLayoutEffect(() => {
     entriesRef.current = entries;
   }, [entries]);
-  const revealRequest = useCallback((key: string) => {
-    const current = entriesRef.current;
-    const at = current.findIndex((e) => e.key === key);
-    if (at < 0) return;
-    requestTargetRef.current = key;
-    setVisibleCount((n) => Math.max(n, current.length - at));
-    setRequestSeq((n) => n + 1);
-  }, []);
+  const revealRequest = useCallback(
+    (key: string) => {
+      const current = entriesRef.current;
+      const at = current.findIndex((e) => e.key === key);
+      if (at < 0) return;
+      cancelRestore();
+      requestTargetRef.current = key;
+      setVisibleCount((n) => Math.max(n, current.length - at));
+      setRequestSeq((n) => n + 1);
+    },
+    [cancelRestore],
+  );
   // Whether each recognition row is the first of its activation, once per entries (#4752).
   const recognitionIntroductions = useMemo(() => {
     const seen = new Set<unknown>();
@@ -1020,10 +1085,11 @@ export function ChatPage() {
       const current = entriesRef.current;
       const at = turnEntry(turnId);
       if (at < 0) return;
+      cancelRestore();
       setVisibleCount((n) => Math.max(n, current.length - at));
       setInputTarget({ key: current[at]!.key, occurrenceId, step });
     },
-    [turnEntry],
+    [turnEntry, cancelRestore],
   );
   useLayoutEffect(() => {
     if (!inputTarget) return;
@@ -1082,8 +1148,12 @@ export function ChatPage() {
   const showEarlier = () => {
     const el = scrollRef.current;
     if (!el || (loadingEarlier && !pendingPage.retryable && hiddenCount === 0)) return;
+    cancelRestore();
     const anchor = readingAnchor(el, entries, dialogueKey);
-    if (hiddenCount === 0 && earlierCursor) {
+    if (hiddenCount === 0 && historyStart) {
+      if (!loadHistory()) return;
+      setEarlierRead({ cursor: historyStart, firstKey: anchor?.source });
+    } else if (hiddenCount === 0 && earlierCursor) {
       root.connection.conversation.loadDialogue(dialogueKey, true);
       if (!earlierDialogueRead(dialogueReads.getState(), dialogueKey)) return;
       setEarlierRead({ cursor: earlierCursor, firstKey: anchor?.source });
@@ -1098,7 +1168,7 @@ export function ChatPage() {
     if (placement.current?.page !== dialoguePage) placement.current = null;
     if (!anchor) {
       // Automatic pages can prepend words to the same visible reply.
-      if (el && pendingPage && scrolledUp) {
+      if (el && (historyInFlight || pendingPage) && scrolledUp) {
         const last = placement.current;
         scrollAnchorRef.current =
           last && last.anchor.dialogueKey === dialogueKey && last.top === el.scrollTop
@@ -1144,7 +1214,13 @@ export function ChatPage() {
       }
       placement.current = { anchor, page: dialoguePage, top: el.scrollTop };
       trackScroll(el);
-      if (pendingPage && (loadingEarlier || !autoScrollRef.current))
+      // Once the reader returns to the bottom, anchoring the next delta
+      // would switch following off again. Keep an explicit anchor if the
+      // chat still fits and the reader cannot scroll to the bottom yet.
+      if (
+        (historyInFlight || pendingPage) &&
+        (!autoScrollRef.current || el.scrollHeight === el.clientHeight)
+      )
         scrollAnchorRef.current = anchor;
     }
   }, [
@@ -1152,7 +1228,9 @@ export function ChatPage() {
     dialoguePage,
     entries,
     latestMissing,
-    loadingEarlier,
+    historyInFlight,
+    // Loading, progress and Retry can change the height above the first row.
+    historyPage,
     pendingPage,
     readingIndex,
     root,
@@ -1245,9 +1323,20 @@ export function ChatPage() {
     [networkRows],
   );
   const lastMessage = messages.at(-1);
+  // Resume replays receipts for the whole chat. Until the prefix arrives
+  // a missing turn is not proof that its receipt has no transcript row.
+  const historyPending = restoring || !!earlierCursor || !!historyPage || historySettling;
+  const earlierReceipts = useChatStore((s) => {
+    if (!historyPage) return false;
+    const chat = activeChat(s);
+    return !!(
+      chat.googleReadAnswers?.some((a) => !networkRows.has(a.turnId)) ||
+      chat.calendarReceipts?.some((a) => !networkRows.has(a.turnId)) ||
+      unplacedNetworkTurns(chat.networkTurns, networkRows, false).some(Boolean)
+    );
+  });
   const rowsPending =
-    restoring ||
-    !!earlierCursor ||
+    historyPending ||
     (isStreaming &&
       !(
         lastMessage?.role === "assistant" &&
@@ -1291,7 +1380,8 @@ export function ChatPage() {
       const anchor = scrollAnchorRef.current;
       if (anchor && "source" in anchor) {
         const last = placement.current;
-        if (last?.anchor !== anchor || last.top !== el.scrollTop)
+        if (autoScrollRef.current) scrollAnchorRef.current = null;
+        else if (last?.anchor !== anchor || last.top !== el.scrollTop)
           scrollAnchorRef.current = readingAnchor(el, entriesRef.current, anchor.dialogueKey);
       } else if (!autoScrollRef.current) scrollAnchorRef.current = null;
       // Where the reader is goes into the work context kept on this device (#1014).
@@ -1319,7 +1409,7 @@ export function ChatPage() {
           const box = node.getBoundingClientRect();
           if (box.bottom <= top) continue;
           const anchor = node.dataset.transcriptAnchor!;
-          const message = messagesRef.current[Number(anchor)];
+          const message = messagesRef.current[Number(anchor) - historyStart];
           return {
             scroll: {
               anchor,
@@ -1330,7 +1420,7 @@ export function ChatPage() {
         }
         return { scroll: null };
       }),
-    [root],
+    [root, historyStart],
   );
 
   // After a reload, the transcript goes back to where it was read: once the
@@ -1338,19 +1428,12 @@ export function ChatPage() {
   // scrolled to its offset. The entrance motion and late layout move it for
   // a moment, so the offset is held for a short while, until the reader
   // scrolls.
-  const holdRef = useRef<(() => void) | null>(null);
-  // Leaving the page, or opening another session, ends a hold.
-  useEffect(
-    () => () => {
-      holdRef.current?.();
-      holdRef.current = null;
-    },
-    [sessionId],
-  );
   useEffect(() => {
     const work = root.localWork;
     const el = scrollRef.current;
     if (!work || !el || !pendingScroll || pendingScroll.sessionId !== sessionId) return;
+    // An input event may already have cancelled this render's target.
+    if (work.restore.getState().scroll !== pendingScroll) return;
     if (restoreOrdinal === "invalid") {
       work.restore.setState({ scroll: null });
       return;
@@ -1368,32 +1451,19 @@ export function ChatPage() {
     autoScrollRef.current = false;
     const offset = pendingScroll.offset;
     const until = performance.now() + RESTORE_HOLD_MS;
-    let frame = 0;
-    let stopped = false;
-    const stop = () => {
-      stopped = true;
-      cancelAnimationFrame(frame);
-      for (const type of ["wheel", "touchstart", "keydown", "pointerdown"])
-        el.removeEventListener(type, stop);
-    };
-    for (const type of ["wheel", "touchstart", "keydown", "pointerdown"])
-      el.addEventListener(type, stop, { passive: true });
+    stopHold();
     const hold = () => {
-      if (stopped) return;
       const target = el.querySelector<HTMLElement>(`[data-transcript-anchor="${ordinal}"]`);
       if (target) {
         const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
         if (Math.abs(delta) >= 0.5) el.scrollTop += delta;
       }
-      if (performance.now() < until) frame = requestAnimationFrame(hold);
-      else stop();
+      holdFrame.current = performance.now() < until ? requestAnimationFrame(hold) : null;
     };
-    frame = requestAnimationFrame(hold);
-    // Consuming the restore re-runs this effect; only leaving the page ends the hold early.
-    holdRef.current?.();
-    holdRef.current = stop;
+    holdFrame.current = requestAnimationFrame(hold);
   }, [
     root,
+    stopHold,
     pendingScroll,
     sessionId,
     restoreOrdinal,
@@ -1442,9 +1512,7 @@ export function ChatPage() {
     (requestId: string) => {
       const chat = root.stores.chat.getState();
       const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
-      return buffer?.messages
-        .flatMap((m) => m.askUserExchanges ?? [])
-        .find((e) => e.requestId === requestId);
+      return buffer && currentAsk(buffer, requestId).exchange;
     },
     [sessionId, root],
   );
@@ -1537,6 +1605,7 @@ export function ChatPage() {
   );
 
   const scrollToBottom = useCallback(() => {
+    cancelRestore();
     // The request can outlive a visit to this chat.
     scrollAnchorRef.current = pendingPage ? { latest: dialogueKey } : null;
     if (latestMissing && (!pendingPage || pendingPage.retryable))
@@ -1547,7 +1616,7 @@ export function ChatPage() {
       autoScrollRef.current = true;
       setScrolledUp(false);
     }
-  }, [root, dialogueKey, latestMissing, pendingPage]);
+  }, [root, dialogueKey, latestMissing, pendingPage, cancelRestore]);
 
   /**
    * Pressing Chat while it is shown (D52 N3, as its addendum amends it for
@@ -1596,7 +1665,10 @@ export function ChatPage() {
   };
   useDestinationPress("chat", ({ keyboard }) => {
     if (scrollRef.current) scrollToBottom();
-    else welcomeRef.current?.scrollTo({ top: 0, behavior: "instant" });
+    else {
+      cancelRestore();
+      welcomeRef.current?.scrollTo({ top: 0, behavior: "instant" });
+    }
     if (focusLatest(keyboard) || phone || openModal()) return;
     if (!hasMessages)
       focusFirst([welcomeRef.current?.querySelector<HTMLElement>('[role="heading"]')], keyboard);
@@ -1859,6 +1931,18 @@ export function ChatPage() {
                     controller={policy}
                     phone={phone}
                     onNewChat={clearMessages}
+                    earlier={
+                      historyPage
+                        ? {
+                            load: loadHistory,
+                            status: !connected
+                              ? "offline"
+                              : historySettling
+                                ? "loading"
+                                : (historyPage.status ?? "ready"),
+                          }
+                        : undefined
+                    }
                     canShow={canShowTurn}
                     onShow={revealInput}
                     style={POLICY_DISC_STYLE}
@@ -1903,12 +1987,20 @@ export function ChatPage() {
                     // even when a classic scrollbar takes space on the right.
                     <div
                       ref={scrollRef}
+                      onWheelCapture={cancelRestore}
+                      onTouchStartCapture={cancelRestore}
+                      onPointerDownCapture={cancelRestore}
+                      onKeyDownCapture={cancelRestore}
                       className="h-full overflow-y-auto px-4 pt-10 md:px-6 @min-[888px]:px-0 @min-[888px]:pt-0"
                     >
                       {/* Tagged so the client-environment probe reports the width text
                     actually renders into, not the whole window. */}
                       <div
                         ref={columnRef}
+                        // When following live text, the resize observer owns the
+                        // bottom. Native row adjustments can fire a scroll event
+                        // before it sees the new height and stop following.
+                        style={{ overflowAnchor: scrolledUp ? undefined : "none" }}
                         tabIndex={-1}
                         {...{ [READING_COLUMN_ATTR]: "" }}
                         // A reveal trigger scrolled to the top edge stops below the
@@ -1928,8 +2020,8 @@ export function ChatPage() {
                         {dialoguePage?.coverage === "legacy" && (
                           <p className="py-3 text-sm">Earlier spoken dialogue was not saved.</p>
                         )}
-                        {(hiddenCount > 0 || earlierCursor) && (
-                          <div className="flex justify-center pt-6 pb-3 @min-[888px]:pt-3">
+                        {(hiddenCount > 0 || historyStart > 0 || earlierCursor) && (
+                          <div className="flex flex-wrap justify-center pt-6 pb-3 @min-[888px]:pt-3">
                             <Button
                               tone="ghost"
                               size="sm"
@@ -1941,10 +2033,50 @@ export function ChatPage() {
                                   ? `Show ${Math.min(hiddenCount, WINDOW_STEP)} earlier message${
                                       hiddenCount === 1 ? "" : "s"
                                     } · ${hiddenCount} hidden`
-                                  : "Show earlier messages"
+                                  : historyLoading
+                                    ? "Loading earlier messages…"
+                                    : historyPage?.status === "failed"
+                                      ? "Retry earlier messages"
+                                      : "Show earlier messages"
+                              }
+                              disabled={
+                                hiddenCount === 0 &&
+                                !!historyPage &&
+                                (historyLoading || historySettling || !connected)
                               }
                               onClick={showEarlier}
                             />
+                            {historyPage && (
+                              <Button
+                                tone="ghost"
+                                size="sm"
+                                block={false}
+                                reach
+                                label={
+                                  finding && historyPage.status !== "failed"
+                                    ? "Loading all messages…"
+                                    : "Show all for Find"
+                                }
+                                disabled={!connected || historyLoading || historySettling}
+                                onClick={() => {
+                                  cancelRestore();
+                                  if (scrollRef.current)
+                                    scrollAnchorRef.current = readingAnchor(
+                                      scrollRef.current,
+                                      entries,
+                                      dialogueKey,
+                                    );
+                                  setFindSession(sessionId);
+                                  loadHistory();
+                                }}
+                              />
+                            )}
+                            {historyPage?.progress && (
+                              <p role="status" className="w-full text-center text-sm">
+                                Received {historyPage.progress.received} of{" "}
+                                {historyPage.progress.total} messages
+                              </p>
+                            )}
                           </div>
                         )}
                         <TranscriptReadingScope onRead={beginReading} returnFocus={readingFallback}>
@@ -2058,7 +2190,7 @@ export function ChatPage() {
                                     entry === closingEntry &&
                                     (entry.section === "whole" || entry.section === "answer")
                                   }
-                                  anchor={primary ? String(index) : undefined}
+                                  anchor={primary ? String(index + historyStart) : undefined}
                                   sessionId={sessionId}
                                   hasGoogleReadAnswers={hasGoogleReadAnswers}
                                   networkTurnScroll={networkTurnScroll}
@@ -2078,7 +2210,8 @@ export function ChatPage() {
                                   />
                                 )}
                                 {/* Where this conversation was continued elsewhere (#61). */}
-                                {forward.length > 0 &&
+                                {!historyStart &&
+                                  forward.length > 0 &&
                                   forward
                                     .filter(
                                       (link) =>
@@ -2104,7 +2237,25 @@ export function ChatPage() {
                           loading={rowsPending}
                           scroll={networkTurnScroll}
                         />
-                        <GoogleReadAnsweredOrphansGate />
+                        {!historyPending && <GoogleReadAnsweredOrphansGate />}
+                        {earlierReceipts && (
+                          <Button
+                            tone="ghost"
+                            size="sm"
+                            reach
+                            disabled={!connected || historyLoading || historySettling}
+                            label={
+                              historyPage?.status === "failed"
+                                ? "Retry loading earlier receipts"
+                                : "Show all messages and receipts"
+                            }
+                            onClick={() => {
+                              cancelRestore();
+                              setFindSession(sessionId);
+                              loadHistory();
+                            }}
+                          />
+                        )}
                         {unlinked && <MarkAsSeen onMark={markSeen} />}
                         {/* Live frames drawn before the history arrived (#1328). */}
                         {restoring && <RestorationState onNewChat={clearMessages} />}
@@ -2133,7 +2284,7 @@ export function ChatPage() {
                 <StateRoomNotice onDismissFocus={focusComposerEnd} />
                 <ChatApprovalStackGate send={send} />
                 <RetirementNotice />
-                <Composer send={send} handle={composerRef} />
+                <Composer send={send} handle={composerRef} onSendIntent={cancelRestore} />
               </ChatLifetime>
             </div>
           </div>
@@ -2181,23 +2332,27 @@ function resolvePendingScrollOrdinal(
   pendingScroll: { sessionId: string | null; anchor: string; fingerprint?: string } | null,
   sessionId: string | null,
   messages: readonly ChatMessage[],
+  historyStart: number,
 ): number | "invalid" | null {
   if (!pendingScroll || pendingScroll.sessionId !== sessionId) return null;
   let ordinal = Number(pendingScroll.anchor);
   if (!Number.isInteger(ordinal) || ordinal < 0) return "invalid";
+  if (ordinal < historyStart) return null;
+  ordinal -= historyStart;
   if (messages.length <= ordinal && !pendingScroll.fingerprint) return null;
   // The replay may hold other rows than the page did (a local exchange it
   // never kept): the place is checked against what was there, and the
   // message looked for nearby when it moved. Not found, nothing moves.
   const print = pendingScroll.fingerprint;
   if (print && (ordinal >= messages.length || messageFingerprint(messages[ordinal]!) !== print)) {
+    if (historyStart) return null;
     const at = messages
       .map((m, i) => (messageFingerprint(m) === print ? i : -1))
       .filter((i) => i >= 0);
     if (at.length === 0) return messages.length > ordinal ? "invalid" : null;
     ordinal = at.reduce((a, b) => (Math.abs(b - ordinal) < Math.abs(a - ordinal) ? b : a));
   }
-  return ordinal;
+  return ordinal + historyStart;
 }
 
 const TrackerAnnouncer = memo(function TrackerAnnouncer() {

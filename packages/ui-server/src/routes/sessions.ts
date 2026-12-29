@@ -102,9 +102,41 @@ export function createSessionRoutes(deps: {
     };
   }
 
+  function retainedPage(principalId: string | undefined, after: string) {
+    if (!principalId) return {};
+    const account = principalAccount(db, principalId);
+    const query = db.query<
+      { id: string; created_at: number; generation: number },
+      [string, string | null, string]
+    >(RETAINED_CONVERSATIONS);
+    // Only a visible row may leave this route as a cursor. When a whole
+    // batch is retired, advance the private SQL cursor and try again.
+    for (;;) {
+      const rows = query.all(principalId, account, after);
+      const retainedConversations = rows
+        .slice(0, 200)
+        .filter((row) => !deps.retired?.({ ownerId: row.id }));
+      if (rows.length <= 200) return { retainedConversations };
+      const last = retainedConversations.at(-1);
+      if (last) return { retainedConversations, retainedAfter: last.id };
+      after = rows[199]!.id;
+    }
+  }
+
   return new Hono<AppEnv>()
     .get("/sessions", async (c) => {
       try {
+        const include = c.req.query("includeRetainedConversations");
+        const only = c.req.query("retainedOnly") === "true";
+        const after = c.req.query("retainedAfter") ?? "";
+        if (after && (after.length > 2048 || !include))
+          return c.json({ error: "Invalid retained conversation cursor" }, 400);
+        if (only) {
+          if (include !== "true")
+            return c.json({ error: "Expected includeRetainedConversations=true" }, 400);
+          await deps.settled?.();
+          return c.json({ sessions: [], ...retainedPage(c.get("principal")?.id, after) });
+        }
         const backends = await registry.getBackends();
         await deps.settled?.();
         const principal = c.get("principal");
@@ -190,28 +222,9 @@ export function createSessionRoutes(deps: {
         const unavailableBackends = results.flatMap((result, index) =>
           result.status === "rejected" ? [backends[index]!.id] : [],
         );
-        const after = c.req.query("retainedAfter");
-        if (after && (after.length > 2048 || !c.req.query("includeRetainedConversations")))
-          return c.json({ error: "Invalid retained conversation cursor" }, 400);
-        const retainedRows =
-          c.req.query("includeRetainedConversations") === "true" && principal
-            ? (db
-                .query(RETAINED_CONVERSATIONS)
-                .all(principal.id, principalAccount(db, principal.id), after ?? "") as {
-                id: string;
-                created_at: number;
-                generation: number;
-              }[])
-            : undefined;
-        const retainedConversations = retainedRows
-          ?.slice(0, 200)
-          .filter((row) => !deps.retired?.({ ownerId: row.id }));
-        const retainedAfter =
-          retainedRows && retainedRows.length > 200 ? retainedConversations!.at(-1)!.id : undefined;
         return c.json({
           sessions,
-          ...(retainedConversations ? { retainedConversations } : {}),
-          ...(retainedAfter ? { retainedAfter } : {}),
+          ...(include === "true" ? retainedPage(principal?.id, after) : {}),
           ...(unavailableBackends.length ? { unavailableBackends } : {}),
         });
       } catch (err) {

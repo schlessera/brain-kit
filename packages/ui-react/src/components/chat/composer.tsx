@@ -360,9 +360,11 @@ const ATTACH = '[role="button"][aria-label^="Attach"]';
 export const Composer = memo(function Composer({
   send,
   handle,
+  onSendIntent,
 }: {
   send: (msg: ClientMessage) => void | boolean;
   handle?: Ref<ComposerHandle>;
+  onSendIntent?: () => void;
 }) {
   const root = useBrainUiRoot();
   // Two flags of the live-conversation store, never the whole store: its
@@ -1217,6 +1219,8 @@ export const Composer = memo(function Composer({
     )
       return;
     if (restorationOf(root.stores.chat.getState())) return;
+    // The press belongs to this view, even when uploads delay the send.
+    onSendIntent?.();
 
     // A host that keeps outgoing snapshots (#3155): Send writes one, durably,
     // in the save that clears the composer. A draft with legacy inline

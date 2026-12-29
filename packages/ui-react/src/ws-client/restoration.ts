@@ -130,7 +130,7 @@ export function createRestorationDriver(
    * and so does the restoration it starts: one request per socket is the
    * answer to both. Returns what the socket's own send returned.
    */
-  function resume(msg: SessionResume, socketSend: (message: ClientMessage) => boolean): boolean {
+  function resume(msg: SessionResume, socketSend: (message: SessionResume) => boolean): boolean {
     const restoring = restorationOf(root.stores.chat.getState())?.sessionId === msg.sessionId;
     if (
       restoring &&
@@ -183,6 +183,11 @@ export function createRestorationDriver(
       drive();
     },
     restoreIfNeeded,
+    progress(sessionId: string) {
+      if (restoreAttempt?.sessionId !== sessionId || !restoreAttempt.timer) return;
+      pauseDeadline();
+      armDeadline(sessionId);
+    },
     resume,
     start,
     /** The socket closed: whatever it was asked is asked again on the next one. */

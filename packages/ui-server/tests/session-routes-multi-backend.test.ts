@@ -179,6 +179,26 @@ describe("multi-backend session routes", () => {
   });
 });
 
+function authenticated(routes: Hono<AppEnv>) {
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("principal", {
+      id: "odysseus",
+      kind: "owner",
+      authMethod: "password",
+      label: "Odysseus",
+      credentialId: null,
+      createdBy: null,
+      createdAt: 0,
+      expiresAt: Date.now() + 10000,
+      lastSeenAt: null,
+      revokedAt: null,
+    });
+    await next();
+  });
+  return app.route("/", routes);
+}
+
 test("retained host-only metadata pages without fabricating native sessions and fences the principal", async () => {
   setBackendsForTests([makeFakeBackend({ id: "fixture", sessions: [] })]);
   const insert = db.prepare(
@@ -204,23 +224,7 @@ test("retained host-only metadata pages without fabricating native sessions and 
       ],
     }),
   ]);
-  const app = new Hono<AppEnv>();
-  app.use("*", async (c, next) => {
-    c.set("principal", {
-      id: "odysseus",
-      kind: "owner",
-      authMethod: "password",
-      label: "Odysseus",
-      credentialId: null,
-      createdBy: null,
-      createdAt: 0,
-      expiresAt: Date.now() + 10000,
-      lastSeenAt: null,
-      revokedAt: null,
-    });
-    await next();
-  });
-  app.route("/", sessionRoutes);
+  const app = authenticated(sessionRoutes);
   // Old callers (and an explicit false) receive the exact legacy payload.
   for (const query of ["/sessions", "/sessions?includeRetainedConversations=false"]) {
     const response = await app.request(query);
@@ -247,4 +251,54 @@ test("retained host-only metadata pages without fabricating native sessions and 
   expect(ids).toHaveLength(403);
   expect(new Set(ids).size).toBe(403);
   expect(ids).not.toContain("other-owner");
+});
+
+test("both retained modes skip a hidden middle page and end on a hidden tail without leaking cursors", async () => {
+  const insert = db.prepare(
+    "INSERT INTO dialogue_owners(id,principal_id,coverage,created_at) VALUES(?,?,'complete',?)",
+  );
+  const id = (i: number) => "ithaca-" + String(i).padStart(4, "0");
+  for (let i = 0; i < 401; i++) {
+    insert.run(id(i), "odysseus", i);
+    insert.run(id(i) + "-foreign", "penelope", i);
+  }
+  let hideLast = false;
+  const app = authenticated(
+    createSessionRoutes({
+      registry: createStaticBackendRegistry([makeFakeBackend({ id: "voyage" })]),
+      db,
+      retired: (target) =>
+        "ownerId" in target &&
+        target.ownerId >= id(200) &&
+        (hideLast || target.ownerId !== id(400)),
+    }),
+  );
+  const list = "/sessions?includeRetainedConversations=true";
+  for (const extra of ["", "&retainedOnly=true"]) {
+    hideLast = false;
+    const page = await (await app.request(list + extra)).json();
+    expect(page.retainedAfter).toBe(id(199));
+    const next = list + extra + "&retainedAfter=" + page.retainedAfter;
+    const visible = await app.request(next);
+    expect(visible.status).toBe(200);
+    expect(await visible.json()).toEqual({
+      sessions: [],
+      retainedConversations: [{ id: id(400), created_at: 400, generation: 1 }],
+    });
+    hideLast = true;
+    expect(await (await app.request(next)).json()).toEqual({
+      sessions: [],
+      retainedConversations: [],
+    });
+    expect((await app.request(list + extra + "&retainedAfter=" + "a".repeat(2049))).status).toBe(
+      400,
+    );
+  }
+});
+
+test("retained-only requests require retained metadata", async () => {
+  setBackendsForTests([makeFakeBackend({ id: "voyage" })]);
+  for (const extra of ["", "&includeRetainedConversations=false"]) {
+    expect((await sessionRoutes.request("/sessions?retainedOnly=true" + extra)).status).toBe(400);
+  }
 });

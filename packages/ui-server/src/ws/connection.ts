@@ -16,6 +16,7 @@ import {
   FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
+  HISTORY_PAGING_CAPABILITY,
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -167,6 +168,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
               }
             : {}),
           multiSession: true,
+          [HISTORY_PAGING_CAPABILITY]: true,
           askUser: true,
           askUserList: true,
           askUserRank: true,

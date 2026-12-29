@@ -19,6 +19,7 @@ import {
 } from "./ws-client/account.js";
 import { createDeltaBuffer } from "./ws-client/delta-buffer.js";
 import { createFollowUpPlacement } from "./ws-client/follow-ups.js";
+import { createHistoryPages } from "./ws-client/history-pages.js";
 import { createInbound } from "./ws-client/inbound.js";
 import { answerLocationRequest } from "./ws-client/location.js";
 import { createOutbound } from "./ws-client/outbound.js";
@@ -152,8 +153,10 @@ export function createWebSocketClient(root: BrainUiServices) {
   }
 
   const restoration = createRestorationDriver(root, { send, disposed: () => disposed });
+  const pages = createHistoryPages(root, lease.client, restoration.progress);
   const outbound = createOutbound(root, {
     socket: lease.client,
+    resumeHistory: pages.resume,
     historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
     loadDialogue: (sessionId) => conversation.loadDialogue(sessionId),
     restoration,
@@ -271,6 +274,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     conversation,
     adoption,
     deltas,
+    pages,
     healing,
     restoration,
     retries,
@@ -336,6 +340,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     });
     if (status !== "connected") {
       root.stores.deletions.socketDown();
+      pages.clear();
       services.socketDown();
       turnClock.disconnected();
     }
@@ -442,6 +447,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       stopClosedDraft();
       detachDeletions();
       unbindTurnClock();
+      pages.dispose();
       timeline.dispose();
       conversation.dispose();
       retries.clearTimers();

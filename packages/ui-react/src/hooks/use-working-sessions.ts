@@ -28,7 +28,9 @@ export function trackerLabel(
 
 /** The first line of a session's first prompt, when this page holds its transcript. */
 function firstPrompt(chat: Pick<ChatState, "buffers">, sessionId: string): string {
-  const text = chat.buffers[sessionId]?.messages.find((m) => m.role === "user")?.content ?? "";
+  const buffer = chat.buffers[sessionId];
+  if (!buffer || buffer.historyPage) return "";
+  const text = buffer.messages.find((m) => m.role === "user")?.content ?? "";
   return text.trim().split("\n")[0]?.trim() ?? "";
 }
 
