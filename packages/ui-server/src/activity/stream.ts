@@ -562,7 +562,12 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
         const snap = store.snapshotRun(root.runId, !steps, false);
         // The root could have closed since the candidate read. Only an
         // open root in this snapshot can bring its children or floor.
-        if (!snap?.spans.some((span) => span.parentSpanId === null && span.outcome === null))
+        // A root-only read without any row still names its floor (#4341).
+        if (!snap || (steps && snap.spans.length === 0)) continue;
+        if (
+          snap.spans.length > 0 &&
+          !snap.spans.some((span) => span.parentSpanId === null && span.outcome === null)
+        )
           continue;
         for (const span of snap.spans)
           if (steps || (span.parentSpanId === null && span.outcome === null)) spans.push(span);

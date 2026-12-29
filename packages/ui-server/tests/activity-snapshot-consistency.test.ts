@@ -1273,6 +1273,34 @@ test("a span list skips closed and hidden compute runs, including their children
   }
 });
 
+test("a rowless run names its floor to a root list but not to a span list, whose steps it would hide", () => {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db);
+  store.startSpan(rootInput("harbour"));
+  const client = connection({
+    ...store,
+    snapshotRun: (...args) => ({ ...store.snapshotRun(...args)!, spans: [] }),
+  });
+  const floors = (scope: { rootsOnly?: boolean; spansOnly?: boolean }) => {
+    client.stream.handleSubscribe(
+      client.ws,
+      { type: "activity_subscribe", view: "index", ...scope },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
+    return client.frames.at(-1).highWaterSeq;
+  };
+  try {
+    expect(floors({}), "LEGACY_LIST_KEEPS_THE_FLOOR").toEqual({ harbour: 1 });
+    expect(floors({ rootsOnly: true }), "ROOT_LIST_KEEPS_THE_FLOOR").toEqual({ harbour: 1 });
+    expect(floors({ spansOnly: true }), "SPAN_LIST_NAMES_NO_ROWLESS_RUN").toEqual({});
+  } finally {
+    client.close();
+    db.close();
+  }
+});
+
 test("the spans-only index carries later steps in append frames without any events", () => {
   const db = createUiDb(":memory:");
   const store = createActivityStore(db);
