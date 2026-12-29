@@ -2328,12 +2328,12 @@ test("a turn from before the workspace existed takes no part in a checkout's git
     );
   try {
     await begin("before", { workspaceMissing: true, workspaceReadOnly: false });
-    const git = join(f.brain, "workspaces/ithaca/.git");
-    mkdirSync(git, { recursive: true });
-    writeFileSync(join(git, "HEAD"), "ref: refs/heads/main\n");
+    const gitDir = join(f.brain, "workspaces/ithaca/.git");
+    mkdirSync(gitDir, { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
     await begin("writer", { workspaceReadOnly: false });
     for (const branch of ["raft", "sail"]) {
-      writeFileSync(join(git, "HEAD"), `ref: refs/heads/${branch}\n`);
+      writeFileSync(join(gitDir, "HEAD"), `ref: refs/heads/${branch}\n`);
       await f.journal.observe();
     }
     const rows = f.db
