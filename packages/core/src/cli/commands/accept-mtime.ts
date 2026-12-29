@@ -17,18 +17,23 @@ export const acceptMtimeCommand: CoreCommand = {
   helpBlock: HELP,
   async run(args, cli) {
     const { args: pos, flags } = parseArgs(args, true, [], acceptMtimeCommand.flags.boolean);
-    for (const key of Object.keys(flags))
-      if (!["json", "human", "revoke"].includes(key))
-        throw new UsageError(`Unsupported accept-mtime flag: --${key}`);
-    if (pos.length > 1 || pos[0] === "")
-      throw new UsageError("Usage: brain accept-mtime [--revoke] [path]");
+    // Plain `accept-mtime` keeps ignoring these: its output for each input is a
+    // contract. `--revoke` has no older callers, so it refuses what it ignores.
+    if (flags.revoke) {
+      for (const key of Object.keys(flags))
+        if (!["json", "human", "revoke"].includes(key))
+          throw new UsageError(`Unsupported accept-mtime --revoke flag: --${key}`);
+      if (pos.length > 1 || pos[0] === "")
+        throw new UsageError("Usage: brain accept-mtime --revoke [path]");
+    }
     const db = openDatabase(cli.brain.dbPath);
     try {
       const relPath = pos[0];
 
       const changed = flags.revoke
         ? recordMtimes(db, "revoke", relPath)
-        : acceptMtimes(db, relPath);
+        : // An empty path, like none, accepts every document.
+          acceptMtimes(db, relPath || undefined);
       if (relPath && changed === 0) {
         throw new UsageError(`No indexed document found at: ${relPath}`);
       }

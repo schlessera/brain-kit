@@ -234,7 +234,7 @@ test("upgrading a local date baseline never exports a guessed identity or hides 
   }
 });
 
-test("unsupported flags and ambiguous scope cannot acknowledge or revoke every document", async () => {
+test("unsupported flags and ambiguous scope cannot revoke, and accept takes them as it always did", async () => {
   const root = makeTempBrain({ empty: true });
   try {
     mkdirSync(join(root, "notes"));
@@ -242,10 +242,8 @@ test("unsupported flags and ambiguous scope cannot acknowledge or revoke every d
     for (const name of [path, "notes/rope.md"]) writeFileSync(join(root, name), note);
     expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
     for (const args of [["--path", path], ["--dry-run"], [path, "notes/rope.md"], [""]]) {
-      for (const verb of [["--revoke"], []]) {
-        const result = await runCliInProcess(root, ["accept-mtime", ...verb, ...args, "--json"]);
-        expect(result.code, JSON.stringify(args)).toBe(1);
-      }
+      const result = await runCliInProcess(root, ["accept-mtime", "--revoke", ...args, "--json"]);
+      expect(result.code, JSON.stringify(args)).toBe(1);
     }
     const db = openDatabase(join(root, ".brain-index/brain.db"));
     try {
@@ -253,6 +251,20 @@ test("unsupported flags and ambiguous scope cannot acknowledge or revoke every d
     } finally {
       db.close();
     }
+    // Its output for each input is a contract older than `--revoke`.
+    for (const [args, accepted, named] of [
+      [[""], 2, ""],
+      [[path, "notes/rope.md"], 1, path],
+      [["", path], 2, ""],
+      [["--dry-run"], 2, "(all)"],
+      [["--path", path], 2, "(all)"],
+    ] as const) {
+      const result = await runCliInProcess(root, ["accept-mtime", ...args, "--json"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe(JSON.stringify({ accepted, path: named }, null, 2) + "\n");
+    }
+    const unknown = await runCliInProcess(root, ["accept-mtime", "notes/none.md", "--json"]);
+    expect(unknown.code).toBe(1);
   } finally {
     cleanup(root);
   }
