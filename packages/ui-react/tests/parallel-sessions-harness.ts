@@ -728,11 +728,49 @@ export async function until(page: Page, predicate: string, timeout = SESSION_WAI
   }
 }
 
-/** A streamed result precedes native cleanup; recovery is terminal only after durable host settlement. */
+/** The backend's result can clear the tracker while the host still owns the turn. */
+export function waitForHostIdle(
+  approvals: Device["approvals"],
+  sessionId: string,
+  turnId: string | null | undefined,
+  timeout?: number,
+) {
+  if (!turnId) throw new Error("Missing turn identity for the host idle check");
+  return untilCondition(
+    () =>
+      approvals.some(
+        ({ event, frame }) =>
+          event === "framereceived" &&
+          frame.type === "status" &&
+          frame.status === "idle" &&
+          frame.sessionId === sessionId &&
+          frame.turnId === turnId &&
+          frame.hostTurnComplete === true,
+      ),
+    () => {
+      const host = app!.wsHost;
+      const slot = host.coordinator.bySession.get(sessionId);
+      const turn = slot?.turnId === turnId ? slot : undefined;
+      return {
+        waitingFor: "host idle for the original turn",
+        stillAdmitted: turn?.startedAt !== undefined,
+        backendStarted: turn?.backendStarted,
+        result: turn?.lastResult,
+        journal: host.journal?.summary(turnId).state,
+        recordedOutcome: host.activity?.store.runRollup?.(turnId)?.outcome ?? null,
+      };
+    },
+    timeout,
+  );
+}
+
+/** Idle follows recorder settlement. Still require the matching durable recovery response. */
 export async function terminalRecovery(
+  approvals: Device["approvals"],
   sessionId: string,
   turnId: string,
 ): Promise<SessionRecovery> {
+  await waitForHostIdle(approvals, sessionId, turnId, SESSION_WAIT_MS);
   const deadline = Date.now() + watchdogMs(5_000);
   do {
     const response = await fetch(`${origin}/api/sessions/${sessionId}/recovery`);

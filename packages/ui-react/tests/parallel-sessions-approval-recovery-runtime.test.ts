@@ -244,7 +244,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
               a.page,
               `p.views().some((v) => v.sessionId === ${JSON.stringify(sessionId)} && v.state === "done")`,
             );
-            const terminal = await terminalRecovery(sessionId, original.turnId!);
+            const terminal = await terminalRecovery(a.approvals, sessionId, original.turnId!);
             expect(terminal).toMatchObject({
               sessionId,
               latest: { turnId: original.turnId, state: "terminal", outcome: "success" },

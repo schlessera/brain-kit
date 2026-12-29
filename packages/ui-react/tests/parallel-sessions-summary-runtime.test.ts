@@ -31,6 +31,7 @@ import {
   tearDown,
   terminalRecovery,
   until,
+  waitForHostIdle,
   wide,
   type ApprovalInput,
   type AskKind,
@@ -87,19 +88,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
         page,
         (p) => p.views().find((v) => v.sessionId === p.activeSessionId())?.turnId,
       );
-      await untilCondition(
-        () =>
-          approvals.some(
-            ({ event, frame }) =>
-              event === "framereceived" &&
-              frame.type === "status" &&
-              frame.status === "idle" &&
-              frame.sessionId === id &&
-              frame.turnId === turnId &&
-              frame.hostTurnComplete === true,
-          ),
-        "the host finished the tracked turn behind Files",
-      );
+      await waitForHostIdle(approvals, id, turnId);
       await until(page, `p.recoveryReads()[${JSON.stringify(id)}]?.complete === true`);
       await page.getByText("Landed: Steer for Ithaca").first().waitFor({ state: "attached" });
 
@@ -524,7 +513,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
                 output: "Ears sealed.",
               }),
             ]);
-            const recovery = await terminalRecovery(ids[approve]!, original.turnId!);
+            const recovery = await terminalRecovery(a.approvals, ids[approve]!, original.turnId!);
             expect(recovery).toMatchObject({
               sessionId: ids[approve],
               latest: { turnId: original.turnId, state: "terminal", outcome: "success" },
