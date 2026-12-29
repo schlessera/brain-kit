@@ -178,7 +178,7 @@ export function migrateSidecarCaches(root: string): string[] {
 }
 
 /** Refuse a `.brain-cache` that is not a directory of its own: a link would send reads and writes into another tree. */
-function requireCacheDir(root: string): void {
+export function requireCacheDir(root: string): void {
   const info = lstatSync(resolve(root, CACHE_DIR), { throwIfNoEntry: false });
   if (info && (info.isSymbolicLink() || !info.isDirectory()))
     throw new Error(`${CACHE_DIR} in the brain root is not a directory`);
@@ -214,7 +214,7 @@ function writeCache(root: string, path: string, text: string): void {
  * the root can write the caches. One under the name that is not a directory
  * of its own (a link, a file) is refused, never written through.
  */
-function ensureCacheDir(root: string): void {
+export function ensureCacheDir(root: string): void {
   const dir = resolve(root, CACHE_DIR);
   let info = lstatSync(dir, { throwIfNoEntry: false });
   if (!info) {
