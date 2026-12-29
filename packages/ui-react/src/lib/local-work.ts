@@ -1527,11 +1527,18 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         const active = stores.chat.getState().activeSessionId;
         const id = drafts.idFor(ctx.sessionId);
         const same = id === drafts.resolveId(ctx.draftId);
+        // This tab's own version of a draft another tab changed. The chat's
+        // draft beside it came from the device just now, not from the reader.
+        const branch =
+          !!drafts.drafts[ctx.draftId]?.deviceConflict &&
+          drafts.drafts[ctx.draftId]?.sessionId === null &&
+          written.get(id) === null &&
+          drafts.drafts[id]?.edit === 1;
         const selected =
           ctx.sessionId !== null &&
           ctx.sessionId === waiting.selected &&
           ctx.draftId === waiting.draftId &&
-          (same || !hasContent(drafts.drafts[id])) &&
+          (same || branch || !hasContent(drafts.drafts[id])) &&
           (active === ctx.sessionId || !hasContent(drafts.drafts[drafts.idFor(active)]));
         if (
           selected &&
@@ -1552,7 +1559,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
             ),
           },
           waiting.warm,
-          selected && same,
+          selected && (same || branch),
         );
       })
       .catch(() => {

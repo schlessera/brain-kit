@@ -636,6 +636,81 @@ for (const edited of [false, true])
     },
   );
 
+for (const edited of [false, true])
+  test(`a tab's own version of a draft returns once its chat is checked, never over newer words: ${edited}`, async () => {
+    const session = "odysseus-ithaca";
+    const row = (draftId: string, text: string, more: object) => ({
+      [draftKey(draftId)]: {
+        v: 1,
+        draftId,
+        sessionId: session,
+        text,
+        attachments: [],
+        editedAt: 1,
+        host: null,
+        deviceRevision: 1,
+        ...more,
+      },
+    });
+    const { partitions, data } = partitionsDouble({
+      ...row("d-weave", "Penelope keeps the committed weave", {}),
+      ...row("d-voyage", "Telemachus keeps his own voyage", {
+        sessionId: null,
+        deviceConflict: { otherId: "d-weave", sessionId: session },
+      }),
+      [SCOPE + "/context"]: {
+        v: 1,
+        sessionId: session,
+        draftId: "d-voyage",
+        reviewText: "",
+        tracks: [],
+      },
+    });
+    const list = Promise.withResolvers<Response>();
+    const r = createBrainUiRoot({ storage: null, request: async () => list.promise });
+    roots.push(r);
+    const { connection, chat, deletions, drafts } = r.stores;
+    connection.setState({ accountKey: "odysseus" });
+    chat.getState().setActiveSession(session);
+    const work = createLocalWork({
+      stores: r.stores,
+      partitions,
+      scope: SCOPE,
+      tracks: () => [],
+      watchTracks: () => () => {},
+    });
+    works.push(work);
+    await work.restoring();
+    expect(deletions.getState().validating.has(session)).toBe(true);
+    deletions.hello({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey: "odysseus",
+      capabilities: { chatDeletion: true },
+    });
+    const inView = () => {
+      const now = drafts.getState();
+      return now.drafts[now.idFor(session)]?.text;
+    };
+    if (edited)
+      drafts.getState().edit(drafts.getState().idFor(session), session, { text: "Circe calls" });
+    list.resolve(Response.json({ sessions: [{ id: session }] }));
+    await new Promise((resolve) => setImmediate(resolve));
+    await work.snapshotNow();
+    expect(inView(), "THIS_TABS_OWN_VERSION").toBe(
+      edited ? "Circe calls" : "Telemachus keeps his own voyage",
+    );
+    if (!edited)
+      expect(data.get(SCOPE + "/context"), "STILL_THIS_TABS_VERSION").toMatchObject({
+        draftId: "d-voyage",
+      });
+    for (const [id, text] of [
+      ["d-weave", "Penelope keeps the committed weave"],
+      ["d-voyage", "Telemachus keeps his own voyage"],
+    ])
+      expect(data.get(draftKey(id!)), "BOTH_VERSIONS_KEPT").toMatchObject({ text });
+  });
+
 test("retirement during a divergent device commit publishes neither version", async () => {
   const { r, work, data, holdNextMutate } = await harness();
   const { drafts } = r.stores;
