@@ -13,7 +13,7 @@ import {
   piMessage,
   toolResult,
   toolUse,
-  type EvidenceHost,
+  type ActivityRows,
 } from "./evidence-fixture.js";
 
 export const SECRETS = [
@@ -71,7 +71,7 @@ export function claudeHistory(): unknown[] {
   ];
 }
 
-export function piHistory(): unknown[] {
+export function piHistory(cwd?: string): unknown[] {
   const assistant = (content: unknown[], extra: Record<string, unknown> = {}) => ({
     role: "assistant",
     content,
@@ -83,7 +83,7 @@ export function piHistory(): unknown[] {
     ...extra,
   });
   return [
-    piHeader(),
+    piHeader(cwd),
     piEntry("model_change", "e1", null, 0, { provider: "ithaca", modelId: "mentor-1" }),
     piEntry("thinking_level_change", "e2", "e1", 0, { thinkingLevel: "high" }),
     piEntry("session_info", "e3", "e2", 0, { name: "telemachus@ithaca.example" }),
@@ -143,7 +143,7 @@ export function piHistory(): unknown[] {
 }
 
 /** The same turns as Activity saw them, with one older run whose detail was pruned. */
-export function recordActivity(host: EvidenceHost): void {
+export function recordActivity(host: ActivityRows): void {
   const minute = (value: number) => Date.parse(at(value));
   host.root("run-1", {
     started_at: minute(0),

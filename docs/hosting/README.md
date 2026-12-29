@@ -522,7 +522,9 @@ Exporting a session's retained evidence needs SQLite 3.43 or later in the
 server process ([why](../session-evidence.md#the-sqlite-requirement)). Check
 the running server: at startup it logs one line that begins with
 `session export: SQLite` and names the library its own database connection
-found. A separate `bun -e` command can load another library, so it proves
+found. The same answer is in `limits.sqlite` of `GET
+/api/sessions/:id/exports`: `octetLength` is `supported`, `unsupported` or
+`unknown`. A separate `bun -e` command can load another library, so it proves
 nothing about the server.
 
 - **Linux and Windows.** Bun carries its own SQLite. Update Bun.

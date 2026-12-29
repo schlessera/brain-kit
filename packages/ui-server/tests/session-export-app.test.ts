@@ -6,178 +6,39 @@
  * written Odysseus records; no model, key or network.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { generateSignedCookie } from "hono/cookie";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SessionExportList,
   SessionExportRefusal,
   SessionExportStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
-import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
-import type {
-  SessionExportFetchPayload,
-  SessionExportPayload,
-} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { until } from "../../../tests/helpers/until";
-import { createStaticBackendRegistry } from "../src/agent/backend.js";
-import { createPrincipal } from "../src/db/principals.js";
-import { principalAccount } from "../src/middleware/account-partition.js";
 import { createSessionExportRoutes } from "../src/routes/session-exports.js";
-import { makeBridge } from "../src/ws/bridge.js";
-import type { RunningTurn } from "../src/ws/turns.js";
 import { claudeLine, EVIDENCE_SESSION, lines } from "./helpers/evidence-fixture.js";
 import { claudeHistory, SECRETS } from "./helpers/evidence-histories.js";
 import { HeldSource } from "./helpers/exports-fixture.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
-import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app.js";
-import { seedServingDb } from "./helpers/serving-seed.js";
+import { EXPORTS_PATH as PATH, json, SessionExportApp } from "./helpers/session-export-app.js";
 
-const SECRET = "session-export-app-fixture-secret-0123456789";
-const PATH = `/api/sessions/${EVIDENCE_SESSION}/exports`;
 const NOT_PERMITTED = { refused: { code: "not-permitted", retry: false } };
-type Send = (path: string, method?: string) => Promise<Response>;
-
-let t: HttpContractApp, source: HeldSource, tmp: string;
-let owner: string, tablet: string, agent: string;
-const cleanups: Array<() => void> = [];
-
+let app: SessionExportApp, source: HeldSource;
 beforeEach(async () => {
   source = new HeldSource();
   source.text = lines(claudeHistory());
-  tmp = mkdtempSync(join(tmpdir(), "session-export-app-"));
-  const backend = {
-    ...makeFakeBackend({
-      id: "claude",
-      capabilities: { historyRemoval: true },
-      sessions: [
-        {
-          id: EVIDENCE_SESSION,
-          title: null,
-          createdAt: 1,
-          lastActiveAt: 2,
-          totalCostUsd: 0,
-          numTurns: 1,
-        },
-      ],
-    }),
-    openEvidence: source.backend.openEvidence,
-    removeSessionHistory: async () => ({ outcome: "removed" as const }),
-  };
-  t = await httpContractApp({
-    registry: createStaticBackendRegistry([backend], backend.id),
-    env: {
-      AUTH_MODE: "password",
-      BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
-      COOKIE_SECRET: SECRET,
-      BRAIN_UI_ALLOW_LOOPBACK_ORIGIN: "1",
-    },
-  });
-  [owner, tablet, agent] = seedServingDb(t.app.db, (db) => {
-    const ttlSeconds = 3600;
-    const phone = createPrincipal(db, { authMethod: "password", label: "Odysseus", ttlSeconds });
-    return [
-      phone.id,
-      createPrincipal(db, { authMethod: "password", label: "Odysseus's tablet", ttlSeconds }).id,
-      createPrincipal(db, {
-        authMethod: "delegated",
-        label: "Mentor",
-        createdBy: phone.id,
-        ttlSeconds,
-      }).id,
-    ];
-  }) as [string, string, string];
-  const { catalog } = t.app.wsHost;
-  catalog.persistSessionStub(EVIDENCE_SESSION, "The fleet at Ithaca", null, "claude");
-  await catalog.settled!();
-  seedServingDb(t.app.db, (db) =>
-    db.run(
-      "INSERT INTO chat_session_owners(session_id,principal_id,principal_account,created_at) VALUES (?,?,?,1)",
-      [EVIDENCE_SESSION, owner, principalAccount(db, owner)],
-    ),
-  );
+  app = await SessionExportApp.start(source.backend);
 });
 afterEach(async () => {
   source.release();
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-  await t.close();
-  rmSync(tmp, { recursive: true, force: true });
+  await app.close();
 });
 
-const as = async (principalId: string): Promise<Send> => {
-  const cookie = (await generateSignedCookie("brain_ui_session", principalId, SECRET)).split(
-    ";",
-  )[0]!;
-  return async (path, method = "GET") =>
-    t.fetch(path, { method, headers: { cookie, origin: "http://localhost", host: "localhost" } });
-};
-const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
-/** The store's own row, which only the waits below read: what is asserted comes over HTTP or the bridge. */
-const stored = (id: string, principalId = owner) =>
-  t.app.wsHost.sessionExports!.status(
-    { surface: "api", principalId, sessionId: EVIDENCE_SESSION },
-    id,
-  );
-/** Prepares over HTTP and waits for the end, as a client polls. */
-async function prepared(send: Send): Promise<SessionExportStatus> {
-  const started = await send(PATH, "POST");
-  expect(started.status, await started.clone().text()).toBe(202);
-  const { id } = await json<SessionExportStatus>(started);
-  await until(() => stored(id)?.state !== "preparing", "the export to end", 10_000);
-  return json<SessionExportStatus>(await send(`${PATH}/${id}`));
-}
-/** The bridge the host composes for a running turn of this session. */
-async function bridgeOf(
-  principalId: string,
-  options: { sessionId?: string | null; voice?: boolean; backendId?: string } = {},
-) {
-  const host = t.app.wsHost;
-  const authorization = host.coordinator.openAuthorization({
-    principalId,
-    valid: true,
-    expiresAt: Number.MAX_SAFE_INTEGER,
-  });
-  const turn = {
-    turnId: crypto.randomUUID(),
-    principalId,
-    authorization,
-    startedAt: 1,
-    sessionId: options.sessionId === undefined ? EVIDENCE_SESSION : options.sessionId,
-    abortController: new AbortController(),
-    queue: [],
-    pendingCancellationPrincipalIds: [],
-    ...(options.voice ? { work: { posture: "voice" } } : {}),
-  } as unknown as RunningTurn;
-  cleanups.push(() => authorization.release());
-  const bridge = (await makeBridge(host, turn, {
-    promptText: "Export what we said.",
-    backendId: options.backendId ?? "claude",
-  })) as BackendBridge;
-  const turnTemp = {
-    root: () => tmp,
-    allowanceBytes: 1 << 26,
-    scratch: "/tmp/brain-worker-scratch",
-    exclude: [],
-    keep: [],
-    linkedText: () => "",
-  };
-  return {
-    abort: turn.abortController,
-    prepare: () => bridge.exportSession!() as Promise<SessionExportPayload>,
-    fetch: (id: string) =>
-      bridge.fetchSessionExport!(id, turnTemp) as Promise<SessionExportFetchPayload>,
-    bridge,
-  };
-}
-
 test("the owner's download, the agent's copy and either one's export are the same bytes", async () => {
-  const send = await as(owner);
+  const send = await app.as(app.owner);
   const { limits, exports } = await json<SessionExportList>(await send(PATH));
   expect(exports).toEqual([]);
   expect(limits).toMatchObject({ transfers: 2, ttlSeconds: 3600, effectiveMaxSizeAllowances: 3 });
 
-  const own = await prepared(send);
+  const own = await app.prepared(send);
   expect(own).toMatchObject({ state: "ready", surface: "api", sessionId: EVIDENCE_SESSION });
   const { sha256, bytes, filename } = own.artifact!;
   const file = `${PATH}/${own.id}/file`;
@@ -200,13 +61,13 @@ test("the owner's download, the agent's copy and either one's export are the sam
   expect(Buffer.byteLength(text)).toBe(bytes);
   expect(new Bun.CryptoHasher("sha256").update(text).digest("hex")).toBe(sha256);
   for (const secret of SECRETS) expect(text).not.toContain(secret);
-  await until(() => stored(own.id)?.transfer?.state === "sent", "the download to be recorded");
+  await until(() => app.stored(own.id)?.transfer?.state === "sent", "the download to be recorded");
 
   for (const [principal, backendId] of [
-    [owner, "claude"],
-    [tablet, "pi"],
+    [app.owner, "claude"],
+    [app.tablet, "pi"],
   ] as const) {
-    const turn = await bridgeOf(principal, { backendId });
+    const turn = await app.bridgeOf(principal, { backendId });
     const answer = await turn.prepare();
     if (answer.status !== "ready") throw new Error(JSON.stringify(answer));
     expect(answer).toMatchObject({ sessionId: EVIDENCE_SESSION, bytes, sha256, filename });
@@ -216,7 +77,7 @@ test("the owner's download, the agent's copy and either one's export are the sam
       const copy = await turn.fetch(id);
       if (copy.status !== "complete") throw new Error(JSON.stringify(copy));
       expect(copy).toMatchObject({ bytes, sha256 });
-      expect(readFileSync(join(tmp, copy.path.slice("/tmp/".length)), "utf8")).toBe(text);
+      expect(readFileSync(join(app.tmp, copy.path.slice("/tmp/".length)), "utf8")).toBe(text);
     }
     expect(await (await send(`${PATH}/${answer.exportId}/file`)).text()).toBe(text);
   }
@@ -225,8 +86,8 @@ test("the owner's download, the agent's copy and either one's export are the sam
 });
 
 test("a refused export is refused by the same name and sizes on both surfaces", async () => {
-  const send = await as(owner);
-  const turn = await bridgeOf(owner);
+  const send = await app.as(app.owner);
+  const turn = await app.bridgeOf(app.owner);
   for (const [code, arrange] of [
     ["source-unsupported", () => void (source.missing = true)],
     [
@@ -238,7 +99,7 @@ test("a refused export is refused by the same name and sizes on both surfaces", 
     ],
   ] as const) {
     arrange();
-    const own = await prepared(send);
+    const own = await app.prepared(send);
     const answer = await turn.prepare();
     expect(own).toMatchObject({ state: "refused", outcome: { code } });
     expect(answer).toMatchObject({ status: "refused", refusal: own.outcome! });
@@ -249,9 +110,9 @@ test("a refused export is refused by the same name and sizes on both surfaces", 
 });
 
 test("both surfaces share the one preparation and the two transfers", async () => {
-  const send = await as(owner);
-  const turn = await bridgeOf(owner);
-  const ready = await prepared(send);
+  const send = await app.as(app.owner);
+  const turn = await app.bridgeOf(app.owner);
+  const ready = await app.prepared(send);
   source.hold();
   const held = turn.prepare();
   await until(() => source.opened === 2, "the agent's preparation");
@@ -270,18 +131,18 @@ test("both surfaces share the one preparation and the two transfers", async () =
   const third = { refused: { code: "transfer-busy", retry: true } };
   expect((await send(`${PATH}/${ready.id}/file`, "HEAD")).status).toBe(409);
   expect(await (await send(`${PATH}/${ready.id}/file`)).json()).toEqual(third);
-  expect(await (await bridgeOf(owner)).fetch(ready.id)).toMatchObject({
+  expect(await (await app.bridgeOf(app.owner)).fetch(ready.id)).toMatchObject({
     status: "refused",
     refusal: third.refused,
   });
   for (const download of downloads) await download.body!.cancel();
-  await until(() => stored(ready.id)?.transfer?.state !== "active", "the slots");
+  await until(() => app.stored(ready.id)?.transfer?.state !== "active", "the slots");
   expect((await send(`${PATH}/${ready.id}/file`, "HEAD")).status).toBe(200);
 });
 
 test("only the owner in person exports over HTTP, and only a chat this host holds", async () => {
-  const send = await as(owner);
-  const { id } = await prepared(send);
+  const send = await app.as(app.owner);
+  const { id } = await app.prepared(send);
   const routes = (path: string, exportId: string) =>
     [
       [path, "GET"],
@@ -291,7 +152,7 @@ test("only the owner in person exports over HTTP, and only a chat this host hold
       [`${path}/${exportId}`, "DELETE"],
     ] as const;
   for (const [who, path] of [
-    [await as(agent), PATH],
+    [await app.as(app.agent), PATH],
     [send, "/api/sessions/33333333-3333-4333-8333-333333333333/exports"],
   ] as const)
     for (const [route, method] of routes(path, id)) {
@@ -310,10 +171,10 @@ test("only the owner in person exports over HTTP, and only a chat this host hold
     ]);
   }
   // A cross-site page cannot start one: the host's Origin rule covers these writes.
-  const forged = await t.fetch(PATH, {
+  const forged = await app.t.fetch(PATH, {
     method: "POST",
     headers: {
-      cookie: (await generateSignedCookie("brain_ui_session", owner, SECRET)).split(";")[0]!,
+      cookie: await app.cookie(app.owner),
       origin: "https://polyphemus.example",
       host: "localhost",
     },
@@ -327,13 +188,13 @@ test("only the owner in person exports over HTTP, and only a chat this host hold
 });
 
 test("revoking the login that asked ends its preparation; the account's other login sees why", async () => {
-  const [phone, other] = [await as(owner), await as(tablet)];
+  const [phone, other] = [await app.as(app.owner), await app.as(app.tablet)];
   source.hold();
   const { id } = await json<SessionExportStatus>(await phone(PATH, "POST"));
   await until(() => source.opened === 1, "the preparation");
-  expect((await other(`/api/auth/principals/${owner}`, "DELETE")).status).toBe(200);
+  expect((await other(`/api/auth/principals/${app.owner}`, "DELETE")).status).toBe(200);
   // The account's other login: the one that asked may read nothing any more.
-  await until(() => stored(id, tablet)?.state !== "preparing", "the revocation");
+  await until(() => app.stored(id, app.tablet)?.state !== "preparing", "the revocation");
   expect(await json<SessionExportStatus>(await other(`${PATH}/${id}`))).toMatchObject({
     state: "refused",
     outcome: { code: "revoked", retry: false },
@@ -342,12 +203,12 @@ test("revoking the login that asked ends its preparation; the account's other lo
 });
 
 test("deleting the chat removes its exports", async () => {
-  const send = await as(owner);
-  const { id } = await prepared(send);
-  const response = await t.fetch("/api/chat-deletions", {
+  const send = await app.as(app.owner);
+  const { id } = await app.prepared(send);
+  const response = await app.t.fetch("/api/chat-deletions", {
     method: "POST",
     headers: {
-      cookie: (await generateSignedCookie("brain_ui_session", owner, SECRET)).split(";")[0]!,
+      cookie: await app.cookie(app.owner),
       origin: "http://localhost",
       host: "localhost",
       "content-type": "application/json",
@@ -360,7 +221,7 @@ test("deleting the chat removes its exports", async () => {
   });
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await (await send(`${PATH}/${id}/file`)).json()).toEqual(NOT_PERMITTED);
-  const store = join(t.root, "ui.db.exports");
+  const store = join(app.t.root, "ui.db.exports");
   await until(
     () => !Array.from(new Bun.Glob("*.jsonl").scanSync(store)).length,
     "the file to be removed",
@@ -368,40 +229,42 @@ test("deleting the chat removes its exports", async () => {
 });
 
 test("the agent's tools export only their own conversation, never in voice and never after authority ends", async () => {
-  const send = await as(owner);
-  const { id } = await prepared(send);
+  const send = await app.as(app.owner);
+  const { id } = await app.prepared(send);
   // A delegated agent's turn does not reach the owner's chat; its own chat it exports, by the bridge alone.
-  const delegated = await bridgeOf(agent);
+  const delegated = await app.bridgeOf(app.agent);
   const refusal = { code: "not-permitted", retry: false };
   expect(await delegated.prepare()).toMatchObject({ status: "refused", refusal });
   expect(await delegated.fetch(id)).toMatchObject({ status: "refused", refusal });
   const own = "22222222-2222-4222-8222-222222222222";
-  t.app.wsHost.catalog.persistSessionStub(own, "Mentor's errand", null, "claude", agent);
-  await t.app.wsHost.catalog.settled!();
-  const errand = await bridgeOf(agent, { sessionId: own });
+  app.t.app.wsHost.catalog.persistSessionStub(own, "Mentor's errand", null, "claude", app.agent);
+  await app.t.app.wsHost.catalog.settled!();
+  const errand = await app.bridgeOf(app.agent, { sessionId: own });
   const answer = await errand.prepare();
   expect(answer).toMatchObject({ status: "ready", sessionId: own });
-  expect((await (await as(agent))(`/api/sessions/${own}/exports`)).status).toBe(403);
-  const elsewhere = await bridgeOf(owner, { sessionId: "33333333-3333-4333-8333-333333333333" });
+  expect((await (await app.as(app.agent))(`/api/sessions/${own}/exports`)).status).toBe(403);
+  const elsewhere = await app.bridgeOf(app.owner, {
+    sessionId: "33333333-3333-4333-8333-333333333333",
+  });
   expect(await elsewhere.fetch(id)).toMatchObject({
     status: "refused",
     refusal: { code: "unknown-export", retry: false },
   });
-  await expect((await bridgeOf(owner, { sessionId: null })).prepare()).rejects.toThrow(
+  await expect((await app.bridgeOf(app.owner, { sessionId: null })).prepare()).rejects.toThrow(
     "no stored record to export yet",
   );
-  const voice = await bridgeOf(owner, { voice: true });
+  const voice = await app.bridgeOf(app.owner, { voice: true });
   await expect(voice.prepare()).rejects.toThrow("voice");
   await expect(voice.fetch(id)).rejects.toThrow("voice");
-  const other = await bridgeOf(owner, { backendId: "ithaca" });
+  const other = await app.bridgeOf(app.owner, { backendId: "ithaca" });
   expect([other.bridge.exportSession, other.bridge.fetchSessionExport]).toEqual([
     undefined,
     undefined,
   ]);
-  const revoked = await bridgeOf(owner);
+  const revoked = await app.bridgeOf(app.owner);
   await (
-    await as(tablet)
-  )(`/api/auth/principals/${owner}`, "DELETE");
+    await app.as(app.tablet)
+  )(`/api/auth/principals/${app.owner}`, "DELETE");
   await expect(revoked.fetch(id)).rejects.toThrow("authority");
 });
 

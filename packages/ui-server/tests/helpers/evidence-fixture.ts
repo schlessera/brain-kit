@@ -152,15 +152,63 @@ export interface EvidenceRun {
   readonly records: readonly Record<string, unknown>[];
 }
 
+/** Writes Activity rows into one database, as a recorder left them. */
+export class ActivityRows {
+  constructor(readonly db: Database) {}
+
+  span(fields: Record<string, unknown>): void {
+    this.insert("activity_spans", {
+      kind: "tool",
+      origin: "session",
+      writer: "ithaca",
+      name: "execute_tool Bash",
+      started_at: AT,
+      ...fields,
+    });
+  }
+  event(fields: Record<string, unknown>): void {
+    this.insert("activity_events", {
+      ts: AT,
+      event_index: 0,
+      event_type: "tool_output",
+      ...fields,
+    });
+  }
+  insert(table: string, row: Record<string, unknown>): void {
+    const names = Object.keys(row);
+    this.db
+      .query(`INSERT INTO ${table}(${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`)
+      .run(...(Object.values(row) as (string | number | null)[]));
+  }
+  /** One recorded turn of the session. */
+  root(runId = "run-1", fields: Record<string, unknown> = {}): void {
+    this.span({
+      span_id: `${runId}-root`,
+      run_id: runId,
+      session_id: EVIDENCE_SESSION,
+      name: "invoke_agent",
+      kind: "turn",
+      ...fields,
+    });
+  }
+}
+
 /** A private directory with the app's migrated database in it. */
-export class EvidenceHost {
-  readonly directory = mkdtempSync(join(tmpdir(), "session-evidence-"));
-  readonly dbPath = join(this.directory, "ui.db");
-  readonly db: Database = createTestUiDb(this.dbPath);
+export class EvidenceHost extends ActivityRows {
+  readonly directory: string;
+  readonly dbPath: string;
   granted = 0;
   /** The most the workspace may be granted. */
   capacity = Infinity;
   private jobs = 0;
+
+  constructor() {
+    const directory = mkdtempSync(join(tmpdir(), "session-evidence-"));
+    const dbPath = join(directory, "ui.db");
+    super(createTestUiDb(dbPath));
+    this.directory = directory;
+    this.dbPath = dbPath;
+  }
 
   workspace(): EvidenceWorkspace {
     return {
@@ -225,42 +273,6 @@ export class EvidenceHost {
       throw error;
     }
     throw new Error("the export was not refused");
-  }
-
-  span(fields: Record<string, unknown>): void {
-    this.insert("activity_spans", {
-      kind: "tool",
-      origin: "session",
-      writer: "ithaca",
-      name: "execute_tool Bash",
-      started_at: AT,
-      ...fields,
-    });
-  }
-  event(fields: Record<string, unknown>): void {
-    this.insert("activity_events", {
-      ts: AT,
-      event_index: 0,
-      event_type: "tool_output",
-      ...fields,
-    });
-  }
-  insert(table: string, row: Record<string, unknown>): void {
-    const names = Object.keys(row);
-    this.db
-      .query(`INSERT INTO ${table}(${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`)
-      .run(...(Object.values(row) as (string | number | null)[]));
-  }
-  /** One recorded turn of the session. */
-  root(runId = "run-1", fields: Record<string, unknown> = {}): void {
-    this.span({
-      span_id: `${runId}-root`,
-      run_id: runId,
-      session_id: EVIDENCE_SESSION,
-      name: "invoke_agent",
-      kind: "turn",
-      ...fields,
-    });
   }
 
   close(): void {

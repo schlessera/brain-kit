@@ -212,6 +212,43 @@ files), `worker-capacity` (it does not fit; nothing was copied), `unknown-export
 not be finished and checked). A partial copy that could not be removed is
 reported as `residual`, never as a finished one.
 
+When someone asks for a transcript, the agent is told to use these tools and
+never to write one from memory and call it the original. On
+`activity-size-unenforceable` it says that the server needs attention, and
+stops.
+
+## When an export is refused
+
+A refusal makes no file and shortens nothing. `retry` says whether asking again
+can succeed with nothing else changed. The app and the agent's tools give the
+same names.
+
+| Refusal | What to do |
+| --- | --- |
+| `source-unsupported` | Nothing here helps: this server cannot read a stored transcript for the session. |
+| `source-changed`, `activity-changed` | Wait until the session's running turn has ended, then try again. |
+| `activity-snapshot-unavailable` | Try again in a moment. If it stays, the operator checks that the server can still read its database. |
+| `source-too-large`, `record-too-large`, `output-too-large` | The answer names the limit. The operator can raise it in the [server's configuration](hosting/README.md#session-evidence-export). |
+| `artifact-capacity` | Wait until `freesAt`, or discard a finished export of yours. The operator can raise `poolBytes`. |
+| `activity-size-unenforceable` | The server needs a newer SQLite. Trying again does not help. The operator follows [Hosting](hosting/README.md#session-evidence-export). |
+| `preparation-busy` | Another session is being prepared. Try again when it has ended. |
+| `transfer-busy` | The file is still ready. Try again when another fetch has ended. |
+| `expired`, `artifact-lost` | Prepare a new export. It holds the records as they are then. |
+| `cancelled`, `interrupted` | Prepare it again. |
+| `revoked`, `not-permitted` | The login may not export this chat. Sign in as the owner of the chat. |
+| `storage-full` | The operator frees disk space for the server. |
+| `store-unavailable` | `closing` and `busy` end on their own. For `no-database-file`, `unsafe-directory`, `damaged` and `io` the operator checks `<DB_PATH>.exports` and the server's log. |
+| `preparation-failed` | Try again once. If it stays, the server's log says why. |
+
+Only a copy for the agent can give these:
+
+| Refusal | What to do |
+| --- | --- |
+| `no-worker` | Nothing here helps: this turn has no temporary files. Download the file from the card. |
+| `worker-capacity` | Remove temporary files the turn no longer needs, then fetch it again, or download it from the card. |
+| `unknown-export` | Call `session_export` in this conversation and use the id it gives. |
+| `incomplete` | Fetch it again if `retry` is true. Otherwise download it from the card. |
+
 ## The SQLite requirement
 
 The export measures an Activity value before SQLite returns it, with
@@ -224,6 +261,10 @@ The server logs the library it loaded when it starts:
 ```text
 session export: SQLite 3.53.4 (2026-07-24 …) — octet_length supported
 ```
+
+The [list of a session's exports](http-api.md#session-exports-additive-0470-2778)
+says the same over HTTP: `limits.sqlite` holds the version that is loaded and
+whether it is supported.
 
 [Hosting](hosting/README.md#session-evidence-export) says what to do when that
 line says `unsupported`.
