@@ -103,12 +103,13 @@ export type ActionsLens = "needs-you" | "running" | "done";
 export function ActivityPage() {
   const root = useBrainUiRoot();
   const hygiene = useHygieneReview();
-  const hygieneDesktop = useMediaQuery("(min-width: 900px)");
+  const desktop = useMediaQuery("(min-width: 900px)");
   const api = root.api;
   const request = useRef(0);
   const supported = useActivityStore((s) => s.supported);
   const connectionEpoch = useActivityStore((s) => s.connectionEpoch);
   const liveSpans = useActivityStore((s) => s.spans);
+  const subscribed = useActivityStore((s) => s.subscribed);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const openSettings = useUIStore((s) => s.openSettings);
   const settingsPanelOpen = useUIStore((s) => s.settingsPanelOpen);
@@ -900,6 +901,26 @@ export function ActivityPage() {
   const openDetail =
     detailRunId !== null || missed !== null || detailActionId !== null || queueReceiptId !== null;
 
+  // The index supplies roots only. A visible live row also needs children,
+  // already included in a subscribed chat. An open trace needs events too,
+  // even when the list is hidden or the reader changes lenses.
+  const watchedRuns = new Set<string>();
+  if (supported) {
+    if (lens === "running" && !queueOpen && (desktop || !openDetail)) {
+      for (const span of liveRoots)
+        if (!span.sessionId || !subscribed[span.sessionId]) watchedRuns.add(span.runId);
+    }
+    // A linked run can already have children before its root is recorded.
+    // Only skip a known result or a selection the root change will clear.
+    if (
+      detailRunId &&
+      previousRoot.current === root &&
+      !known.has(detailRunId) &&
+      !settled.has(detailRunId)
+    )
+      watchedRuns.add(detailRunId);
+  }
+
   // Pressing Actions while it is shown (D52 N3). Every column it draws goes
   // to its top: the list, the detail, and the evidence rail. Nothing closes.
   // From `laptop:` focus goes to the selected row in the list; below it, an
@@ -995,8 +1016,8 @@ export function ActivityPage() {
     const id = hygiene.read.review.pendingActionId;
     if (!id || inboxItems[id]?.queue !== "actions") return;
     handledResumeFocus.current = hygiene.resumeFocus;
-    if (hygieneDesktop && !isEditableTarget(document.activeElement)) setDetailActionId(id);
-  }, [hygiene.resumeFocus, hygiene.read.review.pendingActionId, hygieneDesktop, inboxItems]);
+    if (desktop && !isEditableTarget(document.activeElement)) setDetailActionId(id);
+  }, [hygiene.resumeFocus, hygiene.read.review.pendingActionId, desktop, inboxItems]);
   const queueReceiptItem = queueReceiptId ? inboxItems[queueReceiptId] : undefined;
   const detailAction = detailActionId ? inboxItems[detailActionId] : undefined;
   const nextBack = snoozedDecisions.reduce<number | null>(
@@ -1007,6 +1028,9 @@ export function ActivityPage() {
 
   return (
     <div ref={pageRef} className="flex h-full min-h-0 flex-1 flex-col laptop:flex-row">
+      {[...watchedRuns].map((runId) => (
+        <WatchRun key={runId} runId={runId} />
+      ))}
       {/* Hosted here like GraphPage does: the chat page (the usual host) is
           hidden while this view is active, so the staleness deep-link below
           needs its own panel mount. */}
@@ -1104,8 +1128,8 @@ export function ActivityPage() {
                 <section aria-labelledby="needs-you-heading">
                   <HygieneReviewStrip
                     controller={hygiene}
-                    showEnd={!hygieneDesktop}
-                    showBlocker={!hygieneDesktop}
+                    showEnd={!desktop}
+                    showBlocker={!desktop}
                     onOpen={() => {
                       if (hygiene.action) openAction(hygiene.action.id);
                     }}
@@ -1116,7 +1140,7 @@ export function ActivityPage() {
                         key={hygiene.action.id}
                         item={hygiene.action}
                         controller={hygiene}
-                        compact={hygieneDesktop}
+                        compact={desktop}
                         onOpen={() => openAction(hygiene.action!.id)}
                       />
                     </div>
@@ -1498,7 +1522,7 @@ export function ActivityPage() {
             onQueue={(q) => openQueue(q)}
             onDecided={onDecided}
           />
-        ) : hygieneDesktop && ["complete", "blocked"].includes(hygiene.read.review.status) ? (
+        ) : desktop && ["complete", "blocked"].includes(hygiene.read.review.status) ? (
           <div className="max-w-2xl overflow-y-auto p-4">
             <HygieneReviewStrip
               controller={hygiene}
@@ -1562,6 +1586,20 @@ export function ActivityPage() {
       )}
     </div>
   );
+}
+
+/** One subscription per run across row and detail. The run snapshot fills
+ * steps missed before the row appeared, including across reconnects. */
+function WatchRun({ runId }: { runId: string }) {
+  const root = useBrainUiRoot();
+  const connectionEpoch = useActivityStore((s) => s.connectionEpoch);
+  useEffect(() => {
+    root.connection.send({ type: "activity_subscribe", view: "run", runId });
+    return () => {
+      root.connection.send({ type: "activity_unsubscribe", view: "run", runId });
+    };
+  }, [root, runId, connectionEpoch]);
+  return null;
 }
 
 /** How many watched-and-ended runs wait for a REST refresh at most. */

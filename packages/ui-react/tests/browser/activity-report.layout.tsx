@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
+import { installFaultNetwork } from "./offline/fault-network.ts";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -82,6 +84,14 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/activity/runs?")) return Response.json({ live: [], history: HISTORY });
+      if (url.includes("/activity/runs/voyage"))
+        return Response.json({
+          runId: "voyage",
+          detailPruned: false,
+          spans: [],
+          events: [],
+          highWaterSeq: 1,
+        });
       if (/\/activity\/runs\/run-harbour/.test(url))
         return Response.json({ runId: "run-harbour", detailPruned: false, spans: [], events: [] });
       if (url.includes("/activity/rollups")) return Response.json({ timeZone: "UTC", days: [] });
@@ -313,3 +323,105 @@ test("an expanded tool refreshes on its payload changes and completion, never on
     vi.useRealTimers();
   }
 });
+
+for (const detail of [false, true]) {
+  test(`a live ${detail ? "detail" : "row"} sees steps outside the subscribed chats`, async () => {
+    const host = await mount(1200, 800, "light");
+    const previous = { url: location.href, state: history.state };
+    const net = installFaultNetwork({
+      onOpen: (socket) =>
+        socket.deliver({
+          type: "server_hello",
+          protocolRev: PROTOCOL_REV,
+          capabilities: { activity: true },
+        }),
+    });
+    try {
+      ui!.connection.connect();
+      await expect
+        .poll(() => net.socket()?.frames("activity_subscribe"))
+        .toContainEqual({
+          type: "activity_subscribe",
+          view: "index",
+          rootsOnly: true,
+        });
+      const socket = net.socket()!;
+      const runId = "voyage";
+      const root = {
+        spanId: "ship",
+        runId,
+        name: "Check the sails",
+        startedAt: T0,
+        ...(detail
+          ? { kind: "cron", origin: "cron" }
+          : { kind: "turn", origin: "session", sessionId: "unopened" }),
+      };
+      socket.deliver({
+        type: "activity_snapshot",
+        view: "index",
+        spans: [root],
+        events: [],
+        highWaterSeq: { [runId]: 1 },
+      });
+      const row = () => host.querySelector('button[aria-label="Open run Check the sails"]');
+      await expect.poll(row).not.toBeNull();
+      const reads = () => net.requests.filter(({ url }) => url.includes("/activity/runs/voyage"));
+      if (detail) {
+        await userEvent.click(row()!);
+        await expect.poll(() => reads().length).toBe(1);
+        await userEvent.click(page.getByText(/^done 4$/));
+        await expect.poll(row).toBeNull();
+      }
+      // Only a matching scope can deliver a step. No session on this socket
+      // is subscribed to this run. The index asks only for roots.
+      const scopes = socket.frames("activity_subscribe");
+      expect(scopes.some((s) => s.view === "session")).toBe(false);
+      expect(socket.frames("activity_unsubscribe").some((s) => s.runId === runId)).toBe(false);
+      if (scopes.some((s) => s.view === "run" && s.runId === runId)) {
+        socket.deliver({
+          type: "activity_delta",
+          runId,
+          seq: 2,
+          span: {
+            ...root,
+            spanId: "rigging",
+            parentSpanId: "ship",
+            name: "Inspect rigging",
+            kind: "tool",
+          },
+        });
+      }
+      if (!detail) {
+        await expect.poll(() => row()?.textContent).toContain("Inspect rigging");
+        expect(reads()).toHaveLength(0);
+      } else {
+        const tool = () =>
+          [...host.querySelectorAll<HTMLElement>("[data-run-span-list] span")].find(
+            (s) => s.textContent === "Inspect rigging",
+          );
+        await expect.poll(tool).toBeDefined();
+        await userEvent.click(tool()!);
+        socket.deliver({
+          type: "activity_delta",
+          runId,
+          seq: 3,
+          event: {
+            spanId: "rigging",
+            eventIndex: 0,
+            eventType: "progress",
+            ts: T0 + 1,
+            payload: "Every knot holds",
+          },
+        });
+        await expect
+          .poll(() => host.querySelector("[data-run-span-list] pre")?.textContent)
+          .toBe("Every knot holds");
+        expect(socket.frames("activity_unsubscribe").some((s) => s.runId === runId)).toBe(false);
+      }
+      expect(socket.frames("activity_subscribe").filter((s) => s.runId === runId)).toHaveLength(1);
+    } finally {
+      net.restore();
+      history.replaceState(previous.state, "", previous.url);
+    }
+  });
+}
