@@ -9,7 +9,7 @@
  */
 
 import { git, withoutSigningForEach } from "./git-fixture";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
@@ -27,7 +27,10 @@ import { chunkContextKey } from "../src/lib/indexer.js";
 import { saveContextCache } from "../src/lib/indexer/caches.js";
 import { makeTempBrain, runCli } from "./cli-harness";
 import { runCliInProcess } from "./cli-in-process-runner";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 
+// First: a pull in this process outlives its case's cap, and the next pull is refused until it ends (#6796).
+const test = installSettledCases();
 withoutSigningForEach();
 
 const CACHE = ".brain-cache/contexts.jsonl";
