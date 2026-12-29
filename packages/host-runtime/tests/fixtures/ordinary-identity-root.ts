@@ -91,6 +91,10 @@ if (process.argv[2] === "--index-child") {
     await import("../restricted-relay-qualification.native.js");
   }
   childStage("identity-probe:done");
+  if (defaultPhase === "first-git") {
+    const { captureFirstGitOperations } = await import("../first-git-operation.native.js");
+    await captureFirstGitOperations(brain);
+  }
   if (!sharedGit && (!defaultPhase || defaultPhase === "controls")) await import("../private-publication-transition.native.js");
   if (defaultPhase === "controls") {
     const { captureMaintenanceStage } = await import("../maintenance-stage-provenance.native.js");

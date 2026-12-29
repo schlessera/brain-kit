@@ -1,5 +1,5 @@
 /** Fixed complete default proof inventory; each child retains the original deadline. */
-export const DEFAULT_IDENTITY_PHASES = ["controls", "fresh", "warm", "strict"] as const;
+export const DEFAULT_IDENTITY_PHASES = ["first-git", "controls", "fresh", "warm", "strict"] as const;
 export function defaultIdentityPhase(args: readonly string[]): typeof DEFAULT_IDENTITY_PHASES[number] | undefined {
   const supplied = args.filter(arg => arg.startsWith("--default-phase="));
   if (!supplied.length) return undefined;
