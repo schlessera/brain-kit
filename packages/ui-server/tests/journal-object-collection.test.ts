@@ -170,3 +170,76 @@ test("the purge leaves the accounting that one write per row leaves (#4464)", ()
     stepped.close();
   }
 });
+
+/** Counts statement executions that search the pins, and the plan each object delete runs under. */
+function observeCollection(db: ReturnType<typeof createTestUiDb>) {
+  const query = db.query.bind(db),
+    deletePlans = new Set<string>();
+  let pinReads = 0,
+    deletes = 0;
+  const observed = spyOn(db, "query").mockImplementation(((sql: string, ...args: unknown[]) => {
+    const statement = Reflect.apply(query, db, [sql, ...args]);
+    const deletesObject = /^\s*DELETE FROM turn_journal_objects\b/i.test(sql),
+      readsPins = /^\s*SELECT\b/i.test(sql) && /\bturn_journal_object_refs\b/i.test(sql);
+    if (!deletesObject && !readsPins) return statement;
+    return new Proxy(statement, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        return (...parameters: unknown[]) => {
+          if (readsPins) pinReads++;
+          if (deletesObject) {
+            deletes++;
+            // The plan depends on the connection's foreign-key setting now.
+            const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+            for (const row of plan.all("") as { detail: string }[]) deletePlans.add(row.detail);
+            plan.finalize();
+          }
+          return Reflect.apply(value, target, parameters);
+        };
+      },
+    });
+  }) as typeof db.query);
+  return {
+    pinReads: () => pinReads,
+    deletes: () => deletes,
+    scans: () => [...deletePlans].filter((detail) => detail.startsWith("SCAN")).sort(),
+    restore: () => observed.mockRestore(),
+  };
+}
+const present = (db: ReturnType<typeof createTestUiDb>, name: string) =>
+  Boolean(db.query("SELECT 1 FROM journal.sqlite_schema WHERE name=?").get(name));
+
+test("a purge without the pin hash index still never searches the pins per object (#4463)", () => {
+  const f = legacyJournal(48);
+  try {
+    // Room for ordinary writes, but for no index: a near-cap journal.
+    const store = f.store({ capBytes: f.ledger().usage() + 8_192 });
+    expect(present(f.db, "turn_journal_object_refs_hash"), "NEAR_CAP_DECLINES_PIN_INDEX").toBe(
+      false,
+    );
+    expect(store.purgeIndexVersions(), "DECLINED_INDEX_VERSIONS_STEP").toMatchObject({
+      step: "versions",
+      pins: 48,
+    });
+    const observed = observeCollection(f.db);
+    try {
+      expect(store.purgeIndexVersions(), "DECLINED_INDEX_COLLECTS").toMatchObject({
+        step: "objects",
+        objects: 48,
+      });
+    } finally {
+      observed.restore();
+    }
+    expect(observed.deletes(), "OBSERVED_EVERY_OBJECT_DELETE").toBe(48);
+    expect(observed.scans(), "OBJECT_DELETE_SCANS_NO_PINS").toEqual([]);
+    expect(observed.pinReads(), "PINS_READ_ONCE_WITHOUT_INDEX").toBe(1);
+    expect(f.db.query("PRAGMA foreign_keys").get(), "ENFORCEMENT_RESTORED").toEqual({
+      foreign_keys: 1,
+    });
+    expect(present(f.db, "turn_journal_object_refs_hash"), "PURGE_RAN_WITHOUT_INDEX").toBe(false);
+    expect(f.rows(), "DECLINED_INDEX_KEEPS_PINNED_OBJECTS").toBe(48);
+  } finally {
+    f.close();
+  }
+});
