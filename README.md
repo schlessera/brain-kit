@@ -96,8 +96,10 @@ and costs. A ready-to-generate self-hosting path remains
 
 **Fictional UI kit stills**
 
+<p>
 <img src="website/src/assets/features/readme-chat-answer-dark.png" width="390" height="844" alt="Chat-answer composition for Odysseus's question about Circe's warning, showing source counts and a quotation with its document and line reference.">
 <img src="website/src/assets/features/readme-file-viewer-dark.png" width="390" height="844" alt="File-viewer composition of Odysseus's strait decision, showing frontmatter, related notes and an Ask about this file button.">
+</p>
 
 **Chat answer.** Structured answer assembled from fictional Odyssey fixtures. The quotation retains its document and line reference; this still image demonstrates the UI kit composition.
 
