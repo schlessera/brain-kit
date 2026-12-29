@@ -54,6 +54,11 @@ export function chromePath(name: string, env: Readonly<Record<string, string | u
   return undefined;
 }
 
+/** Standalone hosts keep their listener lifecycle and share the same Chromium launch. */
+export function launchRuntimeBrowser(executablePath: string, args: readonly string[] = ["--no-sandbox", "--disable-dev-shm-usage"]): Promise<Browser> {
+  return launchTestBrowser(chromium, { executablePath, headless: true, args: [...args], timeout: watchdogMs(120_000) });
+}
+
 type FixtureApp = Awaited<ReturnType<typeof createFixtureApp>>;
 type AppOptions = NonNullable<Parameters<typeof createFixtureApp>[0]>;
 
@@ -146,8 +151,7 @@ export async function startRuntimeHost(options: RuntimeHostOptions): Promise<Run
           return new Response(Bun.file(isFile(path) ? path : join(paths.assets, "index.html")));
         } });
       releases.push(() => server.stop(true));
-      const browser = await hook.phase("chrome-launch", () => launchTestBrowser(chromium, { executablePath: options.executablePath, headless: true,
-        args: [...(options.chromeArgs ?? ["--no-sandbox", "--disable-dev-shm-usage"])], timeout: watchdogMs(120_000) }));
+      const browser = await hook.phase("chrome-launch", () => launchRuntimeBrowser(options.executablePath, options.chromeArgs));
       releases.push(() => browser.close());
       return { ...paths, origin: `http://127.0.0.1:${server.port}`, browser, app, close };
     });
