@@ -252,7 +252,8 @@ probe_seconds, all_probes_seconds = 2, 20
 found, uncertain = [], []
 env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
 absent = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}
-plain = ("fatal: not a gitdir ", "fatal: not a git repository: ", "fatal: invalid gitfile format: ", "fatal: no path in gitfile: ", "fatal: too large to be a .git file: ")
+# Git 2.56 renamed "not a git repository: " for a gitfile that leads nowhere.
+plain = ("fatal: not a gitdir ", "fatal: not a git repository: ", "fatal: gitfile does not point to a valid repository: ", "fatal: invalid gitfile format: ", "fatal: no path in gitfile: ", "fatal: too large to be a .git file: ")
 class Uncertain(Exception): pass
 def within(path, parent): return path == parent or path.startswith(parent + "/")
 def marker(git):
@@ -262,16 +263,22 @@ def marker(git):
     except OSError as error:
         if error.errno in absent: return target
         raise
-    if stat.S_ISDIR(info.st_mode):
-        # Git reports an unreadable HEAD as an ordinary missing repository.
-        try: os.close(os.open(os.path.join(git, "HEAD"), os.O_RDONLY | os.O_NONBLOCK))
-        except OSError as error:
-            if error.errno not in absent: raise
-    elif stat.S_ISREG(info.st_mode):
+    if stat.S_ISREG(info.st_mode):
         with open(git, "rb") as file: data = file.read(8192)
         if data.startswith(b"gitdir: "):
             path = os.fsdecode(data[8:].rstrip(b"\r\n"))
             target = os.path.realpath(os.path.join(os.path.dirname(git), path))
+    # Git reports metadata it may not read as an ordinary missing repository.
+    try: os.close(os.open(os.path.join(target, "HEAD"), os.O_RDONLY | os.O_NONBLOCK))
+    except OSError as error:
+        if error.errno not in absent: raise
+    for name in ("objects", "refs"):
+        path = os.path.join(target, name)
+        try: directory = stat.S_ISDIR(os.stat(path).st_mode)
+        except OSError as error:
+            if error.errno not in absent: raise
+            continue
+        if directory and not os.access(path, os.X_OK): raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
     return target
 def repository(git, deadline):
     try: mode = os.lstat(git).st_mode

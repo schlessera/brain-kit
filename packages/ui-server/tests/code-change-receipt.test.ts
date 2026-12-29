@@ -9,7 +9,7 @@ import { expectRejection } from "./helpers/expect-rejection.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
-import { linkSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CheckoutCaptureRefused } from "../src/brain/code-change-worker.js";
 import {
@@ -2562,6 +2562,64 @@ for (const [probe, action, cause] of [
         uncertain: [{ path: "workspaces/ithaca", cause: expect.stringContaining(cause) }],
       });
     } finally {
+      f.close();
+    }
+  });
+
+// What `git rev-parse --resolve-git-dir` prints for a directory that is no repository. Git 2.56
+// renamed the dangling gitfile's text, so the installed Git alone cannot show both.
+for (const [diagnostic, git] of [
+  ["not a gitdir '.git'", "every version"],
+  ["not a git repository: ../missing", "before 2.56"],
+  ["gitfile does not point to a valid repository: ithaca/.git", "2.56"],
+  ["invalid gitfile format: ithaca/.git", "every version"],
+  ["no path in gitfile: ithaca/.git", "every version"],
+  ["too large to be a .git file: 'ithaca/.git'", "every version"],
+] as const)
+  test(`Git's "${diagnostic}" (${git}) leaves a plain directory`, () => {
+    const f = probedCheckouts(`echo "fatal: ${diagnostic}" >&2; exit 128`);
+    try {
+      const result = discover(f.workspaces, { git: f.program });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), "A_PLAIN_DIRECTORY_IS_NOT_UNCERTAIN").toEqual({
+        checkouts: ["workspaces/argo"],
+        uncertain: [],
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+for (const [file, linked] of [
+  ["HEAD", false],
+  ["HEAD", true],
+  ["objects", true],
+  ["refs", true],
+] as const)
+  test(`an unreadable ${file} ${linked ? "behind a gitfile" : "in .git"} is uncertain, not a plain directory`, () => {
+    const f = fixture(),
+      workspaces = join(f.root, "workspaces"),
+      candidate = join(workspaces, "ithaca");
+    mkdirSync(workspaces);
+    renameSync(f.checkout, candidate);
+    const metadata = join(linked ? workspaces : candidate, linked ? "metadata" : ".git");
+    if (linked) {
+      renameSync(join(candidate, ".git"), metadata);
+      writeFileSync(join(candidate, ".git"), "gitdir: ../metadata\n");
+    }
+    const locked = join(metadata, file);
+    chmodSync(locked, 0);
+    try {
+      const result = discover(workspaces);
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), "UNREADABLE_METADATA_IS_UNCERTAIN").toEqual({
+        checkouts: [],
+        uncertain: [
+          { path: "workspaces/ithaca", cause: expect.stringContaining("Permission denied") },
+        ],
+      });
+    } finally {
+      chmodSync(locked, 0o700);
       f.close();
     }
   });
