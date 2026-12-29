@@ -949,6 +949,22 @@ describe("one Send in one frame (#6281)", () => {
   async function quiet() {
     for (let i = 0; i < 20; i++) await Bun.sleep(1);
   }
+  /** Lists carry the drafts themselves when asked to (#6283); returns how many they did. */
+  function withBodies(host: SnapshotHost) {
+    const plain = host.request;
+    let count = 0;
+    host.request = async (url, init) => {
+      const response = await plain(url, init);
+      if (!url.includes("include=body")) return response;
+      const list = (await response.json()) as { drafts: Draft[] };
+      const bodies = await Promise.all(
+        list.drafts.map(async ({ draftId }) => (await plain(`/drafts/${draftId}`)).json()),
+      );
+      count += bodies.length;
+      return Response.json({ ...list, draftCount: bodies.length, bodies, omittedDraftIds: [] });
+    };
+    return () => count;
+  }
   /** Type a message and send it. */
   function send(page: ReturnType<typeof boot>, over: Partial<ComposerSnapshot> = {}) {
     const text = over.text ?? TEXT;
@@ -1085,21 +1101,24 @@ describe("one Send in one frame (#6281)", () => {
     expect(page.drafts().drafts["draft-ithaca"]!.conflict).toBeNull();
   });
 
-  test("text typed after a lost combined send is saved over it, never a conflict with itself", async () => {
-    const host = snapshotHost();
-    const { socket, drafts, id, frame } = await sent(host);
-    const draftId = id();
-    await host.command(frame);
-    drafts().edit(draftId, SESSION, { text: "Then rest." });
-    const next = await reconnect(socket);
-    await until(() => host.rows.get(draftId)?.text === "Then rest.", "the edit is saved");
-    expect(drafts().drafts[draftId]!.conflict).toBeNull();
-    expect(host.saves.map((s) => s.status)).toEqual([200, 200]);
-    expect(host.snapshotsOf(draftId).map((s) => s.requestId)).toEqual(["r1"]);
-    await quiet();
-    expect(next.combined()).toEqual([]);
-    expect(next.messages()).toEqual([]);
-  });
+  for (const bodies of [false, true])
+    test(`text typed after a lost combined send is saved over it, never a conflict with itself${bodies ? ", when the list has its body" : ""}`, async () => {
+      const host = snapshotHost();
+      const listed = bodies ? withBodies(host) : undefined;
+      const { socket, drafts, id, frame } = await sent(host);
+      const draftId = id();
+      await host.command(frame);
+      drafts().edit(draftId, SESSION, { text: "Then rest." });
+      const next = await reconnect(socket);
+      await until(() => host.rows.get(draftId)?.text === "Then rest.", "the edit is saved");
+      expect(drafts().drafts[draftId]!.conflict).toBeNull();
+      expect(host.saves.map((s) => s.status)).toEqual([200, 200]);
+      expect(host.snapshotsOf(draftId).map((s) => s.requestId)).toEqual(["r1"]);
+      await quiet();
+      if (listed) expect(listed()).toBeGreaterThan(0);
+      expect(next.combined()).toEqual([]);
+      expect(next.messages()).toEqual([]);
+    });
 
   test("a combined send accepted while its answers were lost is not sent again, nor saved again and again", async () => {
     const host = snapshotHost();

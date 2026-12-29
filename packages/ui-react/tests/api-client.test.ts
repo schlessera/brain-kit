@@ -280,7 +280,7 @@ test("retained session listing opts in and encodes its exclusive cursor without 
   const cap = captureUrl(fixture),
     response = await api.sessions("ithaca /?&");
   expect(cap.urls).toEqual([
-    "/api/sessions?includeRetainedConversations=true&retainedAfter=ithaca%20%2F%3F%26",
+    "/api/sessions?includeRetainedConversations=true&retainedAfter=ithaca%20%2F%3F%26&retainedOnly=true",
   ]);
   expect(response).toEqual(fixture);
 });

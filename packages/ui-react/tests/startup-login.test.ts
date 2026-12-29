@@ -215,7 +215,13 @@ describe("what a connection asks for in its hello (#6278)", () => {
   const FLAG = "?explicitResume=1";
   const bootstrap = (socket: StubSocket) => JSON.parse(socket.sent[0]!).bootstrap;
   const select = (id: string | null) => root.stores.chat.getState().setActiveSession(id);
-  const resume = (sessionId: string) => ({ type: "session_resume", sessionId });
+  // Nothing of the chat is held yet, so it is asked for as a page (#6706).
+  const resume = (sessionId: string) => ({
+    type: "session_resume",
+    sessionId,
+    pageId: expect.any(String),
+    limit: 100,
+  });
   const inbox = ["actions", "queue"].map((view) => ({ type: "inbox_subscribe", view }));
 
   /** The boot socket has opened and been greeted; `meanwhile`, then the page connects. */

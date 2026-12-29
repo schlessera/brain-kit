@@ -5,6 +5,7 @@ import { type WSContext } from "../src/ws/clients";
 const FRAME_BUDGET_BYTES = 512_000;
 import { createHash } from "node:crypto";
 import {
+  type ClientSessionResume,
   historyDigestRow,
   historyDigestSession,
   type SessionHistoryMessage,
@@ -176,7 +177,7 @@ describe("incremental history (#6277)", () => {
     sessionId = "ogygia",
   ) => {
     const ws = fakeSocket();
-    sendSessionHistory(ws, sessionId, history, undefined, undefined, resume);
+    sendSessionHistory(ws, sessionId, history, undefined, undefined, undefined, null, { resume });
     return frames(ws);
   };
   /** What a client holding exactly these rows offers. */
@@ -234,7 +235,9 @@ describe("incremental history (#6277)", () => {
       const ws = fakeSocket();
       const stateRoom = { usedBytes: 1, allowanceBytes: 2, observedAt: now };
       const contextSize = { promptTokens: 3, observedAt: now - 1_000 } as never;
-      sendSessionHistory(ws, "ogygia", rows, stateRoom, contextSize, proof(held));
+      sendSessionHistory(ws, "ogygia", rows, stateRoom, contextSize, undefined, null, {
+        resume: proof(held),
+      });
       const [frame] = frames(ws);
       expect(frame).toMatchObject({ [mark]: true, stateRoom, contextSize: { promptTokens: 3 } });
       expect(frame!.contextSize!.ageMs).toBeGreaterThanOrEqual(1_000);
@@ -292,7 +295,9 @@ describe("incremental history (#6277)", () => {
         notes: Array.from({ length: 4_000 }, () => "n".repeat(50)),
       } as never,
       undefined,
-      {},
+      undefined,
+      null,
+      { resume: {} },
     );
     const sent = ws.sent.map((raw) => JSON.parse(raw) as ServerSessionHistory);
     const hash = createHash("sha256").update(historyDigestSession("ogygia"));
@@ -318,7 +323,10 @@ describe("compact history (#6280)", () => {
   });
   const send = (history: SessionHistoryMessage[], compact: boolean, resume?: object) => {
     const ws = fakeSocket();
-    sendSessionHistory(ws, "ogygia", history, undefined, undefined, resume, compact);
+    sendSessionHistory(ws, "ogygia", history, undefined, undefined, undefined, null, {
+      resume,
+      compact,
+    });
     const parsed = ws.sent.map((raw) => {
       expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
       const frame = parseServerMessage(raw);
@@ -368,4 +376,222 @@ describe("compact history (#6280)", () => {
       messages: [said(1)],
     });
   });
+});
+
+describe("negotiated history pages", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => userMsg(`Ithaca ${i}`));
+  function read(messages: SessionHistoryMessage[], beforeIndex?: number, rangeDigest?: string) {
+    const ws = fakeSocket();
+    sendSessionHistory(ws, "ithaca", messages, undefined, undefined, {
+      type: "session_resume",
+      sessionId: "ithaca",
+      pageId: "voyage",
+      limit: 100,
+      beforeIndex,
+      rangeDigest,
+    });
+    return frames(ws);
+  }
+  test("299 is complete, 300 and 1000 open on exactly the newest 100", () => {
+    for (const n of [299, 300, 1000]) {
+      const all = rows(n);
+      const ws = fakeSocket();
+      sendSessionHistory(ws, "ithaca", all);
+      expect(frames(ws)).toEqual([{ type: "session_history", sessionId: "ithaca", messages: all }]);
+      const first = read(all)[0]!;
+      const start = n < 300 ? 0 : n - 100;
+      expect(first.messages).toHaveLength(n - start);
+      expect(first).toMatchObject({
+        pageId: "voyage",
+        mode: "replace",
+        startIndex: start,
+        totalMessages: n,
+        hasMore: start > 0,
+        chunkIndex: start,
+      });
+      expect(first.messages).toEqual(all.slice(start));
+    }
+  });
+
+  test("byte chunks prepend to exactly the bounded replay, down to a short first page", () => {
+    const all = rows(321);
+    all[180] = {
+      role: "assistant",
+      content: "Ithaca",
+      toolCalls: [{ id: "sail", name: "Read", input: {}, output: "o".repeat(900_000) }],
+    };
+    for (let i = 130; i < 154; i++) all[i] = userMsg("a".repeat(40_000));
+    const ws = fakeSocket();
+    sendSessionHistory(ws, "ithaca", all);
+    const expected = frames(ws).flatMap((f) => f.messages);
+    let [first] = read(all);
+    let joined = first!.messages;
+    for (const start of [121, 21, 0]) {
+      const page = read(all, first!.startIndex, first!.rangeDigest);
+      expect(page[0]).toMatchObject({
+        mode: "prepend",
+        startIndex: start,
+        totalMessages: 321,
+        hasMore: start > 0,
+      });
+      if (start === 121) expect(page.length).toBeGreaterThan(1);
+      let offset = start;
+      for (const [i, f] of page.entries()) {
+        expect(f.chunkIndex).toBe(offset);
+        expect(f.append).toBe(i === 0 ? undefined : true);
+        offset += f.messages.length;
+      }
+      expect(offset).toBe(first!.startIndex!);
+      joined = [...page.flatMap((f) => f.messages), ...joined];
+      first = page[0]!;
+    }
+    expect(joined).toEqual(expected);
+  });
+
+  test("a missing or stale suffix proof replaces from zero", () => {
+    const all = rows(400);
+    const [page] = read(all);
+    for (const changed of [
+      all.slice(0, -1),
+      [...all, userMsg("new")],
+      all.with(350, userMsg("changed")),
+    ]) {
+      const [reset] = read(changed, 300, page!.rangeDigest);
+      expect(reset).toMatchObject({
+        mode: "replace",
+        startIndex: 0,
+        hasMore: false,
+        messages: changed,
+      });
+    }
+    expect(read(all, 300)[0]?.messages).toEqual(all);
+    expect(read(all, 299, page!.rangeDigest)[0]?.messages).toEqual(all);
+  });
+
+  /** The same request on a connection that also declared incremental and compact history. */
+  function both(messages: SessionHistoryMessage[], more: object = {}, metadata?: object) {
+    const ws = fakeSocket();
+    const request: ClientSessionResume = {
+      type: "session_resume",
+      sessionId: "ithaca",
+      pageId: "voyage",
+      limit: 100,
+      ...more,
+    };
+    sendSessionHistory(ws, "ithaca", messages, metadata as never, undefined, request, null, {
+      resume: request,
+      compact: true,
+    });
+    return ws.sent.map((raw) => {
+      expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
+      const frame = parseServerMessage(raw);
+      if (!frame.ok) throw new Error(frame.error);
+      return frame.message as ServerSessionHistory;
+    });
+  }
+  const digest = (messages: SessionHistoryMessage[]) => {
+    const hash = createHash("sha256").update(historyDigestSession("ithaca"));
+    for (const row of messages) hash.update(historyDigestRow(row));
+    return hash.digest("hex");
+  };
+
+  test("only a page that opens a chat with every row carries their digest (#6277)", () => {
+    const few = rows(40).map((row) => ({ ...row, content: row.content + "x".repeat(50_000) }));
+    const opened = both(few);
+    expect(opened.length).toBeGreaterThan(1);
+    expect(opened[0]!.headDigest).toBe(digest(few));
+    for (const frame of opened.slice(1)) expect(frame).not.toHaveProperty("headDigest");
+
+    const all = rows(400);
+    const [tail] = both(all);
+    const older = { beforeIndex: 300, rangeDigest: tail!.rangeDigest };
+    for (const [name, frames, startIndex] of [
+      ["tail", [tail!], 300],
+      ["older page", both(all, older), 200],
+      ["replacement", both([...all, userMsg("new")], older), 0],
+    ] as const) {
+      expect(frames[0]!.startIndex, name).toBe(startIndex);
+      expect(frames[0], name).not.toHaveProperty("headDigest");
+    }
+  });
+
+  test("a page is no answer to a proof sent with it", () => {
+    for (const all of [rows(40), rows(400)]) {
+      const plain = both(all);
+      expect(both(all, { sinceIndex: all.length, headDigest: digest(all) })).toEqual(plain);
+      expect(plain[0]).not.toHaveProperty("unchanged");
+      expect(plain.flatMap((frame) => frame.messages)).toEqual(all.slice(-100));
+    }
+  });
+
+  test("compact page rows arrive whole, under the range digest of whole rows (#6280)", () => {
+    const text = "Sail past the Sirens with wax in every ear but mine. ".repeat(20);
+    const all = rows(400).with(350, {
+      role: "assistant",
+      content: `${text}\n\n${text}`,
+      toolCalls: [],
+      parts: [
+        { kind: "text", text },
+        { kind: "text", text },
+      ],
+    });
+    const [whole] = read(all);
+    const [compact] = both(all);
+    expect(compact).toEqual(whole!);
+    const ws = fakeSocket();
+    const request = { type: "session_resume" as const, sessionId: "ithaca", pageId: "voyage" };
+    sendSessionHistory(ws, "ithaca", all, undefined, undefined, { ...request, limit: 100 }, null, {
+      compact: true,
+    });
+    expect(ws.sent[0]!.length).toBeLessThan(JSON.stringify(whole).length - text.length);
+    const older = both(all, { beforeIndex: 300, rangeDigest: compact!.rangeDigest });
+    expect(older[0]).toMatchObject({ mode: "prepend", startIndex: 200 });
+  });
+
+  test("a page has no empty chunk, however large its first frame's metadata", () => {
+    const notes = Array.from({ length: 4_000 }, () => "n".repeat(50));
+    const large = [userMsg("y".repeat(390_000)), userMsg("Oar")];
+    const frames = both(large, {}, { observedAt: "2026-07-12T00:00:00.000Z", notes });
+    let next = 0;
+    for (const frame of frames) {
+      expect(frame.chunkIndex).toBe(next);
+      expect(frame.messages.length).toBeGreaterThan(0);
+      next += frame.messages.length;
+    }
+    expect(next).toBe(2);
+  });
+});
+
+test("page proofs are account scoped and observations only accompany a page's first chunk", () => {
+  const messages = Array.from({ length: 300 }, (_, i) =>
+    userMsg(`Ithaca ${i} ` + "o".repeat(5000)),
+  );
+  const stateRoom = { usedBytes: 4, allowanceBytes: 100, observedAt: 1000 };
+  const contextSize = { promptTokens: 50, baselineTokens: 40, observedAt: 2000 };
+  const request = {
+    type: "session_resume" as const,
+    sessionId: "ithaca",
+    limit: 100,
+    pageId: "sail",
+  };
+  const ws = fakeSocket();
+  sendSessionHistory(ws, "ithaca", messages, stateRoom, contextSize, request, "crew");
+  const initial = frames(ws);
+  const older = { ...request, beforeIndex: 200, rangeDigest: initial[0]!.rangeDigest };
+  const next = fakeSocket();
+  sendSessionHistory(next, "ithaca", messages, stateRoom, contextSize, older, "crew");
+  const page = frames(next);
+  expect(page[0]?.mode).toBe("prepend");
+  for (const parts of [initial, page]) {
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts[0]?.stateRoom).toEqual(stateRoom);
+    expect(parts[0]?.contextSize?.ageMs).toBeGreaterThan(0);
+    for (const frame of parts.slice(1)) {
+      expect(frame.stateRoom).toBeUndefined();
+      expect(frame.contextSize).toBeUndefined();
+    }
+  }
+  const other = fakeSocket();
+  sendSessionHistory(other, "ithaca", messages, stateRoom, contextSize, older, "watch");
+  expect(frames(other)[0]).toMatchObject({ mode: "replace", startIndex: 0 });
 });

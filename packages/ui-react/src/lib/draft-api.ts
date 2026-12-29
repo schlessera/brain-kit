@@ -39,7 +39,7 @@ export type DraftCallResult<T> =
   | { ok: false; status: number; body: DraftFailureBody };
 
 export interface DraftApi {
-  list(): Promise<DraftCallResult<DraftListResponse>>;
+  list(includeBodies?: boolean): Promise<DraftCallResult<DraftListResponse>>;
   get(draftId: string): Promise<DraftCallResult<Draft>>;
   save(
     draftId: string,
@@ -113,10 +113,18 @@ export function createDraftApi(base: () => string, request: Request): DraftApi {
   const id = (draftId: string) => encodeURIComponent(draftId);
 
   return {
-    list: () =>
-      call("/drafts", {}, (body) => {
+    list: (includeBodies) =>
+      call(includeBodies ? "/drafts?include=body" : "/drafts", {}, (body) => {
         const parsed = draftListResponseSchema.safeParse(body);
-        return parsed.success ? (parsed.data as DraftListResponse) : null;
+        if (!parsed.success) return null;
+        const { drafts, draftCount, bodies, omittedDraftIds } = parsed.data;
+        if (bodies || omittedDraftIds || draftCount !== undefined) {
+          if (!bodies || !omittedDraftIds || draftCount !== drafts.length) return null;
+          const ids = new Set([...bodies.map((body) => body.draftId), ...omittedDraftIds]);
+          if (ids.size !== drafts.length || drafts.some((summary) => !ids.has(summary.draftId)))
+            return null;
+        }
+        return parsed.data;
       }),
     get: (draftId) =>
       call(`/drafts/${id(draftId)}`, {}, (body) => {

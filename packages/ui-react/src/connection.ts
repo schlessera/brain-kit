@@ -19,6 +19,7 @@ import {
 import { createBootstrap } from "./ws-client/bootstrap.js";
 import { createDeltaBuffer } from "./ws-client/delta-buffer.js";
 import { createFollowUpPlacement } from "./ws-client/follow-ups.js";
+import { createHistoryPages } from "./ws-client/history-pages.js";
 import { createHistoryReplay } from "./ws-client/history-replay.js";
 import { createInbound } from "./ws-client/inbound.js";
 import { answerLocationRequest } from "./ws-client/location.js";
@@ -155,12 +156,15 @@ export function createWebSocketClient(root: BrainUiServices) {
   }
 
   const restoration = createRestorationDriver(root, { send, disposed: () => disposed });
+  const pages = createHistoryPages(root, lease.client, restoration.progress, (message) =>
+    history.resume(message, (resume) => lease.client()?.send(resume) ?? false),
+  );
   const outbound = createOutbound(root, {
     socket: lease.client,
+    resumeHistory: pages.resume,
     historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
     loadDialogue: (sessionId) => conversation.loadDialogue(sessionId),
     restoration,
-    history,
   });
   const services = createAccountServices(root, {
     send,
@@ -187,6 +191,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
     healing,
     history,
+    pages,
     services,
   });
   const retries = createTurnRetries(root.stores.chat, send);
@@ -200,6 +205,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     disposed: () => disposed,
     conversation,
     deltas,
+    pages,
     healing,
     restoration,
     retries,
@@ -240,6 +246,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     });
     if (status !== "connected") {
       history.connectionChanged();
+      pages.clear();
       services.socketDown();
       turnClock.disconnected();
     }
@@ -343,6 +350,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       if (disposed) return;
       disposed = true;
       unbindTurnClock();
+      pages.dispose();
       timeline.dispose();
       conversation.dispose();
       retries.clearTimers();

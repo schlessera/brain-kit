@@ -22,6 +22,7 @@ import {
   HELLO_BOOTSTRAP_CAPABILITY,
   INBOX_CATCH_UP_CAPABILITY,
   INCREMENTAL_HISTORY_CAPABILITY,
+  HISTORY_PAGING_CAPABILITY,
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -219,6 +220,7 @@ export function createWsHandlers(
           [COMPACT_HISTORY_CAPABILITY]: true,
           // `client_hello.bootstrap` runs with the hello (#6278).
           [HELLO_BOOTSTRAP_CAPABILITY]: true,
+          [HISTORY_PAGING_CAPABILITY]: true,
           askUser: true,
           askUserList: true,
           askUserRank: true,
@@ -351,7 +353,8 @@ export function createWsHandlers(
                   host.catalog.readStateRoom?.(sid),
                   host.catalog.readContextSize?.(sid),
                   undefined,
-                  connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true,
+                  null,
+                  { compact: connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true },
                 );
               finishSnapshot();
             },

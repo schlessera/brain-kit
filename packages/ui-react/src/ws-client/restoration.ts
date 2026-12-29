@@ -165,6 +165,11 @@ export function createRestorationDriver(
   return {
     drive,
     restoreIfNeeded,
+    progress(sessionId: string) {
+      if (restoreAttempt?.sessionId !== sessionId || !restoreAttempt.timer) return;
+      pauseDeadline();
+      armDeadline(sessionId);
+    },
     resume,
     start,
     /** The socket closed: whatever it was asked is asked again on the next one. */

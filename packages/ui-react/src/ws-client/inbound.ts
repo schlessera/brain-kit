@@ -13,8 +13,10 @@ import type { BrainUiServices } from "../root.js";
 import { restorationOf, type ChatState, type ChatKey } from "../stores/chat-state.js";
 import type { SessionChat } from "../stores/chat-store.js";
 import { dispatchServerMessage } from "../hooks/websocket-handlers/index.js";
-import { runStateForFrame } from "../hooks/websocket-handlers/chat.js";
+import { isOlderHistory, runStateForFrame } from "../hooks/websocket-handlers/chat.js";
 import type { DispatchContext } from "../hooks/websocket-handlers/types.js";
+import type { HistoryPages } from "./history-pages.js";
+import { sessionActivity } from "./session-activity.js";
 import type { DeltaBuffer } from "./delta-buffer.js";
 import type { ReconnectHealing } from "./reconnect.js";
 import type { RestorationDriver } from "./restoration.js";
@@ -33,6 +35,7 @@ interface InboundDeps {
   disposed: () => boolean;
   conversation: InboundConversation;
   deltas: DeltaBuffer;
+  pages?: Pick<HistoryPages, "receive">;
   healing: ReconnectHealing;
   restoration: Pick<RestorationDriver, "restoreIfNeeded">;
   retries: Pick<TurnRetries, "receipt">;
@@ -115,7 +118,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     const activity = root.stores.activity.getState();
     if (!activity.supported || activity.subscribed[sessionId]) return;
     activity.markSubscribed(sessionId);
-    deps.socketSend({ type: "activity_subscribe", view: "session", sessionId });
+    deps.socketSend(sessionActivity(sessionId));
     // The subscription snapshot carries OPEN runs; finished runs (history
     // timing, past fan-outs) come from the REST side.
     void root.stores.activity.loadSessionActivityHistory(sessionId);
@@ -297,6 +300,11 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   }
 
   function handleServerMessage(msg: ServerMessage): void {
+    if (deps.pages) deps.pages.receive(msg, dispatch);
+    else dispatch(msg);
+  }
+
+  function dispatch(msg: ServerMessage): void {
     if (deps.disposed() || root.authLock.state.getState().phase !== "active") return;
     // The SDK client consumes `pong` for liveness and never hands one on, so
     // the map has no entry for it (#3389). Neither does a frame fed in here.
@@ -433,6 +441,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       else if (!frameSessionId && state.activeSessionId === reattachSessionId) return false;
     }
     if (frameSessionId) {
+      // Reading earlier messages says nothing about a live turn or its queue.
+      if (isOlderHistory(msg, state.buffers[frameSessionId])) return true;
       // `detail` on a queued status is the host's queue-pressure note; it rides
       // along so the session's badge can show WHY it is queued deep.
       const queueNote = msg.type === "status" && msg.status === "queued" ? msg.detail : undefined;

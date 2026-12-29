@@ -36,6 +36,7 @@ import {
   ATTACHMENT_READS_CAPABILITY,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   FOLLOW_UP_QUEUE_CAPABILITY,
+  HISTORY_PAGING_CAPABILITY,
   IMAGE_MARKUP_CAPABILITY,
   COMPACT_HISTORY_CAPABILITY,
   INCREMENTAL_HISTORY_CAPABILITY,
@@ -279,12 +280,13 @@ function closedRequest(
 
 /**
  * What a bootstrap request asks for, without how: a resume's proof and an
- * inbox view's cursor only shorten the answer. A safety read is its request ID.
+ * inbox view's cursor only shorten the answer. A page of a chat is another
+ * request than its whole history. A safety read is its request ID.
  */
 function requestKey(msg: ClientMessage): string | null {
   switch (msg.type) {
     case "session_resume":
-      return JSON.stringify([msg.type, msg.sessionId]);
+      return JSON.stringify([msg.type, msg.sessionId, msg.pageId]);
     case "activity_subscribe":
       return JSON.stringify([msg.type, msg.view, msg.sessionId, msg.runId]);
     case "inbox_subscribe":
@@ -429,6 +431,7 @@ export class BrainUiClient {
                 [SESSION_SAFETY_CAPABILITY]: true,
                 [ASK_RECEIPTS_CAPABILITY]: true,
                 [FOLLOW_UP_QUEUE_CAPABILITY]: true,
+                [HISTORY_PAGING_CAPABILITY]: true,
                 [FOLLOW_UP_ACTIONS_CAPABILITY]: true,
                 toolResolution: true,
                 sessionDialogue: true,

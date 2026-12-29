@@ -197,8 +197,33 @@ export function createHistoryReplay(
     else await prove(snapshot);
   }
 
+  /**
+   * A frame of a page (#6706), which `history-pages.ts` checks and applies. One
+   * that opens a chat with every row carries their digest, and is retained as
+   * a full replay is; a part of a chat proves no prefix.
+   */
+  function page(msg: ServerSessionHistory, sessionId: string): void {
+    const assembly = assemblies.get(sessionId);
+    if (msg.append) {
+      if (!assembly || assembly.incremental) return;
+      if (assembly.snapshot.rows.length !== msg.chunkIndex) assemblies.delete(sessionId);
+      else {
+        add(assembly.snapshot, msg.messages);
+        if (assembly.snapshot.rows.length === assembly.total) void complete(assembly);
+      }
+    } else if (msg.mode === "replace" && msg.startIndex === 0 && msg.headDigest) {
+      assemblies.delete(sessionId);
+      snapshots.delete(sessionId);
+      if (msg.totalMessages !== undefined) open(msg, null, msg.totalMessages, msg.headDigest);
+    }
+  }
+
   /** A history frame, whole again; null when it cannot be used. */
   function history(msg: ServerSessionHistory, sessionId: string): ServerSessionHistory | null {
+    if (msg.pageId || msg.mode) {
+      page(msg, sessionId);
+      return msg;
+    }
     if (msg.append) {
       if (discarding.has(sessionId)) return null;
       const assembly = assemblies.get(sessionId);

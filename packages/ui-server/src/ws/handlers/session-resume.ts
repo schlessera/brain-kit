@@ -1,6 +1,7 @@
 import {
   COMPACT_HISTORY_CAPABILITY,
   FOLLOW_UP_QUEUE_CAPABILITY,
+  HISTORY_PAGING_CAPABILITY,
   INCREMENTAL_HISTORY_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
   NETWORK_TURNS_CAPABILITY,
@@ -39,13 +40,19 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
       host.reportTurnFailed("SESSION_LOAD_ERROR", { sessionId: msg.sessionId }, logged);
     return;
   }
-  host.sendMessage(ws, {
-    type: "session_info",
-    sessionId: msg.sessionId,
-    isNew: false,
-    providerId: catalog.getStoredProviderId(msg.sessionId) ?? undefined,
-    backendId: catalog.getStoredBackendId(msg.sessionId) ?? undefined,
-  });
+  const page =
+    connection.capabilities?.[HISTORY_PAGING_CAPABILITY] && msg.limit && msg.pageId
+      ? msg
+      : undefined;
+  const earlier = page?.beforeIndex !== undefined;
+  if (!earlier)
+    host.sendMessage(ws, {
+      type: "session_info",
+      sessionId: msg.sessionId,
+      isNew: false,
+      providerId: catalog.getStoredProviderId(msg.sessionId) ?? undefined,
+      backendId: catalog.getStoredBackendId(msg.sessionId) ?? undefined,
+    });
 
   /** Tell the client which turn runs now; false when none does. */
   const sendRunning = () => {
@@ -78,11 +85,19 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
           host.prepareHistory(msg.sessionId, messages, false, ws),
           host.catalog.readStateRoom?.(msg.sessionId),
           host.catalog.readContextSize?.(msg.sessionId),
-          connection.capabilities?.[INCREMENTAL_HISTORY_CAPABILITY] === true ? msg : undefined,
-          connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true,
+          page,
+          connection.authorization.principalId,
+          {
+            resume:
+              connection.capabilities?.[INCREMENTAL_HISTORY_CAPABILITY] === true ? msg : undefined,
+            compact: connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true,
+          },
         );
         host.reportSessionResume(msg.sessionId, "loaded", { messages: messages.length });
         resumeReported = true;
+        // An older read (including a changed-range replacement) must never
+        // re-announce a card, play a queue or settle the running turn.
+        if (earlier) return;
         // Session-owned display records, replayed by stable id; never backend context.
         // A failure here never blocks the pending cards below.
         try {
@@ -177,6 +192,6 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
       sessionId: msg.sessionId,
     });
     // The error is about the read, not the turn: one may have started while it was pending (#6278).
-    sendRunning();
+    if (!earlier) sendRunning();
   }
 };

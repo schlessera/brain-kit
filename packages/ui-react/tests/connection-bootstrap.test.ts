@@ -81,13 +81,16 @@ class Wire extends Native {
   got = (type: string) => this.in.filter((frame) => frame.type === type);
 }
 
-async function host() {
+/** That many turns asking the way home. */
+const voyage = (turns: number): SessionHistoryMessage[] =>
+  Array.from({ length: turns }, () => [
+    { role: "user" as const, content: "Where are we bound?", toolCalls: [] },
+    { role: "assistant" as const, content: "Ithaca.", toolCalls: [] },
+  ]).flat();
+
+async function host(log = voyage(1)) {
   const brain = mkdtempSync(join(tmpdir(), "odysseus-page-"));
   cleanups.push(() => rmSync(brain, { recursive: true, force: true }));
-  const log: SessionHistoryMessage[] = [
-    { role: "user", content: "Where are we bound?", toolCalls: [] },
-    { role: "assistant", content: "Ithaca.", toolCalls: [] },
-  ];
   const turn = { say: (_text: string) => {}, end: () => {}, running: false, said: "" };
   const backend = makeFakeBackend({
     id: "fake",
@@ -190,7 +193,13 @@ test("a reconnect asks for everything in its hello, and each answer comes once",
   expect(principalKey).toBe(first.got("server_hello")[0]!.principalKey as string);
   expect(requests).toEqual([
     { type: "session_resume", sessionId: "raft", sinceIndex: 2, headDigest: expect.any(String) },
-    { type: "activity_subscribe", view: "session", sessionId: "raft" },
+    {
+      type: "activity_subscribe",
+      view: "session",
+      sessionId: "raft",
+      includePayloads: false,
+      includeLifecycleSubPhases: false,
+    },
     { type: "inbox_subscribe", view: "actions", sinceCursor: 0, baseline: expect.any(String) },
     { type: "inbox_subscribe", view: "queue", sinceCursor: 0, baseline: expect.any(String) },
     expect.objectContaining({ type: "safety_read", target: { sessionId: "raft" } }),
@@ -275,4 +284,79 @@ test("a page with no chat in view leaves the running one's snapshot on, and asks
   const { requests } = next.out[0]!.bootstrap as { requests: Frame[] };
   expect(requests.map((request) => request.type)).toEqual(["inbox_subscribe", "inbox_subscribe"]);
   expect(next.got("session_history")).toHaveLength(1);
+});
+
+/** A chat chosen while the page is offline: nothing of it is held. */
+async function chosenOffline(backendUrl: string, older: Age = "current") {
+  const root = createBrainUiRoot({ storage: null, config: { backendUrl } });
+  cleanups.push(() => root.dispose());
+  root.connection.connect();
+  await until(() => inbox(root).online, "the inbox");
+  const count = wires.length;
+  wires.at(-1)!.close(4000, "the harbour wall");
+  await until(() => root.stores.connection.getState().wsStatus === "disconnected", "the drop");
+  root.stores.chat.getState().setActiveSession("raft");
+  age = older;
+  root.connection.reconnectNow();
+  await until(() => wires.length > count, "another socket");
+  return { root, wire: await ready(root) };
+}
+const raft = (root: BrainUiRoot) => root.stores.chat.getState().buffers.raft!;
+
+test("a long chat opens in the hello on its newest page, and later resumes are whole, then proven", async () => {
+  const log = voyage(160);
+  const { backendUrl } = await host(log);
+  const { root, wire } = await chosenOffline(backendUrl);
+  const asked = (wire.out[0]!.bootstrap as { requests: Frame[] }).requests[0]!;
+  expect(asked).toEqual({
+    type: "session_resume",
+    sessionId: "raft",
+    pageId: expect.any(String),
+    limit: 100,
+  });
+  // The restoration that is due after the greeting is this same request.
+  expect(wire.asked("session_resume")).toEqual([]);
+  expect(wire.got("session_history")).toHaveLength(1);
+  expect(wire.got("session_history")[0]).toMatchObject({
+    pageId: asked.pageId,
+    mode: "replace",
+    startIndex: 220,
+    totalMessages: 320,
+    hasMore: true,
+  });
+  expect(wire.got("session_history")[0]).not.toHaveProperty("headDigest");
+  expect(raft(root).messages).toHaveLength(100);
+
+  // The page before it, on the same connection.
+  root.connection.send({ type: "session_resume", sessionId: "raft", beforeIndex: 220, limit: 100 });
+  await until(() => raft(root).messages.length === 200, "the older page");
+  expect(wire.got("session_history")[1]).toMatchObject({ mode: "prepend", startIndex: 120 });
+  expect(raft(root).historyPage).toMatchObject({ startIndex: 120 });
+
+  // A part of a chat proves no prefix: the next connection reads all of it.
+  const whole = await reconnect(root);
+  const [resumed] = (whole.out[0]!.bootstrap as { requests: Frame[] }).requests;
+  expect(resumed).toEqual({ type: "session_resume", sessionId: "raft" });
+  expect(whole.got("session_history")).toHaveLength(1);
+  expect(whole.got("session_history")[0]).not.toHaveProperty("incremental");
+  await until(() => raft(root).messages.length === 320, "the whole chat");
+  expect(raft(root).historyPage).toBeUndefined();
+
+  // And the one after it only what was added.
+  log.push({ role: "assistant", content: "And past the Sirens.", toolCalls: [] });
+  const next = await reconnect(root);
+  expect(next.got("session_history")).toMatchObject([{ incremental: true, startIndex: 320 }]);
+  expect(raft(root).messages).toHaveLength(321);
+  expect(said(root)!.at(-1)).toBe("And past the Sirens.");
+});
+
+test("a host before bootstrap is asked for a long chat's page once, by frame", async () => {
+  const { backendUrl } = await host(voyage(160));
+  const { root, wire } = await chosenOffline(backendUrl, "before bootstrap");
+  expect(wire.leftBeforeGreeting).toBe(1);
+  const [asked] = (wire.out[0]!.bootstrap as { requests: Frame[] }).requests;
+  expect(asked).toHaveProperty("pageId");
+  expect(wire.asked("session_resume")).toEqual([asked!]);
+  expect(wire.got("session_history")).toMatchObject([{ pageId: asked!.pageId, startIndex: 220 }]);
+  expect(raft(root).messages).toHaveLength(100);
 });

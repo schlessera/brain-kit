@@ -6,8 +6,10 @@ import {
 import type { BrainUiServices } from "../root.js";
 import { restorationOf } from "../stores/chat-state.js";
 import type { AccountServices } from "./account.js";
+import type { HistoryPages } from "./history-pages.js";
 import type { HistoryReplay } from "./history-replay.js";
 import type { ReconnectHealing } from "./reconnect.js";
+import { sessionActivity } from "./session-activity.js";
 import { hasConnectionGate, keepsAccount, verifiedLogin } from "./startup.js";
 
 /**
@@ -24,6 +26,7 @@ export function createBootstrap(
     historyOwnerFor: (sessionId: string) => string | undefined;
     healing: Pick<ReconnectHealing, "resumes">;
     history: Pick<HistoryReplay, "inHello">;
+    pages: Pick<HistoryPages, "inHello">;
     services: AccountServices;
   },
 ) {
@@ -70,13 +73,14 @@ export function createBootstrap(
       const resumed = resumes();
       if (resumed)
         requests.push(
-          deps.history.inHello({ type: "session_resume", sessionId: resumed }, principalKey),
+          deps.pages.inHello(resumed) ??
+            deps.history.inHello({ type: "session_resume", sessionId: resumed }, principalKey),
         );
       // Subscriptions only as this login's last host offered them.
       if (greeting?.principalKey === principalKey) {
         const active = root.stores.chat.getState().activeSessionId;
         if (greeting.capabilities?.activity === true && active)
-          requests.push({ type: "activity_subscribe", view: "session", sessionId: active });
+          requests.push(sessionActivity(active));
         requests.push(...inbox(greeting));
         const safety = deps.services.safety.inHello(greeting);
         if (safety) requests.push(safety);

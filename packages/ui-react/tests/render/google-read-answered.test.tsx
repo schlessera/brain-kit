@@ -5960,3 +5960,93 @@ describe("ending a read grant against the host (#5215, #4207)", () => {
     }
   });
 });
+
+for (const kind of ["network", "google", "calendar"]) {
+  test(`paged chat places the older ${kind} receipt only when its answer is loaded`, async () => {
+    const { root } = pageRoot(() => Response.json({ grants: [] }));
+    const page = openChat(root);
+    try {
+      page.say("current", "The harbour is in sight.");
+      page.end("current");
+      const chat = root.stores.chat;
+      const current = chat.getState().buffers[SESSION]!.messages;
+      act(() =>
+        chat.getState().setMessages(SESSION, current, {
+          startIndex: 200,
+          totalMessages: 300,
+          rangeDigest: "a".repeat(64),
+        }),
+      );
+      const turns = ["older", "current", "unplaced"];
+      if (kind === "network")
+        act(() =>
+          page.socket.deliver({
+            type: "network_turns",
+            sessionId: SESSION,
+            turns: turns.map((turnId) => ({
+              turnId,
+              sites: [{ host: "ithaca.example", once: 1 }],
+              exceptions: [],
+            })),
+          }),
+        );
+      for (const turnId of turns) {
+        if (kind === "google") page.answered(record(turnId, turnId, AT, "Voyage", GRANT));
+        if (kind === "calendar")
+          act(() =>
+            page.socket.deliver({
+              type: "google_calendar_answered",
+              sessionId: SESSION,
+              turnId,
+              answer: {
+                id: "calendar-write:" + turnId,
+                sessionId: SESSION,
+                turnId,
+                at: AT,
+                separate: false,
+                tool: "create_event",
+                choice: "ALLOW_ONCE",
+                choices: ["ALLOW_ONCE", "DENY_ONCE"],
+              },
+            }),
+          );
+      }
+      const rows = () =>
+        [
+          ...page.view.container.querySelectorAll(
+            kind === "network"
+              ? "[data-kit-network-turn]"
+              : kind === "google"
+                ? "[data-google-read-answered]"
+                : "[data-calendar-answered]",
+          ),
+        ].map((r) => r.closest("[data-arrival-key]")?.textContent ?? "unplaced");
+      await act(flushPromises);
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0]).toContain("The harbour is in sight.");
+      const early = {
+        ...current[0]!,
+        id: "early",
+        turnId: "older",
+        content: "Passing the Sirens.",
+        parts: [{ kind: "text" as const, text: "Passing the Sirens." }],
+      };
+      act(() =>
+        chat.getState().applyOlderHistory(SESSION, [early], false, {
+          startIndex: 100,
+          totalMessages: 300,
+          rangeDigest: "b".repeat(64),
+        }),
+      );
+      await act(flushPromises);
+      expect(rows()).toHaveLength(2);
+      expect(rows()[0]).toContain("Passing the Sirens.");
+      act(() => chat.getState().applyOlderHistory(SESSION, [], false, undefined));
+      await act(flushPromises);
+      expect(rows()).toHaveLength(3);
+      expect(rows().at(-1)).toBe("unplaced");
+    } finally {
+      page.done();
+    }
+  });
+}

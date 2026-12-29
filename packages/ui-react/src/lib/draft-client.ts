@@ -1301,7 +1301,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const before = new Map(hostSeq);
     try {
-      const result = await api.list();
+      // Warm lists already know most revisions. Do not send unchanged
+      // image bodies again just to find out which drafts changed.
+      const cold = !Object.values(drafts.getState().drafts).some((draft) => draft.host);
+      const result = await api.list(cold);
       if (disposed || !visible()) return;
       if (!result.ok) {
         if (transient(result.status)) retryRefresh();
@@ -1322,6 +1325,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Each read starts once the drafts before it are within reach, and is
       // applied in the host's order, as a read one at a time would be.
       const summaries = result.value.drafts;
+      const bodies = new Map(result.value.bodies?.map((body) => [body.draftId, body]));
       const reads: Array<{
         draftId: string;
         seq: number;
@@ -1335,10 +1339,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (busy.has(summary.draftId) || deleting.has(summary.draftId)) return null;
         // What the host lists may be this page's own unanswered save (#6281): that is asked first.
         if (lostCommands.has(summary.draftId)) return null;
+        const body = bodies.get(summary.draftId);
         return {
           draftId: summary.draftId,
           seq: hostSeq.get(summary.draftId) ?? 0,
-          full: api.get(summary.draftId),
+          full:
+            body && body.revision === summary.revision && body.sessionId === summary.sessionId
+              ? Promise.resolve({ ok: true as const, value: body })
+              : api.get(summary.draftId),
         };
       };
       for (let i = 0; i < summaries.length; i++) {

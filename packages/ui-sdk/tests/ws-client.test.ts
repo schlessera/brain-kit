@@ -14,6 +14,7 @@ import {
   type ServerMessage,
   type WebSocketClose,
 } from "../src/client/index.js";
+import type { BootstrapRequest } from "../src/protocol.js";
 
 // Observe native handles rather than replacing the clock: a silent fake socket
 // still owns a real handshake deadline, and its retries can outlive this file.
@@ -1141,6 +1142,7 @@ describe("the client hello", () => {
         sessionSafetyHistory: true,
         askReceipts: true,
         followUpQueue: true,
+        historyPaging: true,
         followUpActions: true,
         toolResolution: true,
         sessionDialogue: true,
@@ -1243,6 +1245,7 @@ for (const capabilities of legacyHostCapabilities)
           sessionSafetyHistory: true,
           askReceipts: true,
           followUpQueue: true,
+          historyPaging: true,
           followUpActions: true,
           toolResolution: true,
           sessionDialogue: true,
@@ -1297,14 +1300,18 @@ describe("requests in the hello (#6278)", () => {
   });
 
   /** A connection whose hello carries both requests. `during` runs with the host's first frame. */
-  function asking(during: (client: BrainUiClient) => void = () => {}, hellos = Infinity) {
+  function asking(
+    during: (client: BrainUiClient) => void = () => {},
+    hellos = Infinity,
+    chat: BootstrapRequest = proven,
+  ) {
     const sockets: FakeSocket[] = [];
     const urls: string[] = [];
     let attempt = 0;
     const client = ownedClient({
       url: () => `ws://test/ws?attempt=${++attempt}`,
       bootstrap: () =>
-        attempt > hellos ? null : { principalKey: "odysseus", requests: [proven, inbox] },
+        attempt > hellos ? null : { principalKey: "odysseus", requests: [chat, inbox] },
       handlers: { onAny: () => during(client) },
       socketFactory: (url) => {
         urls.push(url);
@@ -1354,6 +1361,21 @@ describe("requests in the hello (#6278)", () => {
       socket.deliver({ type: "status", status: "idle" });
       expect(after()).toEqual([resume, resume]);
     });
+
+  test("a page of a chat and all of it are two requests, and each is asked once (#6706)", () => {
+    const paged = { ...resume, pageId: "voyage", limit: 100 };
+    for (const [offered, other] of [
+      [paged, resume],
+      [resume, paged],
+      [paged, { ...paged, pageId: "return" }],
+    ]) {
+      const { client, socket, after } = asking(undefined, Infinity, offered);
+      expect(client.send(offered!)).toBe(true);
+      expect(client.send(other!)).toBe(true);
+      socket.deliver(greeting("odysseus"));
+      expect(after()).toEqual([other]);
+    }
+  });
 
   test("a pong settles nothing, and a drop before the greeting leaves nothing to send", () => {
     const { client, socket, sockets, urls, open, after } = asking();

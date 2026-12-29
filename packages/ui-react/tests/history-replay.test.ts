@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, spyOn, test, type Mock } from "bun:test"
 import {
   INCREMENTAL_HISTORY_CAPABILITY,
   PROTOCOL_REV,
+  type ClientSessionResume,
   type ServerSessionHistory,
   type SessionHistoryMessage,
   type StateRoomObservation,
@@ -20,6 +21,8 @@ interface Resume {
   sessionId: string;
   sinceIndex?: number;
   headDigest?: string;
+  pageId?: string;
+  limit?: number;
 }
 
 class Socket {
@@ -137,7 +140,7 @@ function reconnect(root: BrainUiRoot, greeting: object | null = hello()): Socket
 
 /** The host's frames for one resume, as its handler sends them. */
 function replyTo(
-  resume: object,
+  resume: Resume,
   rows: SessionHistoryMessage[],
   sessionId = "s1",
   stateRoom?: StateRoomObservation,
@@ -149,7 +152,9 @@ function replyTo(
     rows,
     stateRoom,
     undefined,
-    resume,
+    resume.pageId ? (resume as ClientSessionResume) : undefined,
+    null,
+    { resume },
   );
   return raw;
 }
@@ -378,7 +383,7 @@ test("without a digest API every replay is full", async () => {
 test("a history the host's digest does not match is shown, and never offered", async () => {
   const { root, socket } = page();
   root.stores.chat.getState().setActiveSession("s1");
-  const [good] = replyTo({}, LOG);
+  const [good] = replyTo({ type: "session_resume", sessionId: "s1" }, LOG);
   socket.deliver({ ...JSON.parse(good!), headDigest: "0".repeat(64) });
   socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
   await hashed();
@@ -489,4 +494,39 @@ test("a live turn with a tool, an approval and an unsent-looking message ends as
   const incremental = await voyage(true);
   expect(incremental.messages.at(-1)!.content).toContain("Bind me to the mast, and row.");
   expect(incremental).toEqual(await voyage(false));
+});
+
+test("a page that opens a chat with every row is offered once whole, never part of one (#6706)", async () => {
+  const paging = hello({
+    capabilities: { [INCREMENTAL_HISTORY_CAPABILITY]: true, historyPaging: true },
+  });
+  const long = Array.from({ length: 30 }, (_, i) => user(`${i} ${"x".repeat(50_000)}`));
+  const { root, socket } = page();
+  socket.deliver(paging);
+  root.stores.chat.getState().setActiveSession("s1");
+  const request = socket.resumes().at(-1)!;
+  expect(request.pageId).toBeString();
+  const chunks = replyTo(request, long);
+  expect(chunks.length).toBeGreaterThan(2);
+  // Lost after its first chunk: neither shown nor held.
+  socket.raw(chunks[0]!);
+  await hashed();
+  const second = reconnect(root, paging);
+  const again = second.resumes().at(-1)!;
+  expect(again.pageId).toBeString();
+  expect(again).not.toHaveProperty("sinceIndex");
+  respond(second, long);
+  expect(root.stores.chat.getState().buffers.s1!.messages).toHaveLength(30);
+  await hashed();
+  const third = reconnect(root, paging);
+  expect(third.resumes().at(-1)).toMatchObject({ sinceIndex: 30 });
+  expect(third.resumes().at(-1)).not.toHaveProperty("pageId");
+  // A chat long enough to open on its newest rows proves nothing.
+  const many = Array.from({ length: 300 }, (_, i) => user(`Oar ${i}`));
+  root.stores.chat.getState().setActiveSession("s2");
+  respond(third, many, undefined, "s2");
+  expect(root.stores.chat.getState().buffers.s2!.messages).toHaveLength(100);
+  await hashed();
+  const fourth = reconnect(root, paging);
+  expect(fourth.resumes("s2").at(-1)).toEqual({ type: "session_resume", sessionId: "s2" });
 });
