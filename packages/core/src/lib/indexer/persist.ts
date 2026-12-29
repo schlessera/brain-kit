@@ -188,7 +188,9 @@ function writeDocument(
     mtime,
     deadline,
     nextReview,
-    existing?.content_hash === hash ? existing.accepted_mtime : null,
+    // A migration clears the hash to have the file read again. That says nothing
+    // about its content, and the date still tells a later edit apart.
+    existing && (existing.content_hash ?? hash) === hash ? existing.accepted_mtime : null,
     generatedFrom(data.generated_from),
     verification(data.verification),
     run.now,

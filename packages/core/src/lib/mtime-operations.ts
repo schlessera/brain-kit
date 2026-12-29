@@ -59,8 +59,24 @@ function insertOperations(db: Database, operations: MtimeOperation[]): void {
   }
 }
 
+/** An accept of the identity that observed every revocation of it known here. */
+const accepted = (path: string, hash: string) => `EXISTS (
+    SELECT 1 FROM mtime_operations a
+    WHERE a.path=${path} AND a.hash=${hash} AND a.kind='accept'
+      AND NOT EXISTS (
+        SELECT 1 FROM mtime_operations r
+        WHERE r.path=a.path AND r.hash=a.hash AND r.kind='revoke'
+          AND r.id NOT IN (SELECT value FROM json_each(a.observed))
+      )
+  )`;
+
 /** One write transaction binds the indexed hash, observed tombstones and
- * operation. Tag maintenance also supplies the hash it actually wrote. */
+ * operation. Tag maintenance also supplies the hash it actually wrote.
+ *
+ * Returns how many documents the acknowledgement covers. An accept that would
+ * observe nothing new is not recorded again, since operations are kept
+ * forever. A revoke always is: it must also beat an accept that observed the
+ * earlier ones and has not arrived yet. */
 export function recordMtimes(
   db: Database,
   kind: MtimeOperation["kind"],
@@ -83,12 +99,16 @@ export function recordMtimes(
       const clearLegacy = db.query(
         "UPDATE documents SET accepted_mtime = NULL WHERE path = ? AND accepted_mtime IS NOT NULL",
       );
+      const repeated = db.query(`SELECT 1 WHERE ${accepted("?", "?")}`);
       const operations: MtimeOperation[] = [];
+      let covered = 0;
       for (const row of rows) {
         if (expectedHash !== undefined && expectedHash !== row.hash) continue;
         if (!row.hash || !/^[0-9a-f]{64}$/.test(row.hash))
           throw new Error("Run brain index before acknowledging edits without an indexed hash.");
         clearLegacy.run(row.path);
+        covered++;
+        if (kind === "accept" && repeated.get(row.path, row.hash)) continue;
         const observed =
           kind === "accept"
             ? (revocations.all(row.path, row.hash) as { id: string }[]).map((r) => r.id)
@@ -96,7 +116,7 @@ export function recordMtimes(
         operations.push({ id: randomUUID(), path: row.path, hash: row.hash, kind, observed });
       }
       insertOperations(db, operations);
-      return operations.length;
+      return covered;
     })
     .immediate();
 }
@@ -108,13 +128,5 @@ export function unacknowledged(db: Database): string {
   if (!hasOperations(db)) return legacy;
   return `CASE WHEN EXISTS (
     SELECT 1 FROM mtime_operations op WHERE op.path=documents.path AND op.hash=documents.content_hash
-  ) THEN NOT EXISTS (
-    SELECT 1 FROM mtime_operations a
-    WHERE a.path=documents.path AND a.hash=documents.content_hash AND a.kind='accept'
-      AND NOT EXISTS (
-        SELECT 1 FROM mtime_operations r
-        WHERE r.path=a.path AND r.hash=a.hash AND r.kind='revoke'
-          AND r.id NOT IN (SELECT value FROM json_each(a.observed))
-      )
-  ) ELSE ${legacy} END`;
+  ) THEN NOT ${accepted("documents.path", "documents.content_hash")} ELSE ${legacy} END`;
 }

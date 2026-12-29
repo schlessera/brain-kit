@@ -106,6 +106,84 @@ test("an unobserved revoke beats a concurrent acceptance regardless of clock and
   }
 });
 
+test("repeating an acceptance that observes every revocation records nothing new", () => {
+  const db = openDatabase(":memory:");
+  try {
+    db.run(
+      `INSERT INTO documents(path,title,type,created,updated,content,indexed_at,file_mtime,content_hash)
+      VALUES (?, 'Mast', 'note', '2026-06-01', '2026-06-01', '', '2026-07-12', '2026-07-12', ?)`,
+      [path, "a".repeat(64)],
+    );
+    for (const expected of [1, 1, 1]) {
+      expect(recordMtimes(db, "accept")).toBe(1);
+      expect(readOperations(db)).toHaveLength(expected);
+    }
+    // A repeated revoke must still beat an acceptance that observed only the
+    // first one and has not arrived yet.
+    expect(recordMtimes(db, "revoke")).toBe(1);
+    const [accepted, revoked] = readOperations(db).sort((a) => (a.kind === "accept" ? -1 : 1));
+    expect(recordMtimes(db, "revoke")).toBe(1);
+    expect(readOperations(db)).toHaveLength(3);
+    mergeOperations(db, [{ ...accepted!, id: crypto.randomUUID(), observed: [revoked!.id] }]);
+    expect(silentEditCandidates(db).map((row) => row.path)).toEqual([path]);
+    // It observes only one revocation, so accepting again is not a repeat.
+    expect(recordMtimes(db, "accept", path)).toBe(1);
+    expect(readOperations(db)).toHaveLength(5);
+    expect(silentEditCandidates(db)).toEqual([]);
+    expect(recordMtimes(db, "accept", path)).toBe(1);
+    expect(readOperations(db)).toHaveLength(5);
+  } finally {
+    db.close();
+  }
+});
+
+test("a date baseline survives a migration that clears hashes, in the index and in repair", async () => {
+  const root = makeTempBrain({ empty: true });
+  try {
+    mkdirSync(join(root, "notes"));
+    writeFileSync(join(root, "brain.config.json"), "{}");
+    const write = (text: string, day: string) => {
+      writeFileSync(join(root, path), text);
+      utimesSync(join(root, path), new Date(day + "T12:00:00Z"), new Date(day + "T12:00:00Z"));
+    };
+    const file = join(root, ".brain-index/brain.db");
+    const flagged = () => {
+      const db = openDatabase(file, { readonly: true });
+      try {
+        return silentEditCandidates(db).map((row) => row.path);
+      } finally {
+        db.close();
+      }
+    };
+    const downgrade = () => {
+      const old = openDatabase(file);
+      old.run("UPDATE documents SET accepted_mtime = file_mtime");
+      old.run("DROP TABLE mtime_operations");
+      old.run("ALTER TABLE documents DROP COLUMN verification");
+      old.run("UPDATE index_metadata SET value='14' WHERE key='schema_version'");
+      old.close();
+      openDatabase(file).close();
+    };
+    write(note, "2026-07-12");
+    expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
+    downgrade();
+    const db = openDatabase(file, { readonly: true });
+    expect(db.query("SELECT content_hash FROM documents").get()).toEqual({ content_hash: null });
+    db.close();
+    const scan = await runCliInProcess(root, ["hygiene", "check", "--json"]);
+    expect(scan.stdout).not.toContain("silent");
+    expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
+    expect(flagged()).toEqual([]);
+    // A later edit is still flagged, also when it precedes the first index run.
+    downgrade();
+    write(note + "Double the knot.\n", "2026-07-13");
+    expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
+    expect(flagged()).toEqual([path]);
+  } finally {
+    cleanup(root);
+  }
+});
+
 test("upgrading a local date baseline never exports a guessed identity or hides different bytes", () => {
   const root = makeTempBrain({ empty: true });
   const file = join(root, "brain.db");

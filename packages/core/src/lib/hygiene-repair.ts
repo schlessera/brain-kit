@@ -118,7 +118,7 @@ const lineAt = (text: string, offset: number) => text.slice(0, offset).split("\n
 interface Projection {
   db: Database;
   /** `accepted_mtime` per path, from one private copy of brain.db. */
-  baselines: Array<{ path: string; content_hash: string; accepted_mtime: string }>;
+  baselines: Array<{ path: string; content_hash: string | null; accepted_mtime: string }>;
 }
 
 async function openProjection(brain: BrainContext): Promise<Projection> {
@@ -179,11 +179,10 @@ function acceptedBaselines(brain: BrainContext, db: Database): Projection["basel
 
 function applyBaselines({ db, baselines }: Projection): void {
   for (const row of baselines)
-    db.query("UPDATE documents SET accepted_mtime = ? WHERE path = ? AND content_hash = ?").run(
-      row.accepted_mtime,
-      row.path,
-      row.content_hash,
-    );
+    // Null after a migration that has every file read again, see `writeDocument`.
+    db.query(
+      "UPDATE documents SET accepted_mtime = ? WHERE path = ? AND content_hash = coalesce(?, content_hash)",
+    ).run(row.accepted_mtime, row.path, row.content_hash);
 }
 
 /** Bring the projection up to date after the operation wrote `paths`. */
