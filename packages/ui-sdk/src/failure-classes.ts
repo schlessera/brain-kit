@@ -31,6 +31,7 @@ type FirstPartyFailureClass =
   | "private_state_unverified"
   | "private_state_exposed"
   | "OperationalStateAliasVerificationUnavailable"
+  | "startup_release_stalled"
   | "budget_exceeded"
   | "budget_unavailable"
   | "input_safety_unavailable"
@@ -73,6 +74,7 @@ export const FIRST_PARTY_FAILURE_CLASSES: Readonly<{ [Class in FirstPartyFailure
     worker_state_busy: "worker_state_busy",
     worker_state_exceeded: "worker_state_exceeded",
     worker_state_save_refused: "worker_state_save_refused",
+    startup_release_stalled: "startup_release_stalled",
     budget_exceeded: "budget_exceeded",
     budget_unavailable: "budget_unavailable",
     journal_capacity: "journal_capacity",

@@ -1730,6 +1730,12 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   worker's mount table made host private state reachable; its wire code is
   `PRIVATE_STATE_EXPOSED`. The refusal happens before the payload starts and
   clears with the alias, with no restart.
+  `startup_release_stalled` (#4349) identifies one turn refused before it
+  started, because both startup-checkpoint deletions that hold the release
+  slots kept failing for two retry intervals (60 seconds by default). Its wire
+  code is `BACKEND_REQUEST_ERROR`. The message names each checkpoint and its
+  failure's class; the cause is in the journal cleanup status. Later turns
+  start normally once a deletion succeeds, with no restart.
   `input_safety_unavailable` identifies refusal because the runtime's input
   collector is unqualified or unavailable, including externally configured Pi
   extensions. It is a registered host safety failure, not a provider error or

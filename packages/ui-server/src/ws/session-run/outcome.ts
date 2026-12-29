@@ -1,3 +1,4 @@
+import { StartupReleaseStalledError } from "../../brain/native-startup-releases.js";
 import type { ActivitySpanOutcome, HostStopCause } from "@schlessera/brain-ui-sdk/protocol";
 import {
   BackendBusyError,
@@ -48,6 +49,7 @@ type ErrorType = abstract new (...args: never[]) => Error;
 /** The host's own error types a backend may reject with, most specific first, each named by the host. */
 const HOST_FAILURE_CLASSES: readonly (readonly [ErrorType, string])[] = [
   [WorkerHostError, "WorkerHostError"],
+  [StartupReleaseStalledError, "StartupReleaseStalledError"],
   [FastOutputUnavailableError, "FastOutputUnavailableError"],
   [BackendRequestError, "BackendRequestError"],
   [BackendBusyError, "BackendBusyError"],

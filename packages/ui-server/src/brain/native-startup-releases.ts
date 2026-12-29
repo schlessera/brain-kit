@@ -1,9 +1,43 @@
 /** Bounded owner of startup checkpoints no admission consumer needs (#4304). */
 import type { WorkerStartupView } from "@schlessera/brain-host-runtime/internal";
+import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk";
+import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 
 export const STARTUP_RELEASE_BACKLOG = 2;
 /** A view is admitted before its writer gate; retained consumers leave this pool. */
 export const STARTUP_QUALIFICATION_BACKLOG = 2;
+/**
+ * How long one admission waits behind releases that keep failing, in retry
+ * intervals. Two: a failed release is retried within the first, and its retry
+ * has the second to finish (#4349).
+ */
+export const STARTUP_STALL_RETRY_PASSES = 2;
+/** What is left of one admission's stalled wait, shared by both of its waits. */
+export interface StartupStallBudget {
+  leftMs: number;
+}
+/**
+ * One admission was refused because every release slot is held by a checkpoint
+ * deletion that keeps failing (#4349). The next admission starts normally once
+ * a deletion succeeds. It names the failure's class and its checkpoint; the
+ * cause itself stays in the owner's cleanup record.
+ */
+export class StartupReleaseStalledError extends BackendRequestError {
+  readonly errorClass = FIRST_PARTY_FAILURE_CLASSES.startup_release_stalled;
+  constructor(
+    waitedMs: number,
+    readonly failures: readonly { checkpointId: string; attempt: number; errorClass: string }[],
+  ) {
+    super(
+      `The turn did not start: deleting earlier startup checkpoints kept failing for ${Math.round(waitedMs / 1000)} s (${failures
+        .map((item) => `${item.checkpointId}: ${item.errorClass}, attempt ${item.attempt}`)
+        .join(
+          "; ",
+        )}). The host keeps retrying, and turns start again once a deletion succeeds. The cause is in the journal cleanup status and in Activity under "Startup checkpoint release".`,
+    );
+    this.name = "StartupReleaseStalledError";
+  }
+}
 export interface StartupReleaseResult {
   turnId: string;
   checkpointId: string;
@@ -23,6 +57,8 @@ type ReleaseEntry = {
   slotOwned: boolean;
   work?: Promise<void>;
   error?: unknown;
+  /** The latest failed attempt's class. Kept while a later attempt runs. */
+  failedClass?: string;
 };
 export function createNativeStartupReleases(
   report: (result: StartupReleaseResult) => unknown = () => {},
@@ -32,6 +68,8 @@ export function createNativeStartupReleases(
     failedRunning = 0,
     qualifications = 0,
     completed = 0,
+    slotWaiters = 0,
+    slotsFreed = 0,
     closing = false;
   const waiters = new Set<() => void>();
   const attempts = new Set<Promise<void>>();
@@ -41,6 +79,64 @@ export function createNativeStartupReleases(
     for (const wake of waiters) wake();
     waiters.clear();
   };
+  const freeSlot = () => {
+    owners--;
+    slotsFreed++;
+  };
+  const errorClass = (error: unknown) => (error instanceof Error ? error.name : "UnknownError");
+  /** The failing releases that hold every slot, or none while any slot can still move by itself. */
+  function stalled(): ReleaseEntry[] {
+    const failing = [...pending.values()].filter((entry) => entry.ordinary && entry.failedClass);
+    return failing.length >= STARTUP_RELEASE_BACKLOG ? failing : [];
+  }
+  const stallBudget = (): StartupStallBudget => ({
+    leftMs: retryMs * STARTUP_STALL_RETRY_PASSES,
+  });
+  /**
+   * Waits for one change. Only time spent behind a stalled release owner is
+   * charged to the budget, and a freed slot restores it: the wait is refused
+   * when nothing moves, never for being long.
+   */
+  async function waitWithin(
+    budget: StartupStallBudget,
+    behindStall: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!behindStall()) return waitForChange(signal);
+    const freed = slotsFreed,
+      started = performance.now();
+    const expired = Symbol("expired");
+    const deadline = Promise.withResolvers<typeof expired>();
+    const expiry = setTimeout(() => deadline.resolve(expired), Math.round(budget.leftMs));
+    expiry.unref?.();
+    const stop = new AbortController();
+    try {
+      const change = waitForChange(signal ? AbortSignal.any([signal, stop.signal]) : stop.signal);
+      const woke = await Promise.race([change, deadline.promise]);
+      // A retry that starts at the bound wakes this wait too. It is still spent.
+      if (woke === expired || Math.round(performance.now() - started) >= budget.leftMs) {
+        stop.abort();
+        await change.catch(() => {});
+        signal?.throwIfAborted();
+        // A slot that moved in the same moment is taken, not refused.
+        const failing = behindStall() ? stalled() : [];
+        if (failing.length && slotsFreed === freed)
+          throw new StartupReleaseStalledError(
+            retryMs * STARTUP_STALL_RETRY_PASSES,
+            failing.map((entry) => ({
+              checkpointId: entry.view.root.split("/").at(-1)!,
+              attempt: entry.attempt,
+              errorClass: entry.failedClass!,
+            })),
+          );
+      }
+    } finally {
+      clearTimeout(expiry);
+      if (slotsFreed === freed)
+        budget.leftMs = Math.max(0, budget.leftMs - (performance.now() - started));
+      else Object.assign(budget, stallBudget());
+    }
+  }
   function retryLater(): void {
     if (closing || timer || ![...pending.values()].some((entry) => entry.error)) return;
     timer = setTimeout(() => {
@@ -53,7 +149,7 @@ export function createNativeStartupReleases(
   function failure(entry: ReleaseEntry, durationMs: number, error: unknown): Promise<void> {
     const result: StartupReleaseResult = {
       at: Date.now(),
-      errorClass: error instanceof Error ? error.name : "UnknownError",
+      errorClass: errorClass(error),
       retrying: true,
       turnId: entry.turnId,
       checkpointId: entry.view.root.split("/").at(-1)!,
@@ -91,7 +187,7 @@ export function createNativeStartupReleases(
       .then(
         async () => {
           pending.delete(key);
-          if (entry.ordinary) owners--;
+          if (entry.ordinary) freeSlot();
           else failedRunning--;
           entry.slotOwned = false;
           completed++;
@@ -111,6 +207,7 @@ export function createNativeStartupReleases(
         },
         async (error) => {
           entry.error = error;
+          entry.failedClass = errorClass(error);
           // Excluded consumers already owned their view. A failed retry keeps
           // that owner without consuming an ordinary admission release slot.
           if (!entry.ordinary) {
@@ -175,7 +272,7 @@ export function createNativeStartupReleases(
       release() {
         if (owned) {
           owned = false;
-          owners--;
+          freeSlot();
           changed();
         }
       },
@@ -192,6 +289,7 @@ export function createNativeStartupReleases(
         ordinary: false,
         slotOwned: false,
         error,
+        failedClass: errorClass(error),
       };
       pending.set(view.root, entry);
       track(failure(entry, durationMs, error));
@@ -199,8 +297,12 @@ export function createNativeStartupReleases(
       retryLater();
     },
     tryReserve,
-    async qualify(signal?: AbortSignal) {
-      while (qualifications >= STARTUP_QUALIFICATION_BACKLOG) await waitForChange(signal);
+    /** One admission's budget for `qualify` and `reserve` together. */
+    stallBudget,
+    async qualify(signal?: AbortSignal, budget = stallBudget()) {
+      // A permit held by an admission still doing its own work is not a stall.
+      while (qualifications >= STARTUP_QUALIFICATION_BACKLOG)
+        await waitWithin(budget, () => slotWaiters > 0 && stalled().length > 0, signal);
       signal?.throwIfAborted();
       if (closing) throw new Error("Startup qualifications are closing");
       qualifications++;
@@ -215,19 +317,29 @@ export function createNativeStartupReleases(
         },
       };
     },
-    async reserve(signal?: AbortSignal, disposal = false) {
+    async reserve(signal?: AbortSignal, disposal = false, budget = stallBudget()) {
       const retried = new Set<string>();
-      while (owners >= STARTUP_RELEASE_BACKLOG) {
-        signal?.throwIfAborted();
-        const failed = [...pending].find(
-          ([id, entry]) => entry.error && !entry.work && !retried.has(id),
-        );
-        const wake = waitForChange(signal);
-        if (failed) {
-          retried.add(failed[0]);
-          void start(...failed);
+      if (owners >= STARTUP_RELEASE_BACKLOG) {
+        slotWaiters++;
+        try {
+          // A qualification wait behind this one is on the same clock from now.
+          changed();
+          while (owners >= STARTUP_RELEASE_BACKLOG) {
+            signal?.throwIfAborted();
+            const failed = [...pending].find(
+              ([id, entry]) => entry.error && !entry.work && !retried.has(id),
+            );
+            const wake = waitWithin(budget, () => stalled().length > 0, signal);
+            if (failed) {
+              retried.add(failed[0]);
+              void start(...failed);
+            }
+            await wake;
+          }
+        } finally {
+          slotWaiters--;
+          changed();
         }
-        await wake;
       }
       return tryReserve(signal, disposal)!;
     },

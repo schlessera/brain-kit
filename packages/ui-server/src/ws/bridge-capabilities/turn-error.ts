@@ -7,6 +7,7 @@ import { privateStateRefusalOf, WorkerHostError } from "@schlessera/brain-host-r
 import { BudgetExceeded, BudgetUnavailable } from "../../brain/turn-budgets.js";
 import { JournalCapacityError } from "../../brain/journal-objects.js";
 import { JournalStorageUnavailable } from "../../brain/journal-accounting.js";
+import { StartupReleaseStalledError } from "../../brain/native-startup-releases.js";
 import { SafetyRecordingUnavailable } from "../../governance/safety-store.js";
 import { googleChatMarked } from "../../google/authority.js";
 import { PhotoSetChanged } from "../drafts.js";
@@ -239,7 +240,9 @@ export function emitTurnError(
           type: "error",
           code: "BACKEND_REQUEST_ERROR",
           message: err.message,
-          ...(err instanceof WorkerHostError || err instanceof FastOutputUnavailableError
+          ...(err instanceof WorkerHostError ||
+          err instanceof FastOutputUnavailableError ||
+          err instanceof StartupReleaseStalledError
             ? { failure: { errorClass: err.errorClass, message: err.message } }
             : {}),
           ...correlation,
