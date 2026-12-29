@@ -1432,6 +1432,8 @@ test("a worker-forced release capture failure stops only its holding turn and re
     stderrDrain = new Response(worker.stderr).text();
     expect(await ready.promise).toBe("ready");
     await journal.releaseWorktree("sail", tree.id);
+    // The running worker still has this worktree mounted writable. Unless the
+    // turn stops, the write requested below lands after the last endpoint.
     expect(current, "FAILED_RELEASE_ENDS_HOLDING_TURN").toBe(false);
     expect(stopped).toContain("Submodule receipts are unsupported");
     expect(await worker.exited, "FAILED_RELEASE_KILLS_PRODUCTIVE_WORKER").not.toBe(0);
@@ -1443,6 +1445,10 @@ test("a worker-forced release capture failure stops only its holding turn and re
       "ENDED_CODE_TURN_ACCEPTS_NO_LATER_WRITES",
     ).toBe(false);
     expect(journal.summary("sail").state).toBe("partial");
+    expect(
+      journal.details("ithaca", "sail")!.codeChanges?.map((receipt) => receipt.state),
+      "FAILED_RELEASE_KEEPS_PARTIAL_RECEIPT",
+    ).toEqual(["partial"]);
     expect(journal.summary("other").state, "FAILED_RELEASE_LEAVES_OTHER_TURN_USABLE").toBe(
       "recording",
     );
@@ -2595,6 +2601,56 @@ test("a checkout discovery without Git fails by name instead of returning a part
     f.close();
   }
 });
+
+for (const shape of ["non-regular", "oversized"] as const)
+  test(`a ${shape} checkout .gitignore restricts only its checkout (#4493)`, async () => {
+    const f = inBrainCodeJournal(),
+      raft = join(f.brain, "workspaces", "raft"),
+      rules = join(raft, ".gitignore");
+    mkdirSync(join(raft, "build"), { recursive: true });
+    git(raft, "init", "-q", "-b", "main");
+    writeFileSync(join(raft, "mast.md"), "Pine\n");
+    git(raft, "add", ".");
+    git(raft, "commit", "-qm", "Fell the pines");
+    if (shape === "non-regular") symlinkSync("elsewhere", rules);
+    else writeFileSync(rules, "build/\n".repeat(200_000));
+    try {
+      const refusal = await f.journal
+        .begin("sail", codeMetadata, () => {})
+        .then(
+          () => undefined,
+          (error) => String(error),
+        );
+      expect(refusal, "BAD_CHECKOUT_RULES_ADMIT_THE_TURN").toBeUndefined();
+      expect(f.journal.restrictedCheckouts("sail"), "ONLY_THAT_CHECKOUT_IS_RESTRICTED").toEqual([
+        "workspaces/raft",
+      ]);
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      writeFileSync(join(f.brain, "note.md"), "Return to Ithaca\n");
+      writeFileSync(join(raft, "build", "sail.txt"), "Linen\n");
+      await f.journal.finish("sail");
+      const details = f.journal.details("ithaca", "sail")!;
+      expect(details.missing, "BAD_CHECKOUT_RULES_CAUSE_IS_DURABLE").toEqual([
+        {
+          path: "workspaces/raft",
+          reason: expect.stringContaining(
+            "ignore rules require a bounded regular file. (workspaces/raft/.gitignore)",
+          ),
+        },
+      ]);
+      expect(
+        details.codeChanges?.map((receipt) => [receipt.checkout, receipt.paths.map((p) => p.path)]),
+        "BAD_CHECKOUT_RULES_LEAVE_SIBLING_RECEIPT",
+      ).toEqual([["workspaces/argo", ["chart.md"]]]);
+      // Without usable rules nothing in it counts as ignored, build output included.
+      expect(
+        details.changes.map((change) => change.path).sort(),
+        "BAD_CHECKOUT_RULES_KEEP_FILE_COVERAGE",
+      ).toEqual(["note.md", "workspaces/raft/build/sail.txt"]);
+    } finally {
+      await f.close();
+    }
+  });
 
 test("a submodule gitfile into the brain's own .git restricts only its checkout (#4492)", async () => {
   const f = inBrainCodeJournal(),

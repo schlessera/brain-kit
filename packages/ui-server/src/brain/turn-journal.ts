@@ -1016,8 +1016,19 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         // The restriction is known even if its own row is lost before finish.
         active.get(turnId)!.restrictedCheckout = true;
       };
+      /** Restricts a checkout before any capture of it, naming where its cause was found. */
+      const refuse = async (path: string, message: string, callSite: string) => {
+        const error = new CheckoutCaptureRefused(message);
+        if (!(await call("ensureCodeReceiptTables")))
+          throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
+        await recordCheckoutFailure(turnId, path, error, { callSite });
+        restrict(path, error);
+      };
+      const refusedRules = active.get(turnId)!.policy.refusedCheckouts;
+      for (const [path, cause] of refusedRules)
+        await refuse(path, cause, "freezeNativeJournalPolicy");
       for (const path of found) {
-        if (checkouts.has(checkoutKey(turnId, path))) continue;
+        if (checkouts.has(checkoutKey(turnId, path)) || refusedRules.has(path)) continue;
         try {
           await captureCheckout(turnId, path, options.nativeManager, path, signal);
         } catch (error) {
@@ -1031,12 +1042,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       // Discovery could not tell what these are. Each keeps its ordinary file
       // coverage and the restriction a failed capture has, with its own cause.
       for (const { path, cause } of uncertain) {
-        if (checkouts.has(checkoutKey(turnId, path))) continue;
-        const error = new CheckoutCaptureRefused(`Checkout discovery is uncertain: ${cause}`);
-        if (!(await call("ensureCodeReceiptTables")))
-          throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
-        await recordCheckoutFailure(turnId, path, error, { callSite: "listCodeCheckouts" });
-        restrict(path, error);
+        if (checkouts.has(checkoutKey(turnId, path)) || refusedRules.has(path)) continue;
+        await refuse(path, `Checkout discovery is uncertain: ${cause}`, "listCodeCheckouts");
       }
     } finally {
       await releaseCodeCheckpoint(id, options.nativeManager);
@@ -2391,6 +2398,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             const policy = await capture.policy(
               metadata.coveredPaths,
               {
+                // Nothing beneath a refused checkout is ignored, so its coverage
+                // stays complete. A turn with checkout receipts masks it as well.
+                isolateCheckouts: true,
                 workspaces: metadata.workspaceReadOnly !== true || metadata.actor === "user",
                 ordinaryWorkspaces: metadata.workspaceMissing === true,
               },
@@ -2620,6 +2630,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             await captureCheckout(turnId, checkout, root.manager, "");
           } catch (error) {
             await fail(turnId, error);
+            // Stopping the turn is the narrowest restriction that holds. Its
+            // running workers were launched with this worktree mounted
+            // writable, no mask reaches a live mount, and nothing they write
+            // after this failed endpoint would be recorded. Other turns and
+            // the partial receipt are kept.
             try {
               active.get(turnId)?.stop(storageError(error));
             } catch {

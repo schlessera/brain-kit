@@ -96,7 +96,11 @@ export function createNativeJournalCapture(
     },
     async policy(
       covered: readonly string[] = [],
-      options: { workspaces?: boolean; ordinaryWorkspaces?: boolean } = {},
+      options: {
+        workspaces?: boolean;
+        ordinaryWorkspaces?: boolean;
+        isolateCheckouts?: boolean;
+      } = {},
       signal?: AbortSignal,
     ): Promise<NativeJournalPolicy> {
       if (options.workspaces !== false) await observer.includeWorkspaces(signal);
