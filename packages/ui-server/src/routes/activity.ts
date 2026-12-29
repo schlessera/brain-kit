@@ -1,3 +1,4 @@
+import { readBatch } from "./read-batch.js";
 import type { Logger } from "@opentelemetry/api-logs";
 
 import { requireHostOwner } from "../middleware/require-owner.js";
@@ -110,6 +111,93 @@ export function createActivityRoutes(deps: {
     if (!isOwner(c.get("principal"))) return c.json({ error: "Owner access required" }, 403);
     await next();
   };
+
+  function readDetail(
+    runId: string,
+    viewer: ActivityViewer,
+    includePayloads: boolean,
+    payloadSpanId?: string,
+  ): ActivityRunDetail | undefined {
+    // A run this reader does not see never existed for it (#5933). Its
+    // rows are its root's principal's, its lifecycle its turn's.
+
+    const runShown = viewer.sees(runPrincipalOf(store, runId));
+    const lifecycleShown = viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`));
+    if (!runShown && !lifecycleShown) return undefined;
+    const snapshot = runShown ? store.snapshotRun(runId) : null;
+    const row = runShown
+      ? (db
+          .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
+          .get(runId) as RunRollupDbRow | null)
+      : null;
+    const lifecycleSnapshot = lifecycleShown ? store.lifecycleSnapshot?.(runId) : undefined;
+    const scoped =
+      lifecycleSnapshot || !lifecycleShown
+        ? undefined
+        : store.snapshotLifecycles?.({ turnId: runId });
+    // A legacy store may use another SQLite connection. Read its floor
+    // first, so a concurrent write can advance the row but never its floor.
+    const legacySeq =
+      lifecycleSnapshot || scoped || !lifecycleShown
+        ? undefined
+        : store.runHighWaterSeq(`lifecycle:${runId}`);
+    const lifecycle = !lifecycleShown
+      ? undefined
+      : lifecycleSnapshot
+        ? lifecycleSnapshot.lifecycle
+        : scoped
+          ? scoped.lifecycles[0]
+          : (store.lifecycle(runId) ?? undefined);
+    // A sequence with no lifecycle beside it would describe nothing.
+    const lifecycleSeq = !lifecycle
+      ? undefined
+      : (lifecycleSnapshot?.highWaterSeq ??
+        scoped?.highWaterSeq[lifecycle.lifecycleId] ??
+        legacySeq);
+    if (snapshot) {
+      // Tool payload events (up to 16 KB each) dominate a run's byte
+      // size, and the history list opens details eagerly — so the REST
+      // detail ships WITHOUT them unless the drill-in asks
+      // (?include=payloads). A single expanded row needs only its own
+      // input and output, even late in a run with many earlier tools.
+      const events = snapshot.events.filter(
+        (e) =>
+          (e.eventType !== "tool_input" && e.eventType !== "tool_output") ||
+          (includePayloads && (payloadSpanId === undefined || e.spanId === payloadSpanId)),
+      );
+      // Through the SAME wire mappers the live stream uses: a raw
+      // SpanRow serializes null fields where the wire contract omits
+      // them, which broke the client's `outcome === undefined`
+      // liveness test on REST-loaded runs. The rollup rides along when
+      // it exists (finished runs) so the detail view can show cost facts
+      // without waiting for detail pruning to force the rollup-only path.
+      const rootAttrs = snapshot.spans.find((span) => span.parentSpanId === null)?.attrs ?? {};
+      const detail: ActivityRunDetail = {
+        lifecycle,
+        lifecycleSeq,
+        runId,
+        detailPruned: false,
+        cacheDiagnostics: cacheDiagnostics(rootAttrs),
+        hostContext: hostContext(rootAttrs),
+        spans: snapshot.spans.map(toWireSpan),
+        events: events.map(toWireEvent),
+        highWaterSeq: snapshot.highWaterSeq,
+        ...(row ? { rollup: { ...toWireRollup(rowToRunRollup(row)), lifecycle } } : {}),
+      };
+      return detail;
+    }
+    if (!row)
+      return lifecycle ? { runId, detailPruned: false, lifecycle, lifecycleSeq } : undefined;
+    const r = rowToRunRollup(row);
+    const detail: ActivityRunDetail = {
+      lifecycle,
+      lifecycleSeq,
+      runId,
+      detailPruned: true,
+      rollup: { ...toWireRollup(r), lifecycle },
+    };
+    return detail;
+  }
 
   return new Hono<AppEnv>()
     .get("/activity/digest", async (c) => {
@@ -330,6 +418,19 @@ export function createActivityRoutes(deps: {
         const lifecycles = store
           .lifecycles(session, limit, visiblePrincipals(viewer, store, "lifecycles"))
           .filter((record) => viewer.sees(runPrincipalOf(store, record.lifecycleId)));
+        if (c.req.query("include") === "spans") {
+          const ids = history.filter((run) => !run.detailPruned).map((run) => run.runId);
+          const { values, omitted } = readBatch(ids, (runId) => {
+            if (!compute && runId.startsWith(COMPUTE_RUN_PREFIX)) return;
+            try {
+              return readDetail(runId, viewer, false);
+            } catch {
+              // A failed optional detail does not invalidate the summary.
+              return;
+            }
+          });
+          return c.json({ live, history, lifecycles, details: values, omittedRunIds: omitted });
+        }
         return c.json({ live, history, lifecycles });
       } catch (err) {
         return c.json(
@@ -347,88 +448,13 @@ export function createActivityRoutes(deps: {
       )
         return c.json({ error: "Unknown run" }, 404);
       try {
-        // A run this reader does not see never existed for it (#5933). Its
-        // rows are its root's principal's, its lifecycle its turn's.
-        const viewer = viewerOf(db, c.get("principal"), hostOwner);
-        const runShown = viewer.sees(runPrincipalOf(store, runId));
-        const lifecycleShown = viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`));
-        if (!runShown && !lifecycleShown) return c.json({ error: "Unknown run" }, 404);
-        const snapshot = runShown ? store.snapshotRun(runId) : null;
-        const row = runShown
-          ? (db
-              .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-              .get(runId) as RunRollupDbRow | null)
-          : null;
-        const lifecycleSnapshot = lifecycleShown ? store.lifecycleSnapshot?.(runId) : undefined;
-        const scoped =
-          lifecycleSnapshot || !lifecycleShown
-            ? undefined
-            : store.snapshotLifecycles?.({ turnId: runId });
-        // A legacy store may use another SQLite connection. Read its floor
-        // first, so a concurrent write can advance the row but never its floor.
-        const legacySeq =
-          lifecycleSnapshot || scoped || !lifecycleShown
-            ? undefined
-            : store.runHighWaterSeq(`lifecycle:${runId}`);
-        const lifecycle = !lifecycleShown
-          ? undefined
-          : lifecycleSnapshot
-            ? lifecycleSnapshot.lifecycle
-            : scoped
-              ? scoped.lifecycles[0]
-              : (store.lifecycle(runId) ?? undefined);
-        // A sequence with no lifecycle beside it would describe nothing.
-        const lifecycleSeq = !lifecycle
-          ? undefined
-          : (lifecycleSnapshot?.highWaterSeq ??
-            scoped?.highWaterSeq[lifecycle.lifecycleId] ??
-            legacySeq);
-        if (snapshot) {
-          // Tool payload events (up to 16 KB each) dominate a run's byte
-          // size, and the history list opens details eagerly — so the REST
-          // detail ships WITHOUT them unless the drill-in asks
-          // (?include=payloads). The WS snapshot path is untouched: a live
-          // subscription already committed to the full stream.
-          const includePayloads = c.req.query("include") === "payloads";
-          const events = includePayloads
-            ? snapshot.events
-            : snapshot.events.filter(
-                (e) => e.eventType !== "tool_input" && e.eventType !== "tool_output",
-              );
-          // Through the SAME wire mappers the live stream uses: a raw
-          // SpanRow serializes null fields where the wire contract omits
-          // them, which broke the client's `outcome === undefined`
-          // liveness test on REST-loaded runs. The rollup rides along when
-          // it exists (finished runs) so the detail view can show cost facts
-          // without waiting for detail pruning to force the rollup-only path.
-          const rootAttrs = snapshot.spans.find((span) => span.parentSpanId === null)?.attrs ?? {};
-          const detail: ActivityRunDetail = {
-            lifecycle,
-            lifecycleSeq,
-            runId,
-            detailPruned: false,
-            cacheDiagnostics: cacheDiagnostics(rootAttrs),
-            hostContext: hostContext(rootAttrs),
-            spans: snapshot.spans.map(toWireSpan),
-            events: events.map(toWireEvent),
-            highWaterSeq: snapshot.highWaterSeq,
-            ...(row ? { rollup: { ...toWireRollup(rowToRunRollup(row)), lifecycle } } : {}),
-          };
-          return c.json(detail);
-        }
-        if (!row)
-          return lifecycle
-            ? c.json({ runId, detailPruned: false, lifecycle, lifecycleSeq })
-            : c.json({ error: "Unknown run" }, 404);
-        const r = rowToRunRollup(row);
-        const detail: ActivityRunDetail = {
-          lifecycle,
-          lifecycleSeq,
+        const detail = readDetail(
           runId,
-          detailPruned: true,
-          rollup: { ...toWireRollup(r), lifecycle },
-        };
-        return c.json(detail);
+          viewerOf(db, c.get("principal"), hostOwner),
+          c.req.query("include") === "payloads",
+          c.req.query("payloadSpanId"),
+        );
+        return detail ? c.json(detail) : c.json({ error: "Unknown run" }, 404);
       } catch (err) {
         return c.json({ error: err instanceof Error ? err.message : "Failed to load run" }, 500);
       }

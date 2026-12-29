@@ -1252,7 +1252,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       if (s.reviewText !== prev.reviewText) changed();
     }),
     stores.chat.subscribe((s, prev) => {
-      if (s.activeSessionId !== prev.activeSessionId) changed();
+      if (s.activeSessionId === prev.activeSessionId) return;
+      // Leaving a chat while its saved row is still loading retires that
+      // one-shot restore, even if the reader switches straight back.
+      if (restore.getState().scroll?.sessionId === prev.activeSessionId)
+        restore.setState({ scroll: null });
+      changed();
     }),
     options.watchTracks(changed),
     ...(options.watchUploads ? [options.watchUploads(changed)] : []),

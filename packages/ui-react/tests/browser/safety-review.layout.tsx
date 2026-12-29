@@ -1709,8 +1709,12 @@ test("a workspace search names the known source and a live recorder can still ac
  * mark is focused and in view. Evidence is set on the store directly; the
  * page's own socket is not opened.
  */
-for (const width of [390, 1280])
-  test(`${width}: Show in chat reaches an input outside the rendered message window`, async () => {
+for (const [width, paged] of [
+  [390, false],
+  [1280, false],
+  [390, true],
+] as const)
+  test(`${width}: Show in chat reaches an input outside the ${paged ? "loaded history" : "rendered message window"}`, async () => {
     await page.viewport(width, 800);
     document.documentElement.dataset.theme = "light";
     ui = createBrainUiRoot({ storage: null });
@@ -1751,12 +1755,37 @@ for (const width of [390, 1280])
       ],
       content: "Later step.",
     };
-    const messages = [early, ...filler, reuse];
+    const messages = paged
+      ? [...filler, { ...reuse, turnId: "latest" }]
+      : [early, ...filler, reuse];
+    const range = { startIndex: 200, totalMessages: 300, rangeDigest: "a".repeat(64) };
+    const reads: number[] = [];
+    if (paged) {
+      ui.stores.connection.setState({ wsStatus: "connected" });
+      ui.connection.send = (message) => {
+        if (message.type !== "session_resume" || !message.beforeIndex) return false;
+        reads.push(message.beforeIndex);
+        ui!.stores.chat.setState(({ buffers }) => ({
+          buffers: {
+            ithaca: {
+              ...buffers.ithaca!,
+              historyPage: {
+                ...range,
+                startIndex: message.beforeIndex!,
+                status: reads.length === 1 ? "failed" : "loading",
+              },
+            },
+          },
+        }));
+        return true;
+      };
+    }
     ui.stores.chat.setState({
       activeSessionId: "ithaca",
       buffers: {
         ithaca: {
           messages,
+          historyPage: paged ? range : undefined,
           isStreaming: false,
           askUser: null,
           lastTouched: messages.at(-1)!.timestamp,
@@ -1860,6 +1889,18 @@ for (const width of [390, 1280])
     expect(panel()!.querySelector("[data-policy-total]")?.textContent).toBe("1total");
     await openRow("Web fetch");
     expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(1);
+    if (paged) {
+      expect(reads, "look for the missing input only when its detail opens").toEqual([200]);
+      await userEvent.click(page.getByRole("button", { name: "Retry earlier messages" }));
+      expect(reads).toEqual([200, 200]);
+      flushSync(() =>
+        ui!.stores.chat
+          .getState()
+          .applyOlderHistory("ithaca", [], false, { ...range, startIndex: 100 }),
+      );
+      expect(reads).toEqual([200, 200, 100]);
+      flushSync(() => ui!.stores.chat.getState().applyOlderHistory("ithaca", [early], false));
+    }
     await userEvent.click(page.getByRole("button", { name: /^Show .* in chat$/ }));
     await expect.poll(() => panel(), { message: "SHOW_IN_CHAT_CLOSES_THE_PANEL" }).toBeNull();
     await expect

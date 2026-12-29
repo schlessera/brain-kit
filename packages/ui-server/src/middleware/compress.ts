@@ -57,6 +57,7 @@ const reads = new Set([
 // These buffered reads also negotiate encodings, without gaining validators.
 // Keep raw transfers, login and credential settings out of both lists.
 const compressionOnly = [
+  /^\/api\/bootstrap$/,
   /^\/api\/(?:status|models(?:\/pricing)?|brain\/(?:briefing|list|search|stats(?:\/history)?)|graph\/[^/]+)$/,
   /^\/api\/(?:activity\/digest|geo\/coastline|governance\/(?:roadblocks|events)|hygiene\/review(?:\/details\/[^/]+)?)$/,
   /^\/api\/(?:modules|skills(?:\/[^/]+)?|schedules(?:\/due)?|tracks|files\/(?:html|resolve|untrusted(?:\/list)?))$/,
@@ -255,7 +256,8 @@ export function compressMiddleware(): MiddlewareHandler {
       headers.delete("Content-Length");
       headers.delete("Content-Type");
       headers.delete("ETag");
-      headers.set("Cache-Control", "no-store");
+      // Keep a route’s stronger private, no-store policy on a 406 as well.
+      if (!/\bno-store\b/i.test(cacheControl ?? "")) headers.set("Cache-Control", "no-store");
       c.res = new Response(null, { status: 406, headers });
       return;
     }

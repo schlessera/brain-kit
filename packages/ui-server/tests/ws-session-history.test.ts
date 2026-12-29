@@ -165,3 +165,128 @@ describe("sendSessionHistory chunking", () => {
     flat.forEach((message, i) => expect(message.content.startsWith(`${i}:`)).toBe(true));
   });
 });
+
+describe("negotiated history pages", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => userMsg(`Ithaca ${i}`));
+  function read(messages: SessionHistoryMessage[], beforeIndex?: number, rangeDigest?: string) {
+    const ws = fakeSocket();
+    sendSessionHistory(ws, "ithaca", messages, undefined, undefined, {
+      type: "session_resume",
+      sessionId: "ithaca",
+      pageId: "voyage",
+      limit: 100,
+      beforeIndex,
+      rangeDigest,
+    });
+    return frames(ws);
+  }
+  test("299 is complete, 300 and 1000 open on exactly the newest 100", () => {
+    for (const n of [299, 300, 1000]) {
+      const all = rows(n);
+      const ws = fakeSocket();
+      sendSessionHistory(ws, "ithaca", all);
+      expect(frames(ws)).toEqual([{ type: "session_history", sessionId: "ithaca", messages: all }]);
+      const first = read(all)[0]!;
+      const start = n < 300 ? 0 : n - 100;
+      expect(first.messages).toHaveLength(n - start);
+      expect(first).toMatchObject({
+        pageId: "voyage",
+        mode: "replace",
+        startIndex: start,
+        totalMessages: n,
+        hasMore: start > 0,
+        chunkIndex: start,
+      });
+      expect(first.messages).toEqual(all.slice(start));
+    }
+  });
+
+  test("byte chunks prepend to exactly the bounded replay, down to a short first page", () => {
+    const all = rows(321);
+    all[180] = {
+      role: "assistant",
+      content: "Ithaca",
+      toolCalls: [{ id: "sail", name: "Read", input: {}, output: "o".repeat(900_000) }],
+    };
+    for (let i = 130; i < 154; i++) all[i] = userMsg("a".repeat(40_000));
+    const ws = fakeSocket();
+    sendSessionHistory(ws, "ithaca", all);
+    const expected = frames(ws).flatMap((f) => f.messages);
+    let [first] = read(all);
+    let joined = first!.messages;
+    for (const start of [121, 21, 0]) {
+      const page = read(all, first!.startIndex, first!.rangeDigest);
+      expect(page[0]).toMatchObject({
+        mode: "prepend",
+        startIndex: start,
+        totalMessages: 321,
+        hasMore: start > 0,
+      });
+      if (start === 121) expect(page.length).toBeGreaterThan(1);
+      let offset = start;
+      for (const [i, f] of page.entries()) {
+        expect(f.chunkIndex).toBe(offset);
+        expect(f.append).toBe(i === 0 ? undefined : true);
+        offset += f.messages.length;
+      }
+      expect(offset).toBe(first!.startIndex!);
+      joined = [...page.flatMap((f) => f.messages), ...joined];
+      first = page[0]!;
+    }
+    expect(joined).toEqual(expected);
+  });
+
+  test("a missing or stale suffix proof replaces from zero", () => {
+    const all = rows(400);
+    const [page] = read(all);
+    for (const changed of [
+      all.slice(0, -1),
+      [...all, userMsg("new")],
+      all.with(350, userMsg("changed")),
+    ]) {
+      const [reset] = read(changed, 300, page!.rangeDigest);
+      expect(reset).toMatchObject({
+        mode: "replace",
+        startIndex: 0,
+        hasMore: false,
+        messages: changed,
+      });
+    }
+    expect(read(all, 300)[0]?.messages).toEqual(all);
+    expect(read(all, 299, page!.rangeDigest)[0]?.messages).toEqual(all);
+  });
+});
+
+test("page proofs are account scoped and observations only accompany a page's first chunk", () => {
+  const messages = Array.from({ length: 300 }, (_, i) =>
+    userMsg(`Ithaca ${i} ` + "o".repeat(5000)),
+  );
+  const stateRoom = { usedBytes: 4, allowanceBytes: 100, observedAt: 1000 };
+  const contextSize = { promptTokens: 50, baselineTokens: 40, observedAt: 2000 };
+  const request = {
+    type: "session_resume" as const,
+    sessionId: "ithaca",
+    limit: 100,
+    pageId: "sail",
+  };
+  const ws = fakeSocket();
+  sendSessionHistory(ws, "ithaca", messages, stateRoom, contextSize, request, "crew");
+  const initial = frames(ws);
+  const older = { ...request, beforeIndex: 200, rangeDigest: initial[0]!.rangeDigest };
+  const next = fakeSocket();
+  sendSessionHistory(next, "ithaca", messages, stateRoom, contextSize, older, "crew");
+  const page = frames(next);
+  expect(page[0]?.mode).toBe("prepend");
+  for (const parts of [initial, page]) {
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts[0]?.stateRoom).toEqual(stateRoom);
+    expect(parts[0]?.contextSize?.ageMs).toBeGreaterThan(0);
+    for (const frame of parts.slice(1)) {
+      expect(frame.stateRoom).toBeUndefined();
+      expect(frame.contextSize).toBeUndefined();
+    }
+  }
+  const other = fakeSocket();
+  sendSessionHistory(other, "ithaca", messages, stateRoom, contextSize, older, "watch");
+  expect(frames(other)[0]).toMatchObject({ mode: "replace", startIndex: 0 });
+});

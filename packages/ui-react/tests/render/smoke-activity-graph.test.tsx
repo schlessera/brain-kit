@@ -109,7 +109,9 @@ describe("ActivityPage lifecycle", () => {
       page = render(<ActivityPage />);
       await act(flushPromises);
 
-      expect(activityMessages(first)).toEqual([{ type: "activity_subscribe", view: "index" }]);
+      expect(activityMessages(first)).toEqual([
+        { type: "activity_subscribe", view: "index", rootsOnly: true },
+      ]);
       expect(fetchCalls.filter((url) => url.includes("/activity/runs?"))).toHaveLength(1);
       expect(fetchCalls.filter((url) => url.includes("/activity/rollups"))).toHaveLength(1);
       expect(fetchCalls.filter((url) => url.includes("/models/pricing"))).toHaveLength(1);
@@ -142,13 +144,13 @@ describe("ActivityPage lifecycle", () => {
 
       expect(activityMessages(replacement)).toEqual([
         { type: "activity_unsubscribe", view: "index" },
-        { type: "activity_subscribe", view: "index" },
+        { type: "activity_subscribe", view: "index", rootsOnly: true },
       ]);
       expect(
         activityMessages(replacement).filter(
           (message) => (message as { type: string }).type === "activity_subscribe",
         ),
-      ).toEqual([{ type: "activity_subscribe", view: "index" }]);
+      ).toEqual([{ type: "activity_subscribe", view: "index", rootsOnly: true }]);
       expect(fetchCalls.filter((url) => url.includes("/activity/runs?"))).toHaveLength(2);
       expect(fetchCalls.filter((url) => url.includes("/activity/rollups"))).toHaveLength(2);
       expect(fetchCalls.filter((url) => url.includes("/models/pricing"))).toHaveLength(2);
@@ -261,7 +263,9 @@ describe("ActivityPage lifecycle", () => {
       const pageTimers = () => [...liveIntervals].filter((id) => !before.has(id));
       expect(hashListeners.size).toBe(1);
       expect(pageTimers(), "the live row's ticker is running").toHaveLength(1);
-      expect(activityMessages(socket)).toEqual([{ type: "activity_subscribe", view: "index" }]);
+      expect(activityMessages(socket)).toEqual([
+        { type: "activity_subscribe", view: "index", spansOnly: true },
+      ]);
 
       page.unmount();
       page = undefined;
@@ -269,7 +273,7 @@ describe("ActivityPage lifecycle", () => {
       expect(hashListeners.size).toBe(0);
       expect(pageTimers(), "and goes with the page").toHaveLength(0);
       expect(activityMessages(socket)).toEqual([
-        { type: "activity_subscribe", view: "index" },
+        { type: "activity_subscribe", view: "index", spansOnly: true },
         { type: "activity_unsubscribe", view: "index" },
       ]);
     } finally {
@@ -281,6 +285,97 @@ describe("ActivityPage lifecycle", () => {
       globalThis.clearInterval = realClearInterval;
       globalThis.setTimeout = realSetTimeout;
       globalThis.clearTimeout = realClearTimeout;
+    }
+  });
+
+  test("only uncovered visible rows ask for child spans, and only open traces subscribe to full runs", async () => {
+    installActivityFetch((url) =>
+      url.includes("/activity/runs/return?")
+        ? Response.json(activityDetail("return", "Return"))
+        : url.includes("/activity/runs/loom?")
+          ? Response.json(activityDetail("loom", "Loom"))
+          : undefined,
+    );
+    PageSocket.instances = [];
+    globalThis.WebSocket = PageSocket as unknown as typeof WebSocket;
+    const owner = renderHook(() => useWebSocket());
+    const socket = PageSocket.instances[0]!;
+    const loom: ActivitySpan = {
+      spanId: "root-loom",
+      runId: "loom",
+      name: "Loom",
+      kind: "turn",
+      origin: "session",
+      sessionId: "ithaca",
+      startedAt: Date.now(),
+    };
+    const harbour = { ...loom, spanId: "root-harbour", runId: "harbour", sessionId: "pier" };
+    act(() => {
+      socket.open();
+      socket.deliver({ type: "server_hello", protocolRev: 3, capabilities: { activity: true } });
+      useActivityStore.getState().markSubscribed("ithaca");
+      socket.deliver({
+        type: "activity_snapshot",
+        view: "index",
+        spans: [loom, harbour],
+        events: [],
+        highWaterSeq: { loom: 1, harbour: 1 },
+      });
+    });
+    const page = render(<ActivityPage />);
+    try {
+      await act(flushPromises);
+      const runMessages = () =>
+        activityMessages(socket).filter((m) => (m as { view: string }).view === "run");
+      const watch = (runId: string) => ({ type: "activity_subscribe", view: "run", runId });
+      const stop = (runId: string) => ({ type: "activity_unsubscribe", view: "run", runId });
+      const steps = { type: "activity_subscribe", view: "index", spansOnly: true };
+      const roots = { type: "activity_subscribe", view: "index", rootsOnly: true };
+      expect(activityMessages(socket)).toEqual([steps]);
+      act(() => useActivityStore.getState().bumpConnectionEpoch());
+      await act(flushPromises);
+      expect(activityMessages(socket)).toEqual([
+        steps,
+        { type: "activity_unsubscribe", view: "index" },
+        steps,
+      ]);
+      socket.sent.length = 0;
+      act(() => useActivityStore.getState().markSubscribed("pier"));
+      expect(activityMessages(socket)).toEqual([roots]);
+      act(() => useActivityStore.getState().resetSubscriptions());
+      expect(activityMessages(socket)).toEqual([roots, steps]);
+      act(() => useActivityStore.getState().markSubscribed("ithaca"));
+      fireEvent.click(page.getByText(/^done 0$/));
+      expect(activityMessages(socket)).toEqual([roots, steps, roots]);
+      act(() => setHash("#/activity/loom"));
+      await act(flushPromises);
+      expect(runMessages()).toEqual([watch("loom")]);
+      socket.sent.length = 0;
+      act(() => useActivityStore.getState().bumpConnectionEpoch());
+      await act(flushPromises);
+      expect(runMessages()).toEqual([stop("loom"), watch("loom")]);
+      act(() =>
+        socket.deliver({
+          type: "activity_delta",
+          runId: "loom",
+          seq: 2,
+          span: { ...loom, outcome: "success", endedAt: Date.now() },
+        }),
+      );
+      expect(runMessages()).toEqual([stop("loom"), watch("loom"), stop("loom")]);
+      socket.sent.length = 0;
+      act(() => setHash("#/activity/return"));
+      await act(flushPromises);
+      expect(runMessages(), "a deep link can precede the root span").toEqual([watch("return")]);
+      act(() => setHash("#/activity/loom"));
+      await act(flushPromises);
+      expect(runMessages(), "a settled run uses just REST").toEqual([
+        watch("return"),
+        stop("return"),
+      ]);
+    } finally {
+      page.unmount();
+      owner.unmount();
     }
   });
 

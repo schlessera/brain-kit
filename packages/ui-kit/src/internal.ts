@@ -16,6 +16,7 @@ export {
   TranscriptSymbols,
   type TranscriptQualifiersProps,
 } from "./conversation/TranscriptQualifiers.js";
+export { AskDraftOwner, useAskDraft } from "./internal/ask-draft.js";
 export { TranscriptReadingScope } from "./conversation/TranscriptReadingScope.js";
 export { guardApprovalActivation } from "./internal/approval-activation.js";
 export { Field as GoogleField } from "./google/shared.js";
