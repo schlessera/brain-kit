@@ -434,6 +434,9 @@ test("a commit hook that formats the checkpoint does not stop sync", async () =>
     expect(git(root, "status", "--porcelain")).toBe("");
     expect(git(remote, "ls-tree", "--name-only", "main", `notes/oar-${round}.md`)).not.toBe("");
   }
+  const head = git(root, "rev-parse", "HEAD");
+  await sync(root);
+  expect(git(root, "rev-parse", "HEAD")).toBe(head);
 });
 
 // ---- F50: an edit of the mode alone ---------------------------------------
