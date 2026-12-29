@@ -65,6 +65,9 @@ let rewrite: ((path: string, res: Response) => Response | Promise<Response>) | u
 /** What the host answered to each session list read, before any rewrite. */
 const listReads: {
   status: number;
+  /** The validator the browser held, and the one this answer carries. */
+  condition: string | null;
+  validator: string | null;
   startup: boolean;
   login: boolean;
   cache: string | null;
@@ -97,6 +100,8 @@ async function startHost(db: string) {
       if (path === "/api/sessions")
         listReads.push({
           status: res.status,
+          condition: req.headers.get("if-none-match"),
+          validator: res.headers.get("etag"),
           startup: req.headers.get("x-brain-startup") === "1",
           login: req.headers.get("x-brain-login") === "1",
           cache: res.headers.get("cache-control"),
@@ -2486,54 +2491,83 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
 
 describe.skipIf(!executablePath)("session list revalidation in the mounted app", () => {
   // No page.route here: routing a request turns the browser's cache off.
-  test("refreshes reuse the unchanged list, see a changed one, and never cross a login", async () => {
-    const page = await startupPage("revalidate");
-    try {
-      await page.goto(origin);
-      await until(page, "f.connected() && f.listed()===1 && !f.listLoading()");
-      // Startup stays outside the cache.
-      expect(listReads.length).toBeGreaterThan(0);
-      expect(listReads.filter((r) => r.startup).every((r) => r.cache === "private, no-store")).toBe(
-        true,
-      );
-      // The first hello may have asked for the list once more (#3231). Whichever
-      // read is the first outside startup fills the cache.
-      const answers = () => listReads.filter((r) => !r.startup).map((r) => r.status);
-      const before = answers().length;
-      expect(before, "AT_MOST_ONE_LIST_AFTER_THE_HELLO").toBeLessThanOrEqual(1);
-      const refresh = async () => {
+  // The first hello asks for the list once more (#3231): for the chats already
+  // shown, or again because the opening read may be older than the hello.
+  for (const first of ["list", "hello"] as const)
+    test(`refreshes reuse the unchanged list, see a changed one, and never cross a login, ${first} first`, async () => {
+      const page = await startupPage("revalidate");
+      let release = () => {};
+      try {
+        if (first === "hello") {
+          const held = new Promise<void>((resolve) => (release = resolve));
+          rewrite = async (path, res) => {
+            if (path === "/api/sessions") await held;
+            return res;
+          };
+        }
+        await page.goto(first === "list" ? origin + "/?hold" : origin);
+        if (first === "list") {
+          await until(page, "f.listed()===1 && !f.listLoading() && window.__wire.pending.length>0");
+          expect(
+            listReads.map((r) => r.startup),
+            "ONLY_THE_OPENING_READ",
+          ).toEqual([true]);
+          await page.evaluate<unknown>("__wire.release()");
+        } else {
+          await until(page, "f.connected() && f.observed().includes('ITHACA_TWO')");
+          expect(await page.evaluate<unknown>("__local.listed()")).toBe(0);
+          release();
+          rewrite = undefined;
+        }
+        const later = () => listReads.filter((r) => !r.startup);
+        const answers = () => later().map((r) => r.status);
+        await until(page, "f.connected() && f.listed()===1 && !f.listLoading() && !f.checking()");
+        // Startup stays outside the cache.
+        expect(listReads.length).toBeGreaterThan(0);
+        expect(
+          listReads.filter((r) => r.startup).every((r) => r.cache === "private, no-store"),
+        ).toBe(true);
+        expect(answers(), "ONE_LIST_AFTER_THE_HELLO").toEqual([200]);
+        const refresh = async () => {
+          await page.evaluate<unknown>("__local.refresh()");
+          return page.evaluate<unknown>("[__local.titles(),__local.warning(),__local.phase()]");
+        };
+        const current = (title: string) => [[title], null, "active"];
+        expect(await refresh()).toEqual(current("Winds of Aeolus"));
+        expect(await refresh()).toEqual(current("Winds of Aeolus"));
+        expect(await refresh()).toEqual(current("Winds of Aeolus"));
+        sessionTitle = "Sails of Ithaca";
+        expect(await refresh()).toEqual(current("Sails of Ithaca"));
+        expect(await refresh()).toEqual(current("Sails of Ithaca"));
+        expect(answers()).toEqual([200, 304, 304, 304, 200, 304]);
+        expect(new Set(later().map((r) => r.cache))).toEqual(new Set(["private, no-cache"]));
+        // Each read proves the login, and offers the validator of the one before it.
+        expect(later().every((r) => r.login)).toBe(true);
+        expect(later().map((r) => r.condition)).toEqual([
+          null,
+          ...later()
+            .slice(0, -1)
+            .map((r) => r.validator),
+        ]);
+        // The same owner signs in again: same bytes, another login. The stored
+        // list still names the first one. The host must not confirm it, or the
+        // browser would reuse that name when the answer's own marker is lost.
+        listReads.length = 0;
+        await signIn(page);
+        rewrite = (path, res) => {
+          if (path === "/api/sessions") res.headers.delete("x-brain-principal");
+          return res;
+        };
         await page.evaluate<unknown>("__local.refresh()");
-        return page.evaluate<unknown>("[__local.titles(),__local.warning(),__local.phase()]");
-      };
-      const current = (title: string) => [[title], null, "active"];
-      expect(await refresh()).toEqual(current("Winds of Aeolus"));
-      expect(await refresh()).toEqual(current("Winds of Aeolus"));
-      expect(await refresh()).toEqual(current("Winds of Aeolus"));
-      sessionTitle = "Sails of Ithaca";
-      expect(await refresh()).toEqual(current("Sails of Ithaca"));
-      expect(await refresh()).toEqual(current("Sails of Ithaca"));
-      expect(answers()).toEqual([200, ...Array(before + 2).fill(304), 200, 304]);
-      expect(new Set(listReads.filter((r) => !r.startup).map((r) => r.cache))).toEqual(
-        new Set(["private, no-cache"]),
-      );
-      // The same owner signs in again: same bytes, another login. The stored
-      // list still names the first one. The host must not confirm it, or the
-      // browser would reuse that name when the answer's own marker is lost.
-      listReads.length = 0;
-      await signIn(page);
-      rewrite = (path, res) => {
-        if (path === "/api/sessions") res.headers.delete("x-brain-principal");
-        return res;
-      };
-      await page.evaluate<unknown>("__local.refresh()");
-      await until(page, "f.phase()==='locked'");
-      expect(listReads.map((r) => r.status)).toEqual([200]);
-      expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
-    } finally {
-      sessionTitle = "Winds of Aeolus";
-      await page.close();
-    }
-  });
+        await until(page, "f.phase()==='locked'");
+        expect(listReads.map((r) => r.status)).toEqual([200]);
+        expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+      } finally {
+        release();
+        sessionTitle = "Winds of Aeolus";
+        await page.close();
+      }
+    });
 
   for (const status of [401, 403, 503])
     test(`a stored list is not shown for a ${status}`, async () => {

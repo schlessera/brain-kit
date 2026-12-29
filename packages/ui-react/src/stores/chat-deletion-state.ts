@@ -10,6 +10,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreEnvironment } from "./store-environment.js";
 import { sessionPageReader, type ListedSession } from "./session-list-state.js";
+import { verifiedSessions } from "../ws-client/startup.js";
 
 const id = z.string().min(1).max(2048);
 const outcome = z.enum(["pending", "partial", "unknown", "removed"]);
@@ -788,7 +789,9 @@ export function createChatDeletions(env: StoreEnvironment) {
   // told of deletions, so a chat deleted in between would pass as live.
   async function liveSessions() {
     const keys = new Set<string>();
-    const read = sessionPageReader(env.api, listings.signal);
+    // Proven as a refresh's is, so both share the browser's one stored list.
+    const guard = verifiedSessions(env.api, { opening: false });
+    const read = sessionPageReader(guard ? { sessions: guard.read } : env.api, listings.signal);
     let cursor: string | undefined;
     const visited = new Set<string>();
     try {

@@ -66,6 +66,7 @@ Object.assign(window, {
   __local: {
     observed: () => observed,
     listLoading: () => root.stores.sessions.getState().loading,
+    checking: () => root.stores.deletions.getState().validating.size > 0,
     listDevices: () => outcome(root.api.principals()),
     refresh: () => root.stores.sessions.getState().refresh(),
     warning: () => root.stores.sessions.getState().warning,

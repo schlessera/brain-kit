@@ -1806,7 +1806,8 @@ no access. The client matches each pending read and socket against the probe
 in the same root and authentication epoch. Only the probe's `accountKey`
 can open the partition. Hosts without login evidence on the probe keep
 ordinary startup. After a probe establishes a login, the session list checks
-it again for each refresh and retained page with `X-Brain-Login: 1`. That
+it again for each refresh, each check of whether kept chats still exist, and
+each retained page with `X-Brain-Login: 1`. That
 opt-in applies to `/api/sessions` only. It adds the same `X-Brain-Principal`
 but keeps the list's `private, no-cache` revalidation, and the weak validator
 then covers the login too, so a 304 never confirms a list stored for another

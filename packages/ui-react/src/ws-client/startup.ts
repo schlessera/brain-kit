@@ -101,11 +101,12 @@ export function initialSocket(root: BrainUiServices) {
 // login, including a coalesced follow-up and all retained pages, must still
 // prove it. Capture the guard when queued so cancellation cannot downgrade
 // a waiting refresh to an ordinary, unverified GET.
-export function verifiedSessions(api: BrainApi) {
+// `opening: false` leaves that body to the list, and always asks the host.
+export function verifiedSessions(api: BrainApi, { opening = true } = {}) {
   const login = verified.get(api);
   if (!login || verifiedLogin(login.root) !== login) return;
   const { root, account, principal, catalogue } = login;
-  const work = initial.get(api)?.claimCatalogue();
+  const work = opening ? initial.get(api)?.claimCatalogue() : undefined;
   // Each read proves its own login, so a failed reachability probe does not
   // stop one while the socket, or the host itself, still answers.
   const current = () => {
