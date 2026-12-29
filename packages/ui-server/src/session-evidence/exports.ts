@@ -573,11 +573,11 @@ export class SessionExports {
         constants.O_RDONLY | constants.O_NOFOLLOW,
       );
       const stats = await file.stat();
-      if (!stats.isFile() || stats.nlink !== 1 || stats.size !== bytes)
-        throw new Error("the export file is not the one that was published");
-    } catch {
+      if (!stats.isFile() || stats.nlink !== 1 || stats.size !== bytes) throw new ArtifactChanged();
+    } catch (error) {
       await finish("incomplete");
-      return { refused: this.lose(row.id) };
+      // Only a file that is gone or changed is lost. One that cannot be read now may be later.
+      return { refused: isLost(error) ? this.lose(row.id) : this.storeRefusal(error) };
     }
     if (ended || signal?.aborted) {
       await finish("incomplete");
@@ -694,6 +694,12 @@ function filename({ session_id: session, sha256 }: ExportRow): string {
   const short = session.replace(/[^A-Za-z0-9]/g, "").slice(0, 8);
   return `session-${short}-${sha256!.slice(0, 8)}.jsonl`;
 }
+
+class ArtifactChanged extends Error {}
+/** Nothing has the export's name, or a link does (`O_NOFOLLOW`), or another file. */
+const isLost = (error: unknown): boolean =>
+  error instanceof ArtifactChanged ||
+  /^(?:ENOENT|ELOOP)$/.test(String((error as { code?: unknown } | null)?.code));
 
 const isDiskFull = (error: unknown): boolean =>
   /^(?:ENOSPC|EDQUOT|SQLITE_FULL)$/.test(

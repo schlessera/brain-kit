@@ -175,6 +175,11 @@ or stopped keeps its work. A file that cannot be deleted stays counted and is
 tried again every minute. The store is disposable; with the server stopped, the
 directory can be deleted.
 
+A download loses the export only when the stored file is gone or is not the one
+that was checked. A file that cannot be opened or read for now, for example
+while the server has no file handle left, answers `store-unavailable` with
+reason `io`, and the export stays ready until it expires.
+
 Refusals here: `preparation-busy`, `artifact-capacity`, `transfer-busy`,
 `expired`, `cancelled`, `revoked`, `not-permitted`, `interrupted`,
 `storage-full` (the disk itself), `artifact-lost` (the stored file is gone or
@@ -253,7 +258,7 @@ same names.
 | `cancelled`, `interrupted` | Prepare it again. |
 | `revoked`, `not-permitted` | The login may not export this chat. Sign in as the owner of the chat. |
 | `storage-full` | The operator frees disk space for the server. |
-| `store-unavailable` | `closing` and `busy` end on their own. For `no-database-file`, `unsafe-directory`, `damaged` and `io` the operator checks `<DB_PATH>.exports` and the server's log. |
+| `store-unavailable` | `closing` and `busy` end on their own. For `no-database-file`, `unsafe-directory`, `damaged` and `io` the operator checks `<DB_PATH>.exports` and the server's log. An export that was ready stays ready. |
 | `preparation-failed` | Try again once. If it stays, the server's log says why. |
 
 Only a copy for the agent can give these:

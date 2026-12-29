@@ -3,16 +3,19 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { open, type FileHandle } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { SessionExportRefusalCode } from "@schlessera/brain-ui-sdk/protocol";
@@ -835,6 +838,65 @@ describe("downloads", () => {
     truncateSync(join(host.store, `${next.id}.jsonl`), 5);
     expect(refusedCode(await service.open(TELEMACHUS, next.id))).toBe("artifact-lost");
   });
+
+  for (const [step, code] of [
+    ["opened", "EACCES"],
+    ["opened", "EMFILE"],
+    ["opened", "EIO"],
+    ["measured", "EIO"],
+  ] as const)
+    test(`a stored file that cannot be ${step} for now (${code}) is kept`, async () => {
+      const service = host.service({ transfers: 1 });
+      const { id } = await host.finish(service);
+      const file = join(host.store, `${id}.jsonl`);
+      const real = open,
+        fault = Object.assign(new Error(`${code}: the harbour is closed`), { code });
+      let closed = 0;
+      const broken = spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+        if (args[0] !== file) return real(...args);
+        if (step === "opened") throw fault;
+        const handle = await real(...args);
+        const close = handle.close.bind(handle);
+        return Object.assign(handle, {
+          stat: () => Promise.reject(fault),
+          close: () => (closed++, close()),
+        });
+      });
+      try {
+        expect(await service.open(TELEMACHUS, id)).toEqual({
+          refused: { code: "store-unavailable", retry: true, reason: "io" },
+        });
+      } finally {
+        broken.mockRestore();
+      }
+      expect(closed).toBe(step === "opened" ? 0 : 1);
+      expect(host.log.join()).toContain(fault.message);
+      expect(stateOf(service, TELEMACHUS, id)).toMatchObject({
+        state: "ready",
+        transfer: { state: "incomplete", bytesSent: 0 },
+      });
+      // The only slot is free again, and the same export is still there to send.
+      const { stream, bytes } = await opened(service.open(TELEMACHUS, id));
+      expect((await read(stream)).length).toBe(bytes);
+    });
+
+  const LOSSES: readonly [string, (file: string) => void][] = [
+    ["was deleted", (file) => rmSync(file)],
+    [
+      "became a link",
+      (file) => (renameSync(file, `${file}.moved`), symlinkSync(`${file}.moved`, file)),
+    ],
+    ["has a second name", (file) => linkSync(file, `${file}.second`)],
+    ["became a directory", (file) => (rmSync(file), mkdirSync(file))],
+  ];
+  for (const [what, change] of LOSSES)
+    test(`a stored file that ${what} is lost`, async () => {
+      const service = host.service();
+      const { id } = await host.finish(service);
+      change(join(host.store, `${id}.jsonl`));
+      expect(refusedCode(await service.open(TELEMACHUS, id))).toBe("artifact-lost");
+      expect(stateOf(service, TELEMACHUS, id)!.outcome?.code).toBe("artifact-lost");
+    });
 
   test("a client that stops reading over HTTP holds one bounded chunk, and leaving frees the slot", async () => {
     const service = host.service({
