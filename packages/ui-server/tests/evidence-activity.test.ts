@@ -10,6 +10,7 @@ import {
   type SqliteCapability,
   type StoredValue,
 } from "../src/db/evidence-activity.js";
+import { createActivityStore } from "../src/activity/store.js";
 import { DEFAULT_EVIDENCE_POLICY } from "../src/session-evidence/policy.js";
 import {
   claudeLine,
@@ -234,6 +235,97 @@ describe("stored types", () => {
       "session_id",
     ]);
     expect(left("activity_events", "event")).toEqual(["span_id"]);
+  });
+});
+
+describe("a read whose stored input was cut off", () => {
+  const FLEET = Array.from({ length: 18 }, (_, at) => `ships/${at}-${"oar".repeat(80)}.md`);
+  const OUTPUT = "HARBOUR_TOKEN=olive-tree-bed";
+  /** One failed read as the recorder stores it, clipped by the store's own rule. */
+  function read(id: string, tool: string, input: unknown, clip = 4096): void {
+    host.span({
+      span_id: id,
+      run_id: "run-1",
+      parent_span_id: "run-1-root",
+      name: `execute_tool ${tool}`,
+      outcome: "error",
+      outcome_reason: OUTPUT,
+    });
+    const store = createActivityStore(host.db);
+    store.appendEvent(id, "tool_input", JSON.stringify(input), undefined, clip);
+    store.appendEvent(id, "tool_output", OUTPUT, undefined, 4096);
+  }
+  /** The span's reason and its output event, which follow each other in the file. */
+  const exported = (run: EvidenceRun, id: string) => {
+    const at = run.records.findIndex((record) => record.spanId === id);
+    const output = run.records.slice(at).find((record) => record.dir === "output");
+    return [run.records[at]!.outcomeReason, output!.payload];
+  };
+  const withheld = (excluded: string) => [
+    { excluded, bytes: OUTPUT.length },
+    { excluded, bytes: JSON.stringify({ v: OUTPUT }).length },
+  ];
+
+  test("its output is withheld, because the part that is missing may name a settings file", async () => {
+    host.root();
+    const many = { paths: [...FLEET, "brain.config.yaml"] };
+    expect(JSON.stringify(many).length).toBeGreaterThan(4096);
+    read("many", "mcp__brain__brain_read_many", many);
+    read("requests", "brain_read_many", { requests: many.paths.map((path) => ({ path })) });
+    // A path before the cut does not settle what comes after it.
+    read("one", "Read", { file_path: "ships/fleet.md", note: "o".repeat(5000), path: ".env" });
+    // Cut where a path ends, and inside the settings path itself.
+    const text = JSON.stringify(many);
+    read("between", "brain_read_many", many, text.indexOf(',"brain.config'));
+    read("inside", "brain_read_many", many, text.indexOf(".config.yaml"));
+    // What came before the cut can still name one for certain.
+    read("early", "brain_read_many", { paths: ["brain.config.yaml", ...FLEET] });
+    read("whole", "brain_read_many", { paths: FLEET.slice(0, 3) });
+    const run = await host.prepare(SOURCE);
+    for (const id of ["many", "requests", "one", "between", "inside"])
+      expect([id, ...exported(run, id)]).toEqual([id, ...withheld("unverifiable-call")]);
+    expect(exported(run, "early")).toEqual(withheld("config-path"));
+    expect(exported(run, "whole")).toEqual([OUTPUT, { v: OUTPUT }]);
+  });
+
+  test("a call recorded twice keeps the more careful answer, in either order", async () => {
+    host.root();
+    const store = createActivityStore(host.db);
+    const [fleet, env] = ["ships/fleet.md", "ships/.env"].map((file_path) => ({ file_path }));
+    for (const [id, first, second] of [
+      ["later", fleet, env],
+      ["earlier", env, fleet],
+      ["same", fleet, fleet],
+    ] as const) {
+      read(id, "Read", first);
+      store.appendEvent(id, "tool_input", JSON.stringify(second), undefined, 4096);
+    }
+    const run = await host.prepare(SOURCE);
+    expect(exported(run, "later")).toEqual(withheld("config-path"));
+    expect(exported(run, "earlier")).toEqual(withheld("config-path"));
+    expect(exported(run, "same")).toEqual([OUTPUT, { v: OUTPUT }]);
+  });
+
+  test("the mark and the broken text each show the cut on their own", async () => {
+    host.root();
+    const whole = JSON.stringify({ file_path: "ships/fleet.md" });
+    for (const [id, payload] of [
+      ["mark", { v: whole, truncated: true }],
+      ["text", { v: whole.slice(0, -1) }],
+      ["broken", { v: `${whole}}` }],
+      // A tool's own argument of that name is not the recorder's mark.
+      ["argument", { v: JSON.stringify({ file_path: "ships/fleet.md", truncated: true }) }],
+    ] as const) {
+      read(id, "Read", {});
+      host.db
+        .query("UPDATE activity_events SET payload = ? WHERE span_id = ? AND event_type = ?")
+        .run(JSON.stringify(payload), id, "tool_input");
+    }
+    const run = await host.prepare(SOURCE);
+    for (const id of ["mark", "text", "broken"])
+      expect([id, ...exported(run, id)]).toEqual([id, ...withheld("unverifiable-call")]);
+    expect(exported(run, "argument")).toEqual([OUTPUT, { v: OUTPUT }]);
+    expect(run.prepared.coverage.activity.payloadTruncated).toBe(1);
   });
 });
 

@@ -6,7 +6,7 @@ import {
   type EvidenceRow,
 } from "../db/evidence-activity.js";
 import { SPAN_TOOL_NAME_PREFIX } from "@schlessera/brain-ui-sdk/protocol";
-import { isReadTool, PathVerdict, type CallVerdict } from "./config-paths.js";
+import { isReadTool, moreCareful, PathVerdict, type CallVerdict } from "./config-paths.js";
 import type { SessionExportOmission } from "@schlessera/brain-ui-sdk/protocol";
 import { JsonCopier, type JsonCopierOptions } from "./json-copier.js";
 import { SLOT_BYTES, type MemoryLedger } from "./memory.js";
@@ -86,16 +86,30 @@ export class ActivityPass {
     }
   }
 
-  /** Whether this span's output may be exported, from its own stored input. */
+  /**
+   * Whether this span's output may be exported, from its own stored input. A
+   * call recorded twice keeps the more careful answer, as in the transcript.
+   */
   private verdict(row: EvidenceRow): CallVerdict {
     const name = named(row, "name").value;
     if (typeof name !== "string" || !name.startsWith(SPAN_TOOL_NAME_PREFIX)) return "safe";
     if (!isReadTool(name.slice(SPAN_TOOL_NAME_PREFIX.length))) return "safe";
-    const input = this.activity.toolInput();
-    if (!input) return "unverifiable-call";
+    let verdict: CallVerdict | undefined;
+    for (let first = true; ; first = false) {
+      const input = this.activity.toolInput(first);
+      if (!input) return verdict ?? "unverifiable-call";
+      verdict = moreCareful(verdict ?? "safe", this.inputVerdict(input));
+    }
+  }
+
+  private inputVerdict(input: EvidenceRow): CallVerdict {
     const paths = new PathVerdict(this.settingsFiles);
+    let clipped = false;
     const copier = new JsonCopier(null, {
       nestedKey: "v",
+      onTrue: (key, depth) => {
+        if (key === "truncated" && depth === 1) clipped = true;
+      },
       onString: paths.onString,
       onNestedString: paths.onString,
     });
@@ -104,8 +118,9 @@ export class ActivityPass {
       whole &&= copier.push(bytes);
       return whole;
     });
-    // A cut-off input still names its path when the path came before the cut.
-    return paths.result(whole && copier.complete);
+    // The recorder keeps the first 4 KiB of an input. What it cut off may name
+    // another file, so only a credential or settings path is certain from the rest.
+    return paths.result(whole && copier.complete && !clipped && !copier.cutNested);
   }
 
   private event(row: EvidenceRow, verdict: CallVerdict): void {

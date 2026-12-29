@@ -67,10 +67,12 @@ Exclusion rules, version 1:
    `*.key`, `*.pem`, `auth.json`, `credentials*`, `brain.config.*`, anything
    under `.claude/` or `.pi/`, or a settings file of this host. Names are
    compared without regard to case.
-3. **Results that cannot be checked.** A result whose call is missing, or whose
-   call names no path that can be read, becomes
-   `{"excluded":"unverifiable-call","bytes":n}`. The file prefers leaving out a
-   harmless result to exporting an unchecked one.
+3. **Results that cannot be checked.** A result whose call is missing, whose
+   call names no path that can be read, or whose stored call was cut off, becomes
+   `{"excluded":"unverifiable-call","bytes":n}`. Activity keeps the first 4 KiB
+   of a call's input, so a longer one is cut off there even when the transcript
+   has it whole. The file prefers leaving out a harmless result to exporting an
+   unchecked one.
 4. **Runtime configuration entries** are counted, without content.
 5. **Recorded thinking** is counted and its position kept. The text is never
    written.

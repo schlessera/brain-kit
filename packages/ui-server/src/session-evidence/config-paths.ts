@@ -20,7 +20,11 @@ function isConfigPath(path: string, settingsFiles: readonly string[] = []): bool
   );
 }
 
-export type CallVerdict = "safe" | "config-path" | "unverifiable-call";
+/** In the order of caution, which the call lookup stores as well (`CALL_CLASS`). */
+const VERDICTS = ["safe", "config-path", "unverifiable-call"] as const;
+export type CallVerdict = (typeof VERDICTS)[number];
+export const moreCareful = (a: CallVerdict, b: CallVerdict): CallVerdict =>
+  VERDICTS[Math.max(VERDICTS.indexOf(a), VERDICTS.indexOf(b))]!;
 
 /**
  * Decides, from a read-type call's own arguments, whether its result may be

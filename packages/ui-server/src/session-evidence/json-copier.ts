@@ -36,6 +36,7 @@ export class JsonCopier {
   private readonly nested: JsonMachine | undefined;
   private nestedState: "outside" | "start" | "json" | "text" | "withheld" = "outside";
   private nestedWithheld = 0;
+  private nestedCut = false;
   /** The bytes of the escape sequence being read inside the nested string. */
   private readonly escape = new Uint8Array(6);
   private escapeLength = 0;
@@ -50,6 +51,8 @@ export class JsonCopier {
         ? undefined
         : new JsonMachine({
             ...options,
+            // The nested document's own members are not the outer value's.
+            onTrue: undefined,
             ...(options.onNestedString
               ? { onString: options.onNestedString }
               : { onString: undefined }),
@@ -59,6 +62,11 @@ export class JsonCopier {
   /** Whether the bytes so far are one complete JSON value. */
   get complete(): boolean {
     return this.machine.complete;
+  }
+
+  /** Whether a nested document ended before its own JSON value did, or broke it. */
+  get cutNested(): boolean {
+    return this.nestedCut;
   }
 
   /** False once the value is not JSON. */
@@ -106,6 +114,8 @@ export class JsonCopier {
   }
 
   private leaveNested(): void {
+    if (this.nestedState === "withheld" || (this.nestedState === "json" && !this.nested!.complete))
+      this.nestedCut = true;
     if (this.nestedState === "withheld")
       this.options.onWithheld?.("unsupported", this.nestedWithheld);
     else if (this.nestedState === "json" && this.nested!.withheld !== undefined)

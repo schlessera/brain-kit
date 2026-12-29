@@ -171,7 +171,7 @@ INSERT OR REPLACE INTO job.cursor(k, t, s)
 SELECT 'event', NULL, event_index FROM main.activity_events
  WHERE span_id = ${cursorKey("span")}${only}${first ? "" : ` AND event_index > ${cursorKey("event")}`}
  ORDER BY event_index LIMIT 1`;
-const TOOL_INPUT = nextEvent(true, " AND event_type = 'tool_input'");
+const nextToolInput = (first: boolean) => nextEvent(first, " AND event_type = 'tool_input'");
 
 /** The size of the key the next cursor write copies, so its room is granted first. */
 const keyBytes = (insert: string) =>
@@ -210,7 +210,8 @@ export const EVIDENCE_STATEMENTS: Readonly<Record<string, string>> = {
   eventFirst: nextEvent(true),
   eventNext: nextEvent(false),
   eventRow: EVENT_ROW,
-  toolInput: TOOL_INPUT,
+  toolInputFirst: nextToolInput(true),
+  toolInputNext: nextToolInput(false),
   spanChunk: chunkSql("span", "attrs"),
   rollupChunk: chunkSql("rollup", "name"),
   eventChunk: chunkSql("event", "payload"),
@@ -271,9 +272,9 @@ export class ActivityEvidence {
   event(first: boolean): EvidenceRow | null {
     return this.move(nextEvent(first)) ? this.row(EVENT_ROW, EVENT_COLUMNS) : null;
   }
-  /** The current span's first stored tool input, as the current event. */
-  toolInput(): EvidenceRow | null {
-    return this.move(TOOL_INPUT) ? this.row(EVENT_ROW, EVENT_COLUMNS) : null;
+  /** The current span's first or next stored tool input, as the current event. */
+  toolInput(first: boolean): EvidenceRow | null {
+    return this.move(nextToolInput(first)) ? this.row(EVENT_ROW, EVENT_COLUMNS) : null;
   }
 
   /** Bytes `[at, at + VALUE_CHUNK_BYTES)` of a column of the current span, rollup or event. */
