@@ -128,3 +128,27 @@ charges. Missing, incomplete or unverified history precludes a live run.
 The runner reserves before each physical call under the original issue
 and the combined pool. Reservations bound possible charges and are not
 invoices. Serialize subscription work, stop at limits and never use overage.
+
+## Cross-family review
+
+Run `bun evals/judge.ts queue <judge-model> <external-dir>` to enumerate the
+remaining capture and summary inputs. It reads only verified structured
+files. The capture rubric follows the [original](../docs/decisions/smart-capture.md)
+and [routing-only](../docs/decisions/routing-only-capture.md) decisions.
+Summaries use the exact rubric in the result. Each queue entry binds the
+author and versioned GPT-family judge, rubric, source, structured input and
+all row references. Identical summaries within a case share a verdict.
+
+Only a separately authorized review under the original scenario and shared
+limits may supply answers. Reserve each attempt, including retries, in the
+shared usage ledger. No command here contacts a model. Keep the queue outside
+Git. Return an array with each entry's `binding` fields at the top level, a
+nonempty `reason`, and `verdict` with `kind: "capture"` and boolean
+`contentLoss`, or `kind: "summary"` and booleans `supported` and `complete`.
+Omit failed reviews. Apply the cumulative file with
+`bun evals/judge.ts apply <judge-model> <external-dir> <reviews.json>`.
+Inspect the content-addressed overlay, source pin, verdicts, remaining IDs
+and recomputed scores before recording it. Duplicates agree or fail.
+No-write and old-body losses survive semantic passes. Neither command
+modifies a prior result, changes an adoption decision or promotes pending
+work to evidence of safety.

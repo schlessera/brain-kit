@@ -117,15 +117,19 @@ Higher effort did not make Haiku a viable current path:
   so single-run gaps of a few points are within noise.
 - **Pending judgments.** Some Haiku cells await the cross-family judgment that
   their decision records apply, and are marked pending in their result files:
-  - **Content-loss reviews:** 26 cells for 839 at default effort, plus each
-    effort run, and 34 for 1593. A pending cell counts as possible content
+  - **Content-loss reviews:** 26 cells for 839 at default effort, 24 at high,
+    26 at xhigh and 22 at max, plus 34 for 1593. A pending cell counts as possible content
     loss until reviewed.
-  - **Summary judgments:** 119 for 850. Pending summaries currently count as
+  - **Summary judgments:** 119 distinct case and summary pairs for 850,
+    used 127 times. Pending summaries currently count as
     incomplete, so its complete-case figures are provisional and could rise
     once judged.
 
   These do not change the verdicts above.
-  [#1608](https://github.com/schlessera/brain-kit/issues/1608) clears them.
+  The [review command](../../evals/README.md#cross-family-review) reads the
+  exact files pinned in the [scenario manifests](../../evals/INDEX.md).
+  [#1608](https://github.com/schlessera/brain-kit/issues/1608) tracks the
+  outstanding cross-family judgments.
 - **Effort default.** Claude Code's default level for the ten scenarios that
   ignore user settings is not recorded in the stream.
   [#1606](https://github.com/schlessera/brain-kit/issues/1606) makes effort
