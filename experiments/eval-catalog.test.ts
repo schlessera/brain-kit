@@ -5,7 +5,7 @@ import { join } from "node:path";
 const root = join(import.meta.dir, "..");
 test("each retained scenario owns a manifest", () => {
   const homes = readdirSync(join(root, "evals"), { withFileTypes: true }).filter(
-    (d) => d.isDirectory() && d.name !== "cases",
+    (d) => d.isDirectory() && !["cases", "viewer", ".viewer-export"].includes(d.name),
   );
   expect(
     homes

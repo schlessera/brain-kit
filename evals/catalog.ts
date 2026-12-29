@@ -40,7 +40,7 @@ export function verifiedBytes(file: z.infer<typeof input>, root = repo) {
 export function discover(root = repo): Scenario[] {
   const issues = new Set<number>();
   const homes = readdirSync(join(root, "evals"), { withFileTypes: true })
-    .filter((d) => d.isDirectory() && d.name !== "cases")
+    .filter((d) => d.isDirectory() && !["cases", "viewer", ".viewer-export"].includes(d.name))
     .map((d) => d.name)
     .sort();
   if (!homes.length) throw Error("No eval scenarios");
