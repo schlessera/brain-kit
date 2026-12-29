@@ -15,9 +15,19 @@
  * judgment it does not return means the conservative default.
  */
 
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from "fs";
 import { dirname, resolve } from "path";
 
+import { InvalidCheckpoint, MTIME_FILE } from "../mtime-checkpoint.js";
+import {
+  captureOperations,
+  commitCheckpoint,
+  reportCheckpoint,
+  unusableHead,
+  type CheckpointReport,
+} from "./mtime.js";
+import type { MtimeOperation } from "../mtime-operations.js";
 import type { MediaPolicy } from "../media.js";
 import { syncMediaCounts } from "../media-review.js";
 import type { Taxonomy } from "../taxonomy.js";
@@ -44,16 +54,19 @@ import {
 } from "./assess.js";
 import {
   applyCommitPlan,
+  refusePlan,
   bumpUpdated,
   planCommits,
   type CommitPlan,
   type CommitResult,
   type GroupedFile,
 } from "./commit.js";
-import { currentBranch, git, isAncestor, unmergedPaths } from "./git.js";
+import { currentBranch, git, isAncestor, oneReading, ORIGIN_MAIN, unmergedPaths } from "./git.js";
 import { FILE_HEAD_MAX_BYTES, type SyncJudge, type SyncJudgeReport } from "./judge.js";
 import { conclude, pendingState, rememberResolvedExtras, type Conclusion } from "./merge-state.js";
+import { checkpointAside, putCheckpointBack, withCheckpointAside } from "./mtime-aside.js";
 import { pull, type PullEnvelope } from "./pull.js";
+import { pushBranch } from "./push.js";
 import { renderReport } from "./report.js";
 import { planMerge, type MergeInput } from "./resolve/plan.js";
 import { strategyFor, type MergeSides } from "./resolve/strategy.js";
@@ -245,10 +258,42 @@ export function planTracked(env: SyncEnv, files: AssessedFile[]): CommitPlan {
 }
 
 /**
+ * Take the mechanical-edit checkpoint out of a `plan` that `refusePlan`
+ * accepted: a group that named only it is dropped here. Committing its bytes as
+ * given could drop operations, so `commit` commits their union with what is
+ * committed, and otherwise only a changed mode of the file. It reads no
+ * database: pending operations are a full sync's to publish.
+ */
+function checkpointCommit(
+  root: string,
+  plan: CommitPlan,
+): { rest: CommitPlan; commit?: () => CommitResult[] } {
+  const named = plan.commits.some((commit) => commit.files.some((f) => f.path === MTIME_FILE));
+  if (!named) return { rest: plan };
+  const commits = plan.commits
+    .map((commit) => ({ ...commit, files: commit.files.filter((f) => f.path !== MTIME_FILE) }))
+    .filter((commit) => commit.files.length > 0);
+  const subject = "Checkpoint mechanical-edit acknowledgements";
+  const commit = (): CommitResult[] => {
+    const head = () => git(root, ["rev-parse", "HEAD"]).stdout;
+    const before = head();
+    try {
+      commitCheckpoint(root, [], { operations: 0, boundary: "none" }, false);
+    } catch (error) {
+      return [{ subject, error: (error as Error).message }];
+    }
+    const sha = head();
+    return sha === before ? [] : [{ subject, sha }];
+  };
+  return { rest: { commits }, commit };
+}
+
+/**
  * Commit the TRACK files of `files`: `updated` bumped to today where the body
  * changed, then one commit per domain (`planCommits`). With `plan`, that plan
  * is applied instead, its messages as given and its files checked against the
- * TRACK set; `updated` is bumped only when every file it names is in that set.
+ * TRACK set. One that is refused in any part changes nothing, `updated` and the
+ * checkpoint included.
  * A file holding conflict markers is left out of the TRACK set (`trackedGroups`).
  */
 export function commitTracked(
@@ -257,11 +302,14 @@ export function commitTracked(
   plan?: CommitPlan,
 ): CommitEnvelope {
   const { groups, allowed, conflicted } = trackedGroups(env, files);
-  const planned = plan ? plan.commits.flatMap((commit) => commit.files) : groups;
-  const bump = planned.every((file) => allowed.has(file.path))
-    ? bumpUpdated(env.root, planned, env.today)
-    : { bumped: [], refused: [] };
-  const commits = applyCommitPlan(env.root, plan ?? planCommits(env.root, groups), allowed);
+  plan ??= planCommits(env.root, groups);
+  const refused = refusePlan(plan, allowed);
+  if (refused) return { commits: refused, bumped: [], refused: [], conflicted };
+  const checkpoint = checkpointCommit(env.root, plan);
+  const planned = checkpoint.rest.commits.flatMap((commit) => commit.files);
+  const bump = bumpUpdated(env.root, planned, env.today);
+  const commits = applyCommitPlan(env.root, checkpoint.rest, allowed);
+  if (checkpoint.commit) commits.push(...checkpoint.commit());
   return { commits, bumped: bump.bumped, refused: bump.refused, conflicted };
 }
 
@@ -448,6 +496,7 @@ interface PushEnvelope {
 type RunStatus = "complete" | "needs-judgment" | "failed";
 
 export interface RunEnvelope {
+  checkpoint?: CheckpointReport;
   status: RunStatus;
   /** Why the run stopped, when it did not complete. */
   reason?: string;
@@ -493,7 +542,7 @@ function pushMain(root: string): PushEnvelope {
       detail: `could not resolve HEAD: ${head.stderr || head.stdout || `exit code ${head.code}`}`,
     };
   }
-  const remote = git(root, ["rev-parse", "-q", "--verify", "origin/main"]);
+  const remote = git(root, ["rev-parse", "-q", "--verify", ORIGIN_MAIN]);
   if (remote.code !== 0 || !remote.stdout) {
     return {
       status: "rejected",
@@ -503,11 +552,8 @@ function pushMain(root: string): PushEnvelope {
   if (head.stdout === remote.stdout) {
     return { status: "up-to-date", detail: "HEAD is origin/main" };
   }
-  const pushed = git(root, ["push", "origin", "main"]);
-  return {
-    status: pushed.code === 0 ? "pushed" : "rejected",
-    detail: pushed.stderr || pushed.stdout,
-  };
+  const { pushed, detail } = pushBranch(root);
+  return { status: pushed ? "pushed" : "rejected", detail };
 }
 
 type Unresolved = ResolveEnvelope["unresolved"][number];
@@ -540,7 +586,7 @@ function unpushable(env: SyncEnv): { unresolved: Unresolved[] } | { error: strin
   );
   const changed = git(
     root,
-    ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", "origin/main", "HEAD"],
+    ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", ORIGIN_MAIN, "HEAD"],
     true,
   );
   if (changed.code !== 0)
@@ -569,6 +615,9 @@ function unpushable(env: SyncEnv): { unresolved: Unresolved[] } | { error: strin
   }
   return { unresolved };
 }
+
+/** The checkpoint, or a file below a directory that took its place. */
+const atCheckpoint = (path: string) => isWithin(MTIME_FILE, path);
 
 /** Why a stash drop or pop that git refused fails the run. */
 function stashFailure(report: StashReport): string {
@@ -616,8 +665,9 @@ function postSyncFailure(post: PostSyncResult, listed: ReadonlySet<string>): str
  * 6. `post-sync`.
  *
  * A TRACK file holding conflict markers is never committed: it is left as an
- * unresolved leftover, the rest syncs, and the run ends `needs-judgment`. A
- * step that fails — a commit or the `.gitignore` commit, a post-sync step,
+ * unresolved leftover, the rest syncs, and the run ends `needs-judgment`.
+ * Acknowledgements that cannot be read or committed hold back only themselves:
+ * the content syncs, and the run ends `failed`. A step that fails — a commit or the `.gitignore` commit, a post-sync step,
  * heads left apart, dirt no leftover names, or a step that throws — ends it
  * `failed`.
  */
@@ -632,6 +682,27 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     conclude: [],
     push: [],
     postSync: [],
+  };
+  let snapshot: MtimeOperation[] = [];
+  let uncaptured: string | null = null;
+  let unexported: string | null = null;
+  let contentSynced = false;
+  let displaced: string | null = null;
+  const checkpoint: CheckpointReport = { operations: 0, boundary: "none" };
+  let exporting = false;
+  let captured = false;
+  const persist = () => {
+    exporting = true;
+    try {
+      snapshot = commitCheckpoint(root, snapshot, checkpoint, steps.pull.length > 0);
+      unexported = null;
+    } catch (error) {
+      // An edit of the file that is not a checkpoint stays the owner's, and
+      // uncommitted. It is no reason to hold back the content.
+      if (!(error instanceof InvalidCheckpoint)) throw error;
+      unexported = error.message;
+    }
+    exporting = false;
   };
   let lastAssess: AssessFixEnvelope | null = null;
   const unresolved: Unresolved[] = [];
@@ -651,10 +722,38 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
   };
 
   const finish = (status: RunStatus, reason?: string): RunEnvelope => {
+    let withheld = uncaptured;
     const files = lastAssess?.files ?? [];
     const media = syncMediaCounts(root, env.media, files, new Date());
+    // Taken from the refs as they are now: a merge may have committed the
+    // union, or refused it, since the last export. A failed export has
+    // reported what it attempted.
+    if (captured && !exporting) {
+      const fetched = steps.pull.some((pulled) => pulled.status !== "fetch-failed");
+      try {
+        oneReading(() => {
+          withheld ??= unusableHead(root, fetched ? ORIGIN_MAIN : undefined);
+          reportCheckpoint(root, snapshot, checkpoint, fetched);
+        });
+      } catch {
+        // An invalid fetched checkpoint is the reason the run gives. Keep
+        // the last report, which described the local commits.
+      }
+    }
+    // Content synced, or stopped for its own reason. The run did not complete
+    // while acknowledgements are held back, and no commit holds them all.
+    if (uncaptured !== null) checkpoint.boundary = "none";
+    withheld ??= unexported;
+    if (withheld !== null) {
+      if (contentSynced) checkpoint.contentSynced = true;
+      if (status === "complete") status = "failed";
+      reason = [reason, `checkpoint: ${withheld}`].filter(Boolean).join("; ");
+    }
+    for (const note of [displaced, checkpointAside(root)])
+      if (note && !reason?.includes(note)) reason = [reason, note].filter(Boolean).join("; ");
     const envelope: RunEnvelope = {
       status,
+      ...(exporting || checkpoint.operations || checkpoint.contentSynced ? { checkpoint } : {}),
       ...(reason === undefined ? {} : { reason }),
       steps,
       leftovers: {
@@ -680,6 +779,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
 
   /** Assess, fix and commit the local work; why it failed, or null. */
   const commitLocal = async (): Promise<string | null> => {
+    persist();
     const assessed = await timed("assess", () => assessFix(env));
     lastAssess = assessed;
     steps.assess.push(assessed);
@@ -687,7 +787,9 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       return `the .gitignore lines could not be checked: ${assessed.fixed.failed}`;
     if (assessed.fixed.committed?.status === "failed")
       return `the .gitignore commit failed: ${assessed.fixed.committed.reason}`;
-    const committed = await timed("commit", () => commitTracked(env, assessed.files));
+    // `persist` alone commits the checkpoint, or left it for the owner.
+    const content = assessed.files.filter((file) => !atCheckpoint(file.path));
+    const committed = await timed("commit", () => commitTracked(env, content));
     steps.commit.push(committed);
     for (const path of committed.conflicted) {
       const text = readHead(root, path)?.head ?? null;
@@ -706,13 +808,24 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     return failed.length > 0 ? `commit failed: ${failed.join("; ")}` : null;
   };
 
+  const aside = async <T>(step: () => T | Promise<T>): Promise<T> => {
+    const [done, kept] = await withCheckpointAside(root, step);
+    displaced ??= kept;
+    return done;
+  };
+
   const branch = currentBranch(root);
   if (branch !== "main") return finish("failed", `not on main branch (current: ${branch})`);
 
   try {
+    displaced = putCheckpointBack(root);
     const settled = await timed("stash", () => reconcileStashes(root));
     steps.stash.push(settled);
     if (settled.failed.length > 0) return finish("failed", stashFailure(settled));
+    exporting = true;
+    ({ operations: snapshot, problem: uncaptured } = captureOperations(root));
+    exporting = false;
+    captured = true;
     const pendingAtStart = pendingState(root);
     let commitAfterPull = false;
     if (pendingAtStart.kind === "none") {
@@ -747,7 +860,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         pending.unmerged.length === 0
       ) {
         concludedPending = true;
-        const done = await timed("conclude", () => conclude(root, pending));
+        const done = await timed("conclude", () => aside(() => conclude(root, pending, snapshot)));
         steps.conclude.push(done);
         if (done.outcome !== "committed")
           return finish(
@@ -757,7 +870,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       }
 
       pulls++;
-      const pulled = await timed("pull", () => pull(root, env.pullStrategy));
+      const pulled = await timed("pull", () => pull(root, env.pullStrategy, snapshot));
       steps.pull.push(pulled);
       if (pulled.status === "fetch-failed" || pulled.status === "merge-failed") {
         return finish(
@@ -767,7 +880,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       }
 
       if (pulled.status === "conflicted") {
-        const resolved = await timed("resolve", () => resolveConflicts(env));
+        const resolved = await timed("resolve", () => aside(() => resolveConflicts(env)));
         steps.resolve.push(resolved);
         if (resolved.status === "needs-judgment") {
           unresolved.push(...resolved.unresolved);
@@ -776,7 +889,9 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
             "a conflict no strategy resolves; the merge is left in progress",
           );
         }
-        const done = await timed("conclude", () => conclude(root));
+        const done = await timed("conclude", () =>
+          aside(() => conclude(root, undefined, snapshot)),
+        );
         steps.conclude.push(done);
         if (done.outcome !== "committed" && done.outcome !== "unstaged") {
           return finish(
@@ -792,7 +907,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         if (failed) return finish("failed", failed);
       }
       // A conflict pull found already pending was resolved without a fetch-merge.
-      if (!isAncestor(root, "origin/main", "HEAD")) continue;
+      if (!isAncestor(root, ORIGIN_MAIN, "HEAD")) continue;
 
       const stashed = await timed("stash", () => reconcileStashes(root));
       steps.stash.push(stashed);
@@ -801,6 +916,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         const failed = await commitLocal();
         if (failed) return finish("failed", failed);
       }
+      persist();
       const blocked = unpushable(env);
       if ("error" in blocked) return finish("failed", blocked.error);
       if (blocked.unresolved.length > 0) {
@@ -824,13 +940,20 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         .flatMap((assess) => ("skipped" in assess ? [] : assess.files))
         .filter((file) => file.class !== "TRACK" && file.class !== "DERIVED")
         .map((file) => file.path),
+      ...(unexported === null ? [] : post.treeDirty.filter(atCheckpoint)),
     ]);
+    // An index that could not be read cannot be refreshed either.
+    const content = uncaptured === null ? post : { ...post, index: "" };
+    contentSynced = unresolved.length === 0 && postSyncFailure(content, listed) === null;
     const failure = postSyncFailure(post, listed);
     if (failure) return finish("failed", failure);
     if (unresolved.length > 0)
       return finish("needs-judgment", "files with conflict markers were left uncommitted");
     return finish("complete");
   } catch (e) {
-    return finish("failed", `${running ?? "run"} threw: ${(e as Error)?.message ?? String(e)}`);
+    return finish(
+      "failed",
+      `${exporting ? "checkpoint" : (running ?? "run")} threw: ${(e as Error)?.message ?? String(e)}`,
+    );
   }
 }

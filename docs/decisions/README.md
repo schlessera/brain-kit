@@ -146,6 +146,7 @@ somebody already learn the hard way?*
 | [triage-classifier.md](triage-classifier.md) | Why Jev's four-way route Choice at a 0.4 floor is the T1 triage classifier, why the decomposed Noul arm is rejected, and how the floor was calibrated against a Sonnet 5.5 baseline that lost a batch. |
 | [audit-repair-suggestions.md](audit-repair-suggestions.md) | Why `audit --fix` suggestions should come from registered repair capabilities: the current completion prompt scored below the providerless text and never recognized a repairable finding. |
 | [candidate-extraction.md](candidate-extraction.md) | Why code plus Jev does not replace research extraction: it invents event-end field values and the calibrated floor drops announced contacts. |
+| [mechanical-edit-checkpoints.md](mechanical-edit-checkpoints.md) | Why only silent-edit acknowledgements have checkpoint-bounded recovery and why concurrent revocation wins (#1392). |
 | [mechanical-hygiene.md](mechanical-hygiene.md) | Why conservative date and Status-table repairs belong in CLI code: the lean skill/code/Jev comparison, source-byte quality, vetoes and limits. |
 | [propagation-triage.md](propagation-triage.md) | Why Jev can filter propagation review on supplied source context in the authored comparison, with and without explicit diffs, while uncertainty labels and date-only acknowledgements remain separate. |
 | [smart-capture.md](smart-capture.md) | What the lean comparison supports for bounded capture routing, vocabulary tags and literal writes, and where the small authored sample stops. |
