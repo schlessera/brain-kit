@@ -80,6 +80,7 @@ import type { AskUserFormSpec } from "./tool-contracts/form.js";
 import type { Block } from "./tool-contracts/blocks.js";
 export { stateRoomWarning, stateRoomCopy } from "./state-room.js";
 export { historyDigestRow, historyDigestSession } from "./history-digest.js";
+export { compactHistoryRow, type CompactHistoryMessage } from "./compact-history.js";
 export {
   LONG_CHAT_STEP_TOKENS,
   CACHE_LIFETIME_FALLBACK_MS,
@@ -257,6 +258,13 @@ export const NETWORK_TURNS_CAPABILITY = "networkTurns";
  * follows them. Without it on both sides every replay is full.
  */
 export const INCREMENTAL_HISTORY_CAPABILITY = "incrementalHistory";
+
+/**
+ * Both hellos (additive, #6280): `session_history` rows may leave out text
+ * their `parts` repeat (`compactHistoryRow`). `parseServerMessage` restores it,
+ * so a client that declares this must read its frames through that.
+ */
+export const COMPACT_HISTORY_CAPABILITY = "compactHistory";
 
 /** Host-advertised scope choices for a tainted Network approval (#3595). */
 export type NetworkApprovalScope = "once" | "origin" | "session";

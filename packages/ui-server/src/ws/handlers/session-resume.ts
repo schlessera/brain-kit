@@ -1,4 +1,5 @@
 import {
+  COMPACT_HISTORY_CAPABILITY,
   FOLLOW_UP_QUEUE_CAPABILITY,
   INCREMENTAL_HISTORY_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -64,6 +65,7 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
           host.catalog.readStateRoom?.(msg.sessionId),
           host.catalog.readContextSize?.(msg.sessionId),
           connection.capabilities?.[INCREMENTAL_HISTORY_CAPABILITY] === true ? msg : undefined,
+          connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true,
         );
         host.reportSessionResume(msg.sessionId, "loaded", { messages: messages.length });
         resumeReported = true;

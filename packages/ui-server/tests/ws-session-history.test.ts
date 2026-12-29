@@ -302,3 +302,70 @@ describe("incremental history (#6277)", () => {
       expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
   });
 });
+
+describe("compact history (#6280)", () => {
+  const words = "Sail past the Sirens with wax in every ear but mine. ";
+  const said = (i: number, size = 1): SessionHistoryMessage => ({
+    role: "assistant",
+    content: `${i} ${words.repeat(size)}\n\n${words}`,
+    thinking: `${i} ${words}`,
+    toolCalls: [],
+    parts: [
+      { kind: "thinking", text: `${i} ${words}` },
+      { kind: "text", text: `${i} ${words.repeat(size)}` },
+      { kind: "text", text: words },
+    ],
+  });
+  const send = (history: SessionHistoryMessage[], compact: boolean, resume?: object) => {
+    const ws = fakeSocket();
+    sendSessionHistory(ws, "ogygia", history, undefined, undefined, resume, compact);
+    const parsed = ws.sent.map((raw) => {
+      expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
+      const frame = parseServerMessage(raw);
+      if (!frame.ok) throw new Error(frame.error);
+      return frame.message as ServerSessionHistory;
+    });
+    return {
+      bytes: ws.sent.reduce((sum, raw) => sum + Buffer.byteLength(raw), 0),
+      raw: ws.sent,
+      parsed,
+      rows: parsed.flatMap((frame) => frame.messages),
+    };
+  };
+
+  test("the same rows and digest arrive in fewer bytes, over every chunk and after a proof", () => {
+    // Mixed: rows that compact, a user row, and one cut to the size bound.
+    const history = [
+      ...Array.from({ length: 30 }, (_, i) => said(i, 400)),
+      userMsg("Row on."),
+      said(31, 20_000),
+    ];
+    const full = send(history, false, {});
+    const compact = send(history, true, {});
+    expect(full.raw.length).toBeGreaterThan(2);
+    expect(compact.rows).toEqual(full.rows);
+    expect(compact.bytes).toBeLessThan(full.bytes * 0.6);
+    expect(compact.parsed[0]!.headDigest).toBe(full.parsed[0]!.headDigest!);
+    const hash = createHash("sha256").update(historyDigestSession("ogygia"));
+    for (const row of compact.rows) hash.update(historyDigestRow(row));
+    const proof = { sinceIndex: 32, headDigest: hash.digest("hex") };
+    expect(compact.parsed[0]!.headDigest).toBe(proof.headDigest);
+    for (const more of [[], [said(40)]])
+      for (const encoding of [true, false]) {
+        const again = send([...history, ...more], encoding, proof);
+        expect(again.rows).toEqual(more);
+        expect(again.parsed[0]).toMatchObject(
+          more.length ? { incremental: true } : { unchanged: true },
+        );
+      }
+  });
+
+  test("without the capability a row keeps every field", () => {
+    const { raw } = send([said(1)], false);
+    expect(JSON.parse(raw[0]!)).toEqual({
+      type: "session_history",
+      sessionId: "ogygia",
+      messages: [said(1)],
+    });
+  });
+});

@@ -97,6 +97,7 @@ export "." (./src/index.ts)
   type BudgetScope
   CACHE_LIFETIME_FALLBACK_MS
   CHAT_DELETION_CAPABILITY
+  COMPACT_HISTORY_CAPABILITY
   COMPOSER_FILES_CAPABILITY
   CONVERSATION_CAPABILITY_KEYS
   CONVERSATION_LIMITS
@@ -164,6 +165,7 @@ export "." (./src/index.ts)
   type ClientTurnReceipt
   type ClientTurnTiming
   type CodeChangeReceipt
+  type CompactHistoryMessage
   type ConfigurationCoverageRead
   type ConfiguredModule
   type ConflictVersionSelection
@@ -647,6 +649,7 @@ export "." (./src/index.ts)
   type WorkerLimitSource
   type WorkerLimitsStatus
   approximateTokens
+  compactHistoryRow
   composeHandoffText
   composeRetriedHandoffText
   historyDigestRow
@@ -842,6 +845,7 @@ export "./client" (./src/client/index.ts)
   COMPACT_ASK_USER_FORM_INPUT_SCHEMA
   COMPACT_ASK_USER_LIST_DESCRIPTION
   COMPACT_ASK_USER_LIST_INPUT_SCHEMA
+  COMPACT_HISTORY_CAPABILITY
   COMPACT_SHOW_BLOCK_DESCRIPTION
   COMPACT_SHOW_BLOCK_INPUT_SCHEMA
   COMPLETE_SHARE_CONTRACT
@@ -935,6 +939,7 @@ export "./client" (./src/client/index.ts)
   type ClientTurnReceipt
   type ClientTurnTiming
   type CodeChangeReceipt
+  type CompactHistoryMessage
   type CompleteShareInput
   type CompleteShareResult
   type ComputeHealthToolInput
@@ -1782,6 +1787,7 @@ export "./client" (./src/client/index.ts)
   askAnswerMessage
   askUserAnswerKey
   bridgeContractForToolName
+  compactHistoryRow
   composeHandoffText
   composeRetriedHandoffText
   createAsrClient
@@ -2243,6 +2249,7 @@ export "./protocol" (./src/protocol.ts)
   type BudgetScope
   CACHE_LIFETIME_FALLBACK_MS
   CHAT_DELETION_CAPABILITY
+  COMPACT_HISTORY_CAPABILITY
   COMPOSER_FILES_CAPABILITY
   CONVERSATION_CAPABILITY_KEYS
   CONVERSATION_LIMITS
@@ -2310,6 +2317,7 @@ export "./protocol" (./src/protocol.ts)
   type ClientTurnReceipt
   type ClientTurnTiming
   type CodeChangeReceipt
+  type CompactHistoryMessage
   type ConfigurationCoverageRead
   type ConflictVersionSelection
   type ConsumerServerMessage
@@ -2785,6 +2793,7 @@ export "./protocol" (./src/protocol.ts)
   type WorkerLimitSource
   type WorkerLimitsStatus
   approximateTokens
+  compactHistoryRow
   composeHandoffText
   composeRetriedHandoffText
   historyDigestRow
@@ -3291,6 +3300,7 @@ export "./server" (./src/server/index.ts)
   COMPACT_ASK_USER_FORM_INPUT_SCHEMA
   COMPACT_ASK_USER_LIST_DESCRIPTION
   COMPACT_ASK_USER_LIST_INPUT_SCHEMA
+  COMPACT_HISTORY_CAPABILITY
   COMPACT_SHOW_BLOCK_DESCRIPTION
   COMPACT_SHOW_BLOCK_INPUT_SCHEMA
   COMPLETE_SHARE_CONTRACT
@@ -3387,6 +3397,7 @@ export "./server" (./src/server/index.ts)
   type CoastlineRequest
   type CoastlineResult
   type CodeChangeReceipt
+  type CompactHistoryMessage
   type CompiledConfirmPattern
   type CompleteShareInput
   type CompleteShareResult
@@ -4328,6 +4339,7 @@ export "./server" (./src/server/index.ts)
   clipLine
   closeAgainstViewport
   closedRings
+  compactHistoryRow
   compileConfirmPatterns
   composeHandoffText
   composeRetriedHandoffText
@@ -8854,6 +8866,8 @@ signatures (every public export and the types it is made of)
             label: z.ZodString;
         }, z.core.$strip>>;
     }, z.core.$strip>;
+  COMPACT_HISTORY_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const COMPACT_HISTORY_CAPABILITY: "compactHistory";
   COMPACT_SHOW_BLOCK_DESCRIPTION (packages/ui-sdk/src/tool-contracts/blocks.ts)
     const COMPACT_SHOW_BLOCK_DESCRIPTION: string;
   COMPACT_SHOW_BLOCK_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/blocks.ts)
@@ -9880,6 +9894,10 @@ signatures (every public export and the types it is made of)
         untracked: number;
         ignore_changed: boolean;
     }
+  CompactHistoryMessage (packages/ui-sdk/src/compact-history.ts)
+    export type CompactHistoryMessage = Omit<SessionHistoryMessage, Field> & Partial<Pick<SessionHistoryMessage, Field>> & {
+        elided?: Partial<Record<Field, Join>>;
+    };
   CompiledConfirmPattern (packages/ui-sdk/src/server/confirm-patterns.ts)
     export type CompiledConfirmPattern = RegExp & {
         readonly effect?: string;
@@ -10610,6 +10628,11 @@ signatures (every public export and the types it is made of)
         url: z.ZodOptional<z.ZodString>;
         urls: z.ZodOptional<z.ZodArray<z.ZodString>>;
     }, z.core.$strict>;
+  FIELDS (packages/ui-sdk/src/compact-history.ts)
+    const FIELDS: {
+        readonly content: "text";
+        readonly thinking: "thinking";
+    };
   FILE_PREVIEW_LIMIT_BYTES (packages/ui-sdk/src/protocol.ts)
     const FILE_PREVIEW_LIMIT_BYTES: 26214400;
   FILE_SIZE_CAP_BYTES (packages/ui-sdk/src/protocol.ts)
@@ -10634,6 +10657,8 @@ signatures (every public export and the types it is made of)
   FetchContentInput (packages/ui-sdk/src/tool-contracts/web.ts)
     export type FetchContentInput = z.infer<typeof FETCH_CONTENT_INPUT_SCHEMA>;
   FetchLike (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
+  Field (packages/ui-sdk/src/compact-history.ts)
+    type Field = keyof typeof FIELDS;
   FileContentKind (packages/ui-sdk/src/protocol.ts)
     export type FileContentKind = "markdown" | "html" | "text" | "binary";
   FileContentResponse (packages/ui-sdk/src/protocol.ts)
@@ -17636,6 +17661,13 @@ signatures (every public export and the types it is made of)
         readonly stderr?: boolean;
         readonly truncated?: boolean;
     }
+  JOINS (packages/ui-sdk/src/compact-history.ts)
+    const JOINS: {
+        readonly concat: "";
+        readonly paragraphs: "\n\n";
+    };
+  Join (packages/ui-sdk/src/compact-history.ts)
+    type Join = keyof typeof JOINS;
   JournalGoogleAction (packages/ui-sdk/src/turn-journal.ts)
     export interface JournalGoogleAction {
         id: number;
@@ -23367,6 +23399,8 @@ signatures (every public export and the types it is made of)
   clipLine (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   closeAgainstViewport (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   closedRings (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
+  compactHistoryRow (packages/ui-sdk/src/compact-history.ts)
+    export function compactHistoryRow(message: SessionHistoryMessage): CompactHistoryMessage;
   compileConfirmPatterns (packages/ui-sdk/src/server/confirm-patterns.ts)
     export function compileConfirmPatterns(sources: readonly ConfirmPatternSource[], onInvalid: (source: string, message: string) => void): CompiledConfirmPattern[];
   composeHandoffText (packages/ui-sdk/src/protocol.ts)

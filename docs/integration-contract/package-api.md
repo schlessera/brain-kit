@@ -176,6 +176,17 @@ hello. It neither offers a proof nor completes a partial reply: a consumer that
 sends no proof only ever receives full histories. The React client does both.
 See [the wire contract](wire.md#incremental-history-additive-0470-6277).
 
+<a id="compact-history-additive-0470-6280"></a>
+
+## Compact history (additive, 0.47.0, #6280)
+
+`@schlessera/brain-ui-sdk/protocol` adds `COMPACT_HISTORY_CAPABILITY`,
+`compactHistoryRow` and `CompactHistoryMessage`. `parseServerMessage` restores
+compact rows before it validates them, so its result and `SessionHistoryMessage`
+do not change. `BrainUiClient` declares the capability in its hello. A client
+that reads frames without `parseServerMessage` must not declare it.
+See [the wire contract](wire.md#compact-history-additive-0470-6280).
+
 ## Deferred questions (additive, 0.46.0, #5691)
 
 `@schlessera/brain-ui-sdk/tool-contracts` adds `ASK_GRACE_WINDOW_MS`,

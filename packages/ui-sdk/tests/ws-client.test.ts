@@ -1155,6 +1155,7 @@ describe("the client hello", () => {
         networkGrants: true,
         networkTurns: true,
         incrementalHistory: true,
+        compactHistory: true,
       },
     });
   });
@@ -1255,6 +1256,7 @@ for (const capabilities of legacyHostCapabilities)
           networkGrants: true,
           networkTurns: true,
           incrementalHistory: true,
+          compactHistory: true,
         },
       });
     },

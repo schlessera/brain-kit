@@ -603,6 +603,36 @@ declared nothing, is unchanged. Everything a resume replays after the history
 reply was sent. The protocol revision remains 5. Nothing here enters provider
 history.
 
+<a id="compact-history-additive-0470-6280"></a>
+
+### Compact history (additive, 0.47.0, #6280)
+
+```
+server_hello.capabilities.compactHistory: true
+client_hello.capabilities.compactHistory?: boolean
+session_history.messages[].elided?: {
+  content?:  "concat" | "paragraphs"
+  thinking?: "concat" | "paragraphs"
+}
+```
+
+An answer's `content` and `thinking` usually repeat its `parts`. A connection
+that declared `compactHistory` may receive a row without either field, and
+`elided` says how to restore it: join the `text` of the row's `text` parts for
+`content`, or of its `thinking` parts for `thinking`, in order, with nothing
+between them (`concat`) or a blank line (`paragraphs`).
+
+- The host omits a field only when that rule reproduces it exactly. Any other
+  row, a short text included, is sent whole.
+- A client restores the row before it validates or uses it. It rejects the
+  frame when `elided` is empty, names another field or rule, names a field the
+  row also carries, or has no part to restore it from.
+- [Incremental history](#incremental-history-additive-0470-6277) digests and the
+  size bounds are over whole rows, so both extensions work together or alone.
+- A connection that declared nothing gets the rows it always got. That includes
+  the snapshot on connect when the host sends it before it reads the client's
+  hello. The protocol revision remains 5.
+
 <a id="cut-tool-outputs-in-replayed-history-additive-4652"></a>
 
 ### Cut tool outputs in replayed history (additive, #4652)

@@ -14,6 +14,7 @@ import {
   type ServerSessionHistory,
   type SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { until } from "../../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../../src/agent/backend";
 import { createRecordingObservability } from "../../src/observability/index";
@@ -127,6 +128,28 @@ test("a client that declares nothing is answered as before, whatever it sends", 
     expect(Object.keys(frame!).sort()).toEqual(["messages", "sessionId", "type"]);
     expect(frame!.messages).toHaveLength(6);
   }
+});
+
+test("only a connection that declares compact rows gets them, and both read the same transcript", async () => {
+  const { histories, port } = await host();
+  const text = "Sail past the Sirens with wax in every ear but mine.";
+  histories.raft.push({
+    role: "assistant",
+    content: text,
+    toolCalls: [],
+    parts: [{ kind: "text", text }],
+  });
+  const plain = await peer(port, {});
+  const compact = await peer(port, { compactHistory: true });
+  expect(plain.hello).toMatchObject({ capabilities: { compactHistory: true } });
+  const [full] = await plain.resume();
+  const [short] = await compact.resume();
+  expect(full!.messages.at(-1)).toMatchObject({ content: text });
+  expect(short!.messages.at(-1)).toMatchObject({ elided: { content: "concat" } });
+  expect(short!.messages.at(-1)).not.toHaveProperty("content");
+  expect(parseServerMessage(JSON.stringify(short))).toEqual(
+    parseServerMessage(JSON.stringify(full)),
+  );
 });
 
 /** The streamed answer as a client shows it: a replacing history, then every fragment after it. */

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   type ClientSessionResume,
+  compactHistoryRow,
   type ContextSizeObservation,
   historyDigestRow,
   historyDigestSession,
@@ -11,6 +12,14 @@ import { forgetJournal, type WSContext, sendSerialized } from "./clients.js";
 import { HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 type EncodedRow = ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>;
+
+/** The row's compact encoding, when it has one: the parts it repeats are the bounded row's own. */
+function compactRow(row: EncodedRow): EncodedRow {
+  const compact = compactHistoryRow(row.value);
+  if (compact === row.value) return row;
+  const json = JSON.stringify(compact);
+  return { value: row.value, json, bytes: Buffer.byteLength(json) };
+}
 
 /**
  * What an opted-in client gets instead of a plain full replay (#6277): the
@@ -60,7 +69,9 @@ function incrementalReply(
  *
  * `resume` is the request of a client that declared `incrementalHistory`
  * (#6277, `incrementalReply`); without it the frames are the full replay every
- * earlier client reads.
+ * earlier client reads. `compact` leaves out text a row's parts repeat, for a
+ * client that declared `compactHistory` (#6280); digests and size bounds are
+ * those of the whole rows.
  */
 export function sendSessionHistory(
   ws: WSContext,
@@ -69,6 +80,7 @@ export function sendSessionHistory(
   stateRoom?: StateRoomObservation,
   contextSize?: ContextSizeObservation,
   resume?: Pick<ClientSessionResume, "sinceIndex" | "headDigest">,
+  compact = false,
 ): void {
   // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
   if (contextSize)
@@ -118,6 +130,7 @@ export function sendSessionHistory(
     if (message.bytes + 2 > limit() && limit() < HISTORY_CHUNK_BYTES)
       message = shrinkAndSerialize(original, limit() - 2);
     if (message.bytes + 2 > limit()) throw new RangeError("History message exceeds byte limit");
+    if (compact) message = compactRow(message);
     batchBytes += message.bytes + (batch.length ? 1 : 0);
     batch.push(message);
   }

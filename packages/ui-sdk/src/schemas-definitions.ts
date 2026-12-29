@@ -16,6 +16,7 @@ import {
   GOOGLE_CALENDAR_ANSWERED_SCHEMA,
   GOOGLE_READ_ANSWERED_SCHEMA,
 } from "./tool-contracts/google-wire.js";
+import { restoreHistoryRow } from "./compact-history.js";
 import type {
   HygieneAction,
   HygieneDiff,
@@ -4292,6 +4293,42 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   network_rule_review: serverNetworkRuleReviewSchema,
 };
 
+const isScopeId = (value: unknown): value is string | undefined =>
+  value === undefined || (typeof value === "string" && value.length <= MAX_ID_CHARS);
+
+/**
+ * A streamed text or tool-input frame that is exactly what its schema
+ * describes (#6280): these are most of a turn's frames. It accepts only the
+ * known keys with the types and bounds of `serverTextDeltaSchema`,
+ * `serverThinkingDeltaSchema` and `serverToolInputDeltaSchema`, and builds what
+ * they would. Anything else, an additive key included, is null: the schema
+ * decides, and words the error.
+ */
+function streamedDelta(json: Record<string, unknown>): ServerMessage | null {
+  const { type, text, toolUseId, partialJson, sessionId, turnId } = json;
+  if (!isScopeId(sessionId) || !isScopeId(turnId)) return null;
+  let known = 2;
+  let delta: Extract<ServerMessage, { type: "text_delta" | "thinking_delta" | "tool_input_delta" }>;
+  if (type === "text_delta" || type === "thinking_delta") {
+    if (typeof text !== "string") return null;
+    delta = { type, text };
+  } else if (type === "tool_input_delta") {
+    if (toolUseId === undefined || !isScopeId(toolUseId) || typeof partialJson !== "string")
+      return null;
+    delta = { type, toolUseId, partialJson };
+    known = 3;
+  } else return null;
+  if (sessionId !== undefined) {
+    delta.sessionId = sessionId;
+    known++;
+  }
+  if (turnId !== undefined) {
+    delta.turnId = turnId;
+    known++;
+  }
+  return Object.keys(json).length === known ? delta : null;
+}
+
 /**
  * Parse + validate one inbound SERVER frame. Never throws.
  *
@@ -4321,6 +4358,16 @@ export function parseServerMessage(
           : "type: Invalid input",
     };
   }
+  if (serverType === "session_history") {
+    const { messages } = json as { messages?: unknown };
+    if (Array.isArray(messages))
+      for (const [index, row] of messages.entries()) {
+        const problem = restoreHistoryRow(row);
+        if (problem) return { ok: false, error: `messages.${index}.elided: ${problem}` };
+      }
+  }
+  const delta = streamedDelta(json as Record<string, unknown>);
+  if (delta) return { ok: true, message: delta };
   const parsed = frameSchema.safeParse(json);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

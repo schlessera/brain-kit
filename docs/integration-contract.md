@@ -108,6 +108,13 @@ only what follows them. See
 and [the package API](integration-contract/package-api.md#incremental-history-additive-0470-6277).
 This ships in a minor.
 
+## Compact history (additive, 0.47.0, #6280)
+
+A client may ask for replayed rows without the text their `parts` repeat. See
+[the wire component](integration-contract/wire.md#compact-history-additive-0470-6280)
+and [the package API](integration-contract/package-api.md#compact-history-additive-0470-6280).
+This ships in a minor.
+
 ## Photo capture and photo sets in the UI kit
 
 `@schlessera/brain-ui-kit` exports `PhotoCapture`, `PhotoSetViewer` and

@@ -13,6 +13,7 @@ import {
   CHAT_DELETION_CAPABILITY,
   COMPOSER_FILES_CAPABILITY,
   PHOTO_SETS_CAPABILITY,
+  COMPACT_HISTORY_CAPABILITY,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
@@ -164,6 +165,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           multiSession: true,
           // `session_resume` may prove rows the client holds (#6277).
           [INCREMENTAL_HISTORY_CAPABILITY]: true,
+          // Replayed rows may leave out text their parts repeat (#6280).
+          [COMPACT_HISTORY_CAPABILITY]: true,
           askUser: true,
           askUserList: true,
           askUserRank: true,
@@ -289,6 +292,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                   host.prepareHistory(sid, history, false, ws),
                   host.catalog.readStateRoom?.(sid),
                   host.catalog.readContextSize?.(sid),
+                  undefined,
+                  connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true,
                 );
               finishSnapshot();
             },

@@ -213,6 +213,7 @@ describe("the client hello", () => {
       networkGrants: true,
       networkTurns: true,
       incrementalHistory: true,
+      compactHistory: true,
     });
     client.close();
   });
