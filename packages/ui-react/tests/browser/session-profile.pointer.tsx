@@ -3,6 +3,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { activeChat } from "../../src/stores/chat-store.js";
 import type { SessionWorkerProfile } from "@schlessera/brain-ui-sdk/protocol";
 /// <reference types="@vitest/browser-playwright" />
 import { useEffect, useRef, useState } from "react";
@@ -850,6 +851,118 @@ test("the notice stays away without a read-only failure or in a chat that may ch
   await expect.poll(() => modelChip().textContent).toContain("changes code");
   await settled();
   expect(offers(), "READ_ONLY_CHANGE_MODE_SAYS_NOTHING").toHaveLength(0);
+});
+
+/** A turn that is asked and seen now, and fails a write once `refuse` runs. */
+function runningTurn(session: string, askedAt = Date.now()) {
+  const ask = {
+    id: "turn-loom-ask",
+    role: "user",
+    content: "Mend the loom.",
+    parts: [{ kind: "text", text: "Mend the loom." }],
+    toolCalls: [],
+    timestamp: askedAt,
+  };
+  flushSync(() => {
+    const chat = ui!.stores.chat.getState();
+    chat.setMessages(session, [ask] as never);
+    chat.startAssistantMessage(session, "turn-loom");
+  });
+  return () =>
+    flushSync(() => {
+      const chat = ui!.stores.chat.getState();
+      chat.setMessages(
+        session,
+        activeChat(chat).messages.map((message) =>
+          message.role !== "assistant"
+            ? message
+            : {
+                ...message,
+                isStreaming: false,
+                parts: [{ kind: "tool" as const, toolIndex: 0 }],
+                toolCalls: [
+                  {
+                    id: "turn-loom-edit",
+                    name: "Edit",
+                    input: {},
+                    output: "EROFS: read-only file system",
+                    isError: true,
+                  },
+                ],
+              },
+        ) as never,
+      );
+    });
+}
+
+test("a turn that could change code gets no offer, even once the chat is set to read only", async () => {
+  const f = await mountComposer("harbor-chat");
+  f.codeEnabled.set("ithaca-chat", true);
+  flushSync(() => ui!.stores.chat.getState().setActiveSession("ithaca-chat"));
+  await expect.poll(() => access("change")?.checked).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const refuse = runningTurn("ithaca-chat");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  access("change")!.focus();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.poll(() => access("read")!.checked).toBe(true);
+  refuse();
+  await settled();
+  expect(offers(), "READ_ONLY_CHANGE_TURN_THEN_READ_SAYS_NOTHING").toHaveLength(0);
+  // Another chat in between does not lose what is known about this turn.
+  flushSync(() => ui!.stores.chat.getState().setActiveSession("harbor-chat"));
+  await expect.poll(() => access("read")?.disabled).toBe(false);
+  flushSync(() => ui!.stores.chat.getState().setActiveSession("ithaca-chat"));
+  await expect.poll(() => access("read")?.disabled).toBe(false);
+  await settled();
+  expect(offers(), "READ_ONLY_TURN_ACCESS_SURVIVES_ANOTHER_CHAT").toHaveLength(0);
+});
+
+test("a read-only turn whose chat was already allowed says that the next message can change code", async () => {
+  const f = await mountComposer();
+  await expect.poll(() => access("read")?.checked).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const refuse = runningTurn("ithaca-chat");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  access("read")!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(() => access("change")!.checked).toBe(true);
+  refuse();
+  await expect
+    .poll(() => offers()[0]?.dataset.readOnlyNotice, {
+      message: "READ_ONLY_READ_TURN_THEN_CHANGE_SAYS_ALLOWED",
+    })
+    .toBe("allowed");
+  expect(allowButton()).toBeUndefined();
+  expect(f.codeCalls.filter((c) => c.method === "PUT")).toHaveLength(1);
+});
+
+test("a turn from before this page was opened is judged by the first access the host reports", async () => {
+  await mountComposer("harbor-chat");
+  await userEvent.keyboard("{Escape}");
+  flushSync(() => ui!.stores.chat.getState().setActiveSession("ithaca-chat"));
+  refusedTurn("ithaca-chat");
+  await expect.poll(() => offers()[0]?.dataset.readOnlyNotice).toBe("offered");
+  allowButton()!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => offers()[0]?.dataset.readOnlyNotice, { message: "READ_ONLY_OLDER_TURN_ALLOWED" })
+    .toBe("allowed");
+});
+
+test("a choice that moved while the turn was starting leaves its access unknown, and says nothing", async () => {
+  await mountComposer();
+  await expect.poll(() => access("read")?.checked).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const askedAt = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  access("read")!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(() => access("change")!.checked).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  runningTurn("ithaca-chat", askedAt)();
+  await settled();
+  expect(offers(), "READ_ONLY_UNKNOWN_ACCESS_SAYS_NOTHING").toHaveLength(0);
 });
 
 test("where the choice is fixed the notice gives the reason, not the button", async () => {

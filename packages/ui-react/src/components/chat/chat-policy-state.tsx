@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useStore } from "zustand";
 import type { ChatPolicyState, ChatProfileFacts } from "@schlessera/brain-ui-kit";
+import type { ChatCodeState } from "../../hooks/use-code-changes.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useChatStore, type ToolCall } from "../../stores/chat-store.js";
 import type { SafetyState } from "../../stores/safety-state.js";
@@ -272,7 +273,7 @@ export function useChatPolicyController(): ChatPolicyPanelController {
 
 /** The chat's profile facts, published by the composer's one `useSessionProfile` (D59 P5). */
 export interface ChatProfileSlot {
-  chat: ChatProfileFacts;
+  chat: ChatProfileFacts & { code?: ChatCodeState };
   refresh(): void;
 }
 const ProfileSlotContext = createContext<{

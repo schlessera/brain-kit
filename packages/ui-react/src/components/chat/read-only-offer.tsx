@@ -2,10 +2,12 @@
  * What a turn's read-only failure means in a chat that may only read
  * repositories (#4296), under the tool that failed, with the switch.
  *
- * It appears only while the chat may not change repositories. Allowing it here
- * applies from the next message, and the notice stays to say so.
+ * It appears only for a turn that started read only, whatever the chat may do
+ * by now: a turn that could change repositories failed for another reason.
+ * Allowing it, here or in the settings, applies from the next message, and the
+ * notice stays to say so.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { ReadOnlyNotice } from "@schlessera/brain-ui-kit";
 
 import { useChatPolicyPanel, useChatProfileSlot } from "./chat-policy-state.js";
@@ -15,9 +17,7 @@ export function ReadOnlyOffer() {
   const panel = useChatPolicyPanel();
   const notice = useRef<HTMLElement>(null);
   const pressed = useRef(false);
-  const [offered, setOffered] = useState(false);
   const allowed = code?.mode === "change";
-  if (code?.mode === "read" && !offered) setOffered(true);
   // The button that was pressed is gone once the host confirms: keep focus on
   // what replaced it, unless it has moved on.
   useEffect(() => {
@@ -26,7 +26,7 @@ export function ReadOnlyOffer() {
     if (!document.activeElement || document.activeElement === document.body)
       notice.current?.focus({ preventScroll: true });
   }, [allowed]);
-  if (!code?.mode || (allowed && !offered)) return null;
+  if (!code?.mode || code.turnMode !== "read") return null;
   return (
     <ReadOnlyNotice
       noticeRef={notice}

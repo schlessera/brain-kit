@@ -167,7 +167,7 @@ const CODE_MODES = [
     value: "change",
     label: "Read and change",
     description: "Brain can edit files. Each change is kept as a diff.",
-    more: "Brain keeps tracked and new files in the diff. Files your .gitignore skips aren't kept.",
+    more: "A repository gets one diff per turn: tracked and new files, but not the steps in between or files your .gitignore skips. Other files each keep their own history. A record can be partial.",
   },
 ] as const;
 

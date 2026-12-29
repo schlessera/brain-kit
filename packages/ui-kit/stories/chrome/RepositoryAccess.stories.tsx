@@ -131,7 +131,14 @@ export const WhileATurnRuns = meta.story({
         "This turn keeps the access it started with. The change applies to your next message.",
       ),
     ).toBeVisible();
-    await expect(canvas.getAllByText(/Files your \.gitignore skips aren't kept/)).toHaveLength(2);
+    // The extra line promises no more than the record holds.
+    for (const limit of [
+      /one diff per turn: tracked and new files/,
+      /not the steps in between or files your \.gitignore skips/,
+      /Other files each keep their own history/,
+      /A record can be partial/,
+    ])
+      await expect(canvas.getAllByText(limit)).toHaveLength(2);
   },
 });
 

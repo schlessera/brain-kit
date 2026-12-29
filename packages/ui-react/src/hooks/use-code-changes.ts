@@ -15,13 +15,55 @@ interface Span {
  * between the question and the first sight of the turn, so the answer is
  * certain only when one mode was confirmed on both sides of that stretch.
  */
-export function runningCodeMode(
+function runningCodeMode(
   spans: readonly Span[],
   askedAt: number | null,
   seenAt: number | null,
 ): ChatCodeMode | undefined {
   if (askedAt === null || seenAt === null) return undefined;
   return spans.find((s) => s.from <= askedAt && s.to >= seenAt)?.mode;
+}
+
+/**
+ * The access the latest turn started with, running or finished: the choice
+ * last confirmed before it was asked, or the first one this page heard of for
+ * a turn older than that. A choice that moved while the turn was starting
+ * leaves it unknown. What the chat may do next never decides it.
+ */
+function turnCodeMode(
+  spans: readonly Span[],
+  askedAt: number | null,
+  seenAt: number | null,
+): ChatCodeMode | undefined {
+  if (askedAt === null || seenAt === null) return undefined;
+  const at = Math.max(
+    0,
+    spans.findLastIndex((s) => s.from <= askedAt),
+  );
+  const next = spans[at + 1];
+  return next && next.from <= seenAt ? undefined : spans[at]?.mode;
+}
+
+/** The chat's facts, and the access its latest turn started with. */
+export interface ChatCodeState extends ChatCodeFacts {
+  turnMode?: ChatCodeMode;
+}
+
+interface Confirmed {
+  key: string;
+  spans: readonly Span[];
+  stored?: boolean;
+  saving?: boolean;
+  error?: string;
+  /** What was confirmed for the chats shown before this one. */
+  others?: Readonly<Record<string, readonly Span[]>>;
+}
+
+/** The state for a chat's next answer, with what was confirmed for it before another was shown. */
+function forChat(s: Confirmed, key: string): Confirmed {
+  if (s.key === key) return s;
+  const { [key]: spans = [], ...others } = { ...s.others, [s.key]: s.spans };
+  return { key, spans, others: Object.fromEntries(Object.entries(others).slice(-7)) };
 }
 
 function confirm(spans: readonly Span[], mode: ChatCodeMode): Span[] {
@@ -60,21 +102,16 @@ export function useCodeChanges(
   const version = useRef(0);
   const pending = useRef<string | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const [state, setState] = useState<{
-    key: string;
-    spans: readonly Span[];
-    stored?: boolean;
-    saving?: boolean;
-    error?: string;
-  }>({ key, spans: [] });
-  const current = state.key === key ? state : { key, spans: [] };
+  const [state, setState] = useState<Confirmed>({ key, spans: [] });
+  const current: Confirmed = state.key === key ? state : { key, spans: [] };
   const path = `${root.apiBase()}/${sessionId ? "sessions" : "drafts"}/${encodeURIComponent(sessionId ?? draftId)}/code-changes`;
 
-  // The running answer starts when this page first hears of its turn.
+  // The latest answer starts when this page first hears of its turn.
   const seenAt = useChatStore((s) => {
     const last = activeChat(s).messages.at(-1);
-    return last?.role === "assistant" && last.isStreaming ? last.timestamp : null;
+    return last?.role === "assistant" ? last.timestamp : null;
   });
+  const running = useChatStore((s) => Boolean(activeChat(s).messages.at(-1)?.isStreaming));
   const askedAt = useChatStore((s) =>
     seenAt === null
       ? null
@@ -92,18 +129,22 @@ export function useCodeChanges(
         const mode = response.ok ? readMode(await response.json()) : null;
         if (!mode) throw Error("Repository access was not reported.");
         if (mine())
-          setState((s) => ({
-            key,
-            spans: confirm(s.key === key ? s.spans : [], mode),
+          setState((s) => {
+            const { spans, stored, others } = forChat(s, key);
             // Only a stored draft can answer "change".
-            stored: (s.key === key && s.stored) || mode === "change",
-          }));
+            return {
+              key,
+              spans: confirm(spans, mode),
+              stored: stored || mode === "change",
+              others,
+            };
+          });
       })
       .catch(() => {
         // A failed refresh leaves the last confirmed choice standing, and says so.
         if (mine() && !controller.signal.aborted)
           setState((s) => ({
-            ...(s.key === key ? s : { key, spans: [] }),
+            ...forChat(s, key),
             saving: false,
             error: "Repository access is unavailable.",
           }));
@@ -128,16 +169,23 @@ export function useCodeChanges(
       });
       const saved = response.ok ? readMode(await response.json()) : null;
       if (saved !== next) throw Error("Repository access was not confirmed.");
-      if (mine()) setState({ key, spans: confirm(current.spans, saved), stored: true });
+      if (mine())
+        setState({
+          key,
+          spans: confirm(current.spans, saved),
+          stored: true,
+          others: current.others,
+        });
     } catch {
       if (mine()) setState({ ...current, saving: false, error: "Couldn't save. Try again." });
     } finally {
       if (pending.current === key) pending.current = null;
     }
   };
-  const code: ChatCodeFacts = {
+  const code: ChatCodeState = {
     mode,
-    runningMode: runningCodeMode(current.spans, askedAt, seenAt),
+    runningMode: running ? runningCodeMode(current.spans, askedAt, seenAt) : undefined,
+    turnMode: turnCodeMode(current.spans, askedAt, seenAt),
     disabledReason,
     saving: current.saving,
     error: current.error,

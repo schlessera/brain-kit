@@ -1,14 +1,7 @@
 import { noteTurnSend } from "../../ws-client/turn-clock.js";
 import { useStore } from "zustand";
 import { ConversationField } from "../voice/conversation-field.js";
-import {
-  Button,
-  Callout,
-  type ChatCodeFacts,
-  InlineToast,
-  photoCount,
-  VoiceNotice,
-} from "@schlessera/brain-ui-kit";
+import { Button, Callout, InlineToast, photoCount, VoiceNotice } from "@schlessera/brain-ui-kit";
 import { lostNote } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import {
@@ -198,7 +191,11 @@ import { HANDOFF_ENTRY_LABEL, useHandoffEntry } from "../../hooks/use-handoff-en
 import { DraftIndicator } from "./draft-indicator.js";
 import { focusOldestSnapshot } from "./outgoing-snapshots.js";
 import { WorkerHostNotice } from "./worker-host-notice.js";
-import { useCodeChanges, withCodeChanges } from "../../hooks/use-code-changes.js";
+import {
+  useCodeChanges,
+  withCodeChanges,
+  type ChatCodeState,
+} from "../../hooks/use-code-changes.js";
 import { useSessionProfile } from "../../hooks/use-session-profile.js";
 import { useChatProfileSlot } from "./chat-policy-state.js";
 import { useLocalWorkStatus, useWorkRestore } from "../../hooks/use-local-work.js";
@@ -700,7 +697,7 @@ export const Composer = memo(function Composer({
     }
     const { onProfile: _onProfile, code, ...rest } = sessionProfile.chat;
     const { onMode: _onMode, ...codeFacts } = code ?? {};
-    const facts = { ...rest, ...(code ? { code: codeFacts as ChatCodeFacts } : {}) };
+    const facts = { ...rest, ...(code ? { code: codeFacts as ChatCodeState } : {}) };
     if (
       lastPublishFn.current === publishProfile &&
       lastPublishedFacts.current !== null &&
