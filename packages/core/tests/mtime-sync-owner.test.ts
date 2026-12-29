@@ -69,6 +69,35 @@ const PEER_CHANGES = {
 type PeerChange = keyof typeof PEER_CHANGES;
 const CHANGES = Object.keys(PEER_CHANGES) as PeerChange[];
 
+// ---- F37: correcting a malformed checkpoint here --------------------------
+
+describe("a local correction of a malformed checkpoint", () => {
+  for (const how of ["valid", "stale", "deleted"] as const)
+    for (const verb of ["run", "pull"] as const)
+      test(`is taken by sync ${verb} after a peer moved the remote (${how})`, async () => {
+        const { brain, peer, valid, stale } = await revokedHistory();
+        const root = clone(brain, "third");
+        await index(root);
+        commitAndPush(peer, { [file]: BAD }, "Merge by hand");
+        git(root, "pull", "-q", "--ff-only");
+        write(root, LOCAL, note("Raft"));
+        if (how === "deleted") rmSync(join(root, file));
+        else write(root, file, how === "valid" ? valid : stale);
+        if (verb === "pull") {
+          git(root, "add", "-A", "notes", file);
+          git(root, "commit", "-qm", "Correct it");
+        }
+        commitAndPush(peer, { [PEER]: note("Oar") }, "Describe the oar");
+        const { code, body } = await syncJson(root, verb);
+        expect(code, body.reason).toBe(0);
+        expect(existsSync(join(root, PEER))).toBe(true);
+        expect(git(root, "show", "HEAD:" + file)).toBe(valid.trim());
+        if (verb === "pull") return;
+        expect(remoteText(brain.remote)).toBe(valid.trim());
+        expect(holds(brain.remote, LOCAL)).toBe(true);
+      });
+});
+
 // ---- F41: unusable operations in a readable index -------------------------
 
 describe("invalid operations in the index", () => {

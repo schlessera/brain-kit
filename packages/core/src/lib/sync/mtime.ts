@@ -493,12 +493,13 @@ export function checkIncoming(root: string, snapshot?: MtimeOperation[]): MtimeO
  * last good commit until the union and the incoming files commit together. */
 export function needsCheckpointMerge(root: string, localAhead: number): boolean {
   if (unusableHead(root, ORIGIN_MAIN)) return false;
-  const incoming = committed(root, ORIGIN_MAIN);
+  // Null for an invalid version that a commit here corrects.
+  const incoming = ifValid(() => committed(root, ORIGIN_MAIN));
   const all = committedOperations(root, true).length;
   // A fast-forward takes the remote's version, and so does a rebase of commits
   // that leave the checkpoint alone.
   if (!localAhead || !versionsIn(root, `${ORIGIN_MAIN}..HEAD`).length)
-    return incoming.length !== all;
+    return incoming?.length !== all;
   // A rebase of commits that wrote it ends with HEAD's version, provided the
   // remote never did: then no replay conflicts, repeats the remote's change or
   // is skipped as one. A local merge is not replayed, nor what it resolved.

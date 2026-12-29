@@ -1683,7 +1683,9 @@ When the fetched main has corrected an invalid checkpoint in `HEAD`, sync
 takes the correction and restores to it any operation of the earlier valid
 versions that it lacks. Sync still refuses, before moving `HEAD`, an invalid
 or contradictory version that arrives from the remote, and an invalid `HEAD`
-that both sides changed: choosing between them needs its owner.
+that both sides changed: choosing between them needs its owner. A correction
+committed here replaces the invalid version of the remote, also when the
+remote has other new commits.
 
 An acceptance must cover every revocation for that exact path and hash.
 Neither clocks nor omission determine the outcome. Erasing the database can
