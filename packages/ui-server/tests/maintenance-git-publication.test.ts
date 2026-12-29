@@ -12,6 +12,8 @@ test("maintain argv matches the executable and immediate subcommand only", () =>
     ["/ithaca/.bin/brain", "maintain"],
     ["bun", "scripts/brain-cli.ts", "maintain"],
     [process.execPath, "--config=/dev/null", "--no-env-file", "/ithaca/brain.ts", "maintain"],
+    ["bun", "run", "scripts/brain-cli.ts", "maintain"],
+    ["bun", "--no-env-file", "run", "--config=/dev/null", "scripts/brain-cli.ts", "maintain"],
   ])
     expect(routineMaintenance(argv), "MAINTAIN_ARGV_ACCEPTS_CLI").toBe(true);
   for (const argv of [
@@ -20,6 +22,10 @@ test("maintain argv matches the executable and immediate subcommand only", () =>
     ["bun", "-e", "brain", "maintain"],
     ["bun", "other.ts", "brain", "maintain"],
     ["brain", "module", "maintain"],
+    ["bun", "run", "other.ts", "brain", "maintain"],
+    ["bun", "run", "run", "scripts/brain-cli.ts", "maintain"],
+    ["bun", "run", "scripts/brain-cli.ts", "index", "maintain"],
+    ["brain", "run", "maintain"],
   ])
     expect(routineMaintenance(argv), "MAINTAIN_ARGV_REJECTS_OTHER_COMMANDS").toBe(false);
 });

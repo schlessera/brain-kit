@@ -8,7 +8,15 @@ export function routineMaintenance(argv: readonly string[]): boolean {
   if (basename(program) === "brain") return argv[1] === "maintain";
   if (basename(program) !== "bun" && program !== process.execPath) return false;
   let index = 1;
-  while (argv[index] === "--no-env-file" || argv[index]?.startsWith("--config=")) index++;
+  const flags = () => {
+    while (argv[index] === "--no-env-file" || argv[index]?.startsWith("--config=")) index++;
+  };
+  flags();
+  // `bun run <entry>` is the same command, with Bun's flags on either side of `run`.
+  if (argv[index] === "run") {
+    index++;
+    flags();
+  }
   return Boolean(argv[index] && entry(argv[index]!) && argv[index + 1] === "maintain");
 }
 /** Host-selected machine output; explicit human callers retain the CLI's rendering. */
