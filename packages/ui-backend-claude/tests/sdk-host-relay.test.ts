@@ -6,15 +6,12 @@ import {
 /** Full SDK construction, native startup and prepared ordinary transport; fixture storage is not Btrfs qualification. */
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { sdkRequire } from "./fixtures/host-relay-sdk.js";
 import { readFileSync, readlinkSync } from "node:fs";
 
 test.concurrent.each(["strict", "governed"] as const)(
   "prepared %s SDK turn preserves native history, MCP tools, system context, host OAuth and cancellation",
   async (profile) => {
-    const sdkRequire = createRequire(
-      createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"),
-    );
     const native = JSON.parse(
       readFileSync(
         sdkRequire.resolve("@anthropic-ai/claude-agent-sdk-linux-x64/package.json"),

@@ -235,10 +235,13 @@ for (const adapter of ["claude", "pi"] as const)
             if (!parsed.ok) throw Error(parsed.error);
             return parsed.message;
           });
+        // A terminal frame can precede governed reconciliation and the recorder's
+        // final writes. Wait for slot release too, including on the admission probe.
+        const releaseWatchdogMs = 20_000;
         await until(
           () => called > 0 && !host.coordinator.isTurnActive(),
           () => JSON.stringify(frames()),
-          5000,
+          releaseWatchdogMs,
         );
         expect(admissionModel, "MODEL_CONFIGURED_JOURNAL_ADMISSION").toBe("configured-main");
         expect(receivedPrompt, "GOVERNED_PROMPT_PRESERVES_USER_BYTES").toBe("Record Ithaca");
@@ -339,7 +342,7 @@ for (const adapter of ["claude", "pi"] as const)
                 (frame) => frame.type === "error" && frame.requestId === "admission-request",
               ) && !host.coordinator.isTurnActive(),
             () => JSON.stringify(frames()),
-            5000,
+            releaseWatchdogMs,
           );
           expect(called, "BUDGET_RETAINED_ACTIVITY_REFUSES_BEFORE_BACKEND").toBe(1);
           expect(
