@@ -36,6 +36,7 @@
  * reason on its egress record and relay event, as that inference's does (#5612
  * item 58).
  */
+import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { webSearchBrief } from "@schlessera/brain-ui-sdk/internal";
 import {
@@ -57,14 +58,17 @@ import {
 } from "./broker.js";
 import { configuredWebHosts, webHostRecipient } from "./recipients.js";
 import { createChildWebExecutor } from "./child-executor.js";
+import type { WebResultStore } from "./result-store.js";
 
 /** What ui-server uses of the pi backend's internal entry, mirrored structurally. */
 export interface PiWebExecutorModule {
+  PINNED_WEB_EXTENSION: { name: string; version: string; integrity: string };
   prepareWebExecutorState(options: {
     root: string;
     hostConfigPath: string;
     credentialEnv: Readonly<Record<string, string | undefined>>;
     path: string;
+    results?: readonly string[];
   }): { dir: string; env: Record<string, string>; removed: string[]; cleanup(): void };
   webExecutorCommand(
     runtime: string,
@@ -84,6 +88,14 @@ interface HostWebToolsOptions {
   path: string;
   limits?: Partial<WebBrokerLimits>;
   onReceipt?: (receipt: WebReceipt) => void;
+  /**
+   * Keeps each conversation's results past their executor (#2766). `key` is a
+   * host secret: stored results carry a keyed digest of the web configuration
+   * and credentials they were made under, never either of them.
+   */
+  results?: { store: WebResultStore; key: string };
+  /** A result store read or write that failed. */
+  onResultsError?: (error: unknown) => void;
   /** Sanitizer removals for one started session, never values. */
   onPrepared?: (removed: readonly string[]) => void;
   /**
@@ -362,7 +374,7 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
     }
   };
   const child = createChildWebExecutor({
-    launch: async (owner) => {
+    launch: async (owner, results) => {
       const configPath = options.hostConfigPath();
       const config = readHostConfig(configPath);
       const providerHosts = configuredWebHosts(config);
@@ -459,6 +471,7 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
           hostConfigPath: configPath,
           credentialEnv,
           path: options.path,
+          ...(results.length ? { results: results.map((result) => result.data) } : {}),
         });
         const cleanup = () => {
           egress.stop();
@@ -489,10 +502,10 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
     },
   });
   const executor: WebExecutor = {
-    async open(owner, signal) {
+    async open(owner, signal, context) {
       let session: Awaited<ReturnType<WebExecutor["open"]>>, route: HostWebModelEgress | undefined;
       try {
-        session = await child.open(owner, signal);
+        session = await child.open(owner, signal, context);
       } finally {
         route = routes.get(ownerKey(owner));
         routes.delete(ownerKey(owner));
@@ -525,8 +538,24 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
       };
     },
   };
+  const revision = (key: string) =>
+    createHmac("sha256", key)
+      .update(
+        JSON.stringify([
+          "web-results",
+          options.module.PINNED_WEB_EXTENSION,
+          readHostConfig(options.hostConfigPath()),
+          Object.entries(credentialEnv)
+            .filter(([, value]) => value?.trim())
+            .sort(([a], [b]) => (a < b ? -1 : 1)),
+        ]),
+      )
+      .digest("base64url");
+  const results = options.results;
   const broker: WebBroker = createWebBroker({
     executor,
+    ...(results ? { results: results.store, revision: () => revision(results.key) } : {}),
+    ...(options.onResultsError ? { onResultsError: options.onResultsError } : {}),
     admittedProviders: () =>
       admittedWebProviders(readHostConfig(options.hostConfigPath()), options.env),
     ...(options.limits ? { limits: options.limits } : {}),

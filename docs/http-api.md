@@ -1779,7 +1779,8 @@ commit. Otherwise the chat is retired and the answer is 200 with the SDK's
 `offline_devices`. The `drafts` store covers the chat's drafts with their unsent
 snapshots and, since 0.47.0 (#6581), its attachments: their references go, and
 an original that no other chat or draft references is removed
-[seven days later](#lifetime). `status` is `removed` only when every selected
+[seven days later](#lifetime). The `projections` store includes, since 0.47.0
+(#2766), the chat's stored web results. `status` is `removed` only when every selected
 store confirmed removal; `pending`, `partial` and `unknown` say cleanup is not confirmed, and
 repeating the same `operationId` retries it. A host restart also resumes it.
 The operation stays the initiating login's: another login of the same account

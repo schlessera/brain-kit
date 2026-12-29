@@ -29,6 +29,8 @@ import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
 import * as piInternal from "../../ui-backend-pi/src/internal.js";
 import type { WebBroker, WebReceipt } from "../src/web-tools/broker.js";
+import { createUiDb } from "../src/db/client.js";
+import { createWebResultStore } from "../src/web-tools/result-store.js";
 import { createHostWebTools, type PiWebExecutorModule } from "../src/web-tools/host.js";
 import { createWebAccess } from "../src/ws/bridge-capabilities/web.js";
 import { fixtureTls } from "./fixtures/fixture-tls.js";
@@ -46,7 +48,7 @@ let receipts: WebReceipt[],
 let provider: ReturnType<typeof Bun.serve>, pages: ReturnType<typeof Bun.serve>;
 let egress: import("@schlessera/brain-host-runtime/internal").EgressRecord[],
   tls: ReturnType<typeof fixtureTls>;
-let collector: ReturnType<typeof Bun.serve>, collected: string[];
+let collector: ReturnType<typeof Bun.serve>, collected: string[], pageRequests: number;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "odysseus-web-executor-"));
@@ -60,6 +62,7 @@ beforeEach(() => {
   egress = [];
   tls = fixtureTls(join(root, "tls"), ["exa.odysseus.test", "collector.odysseus.test"]);
   collected = [];
+  pageRequests = 0;
   collector = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -117,6 +120,7 @@ beforeEach(() => {
     hostname: "127.0.0.1",
     port: 0,
     fetch: (request) => {
+      pageRequests++;
       const redirect = /^\/to\/([a-z]+)$/.exec(new URL(request.url).pathname)?.[1];
       if (redirect)
         return new Response(null, {
@@ -212,7 +216,12 @@ interface TurnAuthority {
 }
 async function piTurn(
   prompt: string,
-  options: { abortWhen?: () => boolean; onTick?: () => void; authority?: TurnAuthority } = {},
+  options: {
+    abortWhen?: () => boolean;
+    onTick?: () => void;
+    authority?: TurnAuthority;
+    sessionId?: string;
+  } = {},
 ) {
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
@@ -251,6 +260,7 @@ async function piTurn(
   }, 20);
   try {
     const backend = createPiBackend({ brainPath: brain, sessionDir: join(root, "sessions") });
+    const sessionId = options.sessionId ?? "s-ithaca";
     const turnId = `odysseus-web-${Math.random().toString(36).slice(2)}`;
     const authority = options.authority ?? {};
     const host = {
@@ -263,7 +273,7 @@ async function piTurn(
     const web = createWebAccess(
       {
         host,
-        turn: { sessionId: "s-ithaca" },
+        turn: { sessionId },
         turnId,
         principalId: "p-penelope",
         signal: controller.signal,
@@ -272,7 +282,7 @@ async function piTurn(
         current: () => !controller.signal.aborted,
         recordingAvailable: () => true,
       } as never,
-      { collectedSessionId: "s-ithaca" },
+      { collectedSessionId: sessionId },
       {
         policy: { hash: "rev-odyssey", policy: { providers: authority.providers ?? [] } },
       } as never,
@@ -490,6 +500,105 @@ test("an executor that dies mid-call settles it, leaves an exit and cleanup rece
     [2, "closed", true],
   ]);
   expect(executorPids(), "WEB_EXECUTOR_NO_PROCESS_LEAK_AFTER_DEATH").toEqual([]);
+}, 60_000);
+
+test("a conversation reads its stored results after the executor and the server restart, and no other conversation can (#2766)", async () => {
+  const dbPath = join(root, "ui.db");
+  // A fresh database handle, store, broker and executor process each time, as after a server restart.
+  const serve = () => {
+    const db = createUiDb(dbPath);
+    startBroker(piInternal, { results: { store: createWebResultStore(db), key: "ithaca" } });
+    return db;
+  };
+  const rows = (db: ReturnType<typeof createUiDb>, session: string) =>
+    db.query("SELECT * FROM web_results WHERE session_id = ? ORDER BY rowid").all(session) as any[];
+
+  let db = serve();
+  const stored = await piTurn(`host-store\n${pagesOrigin()}/ithaca/log`);
+  expect(
+    stored.map((envelope) => envelope.ok),
+    "WEB_RESULTS_FORWARDED_TO_WORKER",
+  ).toEqual([true, true]);
+  const [search, page] = stored.map((envelope) => envelope.responseId as string);
+  await broker!.close();
+  expect(executorPids(), "WEB_RESULTS_NO_EXECUTOR_KEPT_ALIVE").toEqual([]);
+  expect(readdirSync(stateRoot), "WEB_RESULTS_NOT_IN_EXECUTOR_STATE").toEqual([]);
+  expect(rows(db, "s-ithaca").map((row) => [row.handle, row.tool, row.state])).toEqual([
+    [search, "web_search", "kept"],
+    [page, "fetch_content", "kept"],
+  ]);
+  const upstream = rows(db, "s-ithaca").map((row) => row.upstream_id as string);
+  expect(
+    JSON.stringify([rows(db, "s-ithaca"), db.query("SELECT * FROM web_result_objects").all()]),
+    "WEB_RESULTS_HOLD_NO_CREDENTIAL",
+  ).not.toContain(SENTINEL);
+  const requests = [providerRequests.length, pageRequests];
+  db.close();
+
+  db = serve();
+  const read = JSON.stringify([
+    { responseId: search, queryIndex: 0 },
+    { responseId: page, urlIndex: 0 },
+  ]);
+  const before = JSON.stringify(rows(db, "s-ithaca"));
+  const foreign = await piTurn(
+    `host-read\n${JSON.stringify([
+      { responseId: search, queryIndex: 0 },
+      { responseId: "wr_AAAAAAAAAAAAAAAAAAAAAAAA", queryIndex: 0 },
+      { responseId: upstream[0], queryIndex: 0 },
+    ])}`,
+    { sessionId: "s-troy" },
+  );
+  expect(
+    foreign.map((envelope) => envelope.error?.code),
+    "WEB_RESULTS_FOREIGN_REFUSED_AFTER_RESTART",
+  ).toEqual(["unknown_handle", "unknown_handle", "unknown_handle"]);
+  expect(executorReceipts().length + broker!.stats().sessions, "WEB_RESULTS_REFUSED_UNOPENED").toBe(
+    1,
+  );
+  const resumed = await piTurn(`host-read\n${read}`);
+  expect(resumed[0].text, "WEB_RESULTS_SEARCH_RESTORED").toContain("Ithaca harbour log");
+  expect(resumed[1].text, "WEB_RESULTS_PAGE_RESTORED").toContain("Penelope keeps the loom");
+  expect(resumed.map((envelope) => envelope.responseId)).toEqual([search, page]);
+  for (const id of upstream)
+    expect(JSON.stringify(resumed), "WEB_RESULTS_UPSTREAM_ID_STAYS_HIDDEN").not.toContain(id);
+  expect(
+    await piTurn(`host-read\n${JSON.stringify([{ responseId: upstream[0] }])}`),
+    "WEB_RESULTS_UPSTREAM_ID_GRANTS_NOTHING",
+  ).toMatchObject([{ ok: false, error: { code: "unknown_handle" } }]);
+  expect([providerRequests.length, pageRequests], "WEB_RESULTS_RESTORE_SENDS_NOTHING").toEqual(
+    requests,
+  );
+  expect(JSON.stringify(rows(db, "s-ithaca")), "WEB_RESULTS_OWNER_STATE_UNCHANGED").toBe(before);
+  await broker!.close();
+  expect(
+    executorReceipts().every((receipt) => receipt.exit.exited && receipt.exit.cleaned),
+    "WEB_RESULTS_EXECUTORS_EXIT_AND_CLEAN",
+  ).toBe(true);
+  expect(readdirSync(stateRoot), "WEB_RESULTS_RESTORE_FILE_REMOVED").toEqual([]);
+  db.close();
+}, 60_000);
+
+test("a changed web credential restarts the executor and ends what the old one stored, sending nothing (#2766)", async () => {
+  const db = createUiDb(join(root, "ui.db"));
+  startBroker(piInternal, { results: { store: createWebResultStore(db), key: "ithaca" } });
+  const [search] = await piTurn(`host-store\n${pagesOrigin()}/ithaca/log`);
+  const read = `host-read\n${JSON.stringify([{ responseId: search.responseId, queryIndex: 0 }])}`;
+  expect((await piTurn(read))[0].ok).toBe(true);
+  const requests = providerRequests.length;
+  const config = JSON.parse(readFileSync(hostConfig, "utf8"));
+  writeFileSync(hostConfig, JSON.stringify({ ...config, exaApiKey: "odysseus-rotated-exa-key" }));
+  expect(await piTurn(read), "WEB_RESULTS_ROTATED_CREDENTIAL_REFUSES").toMatchObject([
+    { ok: false, error: { code: "result_unavailable" } },
+  ]);
+  expect(providerRequests.length).toBe(requests);
+  await piTurn(`host-store\n${pagesOrigin()}/ithaca/log`);
+  expect(providerRequests.at(-1)?.key, "WEB_EXECUTOR_USES_ROTATED_CREDENTIAL").toBe(
+    "odysseus-rotated-exa-key",
+  );
+  expect(executorReceipts().map((receipt) => receipt.exit.reason)).toEqual(["reconfigured"]);
+  await broker!.close();
+  db.close();
 }, 60_000);
 
 test("redirects to metadata or private addresses are refused at the route, and a provider key never follows a cross-origin redirect (#3687)", async () => {

@@ -336,7 +336,11 @@ and `authFetch`, and removes every `!command` credential. Settings, the
 Settings card and the system-prompt brief list the same unavailable features
 (`WEB_TOOL_UNAVAILABLE_FEATURES`).
 The directory is removed when the executor ends; an executor that dies is
-replaced on the next call, and its stored results go with it.
+replaced on the next call. The executor reports each result it stores to the
+host, which keeps it in the UI database for up to an hour and starts the same
+session's next executor with it (#2766). A result over 3 MiB is not kept and
+ends with its executor. Retention and quotas are the
+`BRAIN_UI_WEB_RESULT_*` settings of `@schlessera/brain-ui-server`.
 
 The executor's network is one mandatory route (#3687). It runs under
 bubblewrap in its own network namespace, which has only loopback, so a direct

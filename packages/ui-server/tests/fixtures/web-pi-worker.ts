@@ -51,6 +51,13 @@ async function run(mode: string, detail: string) {
     // A provider named outright (#3687), then a page.
     await call(0, "web_search", { query: "Odysseus mast", provider: "exa" });
     await call(1, "fetch_content", { url: detail });
+  } else if (mode === "host-store") {
+    // Two results to read back later (#2766): a search and a page.
+    await call(0, "web_search", { query: "Odysseus mast" });
+    await call(1, "fetch_content", { url: detail });
+  } else if (mode === "host-read") {
+    // Later turns read them by the handles the conversation holds, and nothing else.
+    for (const [step, input] of (JSON.parse(detail) as Record<string, unknown>[]).entries()) await call(step, "get_search_content", input);
   } else if (mode === "host-slow") await call(0, "web_search", { query: "slow Odysseus mast" });
   else if (mode === "forged") await call(0, "web_search", { query: "Odysseus mast" }, true);
   else if (mode === "unsupported") {

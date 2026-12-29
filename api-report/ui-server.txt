@@ -2733,6 +2733,11 @@ signatures (every public export and the types it is made of)
             refreshMs: number;
             operations: number;
         };
+        webResults?: {
+            retentionMs: number;
+            sessionBytes: number;
+            totalBytes: number;
+        };
         providerRecipientOrigins?: ReadonlyMap<string, string>;
         maintenanceTemp?: {
             allowanceBytes: number;

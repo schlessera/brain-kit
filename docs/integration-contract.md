@@ -452,7 +452,10 @@ command, local path or credential, and `provider` is limited to the curated
 catalog and to the subset the host admits. Deferred workflows (answer mode,
 summaries, curator review, video) and the excluded credential modes answer
 `unsupported`. Each result is one JSON envelope. A `responseId` is a host
-handle scoped to the calling principal and session. No autonomous roster lists
+handle scoped to the calling principal and session. Since #2766 (0.47.0) the
+host keeps results for a bounded time, so a handle works after an executor or
+server restart, and a lost one answers `result_expired` or
+`result_unavailable`. No autonomous roster lists
 the tools, and a host without a web executor refuses them before they run. The
 SDK gains the tool contracts, `WebToolEnvelope`, `parseWebToolInput`,
 `handleWebTool` and `BackendBridge.webAccess`. See

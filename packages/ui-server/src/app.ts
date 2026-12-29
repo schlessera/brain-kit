@@ -136,6 +136,7 @@ import {
   type ServerConfig,
 } from "./config/env.js";
 import { createHostWebTools, hostSsrfAllowRanges } from "./web-tools/host.js";
+import { createWebResultStore } from "./web-tools/result-store.js";
 import {
   APIFY_AUTHORITY_SETTING,
   apifyBrainId,
@@ -2109,6 +2110,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           env: webEnv,
           runtime: process.execPath,
           path: subprocessEnv("brainCli").PATH ?? "/usr/bin:/bin",
+          results: {
+            store: createWebResultStore(db, { limits: config.webResults, writer }),
+            key: accountSeed,
+          },
+          onResultsError: (error) =>
+            webLog.emit({
+              severityText: "WARN",
+              body: "stored web results could not be read or written; they stay readable only from their live executor",
+              attributes: { "error.type": error instanceof Error ? error.name : "unknown" },
+            }),
           // Refused connections are worth an owner's look; the rest is routine. Host, port and reason only.
           onEgress: (record) => {
             if (record.outcome === "denied")

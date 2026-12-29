@@ -539,6 +539,27 @@ export const ENV_VARS: readonly EnvVarDescriptor[] = [
     required: false,
   },
   {
+    name: "BRAIN_UI_WEB_RESULT_RETENTION_MINUTES",
+    description:
+      "How long a conversation can read back a stored Pi web result after its executor ended or the server restarted (#2766), 1–60. The pinned web extension restores nothing older than an hour.",
+    default: "60",
+    required: false,
+  },
+  {
+    name: "BRAIN_UI_WEB_RESULT_SESSION_MIB",
+    description:
+      "MiB of stored Pi web results one conversation may keep in the UI database (#2766), 1–1024. The oldest are dropped first; a conversation keeps at most 64 results.",
+    default: "16",
+    required: false,
+  },
+  {
+    name: "BRAIN_UI_WEB_RESULT_TOTAL_MIB",
+    description:
+      "MiB of stored Pi web results the host keeps in the UI database for every conversation together (#2766), 1–4096. The oldest are dropped first.",
+    default: "64",
+    required: false,
+  },
+  {
     name: "BRAIN_UI_COMPUTE_KEYS",
     description:
       "External compute credentials the host may use for hosted jobs (#3108), by built-in provider: " +
@@ -1123,6 +1144,8 @@ export interface ServerConfig {
   };
   /** Reference-source clocks and admission (#2429); absent programmatic callers use the five-minute, two-operation defaults. */
   referenceSource?: { validationMs: number; refreshMs: number; operations: number };
+  /** Bounds of the stored Pi web results (#2766); absent programmatic callers use the store's defaults. */
+  webResults?: { retentionMs: number; sessionBytes: number; totalBytes: number };
   /** Operator-named gateway origins for provider policy recipients (#2695); absent names none. */
   providerRecipientOrigins?: ReadonlyMap<string, string>;
   /** Resolved by the host edge; optional for existing programmatic callers, which use SDK defaults. */
@@ -1476,6 +1499,7 @@ export function resolveServerConfig(env: EnvRecord = process.env): ServerConfig 
     compute: resolveComputeConfig(env, dbPath),
     nativeBrain: resolveNativeBrainConfig(env),
     referenceSource: resolveReferenceSourceConfig(env),
+    webResults: resolveWebResultConfig(env),
     providerRecipientOrigins: parseProviderRecipientOrigins(
       env.BRAIN_UI_PROVIDER_RECIPIENT_ORIGINS,
     ),
@@ -1622,15 +1646,29 @@ function resolveNativeBrainConfig(env: EnvRecord): ServerConfig["nativeBrain"] {
     : undefined;
 }
 
-function resolveReferenceSourceConfig(
-  env: EnvRecord,
-): NonNullable<ServerConfig["referenceSource"]> {
-  const positive = (name: string, fallback: number, maximum: number) => {
+/** A whole number from 1 to `maximum`; unset or empty is the default, anything else refuses the boot. */
+const boundedInteger =
+  (env: EnvRecord) =>
+  (name: string, fallback: number, maximum: number): number => {
     const value = env[name] === undefined || env[name] === "" ? fallback : Number(env[name]);
     if (!Number.isSafeInteger(value) || value < 1 || value > maximum)
       throw new Error(`${name} must be a whole number from 1 to ${maximum}.`);
     return value;
   };
+
+function resolveWebResultConfig(env: EnvRecord): NonNullable<ServerConfig["webResults"]> {
+  const positive = boundedInteger(env);
+  return {
+    retentionMs: positive("BRAIN_UI_WEB_RESULT_RETENTION_MINUTES", 60, 60) * 60_000,
+    sessionBytes: positive("BRAIN_UI_WEB_RESULT_SESSION_MIB", 16, 1024) * 1024 * 1024,
+    totalBytes: positive("BRAIN_UI_WEB_RESULT_TOTAL_MIB", 64, 4096) * 1024 * 1024,
+  };
+}
+
+function resolveReferenceSourceConfig(
+  env: EnvRecord,
+): NonNullable<ServerConfig["referenceSource"]> {
+  const positive = boundedInteger(env);
   return {
     validationMs: positive("BRAIN_UI_REFERENCE_VALIDATION_SECONDS", 300, 86_400) * 1000,
     refreshMs: positive("BRAIN_UI_REFERENCE_REFRESH_SECONDS", 300, 86_400) * 1000,

@@ -45,6 +45,7 @@ import { ChatRetiredError, type RetiredChatIdentities } from "../src/ws/chat-lif
 import { createChatDeletion, type ChatDeletionDeps } from "../src/ws/chat-deletion.js";
 import { PROJECTION_TABLES } from "../src/ws/chat-store-cleanup.js";
 import { createChatDeletionRoutes } from "../src/routes/chat-deletions.js";
+import { createWebResultStore } from "../src/web-tools/result-store.js";
 import { createSessionRoutes } from "../src/routes/sessions.js";
 import { readLiveHistory } from "./helpers/live-history.js";
 import type { BackendRegistry } from "../src/agent/backend.js";
@@ -215,6 +216,18 @@ async function seedChat(
     JSON.stringify({ turnId: "t1", sites: [{ host: text, session: 1 }], exceptions: [] }),
     1,
   );
+  await createWebResultStore(db).save({ principalId, sessionId }, [
+    {
+      handle: `wr_${sessionId}`,
+      upstream: "u1",
+      tool: "web_search",
+      turnId: "t1",
+      toolCallId: "c1",
+      revision: "r1",
+      madeAt: at,
+      data: JSON.stringify({ id: "u1", text }),
+    },
+  ]);
   const drafts = createDraftStore(db);
   drafts.save(principalId, `${sessionId}-draft`, {
     ifMatch: 0,
