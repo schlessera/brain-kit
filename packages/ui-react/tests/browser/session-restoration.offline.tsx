@@ -290,3 +290,38 @@ test("390: a late first page clears the visible timeout and releases the compose
   await expect.poll(() => chatMessages(s)).toHaveLength(1);
   expect(chatMessages(s)[0]).toMatchObject({ text: DRAFT, sessionId });
 });
+
+test("390: the idle handoff review takes all 300 messages after paging", async (ctx) => {
+  const s = await scene(ctx, 390, true);
+  const socket = s.net.socket()!;
+  const messages = Array.from({ length: 300 }, (_, i) => ({
+    ...HISTORY[i % 2]!,
+    content: `Crossing ${i}`,
+  }));
+  for (const start of [200, 100, 0]) {
+    const read = resumes(s).at(-1)!;
+    socket.deliver({
+      type: "session_history",
+      sessionId: OGYGIA,
+      mode: start === 200 ? "replace" : "prepend",
+      pageId: read.pageId,
+      startIndex: start,
+      chunkIndex: start,
+      totalMessages: 300,
+      hasMore: start > 0,
+      ...(start ? { rangeDigest: "a".repeat(64) } : {}),
+      messages: messages.slice(start, start + 100),
+    });
+    if (start === 200) {
+      socket.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
+      flushSync(() => s.ui.stores.handoff.getState().open(OGYGIA, "h-ogygia-review-0001"));
+    }
+    if (start) await expect.poll(() => resumes(s).at(-1)?.beforeIndex).toBe(start);
+  }
+  const sheet = () => document.querySelector('[role="dialog"]')?.textContent;
+  await expect.poll(sheet).toContain("the rest of this chat (300 messages)");
+  expect(sheet()).toContain("Answer: Crossing 299");
+  expect(sheet()).not.toContain("a running reply");
+  expect(resumes(s)).toHaveLength(3);
+  expect(s.ui.stores.chat.getState().runStates[OGYGIA]).toBeUndefined();
+});

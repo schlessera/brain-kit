@@ -13,7 +13,7 @@ import type { BrainUiServices } from "../root.js";
 import { restorationOf, type ChatState, type ChatKey } from "../stores/chat-state.js";
 import type { SessionChat } from "../stores/chat-store.js";
 import { dispatchServerMessage } from "../hooks/websocket-handlers/index.js";
-import { runStateForFrame } from "../hooks/websocket-handlers/chat.js";
+import { isOlderHistory, runStateForFrame } from "../hooks/websocket-handlers/chat.js";
 import type { DispatchContext } from "../hooks/websocket-handlers/types.js";
 import type { createHistoryPages } from "./history-pages.js";
 import type { DeltaBuffer } from "./delta-buffer.js";
@@ -438,6 +438,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       else if (!frameSessionId && state.activeSessionId === reattachSessionId) return false;
     }
     if (frameSessionId) {
+      // Reading earlier messages says nothing about a live turn or its queue.
+      if (isOlderHistory(msg, state.buffers[frameSessionId])) return true;
       // `detail` on a queued status is the host's queue-pressure note; it rides
       // along so the session's badge can show WHY it is queued deep.
       const queueNote = msg.type === "status" && msg.status === "queued" ? msg.detail : undefined;

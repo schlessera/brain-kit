@@ -2752,7 +2752,7 @@ const voyage = Array.from({ length: 300 }, (_, i) => ({
   content: `Ithaca ${i}`,
   toolCalls: [],
 }));
-function openTail() {
+function openTail(messages = voyage) {
   const { root, socket } = pagedSession();
   const request = resumeFrame(socket);
   expect(request.limit).toBe(100);
@@ -2767,15 +2767,98 @@ function openTail() {
     chunkIndex: 200,
     hasMore: true,
     rangeDigest: "a".repeat(64),
-    messages: voyage.slice(200),
+    messages: messages.slice(200),
   };
   socket.deliver(page);
+  expect(root.stores.chat.getState().runStates.s1).toBe("streaming");
   socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
   expect(buffer(root).messages).toHaveLength(100);
   const earlier = () =>
     root.connection.send({ type: "session_resume", sessionId: "s1", beforeIndex: 200, limit: 100 });
   return { root, socket, earlier, page };
 }
+
+function olderReply(
+  opened: ReturnType<typeof openTail>,
+  mode: "prepend" | "replace",
+  messages = voyage,
+) {
+  const { page, socket, earlier } = opened;
+  expect(earlier()).toBe(true);
+  const start = mode === "prepend" ? 100 : 0;
+  return {
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    mode,
+    startIndex: start,
+    chunkIndex: start,
+    hasMore: start > 0,
+    messages: start ? messages.slice(start, 200) : messages,
+  };
+}
+
+for (const mode of ["prepend", "replace"] as const) {
+  test(`older ${mode} leaves an idle chat idle and a failed turn retryable`, () => {
+    const failure = {
+      ...voyage[299]!,
+      turnId: "crossing",
+      retryOfTurnId: "crossing",
+      failure: { errorClass: "server_error", message: "No wind." },
+    };
+    const messages = voyage.with(299, failure);
+    const opened = openTail(messages);
+    const { socket, root } = opened;
+    socket.deliver(olderReply(opened, mode, messages));
+    expect(buffer(root).messages).toHaveLength(mode === "prepend" ? 200 : 300);
+    expect(root.connection.retryTurn("crossing")).toBe("sent");
+    expect(socket.frames().filter((f) => f.type === "retry_turn")).toHaveLength(1);
+    expect(root.stores.chat.getState().runStates.s1).toBeUndefined();
+  });
+
+  test(`older ${mode} preserves a queue note and ignores an obsolete reply`, () => {
+    const opened = openTail();
+    const { socket, root } = opened;
+    const reply = olderReply(opened, mode);
+    socket.deliver({
+      type: "status",
+      sessionId: "s1",
+      status: "queued",
+      detail: "Waiting for wind",
+    });
+    socket.deliver({ ...reply, pageId: opened.page.pageId });
+    expect(buffer(root).messages).toHaveLength(100);
+    socket.deliver(reply);
+    const state = root.stores.chat.getState();
+    expect(state.queueNotes.s1).toBe("Waiting for wind");
+    expect(state.runStates.s1).toBe("queued");
+    expect(state.historySettles.s1).toBe(1);
+  });
+
+  test(`older ${mode} preserves an actual stream and its next delta`, () => {
+    const opened = openTail();
+    const { socket, root } = opened;
+    const reply = olderReply(opened, mode);
+    socket.deliver({ type: "status", sessionId: "s1", status: "thinking" });
+    socket.deliver({ type: "text_delta", sessionId: "s1", text: "Sail " });
+    socket.deliver(reply);
+    expect(root.stores.chat.getState().runStates.s1).toBe("streaming");
+    expect(buffer(root).isStreaming).toBe(true);
+    socket.deliver({ type: "text_delta", sessionId: "s1", text: "for Ithaca." });
+    socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
+    expect(buffer(root).messages.at(-1)?.content).toBe("Sail for Ithaca.");
+    expect(root.stores.chat.getState().runStates.s1).toBeUndefined();
+  });
+}
+
+test("a disconnected older reply cannot restart a settled chat", () => {
+  const opened = openTail();
+  const { socket, root } = opened;
+  const reply = olderReply(opened, "prepend");
+  socket.drop();
+  socket.deliver(reply);
+  expect(root.stores.chat.getState().runStates.s1).toBeUndefined();
+  expect(buffer(root).messages).toHaveLength(100);
+});
 
 test("unnegotiated history stays a legacy full replay", () => {
   const { root, socket } = pagedSession(false);
@@ -2910,6 +2993,7 @@ test("a gap requests one bound replacement and rejects obsolete chunks, stale ed
   socket.deliver(reset);
   expect(buffer(root).messages.map((m) => m.content)).toEqual(changed.map((m) => m.content));
   expect(buffer(root).historyPage).toBeUndefined();
+  expect(root.stores.chat.getState().runStates.s1).toBeUndefined();
   expect(root.stores.chat.getState().historySettles.s1).toBe(1);
 });
 
