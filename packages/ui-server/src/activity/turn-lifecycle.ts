@@ -105,6 +105,7 @@ export function lastLifecycleObservation(record: ActivityTurnLifecycle): number 
       step.startedAt,
       step.endedAt,
     ]),
+    ...(record.holds ?? []).flatMap((hold) => [hold.requestedAt, hold.stoppedAt, hold.resumedAt]),
   ];
   return marks.reduce<number>(
     (latest, at) => (typeof at === "number" && Number.isFinite(at) ? Math.max(latest, at) : latest),
@@ -545,6 +546,8 @@ export function createTurnLifecycle(
     runtimeVersion(version: string) {
       if (record.endedAt === null) record.runtimeVersion = version;
     },
+    /** This record's clock, for observations another owner stamps. */
+    now: observedClock,
     timer: phaseTimer,
     backendExit() {
       if (record.endedAt !== null) return;

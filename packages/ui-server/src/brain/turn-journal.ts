@@ -1248,7 +1248,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   }>();
   const evidence = new Map<
     string,
-    { record: (hold: ActivityTurnHold) => void; inference: () => boolean }
+    {
+      record: (hold: ActivityTurnHold) => void;
+      inference: () => boolean;
+      now: () => number | undefined;
+    }
   >();
   let currentHold: JournalHold | undefined;
   const observers = new Set<
@@ -1297,8 +1301,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       observed?: () => boolean;
     } = { kind: "scope", turnId: null },
   ): Promise<T> {
-    const holdId = cause.hold?.holdId ?? crypto.randomUUID(),
-      requestedAt = Date.now();
+    const holdId = cause.hold?.holdId ?? crypto.randomUUID();
     const interval: JournalHold = {
       records: new Map(),
       stoppedTurns: new Set(),
@@ -1317,7 +1320,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                 cause: cause.kind,
                 causeTurnId: cause.turnId === id ? id : null,
                 ...(cause.turnId === id && cause.toolUseId ? { toolUseId: cause.toolUseId } : {}),
-                requestedAt,
+                requestedAt: diagnostic(sink.now) ?? Date.now(),
                 stoppedAt: null,
                 resumedAt: null,
                 changedPaths: null,
@@ -2323,7 +2326,6 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
      */
     scopeHold(
       turnId: string,
-      requestedAt: number,
       toolUseId?: string,
       changedPaths: number | null = null,
     ): ActivityTurnHold | undefined {
@@ -2333,7 +2335,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         holdId: crypto.randomUUID(),
         cause: "scope",
         causeTurnId: turnId,
-        requestedAt,
+        requestedAt: diagnostic(sink.now) ?? Date.now(),
         ...(toolUseId ? { toolUseId } : {}),
         stoppedAt: null,
         resumedAt: null,
@@ -2344,6 +2346,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       diagnostic(() => sink.record(record));
       return record;
     },
+    /**
+     * The time on the clock of this turn's own record (#4421): what its holds are
+     * stamped with, so a wall-clock correction cannot move one outside the turn.
+     */
+    holdTime(turnId: string): number | null {
+      const sink = evidence.get(turnId);
+      return (sink && diagnostic(sink.now)) ?? null;
+    },
     inferenceInFlight(turnId: string): boolean | null {
       return diagnostic(() => evidence.get(turnId)?.inference() ?? false) ?? null;
     },
@@ -2351,8 +2361,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       turnId: string,
       record?: (hold: ActivityTurnHold) => void,
       inference: () => boolean = () => false,
+      now: () => number | undefined = Date.now,
     ) {
-      if (record) evidence.set(turnId, { record, inference });
+      if (record) evidence.set(turnId, { record, inference, now });
       else evidence.delete(turnId);
     },
     onObservation(

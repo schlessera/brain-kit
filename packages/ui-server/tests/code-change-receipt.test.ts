@@ -2831,7 +2831,7 @@ for (const fault of ["capacity", "I/O"] as const)
       });
       f.journal.evidence("store-refused", () => {});
       expect(
-        f.journal.scopeHold("store-refused", 0),
+        f.journal.scopeHold("store-refused"),
         "SHARED_PACK_FAILURE_LEAVES_NO_ACTIVE_TURN",
       ).toBeUndefined();
       await f.journal.begin(
@@ -2841,7 +2841,7 @@ for (const fault of ["capacity", "I/O"] as const)
       );
       f.journal.evidence("notes-after-refusal", () => {});
       expect(
-        f.journal.scopeHold("notes-after-refusal", 0),
+        f.journal.scopeHold("notes-after-refusal"),
         "A_SMALLER_NOTE_TURN_REMAINS_ACTIVE_AND_USABLE",
       ).toMatchObject({ cause: "scope", causeTurnId: "notes-after-refusal" });
       await f.journal.finish("notes-after-refusal");
@@ -2904,7 +2904,7 @@ test("retained pack corruption refuses writable admission with its original read
     expect(cause.message).not.toContain("maintenance worker failed");
     f.journal.evidence("after-corruption", () => {});
     expect(
-      f.journal.scopeHold("after-corruption", 0),
+      f.journal.scopeHold("after-corruption"),
       "CORRUPT_PACK_REFUSAL_LEAVES_NO_ACTIVE_TURN",
     ).toBeUndefined();
     await f.journal.begin(
@@ -2914,7 +2914,7 @@ test("retained pack corruption refuses writable admission with its original read
     );
     f.journal.evidence("inspect-after-corruption", () => {});
     expect(
-      f.journal.scopeHold("inspect-after-corruption", 0),
+      f.journal.scopeHold("inspect-after-corruption"),
       "UNRELATED_NOTE_ADMISSION_SURVIVES_RETAINED_PACK_CORRUPTION",
     ).toMatchObject({ cause: "scope", causeTurnId: "inspect-after-corruption" });
     await f.journal.finish("inspect-after-corruption");

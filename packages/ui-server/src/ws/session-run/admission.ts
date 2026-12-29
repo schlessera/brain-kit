@@ -335,6 +335,7 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
       turn.turnId,
       lifecycle?.hold,
       () => run.held.turnEgress?.inferenceInFlight() ?? false,
+      lifecycle?.now,
     );
     lifecycle?.mark("journalStartedAt");
     await host.journal.begin(
