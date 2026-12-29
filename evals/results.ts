@@ -119,7 +119,7 @@ export function groupKey(run: Run) {
     mode: run.mode,
     kind: run.kind,
     metrics: run.metrics
-      .map(({ value, ...definition }) => definition)
+      .map(({ value: _value, ...definition }) => definition)
       .sort((a, b) => a.id.localeCompare(b.id)),
   });
 }
