@@ -595,9 +595,12 @@ test("list and due pages are bounded, ordered and use host-signed cursors bound 
       service.list(fixture.owner, { limit: "2", cursor: first.nextCursor!, state: "active" }),
     ),
   ).toBe("invalid_cursor");
-  expect(
-    await code(service.list(fixture.owner, { cursor: `${first.nextCursor!.slice(0, -2)}xx` })),
-  ).toBe("invalid_cursor");
+  // Change a decoded byte so the test cannot accidentally reuse the valid signature.
+  const [body, encoded] = first.nextCursor!.split(".");
+  const signature = Buffer.from(encoded!, "base64url");
+  signature[0] = signature[0]! ^ 1;
+  const invalidCursor = `${body}.${signature.toString("base64url")}`;
+  expect(await code(service.list(fixture.owner, { cursor: invalidCursor }))).toBe("invalid_cursor");
   expect(await code(service.due(fixture.owner, { cursor: first.nextCursor! }))).toBe(
     "invalid_cursor",
   );

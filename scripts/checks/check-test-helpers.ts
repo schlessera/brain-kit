@@ -12,11 +12,8 @@
 // entry fails, so a new copy in a listed file is still refused; an entry whose
 // file now has fewer sites fails as stale, so the baseline only shrinks.
 //
-// The scan is textual except for one structural match: a loop that sleeps
-// and compares a clock reading or an attempt count with a bound (#5045, #5168),
-// which the polling-helper rule reads on the parsed tree. It reads tracked-style
-// `.ts` and `.tsx` files under `packages/*/tests` and `tests` below the root it
-// is given.
+// The rules combine text and syntax-tree checks. SCANNED covers test and
+// support files under packages/*/tests, tests and scripts/tests.
 
 import { existsSync, readFileSync } from "fs";
 import { resolve } from "path";
@@ -1310,6 +1307,7 @@ const BOOT_CONFIG = /\bresolveServerConfig\s*\(\s*\{/g;
 // A path built under the shared temp root. Only `mkdtemp` makes one that is
 // unpredictable; anything else needs a `// tmp-path: <reason>` marker.
 const TMP_PATH = /\b(?:join|resolve)\(\s*(?:os\.)?tmpdir\(\)\s*,/g;
+const TMP_TEMPLATE_HEAD = "`/tmp/";
 const MKDTEMP_ARGUMENT = /\bmkdtemp(?:Sync)?\(\s*$/;
 const TMP_PATH_MARKER = /\/\/\s*tmp-path:\s*\S/;
 // A Git runner named `git`: a function declaration or a `const` binding.
@@ -1376,28 +1374,39 @@ const RULES: readonly Rule[] = [
   },
   {
     id: "tmp-path",
-    refused: "a path under tmpdir() that mkdtemp did not make",
+    refused: "a tmpdir() path or interpolated /tmp/ path that mkdtemp did not make",
     instead:
       "make the directory with `tempDirs` from tests/helpers/temp.ts, or mark a path that must stay with `// tmp-path: <reason>` on the line or the line above",
     allowed: ["tests/helpers/temp.ts"],
-    sites(text) {
-      if (!text.includes("tmpdir")) return [];
-      const matches = [...text.matchAll(TMP_PATH)];
-      if (matches.length === 0) return [];
+    sites(text, file) {
+      const hasTemplate = text.includes(TMP_TEMPLATE_HEAD);
+      if (!hasTemplate && !text.includes("tmpdir")) return [];
       const lines = text.split("\n");
       const found: Array<{ line: number; name: string }> = [];
-      for (const match of matches) {
-        const line = lineAt(text, match.index!);
-        const before = text.slice(text.lastIndexOf("\n", match.index!) + 1, match.index!);
+      const check = (index: number, name: string) => {
+        const line = lineAt(text, index);
+        const before = text.slice(text.lastIndexOf("\n", index) + 1, index);
         if (
           MKDTEMP_ARGUMENT.test(before) ||
           TMP_PATH_MARKER.test(lines[line - 1]!) ||
           (line > 1 && TMP_PATH_MARKER.test(lines[line - 2]!))
         )
-          continue;
-        found.push({ line, name: match[0].replace(/\s+/g, "").replace(/,$/, "") });
+          return;
+        found.push({ line, name });
+      };
+      for (const match of text.matchAll(TMP_PATH))
+        check(match.index!, match[0].replace(/\s+/g, "").replace(/,$/, ""));
+      if (hasTemplate) {
+        // Only a raw /tmp/ head with a real substitution counts (#4923).
+        const source = parseShallow(file, text);
+        const walk = (node: ts.Node): void => {
+          if (ts.isTemplateExpression(node) && node.head.rawText?.startsWith("/tmp/"))
+            check(node.getStart(source), TMP_TEMPLATE_HEAD);
+          ts.forEachChild(node, walk);
+        };
+        walk(source);
       }
-      return found;
+      return found.sort((a, b) => a.line - b.line);
     },
   },
   {
