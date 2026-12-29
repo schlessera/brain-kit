@@ -44,7 +44,7 @@ export function UnconfirmedSends() {
 
 function UnconfirmedSend({ send }: { send: DraftSend }) {
   const root = useBrainUiRoot();
-  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const connected = useConnectionStore((s) => s.wsStatus === "connected" && !s.awaitingFirstFrame);
   const why =
     send.reason === "uncorrelated"
       ? "The host refused a message without saying which, so it may not have got this."

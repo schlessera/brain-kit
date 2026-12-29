@@ -193,6 +193,7 @@ const line = (page: Page) => screen(page).locator(".bk-photo-status");
 const item = (page: Page) => page.locator("[data-photo-set-item]");
 const set = (page: Page) => page.evaluate(() => photosPage.set());
 const cameras = (page: Page) => page.evaluate(() => photosPage.cameras());
+const photosHeld = (page: Page) => page.evaluate(() => photosPage.photosHeld());
 /** The notice that the camera's code could not be loaded. */
 const noCode = (page: Page) => page.locator('[data-lazy-chunk-error="photo-capture"]');
 /** Capture mode did not open, and asked for no camera, though its code has run. */
@@ -294,6 +295,80 @@ describe.skipIf(!executablePath)("a message with photos", () => {
       await until(() => turns.length > before, "the agent's turn", 20_000);
       expect(turns[before]!.prompt).toContain("Which jars are cracked?");
       expect(given(turns[before]!)).toEqual([expect.objectContaining({ photos: 2 })]);
+    });
+  }, 60_000);
+});
+
+describe.skipIf(!executablePath)("photos and the first frame of a connection (#6276)", () => {
+  test("Send waits for both after a reconnect, and the message goes out once with every photo", async () => {
+    await withPhone(async ({ page, hold, release }) => {
+      // A host that names no login with its probe: its socket counts as connected before the first frame.
+      await page.route("**/api/vpn-check", async (route) => {
+        const response = await route.fetch();
+        const headers = response.headers();
+        delete headers["x-brain-principal"];
+        await route.fulfill({ response, headers });
+      });
+      await page.addInitScript(() => {
+        const pending: (() => void)[] = [];
+        let held = false;
+        const sockets = {
+          drop: () => {},
+          hold: () => {
+            held = true;
+          },
+          release() {
+            held = false;
+            for (const deliver of pending.splice(0)) deliver();
+          },
+        };
+        Object.assign(window, { sockets });
+        window.WebSocket = class extends WebSocket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols);
+            sockets.drop = () => this.close();
+            this.addEventListener("message", (event) => {
+              if (!event.isTrusted || !held) return;
+              event.stopImmediatePropagation();
+              pending.push(() =>
+                this.dispatchEvent(new MessageEvent("message", { data: event.data })),
+              );
+            });
+          }
+        };
+      });
+      await page.reload();
+      await page.waitForFunction(() => photosPage.ready());
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · all stored").waitFor();
+      hold(/PUT .*\/photos\/2$/);
+      await take(page, 2);
+      await finish(page).click();
+      const before = turns.length;
+      await field(page).fill("Which jars");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await page.getByText("sends when 1 photo is stored").waitFor();
+
+      await page.evaluate("sockets.hold(); sockets.drop()");
+      await page.waitForFunction(() => photosPage.unsettled());
+      release();
+      await page.waitForFunction(() => photosPage.photosReady());
+      expect(await field(page).inputValue(), "the message is still in the field").toBe(
+        "Which jars",
+      );
+      expect(turns.length).toBe(before);
+      await field(page).fill("Which jars are cracked?");
+      // Pressing Enter does not get past the connection either.
+      await field(page).press("Enter");
+      expect(await photosHeld(page)).toBe(true);
+
+      await page.evaluate("sockets.release()");
+      await until(() => turns.length > before, "the agent's turn", 20_000);
+      expect(turns[before]!.prompt).toContain("Which jars are cracked?");
+      expect(given(turns[before]!)).toEqual([expect.objectContaining({ photos: 2 })]);
+      await page.waitForFunction(() => !photosPage.hasDraft());
+      expect(turns.length, "sent once").toBe(before + 1);
     });
   }, 60_000);
 });

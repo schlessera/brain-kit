@@ -3745,6 +3745,7 @@ signatures (every public export and the types it is made of)
     }> & {
         principalId: string;
     }>;
-  websocket re-exported from hono
+  websocket (packages/ui-server/src/ws/connection.ts)
+    const websocket: typeof honoWebsocket;
   withBrainDb (packages/ui-server/src/db/brain-db.ts)
     export function withBrainDb<T>(brainPath: string, options: OpenBrainDbOptions, fn: (db: Database, schemaVersion: number) => T): T;
