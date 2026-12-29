@@ -69,7 +69,11 @@ default qualification.
 content-addressed journal objects before the app starts. Defaults:
 `--workspace-entries=80000 --dependency-entries=19000 --journal-objects=30000
 --checkouts=40`. Workspace leaves are spread across the named checkouts and
-nested `node_modules`, with `.git` directories and `.gitignore` files. Counts
+nested `node_modules`, with `.git` directories and `.gitignore` files.
+`--journal-objects` accepts at most 199000: startup refuses more than 200000
+entries of private state (`STATE_ALIAS_ENTRY_LIMIT`,
+`packages/ui-server/src/brain/operational-state.ts`), and the turns of the run
+add their own. A larger value is refused before anything is seeded. Counts
 are generated entries, separate from the pre-existing CLI/notes fixture.
 The `tree` artifact section records these counts, five warm turns' per-step
 medians, observer bootstrap time, `workspaceMode` and each warm sample's

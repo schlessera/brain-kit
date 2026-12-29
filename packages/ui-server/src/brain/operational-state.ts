@@ -65,6 +65,9 @@ export function canonical(path: string, links = 0): string {
  * A deny check, under the deny-direction rule (#3422): a brain at `/` holds
  * every absolute path, so all state counts as inside it.
  */
+/** Most entries one alias walk of private state reads; startup refuses a larger tree. */
+export const STATE_ALIAS_ENTRY_LIMIT = 200_000;
+
 export const within = (root: string, path: string) =>
   isWithin(root, path, { trailingSeparator: "boundary" });
 
@@ -95,8 +98,10 @@ function hasBrainAlias(
       throw new Error("Operational state alias verification exceeds the directory depth bound");
     for (const name of readdirSync(`/proc/self/fd/${fd}`, { encoding: "buffer" })) {
       if (counts) counts.entries++;
-      if (++entries > 200_000)
-        throw new Error("Operational state alias verification exceeds 200000 entries");
+      if (++entries > STATE_ALIAS_ENTRY_LIMIT)
+        throw new Error(
+          `Operational state alias verification exceeds ${STATE_ALIAS_ENTRY_LIMIT} entries`,
+        );
       const entry = Buffer.concat([Buffer.from(`/proc/self/fd/${fd}/`), name]);
       const info = lstatSync(entry);
       if (mounted || (!info.isDirectory() && info.nlink > 1)) identities.add(identity(info));
@@ -133,8 +138,10 @@ function hasBrainAlias(
       throw new Error("Operational state alias verification exceeds the directory depth bound");
     for (const name of readdirSync(`/proc/self/fd/${fd}`, { encoding: "buffer" })) {
       if (counts) counts.entries++;
-      if (++entries > 200_000)
-        throw new Error("Operational state alias verification exceeds 200000 entries");
+      if (++entries > STATE_ALIAS_ENTRY_LIMIT)
+        throw new Error(
+          `Operational state alias verification exceeds ${STATE_ALIAS_ENTRY_LIMIT} entries`,
+        );
       const entry = Buffer.concat([Buffer.from(`/proc/self/fd/${fd}/`), name]);
       const info = lstatSync(entry);
       if (identities.has(identity(info))) return true;
