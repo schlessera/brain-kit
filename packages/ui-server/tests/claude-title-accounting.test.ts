@@ -18,6 +18,7 @@ import { WsHost } from "../src/ws/host.js";
 import { handleClientMessage } from "../src/ws/dispatch.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const model = "claude-sonnet-4-6";
 const usage = (n: number) =>
@@ -92,6 +93,7 @@ test("real dispatch separates same-model title/main/child and retains unmatched 
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog,
     activity: { store, stream },

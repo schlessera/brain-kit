@@ -32,6 +32,8 @@ export const diagramSourceSetup = Object.freeze([
   "bunfig.toml",
   "scripts/test-network-child-preload.ts",
   "scripts/test-network-guard.ts",
+  "scripts/claude-launch.ts",
+  "scripts/measure/claude-runtime-isolation.ts",
   "scripts/workspace-lease.mjs",
   "scripts/diagram-export-source.mjs",
   "scripts/prepare-diagram-export-source.mjs",

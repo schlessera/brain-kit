@@ -26,6 +26,7 @@ import * as startup from "../../host-runtime/src/server/worker-startup-view";
 const realRefusal = startup.assertManagedTurnStartupView;
 import { createUiDb } from "../src/db/client";
 import { createHostExecution } from "../src/brain/host-execution";
+import { operationalStateMasks } from "../src/brain/operational-state";
 import { createGovernedTurns, type GovernedTurnRoute } from "../src/brain/governed-turn";
 import { createProviderExposures } from "../src/brain/provider-exposure";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
@@ -91,7 +92,8 @@ function fixture(providers: string, recipientOrigins?: ReadonlyMap<string, strin
     brainPath: brain,
     execution,
     profile: "governed",
-    maskPaths: [],
+    // As the app does, so the checkout's location decides nothing (#6784).
+    maskPaths: operationalStateMasks({ brainPath: brain, dbPath }),
     index: async () => {},
     report() {},
     privateIndexCommand: CLI,

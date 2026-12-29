@@ -15,6 +15,7 @@ import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { WsHost } from "../src/ws/host.js";
 import { withLocalContext } from "../src/ws/local-exchanges.js";
 import { withTrackFiles } from "../src/tracks/read.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 // Literal 0.43.1 prompt suffix; do not derive legacy evidence from its replacement.
 const LEGACY =
@@ -35,6 +36,7 @@ for (const adapter of ["claude", "pi"] as const) {
     const db = createUiDb(":memory:");
     const catalog = createSessionCatalog(() => db);
     const host = new WsHost({
+      brainPath: hostBrain(),
       catalog,
       registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
     });
@@ -145,6 +147,7 @@ for (const adapter of ["claude", "pi"] as const) {
 test("legacy strip is limited to the exact trailing user suffix and works without local exchanges", () => {
   const db = createUiDb(":memory:");
   const host = new WsHost({
+    brainPath: hostBrain(),
     catalog: createSessionCatalog(() => db),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
   });

@@ -18,6 +18,7 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { storageDeadlineClock } from "./helpers/storage-deadline-clock";
 import * as controls from "./helpers/dialogue-test-writes";
+import { hostBrain } from "./helpers/host-brain";
 
 const checkpoint = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -88,6 +89,7 @@ for (const engine of ["gemini", "gpt"] as const)
         ? createGeminiConversationProvider("keyless-odyssey-placeholder")
         : createGptLiveConversationProvider("keyless-odyssey-placeholder");
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog,
       conversationProvider: provider,

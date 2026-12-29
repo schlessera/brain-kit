@@ -25,6 +25,7 @@ import { createChatDeletion } from "../src/ws/chat-deletion";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const MARKER = "Odysseus hid the oar under the olive root";
 const cleanups: Array<() => void> = [];
@@ -65,6 +66,7 @@ function world() {
   };
   const catalog = createSessionCatalog(() => db);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog,
     isPrincipalValid: () => true,

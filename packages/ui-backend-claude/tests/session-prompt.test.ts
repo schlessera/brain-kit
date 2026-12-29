@@ -1,4 +1,5 @@
 import {
+  offlineClaudeSandbox,
   canonicalMessageContent,
   withoutMessageCacheControls,
 } from "../../../tests/helpers/provider-history.js";
@@ -16,15 +17,7 @@ for (const snapshot of ["snapshot-on", "snapshot-off"])
     try {
       const child = Bun.spawn(
         [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
+          ...offlineClaudeSandbox(scratch),
           process.execPath,
           "--preload",
           join(root, "scripts/test-network-child-preload.ts"),

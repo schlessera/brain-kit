@@ -31,6 +31,7 @@ import {
 } from "./helpers/test-host";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 import { until as waitFor } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const REMEMBERED_TOOL = "mcp__github__create_issue";
 
@@ -295,6 +296,7 @@ describe("a refused always-allow is recorded", () => {
     const { backend, controls } = permissionBackend();
     const grants = new Set(initial);
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,

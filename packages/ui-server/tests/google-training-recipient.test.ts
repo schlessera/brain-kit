@@ -60,6 +60,7 @@ import {
   seedGoogleToken,
 } from "./fixtures/google-host-fixture.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const SESSION = "sess-ithaca-recipient";
@@ -621,6 +622,7 @@ test("a turn the host prepared no relay for names no recipient, whatever its bac
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     googleTools: googleTools as never,

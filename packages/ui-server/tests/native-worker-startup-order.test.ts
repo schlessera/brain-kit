@@ -4,8 +4,16 @@ import { join } from "node:path";
 import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { createGovernedTurns } from "../src/brain/governed-turn.js";
+import { privateMaintenanceTest } from "./helpers/private-maintenance-test.js";
 
 test("a first strict admission refreshes sealed inputs only after trusted scratch creation", async () => {
+  if (
+    await privateMaintenanceTest(
+      import.meta.path,
+      "a first strict admission refreshes sealed inputs only after trusted scratch creation",
+    )
+  )
+    return;
   const brain = mkdtempSync("/tmp/odysseus-startup-order-"),
     views: startup.WorkerStartupView[] = [],
     scratchAtCapture: boolean[] = [];

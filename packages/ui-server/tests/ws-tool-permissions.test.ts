@@ -31,6 +31,7 @@ import { handleClientMessage as dispatchAs } from "../src/ws/dispatch";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { until as waitFor } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const googleCard = {
   operation: "gmail.modify",
@@ -370,6 +371,7 @@ describe("always-allow grants over the ws bridge", () => {
     const { backend, controls } = permissionBackend();
     setBackendForTests(backend);
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: testRegistry(),
       catalog: createSessionCatalog(() => getDb()),
       maxConcurrentSessions: () => 3,

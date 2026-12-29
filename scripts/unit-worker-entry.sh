@@ -25,7 +25,7 @@ if [ "$offline_net" = "1" ]; then
   # ordinary chunks reuse the network/mount namespace without re-entering
   # unshare/ip/mount/setpriv on every chunk.
   if [ -e /etc/claude-code ]; then
-    mount -t tmpfs -o mode=000,size=4096 tmpfs /etc/claude-code
+    mount -t tmpfs -o ro,mode=555,size=4096 tmpfs /etc/claude-code
   fi
   ip_bin=$(command -v ip || true)
   if [ -z "$ip_bin" ]; then
