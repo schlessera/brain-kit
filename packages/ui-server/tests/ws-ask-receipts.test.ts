@@ -8,6 +8,7 @@
  * that a repeated submission settles the request at most once, and that an
  * answer from a client that cannot read receipts is refused without settling.
  */
+import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   ASK_ANSWER_UPDATE_REQUIRED,
@@ -125,16 +126,7 @@ function askingBackend(kind: Kind, history: SessionHistoryMessage[] = []) {
   const failures: Error[] = [];
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge }) {
       bridge.emit({ type: "session_info", sessionId: "s1", isNew: true, providerId: "default" });

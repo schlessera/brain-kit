@@ -14,7 +14,7 @@ import { createPolicyProposals, type PolicyProposalTurn } from "../src/brain/pol
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { WsHost } from "../src/ws/host.js";
 import { handleClientMessage } from "../src/ws/dispatch.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
 import { watchWriteSites } from "./helpers/write-sites.js";
 import * as probe from "./fixtures/write-worker-probe.js";
@@ -242,13 +242,7 @@ test("dispatch waits for the reservation receipt and duplicate frames never disp
         calls.push(turn.prompt);
         if (f.catalog.retryReceipt!("ithaca", "retry-voyage", "athena").state !== "accepted")
           early.push("dispatched before its receipt committed");
-        turn.bridge.emit({
-          type: "result",
-          sessionId: "ithaca",
-          numTurns: 1,
-          durationMs: 1,
-          isError: false,
-        });
+        turn.bridge.emit(resultFrame("ithaca", { outcome: undefined, costUsd: undefined }));
       },
     });
     host = new WsHost({
