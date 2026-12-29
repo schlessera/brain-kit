@@ -198,8 +198,12 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     read: () => T | Promise<T>,
     check: (v: T) => boolean,
     message: string,
+    waitFor: "browser" | "host" = "browser",
   ): Promise<T> {
-    const deadline = performance.now() + watchdogMs(5_000);
+    // Host transitions can span several real CLI processes. Keep the
+    // browser's action and replication waits separate from those calls.
+    const started = performance.now();
+    const deadline = started + watchdogMs(waitFor === "host" ? 15_000 : 5_000);
     let value!: T;
     for (;;) {
       value = await read();
@@ -207,14 +211,27 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
       if (performance.now() >= deadline) break;
       await new Promise((r) => setTimeout(r, 20));
     }
-    assert.fail(`${message}: ${JSON.stringify(value)}`);
+    const elapsed = Math.round(performance.now() - started);
+    const detail = waitFor === "host" ? lastHost : value;
+    assert.fail(`${message} after ${elapsed}ms: ${JSON.stringify(detail)}`);
   }
   let url = "";
-  const state = async () =>
-    (await (await fetch(`${url}/fixture`)).json()) as {
+  let lastHost: unknown;
+  const state = async () => {
+    const snapshot = (await (await fetch(`${url}/fixture`)).json()) as {
       read: HygieneReviewRead;
       items: InboxActionItem[];
+      calls: unknown[];
     };
+    const { read, calls } = snapshot;
+    lastHost = {
+      review: read.review.status,
+      action: read.action?.status ?? null,
+      outcome: read.action?.hygiene?.outcome?.status ?? null,
+      calls,
+    };
+    return snapshot;
+  };
   const active = async () => (await state()).read.action!;
   const card = (page: Page) =>
     page
@@ -222,7 +239,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
       .or(page.locator("[data-hygiene-id]"))
       .last();
   async function show(page: Page) {
-    const item = await observe(active, Boolean, "server selects pending Action");
+    const item = await observe(active, Boolean, "server selects pending Action", "host");
     await observe(
       () => page.locator(`[data-hygiene-id="${item.id}"]`).count(),
       (n) => n > 0,
@@ -260,6 +277,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
       active,
       (a) => a?.hygiene?.outcome?.status === status,
       `outcome ${status}`,
+      "host",
     );
   }
   async function advance(id: string) {
@@ -272,6 +290,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
         s.read.review.pendingActionId !== id &&
         (Boolean(s.read.action) || s.read.review.status === "complete"),
       "confirmed disposition advances once",
+      "host",
     );
   }
   async function dismiss(page: Page) {
@@ -523,7 +542,12 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     assert.equal(bytes(main), edited, "stale premise writes no bytes");
     assert.equal((await active()).id, link.id, "stale premise cannot advance");
     await a.getByRole("button", { name: "Refresh finding", exact: true }).click();
-    await observe(active, (v) => v.id !== link.id, "Refresh supersedes stale Action");
+    await observe(
+      active,
+      (v) => !!v && v.id !== link.id,
+      "Refresh supersedes stale Action",
+      "host",
+    );
     const refreshed = await show(a);
     await choose(a);
     // Independent title removal does not alter this link's premise, but actual
@@ -536,6 +560,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
       (s) =>
         s.items.find((v) => v.id === refreshed.id)?.hygiene?.outcome?.status === "check_failed",
       "real post-check records check_failed on the original Action",
+      "host",
     );
     assert.equal(
       (await state()).read.review.pendingActionId,
@@ -686,6 +711,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
       state,
       (s) => s.read.review.status === "complete",
       "real CLI selection completes server review",
+      "host",
     );
     try {
       await a.getByText("Review complete", { exact: true }).waitFor();
@@ -792,7 +818,16 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     // A failed navigation may leave no body. Keep the original error even
     // if collecting evidence or closing the fixture fails as well.
     try {
-      diagnostics.push(JSON.stringify(argv().slice(-6)));
+      diagnostics.push(
+        JSON.stringify(
+          argv()
+            .slice(-6)
+            .map((args) => ({
+              command: args[1] === "--json" ? args[2] : args[1],
+              preview: args.includes("--dry-run"),
+            })),
+        ),
+      );
       for (const p of context.pages())
         diagnostics.push((await p.locator("body").innerText()).slice(-2500));
     } catch (diagnosticError) {
