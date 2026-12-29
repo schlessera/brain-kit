@@ -29,7 +29,7 @@ import {
   setUp,
   started,
   tearDown,
-  terminalRecovery,
+  durableTerminalRecovery,
   transcripts,
   until,
   type Device,
@@ -393,7 +393,7 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
       wire.lose();
       await until(a.page, "!p.connected()");
       await release(text);
-      await terminalRecovery(id, turnId!);
+      await durableTerminalRecovery(id, turnId!);
       wire.restore();
       await connected(a.page);
       const shown = await agrees(a, id);

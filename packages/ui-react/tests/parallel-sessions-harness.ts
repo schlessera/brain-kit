@@ -915,6 +915,14 @@ export async function terminalRecovery(
   turnId: string,
 ): Promise<SessionRecovery> {
   await waitForHostIdle(approvals, sessionId, turnId, SESSION_WAIT_MS);
+  return durableTerminalRecovery(sessionId, turnId);
+}
+
+/** A disconnected page misses idle. Its host still has to record the exact turn. */
+export async function durableTerminalRecovery(
+  sessionId: string,
+  turnId: string,
+): Promise<SessionRecovery> {
   const deadline = Date.now() + watchdogMs(5_000);
   do {
     const response = await fetch(`${origin}/api/sessions/${sessionId}/recovery`);
