@@ -40,6 +40,7 @@ import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 /** Text a Gmail result carried, which the runtime's failure repeats. */
 const MARKER = "ODYSSEUSMAILMARKER28c4";
@@ -122,6 +123,7 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
   if (chat === "unreadable")
     db.run("ALTER TABLE google_chat_markers RENAME TO google_chat_markers_moved");
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backendId),
     catalog,
     activity: { store, stream, governanceDb: db },

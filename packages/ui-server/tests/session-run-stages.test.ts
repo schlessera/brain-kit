@@ -61,6 +61,7 @@ import type { SessionSlot, TurnRun } from "../src/ws/session-run/types";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { budgetPolicy, READ_AT } from "./helpers/turn-budget-history";
+import { hostBrain } from "./helpers/host-brain";
 
 const AUTHORIZATION = testAuthorization();
 
@@ -86,6 +87,7 @@ function setupHost(
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: options.registry ?? createStaticBackendRegistry([backend], backend.id),
     catalog: options.catalog ?? catalog(),
     observability: createRecordingObservability(),

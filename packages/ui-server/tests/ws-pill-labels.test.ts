@@ -19,6 +19,7 @@ import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
+import { hostBrain } from "./helpers/host-brain";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 /** Poll an asynchronous read, such as the session list route, until it holds. */
@@ -95,6 +96,7 @@ function setup(
   const catalog = createSessionCatalog(() => db);
   const registry = createStaticBackendRegistry([backend], backend.id);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry,
     catalog,
     // `uncached` asks the provider on every call, as after the cache evicted

@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import * as crypto from "node:crypto";
 import { createRequire } from "node:module";
+import { offlineClaudeSandbox } from "../../../tests/helpers/provider-history.js";
 import {
   ClaudeHostAuthError,
   resolveClaudeHostOAuth as resolveHostOAuth,
@@ -224,13 +225,19 @@ test("installed native protocol and saved-login readback qualify the bounded res
   );
   await resolveClaudeHostOAuth(root, {});
   const before = readFileSync(path);
-  // The native child is not covered by fetch instrumentation. A fresh private
-  // network namespace and fictional HOME/config make this explicitly offline.
+  // The native child is not covered by fetch instrumentation. The offline
+  // sandbox and fictional HOME/config make this explicitly offline.
   const child = Bun.spawn(
-    ["unshare", "--user", "--map-root-user", "--net", binary, "auth", "status", "--json"],
+    [
+      ...offlineClaudeSandbox(mkdtempSync(join(root, "sandbox-"))),
+      binary,
+      "auth",
+      "status",
+      "--json",
+    ],
     {
       env: {
-        PATH: "/usr/bin:/bin",
+        PATH: "/usr/local/bin:/usr/bin:/bin",
         HOME: root,
         CLAUDE_CONFIG_DIR: root,
         LANG: "C.UTF-8",
