@@ -169,15 +169,18 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         ],
       })),
 
-    appendToolInput: (key, partialJson) =>
+    appendToolInput: (key, partialJson, toolUseId) =>
       mutateLastAssistant(key, (last) => {
-        if (last.toolCalls.length === 0) return last;
+        // Direct store callers can still append to the last call. A socket
+        // delta always names its target and cannot fall back to another call.
+        const index =
+          toolUseId === undefined
+            ? last.toolCalls.length - 1
+            : last.toolCalls.findLastIndex((t) => t.id === toolUseId && t.status === "streaming");
+        if (index < 0) return last;
         const tools = [...last.toolCalls];
-        const lastTool = tools[tools.length - 1];
-        tools[tools.length - 1] = {
-          ...lastTool,
-          inputJson: lastTool.inputJson + partialJson,
-        };
+        const tool = tools[index]!;
+        tools[index] = { ...tool, inputJson: tool.inputJson + partialJson };
         return { ...last, toolCalls: tools };
       }),
 

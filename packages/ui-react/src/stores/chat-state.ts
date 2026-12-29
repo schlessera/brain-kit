@@ -780,7 +780,7 @@ export interface ChatState {
     reason?: string,
   ) => void;
   startToolCall: (key: ChatKey, toolUseId: string, toolName: string) => void;
-  appendToolInput: (key: ChatKey, partialJson: string) => void;
+  appendToolInput: (key: ChatKey, partialJson: string, toolUseId?: string) => void;
   completeToolCall: (
     key: ChatKey,
     toolUseId: string,

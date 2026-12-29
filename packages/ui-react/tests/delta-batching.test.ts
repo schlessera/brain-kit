@@ -157,15 +157,15 @@ describe("writes that change nothing", () => {
     delta("Ithaca");
     const start = (toolUseId: string) =>
       handleServerMessage({ type: "tool_use_start", toolUseId, toolName: "Read" } as ServerMessage);
-    const input = (partialJson: string) =>
-      handleServerMessage({ type: "tool_input_delta", partialJson } as ServerMessage);
+    const input = (toolUseId: string, partialJson: string) =>
+      handleServerMessage({ type: "tool_input_delta", toolUseId, partialJson });
     const message = () => activeChat(useChatStore.getState()).messages[0]!;
     start("a");
     const chunks = Array.from({ length: 50 }, (_, i) => String(i));
-    expect(notifications(() => chunks.forEach(input))).toBe(0);
+    expect(notifications(() => chunks.forEach((s) => input("a", s)))).toBe(0);
     expect(notifications(paint)).toBe(1);
     expect(message().toolCalls[0]!.inputJson).toBe(chunks.join(""));
-    input("!");
+    input("a", "!");
     handleServerMessage({
       type: "tool_use_complete",
       toolUseId: "a",
@@ -175,7 +175,7 @@ describe("writes that change nothing", () => {
     expect(message().toolCalls[0]!.inputJson).toBe(chunks.join("") + "!");
     delta("Home");
     start("b");
-    input("[]");
+    input("b", "[]");
     flushChatDeltas();
     expect(message().toolCalls.map((t) => t.inputJson)).toEqual([chunks.join("") + "!", "[]"]);
     expect(message().parts).toEqual([
@@ -184,6 +184,47 @@ describe("writes that change nothing", () => {
       { kind: "text", text: "Home" },
       { kind: "tool", toolIndex: 1 },
     ]);
+  });
+
+  test("interleaved flat tools keep input in arrival order by id across boundaries", () => {
+    delta("Ithaca");
+    for (const toolUseId of ["a", "b"]) {
+      handleServerMessage({ type: "tool_use_start", toolUseId, toolName: "Read" });
+    }
+    const input = (toolUseId: string, partialJson: string) =>
+      handleServerMessage({ type: "tool_input_delta", toolUseId, partialJson });
+    const chunks = () =>
+      activeChat(useChatStore.getState()).messages[0]!.toolCalls.map((t) => t.inputJson);
+    const writes: string[][] = [];
+    const stop = useChatStore.subscribe(() => writes.push(chunks()));
+    try {
+      input("a", "Ith");
+      input("a", "aca");
+      input("b", "Tr");
+      input("a", "!");
+      input("absent", "lost");
+      input("b", "oy");
+      expect(writes).toEqual([]);
+      handleServerMessage({
+        type: "tool_use_complete",
+        toolUseId: "a",
+        toolName: "Read",
+        input: {},
+      });
+      expect(writes).toEqual([
+        ["Ithaca", ""],
+        ["Ithaca", "Tr"],
+        ["Ithaca!", "Tr"],
+        ["Ithaca!", "Troy"],
+        ["Ithaca!", "Troy"],
+      ]);
+      input("a", "late");
+      input("b", "!");
+      paint();
+      expect(chunks()).toEqual(["Ithaca!", "Troy!"]);
+    } finally {
+      stop();
+    }
   });
 
   function stampedDelta(text: string): void {

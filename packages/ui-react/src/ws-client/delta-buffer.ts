@@ -1,16 +1,18 @@
 import type { ChatKey } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
 
-type DeltaKind = "text" | "thinking" | "tool";
+type DeltaArgs =
+  | [kind: "text" | "thinking", text: string]
+  | [kind: "tool", text: string, toolUseId: string];
 
 export interface DeltaBuffer {
   /** Queue a delta for the next frame; consecutive same-kind deltas merge. */
-  enqueue(key: ChatKey, kind: DeltaKind, text: string): void;
+  enqueue(key: ChatKey, ...args: DeltaArgs): void;
   /** Apply every buffered delta, in arrival order, and clear the buffer. */
   flush(): void;
 }
 
-type PendingDelta = { kind: DeltaKind; text: string };
+type PendingDelta = { kind: DeltaArgs[0]; text: string; toolUseId?: string };
 
 /**
  * Text, thinking and tool-input deltas waiting to be applied, per buffer.
@@ -22,7 +24,7 @@ type PendingDelta = { kind: DeltaKind; text: string };
  * visually — the screen could not have shown the intermediate states anyway.
  *
  * Consecutive same-kind chunks merge, so a burst of text becomes ONE appendText
- * rather than one per token. Kind changes start a new chunk, which is what keeps
+ * rather than one per token. Kind or call changes start a new chunk, which keeps
  * interleaved thinking and text in their true chronological order.
  */
 export function createDeltaBuffer(chat: BrainUiServices["stores"]["chat"]): DeltaBuffer {
@@ -42,20 +44,23 @@ export function createDeltaBuffer(chat: BrainUiServices["stores"]["chat"]): Delt
     for (const [key, chunks] of batches) {
       for (const chunk of chunks) {
         if (chunk.kind === "text") state.appendText(key, chunk.text);
-        else if (chunk.kind === "tool") state.appendToolInput(key, chunk.text);
+        else if (chunk.kind === "tool") state.appendToolInput(key, chunk.text, chunk.toolUseId);
         else state.appendThinking(key, chunk.text);
       }
     }
   }
 
-  function enqueue(key: ChatKey, kind: DeltaKind, text: string): void {
+  function enqueue(key: ChatKey, ...[kind, text, toolUseId]: DeltaArgs): void {
+    // Two flat calls can stream at the same time. Never route an unscoped
+    // wire chunk to whichever call happened to start most recently.
+    if (kind === "tool" && typeof toolUseId !== "string") return;
     const chunks = pending.get(key);
     if (!chunks) {
-      pending.set(key, [{ kind, text }]);
+      pending.set(key, [{ kind, text, toolUseId }]);
     } else {
       const last = chunks[chunks.length - 1];
-      if (last.kind === kind) last.text += text;
-      else chunks.push({ kind, text });
+      if (last.kind === kind && last.toolUseId === toolUseId) last.text += text;
+      else chunks.push({ kind, text, toolUseId });
     }
     // Outside a browser (unit tests, SSR) there is no frame to wait for, so apply
     // straight away and keep the handler's behaviour synchronous.
