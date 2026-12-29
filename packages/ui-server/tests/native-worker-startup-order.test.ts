@@ -23,7 +23,9 @@ test("a first strict admission refreshes sealed inputs only after trusted scratc
     if (view === undefined || !views.includes(view))
       throw new Error(startup.UNMANAGED_TURN_STORAGE);
   });
-  let released = 0;
+  // Each acquisition has its own number, so a second release of one cannot stand for the other.
+  const gates: string[] = [];
+  let acquired = 0;
   const execution = {
     boundary: {
       governed() {
@@ -37,9 +39,11 @@ test("a first strict admission refreshes sealed inputs only after trusted scratc
     gate() {
       return {
         async acquire() {
+          const lease = ++acquired;
+          gates.push(`acquire ${lease}`);
           return {
             release() {
-              released++;
+              gates.push(`release ${lease}`);
             },
           };
         },
@@ -66,14 +70,18 @@ test("a first strict admission refreshes sealed inputs only after trusted scratc
         false,
         true,
       ]);
+      expect(gates, "REFRESH_RELEASES_THE_FIRST_GATE_BEFORE_THE_SECOND").toEqual([
+        "acquire 1",
+        "release 1",
+        "acquire 2",
+      ]);
       expect(hold.startupView).toBe(views[1]);
       expect(existsSync(join(hold.startupView!.root, ".brain/scratch"))).toBe(true);
       expect(existsSync(views[0]!.root), "REPLACED_ADMISSION_VIEW_RELEASE_IS_AWAITED").toBe(false);
     } finally {
       await hold.end();
     }
-    // Refresh releases the initial gate before acquiring the newer checkpoint.
-    expect(released).toBe(2);
+    expect(gates.slice(3), "THE_END_RELEASES_THE_SECOND_GATE_ONCE").toEqual(["release 2"]);
     expect(existsSync(views[1]!.root)).toBe(false);
   } finally {
     acquire.mockRestore();
