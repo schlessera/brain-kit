@@ -1078,15 +1078,6 @@ describe.skipIf(!executablePath)("the evidence outlives its events", () => {
     await page.locator("[data-connection-report]").waitFor({ state: "detached" });
     return text;
   };
-  /** More page events than the ring keeps. */
-  const flood = (page: Page, one: string, two: string) =>
-    page.evaluate(
-      ([one, two]) => {
-        for (let i = 0; i < 110; i++)
-          for (const type of [one!, two!]) window.dispatchEvent(new Event(type));
-      },
-      [one, two],
-    );
   const settings = async (page: Page) => {
     await openVoyage(page);
     await probe(page, (p) => p.settings());
@@ -1101,15 +1092,40 @@ describe.skipIf(!executablePath)("the evidence outlives its events", () => {
       await settings(page);
       // Held, not answered: neither a pong nor a message may prove the socket.
       fault.silent = true;
-      await probe(page, (p) => p.hide(true));
-      await probe(page, (p) => p.hide(false));
+      await page.evaluate(`window.__told = ${told}`);
+      // The silent socket is given up 5 s after the return. Every reading is taken in the page,
+      // so that no round trip to a loaded browser counts against it.
+      const { seen, report } = await page.evaluate(async () => {
+        const { __diagnostics, __told } = window as unknown as {
+          __diagnostics: Probe;
+          __told: () => Told;
+        };
+        const drawn = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+        const press = (name: string) =>
+          [...document.querySelectorAll<HTMLElement>('[data-connection-group] [role="button"]')]
+            .find((one) => (one.ariaLabel ?? one.textContent) === name)!
+            .click();
+        const read = async () => {
+          await drawn();
+          return __told();
+        };
+        __diagnostics.hide(true);
+        __diagnostics.hide(false);
+        const seen = [await read()];
+        press("Clear connection counts and events");
+        seen.push(await read());
+        press("Copy report");
+        await drawn();
+        const report = document.querySelector<HTMLTextAreaElement>(
+          "[data-connection-report] textarea",
+        )!.value;
+        // More page events than the ring keeps.
+        for (let i = 0; i < 110; i++)
+          for (const type of ["offline", "online"]) window.dispatchEvent(new Event(type));
+        seen.push(await read());
+        return { seen, report };
+      });
       const open = "Live connection open · not confirmed since this tab came back";
-      const seen: Told[] = [await page.evaluate(told)];
-      await clear(page);
-      seen.push(await page.evaluate(told));
-      const report = await reviewed(page);
-      await flood(page, "offline", "online");
-      seen.push(await page.evaluate(told));
       expect((await log(page)).events.filter((e) => e.type === "alive")).toEqual([]);
       expect((await log(page)).dropped).toBeGreaterThan(0);
       for (const [i, one] of seen.entries())
@@ -1132,7 +1148,15 @@ describe.skipIf(!executablePath)("the evidence outlives its events", () => {
           .filter({ hasText: "This device is offline" });
         await offline.waitFor();
         await clear(page);
-        await page.getByText("Counts reset").waitFor();
+        const cleared = await last(page);
+        const receipt = page.getByText("Counts reset");
+        await receipt.waitFor();
+        // The page goes on trying to reach the stopped host, and what that brings is
+        // counted from here: the receipt and the browser's word outlast it.
+        await probe(page, (p) => p.hide(true));
+        await probe(page, (p) => p.hide(false));
+        await event(page, "failed", cleared);
+        await receipt.waitFor();
         await offline.waitFor();
         expect(await reviewed(page)).toMatch(/browser network\s+says offline/);
         await page.evaluate(() => {

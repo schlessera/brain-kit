@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { flushSync } from "react-dom";
 import { commands, page, userEvent } from "vitest/browser";
 
 import { ConnectionGate } from "../../src/components/connectivity/connection-gate.js";
@@ -53,7 +54,7 @@ function diagnostics(answer: Status) {
   });
   const scene = mount({ root, style: "height: 780px", className: "bg-background" });
   scene.render(<DevicesAgentsTab active />);
-  return { root, asked, host: scene.host, unmount: scene.unmount };
+  return { root, asked, host: scene.host, render: scene.render, unmount: scene.unmount };
 }
 
 function expectNoOverflow(element: HTMLElement) {
@@ -362,6 +363,24 @@ test("Retry waits for the probe that runs, and Clear says it started over", asyn
   // Clearing the counts does not clear what is true now.
   expect(text(summaryOf(scene.host))).toBe("Disconnected · cause not known");
   await expect.element(button("Recent events (0)")).toHaveAttribute("aria-expanded", "false");
+  // The lost connection goes on trying. What it does next is counted, and the receipt stays.
+  log.closed({ code: 1006, opened: false });
+  await expect.element(button("Recent events (1)")).toBeVisible();
+  expect(totals()).toContain("0 disconnects · 1 failed attempt");
+  await expect.element(page.getByText("Counts reset")).toBeVisible();
+  // An attempt can fail before the press is even drawn.
+  const first = page.getByText("Counts reset").element();
+  flushSync(() => {
+    (button("Clear connection counts and events").element() as HTMLElement).click();
+    log.closed({ code: 1006, opened: false });
+  });
+  await expect.element(button("Recent events (1)")).toBeVisible();
+  await expect.element(page.getByText("Counts reset")).toBeVisible();
+  expect(first.isConnected, "a second press is announced again").toBe(false);
+  scene.render(<DevicesAgentsTab active={false} />);
+  scene.render(<DevicesAgentsTab active />);
+  await expect.element(button("Recent events (1)")).toBeVisible();
+  expect(text(scene.host), "gone with the visit it was given on").not.toContain("Counts reset");
 });
 
 for (const width of [320, 1280])

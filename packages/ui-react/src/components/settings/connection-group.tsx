@@ -73,7 +73,8 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
   const snapshot = useStore(log.store);
   const clock = useClock(active);
   const [expanded, setExpanded] = useState(false);
-  const [reset, setReset] = useState(false);
+  /** How often Clear was pressed on this visit. Its receipt answers the press, not the empty log. */
+  const [resets, setResets] = useState(0);
   const [report, setReport] = useState<ConnectionReport | null>(null);
   const line = useRef<HTMLParagraphElement>(null);
   const heading = useId();
@@ -89,7 +90,10 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
     });
     return () => cancelAnimationFrame(frame);
   }, [active, root, target]);
-  if (!active) return null;
+  if (!active) {
+    if (resets > 0) setResets(0);
+    return null;
+  }
 
   // An event newer than the last tick must not count as time running back.
   const last = snapshot.events.at(-1);
@@ -266,12 +270,12 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
           reach
           onClick={() => {
             log.clear();
-            setReset(true);
+            setResets((count) => count + 1);
           }}
         />
       </div>
-      {reset && !snapshot.events.length ? (
-        <InlineToast text="Counts reset" target="" effect="" undoLabel="" />
+      {resets > 0 ? (
+        <InlineToast key={resets} text="Counts reset" target="" effect="" undoLabel="" />
       ) : null}
       <BuildFooter host={host} />
       {report ? <ConnectionReportReview report={report} onClose={() => setReport(null)} /> : null}
