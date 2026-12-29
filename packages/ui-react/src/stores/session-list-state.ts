@@ -45,6 +45,9 @@ export function sessionPageReader(api: Pick<BrainApi, "sessions">, cancel?: Abor
   };
 }
 
+/** How long the host's answer about a chat speaks for the page's first connection. */
+const PROOF_MS = 10_000;
+
 /**
  * The root's session list (`GET /api/sessions`), read by every surface that
  * names a session: the Sessions drawer below 1280, the Sessions pane at
@@ -63,9 +66,16 @@ export function createSessionListStore(
   /** The chain in flight, and the one follow-up marked behind it. */
   let inFlight: Promise<void> | null = null;
   let followUp: Promise<void> | null = null;
+  /** The chain in flight proves its login. */
+  let proving = false;
+  /** The chats the last complete read named, when that read proved its login. */
+  let proof: { rows: Set<string>; at: number; current: () => boolean } | null = null;
   const store = createStore<SessionListState>((set) => {
     async function chain(guard: ReturnType<typeof verifiedSessions>) {
       const mine = ++latest;
+      const at = Date.now();
+      proof = null;
+      proving = !!guard;
       set({ loading: true });
       try {
         const page = sessionPageReader(guard ? { sessions: guard.read } : env.api);
@@ -82,6 +92,15 @@ export function createSessionListStore(
           cursor = next.retainedAfter;
         }
         if (mine !== latest || (guard && !guard.current())) return;
+        if (guard)
+          proof = {
+            rows: new Set([
+              ...data.sessions.map((row) => row.id),
+              ...[...retained.keys()].map((id) => `dialogue:${id}`),
+            ]),
+            at,
+            current: guard.current,
+          };
         const sessions = visible([
           ...data.sessions,
           ...[...retained.values()].map((h) => ({
@@ -141,8 +160,18 @@ export function createSessionListStore(
     };
   });
   return Object.assign(store, {
+    /**
+     * The chats the host just listed for the page's verified login, read or
+     * being read. Null when that read failed, is older than `PROOF_MS`, or
+     * proved no login: the caller then asks the host itself.
+     */
+    async proven(): Promise<Set<string> | null> {
+      if (proving && inFlight) await inFlight;
+      return proof?.current() && Date.now() - proof.at <= PROOF_MS ? proof.rows : null;
+    },
     reset() {
       ++latest;
+      proof = null;
       store.setState(store.getInitialState(), true);
     },
   });

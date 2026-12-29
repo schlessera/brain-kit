@@ -134,8 +134,9 @@ const photosPage = {
     root.stores.drafts.getState().fileLimits?.maxPhotoSetBytes !== undefined,
   /** The socket is open and its first frame has not arrived. */
   unsettled: () => {
-    const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
-    return wsStatus === "connected" && awaitingFirstFrame === true;
+    // Set only while a transport is open. The page counts as connected later,
+    // once the first frame has named a login it must wait for.
+    return root.stores.connection.getState().awaitingFirstFrame === true;
   },
   /** Nothing of the photos is waited for any more: they are ready, or left with their message. */
   photosReady: () => (photosOnScreen()?.send ?? "ready") === "ready",

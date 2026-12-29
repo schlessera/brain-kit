@@ -229,6 +229,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const detachDeletions = root.stores.deletions.attach({
     retainedKeys,
     readOwner,
+    listed: () => root.stores.sessions.proven(),
     purge(key, local, confirmed) {
       deltas.discard(key);
       const { chat, drafts } = root.stores;

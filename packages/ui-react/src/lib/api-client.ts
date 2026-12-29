@@ -1062,7 +1062,8 @@ export function createBrainApi(
         }>;
       }>(
         `/sessions?includeRetainedConversations=true${retainedAfter ? `&retainedAfter=${encodeURIComponent(retainedAfter)}` : ""}`,
-        { cache: "no-store", signal },
+        // Always revalidated: never stale, and an unchanged list costs a 304 (#6276).
+        { cache: "no-cache", signal },
       ),
 
     /** Whether a brain-relative path exists and what it is; for handoff references (#61). */

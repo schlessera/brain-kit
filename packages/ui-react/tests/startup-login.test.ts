@@ -1,6 +1,6 @@
 // What ends a verified login, and which refresh may use the list read at boot
 // (#6276). The real root, stores and lock run against a stub socket and fetch.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import type { LocalWork } from "../src/lib/local-work.js";
 import type { VpnStatus } from "../src/stores/connection-store.js";
@@ -100,6 +100,7 @@ beforeEach(() => {
   root = createBrainUiRoot({ storage: null });
 });
 afterEach(() => {
+  setSystemTime();
   root.dispose();
   for (const [name, before] of saved.reverse())
     if (before) Object.defineProperty(globalThis, name, before);
@@ -254,6 +255,51 @@ describe("chat deletion on a verified login", () => {
     last().open();
     return last();
   }
+
+  /** The boot list is read and shown, then the first socket names the login. */
+  async function firstCheck(between = () => {}) {
+    open();
+    await refresh();
+    reads = [];
+    between();
+    root.connection.connect();
+    last().open();
+    last().deliver(hello(LOGIN));
+    await until(
+      () => root.stores.connection.getState().wsStatus === "connected",
+      "the first connection",
+    );
+    await settled();
+  }
+  const settled = () =>
+    until(() => !root.stores.deletions.getState().validating.size, "every chat checked");
+
+  test("the list read at boot answers the first check, and only that one", async () => {
+    await firstCheck();
+    expect(reads, "NO_SECOND_READ").toEqual([]);
+    await refresh();
+    // A chat closed during the outage sent no frame, so only a new answer counts.
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    pages = async () => {
+      await held;
+      return { sessions: [{ id: "s1", title }], retainedConversations: [] };
+    };
+    const socket = await replacement();
+    socket.deliver(hello(LOGIN));
+    for (let i = 0; i < 5; i++) await task();
+    expect(
+      [...root.stores.deletions.getState().validating],
+      "A_LOST_CONNECTION_ASKS_AGAIN",
+    ).toEqual(["s1"]);
+    answer();
+    await settled();
+  });
+
+  test("a list read long before the first connection does not answer its check", async () => {
+    await firstCheck(() => setSystemTime(Date.now() + 10_001));
+    expect(reads.length, "AN_OLD_LIST_ASKS_AGAIN").toBe(1);
+  });
 
   test("a replacement socket is counted once and checks chats only once it names the login", async () => {
     await connected();
