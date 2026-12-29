@@ -34,7 +34,8 @@
     "website:build": "bun website/scripts/build.ts",
     "website:check": "bun website/scripts/build.ts --check",
     "website:preview": "bun website/scripts/preview.ts",
-    "website:shares": "bun website/scripts/build.ts --refresh-shares"
+    "website:shares": "bun website/scripts/build.ts --release-snapshot",
+    "website:shares:check": "bun website/scripts/check-shares.ts --release"
   },
   "devDependencies": {
     "@changesets/cli": "^2.31.0",

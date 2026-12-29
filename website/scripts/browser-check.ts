@@ -16,6 +16,20 @@ await mkdir(captures, { recursive: true });
 const diagnostics = resolve(website, "test-results");
 await rm(diagnostics, { recursive: true, force: true });
 await mkdir(diagnostics, { recursive: true });
+// Local checks first verify the release snapshot unchanged. Only the
+// disposable browser server may add exports for newly introduced keys.
+// Pages always runs against exactly what was built, with no supplement.
+const supplement =
+  process.argv.includes("--local") &&
+  (await Bun.file(resolve(directory, "assets/shares/index.json")).json()).recipeHash !==
+    manifest.exportRecipeHash;
+if (supplement) {
+  const child = Bun.spawn(
+    [process.execPath, resolve(import.meta.dir, "generate-shares.ts"), "--supplement"],
+    { stdout: "inherit", stderr: "inherit" },
+  );
+  if (await child.exited) throw new Error("Local demo export preparation failed");
+}
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -25,6 +39,12 @@ const server = Bun.serve({
     const path = decodeURIComponent(url.pathname.slice(manifest.base.length));
     const target = resolve(directory, !path || path.endsWith("/") ? `${path}index.html` : path);
     if (!target.startsWith(directory + sep)) return new Response("Not found", { status: 404 });
+    if (supplement && /^assets\/shares\/(index\.json|[a-f0-9]{64}\.(png|pdf))$/.test(path)) {
+      const fixture = Bun.file(
+        resolve(website, ".astro/check-shares", path.slice("assets/shares/".length)),
+      );
+      if (await fixture.exists()) return new Response(fixture);
+    }
     const index = Bun.file(resolve(target, "index.html"));
     if (await index.exists()) return new Response(index);
     const file = Bun.file(target);

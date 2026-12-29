@@ -222,6 +222,7 @@ if (!process.argv.includes("--static")) {
     [
       "bun",
       resolve(import.meta.dir, "browser-check.ts"),
+      ...(globalThis.process.argv.includes("--local") ? ["--local"] : []),
       ...(globalThis.process.argv.includes("--no-capture") ? ["--no-capture"] : []),
     ],
     { stdout: "inherit", stderr: "inherit" },

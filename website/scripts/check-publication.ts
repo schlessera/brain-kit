@@ -21,10 +21,19 @@ const shares = {
   recipeHash: built.exportRecipeHash,
   brainKit: built.brainKit,
 };
-const previews = await Bun.file(
+const previewSnapshot = await Bun.file(
   resolve(import.meta.dir, "../dist/assets/previews/provenance.json"),
 ).json();
-async function check(manifest = clean, source = snapshot, exports = shares, failure?: string) {
+// This guard test builds a synthetic matching pair. Ordinary builds also
+// exercise it when the historical previews predate the workspace.
+const previews = { ...previewSnapshot, ...shares };
+async function check(
+  manifest = clean,
+  source = snapshot,
+  exports = shares,
+  failure?: string,
+  fallback = previews,
+) {
   await Bun.write(resolve(root, snapshotName), JSON.stringify(source));
   await Bun.write(resolve(root, "website/dist/build-manifest.json"), JSON.stringify(manifest));
   await Bun.write(
@@ -33,7 +42,7 @@ async function check(manifest = clean, source = snapshot, exports = shares, fail
   );
   await Bun.write(
     resolve(root, "website/dist/assets/previews/provenance.json"),
-    JSON.stringify(previews),
+    JSON.stringify(fallback),
   );
   const child = Bun.spawn(["bun", resolve(import.meta.dir, "verify-publication.ts"), root], {
     env: {
@@ -69,6 +78,10 @@ try {
   );
   await check({ ...clean, base: "/" }, snapshot, shares, "Wrong Pages base");
   await check(clean, snapshot, { ...shares, recipeHash: "stale" }, "Exports were not regenerated");
+  await check(clean, snapshot, shares, "Fallback screenshots were not regenerated", {
+    ...previews,
+    recipeHash: "stale",
+  });
   await check(
     clean,
     snapshot,

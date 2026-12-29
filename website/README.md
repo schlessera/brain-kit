@@ -105,20 +105,38 @@ dependencies belong to this private build project, outside the published
 workspaces. Fonts are self-hosted, checked against the existing capture font
 lock, and accompanied by their license notices.
 
-UI source improvements are incorporated on rebuild. Changes to fictional data
-or API behavior still need corresponding demo updates. Relevant UI, contract,
-renderer, font or fixture changes invalidate the prepared export recipe. To
-refresh it locally, with Chrome installed:
+### Demo export snapshots
+
+Ordinary builds validate the committed release snapshot against its own
+catalogue and receipts. The two recipe hashes must agree. Each key and format
+must map to the right file with the recorded size, signature and digest. New
+snapshots also record a digest of the complete catalogue. The live workspace
+has separate checks for the corpus, links, metadata, graph and search.
+
+A changed workspace can produce new export keys (for example, when a diagram
+changes). For local `website:check` only, the real renderer prepares missing
+keys in a disposable browser fixture. Exact matches still use the checked
+snapshot. This leaves both the release files and built artifact untouched.
+A local preview may lack newer exports until the next refresh.
+
+After versioning and refreshing the lockfile, release preparation runs
 
 ```sh
 bun run website:shares
-bun run website:check
+bun run website:shares:check
 ```
 
-Review and commit the regenerated assets with the change. Regular builds verify
-recipe freshness, artifact signatures, hashes and content-to-artifact mappings;
-ordinary local builds do not silently regenerate PDFs. The automated
-publication workflow explicitly regenerates them before its browser checks.
+The first command builds the workspace, generates the complete PNG/PDF set
+in the pinned network-disabled Playwright image, validates it and replaces
+`public/assets/shares/`. Review and stage those outputs and receipts with
+the version changes. The second command rechecks the recipe against the
+candidate sources and lockfile, verifies the pinned image and checks coverage
+of current featured files. The publisher repeats it before contacting the
+registry. A changed input requires another refresh and review.
+
+Pages always regenerates exports **and** fallback screenshots from the actual
+assembled website and product inputs. Its fresh check and browser proof use
+that artifact directly. The historical snapshot cannot satisfy publication.
 
 The preview serves the build at `http://127.0.0.1:46401/brain-kit/`. `PORT` can
 override the port. It stays running until stopped. Browser verification uses

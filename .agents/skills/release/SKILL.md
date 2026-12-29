@@ -23,7 +23,7 @@ squashed or cherry-picked bytes do not preserve that ancestry; the website
 requires its selected release commit to be an ancestor of main.
 
 The full sequence: changeset → `bun run version` → **read the version it
-produced** → `bun run build && bun run typecheck && bun run test` →
+produced** → refresh and review the demo exports → `bun run build && bun run typecheck && bun run test` →
 commit `chore: version packages to X.Y.Z` → push → `bun run release`. The
 sections below are each step's checks;
 [Before you version](#before-you-version) adds the complete `check:pr --all`
@@ -129,6 +129,26 @@ When raising the CLI floor, update fake CLI defaults and first-compatible and
 below-floor assertions. Run the focused brain-client and host-version-requirements
 tests before relying on broader release proof; keep explicit higher host floors
 and historical rejection cases distinct.
+
+After the required lockfile refresh and any dependency corrections, regenerate
+the [demo export snapshot](../../../website/README.md#demo-export-snapshots).
+Use Docker with the repository's pinned Playwright image. Stop preparation
+if rendering, validation or the subsequent build fails.
+
+```sh
+npm ci --prefix website --no-audit --no-fund
+bun run website:shares
+bun run website:shares:check
+```
+
+Review all PNG/PDF changes and their catalogue and provenance. Stage the
+entire `website/public/assets/shares/` directory with the version changes.
+Run `bun run website:shares:check` again on the final candidate. A changed
+source or lockfile invalidates the earlier check. Refresh and review again
+before continuing. The publisher repeats strict verification before querying
+the registry, including on resume. Ordinary website checks verify the
+recorded snapshot independently of current demo changes. Pages regenerates
+and verifies fresh exports for its own assembled inputs.
 
 Stage the generated changes with `git add -A` before the post-version checks.
 Documentation gates enumerate tracked files with `git ls-files`; until the

@@ -770,6 +770,18 @@ describe("publication is independent of the experiment tier", () => {
   });
 });
 
+test("release rechecks the demo snapshot after the pin check and before registry access", () => {
+  const publish = readFileSync(join(ROOT, "scripts/publish.ts"), "utf8");
+  const main = publish.slice(publish.indexOf("async function main()"));
+  const check = main.indexOf('"website/scripts/check-shares.ts", "--release"');
+  expect(check, "STRICT_DEMO_SNAPSHOT_PREFLIGHT").toBeGreaterThan(
+    main.indexOf("await assertPublishPins(root)"),
+  );
+  const refusal = main.search(/if \(await snapshot\.exited\)\s+throw/);
+  expect(refusal).toBeGreaterThan(check);
+  expect(refusal).toBeLessThan(main.indexOf("planRelease("));
+});
+
 // `changeset tag` runs after every package is live. The publisher used to look
 // for a standalone `bunx` only then, so a missing one left a published,
 // untagged release (#5247). The tag tooling now runs through the executing Bun

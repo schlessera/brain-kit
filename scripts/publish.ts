@@ -218,7 +218,17 @@ async function main(): Promise<void> {
   // identical check on every PR.
   await assertPublishPins(root);
 
-  // Third pre-flight: ask the registry what is already out. A first release of
+  // Recompute after the release install and build, including on resume.
+  // Never rely on the candidate's earlier refresh when the lock may have moved.
+  const snapshot = Bun.spawn([process.execPath, "website/scripts/check-shares.ts", "--release"], {
+    cwd: root,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (await snapshot.exited)
+    throw new Error("Release refused: refresh and review the demo exports");
+
+  // Ask the registry what is already out. A first release of
   // a version skips nothing; a resumed one skips exactly the packages the
   // previous run got out.
   console.log("Checking which versions are already on the registry...");
