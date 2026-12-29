@@ -115,7 +115,8 @@ function operation() {
   const attempt = ++operations;
   const stops = mode === "stop" || (mode === "mixed" && attempt > 1);
   const cause = attempt === 1 ? ("budget" as const) : ("safety_changed" as const);
-  let firstChunk = false,
+  let streaming = false,
+    chunks = 0,
     spent = false;
   return {
     async admit() {
@@ -123,7 +124,8 @@ function operation() {
     },
     prepare: () => ({ ok: true }),
     charge(count: number) {
-      if (!stops || !firstChunk || count === 0) return { ok: true };
+      if (!stops || !streaming || count === 0) return { ok: true };
+      if (chunks++ === 0) return { ok: true };
       spent = true;
       outcome ??= "denied";
       return { ok: false, reason: cause };
@@ -153,7 +155,7 @@ function operation() {
       outcome ??= value;
     },
     mark(name: string) {
-      if (name === "firstChunkMs") firstChunk = true;
+      if (name === "firstChunkMs") streaming = true;
     },
     observeUsage() {},
   };
