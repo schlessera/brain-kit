@@ -679,7 +679,10 @@ async function readBrainBridgeInventory(
     const names = result.enabled.flatMap((module: { tools: string[]; state?: unknown }) =>
       module.state === "dormant" ? [] : module.tools,
     );
-    return names.length > 0 ? moduleToolInventory(names, result.definitions) : "core-only";
+    const otherServers = result.otherServers === true ? { otherServers: true as const } : undefined;
+    const inventory = names.length > 0 ? moduleToolInventory(names, result.definitions) : undefined;
+    if (inventory === undefined) return otherServers ?? "core-only";
+    return typeof inventory === "object" ? { ...inventory, ...otherServers } : inventory;
   } catch (error) {
     // A launch refused for private state is the turn's typed refusal, never a stdio fallback (#4973 r4 F48).
     if (privateStateRefusalOf(error)) throw error;

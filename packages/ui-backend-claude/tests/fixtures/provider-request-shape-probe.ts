@@ -43,7 +43,7 @@ const scratch = process.argv[2]!;
 
 type ToolStep = { name: string; input: object };
 
-function createScenarioTransport(capture: HistoryCapture, mcpReady?: string) {
+function createScenarioTransport(capture: HistoryCapture, mcpReady?: string, harborListed?: string) {
   let turnIndex = 0;
   let queue: ToolStep[] = [];
   const model = Bun.serve({
@@ -59,6 +59,9 @@ function createScenarioTransport(capture: HistoryCapture, mcpReady?: string) {
         capture.qualification ??= {};
         capture.qualification.firstRequestBeforeMcpRelease ??= !existsSync(mcpReady);
         writeFileSync(mcpReady, "Odysseus permits MCP startup.");
+        // #4415: answer only once the late server's tools are listed, so the
+        // next request is built with them known.
+        while (harborListed && !existsSync(harborListed)) await Bun.sleep(10);
       }
       const step = main ? queue.shift() : undefined;
       if (step?.name === "CronDelete") {
@@ -179,7 +182,11 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
   );
   const marker = join(brain, "legacy-metadata"),
     counter = join(brain, "mcp-start-count");
-  const mcpReady = scenario === "discovery" ? join(brain, "mcp-ready") : undefined;
+  // #4415: a second project MCP server that is ready only after each turn's
+  // first request, with the session's verdict or forced past it (the control).
+  const harbor = scenario.startsWith("late-server");
+  const mcpReady = scenario === "discovery" || harbor ? join(brain, "mcp-ready") : undefined,
+    harborListed = harbor ? join(brain, "harbor-listed") : undefined;
   if (scenario.startsWith("legacy")) writeFileSync(marker, "Odysseus keeps the old roster.");
   mkdirSync(join(brain, ".claude"), { recursive: true });
   writeFileSync(
@@ -202,6 +209,14 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
               ...(mcpReady ? [mcpReady, counter] : []),
             ],
           },
+          ...(harbor
+            ? {
+                harbor: {
+                  command: process.execPath,
+                  args: [resolve(import.meta.dir, "slow-mcp.ts"), mcpReady!, harborListed!],
+                },
+              }
+            : {}),
         },
       }),
     );
@@ -217,7 +232,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         : "module-tools";
   }
   const capture: HistoryCapture = { sessions: [], exchanges: [], appends: [], budgets: [], calls: [] };
-  const transport = createScenarioTransport(capture, mcpReady);
+  const transport = createScenarioTransport(capture, mcpReady, harborListed);
   try {
     let sessionId: string | undefined;
     const legacy = scenario.startsWith("legacy") || scenario === "builtins";
@@ -244,6 +259,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
       if (mcpReady) {
         rmSync(mcpReady, { force: true });
         rmSync(counter, { force: true });
+        if (harborListed) rmSync(harborListed, { force: true });
       }
       const nextQueue: ToolStep[] =
         scenario === "discovery" && turnIndex === 0
@@ -251,6 +267,11 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
               { name: "ToolSearch", input: { query: "select:mcp__brain__brain_graph", max_results: 1 } },
               { name: "mcp__brain__brain_read", input: { path: "notes/raft.md" } },
             ]
+          : harbor
+            ? Array.from({ length: 3 }, () => ({
+                name: "Read",
+                input: { file_path: join(brain, "notes/raft.md") },
+              }))
           : scenario === "removed" && turnIndex === 0
             ? [{ name: "SendMessage", input: { to: "athena", message: "Odysseus checks Ithaca." } }]
             : scenario === "builtins" && turnIndex === 1
@@ -319,7 +340,8 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
             ? legacySdkTurn(brain, sessionId!, environment, transport.relay.socketPath, controller)
             : createClaudeSdkTurn({
                 // A resume lists what the session was created with, not this turn's inventory.
-                brainBridgeInventory: (turnIndex === 0 && moduleInventory) || "core-only",
+                brainBridgeInventory: (turnIndex === 0 && moduleInventory) ||
+                  (scenario === "late-server" ? { otherServers: true } : "core-only"),
                 backend: { brainPath: brain },
                 req: {
                   prompt: `Odysseus checks Ithaca step ${turnIndex}.`,
@@ -867,6 +889,8 @@ const STANDARD_SCENARIOS = [
   "fast-thirdparty",
   "module-bridge",
   "module-stdio",
+  "late-server",
+  "late-server-search-on",
 ] as const;
 
 const DIRECT_FAST_SCENARIOS = [

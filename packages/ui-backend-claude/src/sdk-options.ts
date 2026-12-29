@@ -967,15 +967,16 @@ function assembleClaudeSdkTurn(
       : []),
   ];
   const inventory = options.brainBridgeInventory;
-  const moduleTools = typeof inventory === "object" ? inventory.moduleTools : undefined;
+  const bridged = typeof inventory === "object" ? inventory : undefined,
+    moduleTools = bridged?.moduleTools;
   const bridgeEligible =
     hosted &&
-    (inventory === "core-only" || moduleTools !== undefined) &&
+    (inventory === "core-only" || bridged !== undefined) &&
     turnTempLimits.allowanceBytes >= 8192;
   if (hosted && req.sessionId === undefined && !bridgeEligible) {
     // The original stdio server stays; this owner diagnostic never enters model inputs.
     const reason =
-      inventory === "core-only" || moduleTools
+      inventory === "core-only" || bridged
         ? "temp_allowance"
         : inventory === "module-tools"
           ? "module_tools"
@@ -1004,7 +1005,10 @@ function assembleClaudeSdkTurn(
         [...mandatory, ...(hosted ? HOST_UNUSED_BUILTINS : [])],
         mandatory,
         undefined,
-        bridgeEligible ? bridgedToolSearch(options.hostInference, inheritedEnv) : "false",
+        // Another project MCP server's late tools break the discovery rule (#4415).
+        bridgeEligible && !bridged?.otherServers
+          ? bridgedToolSearch(options.hostInference, inheritedEnv)
+          : "false",
         bridgeEligible ? 1 : undefined,
         hosted,
         bridgeEligible ? moduleTools : undefined,

@@ -67,6 +67,12 @@ call to a tool whose module is gone returns an error for that call alone.
 
 Only new first-party-origin relayed hosted sessions pin `ENABLE_TOOL_SEARCH`
 to `true`, in both environment and flag settings. Other routes pin it off.
+A brain whose project can start another MCP server keeps the bridge and pins it
+off too (0.47.0, #4415): another `.mcp.json` entry its settings leave on, or a
+plugin they enable. Such a server can become ready after the first request, and
+with search on the runtime then adds its always-loaded tools without a search
+and moves every loaded one on each later turn. With search off its tools join
+once, when it becomes ready, and stay in place.
 The effective-setting gate checks the runtime's selected value before releasing
 a prompt. Existing sessions retain their original stdio roster and tool-search
 selection; an internal retained bridge-version marker keeps resumes on the same

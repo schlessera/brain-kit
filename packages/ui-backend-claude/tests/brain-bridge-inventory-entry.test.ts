@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import {
   canonicalBrainEntry,
   NOT_CANONICAL,
-  projectDisablesBrain,
+  projectDisables,
+  startsOtherServers,
 } from "../src/brain-bridge-inventory-entry.js";
 
 const ENTRY = Bun.resolveSync("../src/brain-bridge-inventory-entry", import.meta.dir);
@@ -32,14 +33,34 @@ test("only the template's exact brain stdio entry is canonical", () => {
 
 // #4325 F13: the runtime would not start a project server its settings turn off.
 test("project settings that turn the brain server off are recognised", () => {
-  expect(projectDisablesBrain([undefined, { enableAllProjectMcpServers: true }])).toBe(false);
-  expect(projectDisablesBrain([{ enabledMcpjsonServers: ["brain"] }])).toBe(false);
+  expect(projectDisables("brain", [undefined, { enableAllProjectMcpServers: true }])).toBe(false);
+  expect(projectDisables("brain", [{ enabledMcpjsonServers: ["brain"] }])).toBe(false);
   for (const settings of [
     { disabledMcpjsonServers: ["brain"] },
     { enableAllProjectMcpServers: false },
     { enabledMcpjsonServers: ["ithaca"] },
   ])
-    expect(projectDisablesBrain([settings]), `DISABLED ${JSON.stringify(settings)}`).toBe(true);
+    expect(projectDisables("brain", [settings]), `DISABLED ${JSON.stringify(settings)}`).toBe(true);
+});
+
+// #4415: any other server the runtime can start may list tools after the first request.
+test("another project server the settings leave on, or an enabled plugin, is recognised", () => {
+  const servers = { brain: CANONICAL, harbor: { command: "harbor" } };
+  for (const settings of [
+    [],
+    [{ enabledMcpjsonServers: ["brain", "harbor"] }],
+    [{ disabledMcpjsonServers: ["brain"] }],
+  ])
+    expect(startsOtherServers(servers, settings), `STARTS ${JSON.stringify(settings)}`).toBe(true);
+  for (const settings of [
+    [undefined, { disabledMcpjsonServers: ["harbor"] }],
+    [{ enabledMcpjsonServers: ["brain"] }],
+  ])
+    expect(startsOtherServers(servers, settings), `OFF ${JSON.stringify(settings)}`).toBe(false);
+  const alone = { brain: CANONICAL };
+  expect(startsOtherServers(alone, [undefined, {}])).toBe(false);
+  expect(startsOtherServers(alone, [{ enabledPlugins: { "loom@ithaca": false } }])).toBe(false);
+  expect(startsOtherServers(alone, [{ enabledPlugins: { "loom@ithaca": true } }])).toBe(true);
 });
 
 // Runs the real entry the sandbox runs, from a fictional brain root.
@@ -56,6 +77,7 @@ function brain(
   writeFileSync(
     join(root, "node_modules/.bin/brain"),
     `require("node:fs").writeFileSync("listed", process.argv.slice(2).join(" "));
+require("node:fs").writeFileSync("search", String(process.env.ENABLE_TOOL_SEARCH));
 console.log(JSON.stringify({ enabled: [{ key: "voyage", name: "voyage", tools: [] }], available: [] }));`,
   );
   if (options.version !== null) {
@@ -138,3 +160,28 @@ for (const index of ["rollback", "wal-live"] as const)
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+test("a brain beside another project server reports it, and is listed with tool search off (#4415)", () => {
+  const root = brain(
+    JSON.stringify({ mcpServers: { brain: CANONICAL, harbor: { command: "harbor" } } }),
+  );
+  try {
+    const env = { ...process.env, ENABLE_TOOL_SEARCH: "true" };
+    const result = Bun.spawnSync([process.execPath, ENTRY, VERSION], {
+      cwd: root,
+      env,
+      stderr: "pipe",
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString()), "OTHER_SERVER_REPORTED").toEqual({
+      enabled: [{ key: "voyage", name: "voyage", tools: [] }],
+      available: [],
+      otherServers: true,
+    });
+    expect(readFileSync(join(root, "search"), "utf8"), "LISTED_UNDER_THE_RETAINED_SETTING").toBe(
+      "false",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

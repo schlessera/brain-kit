@@ -1,3 +1,4 @@
+import type { BrainBridgeInventory } from "../src/brain-module-tools.js";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
@@ -146,7 +147,7 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
     relay = true,
     inherited?: string,
     hosted = true,
-    inventory: "core-only" | "module-tools" | "unavailable" = "core-only",
+    inventory: BrainBridgeInventory = "core-only",
     diagnosticsThrow = false,
   ) =>
     createClaudeSdkTurn({
@@ -242,6 +243,25 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
       } finally {
         await fallback.finishWorker();
       }
+    }
+    // #4415: a second project server keeps the bridge but never search, for the session's life.
+    const crowded = (id?: string, inventory: BrainBridgeInventory = { otherServers: true }) =>
+      assemble("https://api.anthropic.com", id, true, undefined, true, inventory);
+    const beside = crowded();
+    await beside.finishWorker();
+    const besideResume = crowded(beside.options.sessionId!, "core-only"),
+      searching = crowded(enabledId);
+    try {
+      for (const turn of [beside, besideResume]) {
+        expect(turn.options.mcpServers!.brain?.type, "SECOND_SERVER_KEEPS_THE_BRIDGE").toBe("sdk");
+        expect(turn.options.env!.ENABLE_TOOL_SEARCH, "SECOND_SERVER_PINS_SEARCH_OFF").toBe("false");
+      }
+      expect(searching.options.env!.ENABLE_TOOL_SEARCH, "AN_EXISTING_SELECTION_STANDS").toBe(
+        "true",
+      );
+    } finally {
+      await besideResume.finishWorker();
+      await searching.finishWorker();
     }
     let observerFailure: ReturnType<typeof assemble> | undefined;
     expect(() => {

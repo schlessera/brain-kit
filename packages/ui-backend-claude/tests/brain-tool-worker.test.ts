@@ -1187,38 +1187,44 @@ const inventories: [string, unknown, BrainBridgeInventory][] = [
   ["not a list", { chart, helm }, "module-tools"],
 ];
 for (const [kind, definitions, verdict] of inventories)
-  test(`a module inventory ${kind} gives its own verdict`, async () => {
-    const f = fixture(),
-      child = worker(f.state);
-    const launch = spyOn(internal, "launchAgentWorkerAsync").mockImplementation(async () => {
-      child.stdout.end(
-        JSON.stringify({
-          enabled: [
-            { key: "sealed", name: "sealed", tools: ["sealed_route"], state: "dormant" },
-            {
-              key: "voyage",
-              name: "voyage",
-              tools: ["voyage_chart", "voyage_helm"],
-              state: "active",
-            },
-          ],
-          available: [],
-          definitions,
-        }),
-      );
-      child.exit.resolve(0);
-      return child.launched;
-    });
-    try {
-      expect(
-        await probeBrainBridgeInventory(f.input, f.signal),
-        "MODULE_INVENTORY_VERDICT",
-      ).toEqual(verdict);
-    } finally {
-      launch.mockRestore();
-      rmSync(f.root, { recursive: true, force: true });
-    }
-  });
+  test.each([false, true])(
+    `a module inventory ${kind} gives its own verdict (another server: %p)`,
+    async (otherServers) => {
+      const f = fixture(),
+        child = worker(f.state);
+      const launch = spyOn(internal, "launchAgentWorkerAsync").mockImplementation(async () => {
+        child.stdout.end(
+          JSON.stringify({
+            enabled: [
+              { key: "sealed", name: "sealed", tools: ["sealed_route"], state: "dormant" },
+              {
+                key: "voyage",
+                name: "voyage",
+                tools: ["voyage_chart", "voyage_helm"],
+                state: "active",
+              },
+            ],
+            available: [],
+            definitions,
+            ...(otherServers ? { otherServers } : {}),
+          }),
+        );
+        child.exit.resolve(0);
+        return child.launched;
+      });
+      try {
+        expect(
+          await probeBrainBridgeInventory(f.input, f.signal),
+          "MODULE_INVENTORY_VERDICT",
+        ).toEqual(
+          otherServers && typeof verdict === "object" ? { ...verdict, otherServers } : verdict,
+        );
+      } finally {
+        launch.mockRestore();
+        rmSync(f.root, { recursive: true, force: true });
+      }
+    },
+  );
 
 test("a module call has no forwarding time limit of its own, while a core read keeps the bound", async () => {
   const [remote, local] = InMemoryTransport.createLinkedPair();

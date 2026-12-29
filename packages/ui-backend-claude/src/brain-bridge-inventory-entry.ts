@@ -22,6 +22,9 @@
  * exit status through. When an active module declares MCP tools, the output
  * gains `definitions`: the rows the brain's own server would list for them
  * (#4381), or nothing when they cannot all be built.
+ * When the project can also start another MCP server, the output gains
+ * `otherServers: true` and the listing runs with tool search off, the setting
+ * the session then keeps (#4415).
  */
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
@@ -44,21 +47,39 @@ export function canonicalBrainEntry(entry: unknown): boolean {
   );
 }
 
-/** Whether project Claude settings turn the `brain` project server off (F13). */
-export function projectDisablesBrain(settings: readonly unknown[]): boolean {
+/** Whether project Claude settings turn one project server off (F13). */
+export function projectDisables(server: string, settings: readonly unknown[]): boolean {
   return settings.some((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const { disabledMcpjsonServers, enabledMcpjsonServers, enableAllProjectMcpServers } =
       value as Record<string, unknown>;
-    if (Array.isArray(disabledMcpjsonServers) && disabledMcpjsonServers.includes("brain"))
+    if (Array.isArray(disabledMcpjsonServers) && disabledMcpjsonServers.includes(server))
       return true;
     if (enableAllProjectMcpServers === false) return true;
     return (
       enableAllProjectMcpServers !== true &&
       Array.isArray(enabledMcpjsonServers) &&
-      !enabledMcpjsonServers.includes("brain")
+      !enabledMcpjsonServers.includes(server)
     );
   });
+}
+
+/**
+ * Whether the runtime can start an MCP server besides `brain`: another project
+ * entry its settings leave on, or a plugin they enable, which may bring one.
+ */
+export function startsOtherServers(servers: object, settings: readonly unknown[]): boolean {
+  return (
+    Object.keys(servers).some((name) => name !== "brain" && !projectDisables(name, settings)) ||
+    settings.some((value) => {
+      const plugins = (value as { enabledPlugins?: unknown } | null | undefined)?.enabledPlugins;
+      return (
+        Boolean(plugins) &&
+        typeof plugins === "object" &&
+        Object.values(plugins as object).some((enabled) => enabled !== false)
+      );
+    })
+  );
 }
 
 const readJson = (path: string): unknown => {
@@ -146,22 +167,32 @@ async function withModuleToolDefinitions(text: string): Promise<string> {
 
 if (import.meta.main) {
   const expectedVersion = process.argv[2];
-  const entry = (readJson(".mcp.json") as { mcpServers?: Record<string, unknown> } | undefined)
-    ?.mcpServers?.brain;
+  const servers =
+    (readJson(".mcp.json") as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ??
+    {};
   const settings = [readJson(".claude/settings.json"), readJson(".claude/settings.local.json")];
   if (
-    !canonicalBrainEntry(entry) ||
-    projectDisablesBrain(settings) ||
+    !canonicalBrainEntry(servers.brain) ||
+    projectDisables("brain", settings) ||
     !expectedVersion ||
     brainCoreVersion() !== expectedVersion ||
     !brainIndexReadable(process.cwd())
   )
     process.exit(NOT_CANONICAL);
+  const otherServers = startsOtherServers(servers, settings);
+  // Read here and by the listing below: the setting this session's brain runs under.
+  if (otherServers) process.env.ENABLE_TOOL_SEARCH = "false";
   const child = Bun.spawnSync(
     [process.execPath, "node_modules/.bin/brain", "module", "list", "--json"],
-    { stdin: "ignore", stdout: "pipe", stderr: "inherit" },
+    { stdin: "ignore", stdout: "pipe", stderr: "inherit", env: process.env },
   );
-  const listed = child.stdout.toString();
+  let listed = child.stdout.toString();
+  if (otherServers && child.exitCode === 0)
+    try {
+      listed = JSON.stringify({ ...JSON.parse(listed), otherServers });
+    } catch {
+      // The host refuses a listing it cannot parse.
+    }
   await Bun.write(
     Bun.stdout,
     child.exitCode === 0 ? await withModuleToolDefinitions(listed) : listed,

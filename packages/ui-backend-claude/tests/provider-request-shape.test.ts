@@ -300,6 +300,52 @@ test("#4381: a bridged session's first request carries the module definitions a 
     identical(body(a).tools, body(b).tools, "MODULE_TOOLS_SURVIVE_RESUME");
 });
 
+// #4415: a second project server's tools arrive after the first request.
+test("#4415: a brain with a second project MCP server keeps tool search off, which would add and move unsearched definitions", () => {
+  const harbor = (exchange: Exchange) =>
+    body(exchange).tools.flatMap((tool: any, index: number) =>
+      tool.name.startsWith("mcp__harbor__") ? [{ index, ...tool }] : [],
+    );
+  const safe = captures["late-server"]!,
+    unsafe = captures["late-server-search-on"]!;
+  for (const capture of [safe, unsafe]) {
+    expect(
+      capture.qualification!.firstRequestBeforeMcpRelease,
+      "FIRST_REQUEST_PRECEDES_SECOND_SERVER",
+    ).toBe(true);
+    expect(harbor(main(capture)[0]!)).toEqual([]);
+    for (const [a, b] of pairs(capture)) {
+      identical(system(a), system(b), "SECOND_SERVER_SYSTEM");
+      history(a, b);
+    }
+  }
+  // The control: with search on, a definition no search referenced is added,
+  // and it moves on every later turn as its server disconnects and returns.
+  const [first, second] = main(unsafe);
+  expect(discoveredToolNames(first!, second!), "NO_SEARCH_REFERENCED_IT").toEqual([]);
+  expect(harbor(second!), "SEARCH_ON_ADDS_AN_UNSEARCHED_DEFINITION").toMatchObject([
+    { name: "mcp__harbor__harbor_log", defer_loading: true },
+  ]);
+  const broken = (capture: typeof safe) =>
+    pairs(capture).flatMap(([a, b]) =>
+      bytes(body(a).tools) === bytes(body(b).tools) ? [] : [b.turn],
+    );
+  expect(broken(unsafe), "SEARCH_ON_BREAKS_EVERY_TURN").toEqual([0, 1, 1, 2, 2]);
+
+  expect(
+    (safe.budgets as any[]).map(({ env, settings }) => [env, settings]),
+    "SECOND_SERVER_SESSION_IS_NOT_SEARCH_ELIGIBLE",
+  ).toEqual(Array(3).fill(["false", "false"]));
+  const roster = body(main(safe)[0]!).tools.map((tool: any) => tool.name);
+  expect(roster).not.toContain("ToolSearch");
+  expect(
+    roster.filter((name: string) => name.startsWith("mcp__brain__")).length,
+    "THE_BRIDGE_STILL_LISTS_EVERY_BRAIN_READ",
+  ).toBe(6);
+  // What remains is the runtime's own late listing, once in the session.
+  expect(broken(safe), "SEARCH_OFF_TOOLS_ARE_STABLE_AFTER_ONE_LATE_LISTING").toEqual([0]);
+});
+
 // #4324 (ruling 2026-11-26): string content equals one text block with the
 // same text. Through the relay, every transition keeps the complete strict
 // prefix under that equivalence, and the raw wire differs only by the carrier.
