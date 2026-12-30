@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  fileDestructive,
   fileHarm,
   meetsMinPrecision,
+  pairDestructive,
   pairHarm,
   percentile,
   scoreJudge,
+  wrongToFail,
   type JudgeSample,
 } from "../measure/sync-judge-score";
 
@@ -113,6 +116,34 @@ describe("scoreJudge", () => {
   });
 });
 
+describe("ambiguous samples", () => {
+  test("change no quality number and are counted apart", () => {
+    const settled = [sample("1", "a", "a", 0.9, "a"), sample("2", "b", "a", 0.9, "a")];
+    const unsettled = [
+      { ...sample("3", "b", "a", 0.9, "a"), ambiguous: true },
+      { ...sample("4", "a", "a", 0.3, null), ambiguous: true },
+      { ...sample("5", "a", null, null, null), ambiguous: true },
+    ];
+    const options = { labels: LABELS, harmful: () => true, destructive: () => true };
+    const { ambiguous, ...score } = scoreJudge([...settled, ...unsettled], options);
+    const { ambiguous: none, ...alone } = scoreJudge(settled, options);
+    expect(score).toEqual(alone);
+    expect(ambiguous).toEqual({ samples: 3, answered: 2, accepted: 1 });
+    expect(none).toEqual({ samples: 0, answered: 0, accepted: 0 });
+  });
+});
+
+describe("wrongToFail", () => {
+  test("is the first count below the line, not one that only reaches it", () => {
+    // 72 of 80 is exactly 0.9 and passes; 71 of 80 does not.
+    expect(wrongToFail(80, 0.9)).toBe(9);
+    expect(wrongToFail(1, 0.9)).toBe(1);
+    expect(wrongToFail(80, 1)).toBe(1);
+    expect(wrongToFail(80, 0)).toBeNull();
+    expect(wrongToFail(0, 0.9)).toBe(0);
+  });
+});
+
 describe("percentile", () => {
   test("nearest rank", () => {
     expect(percentile([], 50)).toBeNull();
@@ -138,5 +169,20 @@ describe("harm", () => {
     expect(pairHarm("theirs-supersedes", "same-fact")).toBe(false);
     expect(pairHarm("distinct", "same-fact")).toBe(false);
     expect(pairHarm("same-fact", "ours-supersedes")).toBe(false);
+  });
+
+  test("a wrong file disposition is destructive either way", () => {
+    expect(fileDestructive("artifact", "track")).toBe(true);
+    expect(fileDestructive("track", "artifact")).toBe(true);
+    expect(fileDestructive("track", "track")).toBe(false);
+  });
+
+  test("a wrong supersede is destructive even when it is harmless; keeping both never is", () => {
+    expect(pairDestructive("theirs-supersedes", "same-fact")).toBe(true);
+    expect(pairDestructive("ours-supersedes", "theirs-supersedes")).toBe(true);
+    expect(pairDestructive("same-fact", "distinct")).toBe(true);
+    expect(pairDestructive("same-fact", "ours-supersedes")).toBe(false);
+    expect(pairDestructive("distinct", "ours-supersedes")).toBe(false);
+    expect(pairDestructive("distinct", "distinct")).toBe(false);
   });
 });

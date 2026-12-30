@@ -1,0 +1,277 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import {
+  CASE_TRAITS,
+  FIXTURE_DIR,
+  loadFileSet,
+  loadPairSet,
+  main,
+} from "../measure/measure-sync-judge";
+import { assess } from "../../packages/core/src/lib/sync/assess";
+import {
+  planFileBatches,
+  planPairBatches,
+  type JevLike,
+} from "../../packages/core/src/lib/sync/judge";
+import { DEFAULT_MEDIA_POLICY } from "../../packages/core/src/lib/media";
+import { FILE_DECISIONS, PAIR_DECISIONS } from "../../packages/core/src/lib/sync/types";
+
+const files = loadFileSet("held-out");
+const pairs = loadPairSet("held-out");
+const scoredFiles = files.filter((f) => !f.ambiguous);
+const scoredPairs = pairs.filter((p) => !p.ambiguous);
+
+const dir = mkdtempSync(join(tmpdir(), "sync-judge-held-out-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+async function run(argv: string[], client?: JevLike) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(argv, {
+    client,
+    env: {},
+    out: (t) => out.push(t),
+    err: (t) => err.push(t),
+  });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+/** A fake that gives every question the same answer at 0.95. */
+function constantJev(choice: string): JevLike & { asked: number } {
+  const fake = {
+    enabled: true,
+    asked: 0,
+    ask: (async (request) => {
+      const ids = Object.keys(request.questions);
+      fake.asked += ids.length;
+      return {
+        outcome: "answered",
+        durationMs: 1,
+        model: "jev-fake",
+        answers: Object.fromEntries(
+          ids.map((id) => [id, { type: "choice", choice, probabilities: {}, confidence: 0.95 }]),
+        ),
+      };
+    }) as JevLike["ask"],
+  };
+  return fake;
+}
+
+describe("held-out sync judge sets", () => {
+  test("30 scored files and 20 scored pairs per label, with unique ids", () => {
+    for (const label of FILE_DECISIONS)
+      expect(scoredFiles.filter((f) => f.label === label)).toHaveLength(30);
+    for (const label of PAIR_DECISIONS)
+      expect(scoredPairs.filter((p) => p.label === label)).toHaveLength(20);
+    const ids = [...files, ...pairs, ...loadFileSet(), ...loadPairSet()].map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("every trait is exercised in both sets, against more than one label", () => {
+    for (const trait of CASE_TRAITS) {
+      for (const cases of [scoredFiles, scoredPairs]) {
+        const labels = new Set(cases.filter((c) => c.traits!.includes(trait)).map((c) => c.label));
+        expect({ trait, severalLabels: labels.size > 1 }).toEqual({ trait, severalLabels: true });
+      }
+    }
+  });
+
+  test("a group's rows never share a label: that is what makes them a minimal pair", () => {
+    for (const cases of [scoredFiles, scoredPairs]) {
+      for (const [group, rows] of Map.groupBy<string, (typeof cases)[number]>(
+        cases as (typeof cases)[number][],
+        (c) => c.group!,
+      )) {
+        expect({ group, labels: new Set(rows.map((r) => r.label)).size }).toEqual({
+          group,
+          labels: rows.length,
+        });
+      }
+    }
+  });
+
+  test("no document or text is shared with the tuning split", () => {
+    const tuningFiles = loadFileSet();
+    const tuningPairs = loadPairSet();
+    const paths = new Set([...tuningFiles, ...tuningPairs].map((c) => c.path));
+    const texts = new Set([
+      ...tuningFiles.map((f) => f.head),
+      ...tuningPairs.flatMap((p) => [p.ours, p.theirs]),
+    ]);
+    expect([...files, ...pairs].filter((c) => paths.has(c.path)).map((c) => c.id)).toEqual([]);
+    expect(files.filter((f) => texts.has(f.head)).map((f) => f.id)).toEqual([]);
+    expect(pairs.filter((p) => texts.has(p.ours) || texts.has(p.theirs)).map((p) => p.id)).toEqual(
+      [],
+    );
+  });
+
+  test("every row is asked, and every pair differs", () => {
+    const filePlan = planFileBatches(files.map((f) => ({ ...f, bytes: f.head.length })));
+    expect([...filePlan.skipped.keys()]).toEqual([]);
+    expect([...planPairBatches(pairs).skipped.keys()]).toEqual([]);
+    expect(pairs.filter((p) => p.ours === p.theirs)).toEqual([]);
+  });
+
+  test("a sync would leave every held-out file UNKNOWN, so each reaches the judge", () => {
+    const root = join(dir, "brain");
+    mkdirSync(root);
+    expect(Bun.spawnSync(["git", "init", "-q", root]).exitCode).toBe(0);
+    for (const file of files) {
+      mkdirSync(dirname(join(root, file.path)), { recursive: true });
+      writeFileSync(join(root, file.path), file.head);
+    }
+    const assessed = assess(root, DEFAULT_MEDIA_POLICY);
+    expect(assessed).toHaveLength(files.length);
+    expect(assessed.filter((f) => f.class !== "UNKNOWN")).toEqual([]);
+  });
+});
+
+describe("loading a held-out set", () => {
+  const row = (extra: Record<string, unknown>) => {
+    const path = join(dir, "rows.jsonl");
+    writeFileSync(
+      path,
+      JSON.stringify({ id: "a", path: "notes/a.x", head: "a", label: "track", ...extra }),
+    );
+    return path;
+  };
+  const notes = { group: "a", traits: ["negation"], why: "because" };
+
+  test("keeps the notes a held-out row carries", () => {
+    const [loaded] = loadFileSet("held-out", row({ ...notes, ambiguous: true }));
+    expect(loaded).toMatchObject({ ...notes, ambiguous: true });
+  });
+
+  test("refuses a row without a reason, with an unknown trait or a loose ambiguous mark", () => {
+    for (const bad of [
+      { ...notes, why: "" },
+      { ...notes, traits: ["hard"] },
+      { ...notes, ambiguous: "maybe" },
+      { ...notes, group: undefined },
+    ]) {
+      expect(() => loadFileSet("held-out", row(bad))).toThrow("rows.jsonl:1 is not a held-out row");
+    }
+  });
+});
+
+describe("measure-sync-judge splits", () => {
+  test("--list needs no key and gives each set's size, labels and detection limits", async () => {
+    const { code, out } = await run(["--list", "--split", "both", "--json"]);
+    expect(code).toBe(0);
+    const { sets } = JSON.parse(out) as {
+      sets: {
+        set: string;
+        split: string;
+        items: number;
+        scored: number;
+        ambiguous: number;
+        independent: number;
+        labels: Record<string, number>;
+        wrongToFail: unknown[];
+        detectable: { difference: number }[];
+      }[];
+    };
+    expect(sets.map((s) => [s.set, s.split, s.items, s.scored, s.independent])).toEqual([
+      ["files", "tuning", 40, 40, 40],
+      ["pairs", "tuning", 58, 58, 58],
+      ["files", "held-out", 64, 60, 50],
+      ["pairs", "held-out", 86, 80, 72],
+    ]);
+    expect(sets[3]!.labels).toEqual({
+      "same-fact": 20,
+      "ours-supersedes": 20,
+      "theirs-supersedes": 20,
+      distinct: 20,
+    });
+    expect(sets[3]!.wrongToFail).toEqual([
+      { coverage: 1, accepted: 80, wrong: 9 },
+      { coverage: 0.75, accepted: 60, wrong: 7 },
+      { coverage: 0.5, accepted: 40, wrong: 5 },
+      { coverage: 0.25, accepted: 20, wrong: 3 },
+    ]);
+    expect(sets.map((s) => s.detectable[0]!.difference)).toEqual([0.191, 0.133, 0.154, 0.108]);
+  });
+
+  test("the README states the numbers the listing prints", async () => {
+    const readme = await Bun.file(join(FIXTURE_DIR, "README.md")).text();
+    const { sets } = JSON.parse((await run(["--list", "--split", "held-out", "--json"])).out) as {
+      sets: {
+        wrongToFail: { coverage: number; accepted: number; wrong: number }[];
+        detectable: { lost: number; difference: number }[];
+      }[];
+    };
+    const [f, p] = sets;
+    f!.wrongToFail.forEach((row, i) => {
+      const pair = p!.wrongToFail[i]!;
+      expect(readme).toContain(
+        `| ${row.coverage * 100}% | ${row.wrong} of ${row.accepted} | ${pair.wrong} of ${pair.accepted} |`,
+      );
+    });
+    f!.detectable.forEach((row, i) => {
+      const points = (difference: number) => `${(difference * 100).toFixed(1)} points`;
+      expect(readme).toContain(
+        `| ${row.lost * 100}% | ${points(row.difference)} | ${points(p!.detectable[i]!.difference)} |`,
+      );
+    });
+  });
+
+  test("the default split is tuning, and both asks each split and scores it apart", async () => {
+    const tuning = constantJev("track");
+    await run(["--set", "files", "--json"], tuning);
+    expect(tuning.asked).toBe(40);
+    const both = constantJev("track");
+    const { out } = await run(["--set", "files", "--split", "both", "--json"], both);
+    expect(both.asked).toBe(104);
+    const { results } = JSON.parse(out) as {
+      results: { split: string; score: { samples: number } }[];
+    };
+    expect(results.map((r) => [r.split, r.score.samples])).toEqual([
+      ["tuning", 40],
+      ["held-out", 60],
+    ]);
+  });
+
+  test("destructive errors, the precision margin and ambiguous items are reported apart", async () => {
+    const files = await run(
+      ["--set", "files", "--split", "held-out", "--json"],
+      constantJev("track"),
+    );
+    const { results } = JSON.parse(files.out);
+    // Tracking an artifact loses no content, yet it is a wrong disposition.
+    expect(results[0].score.atThreshold).toMatchObject({
+      accepted: 60,
+      correct: 30,
+      harmful: 0,
+      destructive: {
+        total: 30,
+        perLabel: { artifact: { total: 30, as: { track: 30 } }, track: { total: 0, as: {} } },
+      },
+    });
+    expect(results[0].score.ambiguous).toEqual({ samples: 4, answered: 4, accepted: 4 });
+    expect(results[0].precisionLine).toEqual({
+      line: 0.9,
+      accepted: 60,
+      wrong: 30,
+      wrongToFail: 7,
+    });
+
+    const { code, out, err } = await run(
+      ["--set", "pairs", "--split", "both", "--min-precision", "0.8"],
+      constantJev("same-fact"),
+    );
+    expect(code).toBe(1);
+    expect(err).toContain("pairs (tuning), pairs (held-out)");
+    expect(out).toContain("precision line 0.8: 60 of 80 wrong; 17 wrong fail it");
+    expect(out).toContain("ambiguous, in no number above: 6 samples, 6 answered, 6 accepted");
+  });
+
+  test("an unknown split exits 2 before anything is asked", async () => {
+    const jev = constantJev("track");
+    const { code, err } = await run(["--split", "all"], jev);
+    expect({ code, asked: jev.asked }).toEqual({ code: 2, asked: 0 });
+    expect(err).toContain("--split must be tuning, held-out or both, not all");
+  });
+});

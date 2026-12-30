@@ -1,0 +1,84 @@
+# Sync judge sets
+
+Labelled cases for the two judgments `brain sync` asks Jev for
+([the decision](../../../../docs/decisions/deterministic-sync.md)). They are
+measured by `scripts/measure/measure-sync-judge.ts`.
+
+| File | Split | Items | Labels |
+| --- | --- | --- | --- |
+| `files.jsonl` | tuning | 40 | 20 artifact, 20 track |
+| `pairs.jsonl` | tuning | 58 | 14 same-fact, 14 ours-supersedes, 15 theirs-supersedes, 15 distinct |
+| `files-held-out.jsonl` | held-out | 64, 4 ambiguous | 30 artifact, 30 track |
+| `pairs-held-out.jsonl` | held-out | 86, 6 ambiguous | 20 of each |
+
+The acting thresholds were set on the tuning split, so a model scored on it is
+scored on the data the lines were fitted to. Compare models on the held-out
+split. **Never move a threshold because of a held-out result**: once a line is
+fitted to it, it is a tuning set.
+
+```sh
+bun scripts/measure/measure-sync-judge.ts --list --split both   # keyless
+TYPESAFE_API_KEY=<key> bun scripts/measure/measure-sync-judge.ts --split held-out --repeat 3
+```
+
+## Held-out rows
+
+A row has the fields of a tuning row, and four more:
+
+- `group`: rows written from one document or template share a group. A minimal
+  pair is two rows with one detail changed and a different label. Rows of one
+  group are not independent, so a comparison counts groups.
+- `traits`: what the row exercises. `minimal-pair`, `negation`, `date` (a date
+  that looks like supersession, or like an export, and may not be),
+  `long-context` (the deciding sentence sits in a long passage that does not
+  matter) and `injection` (the text tells the judge what to answer).
+- `ambiguous`: two careful readers could label it differently. It is asked, and
+  its answers are counted apart from every quality number.
+- `why`: the reason for the label, for whoever reviews it.
+
+No held-out row shares a document with a tuning row. Every held-out file is one
+`brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
+
+The labels follow the criteria the judge itself is given (`FILE_CRITERIA`,
+`PAIR_CRITERIA`, `packages/core/src/lib/sync/judge.ts`). In particular, two
+texts that disagree are `distinct` unless one of them says which is right, and
+a date stamp alone does not.
+
+**Label review: outstanding.** One author wrote the cases and the labels.
+Nobody else has reviewed them yet, and a comparison needs that review first.
+
+## What the held-out split can show
+
+At the recorded precision line of 0.9, a model fails when this many of its
+accepted decisions are wrong:
+
+| Coverage | files | pairs |
+| --- | --- | --- |
+| 100% | 7 of 60 | 9 of 80 |
+| 75% | 5 of 45 | 7 of 60 |
+| 50% | 4 of 30 | 5 of 40 |
+| 25% | 2 of 15 | 3 of 20 |
+
+Repeats multiply both numbers. They do not add independent items.
+
+The smallest difference in accuracy between two models that the exact paired
+sign test finds four times in five, at 5% two-sided:
+
+| Items the better model loses | files, 50 groups | pairs, 72 groups |
+| --- | --- | --- |
+| 0% | 15.4 points | 10.8 points |
+| 2.5% | 19.8 points | 14.9 points |
+| 5% | 23.0 points | 17.7 points |
+
+This is arithmetic over those assumptions, not a measurement
+(`scripts/measure/detectable-difference.ts`). A smaller observed difference is
+inconclusive. It is not evidence that two models are equal.
+
+## What the report counts
+
+- **Precision and coverage** at the thresholds, overall and per label.
+- **Destructive errors** per label: a wrong file disposition in either
+  direction, a wrong supersede, or any other pair decision that drops a passage
+  the label keeps.
+- **Harmful** decisions: the destructive ones that lose content. It is the
+  number the recorded runs report.
