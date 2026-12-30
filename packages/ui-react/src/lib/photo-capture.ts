@@ -12,8 +12,9 @@ import type { PhotoSetApi } from "./photo-set-api.js";
  *
  * A photo is accepted when the camera gives it, and only then has a number.
  * From there on it is on the host, on its way, or named as failed: nothing
- * drops it but the owner. Its full-size picture is held here until the host
- * confirmed it, and no longer.
+ * drops it but the owner. The upload needs the full-size picture until the
+ * host confirms it. The preview needs its local address until the thumbnail
+ * has been drawn (#6834).
  *
  * Capture mode imports this module on demand. Nothing in the initial bundle may.
  */
@@ -120,11 +121,11 @@ export interface PhotoCapture {
   subscribe(changed: () => void): () => void;
   /** Opens the capture screen and asks for the camera. */
   open(): void;
-  /** Finish, X, back and Escape alike: the camera stops and the photos stay. */
-  close(): void;
+  /** Finish, X, back and Escape keep the preview in the composer. Navigation unmounts it. */
+  close(reason?: "leave"): void;
   startCamera(): void;
   /** The page is left, or the account is locked: the camera stops, and only the owner starts it again. */
-  stopCamera(): void;
+  stopCamera(reason?: "leave"): void;
   setTorch(on: boolean): void;
   show(video: HTMLVideoElement | null): void;
   /** One press. False when it takes no photo. */
@@ -177,6 +178,8 @@ interface Photo {
   /** Kept when the photo is stored: the contact sheets are drawn from it, without a download. */
   copy?: Blob;
   thumb?: string;
+  /** The page still shows this photo from its local URL until its thumbnail is ready. */
+  awaitingThumb?: boolean;
   /** Refusals that may pass, since it was last asked for. */
   refusals: number;
   /** An upload of it had no answer from the host, which may have stored it. A refusal since then settles that. */
@@ -427,6 +430,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       ...stored(next++),
       key: crypto.randomUUID(),
       step: "processing",
+      awaitingThumb: true,
       takenAt,
     };
     photos.push(photo);
@@ -440,7 +444,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     } catch {
       /* Named below. */
     }
-    if (ended.signal.aborted) return;
+    if (ended.signal.aborted || discarded) return;
     if (!reduced || photo.deleted) {
       drop(photo);
       if (!photo.deleted) spoiled.push({ number: photo.number, at: now() });
@@ -452,14 +456,24 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       photo.copy = reduced.copy;
       photo.url = URL.createObjectURL(blob);
       photo.step = "waiting";
-      void options.thumb(blob).then((thumb) => {
-        if (!thumb) return;
-        photo.thumb = thumb;
-        changed();
-      });
+      void drawThumbnail(photo, blob);
     }
     take();
     work();
+    changed();
+  }
+
+  async function drawThumbnail(photo: Photo, blob: Blob) {
+    let thumb: string | undefined;
+    try {
+      thumb = await options.thumb(blob);
+    } catch {
+      // The stored photo can stand in for a thumbnail that could not be made.
+    }
+    if (ended.signal.aborted || discarded || photo.deleted || !photos.includes(photo)) return;
+    photo.awaitingThumb = false;
+    photo.thumb = thumb;
+    if (photo.step === "stored") revoke(photo);
     changed();
   }
 
@@ -529,10 +543,22 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     draft.answered(answer, moved);
   }
 
-  const release = (photo: Photo) => {
+  const revoke = (photo: Photo) => {
     if (photo.url) URL.revokeObjectURL(photo.url);
     photo.url = null;
+  };
+  // The draft survives navigation. A pending upload still needs its photo, but
+  // once stored it need not keep a URL for a preview that is no longer shown.
+  const leavePreviews = () => {
+    for (const photo of photos) {
+      photo.awaitingThumb = false;
+      if (photo.step === "stored") revoke(photo);
+    }
+  };
+  const release = (photo: Photo) => {
+    revoke(photo);
     photo.blob = null;
+    photo.copy = undefined;
   };
   const drop = (photo: Photo) => {
     if (photo.step !== "stored") {
@@ -577,7 +603,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       photo.refusals = 0;
       // Stored, and deleted by another device before this answer came.
       if (deletedThere.includes(number)) drop(photo);
-      else release(photo);
+      else {
+        photo.blob = null;
+        if (!photo.awaitingThumb) revoke(photo);
+      }
       answered(answer.value, "photo", first);
       return "settled";
     }
@@ -886,6 +915,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         deletedThere = deleted;
         const before = new Map(photos.map((p) => [p.number, p]));
         const named = new Set(onHost.map((p) => p.number));
+        for (const number of deleted) {
+          const here = before.get(number);
+          if (here?.step === "stored") release(here);
+        }
         photos = [
           ...onHost.map(({ number, bytes }) => {
             const here = before.get(number);
@@ -968,7 +1001,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       camera.start();
       changed();
     },
-    close() {
+    close(reason) {
       // The review ends with the screen it was opened from.
       reviewing = false;
       if (screen) {
@@ -977,11 +1010,15 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         clearSpoiled();
         added = present().filter((p) => p.number >= openedAt).length || undefined;
       }
+      if (reason === "leave") leavePreviews();
       work();
       changed();
     },
     startCamera: () => camera.start(),
-    stopCamera: () => camera.stop("stopped"),
+    stopCamera(reason) {
+      camera.stop("stopped");
+      if (reason === "leave") leavePreviews();
+    },
     setTorch: (on) => camera.setTorch(on),
     show: (video) => camera.show(video),
     shutter() {
@@ -1013,6 +1050,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       const photo = photos.find((p) => p.number === number && !p.deleted);
       if (!photo) return;
       photo.deleted = true;
+      revoke(photo);
       wanted = true;
       const sent = photo.busy || photo.step === "stored" || photo.step === "checking";
       if (!sent && photo.step !== "processing") {
@@ -1043,6 +1081,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     },
     discard() {
       discarded = true;
+      leavePreviews();
       finishing?.abort();
       camera.stop();
       if (!moving) leave();

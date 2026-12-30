@@ -189,6 +189,7 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
 
 interface SceneOptions {
   host?: ReturnType<typeof createHost>;
+  thumb?: () => Promise<string | undefined>;
   /** Continue the set the host has. */
   found?: boolean;
   lost?: number[];
@@ -199,6 +200,7 @@ interface SceneOptions {
 
 function scene({
   host = createHost(),
+  thumb = async () => "data:thumb",
   found,
   lost,
   maxBytes = 150_000_000,
@@ -273,7 +275,7 @@ function scene({
         if (manual?.processing) reducing.push({ source, done });
         else done();
       }),
-    thumb: async () => "data:thumb",
+    thumb,
     finish: host.finish,
     draft: {
       async alone(run) {
@@ -328,6 +330,105 @@ function scene({
 const puts = (host: { calls: string[] }) => host.calls.filter((call) => call.startsWith("PUT"));
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+describe("the local photo before its thumbnail is ready (#6834)", () => {
+  test.each(["stored first", "drawn first"])("%s keeps both previews local", async (order) => {
+    const upload = gate();
+    const drawing = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => "data:thumb") });
+    s.host.hold.set("PUT 1", upload);
+    s.capture.open();
+    await s.press();
+    const url = s.state().photos[0]!.src;
+    expect(url).toStartWith("blob:");
+    const previews = () => [s.state().last?.src, s.state().photos[0]?.thumb];
+    expect(previews()).toEqual([url, url]);
+    if (order === "stored first") {
+      upload.open();
+      await turn();
+      expect(s.state().status.state).toBe("stored");
+      expect(previews()).toEqual([url, url]);
+      expect(liveUrls()).toBe(1);
+      drawing.open();
+    } else {
+      drawing.open();
+      await turn();
+      expect(previews()).toEqual(["data:thumb", "data:thumb"]);
+      expect(s.state().photos[0]!.src).toBe(url);
+      expect(liveUrls()).toBe(1);
+      upload.open();
+    }
+    await turn();
+    expect(previews()).toEqual(["data:thumb", "data:thumb"]);
+    expect(s.state().photos[0]!.src).toBe(`/photos/${SET_ID}/1`);
+    expect(revoked.mock.calls).toEqual([[url]]);
+  });
+
+  test.each(["no picture", "rejection"])("%s falls back to the stored photo", async (failure) => {
+    const drawing = gate();
+    const s = scene({
+      thumb: async () => {
+        await drawing.wait;
+        if (failure === "rejection") throw new Error("Cannot decode the photo");
+        return undefined;
+      },
+    });
+    s.capture.open();
+    await s.press();
+    const url = s.state().last!.src;
+    expect(liveUrls()).toBe(1);
+    drawing.open();
+    await turn();
+    const stored = `/photos/${SET_ID}/1`;
+    expect([s.state().last?.src, s.state().photos[0]?.thumb]).toEqual([stored, stored]);
+    expect(revoked.mock.calls).toEqual([[url]]);
+  });
+
+  test.each(["delete", "delete elsewhere", "remove set", "dispose"])(
+    "%s revokes the address once, before a late thumbnail",
+    async (action) => {
+      const drawing = gate();
+      const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+      s.capture.open();
+      await s.press();
+      const url = s.state().last!.src;
+      expect(liveUrls()).toBe(1);
+      if (action === "delete") s.capture.remove(1);
+      else if (action === "delete elsewhere") {
+        s.host.drop(1);
+        s.capture.seen(s.host.file());
+      } else if (action === "remove set") await s.capture.discard();
+      else s.capture.dispose();
+      await turn();
+      expect(revoked.mock.calls).toEqual([[url]]);
+      const before = s.state();
+      drawing.open();
+      await turn();
+      expect(s.state()).toBe(before);
+      s.capture.dispose();
+      expect(revoked.mock.calls).toEqual([[url]]);
+    },
+  );
+
+  test("leaving before the upload ends releases its preview when the host answers", async () => {
+    const upload = gate();
+    const drawing = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+    s.host.hold.set("PUT 1", upload);
+    s.capture.open();
+    await s.press();
+    const url = s.state().last!.src;
+    s.capture.close("leave");
+    upload.open();
+    await turn();
+    expect(s.host.stored.size).toBe(1);
+    expect(revoked.mock.calls).toEqual([[url]]);
+    drawing.open();
+    await turn();
+    expect(s.state().photos[0]?.thumb).toBe("data:late");
+    expect(revoked.mock.calls).toEqual([[url]]);
+  });
+});
 
 describe("taking photos", () => {
   test("thirty photos, one deleted and Finish leave 29 on the host in the order they were taken", async () => {
