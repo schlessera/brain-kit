@@ -5,7 +5,9 @@ import {
 } from "../packages/core/src/lib/jev";
 import { createJevClient as server } from "../packages/ui-server/src/classification/jev-client";
 import { sha256 } from "./catalog";
-import { answerMap, incomplete, reserve, type Cell, type Receipt, type Sample } from "./matrix";
+import { checkedAnswers, type Request, totalUsage, questionKind } from "./receipt";
+export type { Request } from "./receipt";
+import { incomplete, reserve, type Cell, type Receipt, type Sample } from "./matrix";
 
 // This is the #919 transport comparison. It cannot certify a task-specific score.
 const questions = {
@@ -20,18 +22,6 @@ const state = { voyage: "On 2026-07-12 Odysseus sets sail for Ithaca." };
 const tokens = (x: unknown) =>
   typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? x : null;
 export const probeFixture = { questions, state };
-export type Request = {
-  client: "core" | "server";
-  caseId: string;
-  body: {
-    state: Record<string, unknown>;
-    questions: Record<
-      string,
-      | { type: "choice"; instructions: string; criteria: Record<string, string> }
-      | { type: "noul"; instructions: string }
-    >;
-  };
-};
 export function probe(
   cell: Cell,
   signal: AbortSignal,
@@ -47,27 +37,6 @@ export function probe(
         body: { state, questions: { voyage: questions[question] } },
       });
   return measure(cell, signal, env, send, requests);
-}
-// Match the shipped core client's probability tolerance for the server path too.
-function checkedAnswers(raw: unknown, questions: Request["body"]["questions"]) {
-  const parsed = answerMap.safeParse(raw);
-  if (!parsed.success || Object.keys(parsed.data).length !== Object.keys(questions).length)
-    return null;
-  for (const [id, q] of Object.entries(questions)) {
-    const a = parsed.data[id];
-    if (!a || a.type !== q.type) return null;
-    if (a.type === "choice" && q.type === "choice") {
-      const keys = Object.keys(q.criteria);
-      if (
-        !keys.includes(a.choice) ||
-        Object.keys(a.probabilities).length !== keys.length ||
-        !keys.every((key) => Object.hasOwn(a.probabilities, key)) ||
-        Math.abs(Object.values(a.probabilities).reduce((sum, p) => sum + p, 0) - 1) > 0.05
-      )
-        return null;
-    }
-  }
-  return parsed.data;
 }
 export async function measure(
   cell: Cell,
@@ -119,8 +88,7 @@ export async function measure(
     return incomplete("No enforceable output bound", "unavailable");
   const samples: Sample[] = [];
   for (const { client, caseId, body } of requests) {
-    const asked = Object.values(body.questions);
-    const question = asked.length === 1 ? asked[0].type : "bundle";
+    const question = questionKind(body.questions);
     const attempts: Sample["attempts"] = [];
     let reason: string | null = null;
     const transport: FetchLike = async (url, init) => {
@@ -205,10 +173,6 @@ export async function measure(
     const answers =
       answeredModel && !reason ? checkedAnswers(result.answers, body.questions) : null;
     const outcome = result.outcome === "answered" && !answers ? "bad_response" : result.outcome;
-    const total = (key: "inputTokens" | "outputTokens") =>
-      attempts.length && attempts.every((a) => a[key] !== null)
-        ? attempts.reduce((n, a) => n + a[key]!, 0)
-        : null;
     samples.push({
       client,
       caseId,
@@ -218,8 +182,8 @@ export async function measure(
       question,
       outcome,
       answeredModel,
-      inputTokens: total("inputTokens"),
-      outputTokens: total("outputTokens"),
+      inputTokens: totalUsage(attempts, "inputTokens"),
+      outputTokens: totalUsage(attempts, "outputTokens"),
       physicalRequests: attempts.length,
       latencyMs: result.durationMs,
     });

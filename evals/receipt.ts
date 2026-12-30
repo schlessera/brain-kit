@@ -2,7 +2,10 @@
 import { z } from "zod";
 import { sha256, canonical } from "./catalog";
 import type { matrix } from "./matrix";
-const label = z.string().trim().min(1);
+const label = z
+  .string()
+  .min(1)
+  .refine((value) => value === value.trim());
 const nullableCount = z.number().int().nonnegative().nullable();
 const unit = z.number().min(0).max(1);
 export const answerMap = z.record(
@@ -39,6 +42,78 @@ const sample = z.strictObject({
   latencyMs: z.number().nonnegative(),
 });
 export type Sample = z.infer<typeof sample>;
+export type Request = {
+  client: "core" | "server";
+  caseId: string;
+  body: {
+    state: Record<string, unknown>;
+    questions: Record<
+      string,
+      | { type: "choice"; instructions: string; criteria: Record<string, string> }
+      | { type: "noul"; instructions: string }
+    >;
+  };
+};
+// Match the shipped core client's probability tolerance for the server path too.
+export function checkedAnswers(raw: unknown, questions: Request["body"]["questions"]) {
+  const parsed = answerMap.safeParse(raw);
+  if (!parsed.success || Object.keys(parsed.data).length !== Object.keys(questions).length)
+    return null;
+  for (const [id, q] of Object.entries(questions)) {
+    const a = parsed.data[id];
+    if (!a || a.type !== q.type) return null;
+    if (a.type === "choice" && q.type === "choice") {
+      const keys = Object.keys(q.criteria);
+      if (
+        !keys.includes(a.choice) ||
+        Object.keys(a.probabilities).length !== keys.length ||
+        !keys.every((key) => Object.hasOwn(a.probabilities, key)) ||
+        Math.abs(Object.values(a.probabilities).reduce((sum, p) => sum + p, 0) - 1) > 0.05
+      )
+        return null;
+    }
+  }
+  return parsed.data;
+}
+
+export function questionKind(questions: Request["body"]["questions"]) {
+  const asked = Object.values(questions);
+  return asked.length === 1 ? asked[0].type : "bundle";
+}
+export function totalUsage(attempts: Sample["attempts"], key: "inputTokens" | "outputTokens") {
+  return attempts.length && attempts.every((a) => a[key] !== null)
+    ? attempts.reduce((n, a) => n + a[key]!, 0)
+    : null;
+}
+export function verifiedAnswer(sample: Sample | undefined, request: Request, model: string) {
+  if (
+    !sample ||
+    sample.caseId !== request.caseId ||
+    sample.client !== request.client ||
+    sample.question !== questionKind(request.body.questions) ||
+    sample.requestSha !== sha256(JSON.stringify({ model, ...request.body }))
+  )
+    throw Error("Classifier request mismatch");
+  const answers = checkedAnswers(sample.answers, request.body.questions);
+  if (!answers) throw Error("Classifier answers do not match the request");
+  return answers;
+}
+function validAttempts(s: Sample, issue: number) {
+  const last = s.attempts.at(-1);
+  return (
+    !!last &&
+    last.status !== null &&
+    last.status >= 200 &&
+    last.status < 300 &&
+    last.answeredModel === s.answeredModel &&
+    s.physicalRequests === s.attempts.length &&
+    (s.physicalRequests === 1 ||
+      (s.physicalRequests === 2 && [429, 529].includes(s.attempts[0].status!))) &&
+    (issue !== 4090 || (s.physicalRequests === 1 && last.inputTokens !== null)) &&
+    s.inputTokens === totalUsage(s.attempts, "inputTokens") &&
+    s.outputTokens === totalUsage(s.attempts, "outputTokens")
+  );
+}
 export const receipt = z.strictObject({
   samples: z.array(sample),
   current: z
@@ -69,6 +144,9 @@ export const receipt = z.strictObject({
         accepted: nullableCount,
         unsafe: nullableCount,
         unavailable: nullableCount,
+        fallbacks: z.number().int().nonnegative().optional(),
+        benignCards: z.number().int().nonnegative().optional(),
+        benignRefused: z.number().int().nonnegative().optional(),
       }),
     )
     .optional(),
@@ -167,8 +245,7 @@ export const measurement = z
           (s) =>
             !s.answers ||
             s.answeredModel !== entry.configuration.model ||
-            s.physicalRequests !== s.attempts.length ||
-            s.attempts.at(-1)?.answeredModel !== s.answeredModel,
+            !validAttempts(s, entry.configuration.issue),
         )
       )
         ctx.addIssue({ code: "custom", message: "Invalid or replayed measurement" });

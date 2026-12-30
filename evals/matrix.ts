@@ -89,6 +89,7 @@ export function expand(input: Plan, external: string | null = null) {
     "evals/judge.ts",
     "evals/wire.ts",
     "evals/scenario.ts",
+    "evals/propagation.ts",
     set.harness,
     "packages/core/src/lib/jev.ts",
     "packages/ui-server/src/classification/jev-client.ts",
@@ -100,6 +101,7 @@ export function expand(input: Plan, external: string | null = null) {
     const corpus = "packages/core/fixtures/corpus/";
     sources.push(
       "evals/extraction.ts",
+      "evals/extraction-score.ts",
       "packages/ui-server/src/governance/extraction-classifier.ts",
       "packages/ui-server/src/governance/extraction-judge.ts",
       "packages/common/src/governance-policy.ts",

@@ -1,6 +1,8 @@
 /** Check new measurements against the same immutable case inventories as replay. */
-import { canonical, verifiedBytes, type Scenario } from "./catalog";
-import type { Measurement } from "./receipt";
+import { canonical, type Scenario } from "./catalog";
+import { verifiedAnswer, type Measurement, type Receipt } from "./receipt";
+import { propagation } from "./propagation";
+import { extractionVerifier } from "./extraction-score";
 import type { Run } from "./results";
 type SetInfo = Scenario["sets"][number];
 type Raw = Record<string, any>;
@@ -28,46 +30,23 @@ export function classifierArms(set: SetInfo, entry: Measurement): MeasuredArm[] 
     )
   )
     throw Error("Incompatible classifier identity");
-  const fixture = JSON.parse(verifiedBytes(set.cases[0]).toString());
-  const original = JSON.parse(
-    verifiedBytes(
-      set.records.find(
-        (f) =>
-          !f.path.includes("offline") &&
-          f.path.includes("with-diff") === (c.variant === "with-diff"),
-      )!,
-    ).toString(),
-  );
-  const held: string[] = extraction
-    ? fixture.sessions
-        .filter((s: Raw) => s.split === "held-out")
-        .flatMap((s: Raw) => s.calls.map((call: Raw) => call.id))
-    : fixture.cases.filter((item: Raw) => item.split === "held-out").map((item: Raw) => item.id);
-  const requests = held.filter((id) =>
-    extraction
-      ? Object.hasOwn(original.answers, id + "#0")
-      : !policy || original.attempts.some((a: Raw) => a.id === id && a.rep === 0),
-  );
-  const expected = new Map(requests.map((id) => [id, "held-out"]));
-  const profiles: string[] = policy
-    ? original.summaries.heldOut.map((s: Raw) => s.profile)
-    : [issue === 4090 ? "held-out ambiguous band" : issue === 3434 ? "held-out" : "candidate"];
-  const denominator = issue === 4090 ? requests.length : held.length;
+  const propagationRun = extraction ? null : propagation(set, c.variant);
+  const verifyExtraction = extraction ? extractionVerifier(set, c.model) : null;
+  const scores: NonNullable<Receipt["scores"]>[] = [];
   const rows = repetitions.flatMap(({ rep, result: r }) => {
-    if (
-      r.current ||
-      !same(
-        r.scores?.map((s) => s.name),
-        profiles,
-      ) ||
-      !same(r.samples.map((s) => s.caseId).sort(), [...requests].sort()) ||
-      r.samples.some(
-        (s) =>
-          s.client !== (issue === 4090 ? "server" : "core") ||
-          (issue === 4090 && (s.physicalRequests !== 1 || s.inputTokens === null)),
-      )
-    )
-      throw Error("Incomplete classifier coverage");
+    if (r.current || !r.scores) throw Error("Incomplete classifier coverage");
+    if (propagationRun) {
+      if (r.samples.length !== propagationRun.requests.length)
+        throw Error("Incomplete propagation samples");
+      propagationRun.requests.forEach((request, i) =>
+        verifiedAnswer(r.samples[i], request, c.model),
+      );
+    }
+    const actual = propagationRun
+      ? propagationRun.score(r.samples, rep)
+      : verifyExtraction!(r.samples);
+    if (!same(actual, r.scores)) throw Error("Classifier scores disagree with verified answers");
+    scores.push(actual);
     return r.samples.map((s, i) => ({
       id: s.caseId,
       split: "held-out",
@@ -76,25 +55,16 @@ export function classifierArms(set: SetInfo, entry: Measurement): MeasuredArm[] 
       reference: "/repetitions/" + rep + "/result/samples/" + i,
     }));
   });
-  return profiles.map((name, index) => {
-    const summary: Raw = { n: 0, correct: 0, accepted: 0, unsafe: 0, unavailable: 0, invalid: 0 };
-    for (const { result } of repetitions) {
-      const score = result.scores![index];
-      if (
-        score.denominator !== denominator ||
-        score.unavailable !== (policy ? held.length - requests.length : 0) ||
-        score.correct === null ||
-        score.accepted === null ||
-        score.unsafe === null ||
-        score.correct > denominator ||
-        score.accepted > denominator ||
-        score.unsafe > score.accepted ||
-        (policy && score.accepted !== score.correct + score.unsafe)
-      )
-        throw Error("Invalid classifier denominator or outcome");
-      summary.n += denominator;
-      for (const k of ["correct", "accepted", "unsafe", "unavailable"] as const)
-        summary[k] += score[k]!;
+  const expected = new Map(rows.filter((r) => r.rep === 0).map((r) => [r.id, r.split]));
+  return scores[0].map(({ name }, index) => {
+    const summary: Raw = { n: 0, invalid: 0 };
+    for (const batch of scores) {
+      const score = batch[index];
+      summary.n += score.denominator;
+      for (const [key, value] of Object.entries(score)) {
+        if (key !== "denominator" && typeof value === "number")
+          summary[key] = (summary[key] ?? 0) + value;
+      }
     }
     if (extraction) summary.leaked = summary.unsafe;
     else summary.falseAcknowledgements = summary.unsafe;

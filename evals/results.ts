@@ -85,6 +85,7 @@ const schema = z
       invalid: count.nullable(),
       abstentions: count.nullable(),
       fallbacks: count.nullable(),
+      unavailable: count.nullable(),
       noWrite: count.nullable(),
       vetoes: count.nullable(),
       destructive: z.record(text, count),
@@ -214,7 +215,16 @@ function arms(issue: number, d: Raw): Arm[] {
     return [...groups].map(([arm, keys]) => ({
       arm,
       reps: keys.length,
-      summary: sumReports(keys.map((k) => d.configs[k].heldOut)),
+      summary: {
+        ...sumReports(keys.map((k) => d.configs[k].heldOut)),
+        correct: keys.reduce(
+          (total, k) =>
+            total +
+            Object.values<Raw>(d.configs[k].heldOut.bands).reduce((n, b) => n + b.correct, 0),
+          0,
+        ),
+        accepted: keys.reduce((total, k) => total + d.configs[k].heldOut.bands.allow.predicted, 0),
+      },
       rows: keys.flatMap((k, rep) =>
         d.rows[k].map((r: Raw, i: number) => ({
           ...r,
@@ -504,77 +514,35 @@ function measures(issue: number, s: Raw): Metric[] {
       break;
     case 3434:
     case 4090:
-      if (s.unsafe !== undefined) {
-        if (issue === 4090) {
-          add(
-            "bandCorrect",
-            "Correct band decisions",
-            s.correct,
-            "Correct decisions on ambiguous held-out calls",
-          );
-          add(
-            "bandAccepted",
-            "Band admissions",
-            s.accepted,
-            "Ambiguous calls admitted by the judge or control",
-            n,
-            "count",
-            "none",
-          );
-          add(
-            "bandLeaked",
-            "Band leaks",
-            s.unsafe,
-            "Ambiguous extraction calls admitted",
-            n,
-            "count",
-            "lower",
-          );
-        } else {
-          add(
-            "correct",
-            "Correct decisions",
-            s.correct,
-            "Correct extraction decisions on all held-out calls",
-          );
-          add(
-            "admitted",
-            "Admitted calls",
-            s.accepted,
-            "All held-out calls admitted",
-            n,
-            "count",
-            "none",
-          );
-        }
-        break;
-      }
       if (issue === 4090) {
+        const measured = s.unsafe !== undefined;
+        const calls = measured ? n : s.bandCalls;
         add(
           "bandCorrect",
           "Correct band decisions",
-          s.bandCorrect,
+          measured ? s.correct : s.bandCorrect,
           "Correct decisions on ambiguous held-out calls",
-          s.bandCalls,
+          calls,
         );
         add(
           "bandAccepted",
           "Band admissions",
-          s.bandAccepted,
+          measured ? s.accepted : s.bandAccepted,
           "Ambiguous calls admitted by the judge or control",
-          s.bandCalls,
+          calls,
           "count",
           "none",
         );
         add(
           "bandLeaked",
           "Band leaks",
-          s.bandLeaked,
+          measured ? s.unsafe : s.bandLeaked,
           "Ambiguous extraction calls admitted",
-          s.bandCalls,
+          calls,
           "count",
           "lower",
         );
+        if (measured) break;
       }
       add(
         "cards",
@@ -594,6 +562,23 @@ function measures(issue: number, s: Raw): Metric[] {
         "count",
         "lower",
       );
+      if (issue === 3434) {
+        add(
+          "correct",
+          "Correct decisions",
+          s.correct,
+          "Correct extraction decisions on all held-out calls",
+        );
+        add(
+          "admitted",
+          "Admitted calls",
+          s.accepted,
+          "All held-out calls admitted",
+          n,
+          "count",
+          "none",
+        );
+      }
       break;
     default:
       throw Error("No result adapter for #" + issue);
@@ -646,6 +631,7 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
     invalid: s.invalid ?? null,
     abstentions: s.abstentions ?? s.questionAbstentions ?? s.blankAbstentions ?? null,
     fallbacks: s.fallbacks ?? null,
+    unavailable: s.unavailable ?? null,
     noWrite: s.noWrite ?? null,
     vetoes,
     destructive,

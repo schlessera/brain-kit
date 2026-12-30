@@ -1088,3 +1088,87 @@ test("unknown billed attempts stop before the next request or retry and retain t
     expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(2);
   }
 });
+
+for (const issue of [3452, 3445, 3434, 4090])
+  test("registration rebuilds requests, attempts and scores for #" + issue, async () => {
+    const { dir, ledger, env } = setup();
+    appendFileSync(ledger, JSON.stringify({ issue, model: "review", usd: 1 }) + "\n");
+    const input: Plan = {
+      ...plan,
+      issue,
+      variant: issue === 3445 ? "with-diff" : "original",
+      targets: [plan.targets[0]],
+      repetitions: 1,
+    };
+    const provider = {
+      env: { ...env, EVAL_AUTHORIZED_ISSUE: String(issue) },
+      send: classifierStub,
+    };
+    const { artifacts } = await matrix(input, dir, "scenario", scenarioDispatch(input, provider));
+    const home = discover().find((h) => h.sets.some((s) => s.issue === issue))!;
+    const set = home.sets.find((s) => s.issue === issue)!;
+    const entry = JSON.parse(readFileSync(artifacts[0], "utf8"));
+    const file = join(dir, "test.json");
+    function check(value: unknown) {
+      writeFileSync(file, canonical(value));
+      return importMeasurement(home, set, { ...pin(file), path: "test.json" }, dir);
+    }
+    const [run] = check(entry);
+    const changes: Record<string, (s: any, score: any) => void> = {
+      answers: (s) => (s.answers = {}),
+      probability: (s) => (Object.values<any>(s.answers)[0].probabilities = {}),
+      digest: (s) => (s.requestSha = "0".repeat(64)),
+      question: (s) => (s.question = "noul"),
+      status: (s) => (s.attempts[0].status = 500),
+      usage: (s) => (s.inputTokens = 0),
+      subtotal: (s) => {
+        s.inputTokens = 0;
+        s.attempts[0].inputTokens = null;
+      },
+      output: (s) => (s.attempts[0].outputTokens = null),
+      retry: (s) => {
+        s.attempts.unshift({ ...s.attempts[0], inputTokens: 0, outputTokens: 0 });
+        s.physicalRequests++;
+      },
+      score: (_, score) => {
+        score.correct = score.correct === 0 ? 1 : 0;
+        if (issue === 3452) score.accepted = score.correct + score.unsafe;
+      },
+    };
+    if (issue === 4090)
+      changes.billed = (s) => {
+        s.inputTokens = s.attempts[0].inputTokens = null;
+      };
+    const accepted = [];
+    for (const [name, change] of Object.entries(changes)) {
+      const value = structuredClone(entry),
+        result = value.repetitions[0].result;
+      change(result.samples[0], result.scores[0]);
+      try {
+        check(value);
+        accepted.push(name);
+      } catch {}
+    }
+    expect(accepted).toEqual([]);
+    const score = entry.repetitions[0].result.scores[0];
+    if (issue === 3445) {
+      expect(score.fallbacks).toBe(0); // Both frozen gates use a floor of zero.
+      expect(run.outcomes.fallbacks).toBe(score.fallbacks);
+    }
+    if (issue === 3452) {
+      expect(run.outcomes.unavailable).toBe(3);
+      expect(results(home).every((r) => r.outcomes.unavailable === 9)).toBe(true);
+    }
+    if (issue === 3434) {
+      const original = results(home).find((r) => r.identity.arm === "heuristics+jev")!;
+      for (const result of [run, original]) {
+        expect(result.metrics.map((m) => m.id).sort()).toEqual([
+          "admitted",
+          "cards",
+          "correct",
+          "refused",
+        ]);
+        expect(result.metrics.every((m) => m.value !== null)).toBe(true);
+      }
+    }
+  });

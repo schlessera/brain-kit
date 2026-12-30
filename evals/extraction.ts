@@ -4,20 +4,19 @@ import {
   EXTRACTION_JUDGE_MODEL,
 } from "../packages/ui-server/src/governance/extraction-judge";
 import type { FetchLike } from "../packages/core/src/lib/jev";
-import { loadCorpus, QUESTION } from "./3434-extraction-classifier/run";
+import { loadCorpus } from "./3434-extraction-classifier/run";
 import { runAll, type JudgeAnswer } from "./3434-extraction-classifier/classify";
 import type { CaseFile } from "./3434-extraction-classifier/schema";
-import { metrics } from "./3434-extraction-classifier/score";
+import { extractionInputs, spikeScore, bandScore } from "./extraction-score";
 import {
-  bandReport,
   FLOOR,
   recordedJudges,
   replayAll,
   type RequalifyCases,
   type JudgeFn,
 } from "./3434-extraction-classifier/requalify";
-import { verifiedBytes, type Scenario } from "./catalog";
-import { canonical, importResult } from "./results";
+import { type Scenario } from "./catalog";
+import { importResult } from "./results";
 import { incomplete, type Dispatch, type Receipt, type Sample } from "./matrix";
 import { measure, type Request } from "./wire";
 
@@ -27,20 +26,10 @@ export function extractionDispatch(
   provider: { env: Record<string, string | undefined>; send: FetchLike } | null,
 ): Dispatch {
   const set = home.sets.find((s) => s.issue === issue)!;
-  const source = set.records.find((r) => !r.path.includes("offline"))!;
-  const record = JSON.parse(verifiedBytes(source).toString());
-  const fixture = JSON.parse(verifiedBytes(set.cases[0]).toString());
+  const { source, record, fixture } = extractionInputs(set);
   const pinned = importResult(home, set, source).find(
     (r) => r.identity.arm === (issue === 3434 ? "heuristics+jev" : "judge"),
   )!;
-  if (
-    fixture.issue !== issue ||
-    fixture.corpus !== "packages/core/fixtures/corpus" ||
-    (issue === 4090
-      ? record.floor !== FLOOR
-      : canonical(record.jev.question) !== canonical(QUESTION))
-  )
-    throw Error("Extraction measurement has changed");
   return async (cell, _, signal) => {
     if (cell.issue !== issue || cell.fixtureSha !== pinned.identity.caseSet)
       return incomplete("Mismatched extraction set");
@@ -95,18 +84,7 @@ export function extractionDispatch(
             return sample.answers?.verdict as JudgeAnswer;
           },
         });
-        const score = metrics(rows);
-        if (score.unanswered) return { ...incomplete("Missing extraction answer"), samples };
-        done.scores = [
-          {
-            name: "held-out",
-            denominator: score.n,
-            correct: Object.values(score.bands).reduce((n, b) => n + b.correct, 0),
-            accepted: score.bands.allow.predicted,
-            unsafe: score.leaked,
-            unavailable: 0,
-          },
-        ];
+        done.scores = [spikeScore(rows)];
       } else {
         const sessions = (fixture as RequalifyCases).sessions.filter((s) => s.split === "held-out");
         const fresh: JudgeFn = async (caseId, state) => {
@@ -135,19 +113,7 @@ export function extractionDispatch(
         };
         const judge = provider ? fresh : recordedJudges(record, cell.rep + 1)[cell.rep];
         const rows = await replayAll(sessions, corpus.files, judge);
-        const score = bandReport(rows);
-        if (score.outcomes.answered !== score.band.calls)
-          return { ...incomplete("Missing requalification answer"), samples };
-        done.scores = [
-          {
-            name: "held-out ambiguous band",
-            denominator: score.band.calls,
-            correct: Object.values(score.bands).reduce((n, b) => n + b.correct, 0),
-            accepted: score.bands.allow.predicted,
-            unsafe: score.leaked.length,
-            unavailable: 0,
-          },
-        ];
+        done.scores = [bandScore(rows)];
       }
       return done;
     } catch {

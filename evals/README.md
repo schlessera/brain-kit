@@ -104,6 +104,9 @@ Keep the original `records` and compatible measurements. Regenerate the
 index and run `bun evals/results.ts` before using the viewer. Registration
 does not change the implementation fingerprint. The loader checks pins,
 case sets, repetitions, provider receipts and denominators before selection.
+Classifier imports rebuild requests in session order, validate answer shapes,
+reconcile individual HTTP attempts and re-score at the frozen settings.
+A missing input, a gate fallback and an ordinary decision remain distinct.
 
 Supply the measured source commit as the plan's full 40-digit `revision`
 for compatible comparisons. A label alone leaves the commit unknown. The
