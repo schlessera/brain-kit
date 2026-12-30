@@ -16,6 +16,7 @@ import {
 import { useShortLandscape } from "../internal/use-short-landscape.js";
 import { Icon } from "../primitives/Icon.js";
 import { failureOf, photoState, type PhotoState } from "./photo-set.js";
+import { notShown } from "./PhotoStage.js";
 
 /** A thumbnail and the gap after it, as `components.css` draws them. */
 const THUMB = 52;
@@ -29,9 +30,64 @@ interface PhotoStripPhoto {
   number: number;
   thumb: string;
   state?: PhotoState;
+  missing?: boolean;
+  failed?: boolean;
 }
 
 const STEPS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+
+/**
+ * One thumbnail: a picture with its number, and a radio of the strip. A mark
+ * stands in for a picture that did not load. The picture is asked for again
+ * when the thumbnail is mounted again, or when its photo is no longer lost.
+ */
+function Thumb(p: {
+  photo: PhotoStripPhoto;
+  at: number;
+  of: number;
+  selected: boolean;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  place: { top: number; left: number };
+  onSelect: (number: number) => void;
+}) {
+  const { photo, selected } = p;
+  const [broken, setBroken] = useState(false);
+  const lost = notShown(photo);
+  if (lost && broken) setBroken(false);
+  const noPicture = lost || broken;
+  const failed = failureOf(photo.state);
+  return (
+    // raw-button: kit — A thumbnail is a picture with its number, and a radio of the strip.
+    <button
+      ref={p.buttonRef}
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      aria-posinset={p.at}
+      aria-setsize={p.of}
+      aria-label={`Photo ${photo.number}${failed ? `, ${photoState(failed).text}` : ""}`}
+      aria-description={noPicture ? "Picture not loaded" : undefined}
+      tabIndex={selected ? 0 : -1}
+      className="bk-photo-thumb"
+      style={p.place}
+      onClick={() => p.onSelect(photo.number)}
+    >
+      {noPicture ? (
+        <span className="bk-photo-lost">
+          <Icon icon="camera-off" size={20} />
+        </span>
+      ) : (
+        <img src={photo.thumb} alt="" draggable={false} onError={() => setBroken(true)} />
+      )}
+      <span className="bk-photo-number">{photo.number}</span>
+      {failed ? (
+        <span className="bk-photo-failed">
+          <Icon icon="attention" size={12} />
+        </span>
+      ) : null}
+    </button>
+  );
+}
 
 export function PhotoStrip(p: {
   photos: readonly PhotoStripPhoto[];
@@ -120,31 +176,17 @@ export function PhotoStrip(p: {
           const selected = i === index;
           if (!selected && (i < visible.from || i >= visible.to)) return null;
           const line = Math.floor(i / perLine) * PITCH;
-          const failed = failureOf(photo.state);
           return (
-            // raw-button: kit — A thumbnail is a picture with its number, and a radio of the strip.
-            <button
+            <Thumb
               key={photo.number}
-              ref={selected ? selectedRef : undefined}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              aria-posinset={i + 1}
-              aria-setsize={photos.length}
-              aria-label={`Photo ${photo.number}${failed ? `, ${photoState(failed).text}` : ""}`}
-              tabIndex={selected ? 0 : -1}
-              className="bk-photo-thumb"
-              style={column ? { top: line, left: (i % perLine) * PITCH } : { top: 0, left: line }}
-              onClick={() => p.onSelect(photo.number)}
-            >
-              <img src={photo.thumb} alt="" draggable={false} />
-              <span className="bk-photo-number">{photo.number}</span>
-              {failed ? (
-                <span className="bk-photo-failed">
-                  <Icon icon="attention" size={12} />
-                </span>
-              ) : null}
-            </button>
+              photo={photo}
+              at={i + 1}
+              of={photos.length}
+              selected={selected}
+              buttonRef={selected ? selectedRef : undefined}
+              place={column ? { top: line, left: (i % perLine) * PITCH } : { top: 0, left: line }}
+              onSelect={p.onSelect}
+            />
           );
         })}
       </div>

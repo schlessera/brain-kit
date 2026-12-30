@@ -75,6 +75,10 @@ function Review(
   );
 }
 
+/** A sent set of 29 in which these photos did not load. */
+const notLoaded = (...failed: number[]) =>
+  photosOf(numbers(1, 30, 7)).map((p) => (failed.includes(p.number) ? { ...p, failed: true } : p));
+
 const strip = () => document.querySelector<HTMLElement>(".bk-photo-strip")!;
 const stage = () => document.querySelector<HTMLElement>(".bk-photo-stage")!;
 const mounted = () => ({
@@ -278,6 +282,46 @@ describe("viewer: focus and speech", () => {
       ]);
     draw(at(false));
     await expect.poll(focusedName).toBe("Photo 12");
+  });
+
+  test("a photo that did not load says so once, not that it is gone", async () => {
+    const at = (failed: boolean) => (
+      <PhotoSetViewer
+        open
+        mode="sent"
+        size="14.2 MB"
+        photos={photosOf([11, 12, 13]).map((p) => (p.number === 12 ? { ...p, failed } : p))}
+        selected={12}
+        onSelect={nothing}
+        onClose={nothing}
+        onReload={nothing}
+      />
+    );
+    draw(at(false));
+    draw(at(true));
+    expect(focusedName()).toBe("Try again");
+    await expect
+      .poll(() => heard)
+      .toEqual([
+        "alert: Photo 12 couldn't be loaded. Check the connection, then try again. The other photos are still here.",
+      ]);
+    expect(named("Photo 12").getAttribute("aria-description")).toBe("Picture not loaded");
+    draw(at(false));
+    await expect.poll(focusedName).toBe("Photo 12");
+    expect(named("Photo 12").querySelector("img"), "asked for again").not.toBeNull();
+  });
+
+  test("a thumbnail alone that did not load is marked, keeps its number and opens its photo", async () => {
+    const photos = photosOf(numbers(11, 14)).map((p) =>
+      p.number === 13 ? { ...p, thumb: "data:image/png,broken" } : p,
+    );
+    draw(<Sent photos={photos} />);
+    await expect.poll(() => named("Photo 13").querySelector(".bk-photo-lost")).not.toBeNull();
+    expect(named("Photo 13").textContent).toBe("13");
+    expect(named("Photo 14").querySelector(".bk-photo-lost")).toBeNull();
+    await userEvent.click(named("Photo 13"));
+    await expect.poll(title).toBe("Photo 13");
+    expect(stage().querySelector("[alt='Photo 13']")).not.toBeNull();
   });
 
   test("deleting the only photo returns to the camera, on its shutter", async () => {
@@ -621,6 +665,11 @@ describe("baselines", () => {
       await baseline(`photo-sent-viewer-${size}`);
     });
   }
+  test("sent viewer, a photo that did not load, 390", async () => {
+    await atSize("390");
+    draw(<Sent photos={notLoaded(12, 14)} />);
+    await baseline("photo-not-loaded-390");
+  });
 
   for (const size of ["320", "390"] as const)
     for (const theme of ["dark", "light"] as const)

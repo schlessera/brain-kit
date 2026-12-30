@@ -62,12 +62,16 @@ function zoomed(start: View, zoom: number, anchor: Point, to: Point): View {
 const onControl = (target: EventTarget) =>
   (target as Element).closest("button, [role=button]") !== null;
 
+/** Its picture did not load, so there is none to draw until the caller asks for it again. */
+export const notShown = (photo: { missing?: boolean; failed?: boolean }): boolean =>
+  Boolean(photo.missing || photo.failed);
+
 export function PhotoStage(p: {
-  photos: readonly { number: number; src: string; missing?: boolean }[];
+  photos: readonly { number: number; src: string; missing?: boolean; failed?: boolean }[];
   index: number;
   onSelect: (number: number) => void;
   onLoadError?: (number: number) => void;
-  /** Drawn in place of a shown photo that is missing. */
+  /** Drawn in place of a shown photo that is missing or failed. */
   missing: ReactNode;
 }) {
   const { photos, index } = p;
@@ -206,7 +210,7 @@ export function PhotoStage(p: {
             inert={!shown}
             style={{ transform: `translateX(calc(${side * 100}% + ${pull}px))` }}
           >
-            {photo.missing ? (
+            {notShown(photo) ? (
               shown && p.missing
             ) : (
               <img

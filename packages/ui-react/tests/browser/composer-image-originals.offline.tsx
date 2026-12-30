@@ -642,7 +642,9 @@ test("a JPEG that breaks off is refused, and a transparent or fallback-decoded p
   for (const file of clear) await attaches(file, `TRANSPARENT ${file.type}`);
 
   // A browser or codec whose `createImageBitmap` refuses a good file.
-  vi.stubGlobal("createImageBitmap", () => Promise.reject(new DOMException("no", "InvalidStateError")));
+  vi.stubGlobal("createImageBitmap", () =>
+    Promise.reject(new DOMException("no", "InvalidStateError")),
+  );
   for (const file of [whole, ...clear]) await attaches(file, `FALLBACK ${file.type}`);
   expect(await fileToAttachment(half), "BROKEN_JPEG_FALLBACK").toEqual(refusal);
 });

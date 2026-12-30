@@ -79,8 +79,10 @@ function client(answer: () => Answer) {
   const asked: string[] = [];
   const root = createBrainUiRoot({
     storage: null,
-    request: async (url) => {
+    request: async (url, init) => {
       const path = new URL(String(url), "http://fixture.invalid").pathname;
+      // The same `photoHost` that serves the pictures answers why one failed.
+      if (path.startsWith(`${LIST}/`)) return fetch(path, init);
       asked.push(path);
       if (path !== LIST) throw new Error(`only the photo list is fixtured, not ${path}`);
       const now = answer();
@@ -349,6 +351,7 @@ describe("the viewer", () => {
     await open();
     await goTo(12);
     await expect.poll(stage).toContain("Photo 12 can't be shown");
+    expect(stage()).toContain("The host doesn't have this photo any more.");
     expect(shown()).toBe("Photo 12");
     await userEvent.click(control("Next photo"));
     await drawn(13).toBe(913);
@@ -360,6 +363,65 @@ describe("the viewer", () => {
     await userEvent.click(control("Try again"));
     await drawn(12).toBe(912);
     expect(stage()).toBe("");
+  });
+
+  test.each([
+    ["the connection fails", "offline"],
+    ["the host answers 503", 503],
+    ["something else answers 404", 404],
+  ] as const)(
+    "when %s, a photo is not called gone, and Try again shows it (#6625)",
+    async (_, fault) => {
+      await atSize(390, 844);
+      await commands.photoHost([], { 12: fault });
+      const file = photoSetFile(29);
+      client(() => photoList(file, range(1, 29))).replay([file], 3);
+      await open();
+      await goTo(12);
+      await expect
+        .poll(stage, { message: "NOT_LOADED_IS_NOT_GONE" })
+        .toContain("Photo 12 couldn't be loaded");
+      expect(stage()).toContain(
+        "Check the connection, then try again. The other photos are still here.",
+      );
+      // The strip's picture failed as well: a mark, and still a button that says its number.
+      const thumb = () => control("Photo 12");
+      await expect
+        .poll(() => thumb().querySelector(".bk-photo-lost"), { message: "THUMB_MARKED" })
+        .not.toBeNull();
+      expect(thumb().textContent).toBe("12");
+      await userEvent.click(control("Next photo"));
+      await drawn(13).toBe(913);
+      await userEvent.click(thumb());
+      await expect.poll(shown).toBe("Photo 12");
+      const before = (await commands.photoRequests()).filter((number) => number === 12).length;
+      // At most its picture in the stage and in the strip, and one question.
+      expect(before, "ASKED_ONCE").toBeLessThanOrEqual(3);
+      await commands.photoHost([]);
+      await userEvent.click(control("Try again"));
+      await drawn(12).toBe(912);
+      await expect
+        .poll(() => thumb().querySelector("img")?.naturalWidth, { message: "THUMB_BACK" })
+        .toBe(912);
+      expect(stage()).toBe("");
+    },
+  );
+
+  test("a photo that loads is not asked about, and one that fails is asked about once", async () => {
+    await atSize(390, 844);
+    await commands.photoHost([2]);
+    const file = photoSetFile(3);
+    client(() => photoList(file, [1, 2, 3])).replay([file], 1);
+    await open();
+    await goTo(2);
+    await expect.poll(stage).toContain("Photo 2 can't be shown");
+    await goTo(3);
+    await drawn(3).toBe(903);
+    const asked = await commands.photoRequests();
+    const times = (number: number) => asked.filter((each) => each === number).length;
+    // A picture may be read for the row, the strip and the stage; the browser shares what overlaps.
+    expect(times(2), "ASKED_ONCE").toBeLessThanOrEqual(3);
+    expect(times(3), "NOT_ASKED").toBeLessThanOrEqual(2);
   });
 });
 

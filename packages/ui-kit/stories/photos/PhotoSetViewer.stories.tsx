@@ -291,6 +291,25 @@ export const Missing = meta.story({
   },
 });
 
+export const NotLoaded = meta.story({
+  args: {
+    mode: "sent",
+    photos: photosOf(numbers(1, 30, 7)).map((photo) =>
+      photo.number === 12 || photo.number === 14 ? { ...photo, failed: true } : photo,
+    ),
+  },
+  name: "D4 Photo not loaded",
+  play: async ({ args }) => {
+    const { button, thumb, says } = await viewer("Photo 12");
+    await says("Photo 12 couldn't be loaded");
+    await says("Check the connection, then try again. The other photos are still here.");
+    await expect(thumb("Photo 14").textContent, "marked, with its number").toBe("14");
+    await waitFor(() => expect(document.activeElement).toBe(button("Try again")));
+    await userEvent.click(button("Try again"));
+    await expect(args.onReload).toHaveBeenCalledWith(12);
+  },
+});
+
 export const SmallPhone = meta.story({
   globals: viewportAt(320),
   args: { width: 320, mode: "sent", photos: photosOf(numbers(1, 30, 7)) },

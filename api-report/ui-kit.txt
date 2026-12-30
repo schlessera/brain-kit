@@ -4769,6 +4769,7 @@ signatures (every public export and the types it is made of)
   SentPhoto (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
     export interface SentPhoto extends ViewedPhoto {
         missing?: boolean;
+        failed?: boolean;
     }
   SessionStrip (packages/ui-kit/src/chrome/SessionStrip.tsx)
     export function SessionStrip(p: SessionStripProps): import("react").JSX.Element | null;

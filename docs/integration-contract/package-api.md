@@ -976,7 +976,9 @@ The approved wording is built in.
   (`PhotoSetReviewProps`, `ReviewPhoto`) adds `from` (`"camera" | "message"`),
   optional `onCamera`, `onDelete(number)` and `onRetry(number)`; `mode: "sent"`
   (`PhotoSetSentProps`, `SentPhoto`) adds `size`, `onReload(number)` and
-  optional `onLoadError(number)`. When `selected` is not in `photos`, the next
+  optional `onLoadError(number)`, after which the caller marks the photo
+  `missing` (the host does not have it) or, additive (#6625), `failed` (any
+  other reason). Each has its own text and the same Try again. When `selected` is not in `photos`, the next
   higher number is shown, or the last one. Only the shown photo and the two
   beside it load `src`, and only thumbnails in and near the visible strip load
   `thumb`, whatever the size of the set.
@@ -996,7 +998,7 @@ The approved wording is built in.
   none. `PhotoCapture` says each new photo (a higher `last.number`), camera
   state, notice and loss of connection once, and the deletion of the only photo
   (`count` from 1 to 0 while it is open, or as it opens); `PhotoSetViewer` a
-  changed photo, any other deletion, a missing photo and a failure while it is
+  changed photo, any other deletion, a missing or failed photo and a failure while it is
   open; `PhotoSetItem` a failure, and the photos added when `added` becomes a
   number. Each surface says one failed photo once; what is already there when it
   opens describes the dialog instead.

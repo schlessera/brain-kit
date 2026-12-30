@@ -17,7 +17,7 @@ import { Button } from "../primitives/Button.js";
 import { Icon } from "../primitives/Icon.js";
 import { IconButton } from "../primitives/IconButton.js";
 import { PhotoNotice, PhotoStageText, PhotoStatusText } from "./PhotoNotice.js";
-import { PhotoStage } from "./PhotoStage.js";
+import { notShown, PhotoStage } from "./PhotoStage.js";
 import { PhotoStrip } from "./PhotoStrip.js";
 import {
   deletedText,
@@ -47,8 +47,10 @@ export interface ReviewPhoto extends ViewedPhoto {
 
 /** A photo of a sent set. */
 export interface SentPhoto extends ViewedPhoto {
-  /** The host cannot return it. */
+  /** The host answered that it does not have it any more. */
   missing?: boolean;
+  /** It did not load for another reason, such as the connection. `missing` wins over it. */
+  failed?: boolean;
 }
 
 interface ViewerBase {
@@ -82,9 +84,9 @@ export interface PhotoSetSentProps extends ViewerBase {
   photos: readonly SentPhoto[];
   /** The set's size, such as `14.2 MB`. */
   size: string;
-  /** A picture did not load: mark the photo as missing. */
+  /** A picture did not load: mark the photo as `missing` if the host says so, else as `failed`. */
   onLoadError?: (number: number) => void;
-  /** Try again on a missing photo. */
+  /** Try again on a missing or failed photo. */
   onReload: (number: number) => void;
 }
 
@@ -130,7 +132,7 @@ function Viewer(p: ViewerProps) {
   const [refusals, sayRefusal] = useAnnouncer("alert", true);
 
   const review = p.mode === "review";
-  const missing = p.mode === "sent" && Boolean(photo.missing);
+  const missing = p.mode === "sent" && notShown(photo);
   const failures: PhotoFailure[] = [];
   if (review)
     for (const each of photos) {
@@ -143,10 +145,15 @@ function Viewer(p: ViewerProps) {
     : asked
       ? { icon: "fyi", tone: "neutral", text: asked }
       : null;
-  const missingText = {
-    title: `Photo ${number} can't be shown`,
-    body: "The host doesn't have this photo any more. The other photos are still here.",
-  };
+  const missingText = photo.missing
+    ? {
+        title: `Photo ${number} can't be shown`,
+        body: "The host doesn't have this photo any more. The other photos are still here.",
+      }
+    : {
+        title: `Photo ${number} couldn't be loaded`,
+        body: "Check the connection, then try again. The other photos are still here.",
+      };
 
   // A photo that fails while the review is open is said here: the capture
   // screen behind it is inert.
@@ -157,7 +164,7 @@ function Viewer(p: ViewerProps) {
   }));
   if (missing)
     said.push({
-      key: `missing ${number}`,
+      key: `${photo.missing ? "missing" : "failed to load"} ${number}`,
       text: `${missingText.title}. ${missingText.body}`,
       assertive: true,
     });
