@@ -1882,13 +1882,54 @@ test("undo of a trash untrashes each message and puts back exactly the labels it
     error: { reason: "undone" },
   });
   expect(f.writes().length).toBe(before + 3);
-  expect(f.cards, "UNDO_TRASH_NO_CARD").toEqual([]);
+  // The trash's own card; its undo raises none.
+  expect(f.cards.length, "UNDO_TRASH_NO_CARD").toBe(1);
   const audit = f.audits.filter((item) => item.tool === "gmail_undo")[0]!;
   expect([audit.outcome, audit.operation, audit.effect], "UNDO_TRASH_AUDITED").toEqual([
     "returned",
     "gmail.trash",
     "reversible",
   ]);
+});
+
+test("undo restores a trash the owner approved and one gmail.trash: allow admitted, and a policy that now denies a trash refuses its undo (#6003)", async () => {
+  const trashing =
+    (modes: Partial<GooglePolicy["modes"]>, trash: "deny" | "allow" | null) =>
+    (p: GooglePolicy): GooglePolicy => ({
+      ...p,
+      modes: { ...p.modes, ...modes },
+      operations: { ...p.operations, ...(trash ? { "gmail.trash": trash } : {}) },
+    });
+  for (const [name, shape, cards] of [
+    ["approved", trashing({ reversible: "allow" }, null), 1],
+    ["allowed", trashing({ reversible: "ask", irreversible: "deny" }, "allow"), 0],
+  ] as const) {
+    const f = fixture("ask", shape);
+    const id = await trashed(f, { [HALL]: ["INBOX", "UNREAD"] });
+    expect(f.cards.length, `UNDO_TRASH_CARDS ${name}`).toBe(cards);
+    // A trash denied by now, by its class or by name, has its undo denied as the write it is, with nothing sent.
+    for (const [denial, now] of [
+      ["class", trashing({ reversible: "allow", irreversible: "deny" }, null)],
+      ["operation", trashing({}, "deny")],
+    ] as const) {
+      f.livePolicy(now(googlePolicy("ask")));
+      const sent = f.fake.requests.length;
+      expect(await f.run(id), `UNDO_TRASH_DENIED ${name} ${denial}`).toMatchObject({
+        ok: false,
+        error: { code: "policy_denied", reason: `${denial}_denied` },
+      });
+      expect(f.fake.requests.length, `UNDO_TRASH_DENIED_SENDS_NOTHING ${name} ${denial}`).toBe(
+        sent,
+      );
+    }
+    f.livePolicy(shape(googlePolicy("ask")));
+    expect(await f.run(id), `UNDO_TRASH_RESTORES ${name}`).toMatchObject({
+      ok: true,
+      restored: [HALL],
+    });
+    expect(labelsOf(f, HALL), `UNDO_TRASH_LABELS_BACK ${name}`).toEqual(["INBOX", "UNREAD"]);
+    expect(f.cards.length, `UNDO_TRASH_NO_NEW_CARD ${name}`).toBe(cards);
+  }
 });
 
 test("undo of a trash refuses, says why, never untrashes and stays offered when a message left Trash or cannot be read; one label the policy hides now refuses it too (#6003)", async () => {

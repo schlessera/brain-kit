@@ -2495,7 +2495,7 @@ write is always declined (`approval_denied/confirmation_not_shown`).
 `policy_denied/standalone_irreversible` before any credential, ledger or
 request; `gmail draft reply` refuses `policy_denied/standalone_reply_unsupported`
 (reply from a hosted conversation). `gmail send <draft-id>` and `gmail trash
-<message-id…>` are irreversible here, whatever `modes.reversible` or an
+<message-id…>` are irreversible here, whatever `standalone.reversible` or an
 `operations` override allows (a trash is reversible only on a host, #6003): the
 decision refuses them with `{ ok: false, operation, error: { code:
 "policy_denied", reason: "standalone_irreversible", message } }`, exit 1,

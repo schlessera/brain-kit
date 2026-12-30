@@ -362,6 +362,14 @@ describes standalone Calendar handles, pagination and explicit JSON briefing.
   irreversible uses `modes.irreversible`, or the override if that is `deny`.
   `irreversible: allow`, and `allow` on an operation whose base class is
   irreversible, are schema errors.
+- **A trash follows `modes.irreversible`, whichever class it computes to**
+  (#6003, [ruling Q38](https://github.com/schlessera/brain-kit/issues/6003#issuecomment-8226323730)):
+  an undo makes it reversible and authorizes nothing, so an upgrade changes no
+  policy's card or denial. A `gmail.trash` override of `ask` or `deny` replaces
+  that mode for either class. `gmail.trash: allow` is the one opt-in to a trash
+  without a card, for a reversible trash only and under steps 6 to 10 of §6; an
+  irreversible one then uses `modes.irreversible`. No other operation has a
+  governing class of its own.
 - **An empty allow-list opens nothing.** No `send_to`, no sends; no `invite`, no
   invitations, as with `outward.github.repositories`.
 - **Addresses are matched by one strict parser** over parsed headers: an
@@ -439,8 +447,8 @@ in common; the host supplies what only it knows.
    the draft with, whose content its card or admission covered. Each is shown as an answered line, as a search's own
    thread reads are.
 4. **Effect.** Base class, then escalations.
-5. **Mode.** The operation override if there is one, else the class mode,
-   capped by the computed class (§5). `deny` refuses before any card and is
+5. **Mode.** The operation override if there is one, else the class mode (for
+   a trash always `modes.irreversible`), capped by the computed class (§5). `deny` refuses before any card and is
    recorded as `refused`.
 6. **Entities.** Every send recipient against `gmail.send_to` and
    `max_recipients`; every invitee against `calendar.invite`; every target

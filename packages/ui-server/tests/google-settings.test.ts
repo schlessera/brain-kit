@@ -398,7 +398,8 @@ describe("the status read", () => {
     });
     expect(read.policy.operations.find((op) => op.id === "gmail.trash")).toEqual({
       id: "gmail.trash",
-      base: "reversible",
+      // The class whose mode it follows, though a restorable one is reversible (#6003).
+      base: "irreversible",
       override: "deny",
     });
     expect(read.policy.operations.find((op) => op.id === "gmail.search")).toEqual({
@@ -442,6 +443,30 @@ describe("the status read", () => {
       granted: true,
       needed: false,
     });
+  });
+
+  test("a policy that only lets Brain trash still needs the write scope, by its class's mode or its own (#6003)", async () => {
+    for (const [irreversible, trash, writes] of [
+      ["ask", null, true],
+      ["deny", null, false],
+      ["deny", "allow", true],
+      ["ask", "deny", false],
+    ] as const) {
+      writeFileSync(
+        path,
+        POLICY.replace(
+          "reversible: ask\n    irreversible: ask",
+          `reversible: deny\n    irreversible: ${irreversible}`,
+        ).replace(
+          "    gmail.trash: deny\n",
+          `    gmail.draft.send: deny\n${trash ? `    gmail.trash: ${trash}\n` : ""}`,
+        ),
+      );
+      expect(
+        (await settings().read()).account.policyWrites,
+        `GOOGLE_STATUS_TRASH_WRITES ${irreversible} ${trash}`,
+      ).toBe(writes);
+    }
   });
 
   test("restricted after Google revoked access: the cause, and still nothing sent", async () => {

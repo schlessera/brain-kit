@@ -33,7 +33,7 @@ const OPERATIONS = [
   ["gmail.labels.list", "read"],
   ["gmail.modify", "reversible"],
   ["gmail.draft.save", "reversible"],
-  ["gmail.trash", "reversible"],
+  ["gmail.trash", "irreversible"],
   ["gmail.draft.send", "irreversible"],
 ] as const;
 const account = {

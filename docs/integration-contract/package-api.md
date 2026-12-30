@@ -1339,7 +1339,9 @@ payload contract changes here.
   `{ hidden_labels }`. The optional `invite` list enables the Calendar
   control and its `invite` pending key. It uses `checkSendTo` for the
   shared address rules. A class or an operation is offered only the modes
-  `GOOGLE_SETTINGS_CLASS_MODES` lists for its class. A check that returns a
+  `GOOGLE_SETTINGS_CLASS_MODES` lists for its class; since #6003
+  `googleOperationModes({ id, base })` gives an operation's, which adds `allow`
+  for `gmail.trash`. A check that returns a
   string refuses the entry in place and proposes nothing. While `pending` is
   set or `editable` is `false`, no control proposes. One gesture calls
   `onPropose` once, and every control (the modes, the per-operation

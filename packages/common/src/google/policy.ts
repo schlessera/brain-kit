@@ -22,7 +22,9 @@ import { lazySchema } from "../lazy-schema.js";
  *   operation, are schema errors at the operation's path. An override applies
  *   while the call's computed class is the operation's base class; a call
  *   that escalated uses the class mode instead, or `deny` if the override is
- *   `deny` (see {@link effectiveGoogleMode}).
+ *   `deny` (see {@link effectiveGoogleMode}). A trash follows
+ *   `modes.irreversible` even where an undo could restore it, so only
+ *   `gmail.trash: allow` runs one without a card (#6003).
  * - `gmail.send_to` holds allow-list entries the one address parser reads
  *   (`self`, `*@domain`, or one address). An empty list opens no send.
  * - `gmail.hidden_labels` holds Gmail label ids whose threads no tool may see
@@ -294,6 +296,12 @@ function capped(mode: unknown, effect: GoogleEffectClass): GooglePolicyMode {
 /** Where a call's effective mode came from. */
 export type GoogleModeSource = "class" | "operation";
 
+/** The class whose mode a call follows without an override: its operation's governing class, or its own. */
+export const googleModeClass = (
+  operation: GoogleOperation,
+  effect: GoogleEffectClass = GOOGLE_OPERATION_SPECS[operation].base,
+): GoogleEffectClass => GOOGLE_OPERATION_SPECS[operation].mode_class ?? effect;
+
 /**
  * Plan §6 step 5: the operation override if there is one, else the class
  * mode, capped by the call's computed class (§5).
@@ -305,6 +313,11 @@ export type GoogleModeSource = "class" | "operation";
  *   `reversible: ask` and `gmail.modify: allow`, an archive runs without a
  *   card, and a modify that escalated to irreversible uses
  *   `modes.irreversible`.
+ * - An operation with a governing class (`mode_class`: a trash, governed by
+ *   `modes.irreversible`) uses that class's mode at either class, and its
+ *   `ask` or `deny` override replaces it at either. Only `allow` depends on
+ *   the call: it holds for a restorable trash, and an irreversible one uses
+ *   `modes.irreversible` (#6003).
  * - The result is always one the computed class may take, so an irreversible
  *   call is never `allow`.
  */
@@ -313,10 +326,11 @@ export function effectiveGoogleMode(
   operation: GoogleOperation,
   effect: GoogleEffectClass,
 ): { mode: GooglePolicyMode; source: GoogleModeSource } {
-  const classMode = capped(policy.modes[effect], effect);
+  const spec = GOOGLE_OPERATION_SPECS[operation];
+  const classMode = capped(policy.modes[googleModeClass(operation, effect)], effect);
   const override = policy.operations[operation];
   if (override === undefined) return { mode: classMode, source: "class" };
-  if (effect === GOOGLE_OPERATION_SPECS[operation].base)
+  if (effect === spec.base || (spec.mode_class !== undefined && override !== "allow"))
     return { mode: capped(override, effect), source: "operation" };
   const mode = stricter(capped(override, effect), classMode);
   return { mode, source: mode === classMode && override !== "deny" ? "class" : "operation" };

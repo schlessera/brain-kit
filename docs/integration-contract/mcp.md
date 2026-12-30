@@ -4134,9 +4134,16 @@ exists; inputs and results follow Google's public reference.
   `update_message_labels` can add back or `SENT`, which an untrash keeps, at
   most as many as one call adds. A message in Spam, an unrecognised system
   label or a missing read makes the whole call `irreversible`, with its card
-  and no inverse. A reversible trash follows `modes.reversible` and the
-  `gmail.trash` override, so it can run without a card; it is never
-  remembered or allowed for a session. It records each message's labels as its
+  and no inverse. Being reversible makes undo possible and authorizes nothing:
+  `modes.irreversible` governs a trash of either class (`mode_class`,
+  `packages/common/src/google/catalog.ts`), never `modes.reversible`, and an
+  `ask` or `deny` override replaces it for either, so every policy accepted
+  before #6003 asks or denies as it did. `operations["gmail.trash"]: allow`,
+  accepted since #6003, is the only way to skip the card: it holds for a
+  reversible trash, in a session that has read no untrusted content and within
+  `limits`; an irreversible one uses `modes.irreversible`, its card or its
+  denial. A trash is never
+  remembered or allowed for a session. A reversible one records each message's labels as its
   inverse before the first `trash_message`, and each moved message before the
   next call, under the modify inverse's expiry and unknown-outcome rules. The
   owner's undo is in [the HTTP component](http.md#gmail-undo-additive-4217).

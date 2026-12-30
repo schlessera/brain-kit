@@ -54,6 +54,15 @@ describe("Google catalog", () => {
     });
   });
 
+  test("only a trash is governed by another class than its own (#6003)", () => {
+    expect(
+      Object.entries(GOOGLE_OPERATION_SPECS)
+        .filter(([, spec]) => spec.mode_class !== undefined)
+        .map(([operation, spec]) => [operation, spec.base, spec.mode_class]),
+      "GOVERNING_CLASS_TRASH_ONLY",
+    ).toEqual([["gmail.trash", "reversible", "irreversible"]]);
+  });
+
   test("the nine Google tools each have a schema", () => {
     expect(GOOGLE_TOOL_NAMES).toEqual([
       "brain_google_gmail_search",

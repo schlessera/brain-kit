@@ -316,6 +316,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   gmailThreadLabelIds
   gmailThreadPage
   googleAccountsMatch
+  googleModeClass
   googleOperationOf
   hasCalendarScope
   holdsAddress

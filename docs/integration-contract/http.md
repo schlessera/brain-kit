@@ -3371,8 +3371,9 @@ is 401, any other principal is 403, and a failure is a scoped 503
   check found it, `unchecked` until one ran. `checking` is whether a check is running.
   `policy` is the policy file's `google` block as Settings edits it (`{ path,
   hash, valid, enabled, account, services, modes, operations, sendTo, invite,
-  hiddenLabels }`, every operation in catalog order with its base class and
-  override). `voice` is `{ account, providers }`: the policy's account as the
+  hiddenLabels }`, every operation in catalog order with the class whose mode it
+  follows, `base`, and its override; a trash's is `irreversible`, though a
+  restorable one is reversible, #6003). `voice` is `{ account, providers }`: the policy's account as the
   voice check looks it up, and the live voice providers this host offers that
   a confirmation can name.
 - **A status read starts the endpoint check by itself** (additive, #6014),

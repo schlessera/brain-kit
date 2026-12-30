@@ -712,6 +712,7 @@ export "." (./src/index.ts)
   githubHref
   googleActionWords
   googleApprovalKeys
+  googleOperationModes
   googleOperationWords
   googleUnknownCount
   invisibleSegments
@@ -5730,6 +5731,8 @@ signatures (every public export and the types it is made of)
         allow?: "a";
         deny: "d";
     };
+  googleOperationModes (packages/ui-kit/src/google/google-settings.ts)
+    const googleOperationModes: (operation: Pick<GoogleOperationOverrideView, "base" | "id">) => readonly GooglePolicyModeView[];
   googleOperationWords (packages/ui-kit/src/google/GoogleJournalCalls.tsx)
     export function googleOperationWords(operation: string): {
         text: string;

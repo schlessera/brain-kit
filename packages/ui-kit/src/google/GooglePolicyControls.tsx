@@ -18,7 +18,9 @@ import { accent, color, font } from "../var-tokens.js";
 import {
   CLASS_WORDS,
   GOOGLE_SETTINGS_CLASS_MODES,
+  googleOperationModes,
   MODE_WORDS,
+  operationNote,
   operationWords,
   type GoogleEffectClassView,
   type GoogleOperationOverrideView,
@@ -56,7 +58,8 @@ import {
  *   policy allows (`GOOGLE_SETTINGS_CLASS_MODES`), so no control can propose
  *   a read that asks or an irreversible call that is allowed.
  * - **Per operation** is folded behind a toggle that says how many are set.
- *   Each operation offers "Default" (no override) and its class's modes.
+ *   Each operation offers "Default" (no override) and the modes the schema
+ *   takes for it (`googleOperationModes`): its class's, and Allow for a trash.
  * - **Lists** propose the whole new list. An entry is added from a typed
  *   field, trimmed, and refused in place when it is empty, already listed, or
  *   refused by the container's check (which the container wires to the
@@ -394,13 +397,14 @@ function OperationRow({
 }) {
   const id = useId();
   const words = operationWords(operation.id);
+  const extra = operationNote(operation.id);
   const now =
     operation.override === null
       ? `${MODE_WORDS[classMode]}, from its class`
       : `${MODE_WORDS[operation.override]}, set here`;
   const options = [
     { value: "default", label: "Default", name: `Default: ${MODE_WORDS[classMode]}, as its class` },
-    ...GOOGLE_SETTINGS_CLASS_MODES[operation.base].map((mode) => ({
+    ...googleOperationModes(operation).map((mode) => ({
       value: mode,
       label: MODE_WORDS[mode],
     })),
@@ -423,10 +427,15 @@ function OperationRow({
         <span id={`${id}-now`} style={{ ...note, display: "block" }} data-google-operation-now="">
           Now: {now}
         </span>
+        {extra ? (
+          <span id={`${id}-note`} style={{ ...note, display: "block" }}>
+            {extra}
+          </span>
+        ) : null}
       </div>
       <ModeGroup
         labelledBy={`${id}-title`}
-        describedBy={`${id}-now`}
+        describedBy={extra ? `${id}-now ${id}-note` : `${id}-now`}
         options={options}
         value={operation.override ?? "default"}
         held={held}
