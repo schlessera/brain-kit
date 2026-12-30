@@ -10,10 +10,11 @@ import { SESSION_DRAFT_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
 import { createDraftStore } from "../src/drafts/store";
+import { SessionProfileError } from "../src/ws/session-profile-writes";
 import { MAX_WS_MESSAGE_BYTES } from "../src/ws/shrink";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
-import { seedServingDb } from "./helpers/serving-seed.js";
+import { seedServingDb, writableTestConnection } from "./helpers/serving-seed.js";
 
 // An accepted chat message consumes exactly the draft revision it names, at
 // the moment the host accepts it, over a real socket and the mounted routes.
@@ -36,6 +37,8 @@ const PROBE = "Is the harbour quiet?";
 /** A backend that names its session only when the test releases the turn. */
 function heldBackend() {
   const starts: StartTurnRequest[] = [];
+  /** How each turn ended for the agent: `refused` when the host threw at one of its frames. */
+  const ends: Array<"finished" | "refused"> = [];
   let probes = 0;
   const releases: Array<() => void> = [];
   let sessions = 0;
@@ -65,11 +68,17 @@ function heldBackend() {
       });
       if (req.signal.aborted) return;
       const sessionId = req.sessionId ?? `voyage-${++sessions}`;
-      req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
-      req.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
+      try {
+        req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
+        req.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
+      } catch (error) {
+        ends.push("refused");
+        throw error;
+      }
+      ends.push("finished");
     },
   });
-  return { backend, starts, release: () => releases.shift()?.() };
+  return { backend, starts, ends, release: () => releases.shift()?.() };
 }
 
 async function harness() {
@@ -1033,3 +1042,327 @@ test("a login revoked before the save stores nothing and starts nothing", async 
   expect(h.held.starts).toHaveLength(0);
   expect(rowOf(h, "draft-ithaca")).toBeNull();
 });
+
+// ---- A login that ends while its message is on its way to its draft (#6813) ----
+
+const wsHost = (h: Harness) => h.t.app.wsHost;
+const everyDraftWrite = async (h: Harness) => void (await wsHost(h).drafts!.settled?.());
+
+const loginEnds = {
+  revoked: (h: Harness) => {
+    seedServingDb(h.t.app.db, (db) => revokePrincipal(db, h.principalId, Date.now()));
+    wsHost(h).revokePrincipals([h.principalId], 1008, "Principal revoked");
+  },
+  expired: (h: Harness) =>
+    seedServingDb(h.t.app.db, (db) =>
+      db
+        .query("UPDATE principals SET created_at = 1, expires_at = 2 WHERE id = ?")
+        .run(h.principalId),
+    ),
+  "logged out": async (h: Harness) => {
+    expect((await h.call("/api/auth/logout", { method: "POST" })).status).toBeLessThan(400);
+  },
+} as const;
+
+/** The same person, signed in again. */
+async function signInAgain(h: Harness) {
+  const next = seedServingDb(h.t.app.db, (db) =>
+    createPrincipal(db, { authMethod: "password", label: "Odysseus phone", ttlSeconds: 3600 }),
+  );
+  const cookie = (await generateSignedCookie("brain_ui_session", next.id, SECRET)).split(";")[0]!;
+  return (path: string, init: RequestInit = {}) =>
+    h.t.fetch(path, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(init.headers as Record<string, string>),
+        cookie,
+        origin: "http://localhost",
+        host: "localhost",
+      },
+    });
+}
+
+const asJson = (body: object, headers: Record<string, string> = {}): RequestInit => ({
+  headers: { "content-type": "application/json", ...headers },
+  body: JSON.stringify(body),
+});
+const saveAs = (body: object, ifMatch: number, key: string): RequestInit => ({
+  method: "PUT",
+  ...asJson(body, { "if-match": String(ifMatch), "idempotency-key": key }),
+});
+
+async function original(h: Harness, name: string) {
+  const stored = await h.call("/api/drafts/draft-ithaca/files", {
+    method: "POST",
+    headers: { "content-type": "image/png", "idempotency-key": `f-${name}`, "x-file-name": name },
+    body: PNG,
+  });
+  expect(stored.status).toBe(201);
+  return ((await stored.json()) as { fileId: string }).fileId;
+}
+const refsOf = (h: Harness, fileId: string) =>
+  h.t.app.db
+    .query("SELECT owner, owner_id AS id FROM attachment_refs WHERE file_id = ? ORDER BY owner")
+    .all(fileId);
+const rawDraft = (h: Harness) =>
+  h.t.app.db
+    .query(
+      "SELECT session_id AS sessionId, text, file_ids AS files FROM session_drafts WHERE draft_id = 'draft-ithaca'",
+    )
+    .get();
+
+/** The turn of `frame` runs and is not named yet. */
+async function unnamed(h: Harness, frame: object) {
+  const before = h.held.starts.length;
+  h.send(frame);
+  await h.until(() => h.held.starts.length === before + 1, "the turn to start");
+}
+/** The agent names the chat of its turn, and everything the host stores about it is stored. */
+async function named(h: Harness) {
+  const before = h.held.ends.length;
+  h.held.release();
+  await h.until(() => h.held.ends.length === before + 1, "the turn to end");
+  await everyDraftWrite(h);
+}
+
+for (const chat of ["a new", "an existing"] as const)
+  for (const [how, end] of Object.entries(loginEnds))
+    test(`a login ${how} after its message started ${chat} chat's turn: the sent copy leaves its draft and the turn finishes`, async () => {
+      const h = await harness();
+      if (chat === "an existing") {
+        await unnamed(h, { type: "chat_message", text: "Sail for Ithaca", requestId: "r-1" });
+        await named(h);
+        await settled(h); // or the next message would queue behind the turn that is ending
+      }
+      await unnamed(h, combined(chat === "an existing" ? { sessionId: "voyage-1" } : {}));
+      expect(rowOf(h, "draft-ithaca")).toMatchObject({
+        snapshots: [["request-ithaca", "dispatched", "Sail for Ithaca"]],
+      });
+      const started = h.held.starts.length;
+      await end(h);
+      await named(h);
+      expect(rowOf(h, "draft-ithaca"), "SENT_COPY_SETTLED").toMatchObject({
+        deleted: true,
+        snapshots: [],
+      });
+      expect(h.held.ends, "TURN_NOT_REFUSED").not.toContain("refused");
+      expect(h.held.starts).toHaveLength(started);
+    });
+
+for (const path of ["starts at once", "is queued"] as const)
+  test(`a login revoked while the acceptance of a message that ${path} waits to be written: the sent copy still leaves`, async () => {
+    const h = await harness();
+    const other = writableTestConnection(h.t.app.db);
+    const drafts = wsHost(h).drafts!;
+    const accept = drafts.accept;
+    try {
+      if (path === "starts at once") await unnamed(h, combined());
+      else await runningVoyage(h);
+      let accepted = 0;
+      // The write lock is taken before the acceptance is submitted, so the revocation commits first.
+      drafts.accept = (input) => {
+        other.exec("BEGIN IMMEDIATE");
+        accepted++;
+        return accept(input);
+      };
+      if (path === "starts at once") h.held.release();
+      else h.send(combined({ sessionId: "voyage-1" }));
+      await h.until(() => accepted === 1, "the acceptance");
+      expect(rowOf(h, "draft-ithaca")).toMatchObject({ revision: 1, deleted: false });
+      revokePrincipal(other, h.principalId, Date.now());
+      other.exec("COMMIT");
+      drafts.accept = accept;
+      await everyDraftWrite(h);
+      expect(rowOf(h, "draft-ithaca"), "SENT_COPY_SETTLED").toMatchObject({
+        deleted: true,
+        snapshots: [],
+      });
+    } finally {
+      drafts.accept = accept;
+      other.close();
+    }
+  });
+
+test("a queued message's login ends once its turn runs: the turn still finishes", async () => {
+  const h = await harness();
+  await runningVoyage(h);
+  h.send(combined({ sessionId: "voyage-1" }));
+  await consumed(h);
+  await named(h);
+  await h.until(() => h.held.starts.length === 3, "the queued turn");
+  loginEnds.revoked(h);
+  await named(h);
+  expect(h.held.ends, "TURN_NOT_REFUSED").toEqual(["finished", "finished", "finished"]);
+  expect(rowOf(h, "draft-ithaca")).toMatchObject({ deleted: true, snapshots: [] });
+});
+
+test("a message sent after its own save is settled the same way when its login ends", async () => {
+  const h = await harness();
+  const { save, message } = combined();
+  expect((await h.call("/api/drafts/draft-ithaca", saveAs(save, 0, "s-1"))).status).toBe(200);
+  await unnamed(h, { ...message, draftRef: { draftId: "draft-ithaca", revision: 1 } });
+  loginEnds.revoked(h);
+  await named(h);
+  expect(rowOf(h, "draft-ithaca"), "SENT_COPY_SETTLED").toMatchObject({
+    deleted: true,
+    snapshots: [],
+  });
+});
+
+test("an ended login settles its sent copy and its file only: other text, messages and files stay, in no chat", async () => {
+  const h = await harness();
+  const [sent, waiting, typed] = await Promise.all(
+    ["sent.png", "waiting.png", "typed.png"].map((name) => original(h, name)),
+  );
+  const held = {
+    snapshotId: "s-held",
+    requestId: "r-held",
+    text: "Count the crew",
+    fileIds: [waiting],
+    state: "held",
+  };
+  await unnamed(
+    h,
+    combined({
+      save: {
+        text: "Then rest",
+        fileIds: [typed],
+        snapshots: [
+          held,
+          {
+            snapshotId: "s-1",
+            requestId: "request-ithaca",
+            text: "Sail for Ithaca",
+            fileIds: [sent],
+            state: "dispatched",
+          },
+        ],
+      },
+      message: {
+        attachmentRefs: [{ kind: "attachment", fileId: sent }],
+        attachments: [{ data: PNG_BASE64, mediaType: "image/png", fileId: sent }],
+      },
+    }),
+  );
+  loginEnds.revoked(h);
+  await named(h);
+  expect(rowOf(h, "draft-ithaca")).toEqual({
+    revision: 2,
+    text: "Then rest",
+    deleted: false,
+    snapshots: [["r-held", "held", "Count the crew"]],
+  });
+  expect(rawDraft(h)).toEqual({
+    sessionId: null,
+    text: "Then rest",
+    files: JSON.stringify([typed]),
+  });
+  // The agent has the sent original, so its chat keeps it. The others are still the draft's.
+  expect(refsOf(h, sent!)).toEqual([{ owner: "message", id: "voyage-1" }]);
+  expect(refsOf(h, waiting!)).toEqual([{ owner: "outgoing", id: "draft-ithaca" }]);
+  expect(refsOf(h, typed!)).toEqual([{ owner: "draft", id: "draft-ithaca" }]);
+
+  // The ended login itself can do nothing more with any of it.
+  const refused = await Promise.all([
+    h.bind("draft-ithaca", "voyage-1", "request-ithaca"),
+    h.call("/api/drafts/draft-ithaca", saveAs(combined().save, 2, "late")),
+    h.call("/api/drafts/draft-ithaca", { method: "DELETE", headers: { "if-match": "2" } }),
+    h.call("/api/drafts/draft-ithaca/files", {
+      method: "POST",
+      headers: { "content-type": "image/png", "idempotency-key": "late", "x-file-name": "a.png" },
+      body: PNG,
+    }),
+  ]);
+  expect(refused.map((r) => r.status)).toEqual([401, 401, 401, 401]);
+  h.send(combined({ requestId: "request-late", key: "late", ifMatch: 2 }));
+  await everyDraftWrite(h);
+  expect(rowOf(h, "draft-ithaca")).toMatchObject({ revision: 2, text: "Then rest" });
+  expect(h.held.starts).toHaveLength(1);
+
+  // The next login finds the edits, and may take them into the chat its message started.
+  const again = await signInAgain(h);
+  const bound = await again("/api/drafts/draft-ithaca/bind", {
+    method: "POST",
+    ...asJson({ sessionId: "voyage-1", requestId: "request-ithaca" }),
+  });
+  expect(bound.status).toBe(200);
+  expect(rawDraft(h)).toMatchObject({ sessionId: "voyage-1", text: "Then rest" });
+});
+
+/** What a client can claim about a draft in a plain message, none of it the message the draft holds. */
+const claims: Record<string, { message?: object; revision?: number; ref?: object }> = {
+  "another text": { message: { text: "Sail for Troy" } },
+  "another request": { message: { requestId: "request-guessed" } },
+  "no request": { message: { requestId: undefined } },
+  "a revision nobody saved": { revision: 7 },
+  "the revision before its save": { revision: 1 },
+  "a copy of its own making": {
+    message: { text: "Sail for Troy" },
+    ref: { copy: { principalId: "", snapshotId: "s-request-ithaca", createdAt: 0 } },
+  },
+};
+for (const [claim, { message = {}, revision = 2, ref = {} }] of Object.entries(claims))
+  test(`a message that names a draft with ${claim} settles nothing there once its login has ended`, async () => {
+    const h = await harness();
+    const { save } = combined();
+    expect(
+      (await h.put("draft-ithaca", 0, "s-1", { sessionId: null, text: "Oars", attachmentIds: [] }))
+        .status,
+    ).toBe(200);
+    expect((await h.call("/api/drafts/draft-ithaca", saveAs(save, 1, "s-2"))).status).toBe(200);
+    const stored = h.t.app.db.query("SELECT * FROM session_drafts").all();
+    if ("copy" in ref) {
+      const [{ createdAt }] = JSON.parse(
+        (stored[0] as { outgoing_snapshots: string }).outgoing_snapshots,
+      ) as [{ createdAt: number }];
+      Object.assign(ref.copy as object, { principalId: h.principalId, createdAt });
+    }
+    await unnamed(h, {
+      ...combined().message,
+      ...message,
+      draftRef: { draftId: "draft-ithaca", revision, ...ref },
+    });
+    loginEnds.revoked(h);
+    await named(h);
+    expect(h.t.app.db.query("SELECT * FROM session_drafts").all(), "NOTHING_SETTLED").toEqual(
+      stored,
+    );
+    expect(h.t.app.db.query("SELECT * FROM session_draft_sends").all()).toEqual([]);
+  });
+
+test("a login that ended takes no worker choice into the chat it started, and the sent copy still leaves", async () => {
+  const h = await harness();
+  const chosen = await h.call("/api/drafts/draft-ithaca/profile", {
+    method: "PUT",
+    ...asJson({ preference: "strict" }),
+  });
+  expect(chosen.status).toBe(200);
+  await unnamed(
+    h,
+    combined({ message: { draftId: "draft-ithaca", profileDraftId: "draft-ithaca" } }),
+  );
+  loginEnds.revoked(h);
+  await named(h);
+  await wsHost(h).sessionProfiles!.settled?.();
+  expect(rowOf(h, "draft-ithaca"), "SENT_COPY_SETTLED").toMatchObject({ deleted: true });
+  expect(
+    h.t.app.db
+      .query("SELECT session_id FROM session_worker_profiles WHERE preference = 'strict'")
+      .all(),
+  ).toEqual([]);
+});
+
+for (const [what, fault] of [
+  ["another refusal of the profile store", () => new SessionProfileError(409, "Changed elsewhere")],
+  ["another 401", () => Object.assign(new Error("Not the login"), { status: 401 })],
+] as const)
+  test(`only an ended login is let past the worker profile: ${what} still ends the turn`, async () => {
+    const h = await harness();
+    await unnamed(h, combined());
+    wsHost(h).sessionProfiles!.read = () => {
+      throw fault();
+    };
+    await named(h);
+    expect(h.held.ends).toEqual(["refused"]);
+  });

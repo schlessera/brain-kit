@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import type { SessionDraftLimits } from "@schlessera/brain-ui-sdk/protocol";
+import type { DraftSnapshotWrite, SessionDraftLimits } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
@@ -399,6 +399,183 @@ test("a revoked sender's acceptance consumes nothing", () => {
   });
 });
 
+/** `draft-a`, holding one sent message in a revision its login saved, as the host read it back (#6813). */
+function sentMessage(sessionId: string | null = null) {
+  const t = setup();
+  const message = {
+    draftRef: { draftId: "draft-a", revision: 1 },
+    requestId: "r",
+    text: "Ithaca",
+    fileIds: [],
+  };
+  const snapshot = {
+    snapshotId: "s",
+    requestId: "r",
+    text: "Ithaca",
+    fileIds: [],
+    state: "dispatched" as const,
+  };
+  const save = (
+    revision: number,
+    text: string,
+    state: "dispatched" | "returned" = "dispatched",
+    others: DraftSnapshotWrite[] = [],
+  ) =>
+    t.store.save(t.owner, "draft-a", {
+      ifMatch: revision,
+      idempotencyKey: `save-${revision}`,
+      sessionId,
+      text,
+      attachmentIds: [],
+      snapshots: [{ ...snapshot, state }, ...others],
+    });
+  save(0, "");
+  const copy = t.store.sentCopy(t.owner, message)!;
+  const input = {
+    draftRef: { ...message.draftRef, copy },
+    sessionId: "voyage-1",
+    resumed: false,
+    requestId: "r",
+    principalId: t.owner,
+  };
+  return {
+    ...t,
+    message,
+    copy,
+    input,
+    save,
+    end: () => t.db.query("UPDATE principals SET revoked_at = 1 WHERE id = ?").run(t.owner),
+    rows: () => t.db.query("SELECT * FROM session_drafts").all(),
+  };
+}
+
+test("only the exact message a login saved is recognised as its sent copy", () => {
+  const { store, owner, db, message, copy, end } = sentMessage();
+  expect(copy).toEqual({ principalId: owner, snapshotId: "s", createdAt: 1_000_000 });
+  const other = createPrincipal(db, {
+    authMethod: "password",
+    label: "Penelope tablet",
+    ttlSeconds: 3600,
+  }).id;
+  expect(store.sentCopy(other, message), "ANOTHER_LOGIN_SAVED_IT").toBeNull();
+  const otherMessages = {
+    text: { ...message, text: "Troy" },
+    request: { ...message, requestId: "guessed" },
+    file: { ...message, fileIds: ["a-file-it-never-named"] },
+    revision: { ...message, draftRef: { draftId: "draft-a", revision: 2 } },
+    draft: { ...message, draftRef: { draftId: "draft-b", revision: 1 } },
+  };
+  for (const [what, claimed] of Object.entries(otherMessages))
+    expect(store.sentCopy(owner, claimed), what).toBeNull();
+  end();
+  expect(store.sentCopy(owner, message), "LOGIN_ENDED").toBeNull();
+});
+
+test("an ended login settles nothing but the very copy the host read for it", () => {
+  const { store, db, input, copy, end, rows } = sentMessage();
+  const other = createPrincipal(db, {
+    authMethod: "password",
+    label: "Penelope tablet",
+    ttlSeconds: 3600,
+  }).id;
+  db.query("UPDATE principals SET revoked_at = 1 WHERE id = ?").run(other);
+  end();
+  const before = rows();
+  const { copy: _copy, ...bare } = input.draftRef;
+  const others = {
+    "no copy": { ...input, draftRef: bare },
+    "another snapshot": {
+      ...input,
+      draftRef: { ...bare, copy: { ...copy, snapshotId: "guessed" } },
+    },
+    "an earlier snapshot of that name": {
+      ...input,
+      draftRef: { ...bare, copy: { ...copy, createdAt: 1 } },
+    },
+    "another request": { ...input, requestId: "guessed" },
+    "another login": { ...input, principalId: other },
+    "another draft": { ...input, draftRef: { ...input.draftRef, draftId: "draft-b" } },
+  };
+  for (const [what, claimed] of Object.entries(others))
+    expect(store.accept(claimed), what).toBe("unauthorized");
+  expect(rows()).toEqual(before);
+  expect(db.query("SELECT * FROM session_draft_sends").all()).toEqual([]);
+
+  expect(store.accept(input)).toBe("consumed");
+  // Once: the copy is gone, and the proof of it settles nothing further.
+  expect(store.accept(input)).toBe("unauthorized");
+});
+
+test("an ended login neither clears nor moves what else its draft holds", () => {
+  const typed = { text: "And the departure note." };
+  const waiting = {
+    snapshotId: "s-2",
+    requestId: "r-2",
+    text: "Count the crew",
+    fileIds: [],
+    state: "held" as const,
+  };
+  // All of it in a provisional chat, whose newer edits an active login's acceptance takes along.
+  for (const [what, more, sentAt] of [
+    ["typed text saved with the message", typed, 2],
+    ["typed text saved later", typed, 1],
+    ["a file saved with the message", { file: true }, 2],
+    ["another message saved later", { snapshots: [waiting] }, 1],
+  ] as const) {
+    const { store, owner, db, input, save, end } = sentMessage("dialogue:ithaca");
+    if ("file" in more)
+      db.query("UPDATE session_drafts SET file_ids = '[\"mast.gpx\"]', revision = 2").run();
+    else
+      save(1, "text" in more ? more.text : "", "dispatched", "snapshots" in more ? [waiting] : []);
+    end();
+    expect(
+      store.accept({
+        ...input,
+        draftRef: { ...input.draftRef, revision: sentAt },
+        sourceSessionId: "dialogue:ithaca",
+      }),
+      what,
+    ).toBe("kept");
+    db.query("UPDATE principals SET revoked_at = NULL WHERE id = ?").run(owner);
+    const kept = store.get(owner, "draft-a");
+    expect(kept, what).toMatchObject({
+      sessionId: "dialogue:ithaca",
+      text: "text" in more ? more.text : "",
+      revision: 3,
+    });
+    expect(
+      (kept.snapshots ?? []).map((s) => s.requestId),
+      what,
+    ).toEqual("snapshots" in more ? ["r-2"] : []);
+  }
+});
+
+test("an ended login leaves a copy its owner has taken back, and a removed chat's draft otherwise as it is", () => {
+  const taken = sentMessage();
+  taken.save(1, "", "returned");
+  taken.end();
+  const before = taken.rows();
+  expect(taken.store.accept(taken.input)).toBe("unauthorized");
+  expect(taken.rows()).toEqual(before);
+
+  const removed = sentMessage();
+  removed.db
+    .query(
+      "INSERT INTO chat_lifecycles (id, kind, principal_id, backend_id, generation, operation_id, retired_at) VALUES ('removed', 'session', ?, NULL, 2, 'op', 1)",
+    )
+    .run(removed.owner);
+  removed.db
+    .query(
+      "INSERT INTO chat_retired_identities (kind, id, lifecycle_id) VALUES ('session', ?, 'removed')",
+    )
+    .run("voyage-1");
+  removed.end();
+  expect(removed.store.accept(removed.input)).toBe("kept");
+  expect(
+    removed.db.query("SELECT session_id, deleted_at, outgoing_snapshots FROM session_drafts").get(),
+  ).toEqual({ session_id: null, deleted_at: null, outgoing_snapshots: "[]" });
+});
+
 test("previews and image signatures", () => {
   expect(draftPreview("\n  \n  Odysseus\nsecond")).toBe("Odysseus");
   expect(draftPreview("𝔒".repeat(300))).toHaveLength(400);
@@ -643,6 +820,7 @@ const DRAFT_READ_METHODS = [
   "photoSet",
   "photoSetReopens",
   "photoSetsUnchanged",
+  "sentCopy",
   "photos",
   "sheets",
 ];

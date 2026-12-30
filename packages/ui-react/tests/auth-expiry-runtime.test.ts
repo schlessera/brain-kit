@@ -41,7 +41,11 @@ import {
 } from "./fixtures/account-host";
 import { generateWav, AUDIO_FIXTURES } from "./browser/offline/audio-fixtures.ts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
-import { seedServingDb } from "../../ui-server/tests/helpers/serving-seed.js";
+import { createDraftStore } from "../../ui-server/src/drafts/store";
+import {
+  seedServingDb,
+  writableTestConnection,
+} from "../../ui-server/tests/helpers/serving-seed.js";
 
 // Warm auth expiry (#1018): real password routes, WebSocket revocation,
 // Chromium microphone and IndexedDB. A held transaction proves that capture
@@ -73,6 +77,8 @@ const listReads: {
 let host: Host | undefined;
 /** The text of every turn the host started. */
 const turns: string[] = [];
+/** Holds a started turn before its agent names the chat, or before it answers. */
+let pause: ((prompt: string, before: "name" | "answer") => Promise<void> | undefined) | undefined;
 
 async function startHost(db: string) {
   const next = await startAccountHost({
@@ -89,7 +95,11 @@ async function startHost(db: string) {
     async startTurn({ bridge, sessionId, prompt }) {
       turns.push(prompt);
       const id = sessionId ?? "odysseus-new";
+      const unnamed = pause?.(prompt, "name");
+      if (unnamed) await unnamed;
       bridge.emit({ type: "session_info", sessionId: id, isNew: !sessionId });
+      const unanswered = pause?.(prompt, "answer");
+      if (unanswered) await unanswered;
       bridge.emit(resultFrame(id));
     },
     async afterFetch(req, res) {
@@ -2905,44 +2915,133 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     }
   }, 120_000);
 
-  test("after it, with every answer lost: the page finds its message accepted and never sends it again", async () => {
-    let armed = false;
-    let deaf = false;
-    const { context, page } = await phone({
-      up(frame, pass) {
-        if (armed && frame.type === "draft_save_and_send") deaf = true;
-        pass();
-      },
-      down: () => !deaf,
+  /**
+   * A draft of another chat, older than the message's own. The page takes the
+   * host's drafts in newest first, so once it has this one it has them all.
+   */
+  const LAST_LISTED = "mentor-oars";
+  function saveLastListed() {
+    const owner = host!.app.db
+      .query("SELECT id FROM principals WHERE kind = 'owner' AND revoked_at IS NULL")
+      .get() as { id: string };
+    seedServingDb(host!.app.db, (seeding) => {
+      const row = seeding
+        .query("SELECT revision FROM session_drafts WHERE draft_id = ?")
+        .get(LAST_LISTED) as { revision: number } | null;
+      const revision = row?.revision ?? 0;
+      createDraftStore(seeding).save(owner.id, LAST_LISTED, {
+        ifMatch: revision,
+        idempotencyKey: `${LAST_LISTED}-${revision}`,
+        sessionId: "mentor-chat",
+        text: "Count the oars",
+        attachmentIds: [],
+      });
     });
-    try {
-      await started(page);
-      armed = true;
-      await field(page).fill(text);
-      await pressSend(page);
-      await untilTurns(2);
-      end();
-      await until(page, "f.phase() === 'locked' && f.accountKey() === null");
-      expect(await page.locator("body").textContent()).not.toContain(text);
-      deaf = false;
-      await page.waitForTimeout(400); // login entrance settled
-      await loginForm(page);
-      await until(page, "f.phase() === 'active' && f.connected()");
-      await field(page).waitFor();
-      // The host says the message was accepted, so nothing is left to send or to ask about.
-      await until(page, "f.connected() && f.sends().every(([, state]) => state === 'accepted')");
-      expect(await field(page).inputValue()).toBe("");
-      expect(await page.getByRole("button", { name: /^(Check|Send again)/ }).count()).toBe(0);
-      expect(savedDrafts()).toBe(false);
-      // A turn after it: one started by signing in would precede it.
-      await field(page).fill("Eumaeus keeps the gate");
-      await pressSend(page);
-      await untilTurns(3);
-      expect(turns).toEqual(["Mentor rigs the ship", text, "Eumaeus keeps the gate"]);
-    } finally {
-      await context.close();
-    }
-  }, 120_000);
+  }
+
+  /** Where the login ends after the host has started the turn of its message. */
+  const orders = ["", "before the agent names the chat", "before the acceptance is written"];
+  for (const queued of [false, true])
+    for (const order of queued ? orders.slice(0, 2) : orders)
+      test(`after it, with every answer lost${queued ? ", the message queued first" : ""}${order && `, ${order}`}: the page finds its message accepted and never sends it again`, async () => {
+        let armed = false;
+        let deaf = false;
+        const earlier = "Eurycleia lights the lamp";
+        const before = ["Mentor rigs the ship", ...(queued ? [earlier] : [])];
+        const releases = new Map<string, () => void>();
+        const { context, page } = await phone({
+          up(frame, pass) {
+            if (armed && frame.type === "draft_save_and_send") deaf = true;
+            pass();
+          },
+          down: () => !deaf,
+        });
+        const drafts = host!.app.wsHost.drafts!;
+        const accept = drafts.accept;
+        const other = writableTestConnection(host!.app.db);
+        const listed = Promise.withResolvers<void>();
+        try {
+          await started(page);
+          saveLastListed();
+          pause = (prompt, before) => {
+            const held =
+              before === "answer" ? prompt === earlier : prompt === text && order === orders[1];
+            if (!held) return;
+            const gate = Promise.withResolvers<void>();
+            releases.set(prompt, gate.resolve);
+            return gate.promise;
+          };
+          if (queued) {
+            await field(page).fill(earlier);
+            await pressSend(page);
+            await untilTurns(2);
+            // The page hands over one message at a time: the next leaves once this one is accepted.
+            await until(page, "f.sends().every(([, state]) => state === 'accepted')");
+            await untilHost(() => releases.has(earlier), "the earlier turn to wait", 15_000);
+          }
+          let accepted = 0;
+          drafts.accept = (input) => {
+            accepted++;
+            // The write lock is taken before the acceptance is submitted: the revocation commits first.
+            if (order === orders[2]) other.exec("BEGIN IMMEDIATE");
+            return accept(input);
+          };
+          armed = true;
+          await field(page).fill(text);
+          if (queued) {
+            // A running turn has Stop in Send's place; Enter queues the message.
+            await page.getByRole("button", { name: "Stop generating" }).waitFor();
+            await field(page).press("Enter");
+            await untilHost(() => accepted === 1, "the host to queue the message", 15_000);
+            releases.get(earlier)!();
+          } else await pressSend(page);
+          await untilTurns(before.length + 1);
+          if (order === orders[2]) {
+            expect(savedDrafts()).toBe(true);
+            other.run("UPDATE principals SET revoked_at = ? WHERE kind = 'owner'", [Date.now()]);
+            other.exec("COMMIT");
+          }
+          end();
+          releases.get(text)?.();
+          await until(page, "f.phase() === 'locked' && f.accountKey() === null");
+          expect(await page.locator("body").textContent()).not.toContain(text);
+          deaf = false;
+          drafts.accept = accept;
+          // The page's first read of the host's drafts comes back late (#6830).
+          rewrite = async (path, res) => {
+            if (path === "/api/drafts") await listed.promise;
+            return res;
+          };
+          await page.waitForTimeout(400); // login entrance settled
+          await loginForm(page);
+          await until(page, "f.phase() === 'active' && f.connected()");
+          await field(page).waitFor();
+          expect(await page.evaluate<number>(`__local.hostRevision("${LAST_LISTED}")`)).toBe(0);
+          listed.resolve();
+          await until(page, `f.hostRevision("${LAST_LISTED}") > 0`);
+          // The host says the message was accepted, so nothing is left to send or to ask about.
+          await until(
+            page,
+            "f.connected() && f.sends().every(([, state]) => state === 'accepted')",
+          );
+          expect(await field(page).inputValue()).toBe("");
+          expect(await page.getByRole("button", { name: /^(Check|Send again)/ }).count()).toBe(0);
+          expect(savedDrafts()).toBe(false);
+          // A turn after it: one started by signing in would precede it.
+          await field(page).fill("Eumaeus keeps the gate");
+          await pressSend(page);
+          await untilTurns(before.length + 2);
+          expect(turns).toEqual([...before, text, "Eumaeus keeps the gate"]);
+        } finally {
+          rewrite = undefined;
+          pause = undefined;
+          drafts.accept = accept;
+          other.close();
+          listed.resolve();
+          for (const release of releases.values()) release();
+          await context.close();
+        }
+      }, 120_000);
 });
 
 // Only a refresh made as the page opens may take the list read at boot.

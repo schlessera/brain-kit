@@ -104,6 +104,16 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
       return;
     }
   }
+  // Read before anything of this login can end: the turn names its session later (#6813).
+  const copy =
+    msg.draftRef && msg.requestId
+      ? host.drafts?.sentCopy(connection.authorization.principalId, {
+          draftRef: msg.draftRef,
+          requestId: msg.requestId,
+          text: msg.text,
+          fileIds: (msg.attachmentRefs ?? []).map((ref) => ref.fileId),
+        })
+      : undefined;
   await handleChatMessage(host, ws, {
     authorization: connection.authorization,
     text: msg.text,
@@ -125,7 +135,15 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
     draftId: msg.draftId,
     ...(msg.profileDraftId && !msg.sessionId ? { profileDraftId: msg.profileDraftId } : {}),
     // Ignored entirely by a host that does not store drafts.
-    ...(msg.draftRef && host.drafts ? { draftRef: msg.draftRef } : {}),
+    ...(msg.draftRef && host.drafts
+      ? {
+          draftRef: {
+            draftId: msg.draftRef.draftId,
+            revision: msg.draftRef.revision,
+            ...(copy ? { copy } : {}),
+          },
+        }
+      : {}),
     thinkingLevel: msg.thinkingLevel,
     requestId: msg.requestId,
     ...(msg.localExchanges?.length ? { localExchanges: msg.localExchanges } : {}),
