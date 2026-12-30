@@ -187,6 +187,37 @@ describe("the single keys", () => {
     expect(googleApprovalKeys(effect)).toEqual(keys);
   });
 
+  test.each(["reversible", "irreversible"] as const)(
+    "a trash has no allow key, %s or not",
+    (effect) => {
+      expect(googleApprovalKeys(effect, "gmail.trash"), "TRASH_NO_ALLOW_KEY").toEqual({
+        deny: "d",
+      });
+      expect(googleApprovalKeys("reversible", "gmail.modify")).toEqual({ allow: "a", deny: "d" });
+      expect(googleApprovalKeys("reversible", "gmail.draft.save")).toEqual({
+        allow: "a",
+        deny: "d",
+      });
+      const doc = draw(
+        <GoogleMailApprovalCard
+          operation="gmail.trash"
+          effect={effect}
+          tainted={false}
+          messages={suitorTargets}
+          shortcuts
+          onAllow={noop}
+          onDeny={noop}
+        />,
+      );
+      expect(buttonLabels(doc).slice(0, 2), "TRASH_PRINTS_NO_ALLOW_KEY").toEqual([
+        "Move 3 to Trash",
+        "Don't trash d",
+      ]);
+      const allow = doc.querySelector("[data-kit-approval-actions] [data-bk-button]")!;
+      expect(allow.textContent, "TRASH_ALLOW_KEEPS_EFFECT").toContain(effect);
+    },
+  );
+
   test.each(IRREVERSIBLE)(
     "an irreversible %s card prints d on Deny and no key on Allow",
     (_, props) => {

@@ -1463,10 +1463,13 @@ changes here.
   no send-as prop; targets are `GoogleMailTarget`; a send's
   `recipientMatches` are `GoogleRecipientMatch` `{ field, address, entry }`.
   There is no draft delete card: draft deletion left the v1 catalog (#4214).
-- An irreversible card shows no standing choice and has no `a` key.
-  `googleApprovalKeys(effect)` returns the keys a card prints and the host
-  binds: `{ deny: "d" }` when irreversible, `{ allow: "a", deny: "d" }` when
-  reversible.
+- An irreversible card shows no standing choice and has no `a` key, and
+  neither does a trash, even a `"reversible"` one (#6003).
+  `googleApprovalKeys(effect, operation?)` returns the keys a card prints and
+  the host binds: `{ deny: "d" }` when irreversible or when `operation` is
+  `"gmail.trash"`, else `{ allow: "a", deny: "d" }`. A host that binds keys
+  itself passes the card's `operation` (additive since #6003): without it a
+  reversible trash gets the allow key.
 - `GOOGLE_SEND_RECIPIENT_REFUSAL` is the sentence for a send the host refused
   because a recipient is not on the send list.
 - `ApprovalCard` gains optional `top` (a banner between the head and the

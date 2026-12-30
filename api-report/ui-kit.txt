@@ -5727,7 +5727,7 @@ signatures (every public export and the types it is made of)
         mono?: string;
     };
   googleApprovalKeys (packages/ui-kit/src/google/mail-approval.ts)
-    export function googleApprovalKeys(effect: GoogleEffect): {
+    export function googleApprovalKeys(effect: GoogleEffect, operation?: string): {
         allow?: "a";
         deny: "d";
     };

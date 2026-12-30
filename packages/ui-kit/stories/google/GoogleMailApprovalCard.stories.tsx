@@ -99,8 +99,8 @@ const host = (canvasElement: HTMLElement) =>
 const allowButton = (card: HTMLElement) =>
   card.querySelector<HTMLElement>("[data-kit-approval-actions] [data-bk-button]")!;
 
-/** Irreversible (M4): `a` neither printed nor bound, `d` both. */
-async function irreversibleKeys(
+/** Irreversible, or a trash (M4): `a` neither printed nor bound, `d` both. */
+async function denyKeyOnly(
   canvasElement: HTMLElement,
   args: { onAllow?: unknown; onDeny?: unknown; shortcuts?: boolean },
   userEvent: { keyboard: (keys: string) => Promise<void> },
@@ -161,7 +161,7 @@ export const SendMinimal = meta.story({
       args.shortcuts ? "Send email, irreversible" : "Send email irreversible",
     );
     await noStandingChoice(card);
-    await irreversibleKeys(canvasElement, args, userEvent);
+    await denyKeyOnly(canvasElement, args, userEvent);
   },
 });
 export const SendMinimalNarrow = SendMinimal.extend({ ...narrow });
@@ -697,7 +697,7 @@ export const DraftUpdateIrreversible = meta.story({
       within(card).getByText("Replaces the draft as it is now. Brain can't bring it back."),
     ).toBeVisible();
     await noStandingChoice(card);
-    await irreversibleKeys(canvasElement, args, userEvent);
+    await denyKeyOnly(canvasElement, args, userEvent);
   },
 });
 export const DraftUpdateIrreversibleNarrow = DraftUpdateIrreversible.extend({ ...narrow });
@@ -747,7 +747,7 @@ export const DraftUpdateUndoUnavailable = meta.story({
       within(card).getByText("Replaces the draft as it is now. Brain can't bring it back."),
     ).toBeVisible();
     await noStandingChoice(card);
-    await irreversibleKeys(canvasElement, args, userEvent);
+    await denyKeyOnly(canvasElement, args, userEvent);
   },
 });
 export const DraftUpdateUndoUnavailableNarrow = DraftUpdateUndoUnavailable.extend({ ...narrow });
@@ -783,22 +783,23 @@ export const Trash3 = meta.story({
     await expect(card.querySelectorAll("[data-google-target]")).toHaveLength(3);
     await expect(card.querySelector("[data-google-targets-more]")).toBeNull();
     await noStandingChoice(card);
-    await irreversibleKeys(canvasElement, args, userEvent);
+    await denyKeyOnly(canvasElement, args, userEvent);
   },
 });
 export const Trash3Narrow = Trash3.extend({ ...narrow });
 
-/** The same three when an undo can restore them (#6003): reversible, and still no standing choice. */
+/** The same three when an undo can restore them (#6003): reversible, and still no standing choice and no allow key. */
 export const Trash3Restorable = meta.story({
   args: trashArgs({ effect: "reversible" }),
   ...desktop,
-  play: async ({ canvasElement, parameters }) => {
+  play: async ({ canvasElement, args, parameters, userEvent }) => {
     await holds(canvasElement, widthOf(parameters));
     const card = cardIn(canvasElement);
     await expect(
       within(card).getByText("Moves 3 messages to Trash. Brain records how to put them back."),
     ).toBeVisible();
     await noStandingChoice(card);
+    await denyKeyOnly(canvasElement, args, userEvent);
   },
 });
 export const Trash3RestorableNarrow = Trash3Restorable.extend({ ...narrow });
@@ -990,7 +991,7 @@ export const ModifyIrreversible = meta.story({
       within(card).getByText("Changes system labels. Brain can't undo this."),
     ).toBeVisible();
     await noStandingChoice(card);
-    await irreversibleKeys(canvasElement, args, userEvent);
+    await denyKeyOnly(canvasElement, args, userEvent);
   },
 });
 export const ModifyIrreversibleNarrow = ModifyIrreversible.extend({ ...narrow });

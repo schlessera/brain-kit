@@ -390,6 +390,32 @@ test("a reversible card with no offer has no standing choice", () => {
     { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
   ]);
 });
+/** A trash the host can undo (#6003). */
+const restorableTrash = (tainted = false) =>
+  ({ ...googleApproval("gmail.trash", tainted), effect: "reversible" }) as GoogleMailApproval;
+test.each([false, true])(
+  "a trash the host can undo has no allow key in the chat (tainted %p): a sends nothing, d denies, its button allows",
+  (tainted) => {
+    pointer(true);
+    const s = scene(restorableTrash(tainted));
+    const labels = approvalButtons(s.card()).map(
+      (button) => button.querySelector("span")?.textContent ?? "",
+    );
+    expect(labels.slice(0, 2), "CHAT_TRASH_PRINTS_D_ONLY").toEqual([
+      "Move 1 to Trash",
+      "Don't trash d",
+    ]);
+    fireEvent.keyDown(s.card(), { key: "a" });
+    expect(s.sent, "CHAT_TRASH_A_UNBOUND").toEqual([]);
+    fireEvent.keyDown(s.card(), { key: "d" });
+    expect(s.sent, "CHAT_TRASH_D_DENIES").toMatchObject([{ type: "tool_denial" }]);
+    const other = scene(restorableTrash(tainted));
+    fireEvent.click(approvalButtons(other.card())[0]!);
+    expect(other.sent, "CHAT_TRASH_BUTTON_ALLOWS").toEqual([
+      { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
+    ]);
+  },
+);
 test("a trash the host can undo shows as reversible, says how, and still has no standing choice", () => {
   const input = { ...googleApproval("gmail.trash"), effect: "reversible" } as GoogleMailApproval;
   expect(GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(input).success).toBe(true);
@@ -1885,16 +1911,18 @@ test.each(["cards", "actions"] as const)(
 );
 
 test.each([
-  ["gmail.modify", true, true],
-  ["gmail.modify", false, true],
-  ["gmail.modify", true, false],
-  ["gmail.trash", true, true],
-  ["gmail.trash", false, true],
+  ["gmail.modify", true, true, null],
+  ["gmail.modify", false, true, null],
+  ["gmail.modify", true, false, null],
+  ["gmail.trash", true, true, null],
+  ["gmail.trash", false, true, null],
+  ["gmail.trash", true, true, "reversible"],
+  ["gmail.trash", false, true, "reversible"],
 ] as const)(
-  "the Actions pane's %s card prints only keys it binds, only with a fine pointer (%p) and setting (%p) (#5560)",
-  async (operation, fine, enabled) => {
+  "the Actions pane's %s card prints only keys it binds, only with a fine pointer (%p) and setting (%p), restorable: %p (#5560)",
+  async (operation, fine, enabled, effect) => {
     pointer(fine);
-    const s = socketScene(googleApproval(operation), "actions");
+    const s = socketScene(effect ? restorableTrash() : googleApproval(operation), "actions");
     act(() => s.root.stores.ui.getState().setSingleKeyShortcuts(enabled));
     await settle();
     const card = s.card()!;
@@ -1903,7 +1931,7 @@ test.each([
       .filter(Boolean);
     const bound = operation === "gmail.modify" ? ["a", "d"] : ["d"];
     expect(printed, "PANE_MAIL_PRINTS_ONLY_BOUND_KEYS").toEqual(fine && enabled ? bound : []);
-    // An irreversible card has no allow key, printed or bound (M4).
+    // An irreversible card, and any trash, has no allow key, printed or bound (M4, #6003).
     fireEvent.keyDown(card, { key: "a" });
     const allowed: Extract<ClientMessage, { type: "tool_approval" }>[] =
       operation === "gmail.modify" && enabled

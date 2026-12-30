@@ -73,7 +73,7 @@ import {
  *   `a` key, neither printed nor bound (M4, `googleApprovalKeys`). Sending
  *   is always irreversible; a trash, a modify or a draft save is whatever the
  *   host classified it as.
- * - **A reversible card**, a trash's aside (it has no standing choice, #6003),
+ * - **A reversible card**, a trash's aside (it has no standing choice and no `a` key, #6003),
  *   offers the one standing choice its chat allows, under the buttons, as its own row with a note saying where it lives.
  * - **A tainted chat** puts the taint banner above the payload (M5).
  * - **Untrusted text** (addresses, display names, the subject, the
@@ -1086,7 +1086,7 @@ export function GoogleMailApprovalCard(p: GoogleMailApprovalCardProps) {
         allowLabel={d.allow}
         denyLabel={d.deny}
         allowEffect={d.effect}
-        shortcuts={p.shortcuts ? googleApprovalKeys(d.effect) : undefined}
+        shortcuts={p.shortcuts ? googleApprovalKeys(d.effect, p.operation) : undefined}
         onAllow={p.onAllow}
         onDeny={p.onDeny}
         top={p.tainted ? <TaintBanner /> : undefined}
