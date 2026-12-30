@@ -47,7 +47,8 @@ type ImageFrame =
  * An SVG is drawn by the host, in a process it bounds (#3986): a page can neither stop a slow drawing nor bound its
  * memory. A host before this stores an SVG as text, which has no frame.
  */
-const isHostDrawn = (file: Pick<AttachmentFile, "mediaType">) => file.mediaType === "image/svg+xml";
+export const isSvg = (file: Pick<AttachmentFile, "mediaType">) =>
+  file.mediaType === "image/svg+xml";
 
 /** The host's answer that no picture can be made of this original: final, unlike a failed read. */
 class NoPreview extends Error {}
@@ -189,7 +190,7 @@ export function ensureFrame(
       if (file.photoSet) {
         next = { state: "set", frames: await setFrames(file, source as SetSource, load) };
       } else {
-        const blob = isHostDrawn(file)
+        const blob = isSvg(file)
           ? await load("/preview", (response) => response.blob())
           : ((source as Blob) ?? (await load("", (response) => response.blob())));
         failure = FRAME_NOT_MADE;

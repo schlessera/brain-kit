@@ -3720,7 +3720,8 @@ parses them, and a consumer that ignores unknown frame types is unaffected.
 `@schlessera/brain-ui-react` reads a session's records when its view opens and
 after each hello, appends each frame, and derives a sent row's read state only
 from those records. Until a session's records arrive, a sent row claims neither
-"read" nor "not read yet".
+"read" nor "not read yet". An image's row says nothing about reading, except
+that since 0.47.0 (#3988) an SVG's row shows the records of its source.
 
 <a id="markup-requests-additive-0450-3975"></a>
 

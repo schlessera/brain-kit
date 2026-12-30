@@ -418,7 +418,12 @@ describe("a sent image and its original", () => {
   /** `answer` is the host's for the original's route. */
   async function scene(
     { attachments, files }: Send,
-    { width = 320, theme = "dark", answer = missing as () => Response, empty = false } = {},
+    {
+      width = 320,
+      theme = "dark",
+      answer = missing as (url: string) => Response,
+      empty = false,
+    } = {},
   ) {
     outer ??= await commands.formViewport(width, 900);
     await page.viewport(width, 900);
@@ -428,7 +433,7 @@ describe("a sent image and its original", () => {
       storage: null,
       request: async (url) => {
         asked.push(String(url));
-        return answer();
+        return answer(String(url));
       },
     });
     const chat = root.stores.chat.getState();
@@ -626,6 +631,82 @@ describe("a sent image and its original", () => {
       .toBe("Couldn't get the original. Try again.");
     expect(acts()).toHaveLength(2);
   });
+
+  // An SVG's source can be read like a text file, whatever the row shows of the picture.
+  for (const previews of [true, false])
+    test(`an SVG ${previews ? "with its preview" : "without a preview"} says what was read of its source, and no other image does`, async () => {
+      const svg = (n: number, name: string) => image(n, name, 2_048, "image/svg+xml");
+      const files = [
+        svg(11, "mast.svg"),
+        svg(12, "sail.svg"),
+        svg(13, "keel.svg"),
+        svg(14, "oar.svg"),
+        RAFT,
+      ];
+      const at = Date.parse("2026-07-12T06:14:00Z");
+      const record = (n: number, outcome: string, end?: number) => ({
+        fileId: files[n]!.fileId,
+        turnId: "turn-1",
+        outcome,
+        scope: end ? { bytes: [0, end], totalBytes: 2_048 } : null,
+        at: at + n,
+      });
+      await scene(
+        {
+          attachments: previews ? files.map((file) => frame("#2a6f97", file.fileId)) : undefined,
+          files,
+        },
+        {
+          answer: (url) =>
+            url.includes("/attachment-reads")
+              ? Response.json({
+                  sessionId: SESSION,
+                  reads: [
+                    record(0, "read", 2_048),
+                    record(1, "partial", 1_024),
+                    record(2, "changed"),
+                    // What a read of any other image records.
+                    record(4, "unavailable"),
+                  ],
+                })
+              : missing(),
+        },
+      );
+      const said = () =>
+        rows().map((row) => row.getAttribute("aria-label")!.replace(/\. (?:Open|Download).*$/, ""));
+      const unknown = files.map(
+        (file) => `${file.name}, Image, ${file === RAFT ? "2.4 MB" : "2 KB"}, sent`,
+      );
+      expect(said(), "SVG_READS_UNKNOWN").toEqual(unknown);
+      root!.connection.handleServerMessage({
+        type: "server_hello",
+        protocolRev: 5,
+        capabilities: { composerFiles: true, attachmentReads: true },
+      });
+      await expect
+        .poll(said, { message: "SVG_READS_SHOWN" })
+        .toEqual([
+          "mast.svg, Image, 2 KB, read",
+          "sail.svg, Image, 2 KB, read stopped at 1 KB",
+          "keel.svg, Image, 2 KB, original changed since sending",
+          "oar.svg, Image, 2 KB, not read yet",
+          "raft-at-ithaca.jpg, Image, 2.4 MB, sent",
+        ]);
+      expect(pictures().filter(Boolean)).toHaveLength(previews ? 5 : 0);
+      root!.connection.handleServerMessage({
+        type: "attachment_read",
+        sessionId: SESSION,
+        read: { ...record(3, "failed"), outcome: "failed", scope: null },
+      });
+      await expect
+        .poll(() => said()[3], { message: "SVG_FAILED_READ" })
+        .toBe("oar.svg, Image, 2 KB, couldn't read");
+      if (!previews) return;
+      rows()[1]!.click();
+      await expect
+        .poll(() => dialog()?.textContent, { message: "SVG_READ_IN_VIEWER" })
+        .toContain("read stopped at 1 KB");
+    });
 
   test("a saved message keeps the pairs of this page; after a reload the originals stand alone and claim no failure", async () => {
     const files = [RAFT, MAST];

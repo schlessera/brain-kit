@@ -1,6 +1,7 @@
 import { AttachmentRow } from "@schlessera/brain-ui-kit";
-import type { AttachmentFile } from "@schlessera/brain-ui-sdk/protocol";
+import type { AttachmentFile, AttachmentReadEntry } from "@schlessera/brain-ui-sdk/protocol";
 import { useEffect, useRef, useState } from "react";
+import { isSvg } from "../../lib/image-frames.js";
 import {
   downloadOriginal,
   openOriginal,
@@ -38,13 +39,15 @@ function useOriginal(file: AttachmentFile) {
  * One image original of the user's message, as one row
  * (`docs/decisions/sent-image-display.md`). With its preview the row opens the
  * viewer, and the ways to the original are in there. Without one the row opens
- * the original itself. Neither tells anything about what the agent read.
+ * the original itself. Neither tells anything about what the agent read; an
+ * SVG's row says what the host recorded of its source.
  */
 export function SentImage({
   file,
   preview,
   previewMissing = false,
   place,
+  reads,
 }: {
   file: AttachmentFile;
   /** The frame the message sent of this original, by its `fileId`. */
@@ -53,17 +56,19 @@ export function SentImage({
   previewMissing?: boolean;
   /** "1 of 2", for a name another image of the message has too. */
   place?: string;
+  /** The host's records of this original, or undefined while they are unknown. */
+  reads?: readonly AttachmentReadEntry[];
 }) {
   const root = useBrainUiRoot();
   const [viewing, setViewing] = useState(false);
   const { failure, get } = useOriginal(file);
   // The host gives an SVG only as a download, because it can carry script.
-  const opens = file.mediaType !== "image/svg+xml";
+  const opens = !isSvg(file);
   const lost = failure?.final === true;
   const open = opens && !lost ? () => void get(openOriginal) : undefined;
   const download = lost ? undefined : () => void get(downloadOriginal);
 
-  const row = attachmentRowProps(file);
+  const row = attachmentRowProps(file, reads);
   const [facts, ...notes] = [row.meta ?? []].flat();
   const known = [facts, place].filter(Boolean).join(" \u00b7 ");
   const press = preview ? () => setViewing(true) : (open ?? download);

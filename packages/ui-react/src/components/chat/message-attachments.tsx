@@ -87,8 +87,9 @@ export function SentFiles({
   const places = placesOfNames(files);
   return (
     <div className="grid max-w-[420px] gap-2" data-sent-files="">
-      {files.map((file) =>
-        file.photoSet ? (
+      {files.map((file) => {
+        const read = reads ? (reads[file.fileId] ?? NO_FILE_READS) : undefined;
+        return file.photoSet ? (
           <SentPhotoSet key={file.fileId} setId={file.fileId} set={file.photoSet} />
         ) : file.kind === "image" ? (
           <SentImage
@@ -97,14 +98,12 @@ export function SentFiles({
             preview={previews.get(file.fileId)}
             previewMissing={previews.size > 0}
             place={places.get(file.fileId)}
+            reads={read}
           />
         ) : (
-          <AttachmentRow
-            key={file.fileId}
-            {...attachmentRowProps(file, reads ? (reads[file.fileId] ?? NO_FILE_READS) : undefined)}
-          />
-        ),
-      )}
+          <AttachmentRow key={file.fileId} {...attachmentRowProps(file, read)} />
+        );
+      })}
     </div>
   );
 }
