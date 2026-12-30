@@ -14,6 +14,7 @@ import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal, type Principal } from "../src/db/principals";
 import * as writeWorker from "../src/db/write-worker";
+import { createGovernanceWrites } from "../src/governance/event-writes";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { makeFakeBackend } from "./helpers/fake-backend";
@@ -86,8 +87,21 @@ async function harbour() {
       ttlSeconds: 3600,
     }),
   );
+  // The settled chat's first turn is recorded, bound and over, so its policy has a page to read.
+  const writes = createGovernanceWrites(t.app.db, writer);
+  await writes.safetyBegin({
+    turnId: "winds",
+    bindingId: "winds-binding",
+    sessionId: null,
+    principalId: ship.id,
+    backendId: "claude",
+    at: 0,
+  });
+  await writes.safetyReady("winds", "claude", 1);
   t.app.wsHost.catalog.persistSessionStub(SETTLED, "Winds", "fixture", "fixture", ship.id, "winds");
   await t.app.wsHost.catalog.settled!();
+  await writes.bind("winds", SETTLED);
+  await writes.safetyEnd("winds");
 
   const get = async (principal: Principal, session: string, route: string) => {
     const cookie = await generateSignedCookie("brain_ui_session", principal.id, SECRET);
@@ -276,6 +290,12 @@ test("while a new chat's write is pending, other chats answer at once and other 
       reason: "unavailable",
     } as never);
   }
+  // The settled chat's policy, over the socket and over HTTP, needs none of the other chat's writes either.
+  const hall = await atOnce("SETTLED_CHAT_POLICY", h.deck.answer(h.deck.ask(SETTLED)));
+  expect(hall.type, "SETTLED_CHAT_POLICY").toBe("safety_history");
+  const served = await atOnce("SETTLED_CHAT_POLICY_OVER_HTTP", h.get(h.ship, SETTLED, "safety"));
+  expect(served.status, "SETTLED_CHAT_POLICY_OVER_HTTP").toBe(200);
+  expect(page({ page: served.body } as never), "BOTH_SAY_THE_SAME").toEqual(page(hall));
   expect(h.rows(), "THE_WRITER_WAS_HELD_THROUGHOUT").toBe(0);
   h.held.release();
   expect(

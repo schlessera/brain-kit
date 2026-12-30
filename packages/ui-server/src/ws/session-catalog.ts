@@ -96,6 +96,7 @@ import {
   type GovernanceWrites,
 } from "../governance/event-writes.js";
 import { safetyQueue } from "../governance/safety-queue.js";
+import { trackSafetyWrite } from "../governance/safety-writes.js";
 
 /**
  * Persistence seam for session ownership + accounting. The ws coordinator only
@@ -678,12 +679,26 @@ export function createSessionCatalog(
       if ("upsert" in effect && effect.upsert.outputSpeed) return effect.upsert.outputSpeed;
     return null;
   };
-  /** Keeps the effect of a submitted row write until `done` settles, and says when it no longer counts. */
+  /** Never throws, as no row write does: a row that cannot be read is not known to be stored. */
+  const rowStored = (sessionId: string): boolean => {
+    try {
+      return committedRow(sessionId) !== null;
+    } catch {
+      return false;
+    }
+  };
+  /**
+   * Keeps the effect of a submitted row write until `done` settles, and says when it no longer counts. A new row, and
+   * one that binds `turnId`'s events, also change the chat's safety page, whose reads wait for it (#6829).
+   */
   const trackUpsert = <T>(
     sessionId: string,
     upsert: Extract<RowEffect, { upsert: unknown }>["upsert"],
     done: Promise<T>,
+    turnId?: string,
   ): Promise<T> => {
+    if (turnId !== undefined || !rowStored(sessionId))
+      trackSafetyWrite(db(), { sessions: [sessionId], turns: [turnId] }, done);
     const { promise, resolve } = Promise.withResolvers<void>();
     return trackPendingEffect(rowEffects, sessionId, { upsert, settled: promise }, done, resolve);
   };
@@ -817,7 +832,14 @@ export function createSessionCatalog(
       // then awaits `submitted()` or `settled()` waits for it (#5115).
       const retired = retireChatAfterEarlierWrites(input, busy);
       settle(retired);
-      return retired;
+      // A safety read of the chat waits for its deletion too (#6829).
+      return trackSafetyWrite(
+        db(),
+        "sessionId" in input.target
+          ? { sessions: [input.target.sessionId] }
+          : { owners: [input.target.ownerId] },
+        retired,
+      );
     },
     async chatRetirement(operationId, principalId) {
       await written.tail();
@@ -889,7 +911,12 @@ export function createSessionCatalog(
         ]),
       );
       try {
-        const owner = await submit("dialogueOpen", input, live, pending);
+        // It can create the history owner the chat's safety identity names (#6829).
+        const owner = await trackSafetyWrite(
+          db(),
+          { sessions: [input.sessionId], owners: [prior?.id, input.historyOwnerId] },
+          submit("dialogueOpen", input, live, pending),
+        );
         if (
           !scope.closed &&
           (activeDialogueEpochs.get(input.conversationId)?.epoch ?? 0) <= input.epoch
@@ -915,7 +942,12 @@ export function createSessionCatalog(
             .query("SELECT owner_id FROM dialogue_conversations WHERE id=?")
             .get(conversationId) as { owner_id: string } | null
         )?.owner_id;
-      const owner = await submit("dialogueBind", conversationId, principalId, sessionId);
+      // It joins the previous owner's collections to the chat's safety history (#6829).
+      const owner = await trackSafetyWrite(
+        db(),
+        { sessions: [sessionId], owners: [previousId] },
+        submit("dialogueBind", conversationId, principalId, sessionId),
+      );
       if (!owner || previousId === undefined) return owner;
       // Pending callbacks still hold these objects across adoption. Replacing
       // them would hide their genuine failure behind a fresh healthy owner.
@@ -1366,6 +1398,7 @@ export function createSessionCatalog(
             reportWriteFailure(input.sessionId, new Error(res.thinkingError));
           }
         }),
+        canBatchBind ? input.turnId : undefined,
       ).catch((err) => reportWriteFailure(input.sessionId, err));
       if (input.bindGovernance && !canBatchBind) {
         try {

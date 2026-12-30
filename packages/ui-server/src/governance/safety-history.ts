@@ -1,6 +1,7 @@
 /** Bounded read snapshots over immutable host evidence. No mutation caller. */
 import type { Database } from "bun:sqlite";
 import { readSnapshot } from "../db/write-worker.js";
+import { StorageSettlementIndeterminate, withinStorageBudget } from "../db/settlement.js";
 import type {
   SafetyIdentity,
   SafetyTarget,
@@ -116,7 +117,8 @@ export class SafetyHistory {
   constructor(
     private readonly db: Database,
     private readonly valid: (principal: Principal) => boolean,
-    private readonly settled: () => Promise<void>,
+    /** Settles once the submitted writes this read depends on have: `safetyWritesSettled` (#6829). */
+    private readonly settled: (principalId: string, target: SafetyTarget) => Promise<void>,
     private readonly now: () => number = Date.now,
     /** The caller's own new chat, until its row is written (`announcedSession`, #6829); nothing to wait for otherwise. */
     private readonly announced?: (
@@ -481,9 +483,15 @@ export class SafetyHistory {
     if (!announced) this.authorize(principal, target);
     const release = this.reserveRead(principal);
     try {
-      // The new chat's own write settles after every write submitted before it, so it stands in for the writer's
-      // barrier, which would also wait for writes submitted since, another chat's included.
-      await (announced ?? this.settled());
+      // The writes this chat's page depends on, its own new row among them, and never another chat's (#6829). One
+      // that is overdue leaves the page unknown, so the read refuses instead of answering from before it.
+      await withinStorageBudget(this.settled(principal.id, target), "Safety read").catch(
+        (error) => {
+          throw error instanceof StorageSettlementIndeterminate
+            ? new SafetyReadUnavailable()
+            : error;
+        },
+      );
       return readSnapshot(this.db, () => {
         const identity = this.authorize(principal, target);
         this.prune();
@@ -644,7 +652,8 @@ export class SafetyHistory {
     this.authorize(principal, target);
     const release = this.reserveRead(principal);
     try {
-      await this.settled();
+      // Unbounded: a subscription delivers nothing while it waits, and resumes by itself.
+      await this.settled(principal.id, target);
       return readSnapshot(this.db, () => {
         if (!same(this.authorize(principal, target), identity))
           throw new SafetyReadUnavailable("generation_changed");

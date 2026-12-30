@@ -24,6 +24,7 @@ import { createTrustSettings, trustSettingsAuthority } from "./brain/trust-setti
 import { createNetworkRecipientRules } from "./brain/network-recipient-rules.js";
 import { createTrustSettingsRoutes } from "./routes/trust-settings.js";
 import { createTrustGitHubIdentity } from "./brain/trust-github-identity.js";
+import { safetyWritesSettled } from "./governance/safety-writes.js";
 import { SafetyHistory } from "./governance/safety-history.js";
 import { createSessionSafetyRoutes } from "./routes/session-safety.js";
 import { createNetworkGrantRoutes } from "./routes/network-grants.js";
@@ -2087,7 +2088,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const current = resolvePrincipal(db, principal.id);
         return !!current && isUsablePrincipal(current, Date.now());
       },
-      () => writer.idle(),
+      (principalId, target) => safetyWritesSettled(db, principalId, target),
       Date.now,
       (sessionId, principalId) => announcedSession(host, sessionId, principalId),
     );
