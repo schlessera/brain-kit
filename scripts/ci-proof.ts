@@ -31,6 +31,7 @@ import {
 import { HOSTED_UNIT_WORKERS, RUNTIME_HOST_PROOFS } from "./proof-shards";
 import { startUnitMemorySampler } from "./unit-memory";
 import { diskSampler, floorProblem } from "./ci-disk";
+import { collect } from "./native-proof/evidence-6793";
 import { runtimeBrowserSelection } from "./runtime-test-builds";
 
 /** Fail-closed markers for Bun test files that launch or render through real Chrome. */
@@ -786,6 +787,11 @@ if (import.meta.main) {
         } else {
           await runOrdinary();
         }
+        // TEMPORARY #6793/#6739 evidence for one draft that is never merged, after the ordinary proof has passed.
+        await collect(
+          { category, shard, plan, checkout: { sha: sha!, tree: tree! }, commands, root },
+          phases,
+        );
       } finally {
         clearInterval(sampler);
         sample();
