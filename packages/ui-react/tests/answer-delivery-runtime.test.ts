@@ -790,9 +790,10 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
       const field = page.getByRole("textbox", { name: "Your own answer, Harbour", exact: true });
       const limit = "x".repeat(20_000);
       await field.fill(limit + "!");
-      await page.getByRole("radio", { name: /Rope/ }).press("Enter");
       const submit = page.getByRole("button", { name: "Submit", exact: true });
       const live = page.locator("[data-group-live]");
+      // Watch from before the last answer. The card says it is ready in a later
+      // render than that answer, so a watch begun after it may or may not hear it.
       const announcements = await live.evaluateHandle((region) => {
         const words: string[] = [];
         new MutationObserver(() => words.push(region.textContent ?? "")).observe(region, {
@@ -802,12 +803,16 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
         });
         return words;
       });
+      const ready = "All 2 answered. Submit is ready.";
+      await page.getByRole("radio", { name: /Rope/ }).press("Enter");
+      await page.waitForFunction((words) => words.length > 0, announcements);
+      expect(await announcements.jsonValue(), "READY_BEFORE_THE_PRESS").toEqual([ready]);
       await submit.press("Space");
       await waitForState(page, id, "tooLong");
       const footer = page.locator('[data-answer-delivery="tooLong"]');
       expect(await footer.locator("h4").textContent()).toBe("CAN'T SEND · ANSWER TOO LONG");
       expect(await footer.locator("h4").evaluate((el) => el === document.activeElement)).toBe(true);
-      expect(await announcements.jsonValue(), "NO_REJECTED_SUBMISSION").toEqual([]);
+      expect(await announcements.jsonValue(), "NO_REJECTED_SUBMISSION").toEqual([ready]);
       expect(await field.inputValue()).toBe(limit + "!");
       expect(net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response")).toEqual(
         [],
@@ -816,7 +821,10 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
       await footer.waitFor({ state: "detached" });
       await submit.press("Enter");
       await waitForState(page, id, "answered");
-      expect(await announcements.jsonValue()).toEqual(["All 2 answered. Submitted."]);
+      expect(await announcements.jsonValue(), "ONE_ADMITTED_SUBMISSION").toEqual([
+        ready,
+        "All 2 answered. Submitted.",
+      ]);
       expect(settlements.get(id)).toEqual([
         { answers: { "Which harbour first?": limit, "Which supplies?": "Rope" } },
       ]);
