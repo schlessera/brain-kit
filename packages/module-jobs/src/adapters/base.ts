@@ -39,7 +39,8 @@ export const UNKNOWN_COMPANY = "Unknown";
  * A date and time with no zone is read as UTC, so what is stored does not
  * depend on the machine that scraped it.
  */
-export function isoDate(value: string | number): string | undefined {
+export function isoDate(value: unknown): string | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
   const zoneless =
     typeof value === "string" &&
     /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value);
@@ -53,15 +54,50 @@ export function isoDate(value: string | number): string | undefined {
 /**
  * The latest publication date in `jobs`, or `cursor` when none is later.
  *
- * A stored cursor that is not a date is ignored: it can sort after every real
- * one, and the board would keep it for good.
+ * The cursor is compared as ISO, whatever form it was stored in: other text can
+ * sort after every real date, and the board would keep it for good.
  */
 export function newestPublished(jobs: readonly RawJob[], cursor: string): string {
-  const since = isoDate(cursor) ? cursor : "";
+  const since = isoDate(cursor) ?? "";
   return jobs.reduce(
     (newest, job) => (job.published_at && job.published_at > newest ? job.published_at : newest),
     since,
   );
+}
+
+/**
+ * Readers for the fields of a feed record, whose JSON promises no type (#6863).
+ *
+ * A value of the wrong type that gets past the mapping throws later, in
+ * enrichment, ingestion or scoring, where it ends the run for every board. So
+ * it throws here, where it costs that record alone. A record type declares its
+ * fields `unknown`, so the compiler asks for a reader. Anything falsy is a
+ * field the record does not have.
+ */
+export function text(field: string, value: unknown): string | undefined {
+  if (!value) return undefined;
+  if (typeof value !== "string") throw new TypeError(`its ${field} is not text`);
+  return value;
+}
+
+/** Text that a feed may send as a bare number, such as an id. */
+export function textOrNumber(field: string, value: unknown): string | undefined {
+  return text(field, typeof value === "number" && value ? String(value) : value);
+}
+
+export function textList(field: string, value: unknown): string[] | undefined {
+  if (!value) return undefined;
+  if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) return value;
+  throw new TypeError(`its ${field} is not a list of text`);
+}
+
+/** An amount above zero, sent as a number or as the digits of one. */
+export function amount(field: string, value: unknown): number | undefined {
+  if (!value) return undefined;
+  const digits = typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value);
+  const read = typeof value === "number" || digits ? Number(value) : NaN;
+  if (!Number.isFinite(read)) throw new TypeError(`its ${field} is not an amount`);
+  return read > 0 ? read : undefined;
 }
 
 /** What one page an adapter attempted turned out to be. */
@@ -175,7 +211,8 @@ class PageLedger {
    * `ingestJobs` skips a row with no `source_id`, title or company, so a
    * record that lacks one is dropped here, before it is counted as found, and
    * each missing field is named with its count. A record that throws while it
-   * is mapped costs that record and not the ones after it.
+   * is mapped, as the field readers do over a wrong type, costs that record and
+   * not the ones after it.
    *
    * `toJob` gets `date`, which reads a feed's date as ISO. An unreadable one
    * is counted and left off the posting.
@@ -183,10 +220,7 @@ class PageLedger {
   postings<T>(
     url: string,
     records: readonly T[],
-    toJob: (
-      record: T,
-      date: (value: string | number | null | undefined) => string | undefined,
-    ) => RawJob,
+    toJob: (record: T, date: (value: unknown) => string | undefined) => RawJob,
   ): RawJob[] {
     const missing = { id: 0, title: 0, company: 0 };
     const jobs: RawJob[] = [];
@@ -194,7 +228,7 @@ class PageLedger {
     let unreadable = 0;
     let firstCause: unknown;
 
-    const date = (value: string | number | null | undefined): string | undefined => {
+    const date = (value: unknown): string | undefined => {
       if (value === undefined || value === null || value === "") return undefined;
       const iso = isoDate(value);
       if (!iso) badDates++;

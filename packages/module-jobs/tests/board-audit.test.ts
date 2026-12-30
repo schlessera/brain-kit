@@ -320,6 +320,242 @@ describe("a listing with incomplete postings (#6863)", () => {
     expect((await dates(source, feed(), "last full moon")).cursor).toBe(FIRST);
   });
 
+  const stuck = [
+    "Sat, 11 Jul 2026 04:40:00 GMT",
+    "Sat, 01 Jan 2022 00:00:00 +0000",
+    "July 1, 2026",
+  ];
+  test.each(dated.flatMap(([source, feed]) => stuck.map((text) => [source, text, feed] as const)))(
+    "%s: the stored cursor %s gives way to a newer posting",
+    async (source, text, feed) => {
+      expect((await dates(source, feed(), text)).cursor).toBe(FIRST);
+    },
+  );
+
+  test.each(dated)("%s: a later stored cursor is kept, as ISO", async (source, feed) => {
+    const later = "2026-07-12T05:00:00.000Z";
+    expect((await dates(source, feed(), later)).cursor).toBe(later);
+    expect((await dates(source, feed(), "Sun, 12 Jul 2026 05:00:00 GMT")).cursor).toBe(later);
+    expect((await dates(source, feed(), "2026-07-12T04:00:00.000Z")).cursor).toBe(FIRST);
+  });
+
+  /** Each JSON feed: its body around `records`, and a third posting with every field. */
+  const jsonFeeds = {
+    workingnomads: {
+      wrap: (records: Records) => JSON.stringify(records),
+      good: nomads,
+      extra: {
+        ...nomads[0],
+        url: "https://www.workingnomads.com/job/go/7203/",
+        title: "Oar Fitter",
+      },
+    },
+    remoteok: {
+      wrap: (records: Records) => JSON.stringify([remoteok[0], ...records]),
+      good: remoteok.slice(1),
+      extra: { ...remoteok[1], id: "7003", position: "Oar Fitter" },
+    },
+    remotive: {
+      wrap: (records: Records) => JSON.stringify({ jobs: records }),
+      good: remotive.jobs,
+      extra: { ...remotive.jobs[0], id: 7103, title: "Oar Fitter", salary: "$90,000" },
+    },
+    jobgether: {
+      wrap: (records: Records) => JSON.stringify({ jobs: records }),
+      good: jobgether.jobs,
+      extra: { ...jobgether.jobs[0], id: "7303", title: "Oar Fitter" },
+    },
+  };
+  type JsonFeed = keyof typeof jsonFeeds;
+
+  /** The board's good postings, with `changes` to a third one between them. */
+  async function mistyped(source: JsonFeed, changes: Record<string, unknown>) {
+    const { wrap, good, extra } = jsonFeeds[source];
+    const [url] = Object.keys(board(source).listing);
+    const healthy = answers(board(source));
+    const body = wrap([good[0], { ...extra, ...changes }, ...good.slice(1)]);
+    const audit = await auditRun(
+      board(source),
+      (asked) => (asked === url ? body : healthy(asked)),
+      dbPath(),
+      { enrichment: { maxDetailPages: 0 } },
+    );
+    const added = audit.rows.filter((row) => row.title === "Oar Fitter");
+    const kept = audit.rows.filter((row) => row.title !== "Oar Fitter");
+    expect(storedIdentity(kept)).toEqual(expectedRows(board(source)));
+    expect(audit.result.status).toBe("ok");
+    expect(audit.result.jobs_found).toBe(audit.rows.length);
+    expect(audit.run).toEqual({ status: "completed", jobs_found: audit.rows.length });
+    return { errors: audit.result.errors, added };
+  }
+
+  const OBJECT = { text: "Oars" };
+  const wrongTypes: Array<[JsonFeed, string, unknown]> = [
+    ["workingnomads", "description", OBJECT],
+    ["workingnomads", "description", 42],
+    ["workingnomads", "description", true],
+    ["workingnomads", "location", OBJECT],
+    ["workingnomads", "location", ["Pylos"]],
+    ["workingnomads", "category_name", OBJECT],
+    ["workingnomads", "tags", ["oars"]],
+    ["workingnomads", "url", OBJECT],
+    ["workingnomads", "title", 42],
+    ["workingnomads", "company_name", OBJECT],
+    ["remoteok", "description", OBJECT],
+    ["remoteok", "description", 42],
+    ["remoteok", "location", OBJECT],
+    ["remoteok", "apply_url", OBJECT],
+    ["remoteok", "url", OBJECT],
+    ["remoteok", "slug", OBJECT],
+    ["remoteok", "tags", "oars"],
+    ["remoteok", "tags", ["oars", OBJECT]],
+    ["remoteok", "salary_min", OBJECT],
+    ["remoteok", "salary_max", [1, 2]],
+    ["remoteok", "id", OBJECT],
+    ["remoteok", "position", OBJECT],
+    ["remoteok", "company", 42],
+    ["remotive", "description", OBJECT],
+    ["remotive", "description", 42],
+    ["remotive", "candidate_required_location", OBJECT],
+    ["remotive", "url", OBJECT],
+    ["remotive", "category", OBJECT],
+    ["remotive", "tags", "oars"],
+    ["remotive", "tags", [7]],
+    ["remotive", "salary", OBJECT],
+    ["remotive", "job_type", OBJECT],
+    ["remotive", "id", [7]],
+    ["remotive", "title", OBJECT],
+    ["remotive", "company_name", true],
+    ["jobgether", "location", OBJECT],
+    ["jobgether", "salaryRange", 42],
+    ["jobgether", "jobFunctions", [OBJECT]],
+    ["jobgether", "contractType", OBJECT],
+    ["jobgether", "remote", 42],
+    ["jobgether", "id", OBJECT],
+    ["jobgether", "title", 42],
+    ["jobgether", "company", OBJECT],
+    ["jobgether", "url", 42],
+  ];
+  test.each(wrongTypes)(
+    "%s: %s sent as %j costs that record alone",
+    async (source, field, value) => {
+      const { errors, added } = await mistyped(source, { [field]: value });
+      expect(added).toEqual([]);
+      expect(errors).toEqual([expect.stringMatching(/1 (posting|offer)\(s\) could not be read: /)]);
+    },
+  );
+
+  const DATED = {
+    workingnomads: "pub_date",
+    remoteok: "date",
+    remotive: "publication_date",
+    jobgether: "postedAt",
+  } as const;
+  const wrongDates = (Object.keys(DATED) as JsonFeed[]).flatMap((source) =>
+    [OBJECT, true, ["2026-07-12"]].map((value) => [source, value] as const),
+  );
+  test.each(wrongDates)("%s: a date sent as %j costs the date alone", async (source, value) => {
+    const { errors, added } = await mistyped(source, { [DATED[source]]: value });
+    expect(added.map((row) => row.published_at)).toEqual([null]);
+    expect(errors).toEqual([expect.stringContaining("1 date(s) could not be read")]);
+  });
+
+  test("remoteok: an amount sent as digits is still the pay", async () => {
+    const { errors, added } = await mistyped("remoteok", { salary_min: "90000", salary_max: 0 });
+    expect(added[0]).toMatchObject({ salary_min: 8_280_000, salary_max: null });
+    expect(errors).toEqual([]);
+  });
+
+  test("remoteok: an epoch that is not a number costs the date alone", async () => {
+    const { errors, added } = await mistyped("remoteok", { date: null, epoch: true });
+    expect(added.map((row) => row.published_at)).toEqual([null]);
+    expect(errors).toEqual([expect.stringContaining("1 date(s) could not be read")]);
+  });
+
+  test("jobgether: an offer that is null costs that offer alone", async () => {
+    const { good, wrap } = jsonFeeds.jobgether;
+    const jobgetherBoard = board("jobgether");
+    const { result, rows } = await auditRun(
+      jobgetherBoard,
+      answers(jobgetherBoard, { listing: wrap([null, ...good]) }),
+      dbPath(),
+    );
+    expect(storedIdentity(rows)).toEqual(expectedRows(jobgetherBoard));
+    expect(result.status).toBe("ok");
+    expect(result.errors).toEqual([expect.stringContaining("1 offer(s) could not be read")]);
+  });
+
+  test.each([null, "", false])("a field sent as %j is a field the record lacks", async (value) => {
+    const fields = {
+      workingnomads: ["description", "location", "category_name", "tags", "pub_date"],
+      remoteok: ["description", "location", "tags", "salary_min", "salary_max", "epoch"],
+      remotive: ["description", "candidate_required_location", "category", "tags", "job_type"],
+      jobgether: ["location", "salaryRange", "jobFunctions", "contractType", "remote"],
+    };
+    for (const source of Object.keys(jsonFeeds) as JsonFeed[]) {
+      const lacking = Object.fromEntries(
+        fields[source]
+          .filter((field) => field !== "pub_date" || value !== false)
+          .map((field) => [field, value]),
+      );
+      const { errors, added } = await mistyped(source, lacking);
+      expect([source, errors, added.length]).toEqual([source, [], 1]);
+    }
+  });
+
+  test("remotive: a salary sent as a number keeps its text", async () => {
+    const { errors, added } = await mistyped("remotive", { salary: 90000 });
+    expect(added.map((row) => row.salary_raw)).toEqual(["90000"]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a field of the wrong type leaves the other boards' reports and rows alone", async () => {
+    const { wrap, good, extra } = jsonFeeds.workingnomads;
+    const [url] = Object.keys(board("workingnomads").listing);
+    const bodies = [answers(board("workingnomads")), answers(board("remoteok"))];
+    const { report, rows } = await auditRun(
+      board("workingnomads"),
+      (asked) => {
+        if (asked === url) return wrap([{ ...extra, description: OBJECT }, ...good]);
+        return bodies.map((answer) => answer(asked)).find((body) => body !== undefined);
+      },
+      dbPath(),
+      { sources: ["workingnomads", "remoteok"] },
+    );
+    expect(
+      report.sources.map(({ source, status, jobs_new }) => [source, status, jobs_new]),
+    ).toEqual([
+      ["workingnomads", "ok", 2],
+      ["remoteok", "ok", 2],
+    ]);
+    expect(rows).toHaveLength(4);
+  });
+
+  test("a feed with nothing but unusable records is still unparseable", async () => {
+    for (const source of Object.keys(jsonFeeds) as JsonFeed[]) {
+      const { wrap, extra } = jsonFeeds[source];
+      const title = source === "remoteok" ? "position" : "title";
+      const { result, rows } = await auditRun(
+        board(source),
+        answers(board(source), { listing: wrap([null, { ...extra, [title]: OBJECT }]) }),
+        dbPath(),
+      );
+      expect([source, result.status, rows.length]).toEqual([source, "unparseable", 0]);
+      expect(result.errors.join()).toContain("2 ");
+    }
+  });
+
+  test("tags an earlier version stored in another shape do not stop scoring", async () => {
+    const path = dbPath();
+    const remoteokBoard = board("remoteok");
+    await auditRun(remoteokBoard, answers(remoteokBoard), path);
+    const db = openDatabase(path);
+    db.run(`UPDATE jobs SET scored_at = NULL, tags = '[{"text":"Oars"}]'`);
+    db.close();
+    const { rows } = await auditRun(remoteokBoard, answers(remoteokBoard), path);
+    expect(rows.map((row) => row.described)).toEqual([25, 25]);
+  });
+
   test("remotive: a time with no zone is the same instant on every machine", async () => {
     const zone = process.env.TZ;
     process.env.TZ = "Asia/Tokyo";
