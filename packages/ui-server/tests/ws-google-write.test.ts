@@ -22,6 +22,7 @@ import { testPasswordHash } from "../../../tests/helpers/test-password";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 import { withCachedOrdinaryHostProbe } from "./helpers/boot-probe-cache.js";
 import { seedTestUiDb } from "./helpers/seed-ui-db.js";
+import { requireTurnFreeSpace } from "./helpers/turn-free-space.js";
 import { withSqliteWriterPoolForTest } from "../src/db/write-worker.js";
 installFixtureNativeStartupViews();
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -198,11 +199,14 @@ interface Options {
   beforeAnswer?: (app: App, frame: Record<string, unknown>) => void | Promise<void>;
 }
 async function hosted(backendId: "pi" | "claude", options: Options = {}) {
+  // In the checkout: the host refuses a Google home inside a temp area (`home_overlaps_temp`).
   await mkdir(resolve("tmp"), { recursive: true });
   const root = await mkdtemp(resolve("tmp/google-ws-")),
     brain = resolve(root, "brain");
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
+  // Below the scope monitor's floor the turn is cancelled, which reads as a missing card (#6835).
+  requireTurnFreeSpace(brain, undefined, "checkout");
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(
     resolve(brain, "context/policies/governance.md"),
