@@ -83,7 +83,7 @@ export class RemoteOKAdapter extends BaseAdapter {
           entry.salary_min && entry.salary_min > 0
             ? `$${entry.salary_min.toLocaleString("en-US")} - $${(entry.salary_max || 0).toLocaleString("en-US")}`
             : undefined,
-        published_at: entry.date || date(entry.epoch ? entry.epoch * 1000 : undefined),
+        published_at: date(entry.date) ?? date(entry.epoch ? entry.epoch * 1000 : undefined),
       }));
       const newestDate = newestPublished(jobs, opts.incremental && opts.cursor ? opts.cursor : "");
 

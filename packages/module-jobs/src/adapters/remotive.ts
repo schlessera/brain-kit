@@ -59,7 +59,7 @@ export class RemotiveAdapter extends BaseAdapter {
         // count can conflate them.
         const entries = Array.isArray(data.jobs) ? data.jobs : [];
 
-        const jobs = pages.postings(url, entries, (entry) => {
+        const jobs = pages.postings(url, entries, (entry, date) => {
           // Parse job_type
           let jobType: RawJob["job_type"] = "unknown";
           if (entry.job_type) {
@@ -83,7 +83,7 @@ export class RemotiveAdapter extends BaseAdapter {
             category: entry.category || category,
             tags: entry.tags,
             salary_raw: entry.salary && entry.salary !== "Not specified" ? entry.salary : undefined,
-            published_at: entry.publication_date,
+            published_at: date(entry.publication_date),
           };
         });
         allJobs.push(...jobs);

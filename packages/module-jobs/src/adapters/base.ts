@@ -33,8 +33,31 @@ const LISTING_MAX_BYTES = 32 * 1024 * 1024;
 /** What a card with no company on it is stored under. */
 export const UNKNOWN_COMPANY = "Unknown";
 
-/** The latest publication date in `jobs`, or `since` when none is later. */
-export function newestPublished(jobs: readonly RawJob[], since: string): string {
+/**
+ * A board's date as ISO, or nothing when it is not one.
+ *
+ * A date and time with no zone is read as UTC, so what is stored does not
+ * depend on the machine that scraped it.
+ */
+export function isoDate(value: string | number): string | undefined {
+  const zoneless =
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value);
+  const parsed = new Date(zoneless ? `${value.replace(" ", "T")}Z` : value);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  const iso = parsed.toISOString();
+  // A year past 9999 is written with a sign, which no reader here sorts.
+  return /^\d{4}-/.test(iso) ? iso : undefined;
+}
+
+/**
+ * The latest publication date in `jobs`, or `cursor` when none is later.
+ *
+ * A stored cursor that is not a date is ignored: it can sort after every real
+ * one, and the board would keep it for good.
+ */
+export function newestPublished(jobs: readonly RawJob[], cursor: string): string {
+  const since = isoDate(cursor) ? cursor : "";
   return jobs.reduce(
     (newest, job) => (job.published_at && job.published_at > newest ? job.published_at : newest),
     since,
@@ -160,7 +183,10 @@ class PageLedger {
   postings<T>(
     url: string,
     records: readonly T[],
-    toJob: (record: T, date: (value: string | number | undefined) => string | undefined) => RawJob,
+    toJob: (
+      record: T,
+      date: (value: string | number | null | undefined) => string | undefined,
+    ) => RawJob,
   ): RawJob[] {
     const missing = { id: 0, title: 0, company: 0 };
     const jobs: RawJob[] = [];
@@ -168,12 +194,11 @@ class PageLedger {
     let unreadable = 0;
     let firstCause: unknown;
 
-    const date = (value: string | number | undefined): string | undefined => {
-      if (value === undefined || value === "") return undefined;
-      const parsed = new Date(value);
-      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
-      badDates++;
-      return undefined;
+    const date = (value: string | number | null | undefined): string | undefined => {
+      if (value === undefined || value === null || value === "") return undefined;
+      const iso = isoDate(value);
+      if (!iso) badDates++;
+      return iso;
     };
 
     for (const record of records) {

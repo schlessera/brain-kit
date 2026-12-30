@@ -291,7 +291,8 @@ replaces went unnoticed for months.
 A posting a feed sent without an id, title or company cannot be stored. It is
 left out of `jobs_found`, and the board's `errors` name each missing field with
 its count. A search card with no company is stored as `Unknown` and counted the
-same way. Neither moves the board's status.
+same way. A date that cannot be read is left off its posting and counted too.
+None of these moves the board's status.
 
 A salary range on a card is stored as annual bounds only when the text is
 dollar pay. Another currency gives no salary at all, and figures that may not

@@ -351,7 +351,7 @@ export async function auditRun(
   board: BoardAudit,
   answer: Answer,
   dbPath: string,
-  options: Pick<Parameters<typeof runScrape>[0], "dryRun" | "enrichment"> = {},
+  options: Pick<Parameters<typeof runScrape>[0], "dryRun" | "enrichment" | "incremental"> = {},
 ) {
   const requests: string[] = [];
   const real = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;

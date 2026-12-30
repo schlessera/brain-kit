@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { tempDirs } from "../../../tests/helpers/temp";
 import { getAdapterOptions } from "../src/boards";
+import { getLastCursor, openDatabase } from "../src/db";
 import { ADAPTERS, runScrape } from "../src/scrape";
 import { ALL_SOURCES, RETIRED_SOURCES, SOURCES } from "../src/types";
 import {
@@ -207,6 +208,15 @@ describe("a listing with incomplete postings (#6863)", () => {
     },
   );
 
+  const jobgether = JSON.parse(fixture("boards/jobgether/api-v1-jobs.json")) as { jobs: Records };
+  const DATE_FIELDS = { date: 1, publication_date: 1, postedAt: 1, pub_date: 1 };
+  /** The records with the date of those at `at` made unreadable. */
+  const moonlit = (records: Records, ...at: number[]): Records =>
+    records.map((record, index) => {
+      const field = Object.keys(record ?? {}).find((key) => key in DATE_FIELDS);
+      return at.includes(index) && field ? { ...record, [field]: "last full moon" } : record;
+    });
+
   const undated = [
     ["workingnomads", JSON.stringify([{ ...nomads[0], pub_date: "last full moon" }, nomads[1]])],
     ["weworkremotely", rss.replace("Sun, 12 Jul 2026 04:40:00 +0000", "last full moon")],
@@ -214,18 +224,125 @@ describe("a listing with incomplete postings (#6863)", () => {
       "remoteok",
       JSON.stringify([remoteok[0], { ...remoteok[1], date: undefined, epoch: 1e300 }, remoteok[2]]),
     ],
+    [
+      "remoteok",
+      JSON.stringify([remoteok[0], { ...remoteok[1], date: "last full moon" }, remoteok[2]]),
+    ],
+    [
+      "remoteok",
+      JSON.stringify([remoteok[0], { ...remoteok[1], date: "+058486-01-01" }, remoteok[2]]),
+    ],
+    ["remotive", JSON.stringify({ jobs: moonlit(remotive.jobs, 0) })],
+    ["jobgether", JSON.stringify({ jobs: moonlit(jobgether.jobs, 0) })],
   ] as const;
-  test.each(undated)("%s: an unreadable date costs the date alone", async (source, listing) => {
+  test.each(undated)("%s: an unreadable date costs the date alone", async (source, body) => {
+    const [url] = Object.keys(board(source).listing);
+    const answer = answers(board(source));
     const { result, rows } = await auditRun(
       board(source),
-      answers(board(source), { listing }),
+      (asked) => (asked === url ? body : answer(asked)),
       dbPath(),
     );
 
     expect(storedIdentity(rows)).toEqual(expectedRows(board(source)));
-    expect(rows.map((row) => row.published_at === null)).toEqual([true, false]);
+    expect(rows.map((row) => row.published_at === null)).toEqual(rows.map((_, at) => at === 0));
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toContain("1 date(s) could not be read");
+  });
+
+  const FIRST = "2026-07-12T04:40:00.000Z";
+  const SECOND = "2026-07-11T04:40:00.000Z";
+  const dated = [
+    [
+      "remoteok",
+      (...at: number[]) => JSON.stringify([remoteok[0], ...moonlit(remoteok.slice(1), ...at)]),
+    ],
+    ["remotive", (...at: number[]) => JSON.stringify({ jobs: moonlit(remotive.jobs, ...at) })],
+    ["workingnomads", (...at: number[]) => JSON.stringify(moonlit(nomads, ...at))],
+    [
+      "weworkremotely",
+      (...at: number[]) => {
+        let index = -1;
+        return rss.replace(/<pubDate>[^<]*/g, (kept) =>
+          at.includes(++index) ? "<pubDate>last full moon" : kept,
+        );
+      },
+    ],
+  ] as const;
+
+  /** One incremental run over `body`, after a run that left `stuck` as the cursor. */
+  async function dates(source: string, body: string, stuck?: string) {
+    const path = dbPath();
+    const [url] = Object.keys(board(source).listing);
+    const healthy = answers(board(source));
+    if (stuck) {
+      const db = openDatabase(path);
+      db.query(
+        "INSERT INTO scrape_runs (source, started_at, status, cursor) VALUES (?, ?, 'completed', ?)",
+      ).run(source, SECOND, stuck);
+      db.close();
+    }
+    const { rows, result } = await auditRun(
+      board(source),
+      (asked) => (asked === url ? body : healthy(asked)),
+      path,
+      { incremental: true },
+    );
+    const db = openDatabase(path);
+    const cursor = getLastCursor(db, source);
+    db.close();
+    return { stored: rows.map((row) => row.published_at), errors: result.errors, cursor };
+  }
+
+  test.each(dated)(
+    "%s: every readable date is stored and the newest is the cursor",
+    async (source, feed) => {
+      expect(await dates(source, feed())).toEqual({
+        stored: [FIRST, SECOND],
+        errors: [],
+        cursor: FIRST,
+      });
+    },
+  );
+
+  test.each(dated)(
+    "%s: several unreadable dates are counted and never the cursor",
+    async (source, feed) => {
+      const { stored, errors, cursor } = await dates(source, feed(0, 1), SECOND);
+      expect(stored).toEqual([null, null]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("2 date(s) could not be read");
+      expect(cursor).toBe(SECOND);
+    },
+  );
+
+  test.each(dated)("%s: a stored cursor that is not a date is replaced", async (source, feed) => {
+    expect((await dates(source, feed(), "last full moon")).cursor).toBe(FIRST);
+  });
+
+  test("remotive: a time with no zone is the same instant on every machine", async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    try {
+      expect(new Date(2026, 6, 12).getTimezoneOffset()).toBe(-540);
+      const { stored } = await dates("remotive", JSON.stringify(remotive));
+      expect(stored).toEqual([FIRST, SECOND]);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
+  test("remoteok: a readable epoch stands in for an unreadable date", async () => {
+    const [record] = moonlit(remoteok.slice(1), 0);
+    const epoch = Date.parse(FIRST) / 1000;
+    const { stored, errors } = await dates(
+      "remoteok",
+      JSON.stringify([remoteok[0], { ...record, epoch }, remoteok[2]]),
+    );
+    expect(stored).toEqual([FIRST, SECOND]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("1 date(s) could not be read");
   });
 
   test("simplyhired: a card with no company is stored as Unknown and counted", async () => {

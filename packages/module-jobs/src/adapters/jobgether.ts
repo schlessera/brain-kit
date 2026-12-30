@@ -1,4 +1,4 @@
-import { BaseAdapter } from "./base.js";
+import { BaseAdapter, isoDate } from "./base.js";
 import type { RawJob } from "../types.js";
 import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -114,6 +114,7 @@ export class JobgetherAdapter extends BaseAdapter {
       // A record that cannot name its own employer is not a job posting; drop
       // it and say which field was missing rather than storing "Unknown".
       const missing = { title: 0, company: 0, url: 0 };
+      let badDates = 0;
 
       for (const offer of offers) {
         const title = offer.title?.trim() ?? "";
@@ -124,6 +125,8 @@ export class JobgetherAdapter extends BaseAdapter {
         if (!url) missing.url++;
         if (!title || !company || !url) continue;
 
+        const published = offer.postedAt ? isoDate(offer.postedAt) : undefined;
+        if (offer.postedAt && !published) badDates++;
         const salary = parseJobgetherRange(offer.salaryRange);
 
         jobs.push({
@@ -141,13 +144,14 @@ export class JobgetherAdapter extends BaseAdapter {
           salary_max: salary.max,
           salary_currency: salary.currency,
           salary_raw: offer.salaryRange?.trim() || undefined,
-          published_at: offer.postedAt,
+          published_at: published,
         });
       }
 
       for (const [field, count] of Object.entries(missing)) {
         if (count > 0) pages.note(`Jobgether: ${count} offer(s) carried no ${field}`);
       }
+      if (badDates > 0) pages.note(`Jobgether: ${badDates} date(s) could not be read`);
       pages.read(API_URL, jobs.length, { declaredEmpty: envelope && offers.length === 0 });
 
       this.ctx.log(`[jobgether] Found ${jobs.length} jobs`);
