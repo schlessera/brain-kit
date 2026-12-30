@@ -2305,6 +2305,7 @@ chat_message.handoff?: { handoffId, sourceSessionId, references: string[],
                          retryOfTurnId?: string }                       // #5692
 server_hello.capabilities.handoffAttachments?: true                       // #5708
 server_hello.capabilities.handoffRetry?: true                             // #5692
+server_hello.capabilities.handoffSummary?: false                          // #3135, 0.47.0
 HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:"
 HANDOFF_RETRY_NOT_FIRST = "This message wasn't the chat's first. Review the handoff to retry it on another profile."
 SessionHistoryMessage.retried?: { offset: number, sentAt?: number }       // #5692
@@ -2442,7 +2443,10 @@ ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifeti
   runs. Activity records it as a run named `handoff preparation` on the source
   session; its cost joins the source's `totalCostUsd` without adding a turn.
   `costUsd` is absent when unknown and never reported as zero for an unknown
-  price.
+  price. A server that drafts no summary for any chat (local mode, trusted or
+  not) reports `capabilities.handoffSummary: false` (additive, 0.47.0, #3135): a
+  client then sends no `handoff_prepare`, keeps its own draft and says why. Absent,
+  as on a hosted or an older server, says nothing and the client asks as before.
 - **Links.** `GET /api/sessions` sets `handoffFrom` on a destination:
   the source id, its title, its backend when known, and `afterTurns`, the
   number of source user messages (turns) when it was handed off (absent when
@@ -6481,16 +6485,17 @@ code and what helps.
 
 | Refused | Server | Sent to | Fields besides `type`, `code` and `message` |
 | --- | --- | --- | --- |
-| A client message, before it has any effect | Local only | The connection that sent it | The message's own `requestId` and `sessionId`, each only if it had one |
+| A client message other than `handoff_prepare`, before it has any effect | Local only | The connection that sent it | The message's own `requestId` and `sessionId`, each only if it had one |
 | A chat turn or voice host task, before its backend starts | Hosted and local | The turn's audience | `turnId`; the request's `requestId` if it had one; `sessionId` once the chat has one |
 
 **A message (local).** While the repository is not trusted, or its directory was
 replaced, every message is refused this way except those that only read, subscribe
 or stop something. No other correlation field is echoed: `handoffId`,
-`sourceSessionId` and `conversationId` are not in the `error`, so a refused
-`handoff_prepare` is answered with neither field. When the repository is trusted,
-chat turns and voice host tasks run (#3137), and `handoff_prepare` is still
-always refused with this `error`. No `handoff_draft` follows.
+`sourceSessionId` and `conversationId` are not in the `error`. When the repository
+is trusted, chat turns and voice host tasks run (#3137). An `error` with this code
+and neither `requestId` nor `turnId` ends no reply that is running: the message
+it answers had no effect, and nothing else changed. `handoff_prepare` is refused
+in local mode, trusted or not, but never with this `error`: see below.
 
 **A turn (hosted and local, #3135).** After the turn's own live checks the server
 asks for `agent_turns`, or `voice_tasks` for a voice host task, and ends the turn
@@ -6502,7 +6507,8 @@ than the machine can enforce, and `message` then names the rule, or when an
 isolated turn's protected files cannot be checked, and `message` then names the
 file (#3140).
 
-**A handoff summary (hosted).** It is not a turn. When `agent_turns` is not
-available, `handoff_prepare` is answered like any other failed summary: a
-`handoff_draft` with its `handoffId`, `state: "failed"` and the reason's
-`message`, and no `error`.
+**A handoff summary (hosted and local).** It is not a turn. When a hosted server
+has no `agent_turns`, and always in local mode, `handoff_prepare` is answered like
+any other failed summary: a `handoff_draft` with its `handoffId`,
+`state: "failed"` and the reason's `message`, and no `error`. A local server also
+says so beforehand, with `server_hello.capabilities.handoffSummary: false`.

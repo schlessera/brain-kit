@@ -176,7 +176,9 @@ path check.
   a hosted server.
 - **Stop ends what the turn started.** Without isolation, a program that
   detaches itself completely can outlive the turn.
-- **A handoff summary** needs an autonomous run, so it is not available.
+- **A handoff summary** needs an autonomous run, so it is not available. The
+  handoff sheet says so and starts from the last messages, without a model. Edit
+  that draft or write your own, then start the new chat as usual.
 
 A turn is refused before anything starts when the repository's policy asks for
 more than this machine can enforce. The message names the rule. The list is in

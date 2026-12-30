@@ -39,6 +39,16 @@ export async function handleClientMessage(
   // Local mode (#3136): refused before the handler reads anything else of the frame.
   const refusal = host.refuseFrame?.(msg.type);
   if (refusal) {
+    // The sheet that asked waits for this frame, and an `error` would name no handoff.
+    if (msg.type === "handoff_prepare") {
+      host.clients.send(ws, {
+        type: "handoff_draft",
+        handoffId: msg.handoffId,
+        state: "failed",
+        message: refusal.message,
+      });
+      return;
+    }
     const { requestId, sessionId } = msg as { requestId?: unknown; sessionId?: unknown };
     host.clients.send(ws, {
       type: "error",

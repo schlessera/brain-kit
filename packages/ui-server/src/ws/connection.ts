@@ -19,6 +19,7 @@ import {
   FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
+  HANDOFF_SUMMARY_CAPABILITY,
   HELLO_BOOTSTRAP_CAPABILITY,
   INBOX_CATCH_UP_CAPABILITY,
   INCREMENTAL_HISTORY_CAPABILITY,
@@ -272,6 +273,8 @@ export function createWsHandlers(
           ...(host.catalog.peekRetry && host.catalog.reserveRetry && host.catalog.releaseRetry
             ? { [HANDOFF_RETRY_CAPABILITY]: true }
             : {}),
+          // `handoff_prepare` is never carried out here, trusted or not (#3135).
+          ...(host.refuseFrame?.("handoff_prepare") ? { [HANDOFF_SUMMARY_CAPABILITY]: false } : {}),
           // GET /api/sessions/:id/recovery answers, and replays carry
           // host-proven turn ids (#964).
           ...(supportsSessionRecovery(host) ? { [SESSION_RECOVERY_CAPABILITY]: true } : {}),

@@ -706,6 +706,12 @@ export const HANDOFF_ATTACHMENTS_CAPABILITY = "handoffAttachments";
  */
 export const HANDOFF_RETRY_CAPABILITY = "handoffRetry";
 /**
+ * `server_hello` capability (additive; #3135): `false` when the host drafts no
+ * handoff summary at all, which is local mode. A client then asks for none and
+ * says so. Absent everywhere else, on older hosts too: a summary may be asked for.
+ */
+export const HANDOFF_SUMMARY_CAPABILITY = "handoffSummary";
+/**
  * The line that follows a reviewed handoff and its references when the
  * destination's first message also carries the source's retained failed
  * request (#5692): the request's text starts after it.

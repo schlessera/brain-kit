@@ -196,14 +196,21 @@ async function start(
       };
       return capabilityReport.capabilities.find((entry) => entry.id === id)!;
     },
-    async frames(message: Record<string, unknown>, type: string) {
+    /** The first `type` frame that follows `messages`; any other than `error` may come before it. */
+    async frames(
+      message: Record<string, unknown>,
+      type: string,
+      ...more: Record<string, unknown>[]
+    ) {
       const peer = rawWebSocketPeer(server.port!, false);
       try {
         await peer.upgrade();
-        peer.send(message);
+        for (const each of [message, ...more]) peer.send(each);
         for (;;) {
           const frame = JSON.parse((await peer.take()).json) as Record<string, unknown>;
           if (frame.type === type) return frame;
+          if (frame.type === "error" && type !== "error")
+            throw new Error(`answered with an error: ${JSON.stringify(frame)}`);
         }
       } finally {
         peer.socket.destroy();
@@ -211,6 +218,14 @@ async function start(
     },
   };
 }
+
+/** A summary asked for as the client asks. */
+const HANDOFF = {
+  type: "handoff_prepare",
+  handoffId: "voyage-home",
+  sourceSessionId: SESSION,
+  turns: 1,
+};
 
 describe("choosing the mode", () => {
   const base = (): ServerConfig => {
@@ -359,10 +374,8 @@ describe("an untrusted repository", () => {
     });
 
     // Only `requestId` and `sessionId` are echoed, so a message with neither is answered with neither.
-    const handoff = { handoffId: "voyage-home", sourceSessionId: SESSION, turns: 1 };
     for (const [message, echoed] of [
       [{ type: "chat_message", text: "Go on", sessionId: SESSION }, { sessionId: SESSION }],
-      [{ type: "handoff_prepare", ...handoff }, {}],
       [{ type: "conversation_endpoint", conversationId: "talk", epoch: 1, utteranceId: "one" }, {}],
     ] as const)
       expect(await frames(message, "error"), "LOCAL_REFUSAL_ON_THE_WIRE").toEqual({
@@ -371,6 +384,20 @@ describe("an untrusted repository", () => {
         message: refusal.message,
         ...echoed,
       });
+    expect(await frames(HANDOFF, "handoff_draft"), "LOCAL_HANDOFF_REFUSAL_ON_THE_WIRE").toEqual({
+      type: "handoff_draft",
+      handoffId: HANDOFF.handoffId,
+      state: "failed",
+      message: refusal.message,
+    });
+    // Stopping a summary that never ran is no refusal: the next answer is the ping's.
+    await frames({ type: "handoff_prepare_cancel", handoffId: HANDOFF.handoffId }, "pong", {
+      type: "ping",
+      probeId: "stopped",
+    });
+    expect(await frames({ type: "ping", probeId: "hello" }, "server_hello")).toMatchObject({
+      capabilities: { handoffSummary: false },
+    });
 
     expect(await capability("browse")).toMatchObject({ availability: "available" });
     expect(await capability("agent_turns")).toMatchObject({
@@ -421,15 +448,13 @@ describe("a trusted repository", () => {
   test("runs its code with the server's access, and still nothing that needs native storage", async () => {
     const repository = hostileRepository("trusted"),
       { get, capability, frames } = await trusted(repository);
-    // A summary is refused as a message here, not as a `handoff_draft`.
-    expect(
-      await frames(
-        { type: "handoff_prepare", handoffId: "voyage-home", sourceSessionId: SESSION, turns: 1 },
-        "error",
-      ),
-    ).toEqual({
-      type: "error",
-      code: "CAPABILITY_UNAVAILABLE",
+    expect(await frames({ type: "ping", probeId: "hello" }, "server_hello")).toMatchObject({
+      capabilities: { handoffSummary: false },
+    });
+    expect(await frames(HANDOFF, "handoff_draft"), "LOCAL_HANDOFF_REFUSAL_ON_THE_WIRE").toEqual({
+      type: "handoff_draft",
+      handoffId: HANDOFF.handoffId,
+      state: "failed",
       message: "This action is not available in local mode.",
     });
     const search = await get("/api/brain/search?q=sails");

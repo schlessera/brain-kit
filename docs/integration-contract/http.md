@@ -585,7 +585,7 @@ renews the evidence it needs, and can refuse with 503
 (`CapabilityRefusal`), before any effect. On a hosted server the two revert
 requests can answer so for `undo`. On a hosted or a local server a refused turn
 ends with the WebSocket error code `CAPABILITY_UNAVAILABLE`, and a refused
-handoff summary on a hosted server with a failed `handoff_draft`
+handoff summary with a failed `handoff_draft`
 ([wire contract](wire.md#capability-refusal-additive-0470-3136)). Each new worker check renews the entries it
 decides, a turn's own check included. `POST /api/status/worker-host` also
 renews this report's evidence; its response is unchanged.

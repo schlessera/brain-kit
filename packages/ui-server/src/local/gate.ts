@@ -113,6 +113,7 @@ const DATA_FRAMES: ReadonlySet<ClientMessage["type"]> = new Set([
   "approval_resend",
   "ask_answer_status",
   "handoff_status",
+  "handoff_prepare_cancel",
   "retry_status",
   "cancel",
   "conversation_stop",

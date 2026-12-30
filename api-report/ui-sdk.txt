@@ -292,6 +292,7 @@ export "." (./src/index.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_SUMMARY_CAPABILITY
   HANDOFF_UNANSWERED_NOTE
   HELLO_BOOTSTRAP_CAPABILITY
   HISTORY_PAGING_CAPABILITY
@@ -1323,6 +1324,7 @@ export "./client" (./src/client/index.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_SUMMARY_CAPABILITY
   HANDOFF_UNANSWERED_NOTE
   HELLO_BOOTSTRAP_CAPABILITY
   HISTORY_PAGING_CAPABILITY
@@ -2488,6 +2490,7 @@ export "./protocol" (./src/protocol.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_SUMMARY_CAPABILITY
   HANDOFF_UNANSWERED_NOTE
   HELLO_BOOTSTRAP_CAPABILITY
   HISTORY_PAGING_CAPABILITY
@@ -3852,6 +3855,7 @@ export "./server" (./src/server/index.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_SUMMARY_CAPABILITY
   HANDOFF_UNANSWERED_NOTE
   HELLO_BOOTSTRAP_CAPABILITY
   HISTORY_PAGING_CAPABILITY
@@ -17348,6 +17352,8 @@ signatures (every public export and the types it is made of)
     const HANDOFF_RETRY_CAPABILITY: "handoffRetry";
   HANDOFF_RETRY_NOT_FIRST (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_RETRY_NOT_FIRST: "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
+  HANDOFF_SUMMARY_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_SUMMARY_CAPABILITY: "handoffSummary";
   HANDOFF_UNANSWERED_NOTE (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_UNANSWERED_NOTE: "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
   HELLO_BOOTSTRAP_CAPABILITY (packages/ui-sdk/src/protocol.ts)
