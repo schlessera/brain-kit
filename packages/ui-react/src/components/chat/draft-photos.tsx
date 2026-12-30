@@ -40,6 +40,7 @@ export function DraftPhotos(props: DraftPhotosProps) {
   useEffect(() => {
     mounted.current = true;
     const capture = captureFor(root, draftId, sessionId);
+    capture.showPreviews();
     setCapture(capture);
     const hidden = () => {
       if (document.visibilityState === "hidden") capture.stopCamera();

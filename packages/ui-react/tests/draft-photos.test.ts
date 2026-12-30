@@ -967,13 +967,18 @@ test("a camera that waits for its code does not start after an ended sign-in", (
   expect(s.capture(ITHACA).state()).toMatchObject({ open: false, camera: "off" });
 });
 
-test("the lock lets go of a picture whose removed set still waits for the host", async () => {
+test("removal releases the preview and the lock aborts the pending first upload", async () => {
   const s = scene();
+  const put = spyOn(s.host.photoApi, "put");
   s.host.hold.set("PUT 1", gate());
   await s.photograph(ITHACA, 1);
+  const signal = put.mock.calls[0]![3];
+  expect(livePictures()).toBe(1);
   removePhotos(s.root, s.id(ITHACA));
   await turn();
-  expect(livePictures(), "the host may have it, so it is asked first").toBe(1);
+  expect(livePictures()).toBe(0);
+  expect(signal.aborted, "the host may have it, so it is asked first").toBe(false);
   disposePhotos(s.root);
+  expect(signal.aborted).toBe(true);
   expect(livePictures()).toBe(0);
 });

@@ -545,30 +545,41 @@ describe.skipIf(!executablePath)("taking photos", () => {
     }
   }, 120_000);
 
-  test("across sixty photos the page holds full-size pictures only of those that are not stored", async () => {
+  test("across sixty photos full-size pictures last only until both storage and drawing finish", async () => {
     await withPhone(async (scene) => {
       const { page } = scene;
       const held = async () => ({
         urls: (await page.evaluate(() => photosPage.urls())).now,
         pictures: await page.evaluate(() => photosPage.heldPictures()),
       });
+      const batch = async (from: number, last: number, holdUploads: boolean) => {
+        if (holdUploads) scene.hold(/PUT/);
+        await take(page, from, last - 1);
+        await page.waitForFunction((n) => photosPage.thumbnails() === n, last - 1);
+        const thumbnail = await holdThumbnail(page);
+        try {
+          await take(page, last);
+          await page.waitForFunction((t) => t.held() === 1, thumbnail);
+          if (holdUploads) {
+            await line(page).getByText("5 uploading").waitFor();
+            expect(await held(), "five are not stored").toEqual({ urls: 5, pictures: 5 });
+            scene.release();
+          }
+          await line(page).getByText(`${last} photos · all stored`).waitFor();
+          expect(await held(), `drawing photo ${last}`).toEqual({ urls: 1, pictures: 1 });
+        } finally {
+          scene.release();
+          await thumbnail.evaluate((t) => t.draw());
+          await thumbnail.dispose();
+        }
+        await page.waitForFunction((n) => photosPage.thumbnails() === n, last);
+        expect(await held(), `${last} stored and drawn`).toEqual({ urls: 0, pictures: 0 });
+      };
       await openCamera(page);
       for (let from = 1; from < 60; from += 20) {
-        const waiting = from + 15;
-        await take(page, from, waiting - 1);
-        await line(page)
-          .getByText(`${waiting - 1} photos · all stored`)
-          .waitFor();
-        expect(await held(), `${waiting - 1} stored`).toEqual({ urls: 0, pictures: 0 });
-        scene.hold(/PUT/);
-        await take(page, waiting, waiting + 4);
-        await line(page).getByText("5 uploading").waitFor();
-        await page.waitForFunction(() => photosPage.urls().now === 5);
-        expect(await held(), "five are not stored").toEqual({ urls: 5, pictures: 5 });
-        scene.release();
+        await batch(from, from + 14, false);
+        await batch(from + 15, from + 19, true);
       }
-      await line(page).getByText("60 photos · all stored").waitFor();
-      expect(await held()).toEqual({ urls: 0, pictures: 0 });
       const copies = await page.evaluate(() => photosPage.heldCopies());
       expect(copies, "a small copy of each").toHaveLength(60);
       const { photos } = await onHost(page, (await set(page))!.fileId);
@@ -689,6 +700,62 @@ describe.skipIf(!executablePath)("taking photos", () => {
     },
     60_000,
   );
+
+  test("returning before upload keeps Last and the strip local through acknowledgement (#6834)", async () => {
+    await withPhone(async (scene) => {
+      const { page } = scene;
+      await send(page, "The ships are in.");
+      await page.waitForFunction(() => photosPage.session() !== null);
+      const ithaca = (await page.evaluate(() => photosPage.session()))!;
+      await openCamera(page);
+      await take(page, 1, 12);
+      await line(page).getByText("12 photos · all stored").waitFor();
+      await page.waitForFunction(() => photosPage.thumbnails() === 12);
+      const thumbnail = await holdThumbnail(page);
+      try {
+        scene.hold(/PUT .*\/photos\/13$/);
+        await take(page, 13);
+        await until(() => scene.waiting() === 1, "the thirteenth upload");
+        await page.evaluate(() => photosPage.show(null));
+        await screen(page).waitFor({ state: "detached" });
+        expect((await page.evaluate(() => photosPage.urls())).now).toBe(0);
+        await page.evaluate((id) => photosPage.show(id), ithaca);
+        await item(page).getByText("13 photos", { exact: true }).waitFor();
+        await page.getByRole("button", { name: /^Attach/ }).click();
+        await page.getByText("Add to your 13 photos").click();
+        const last = screen(page).getByRole("button", { name: "Last: photo 13" });
+        await last.waitFor();
+        scene.release();
+        await line(page).getByText("13 photos · all stored").waitFor();
+        expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
+        const decoded = async (img: HTMLImageElement) => {
+          await img.decode();
+          return img.currentSrc;
+        };
+        const button = await last.locator("img").evaluate(decoded);
+        await last.click();
+        const strip = await page
+          .getByRole("radio", { name: "Photo 13", exact: true })
+          .locator("img")
+          .evaluate(decoded);
+        expect([button, strip], "BOTH_RETURNED_PREVIEWS_LOCAL").toEqual([
+          expect.stringMatching(/^blob:/),
+          expect.stringMatching(/^blob:/),
+        ]);
+        expect(readBack(scene)).not.toContain(13);
+        await page.getByRole("button", { name: "Back to camera" }).click();
+      } finally {
+        scene.release();
+        await thumbnail.evaluate((t) => t.draw());
+        await thumbnail.dispose();
+      }
+      await page.waitForFunction(() => photosPage.thumbnails() === 13);
+      const { now, revocations } = await page.evaluate(() => photosPage.urls());
+      expect(now).toBe(0);
+      expect(revocations, "one URL per photo and a fresh one on return").toEqual(Array(14).fill(1));
+      expect(readBack(scene)).not.toContain(13);
+    });
+  }, 60_000);
 
   test("photos stay in the chat they were taken in when another one is opened", async () => {
     await withPhone(async ({ page, hold, release }) => {

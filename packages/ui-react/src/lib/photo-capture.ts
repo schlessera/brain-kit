@@ -119,6 +119,8 @@ export interface PhotoCaptureState {
 export interface PhotoCapture {
   state(): PhotoCaptureState;
   subscribe(changed: () => void): () => void;
+  /** The draft is on screen again, even if the camera stays closed. */
+  showPreviews(): void;
   /** Opens the capture screen and asks for the camera. */
   open(): void;
   /** Finish, X, back and Escape keep the preview in the composer. Navigation unmounts it. */
@@ -178,8 +180,8 @@ interface Photo {
   /** Kept when the photo is stored: the contact sheets are drawn from it, without a download. */
   copy?: Blob;
   thumb?: string;
-  /** The page still shows this photo from its local URL until its thumbnail is ready. */
-  awaitingThumb?: boolean;
+  /** The same blob as the upload, needed independently until the thumbnail is drawn. */
+  drawing?: Blob;
   /** Refusals that may pass, since it was last asked for. */
   refusals: number;
   /** An upload of it had no answer from the host, which may have stored it. A refusal since then settles that. */
@@ -245,6 +247,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let space: number | null = null;
 
   let screen = false;
+  let previews = true;
   let reviewing = false;
   let added: number | undefined;
   let openedAt = next;
@@ -430,7 +433,6 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       ...stored(next++),
       key: crypto.randomUUID(),
       step: "processing",
-      awaitingThumb: true,
       takenAt,
     };
     photos.push(photo);
@@ -454,7 +456,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       photo.bytes = reduced.bytes;
       photo.blob = blob;
       photo.copy = reduced.copy;
-      photo.url = URL.createObjectURL(blob);
+      if (previews) photo.url = URL.createObjectURL(blob);
       photo.step = "waiting";
       void drawThumbnail(photo, blob);
     }
@@ -464,14 +466,15 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   }
 
   async function drawThumbnail(photo: Photo, blob: Blob) {
+    photo.drawing = blob;
     let thumb: string | undefined;
     try {
       thumb = await options.thumb(blob);
     } catch {
       // The stored photo can stand in for a thumbnail that could not be made.
     }
+    photo.drawing = undefined;
     if (ended.signal.aborted || discarded || photo.deleted || !photos.includes(photo)) return;
-    photo.awaitingThumb = false;
     photo.thumb = thumb;
     if (photo.step === "stored") revoke(photo);
     changed();
@@ -547,16 +550,26 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (photo.url) URL.revokeObjectURL(photo.url);
     photo.url = null;
   };
-  // The draft survives navigation. A pending upload still needs its photo, but
-  // once stored it need not keep a URL for a preview that is no longer shown.
+  // Only a mounted view needs URLs. Uploads and drawing can both outlive it.
   const leavePreviews = () => {
-    for (const photo of photos) {
-      photo.awaitingThumb = false;
-      if (photo.step === "stored") revoke(photo);
+    previews = false;
+    for (const photo of photos) revoke(photo);
+  };
+  const showPreviews = () => {
+    if (previews || discarded || ended.signal.aborted) return;
+    previews = true;
+    for (const photo of present()) {
+      const source = photo.blob ?? photo.drawing;
+      if (source) photo.url = URL.createObjectURL(source);
     }
+    changed();
+  };
+  const discardPreview = (photo: Photo) => {
+    revoke(photo);
+    photo.drawing = undefined;
   };
   const release = (photo: Photo) => {
-    revoke(photo);
+    discardPreview(photo);
     photo.blob = null;
     photo.copy = undefined;
   };
@@ -605,7 +618,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       if (deletedThere.includes(number)) drop(photo);
       else {
         photo.blob = null;
-        if (!photo.awaitingThumb) revoke(photo);
+        if (!photo.drawing) revoke(photo);
       }
       answered(answer.value, "photo", first);
       return "settled";
@@ -990,7 +1003,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         listeners.delete(listener);
       };
     },
+    showPreviews,
     open() {
+      showPreviews();
       finishing?.abort();
       screen = true;
       wanted = true;
@@ -1050,7 +1065,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       const photo = photos.find((p) => p.number === number && !p.deleted);
       if (!photo) return;
       photo.deleted = true;
-      revoke(photo);
+      discardPreview(photo);
       wanted = true;
       const sent = photo.busy || photo.step === "stored" || photo.step === "checking";
       if (!sent && photo.step !== "processing") {
@@ -1081,7 +1096,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     },
     discard() {
       discarded = true;
-      leavePreviews();
+      // A lost first upload answer still needs the same blob and key for its retry.
+      for (const photo of photos) discardPreview(photo);
       finishing?.abort();
       camera.stop();
       if (!moving) leave();
