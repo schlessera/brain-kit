@@ -1,3 +1,26 @@
+import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
+export function golden<
+  T extends Omit<Golden, "summaryNeed"> & {
+    summaryNeed?: boolean;
+    files: Record<string, string>;
+    approvals: { path: string; mutable: string[] }[];
+  },
+>(c: T) {
+  return {
+    ...c,
+    summaryNeed:
+      c.summaryNeed ??
+      (c.type !== "unclear" &&
+        c.approvals.some(
+          (a) => a.mutable.includes("summary") && !parseFrontmatter(c.files[a.path]!).data.summary,
+        )),
+  };
+}
+export function rawTypeCorrect(goldens: Golden[], rows: (Prediction & { rawType?: string })[]) {
+  return rows.filter(
+    (r) => !r.invalid && (r.rawType ?? r.type) === goldens.find((c) => c.id === r.id)!.type,
+  ).length;
+}
 export interface Prediction {
   id: string;
   arm: string;

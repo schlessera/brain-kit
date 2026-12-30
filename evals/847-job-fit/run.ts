@@ -1,4 +1,5 @@
 // Opt-in live evaluation. No provider call happens when this module is imported.
+import { currentRun } from "../current";
 import { mkdirSync, cpSync, symlinkSync, chmodSync, existsSync, readdirSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { createJevClient, type JevQuestion } from "../../packages/core/src/lib/jev";
@@ -13,6 +14,7 @@ import {
   type Label,
 } from "./scoring";
 
+const batch = currentRun(847);
 const root = resolve(import.meta.dir, "../..");
 const data = await Bun.file(join(root, "evals/cases/847-job-fit.json")).json();
 const cases: Case[] = data.cases.filter(
@@ -23,7 +25,7 @@ const floors = [0, 0.4, 0.6, 0.8, 0.9, 0.95];
 // EVAL_CLAUDE_MODEL swaps only the measured skill arm; label check, goldens and Jev rows stay frozen.
 const model = process.env.EVAL_CLAUDE_MODEL ?? "claude-sonnet-5-5";
 const frozen =
-  model === "claude-sonnet-5-5"
+  !batch && model === "claude-sonnet-5-5"
     ? undefined
     : await Bun.file(join(import.meta.dir, "results-2026-10-11.json")).json();
 const criteriaText =
@@ -96,7 +98,7 @@ async function main() {
           "ANTHROPIC_API_KEY",
           "-u",
           "ANTHROPIC_AUTH_TOKEN",
-          "claude",
+          ...(batch?.cli ?? ["claude"]),
           "-p",
           prompt,
           "--model",
@@ -178,7 +180,9 @@ async function main() {
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   await Bun.write(
     join(bin, "brain"),
-    "#!/bin/sh\nexec bun " + quote(join(root, "packages/core/src/cli/brain.ts")) + ' "$@"\n',
+    "#!/bin/sh\nexec bun --no-install " +
+      quote(join(root, "packages/core/src/cli/brain.ts")) +
+      ' "$@"\n',
   );
   chmodSync(join(bin, "brain"), 0o755);
   env.PATH = bin + ":" + env.PATH;
@@ -214,7 +218,7 @@ async function main() {
       return fetch(url, init);
     },
   });
-  if (!jev.enabled) throw new Error("TYPESAFE_API_KEY is required");
+  if (!batch && !jev.enabled) throw new Error("TYPESAFE_API_KEY is required");
   const questions: Record<string, JevQuestion> = {
     passage: {
       type: "choice",
@@ -277,7 +281,8 @@ async function main() {
           console.log("Jev " + split + " " + c.id + " " + (rep + 1) + ": " + result.outcome);
         }
   }
-  const tasks = cases.flatMap((c) => [0, 1, 2].map((rep) => ({ c, rep })));
+  batch?.plan(cases);
+  const tasks = cases.flatMap((c) => (batch ? [batch.rep] : [0, 1, 2]).map((rep) => ({ c, rep })));
   let cursor = 0;
   async function currentRuns() {
     while (cursor < tasks.length && !stop) {
@@ -317,6 +322,17 @@ async function main() {
       await save();
       console.log("Skill " + c.id + " " + (rep + 1) + ": " + row.decision);
     }
+  }
+  if (batch) {
+    await currentRuns();
+    const rows = state.rows.filter((r) => r.arm === "skill");
+    return batch.save(
+      rows,
+      metrics(
+        rows.filter((r) => cases.find((c) => c.id === r.id)?.split === "held-out"),
+        cases,
+      ),
+    );
   }
   const completions = await Promise.allSettled([
     jevRuns(),

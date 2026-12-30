@@ -25,6 +25,7 @@ import {
 } from "./reference-source.js";
 import { ReferenceTransportError, type ReferenceTransport } from "./reference-transport.js";
 import { referenceWrites } from "./reference-writes.js";
+import { trackSafetyWrite } from "../governance/safety-writes.js";
 import type { ReferenceReadRecord } from "./reference-read-writes.js";
 import { sourceAuthority } from "./reference-source-authority.js";
 import { referenceReadAdmission } from "./reference-read-trust.js";
@@ -391,7 +392,12 @@ export function createReferenceReads(options: {
       // arbitrary nested output or accept one matching part of mixed content.
       const text = finalReadText(output, segments),
         match = text === null ? null : digest(text);
-      await write("referenceReadObserve", turnId, toolCallId, match, finalized);
+      // It decides whether the turn's safety record may name the repository it read.
+      await trackSafetyWrite(
+        db,
+        { turns: [turnId] },
+        write("referenceReadObserve", turnId, toolCallId, match, finalized),
+      );
     },
   };
 }

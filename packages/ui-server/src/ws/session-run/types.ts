@@ -3,13 +3,13 @@ import type {
   BillingMode,
   ChatImageAttachment,
   ClientEnvironment,
-  DraftRef,
   LocalExchange,
   MessageSource,
   OutputSpeed,
   ThinkingLevel,
   TurnBudgetReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { SentDraftRef } from "../../drafts/store.js";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type {
   ProviderRelay,
@@ -66,7 +66,7 @@ export type RunSessionInput = {
   /** Client correlation id for a new conversation; echoed on session_info. */
   draftId?: string;
   /** The saved draft revision this message was sent from (#979). */
-  draftRef?: DraftRef;
+  draftRef?: SentDraftRef;
   profileDraftId?: string;
   /** Accepted-work revision of this request (#964), for a known session. */
   revision?: number;

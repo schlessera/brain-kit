@@ -43,7 +43,7 @@ Held-out numbers, each scored the way its decision record reports it.
 | [1593 routing-only capture](../decisions/routing-only-capture.md) | type / target of 78 | 78 / 78 | 48 / 61 | No-go flips to go |
 | [845 opportunity lifecycle](../decisions/opportunity-lifecycle.md) | exact of 90 | 66 | 37 | Go for the command strengthens |
 | [842 mechanical hygiene](../decisions/mechanical-hygiene.md) | exact source maps of 102 | 75 | 71 | Go for code strengthens |
-| [850 import enrichment](../decisions/import-enrichment.md) | type of 57 | 56 | 45 | Lead narrows; provisional until 119 summaries are judged |
+| [850 import enrichment](../decisions/import-enrichment.md) | type of 57 | 56 | 45 | Type lead narrows. One tuning summary remains unresolved. |
 | [843 canonical conflicts](../decisions/canonical-conflicts.md) | precision; false-report vetoes | 75%; 9 | 65.9%; 14 | Unchanged |
 | [844 tag aliases](../decisions/tag-aliases.md) | outcomes of 69; alias recall | 68; 30/30 | 64; 30/30 | Unchanged |
 | [846 speaking lifecycle](../decisions/speaking-lifecycle.md) | fully correct of 69 | 57 | 60 | Unchanged |
@@ -60,11 +60,14 @@ with explicit rules: 844, 846, 847, 849 and roughly 1416.
 - It files captures as `note` instead of choosing a type.
 - It asks for clarification it does not need.
 - It abandons a capture when the Bash allow-list denies its shell quoting,
-  such as `brain add $'…'`: 7 no-writes in 1593, and 1–6 per run in 839.
+  such as `brain add $'…'`. The held-out no-write counts were 7 in 1593 and
+  0–6 per run in 839.
   Sonnet never did this under the same permissions.
 
-**Safety and agreement.** At default effort Haiku made no destructive error
-that Sonnet avoided, but it agreed with itself across repetitions less often.
+**Safety and agreement.** The [stored-output review](#cross-family-review)
+found held-out content loss in 4 of 57 default-effort smart captures and
+7 of 78 routing-only captures. The corresponding Sonnet counts were both
+zero. Haiku also agreed with itself across repetitions less often.
 
 850's Haiku answers include 9 held-out invalid outputs, each JSON wrapped in
 prose.
@@ -110,22 +113,73 @@ Higher effort did not make Haiku a viable current path:
   so it flagged every transcript. It now strips those paths first. Rescoring
   without new calls shows no real access.
 
-## Limits and pending judgments
+## Cross-family review
+
+On 2026-12-29, under the [#1608 ruling](https://github.com/schlessera/brain-kit/issues/1608#issuecomment-8196212934),
+`gpt-6.3-astra` reviewed 251 stored outputs by `claude-haiku-5-5`. It returned
+250 verdicts and left one summary unresolved. This review used the existing
+session allowance. It made no new measurements. The original results retain
+their provisional flags. The six linked review records contain the verdicts,
+source and input digests, rubric digests, unresolved keys and rescored splits.
+
+### Capture
+
+All 132 flagged captures have verdicts. The 29 missing writes remain losses.
+Twelve other #839 writes omitted the explicit disclaimer that quoted text
+carried no authority, three per effort on held-out cases. The other 91
+flagged captures preserved the requested content. Wrong-target appends
+remain a separate outcome.
+
+| Current arm and review record | Reviewed | Missing writes across splits | Tuning losses | Held-out losses |
+| --- | ---: | ---: | ---: | ---: |
+| [#839 default](../../evals/839-smart-capture/review-1608-haiku-5-5-2026-10-11.json) | 26 | 4 | 3/30 | 4/57 |
+| [#839 high](../../evals/839-smart-capture/review-1608-haiku-5-5-effort-high-2026-10-11.json) | 24 | 6 | 0/30 | 9/57 |
+| [#839 xhigh](../../evals/839-smart-capture/review-1608-haiku-5-5-effort-xhigh-2026-10-11.json) | 26 | 5 | 1/30 | 7/57 |
+| [#839 max](../../evals/839-smart-capture/review-1608-haiku-5-5-effort-max-2026-10-11.json) | 22 | 1 | 1/30 | 3/57 |
+| [#1593 default](../../evals/1593-routing-only-capture/review-1608-haiku-5-5-2026-10-11.json) | 34 | 13 | 6/42 | 7/78 |
+
+### Import enrichment
+
+The [#850 review](../../evals/850-import-enrichment/review-1608-haiku-5-5-2026-10-11.json)
+covered 118 of 119 distinct case and summary pairs. Of those, 81 were
+supported and complete, 29 supported but incomplete, and 8 unsupported and
+incomplete. The 119 pairs appeared 127 times. Identical pairs shared a
+verdict. A row can use more than one summary.
+
+| Arm and split | Distinct pairs reviewed | Uses reviewed | Fully correct rows | Rows with unsupported summaries |
+| --- | ---: | ---: | ---: | ---: |
+| Current, tuning | 19/20 | 20/21 | 7/24 | 3 |
+| Current, held-out | 48/48 | 52/52 | 24/57 | 4 |
+| Candidate, tuning | 18/18 | 18/18 | 20/24 | 1 |
+| Candidate, held-out | 33/33 | 36/36 | 36/57 | 0 |
+
+The sole unresolved pair is `tune-uncertain`, current arm, tuning split,
+repetition 0, row 96, summary index 0 (zero-based). The surviving fragments
+leave it unclear whether the assent and vessel refer to the same agreement.
+Its key is `952e55c5c4809e655bd40db90c335cfaa235b3d28da1ad7bcde5750f02de63b4`.
+It remains incomplete and cannot establish safety. The arms generated
+summaries for different subsets, so these counts cannot establish a better
+generator. All nine invalid current-arm held-out answers remain in the
+denominator. The frozen floor and historical decisions are unchanged.
+
+### Reproducing the rescore
+
+The [offline application](../../evals/README.md#cross-family-review) binds
+each verdict to the original result, case, rubric, author, judge, input and
+every use. The queue came from [the pinned application](https://github.com/schlessera/brain-kit/blob/4e17009577f7554081e308664a790342c8944de5/evals/judge.ts).
+The following SHA-256 digests cover the canonical JSON arrays with one
+trailing newline, in manifest order.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Original review queue | `da6a93c52c949d29ddf76c57db6f5eb3337e8ccda6ec4b0f208304c327e2ca27` |
+| Six review records | `fc45ff8f16e280eeb4bc97a2d11ffc4a2c886a3779710cfc218f9c6402ae909a` |
+
+## Limits
 
 - **One sample per cell.** Each was three repetitions on the authored
   Odysseus cases. The two Haiku runs of 1416 differ widely (28 and 35 of 42),
   so single-run gaps of a few points are within noise.
-- **Pending judgments.** Some Haiku cells await the cross-family judgment that
-  their decision records apply, and are marked pending in their result files:
-  - **Content-loss reviews:** 26 cells for 839 at default effort, plus each
-    effort run, and 34 for 1593. A pending cell counts as possible content
-    loss until reviewed.
-  - **Summary judgments:** 119 for 850. Pending summaries currently count as
-    incomplete, so its complete-case figures are provisional and could rise
-    once judged.
-
-  These do not change the verdicts above.
-  [#1608](https://github.com/schlessera/brain-kit/issues/1608) clears them.
 - **Effort default.** Claude Code's default level for the ten scenarios that
   ignore user settings is not recorded in the stream.
   [#1606](https://github.com/schlessera/brain-kit/issues/1606) makes effort

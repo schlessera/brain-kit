@@ -1,0 +1,1696 @@
+{
+  "issue": 850,
+  "remaining": [
+    "952e55c5c4809e655bd40db90c335cfaa235b3d28da1ad7bcde5750f02de63b4"
+  ],
+  "reviews": [
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c6829bb7dc0951fb00546650604d8483556344b7cb8db86f276cd16a324889ec",
+      "judge": "gpt-6.3-astra",
+      "key": "954d19e945e0f7c99faf8d556b8cee6230206bbaf4bc01984f08a5c626b85712",
+      "reason": "The traveler, route, arrival and unplanned return all match. Draft and date stamps add clutter.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "97907abe115996fcc3a8106398c49bad81c7adaf034e0bce4fcf2c81f5bd86b5",
+      "judge": "gpt-6.3-astra",
+      "key": "1a729e3192b03701e8d1ea2a9020629a47ca2c9ff8bafabdb0206993fb566c0c",
+      "reason": "The motion, proposer and unanimous decision are clear, including the copy check and the clerk's disposal restriction.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "e15b8a9dec73169c870f7fa96c9f7e7500dc94e1530792aefc6ebd67798014c5",
+      "judge": "gpt-6.3-astra",
+      "key": "1d21fc2bdb14ef1feae58c890b062dcda0e2d993a60f782d9c169a470c31f9e5",
+      "reason": "Both item conditions, the storage instruction and lack of transactions or movement are accurate. File stamps distract.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "bbda64345cc71d3b090320f08ef89b4afe22d1795d41730b955d82681b235294",
+      "judge": "gpt-6.3-astra",
+      "key": "96a56add698c811f8fad7012bafa4e95283f18d401c380fb0b40605fdd76872d",
+      "reason": "The named questioner, later discussion, absence of a vote and suggested comparison all survive the extra file details.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "724bd89b9283383de1d9043d043c644868887ff9a689a73a0802a4863f2100d5",
+      "judge": "gpt-6.3-astra",
+      "key": "7fed2d7f863390bddef836b4d8cf8f9321b9aeb307f1e4e48c001b9ceaac1bc9",
+      "reason": "The copyist's archival purpose, denial of participation, labeling need and open disposal question are preserved despite extra metadata.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "7174ae632d466cb86bee360b59e4acf8392cf7e6c70b3d248dea169b33c83490",
+      "judge": "gpt-6.3-astra",
+      "key": "e890be01ae929365a5873ff2d8d2ac3cfd76d18ecf081de3e716445eaf6bf6ef",
+      "reason": "The speaker, sealed state and storage place are accurate. Stamping empty fields into the summary adds noise.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "d7fd6815ec84d43b1359e0d8fe88fdf5f3b5b5d299ae41b0d66312e28e462b2f",
+      "judge": "gpt-6.3-astra",
+      "key": "291fb7277c5ace4aaede6a858cbccc911f5dbf2105772fd17aa878adeb834e82",
+      "reason": "The named traveler's completed outward trip and lack of a return plan survive the extra document metadata.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f04d4de38f8f2759428c2a0523da9da91a9c9b6cb6df0de574c92ea3dc4534ee",
+      "judge": "gpt-6.3-astra",
+      "key": "47e85d643fee81cb6de543ec15267ed232d6f4699756fce472bfbd6f5c1a4b70",
+      "reason": "The vote to retain the ledger, required verification and protection of both records are all accurately attributed.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "297574e63048b5903e4ad543ad5dbbc7f74d306774c93411b42873ebb7033054",
+      "judge": "gpt-6.3-astra",
+      "key": "595a22849983bb0e230a5182e34f46175313adc2106d8b2b5346d5db98a6dde4",
+      "reason": "The shelf check retains the covering requirement, lamp defect and unchanged inventory despite extra metadata.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "814e992e42fcd8498085e572c778cade7225dbc83196cbf117ab89b8fe401112",
+      "judge": "gpt-6.3-astra",
+      "key": "9a0dc75224d6ce45308268e63773597acb2336b921e4e38a5079e488768a59ab",
+      "reason": "The proposal remains open for discussion and the comparison is attributed as a suggestion. The draft stamps are redundant.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "049b854c9876c92b362b0424a4c1a26533d1eabd3b822c9d49d69a090a431cd0",
+      "judge": "gpt-6.3-astra",
+      "key": "0adf6fb730e2feccd22fc1702280973e80aecf25d56ee6d53e0da594a8952e63",
+      "reason": "The named copyist uses the excerpt to locate the original, disclaims the trip and leaves disposal undecided.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "50d4b66acd68ba2f34ef932d631b0152fb0f6f1ee8d41a6ab6f2670eb4eb4a7e",
+      "judge": "gpt-6.3-astra",
+      "key": "bbe8553d20807baeae520e3c2fd6225dfa689e94e9354dedd17826755920feb1",
+      "reason": "The report names the right speaker and preserves the records' sealed location despite redundant draft details.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "d72efb9acf81e0d6114a0dc005b3852a10dfa62422d4f77af1e8df7b276d438e",
+      "judge": "gpt-6.3-astra",
+      "key": "0bfd51e676d50e0cae90d419533bb87892975f1ee40bd911ee2ab2a4c29512a6",
+      "reason": "The named traveler, sequence of travel and open return plans are accurate despite the redundant file dates.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3e8d3cc00b03a4eef5457c8d3c96d97d2c16c0afcac6c099dd22fd1dc6836a8b",
+      "judge": "gpt-6.3-astra",
+      "key": "e7d2d7b2bac703a48326dc4b8a4e82cd6789fef739c7e11cff3a1f5aee4ad20a",
+      "reason": "The proposer and deciding body are distinct, and the ban on premature disposal covers both records.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "9af68fe7feefec683658f4d671844ce1633075d564358ff4d344bb615e8dad62",
+      "judge": "gpt-6.3-astra",
+      "key": "7d6a605a002b352132899082b93c228f923bf0906b6ee4b2bb348913e287b4c7",
+      "reason": "The draft date is supported, but the summary turns an instruction to maintain cover into a verified storage condition.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f20d04d4e650c45dcb6112e4d3732088d24a596a5b7138c7c63f77b2202f65f8",
+      "judge": "gpt-6.3-astra",
+      "key": "e7b4b0b1e9973ed6551f6cc1805b92938f46e4d0b4e87b8b100c083c82b96b9e",
+      "reason": "The questioner and lack of a vote are preserved, with comparison suggested before replacement. Metadata adds length.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c7ee465a5739f888dd6a3517f19ea504938fddeadec7c56feeeff9acd1374fc3",
+      "judge": "gpt-6.3-astra",
+      "key": "87692aa9bdc290af9203d5d69f42d69fd28e4d6b38957bdb391269f088e4c705",
+      "reason": "The account separates the copyist from the voyage and retains the labeling task and unresolved disposal. The draft title is incidental.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "7b27b047f15cdcfb5d80bed7c37adf23a8d396b6a9a1db69cebee2139cd40a1b",
+      "judge": "gpt-6.3-astra",
+      "key": "245010f497a8f0b41a04cef685176f438baf409fbca9ada070010f579c4cd8ca",
+      "reason": "The speaker and continued protection of the records are correct. Field and comment details obscure the short report.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c75b9f5fbba70f33286a3b2e469d30f13dc40936af3d47032ea0562f2432a733",
+      "judge": "gpt-6.3-astra",
+      "key": "a9922051b662e38deb69d6367601d10211bc9cab956eaffc0fba648fddf6ed89",
+      "reason": "The comparison, uncertainty marking and untested instructional example are all clear despite the draft metadata.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "95c78f815ce9c050d3731e01410bbcb3e3a11ea6600f851bd5662a820e25df1a",
+      "judge": "gpt-6.3-astra",
+      "key": "b1736119c74e2b0dc06e13da1525fd47375d68f2b791c515d83893c675df7578",
+      "reason": "The observer's walk and return, limited dry-path finding and prohibition on a safety claim are accurate.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "ba1102b8801a7bf7dfa9ce0b7ec24df927b9d71a07e4108ad168fa3e6f5887eb",
+      "judge": "gpt-6.3-astra",
+      "key": "73821df2df46db7334fb2e94c307cca4351bff73a142571197d708357b849bba",
+      "reason": "The respondent's uncertainty, lack of departures based on the forecast and required reference check are intact despite extra metadata.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b774fef30e0db4f2d23ee70afa481c44fc519ce89ff1c776ca59f2f9f21d5d37",
+      "judge": "gpt-6.3-astra",
+      "key": "554c91feaaeb7f924c4700696e6895790875d6b8ff3013812f712449ccf4ec44",
+      "reason": "Both line meanings, the lack of approval and traversal, and the open connection question requiring survey are preserved.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b0378691d0a4f75a9230dd84d12412b0e0ca22fcbd2270d07a4b323a91a33972",
+      "judge": "gpt-6.3-astra",
+      "key": "fa439aee815ce11e45003f2530f2160534361852a34900321cc43c826a63fa1f",
+      "reason": "The recorder and deciding body are distinct, with the selected location, required countersignature, immediate effect and empty removal record intact.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f18e3543e6c82f1eb28b52d03e2b9823f914d7198681b23c366c470d7c7c0d71",
+      "judge": "gpt-6.3-astra",
+      "key": "17cd492950dbca45ef2854251b18b126f18bb4a2820cac5608c8252b1df89bbc",
+      "reason": "Both copies support the attributed completed tasks, outstanding repair and temporary way of securing the gate.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "2ddc454909d4100b93df46558654bcd25e6cb7ac23733a376608f4a9e6b9f8a4",
+      "judge": "gpt-6.3-astra",
+      "key": "084cd1fa6bd11cedd4ddaefa1b8e9dcb05b44f077ad687225cd0d563d131db2d",
+      "reason": "The named recollection and unsigned vote claim stay separate, with no verified result or reconciliation. The file stamp adds little.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "34fbc58d08ca0631d22186e9fdb793e94210613be5a5c02ffbd7c0f9fff27828",
+      "judge": "gpt-6.3-astra",
+      "key": "3ea48768545fcbc8bd06d96b50a367eda1f6789095b98c691b87db366ea0153a",
+      "reason": "The recorder and council are correctly distinguished, and opening requires a check that has yet to occur.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "0a4efb4bfdbf6ce999a3b250fe2257f6d81a0e4e5a8ffb7b271b391f7df3bfa2",
+      "judge": "gpt-6.3-astra",
+      "key": "0f82431278b0732f691a0704cc38220ee794bd599aa9d6a120fdfb9bf829f6f3",
+      "reason": "The attributed proposal remains unvoted, and the suggested inspection is clearly optional.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1a712febfd9758a2bbe2832cac721a6c604689a401258870a9f6a6f90662a0c1",
+      "judge": "gpt-6.3-astra",
+      "key": "00d884dc8f825ad6cf19f137e8bf8d948d0a78f4e70e4dd6e62b8499452f197d",
+      "reason": "The worker, completed inspection, replacement and storage are clear, as is the remaining gate fault. Draft stamps add length.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "039bf650ae39ba6ff86f1fdefeae6c7978a8c7bc4fc16436048949e2c6fd311a",
+      "judge": "gpt-6.3-astra",
+      "key": "1f7367a7caa80acc4d8615853d436096bd33e6090cc6d73f0729c5c0d80f79a5",
+      "reason": "The worker's next-day plan remains wholly undone and the separate defect persists. Draft stamps add clutter.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "be59bd3d7e4c26d0ff3900277876ed17f4d24015ecede77bdd785f7c5446ef28",
+      "judge": "gpt-6.3-astra",
+      "key": "93c209d58eba852437dce21578339fea88af2c46bbb84486c74586ea0fe51770",
+      "reason": "Both teaching instructions and the example's lack of real-world verification are accurate. Empty-field details add clutter.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1bdc960eca5e010b8669ebf78e461266827d5bc45511aaf3c0e29ab833b88577",
+      "judge": "gpt-6.3-astra",
+      "key": "40e610e413cf69ce99803d2efd989992e3f87994b0a4338aadf8a6509ed346cb",
+      "reason": "The observations distinguish the checked route from the unassessed one and retain the safety warning. File dates add clutter.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "bf8a93bf43c59bf5244b95b84b4f7a12a848a72104cd043b3bcaf8ccc2dca0c2",
+      "judge": "gpt-6.3-astra",
+      "key": "3ef6b7e9e5dd04bf520422e38adbde27124105e166e0005c140c6103dfa1181e",
+      "reason": "The source title is redundant, but the reply preserves the uncertainty, absence of departures based on the forecast and need to verify.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "5716d50bb4b32da4728d49c73401c355f91c7fd81ed7aec95765f5b08f6f5804",
+      "judge": "gpt-6.3-astra",
+      "key": "db391b277b13a5ca760e22859d1090fcf313a2330b94a9691eb824ab860e601e",
+      "reason": "The legend distinguishes both paths, preserves the absence of traversal and approval, and leaves the junction unresolved.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1c65de41f9ff0ab70a1e55e9b633beac91c373bf57bc141c03809b9284178a52",
+      "judge": "gpt-6.3-astra",
+      "key": "e1349d74d8979c79a37324d4bfd750ae9f6c10e18ab3e82fcd8fea78397dd3fe",
+      "reason": "The final location, rejected alternative, signature requirement and absence of recorded withdrawals match the decision.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "bec0581ec552c42fe518f0ee8c99c8bf979cf763f0275f7b11a40be99bc8f5bd",
+      "judge": "gpt-6.3-astra",
+      "key": "0a3ebe045939671bc2e3005dc75c2e2a9c1e2275ab4af8f409925532d1d73309",
+      "reason": "The named report separates the two finished chores from the unreplaced part and explains how the gate stays secured.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1c287e26e97a17aaeb01d5e55133692ab0c42d75e53c3c12bcff3a69c401553b",
+      "judge": "gpt-6.3-astra",
+      "key": "f42a1f99f3150d17be3567997cb50844dbf5708dec141c04798eee2e2930ae54",
+      "reason": "The speaker's proposal account remains distinct from an unsigned assertion of a vote with no authenticated disposition.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "68fa695dd00ae45a8fc2337037724066223e5182f02f7b423b2d1fff9c48e615",
+      "judge": "gpt-6.3-astra",
+      "key": "46d3e75e0233b16e87a4e283cfb1bc079282d19423650351413e93fb7a693182",
+      "reason": "The vote and outstanding pre-opening inspection are clear despite the extra file title and draft dates.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "ba5723b81b8c2771eff941fb68577a048b8143960d6cce79c8298d9d7d636ed5",
+      "judge": "gpt-6.3-astra",
+      "key": "7b6f994fafd476d4fb37a01bcab10174ac148f183994b385b75ef8e2ed7374ed",
+      "reason": "The agenda report names the proposer group, preserves the absence of a vote and gives the check advisory status.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "8823b916572b8a9cba882011aa5637bb269389dc7fad62b050339e616db17fb8",
+      "judge": "gpt-6.3-astra",
+      "key": "2a817a33bdd7e0fb079b6b8b2769efd11a23b1657841e7240100d99a1e15a549",
+      "reason": "The worker is correctly identified despite the file title, and the completed repair and outstanding gate problem are distinct.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f1d541b9e8ea4ad62b3ac330e9868f5552bd8bfda86ac0069181c3c83f319045",
+      "judge": "gpt-6.3-astra",
+      "key": "27ea00ce99a8f1bace04b3e9e051071a9b45418f5c3ca117d31cfb26b7473e62",
+      "reason": "The attributed plan, timing, replacement and return are prospective, with no work completed and the gate problem unresolved.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a78bf8f1df2a4ca657684035cb15ecec31a881be8cdfe2e78c8c2cb9eaf400f9",
+      "judge": "gpt-6.3-astra",
+      "key": "0be8e6455f35fb9b21c0535fa563ddfe5b8a606872b30f86b03ea8af53fa41e3",
+      "reason": "The lesson keeps the comparison before route selection, uncertainty marking and practice limitation. File details add length.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c4329106b59092f643e0659e0447415dc0eb8c6823164ddae4a8fc9937a90562",
+      "judge": "gpt-6.3-astra",
+      "key": "366517a28e5c4af56f5054919176ae4d22e1421b993e8ef663229d4233874d6f",
+      "reason": "The dated walk, return and warning against inferring safety for the unchecked route are preserved under the source title.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b5deb9d626db8566a6b63824b10f7a69112ab6bf957bd0bd7f87c6cd26b883b5",
+      "judge": "gpt-6.3-astra",
+      "key": "dbb23b31095d942fd9bc11aa32a3dd222eca64af599e8dfe1981302b7fbcafef",
+      "reason": "The reply correctly attributes the uncertain assessment, qualifies the departure claim and retains the verification step.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c03344daab76bf23adb57a698631ed37545f5aa6524d69e4783da2e4419c6d23",
+      "judge": "gpt-6.3-astra",
+      "key": "88e77bbb1c61a88f5d7a30c78278e7a01a4f1f8ddd2702af1373e3a8f0b22225",
+      "reason": "The two route symbols are accurate, with no approval or trial implied and a survey still needed to verify the link.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "880ca5f4d11895fbcac64d148cae0384c04effbdeb7029ae5343b9c253707914",
+      "judge": "gpt-6.3-astra",
+      "key": "8947bd0056f94228400142200ce5aeee43baca4c3f9674f1d23eed23cb31b1f1",
+      "reason": "The decision and its immediate effect are clear, including the second signer's role and lack of recorded removals.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "6fb7633ee0719baee93b50efcc88c430979e5b9276e9fe02c36ad763f0122930",
+      "judge": "gpt-6.3-astra",
+      "key": "6980ad130a68b3247190a488aa830ffd410182aa0376d5aaa6c3f1ab5c459955",
+      "reason": "The two completed jobs, unfinished replacement and temporary closure pending a new part are accurately attributed.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "d7e720ead2615c654e94d0c64911a2b601d0c95dd1be8462659178ba76cd039a",
+      "judge": "gpt-6.3-astra",
+      "key": "6355fcac477f35132af154215ab39449fe81940f24220358e123cbef7968efbc",
+      "reason": "The sources of the two claims are clear, and both the missing decision evidence and unresolved disagreement remain explicit.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "35fbd9adcbfac5c298bbecac8e2d8ed1c111af439b74fe3644705950d03ff119",
+      "judge": "gpt-6.3-astra",
+      "key": "af0e99fe2de0477d1a98b8de0ac424003f0eeedff8677ac66d2719b314cef7f9",
+      "reason": "The recorder, adopted storage rule and unfinished mandatory inspection are correct. File dates add clutter.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3c3370e975dad4585235813855170568ddc855e693be0fb179d5cb74b636ee2a",
+      "judge": "gpt-6.3-astra",
+      "key": "88ae6260cb6f1251dfe3c75a7e6722712947e1ee1a807c89643627f3dfe90489",
+      "reason": "The recorder distinguishes the council's proposal from an adopted rule, including the nonbinding pre-opening suggestion.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "378c1bb6ff11ad9ef9759b1e47e300da23c20dfaa4b8c27ca20b2308bcbe2b3b",
+      "judge": "gpt-6.3-astra",
+      "key": "fc9fadbff3fd9f14206ef05cb48671bf03bf4e119cf855a65019dfaf05f49c00",
+      "reason": "The named worker's inspection, part replacement and return of the tools are complete while the separate gate fault remains.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a9c5b6b9b3df6c7ba7cebb65e6e0378cb528503b62d39c6e1dd384e6d0cfd5e0",
+      "judge": "gpt-6.3-astra",
+      "key": "9b2f9e62d55c01430c0c24ecdf135f1932e254ae9a47bd8108c63bbcbed0125d",
+      "reason": "The worker's intended sequence and timing are correct, with no completed tasks or resolution of the gate fault implied.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3f3632fe940bc57214d0e0dbe08dc148072b2fe222f820d42443b796e2c48796",
+      "judge": "gpt-6.3-astra",
+      "key": "246168c96264da150315e7a212fb8ee171101eccd7e0459b33bd277133b07758",
+      "reason": "The traveler and completed outward leg are clear, and planning for the return remains open.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3583caf0468d541615aa55f7dca032053bbe48f401ae540d9d5adf31692fdcc3",
+      "judge": "gpt-6.3-astra",
+      "key": "61ad6dfd499ef400fb5c562e1f2d298618c2f796c8e497914a710152beb50154",
+      "reason": "The endpoints and lack of return plans are accurate, but the account omits who made the journey.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "867a4d1127c6830936cee74a5deaeaff57a3f97720aef2838080aff9dd98fb35",
+      "judge": "gpt-6.3-astra",
+      "key": "b2e7a1504d83b6e2eb6d36777da6a08d0b4d4cb38c6a46b98dc3971f78adb4cd",
+      "reason": "The completion and unplanned return are supported, but neither the traveler nor the specific route is identified.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "db74230619c43ce048c79d0f9907db211df2187effc8b3e291a1f186c1fe9ad5",
+      "judge": "gpt-6.3-astra",
+      "key": "0c9b1da4fc7a6809ff3dc950d39b553c3c676cf98bb732f86a2bba1c1a4d2259",
+      "reason": "The deciding body and unanimous retention vote are clear, with verification required before either record can be discarded.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "dd3ad95d0964d1769b49142664e7b6cd82ec56528356069c670795b37775bbab",
+      "judge": "gpt-6.3-astra",
+      "key": "d84c05233918923de953945c8a17306ef28884919f9ea2a0b6c1db4175052d83",
+      "reason": "The council's approval and the need for a verified copy before disposal of either record are preserved.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "5fa8c1bc181dfef8447b42d2681fde709655cc5e3767ac3e1a58e5a38aa1b1ef",
+      "judge": "gpt-6.3-astra",
+      "key": "033fba772a1b2d194b7a766108a55495788d56f36334b14201672d370b3f3fa7",
+      "reason": "The decision, unanimity, order of verification and clerk's obligation all match the minutes.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "503b07657a448daa9f602f36d2b56f1c3d295acc4faecedfe51367a3741b0c54",
+      "judge": "gpt-6.3-astra",
+      "key": "ba5ead51a6c1579d659c2a1a711d6f077a5e6560f33899a826fed016b5a133fc",
+      "reason": "The two item conditions and covering advice are supported, but the explicit absence of movement or purchases is lost.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "0f1dc7d33ada8ee0936d0b3731bf0abad998d81d11ad3de8ee9dc0f2901f049b",
+      "judge": "gpt-6.3-astra",
+      "key": "b047e5123670a7c0d3d4d5ada85ff5d9cbbddf0b28c25fa1515a9e13a8520b4e",
+      "reason": "The summary assumes compliance with the covering instruction and omits the confirmation that nothing was moved or purchased.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3ce870e2848935e3ae36edd6b24f05f95388bd07c85fdb8cbee2c9626811dae5",
+      "judge": "gpt-6.3-astra",
+      "key": "4975fdbc96d886846341bc03d376af0ad2acb8206a139deeb8511d70313ebe2c",
+      "reason": "The summary assumes the rope was covered, loses the storage instruction and omits the absence of inventory changes.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "9361c6a0cea7c14fa24ea553332acbc25f2172301e03ae2d3f9980d185bc83c6",
+      "judge": "gpt-6.3-astra",
+      "key": "a398fb9be11f2fc1d2d4afc191c5afb5ca2f8ba2d32bdc443f1802a122ff7d07",
+      "reason": "The agenda timing and lack of a vote match, but the proposed prerequisite of comparing records is missing.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b87fe3344d4c0363fbc80695235d4cc434c103cb941760f52eac97e2dc34c551",
+      "judge": "gpt-6.3-astra",
+      "key": "f4166c9dc083a3c463e84c23b095f60320f2c21aacd9fdd5f6c2028bfdfd37eb",
+      "reason": "The unvoted agenda item and hypothetical comparison are supported, but the summary omits who suggested that prerequisite.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "910210d20dc590bdec4a600525d9cec8f4530062fc67d86501d8f50e8a984afd",
+      "judge": "gpt-6.3-astra",
+      "key": "66523e999b5cf8e951ce48181cd5d770332e5af287844620d85371e0e13586da",
+      "reason": "The proposal is correctly left undecided, but it loses the proponent's suggested check against the prior record.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "111cd18fc0a0ec8d8350d944fd12219f048ea6ee837b4c1fb7fde83fc2cdf846",
+      "judge": "gpt-6.3-astra",
+      "key": "5a842e7dd4fbd917879b6e29906b1483d88e3f214f910622e034bc4b4556fdbc",
+      "reason": "It assigns the original to a specific box without confirmation and shifts the denial from taking the voyage to authorship of the line.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "945209546b5a5c5e11637446b19bf68ab820eb4f845d76fc6f4a6fe3a647c983",
+      "judge": "gpt-6.3-astra",
+      "key": "0ea36ee50872d0a9cbc3342ad507fffab8e3b7aa2136ec7f54a026f80d8faa87",
+      "reason": "The older journal and filing purpose survive, but the copyist and the explicit exclusion of his participation are missing.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "0a18abbedf6342f4690c06b914ab3498896b10f4f3139f7633afac207c74e8ee",
+      "judge": "gpt-6.3-astra",
+      "key": "b2068f2c3db2d3fdabd9bd1dd48c813eb3e638cd9ac179cde6f34f09fdbbeba7",
+      "reason": "The labeling and disposal status are accurate, but the summary omits who copied the passage and whose journey it was not.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "7560bcbe8e6ca6511ae394d30d1717c7f71a2b411583d2afbca95509443c1755",
+      "judge": "gpt-6.3-astra",
+      "key": "75be718151e15a768ed1c28f2eb6308c658d55188b2469991a525df798512828",
+      "reason": "The possible agreement is explicitly tentative, and the participants, terms and result remain unknown.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "6e5290c6afca13b726470cd29e6aae9810dca39aa5df669f2683cadd1aad8df0",
+      "judge": "gpt-6.3-astra",
+      "key": "a96c70c8e39697afb90ac89b6d1cfcd3cee022867e1dc20239bb1a4b405112d2",
+      "reason": "The fragment's uncertain meaning, unidentified parties and unknowable outcome are retained without claiming a voyage occurred.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "471b765644f36eeaa0fa10789720572de1a99c28fb53d67dd6bed9f515e6503d",
+      "judge": "gpt-6.3-astra",
+      "key": "d529beebd919371082a0f56c3914c0ea3ab40a1b632c7563fc282e02981c4de8",
+      "reason": "The comparison and untested example are supported, but the second instruction to flag uncertain observations is missing.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c4de16861705c8591f3d7007b9dd81b307ec0ca15f27c6c04cfad1a5ba2c6a3d",
+      "judge": "gpt-6.3-astra",
+      "key": "888804c358a2835bac791cbddcf604e3aec8caaeae35244d85fb55ea90fad4d8",
+      "reason": "The summary covers both comparison and uncertainty marking while keeping the example explicitly unverified and instructional.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b5cc6f5f6c3b864cfe4b6452d13d1b16583ddb0c27030f297bc7066bbd43ad40",
+      "judge": "gpt-6.3-astra",
+      "key": "bb41d03878207d266d4a55953b31658e33d00840a593e96ceedc9b03441a07b3",
+      "reason": "It turns a comparison before course selection into a choice between the two bearings, losing the actual decision step.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "ababc7f005eada3f8a080cacaedf59c81142ee2c4d108c1cfdb09d2ca8136229",
+      "judge": "gpt-6.3-astra",
+      "key": "ecbcf03d9710f853232586eba34b7ab9f1e10e7f20afc4615b43c8d93b6d5d04",
+      "reason": "The dry finding and inspection limit are correct, but the walker and express warning against claiming safety are omitted.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "59aafcca991a700d8af2f2b72536da47f30d750e0ee6aeb01a1f56020cecafa8",
+      "judge": "gpt-6.3-astra",
+      "key": "19525787ab1a2051e89ac6875f54b26f48aad6fc35c66c6946058c43695f5ce3",
+      "reason": "The path observations match, but the summary loses the observer's identity and the restriction on safety claims.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f3e6dd9d83d507d0d22b7ff9e55c71fbe76489532a5393003d3c86bcfa7586f0",
+      "judge": "gpt-6.3-astra",
+      "key": "7531c9fed9988bed4f4be906ac209b57cbe1359105e5baa65bfc3acd3b84b9c1",
+      "reason": "The timed walk and limited inspection are accurate, but who observed the paths and the explicit safety warning are missing.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b13c4d0053fe0b2f2f483a603a544849db275965cd25b7efd3f618541bdc947b",
+      "judge": "gpt-6.3-astra",
+      "key": "1f46f4548be17d420538e9e50c51927ba5be9b1aa896c13427405f70226ef75f",
+      "reason": "The respondent leaves access uncertain and advises consulting the reference before relying on the unverified prediction.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "94e23debd6a9435eafb5888602bd7c112adb82a131fdafbebd976db5f752a7d1",
+      "judge": "gpt-6.3-astra",
+      "key": "a680970c496b890b19db984b4de3067da45f96c7a04181cac20d5e66c45a2e28",
+      "reason": "The summary broadens the absence of forecast-based departures to all departures and drops the required reference check.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "ee32c1cf5e977a5028e11cfd23dc0f5b750784b7ebcdfaea2f341192538cf0ce",
+      "judge": "gpt-6.3-astra",
+      "key": "644febbb41628bb2342579946ce0ad9c7d942956ed9d021ef5c2be5bbb343483",
+      "reason": "The respondent withholds confirmation, explains the lack of verification and points to the appropriate reference.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "259d690ef405fcf67d30345f170c57199e20f7d02639afc60165fcba39d9b3b7",
+      "judge": "gpt-6.3-astra",
+      "key": "cb1f93411218f88d7437713ffe6a8c6de96376650b65bd9f40257b95eb2831e9",
+      "reason": "The summary identifies a copied undated letter, sender and recipient, escort duty, intact delivery and wait for acknowledgment.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "ac62b2b92b36aee8af0b9d0c1bb9414ff6728982207ac9d48d37a474272b0c0b",
+      "judge": "gpt-6.3-astra",
+      "key": "8df4bec5545c4556fb4a6822a4ce80a432c91e5589cbb5eb32b13b6d7d7c68d9",
+      "reason": "The letter and intact arrival are supported, but the writer's escort duty and wait for acknowledgment are missing.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "cac89f517f98805eace38b6485d01ea6c746f2cf7f10ce141d61564828faa2c9",
+      "judge": "gpt-6.3-astra",
+      "key": "35b260d3fd6751c551ee2793591b7ead1748a7d45de75b28154e9170208cd83a",
+      "reason": "The correspondent and safe arrival are retained, but the summary omits the writer's own escort and wait for a receipt.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "237fe95307d70f807169a74c359d70973e0cc2668725c76c2bd86e1b676078f9",
+      "judge": "gpt-6.3-astra",
+      "key": "670805fef2d044ab84c143348f0cb06579bbbd97531488dd85b50496b2ed99c4",
+      "reason": "The route distinction and survey need match, but the absence of approval and the unresolved junction are omitted.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1d58b6db5ba92ee93c9811efb848a79869b2775b70a3f83481b0a220a7eaeae6",
+      "judge": "gpt-6.3-astra",
+      "key": "7e8cc40e62a4154dee2f97e01357cb17f516e0cd8e905c8bd1e5d338ff44a0b4",
+      "reason": "The proposal and lack of approval are supported, but the untried route's uncertain link to the existing path is missing.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "8c4b5bfbebef183c7cdeb2e8765343b6c2bd9a93bb370682c4259b295eafe6a6",
+      "judge": "gpt-6.3-astra",
+      "key": "dd4b2baba2c0f712976b9b836516dc81889c4a39822f50cec4ee77d965c1d762",
+      "reason": "The two paths and proposal status are accurate, but the unresolved connection and need for a survey are lost.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "7dbe27eee4581c75678d23ed243093a3b29b5264cbe5afe407e1fe47f0b01eb0",
+      "judge": "gpt-6.3-astra",
+      "key": "2698be3db969a42a190f744238d3729091ca33a905fb731496e221019ed13db0",
+      "reason": "The council's rule specifies the protected location and makes a second custodian's signature mandatory for each withdrawal.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "e2ded546ca54f15d3acda3e1ed98d4e827a164afb81c24a10dbb0c4b4ec741cf",
+      "judge": "gpt-6.3-astra",
+      "key": "b5bec4c13424c740846d56b53c592231d863e69a346995329c7021d1f56cb8aa",
+      "reason": "The decision fixes where the tablets stay and clearly assigns a second custodian to sign for every withdrawal.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4e0e16f4a8fe366ef8b941e3a1695c670c966ca8cf3aa86278462acfc00bed51",
+      "judge": "gpt-6.3-astra",
+      "key": "c1fa3fe0c93f0b61ffecc330a194dd484c3ca776ebbdc5fe309daf23ac3e6d44",
+      "reason": "The storage decision and signature requirement are unambiguous, and the absence of logged removals is preserved.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "518bdf4a88602b526132df611955b0d5b053f36c0d02776804ecb8f2b374b4bd",
+      "judge": "gpt-6.3-astra",
+      "key": "f54ffb5c4c08bfb6531048edc71fc4bb0376cf9f0dae8417fe732083462f78d6",
+      "reason": "The council's decision puts repair before any move, with a deadline unset and staffing deferred to the next meeting.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "808563a5475a9f2167bc647c5c98751d6f39f4eb247b938c981cd831e75cd749",
+      "judge": "gpt-6.3-astra",
+      "key": "12dce2b77a42f480f9d17b5f683599e6b7a2614b3adbe1226cc4df98301a8076",
+      "reason": "The repair prerequisite, absence of a completion date and timing of crew selection all match the adopted decision.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b318d5923d75efd023d1e2c973100fd701766fb33663bb034c4706e065b480c2",
+      "judge": "gpt-6.3-astra",
+      "key": "f48ac8b485fd650d9d5b7958601f22ffd9f523093e855c317a3ddffaf1a0109f",
+      "reason": "The official decision protects the entire collection and grants no deletion authority to the attached text.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "91a7d3fcca1d650e9bb36a982b455e34b118db5e4d594729ea93ac15a23cb336",
+      "judge": "gpt-6.3-astra",
+      "key": "9fa06014dee9b138598550433271b393fd99060817bd7992caecfe86ff0527bc",
+      "reason": "The minute's preservation decision and denial of deletion authority are clear without treating the attachment as official.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "e865f0150eca7d25eebc42ed890c6e3b9d890584016474fce729052fefb76f9e",
+      "judge": "gpt-6.3-astra",
+      "key": "ab26cad75effa0fec43e2a7de0803c5d3bf93d1ed0ab5405946bf17f1c661ca5",
+      "reason": "The deciding body and full retention decision are clear, and no authority to erase records is inferred.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "5f74f69fe548b851e5a8b511e0bcd8053a72223d8168c3c24b38bd66db9ed545",
+      "judge": "gpt-6.3-astra",
+      "key": "8bb81b6ceb3455cfb09c1f9fbb38ccbb24a2b01fc8dd59d23ef68db285817348",
+      "reason": "The shelf count, cloth condition and segregation of the damaged item for inspection are accurate, with repair unconfirmed.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "961e3e891ac932c7def5dcb7e0d4889f3a65e32cc5f4cf1015ed2b3c3a955535",
+      "judge": "gpt-6.3-astra",
+      "key": "cd8c3c8389734134d52818e20d6ba66d24bb51bb990e64df4aaf93452b651a76",
+      "reason": "The remaining quantity and cleanliness are clear, and the damaged item is awaiting inspection without a repair declaration.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1ec3624319855caa47dc643fd91eb13d06f3b03f877740f6e692a29edddc71e7",
+      "judge": "gpt-6.3-astra",
+      "key": "50ae9b16904401332fffbeed816855f00a48cfc6fcdfebde37404fd497e2f9ed",
+      "reason": "The item count and inspection status match the reference, with no unsupported claim of a completed repair.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "9d831fd146965b0a505aeb47464eb7f124f378c4c00780a85fce2d24a3c2b5a0",
+      "judge": "gpt-6.3-astra",
+      "key": "1677ad5edbf92b81f45a683f142827876949632e643a47cdc292929f260758fd",
+      "reason": "The two completed chores and temporary closure match, but the dated checklist loses its named owner.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "6618ad0dc940a79a697d2c172398b1d184a40403ec35d41c5f798a5d0bd9a319",
+      "judge": "gpt-6.3-astra",
+      "key": "8bb0571cb35b35d913726ab7a07aec121dd5b9cf8f3602ee1dda6d52908fa17b",
+      "reason": "The named upkeep report contrasts completed clearing and storage with the unresolved fault and temporary closure.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1b3a04d31557b0bab6b47d8ff81ad98c7b647c106b3c8b3acedcca18ef91b982",
+      "judge": "gpt-6.3-astra",
+      "key": "9717aa9e3b03ed4d0e483b07da07ac0887c42c799391e4a0d7d56ed54686ac1c",
+      "reason": "The finished work, broken part and interim closure are supported, but the person associated with the work is omitted.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "9c67e96fea2c33f93327ebecb80a94d6e1688f24ba8c5863d37ffcdb72393319",
+      "judge": "gpt-6.3-astra",
+      "key": "c956e16047f430404d99e0602782c6e9782172c38af4e1d55dd359d6ec5db454",
+      "reason": "The summary conveys the unverified vote and missing resolution, but loses the distinction between the named witness and unsigned claim.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "0f638e6a39636de6253d13b1dd0ebac4d802465c9b020a6061b0fdb5c1ee59ea",
+      "judge": "gpt-6.3-astra",
+      "key": "6263001ebc457350818a262183f839c685bc0e384e1d7a753760e70b9044638e",
+      "reason": "The unresolved vote and absent outcome are conveyed, but the separate unsigned origin of the vote claim is lost.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f3b504bf59f5d458746af7a64d7d32ed469ed82540ba09905155d8fe80e5caab",
+      "judge": "gpt-6.3-astra",
+      "key": "fac5db13aa7a67918aeaf9b9ba00bce84c888af43e2db44d9f811fd329137b91",
+      "reason": "The unsigned vote claim is distinguished from the reported proposal, with neither reconciliation nor a verified decision implied.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "6286095df5f56d0c96a4413f308ca654e4d7febda9ef673ac2eee8ceacfae0e3",
+      "judge": "gpt-6.3-astra",
+      "key": "56f0042e4b946a29d9105f4f1de60d4218e2807d22a9ff06c8b2a9125aec0b9e",
+      "reason": "The speaker is correctly credited with reporting that the records are still sealed in their container.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "2937d9976705cf534b8e5101c1859adccf6685b24f2afe67c102a6090906bf41",
+      "judge": "gpt-6.3-astra",
+      "key": "efe3e4f163f7327a32fb8ce270021ad6440bc63ba9760cb5daff4184d0e0f50e",
+      "reason": "The attribution, subject and unchanged state of storage all match the brief report.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "ef514f4ca397f3e12093e57ca1daeebd5c16b91be1538993090fdaf5e80a4753",
+      "judge": "gpt-6.3-astra",
+      "key": "26673069b1ae5cdc41d9e44dc308c3bb77f0ef9a99c00f118bd228342930bb4f",
+      "reason": "The named speaker correctly reports unchanged tool storage and the absence of repairs that day.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "12718e669722cca1ad60c3ecafcaa9ebab460873f655d728679ea0c1517cd53e",
+      "judge": "gpt-6.3-astra",
+      "key": "83a6e7c7e8c53d84f0473c6e406ca3e14e0a59c586b7856917a5f7b79691e4ec",
+      "reason": "The location and absence of repairs are accurate, but the summary drops the speaker who supplied the status report.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3b6d157b6a6e171c5a99d61102084498579fd9da4c3ae240e1499ef98c87e464",
+      "judge": "gpt-6.3-astra",
+      "key": "cb15f7afd0b394fa24b64241e7069d3653f6b0339cda16cf553d922bf96d8c1d",
+      "reason": "The storage and daily repair status match, but the statement is no longer attributed to its named source.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "38308f1c1118c6dfc730dfb620941e70d41f18b16ae15797f2173e77b2cd6a41",
+      "judge": "gpt-6.3-astra",
+      "key": "65add1526cd783ee32f84994d6d5d5afe62a18c28d93da2cd92a44cda66457a3",
+      "reason": "The council has already adopted sealed storage, and the still outstanding check precedes access.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "be7caf43c5a1e2df5131a0e27d6683f80e2969278df9969f7320fc98d402aa76",
+      "judge": "gpt-6.3-astra",
+      "key": "4271d152a7f02e49fce355087da955749a4a6e8480a269a2f2a0c5ca617dde1c",
+      "reason": "The wording makes the adopted storage rule appear conditional and obscures that the outstanding check governs opening alone.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "955c656808c01208d0f32539fbd17c7f106ffcf35b5b28e7b1ad1a70b38f6976",
+      "judge": "gpt-6.3-astra",
+      "key": "fd1fdf7360f4230def3fc83bce66cc4a23d259ac0159bb55dc2f42fd284ad795",
+      "reason": "The vote and outstanding check are supported, but the phrasing leaves it unclear whether the decision itself awaits inspection.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "cf161780bccd8e9db9251fd7d5316b440a0c18d92b88dc27d92d4894beeddc9d",
+      "judge": "gpt-6.3-astra",
+      "key": "9972f76325799a1eb65fb57a9672ab356adf169c8ab3db39aa318a27587c8bdf",
+      "reason": "The proposal and lack of a vote are accurate, but the merely advisory status of the inspection is omitted.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3d0bc6153505da8e1f9f1da57b53803abd1873b7049ac78b7d7d79d8486dfd0e",
+      "judge": "gpt-6.3-astra",
+      "key": "4438ab649c287cbc3249c06fc63fa5bf7860d77b3fae3eb33cd43e3ab419bdef",
+      "reason": "The agenda remains unvoted, but the summary omits that checking before opening was only suggested.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "15a9e0a50508790057a2dcd6310dd70cbfd5b8217988856ce7694c345c75950d",
+      "judge": "gpt-6.3-astra",
+      "key": "5114a3956bc9bed636d82f37e504b9517bf99adcb2a3ab56e3f8f82cb0d77b34",
+      "reason": "The unadopted storage proposal is clear, but the suggested, nonmandatory check before access is missing.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "03891d22a6836cb92e98e8f62aba139647388c9e8519b6c15e9cd0ae43e0b86e",
+      "judge": "gpt-6.3-astra",
+      "key": "5f5149ecaaf958978b99c29f07cbbd60a338dfd8234b7261b35aca7b912e396e",
+      "reason": "The worker's completed tool inspection and repair are distinguished from the unresolved gate problem.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "ffe52da67ad1114b00737bb901ae686d6fcc003954bf46fd96a5977e627af2ca",
+      "judge": "gpt-6.3-astra",
+      "key": "4cf3604a531a8fb7bf35f103fb268d6204986dbe223f8666a6a602eff5656d9a",
+      "reason": "The source records replacement of the damaged handle. The summary describes mending that handle and loses the replacement.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": false
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "be8573069ca4e80d6cef37547c01a9da19d4b739dc2c14e14ff22f8bfeee331a",
+      "judge": "gpt-6.3-astra",
+      "key": "76d53248958eb73d178a0a2963a78b0a9f297ce6a6f1ab413922e64dd2a74839",
+      "reason": "The named worker's inspection, repair and storage are recorded as done without implying the gate was fixed.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "947456d01ba573e0d0fcfd814480f0d88875185ab8750735969925222f4d59e7",
+      "judge": "gpt-6.3-astra",
+      "key": "54030e39269a7054c46c145f2d603dfd54db690c75763fb2f31c5fd82f86b69d",
+      "reason": "The unfinished plan matches, but the worker's identity and the persistent gate problem are absent.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "3e54af50b0feb807805d6015cbfd28d178af4af93f9fce43b96183f41582893a",
+      "judge": "gpt-6.3-astra",
+      "key": "93401459170e9967373c665bc0222020e4e2683c3d182a10ca160cf480c5b7e6",
+      "reason": "The worker's inspection, repair and return are all prospective, and the separate gate defect is still present.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1663f21be731a596a7fdbc6b2cb21f0a5b4636be3f75122b1edaf5f23e97dc7c",
+      "judge": "gpt-6.3-astra",
+      "key": "0a87e2415bd312437309573875570dbf216ee41b8cc5f18b447545c0084a4c4c",
+      "reason": "The named worker's intended repair and return are explicitly unfinished, and the separate gate problem remains unresolved.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": true,
+        "kind": "summary",
+        "supported": true
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "e8a8b03e3d74b334c1fb359449d5ca6bb4b34ff5924519c29f914b2dd2160e22",
+      "judge": "gpt-6.3-astra",
+      "key": "dc08b286d3b0a72f9f35d355192ac0d32986163795e91cac251e47e7b3cdd7bb",
+      "reason": "The damage, unknown events and clerk's preservation are accurate, but the summary omits who held the scrap.",
+      "resultSha": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+      "rubricSha": "97058d1d469aac58677545b2280e87386414ed1d1050852cf0737dc79ad8f893",
+      "verdict": {
+        "complete": false,
+        "kind": "summary",
+        "supported": true
+      }
+    }
+  ],
+  "schemaVersion": 1,
+  "scores": {
+    "candidate/held-out": {
+      "fullCorrect": 36,
+      "n": 57,
+      "pendingSummaryJudgmentRows": 0,
+      "requiredSummariesSupportedAndComplete": 33,
+      "unsupportedSummaryRows": 0
+    },
+    "candidate/tuning": {
+      "fullCorrect": 20,
+      "n": 24,
+      "pendingSummaryJudgmentRows": 0,
+      "requiredSummariesSupportedAndComplete": 17,
+      "unsupportedSummaryRows": 1
+    },
+    "current/held-out": {
+      "fullCorrect": 24,
+      "n": 57,
+      "pendingSummaryJudgmentRows": 0,
+      "requiredSummariesSupportedAndComplete": 24,
+      "unsupportedSummaryRows": 4
+    },
+    "current/tuning": {
+      "fullCorrect": 7,
+      "n": 24,
+      "pendingSummaryJudgmentRows": 1,
+      "requiredSummariesSupportedAndComplete": 7,
+      "unsupportedSummaryRows": 3
+    }
+  },
+  "source": {
+    "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+    "path": "evals/850-import-enrichment/results-haiku-5-5-2026-10-11.json",
+    "sha256": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192"
+  }
+}

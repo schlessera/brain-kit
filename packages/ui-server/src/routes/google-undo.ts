@@ -23,6 +23,8 @@ export function createGoogleUndoRoutes(deps: {
   undo: () => GoogleToolsHost["undo"];
   authorized(principalId: string): boolean;
   owns(principalId: string, sessionId: string): boolean;
+  /** The caller's own new chat, until its row is written (`announcedSession`, #6829); nothing to wait for otherwise. */
+  announced?(principalId: string, sessionId: string): Promise<void> | undefined;
   /**
    * The host's `brain` logger (#6059): each refusal the route answers writes one line of its code and reason
    * (`logGoogleCall`, `../google/call-log.ts`), never the chat, the undo or the principal it named. A request with no
@@ -66,6 +68,13 @@ export function createGoogleUndoRoutes(deps: {
     if (!principal) return c.json({ error: "Authentication required." }, 401);
     if (!deps.authorized(principal.id))
       return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
+    const pending =
+      c.req.method === "GET" ? deps.announced?.(principal.id, c.req.param("id")!) : undefined;
+    if (pending) {
+      await pending;
+      if (!deps.authorized(principal.id))
+        return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
+    }
     if (!deps.owns(principal.id, c.req.param("id")!))
       return refuse(c, 404, "Session unavailable.", NOT_IN_SESSION);
     await next();
