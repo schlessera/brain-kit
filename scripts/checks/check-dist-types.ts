@@ -210,6 +210,8 @@ type CandidateTags = Assert<Equal<RerankCandidate["tags"], string | null | undef
 
 /** Source that must also compile for an outside consumer, by package directory. */
 const CONSUMER_SOURCES: Record<string, string> = {
+  // A whole backend, written against the SDK alone (#1345).
+  "ui-sdk": "packages/ui-sdk/tests/fixtures/outside-agent-backend.ts",
   // A backend author's use of the shared worker toolkit (#2489).
   "host-runtime": "packages/host-runtime/tests/fixtures/outside-backend.ts",
 };
