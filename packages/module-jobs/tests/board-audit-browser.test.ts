@@ -12,6 +12,7 @@ import { join } from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
 
 import { launchTestPuppeteer } from "../../../tests/helpers/browser-launch";
+import { CHROME_PATHS } from "../../../tests/helpers/chrome-path";
 import { tempDirs } from "../../../tests/helpers/temp";
 import { ADAPTERS } from "../src/scrape";
 import {
@@ -28,14 +29,7 @@ import {
 } from "./helpers/board-audit";
 
 const tempDir = tempDirs();
-const executablePath =
-  process.env.PUPPETEER_EXECUTABLE_PATH ??
-  [
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].find(existsSync);
+const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH ?? CHROME_PATHS.find(existsSync);
 if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("The browser board audit requires real Chrome");
 if (!executablePath) console.warn("Skipping the browser board audit: no Chrome installed");
