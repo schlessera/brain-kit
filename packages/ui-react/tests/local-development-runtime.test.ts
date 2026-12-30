@@ -26,6 +26,7 @@ import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 
 import { openDatabase } from "../../core/src/lib/db";
+import { git } from "../../core/tests/git-fixture";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { inheritWorkspaceLease } from "../../../scripts/workspace-lease.mjs";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
@@ -350,31 +351,22 @@ describe("the developer's own Git settings", () => {
         `[core]\n\thooksPath = ${hooks}\n[init]\n\ttemplateDir = ${join(home, "template")}\n`,
     );
     const settings = readFileSync(config, "utf8");
-    /** Git as the developer runs it, and Git with no settings but a repository's own. */
+    /** The environment of the developer's own shell. */
     const theirs = { PATH: process.env.PATH!, HOME: home, GIT_CONFIG_GLOBAL: config };
-    const plain = {
-      PATH: process.env.PATH!,
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    };
-    const git = (env: Record<string, string>, directory: string, ...args: string[]) => {
-      const { exitCode, stdout } = Bun.spawnSync(["git", "-C", directory, ...args], { env });
-      return { exitCode, text: stdout.toString().trim() };
-    };
     mkdirSync(own);
-    git(plain, own, "init", "-q");
+    git(own, "init", "-q");
     writeFileSync(join(own, "ledger.md"), "Penelope's ledger.\n");
-    git(plain, own, "add", ".");
+    git(own, "add", ".");
     // The fixture does stop a commit, once by its hook and once by its signature.
-    const attempt = ["-c", "core.hooksPath=/dev/null", "commit", "-qm", "Counted"];
-    expect(git(theirs, own, "commit", "-qm", "Counted").exitCode).not.toBe(0);
-    expect(git(theirs, own, ...attempt).exitCode).not.toBe(0);
+    for (const flags of [[], ["-c", "core.hooksPath=/dev/null"]]) {
+      const attempt = ["git", "-C", own, ...flags, "commit", "-qm", "Counted"];
+      expect(Bun.spawnSync(attempt, { env: theirs }).exitCode).not.toBe(0);
+    }
     expect(readFileSync(ran, "utf8").trim().split("\n")).toEqual([
       join(hooks, "pre-commit"),
       join(home, "sign"),
     ]);
-    const identity = ["-c", "user.name=Penelope", "-c", "user.email=penelope@ithaca.invalid"];
-    expect(git(plain, own, ...identity, "commit", "-qm", "Counted").exitCode).toBe(0);
+    git(own, "commit", "-qm", "Counted");
     rmSync(ran);
     const ownBefore = treeOf(own);
 
@@ -385,7 +377,7 @@ describe("the developer's own Git settings", () => {
       expect(await command.exit(), command.output()).toBe(0);
     };
     const commits = () =>
-      git(plain, sample, "log", "--all", "--format=%H %an <%ae> %cn %G? %s").text.split("\n");
+      git(sample, "log", "--all", "--format=%H %an <%ae> %cn %G? %s").split("\n");
     // As from a Git hook or `rebase --exec` in another repository, too.
     await visit(["--sample", "--state", state], {
       GIT_DIR: join(own, ".git"),
@@ -402,10 +394,10 @@ describe("the developer's own Git settings", () => {
       ),
     ]);
     expect(
-      git(plain, sample, "ls-files", "*.md").text.split("\n").length,
+      git(sample, "ls-files", "*.md").split("\n").length,
       "SAMPLE_COMMITS_WHAT_IT_WAS_MADE_OF",
     ).toBeGreaterThan(20);
-    expect(git(plain, sample, "status", "--porcelain", "-uall").text).toBe("");
+    expect(git(sample, "status", "--porcelain", "-uall")).toBe("");
     expect(existsSync(join(sample, ".git/hooks/pre-commit"))).toBe(false);
 
     // Later starts, before trust and with it, make nothing again.
