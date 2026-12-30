@@ -97,7 +97,7 @@ for (const configured of [true, false]) {
       // Long tasks carry frame attribution only. Mark every task in the
       // update, including the worker reply, each continuation and the label
       // refresh after publication. Unrelated work can run while we wait.
-      type Mark = { phase: string; at: number; elapsed?: number };
+      type Mark = { phase: string; at: number; elapsed?: number; reactMs?: number };
       const marks: Mark[] = [];
       const tasks: { startTime: number; duration: number; phases: Mark[] }[] = [];
       const record = (entries: PerformanceEntry[]) => {
@@ -161,14 +161,14 @@ for (const configured of [true, false]) {
         ...args
       ) {
         mark("worker start");
-        this.addEventListener(
-          "message",
-          (event) => {
-            mark("worker reply");
-            reply = event.data;
-          },
-          { capture: true, once: true },
-        );
+        // A second listener may run after the async layout has resumed
+        // via a microtask. Time the delivery before the real handler.
+        const receive = this.onmessage!;
+        this.onmessage = (event) => {
+          mark("worker reply");
+          reply = event.data;
+          receive.call(this, event);
+        };
         return postMessage.apply(this, args);
       });
       // ForceAtlas2's assignLayoutChanges writes both paths' final matrix
@@ -283,7 +283,12 @@ for (const configured of [true, false]) {
             if (phase === "opening") {
               react.render(
                 <BrainUiProvider root={ui}>
-                  <Profiler id="page" onRender={() => mark("page commit")}>
+                  <Profiler
+                    id="page"
+                    onRender={(_id, _phase, actualDuration) => {
+                      mark("page commit").reactMs = actualDuration;
+                    }}
+                  >
                     <GraphPage />
                   </Profiler>
                 </BrainUiProvider>,
@@ -337,6 +342,9 @@ for (const configured of [true, false]) {
         const initialized = refreshSpy.mock.invocationCallOrder[0]!;
         const beforeAssign = yields.filter((order) => order > initialized && order < assigned);
         if (configured) {
+          const delivered = marks.findIndex((m) => m.phase === "worker reply");
+          expect(delivered).toBeGreaterThan(-1);
+          expect(delivered).toBeLessThan(marks.findIndex((m) => m.phase === "apply positions"));
           expect(reply).toBeInstanceOf(Float32Array);
           expect(reply).toHaveLength(500 * 10);
           expect(beforeAssign).toHaveLength(1);
@@ -405,6 +413,10 @@ test("a superseded force scene cannot publish after its last yield", async (ctx)
   expect(scene.getGraph().order).toBe(0);
 });
 
+// This watchdog only bounds asynchronous worker and WebGL setup in
+// race tests. The 50 ms product limit above uses observed task durations.
+const sceneWait = { timeout: watchdogMs(10_000) };
+
 // Hold a real Worker at its message boundary. The timing tests above require
 // real replies. Here a manual reply controls exactly where the scene changes.
 function holdJobs(ctx: TestContext) {
@@ -417,7 +429,7 @@ function holdJobs(ctx: TestContext) {
   });
   ctx.onTestFinished(() => post.mockRestore());
   return async (index: number) => {
-    await expect.poll(() => jobs.length).toBe(index + 1);
+    await expect.poll(() => jobs.length, sceneWait).toBe(index + 1);
     const { worker, nodes } = jobs[index]!;
     return {
       nodes,
@@ -429,7 +441,7 @@ function holdJobs(ctx: TestContext) {
 test("successive force updates retain the visible graph and its survivor seeds", async (ctx) => {
   const { scene, show } = await mountGraph(ctx);
   show(true);
-  await expect.poll(() => scene.getNodeDisplayedLabels().size).toBeGreaterThan(0);
+  await expect.poll(() => scene.getNodeDisplayedLabels().size, sceneWait).toBeGreaterThan(0);
   const visible = scene.getGraph();
   const seeds = visible.mapNodes((_, { x, y }) => [Math.fround(x), Math.fround(y)]);
   const job = holdJobs(ctx);
@@ -444,7 +456,7 @@ test("successive force updates retain the visible graph and its survivor seeds",
     seeds.findIndex(([x, y], i) => latest.nodes[10 * i] !== x || latest.nodes[10 * i + 1] !== y),
   ).toBe(-1);
   latest.finish();
-  await expect.poll(() => scene.getGraph() !== visible).toBe(true);
+  await expect.poll(() => scene.getGraph() !== visible, sceneWait).toBe(true);
   expect(scene.getGraph().order).toBe(500);
 });
 
@@ -471,7 +483,7 @@ for (const at of ["worker", "last yield"])
         });
       }
       finish();
-      await expect.poll(() => scene.getGraph().order).toBe(500);
+      await expect.poll(() => scene.getGraph().order, sceneWait).toBe(500);
       const graph = scene.getGraph();
       expect(scene.getDimensions()).toEqual({ width: 320, height: 700 });
       const size = 4 * ((320 - 80) / Math.sqrt(500 * 600));
@@ -514,7 +526,7 @@ test("unmount cancels WebGL setup before the next layer or any worker", async (c
       <GraphPage />
     </BrainUiProvider>,
   );
-  await expect.poll(() => contexts.mock.calls.length).toBe(1);
+  await expect.poll(() => contexts.mock.calls.length, sceneWait).toBe(1);
   flushSync(() => react.render(null));
   gate.resolve();
   await resume();
@@ -543,7 +555,10 @@ async function interactivePage(ctx: TestContext) {
     </BrainUiProvider>,
   );
   await expect
-    .poll(() => (refresh.mock.contexts[0] as Sigma | undefined)?.getNodeDisplayedLabels().size)
+    .poll(
+      () => (refresh.mock.contexts[0] as Sigma | undefined)?.getNodeDisplayedLabels().size,
+      sceneWait,
+    )
     .toBeGreaterThan(0);
   const scene = refresh.mock.contexts[0] as Sigma;
   refresh.mockRestore();
@@ -582,12 +597,12 @@ for (const id of [4, 1]) {
       }
       await expect.poll(() => [state().hoveredId, state().selectedId]).toEqual([id, id]);
       pending.finish();
-      await expect.poll(() => scene.getGraph().order).toBe(4);
+      await expect.poll(() => scene.getGraph().order, sceneWait).toBe(4);
       const expected = id === 4 ? null : id;
       await expect
         .poll(() => [state().hoveredId, state().selectedId])
         .toEqual([expected, expected]);
-      await expect.poll(() => scene.getNodeDisplayedLabels().size).toBeGreaterThan(0);
+      await expect.poll(() => scene.getNodeDisplayedLabels().size, sceneWait).toBeGreaterThan(0);
       const graph = scene.getGraph();
       expect(scene.getEdgeDisplayData(graph.edge("0", "1")!)?.hidden).toBe(false);
       expect(scene.getEdgeDisplayData(graph.edge("2", "3")!)?.hidden).toBe(id === 1);
@@ -604,12 +619,12 @@ test("a failed async build reaches the canvas boundary and Retry publishes a val
   invalid.nodes.push(invalid.nodes[0]!);
   replace(invalid);
   const alert = () => host.querySelector('[data-lazy-chunk-error="graph-canvas"]');
-  await expect.poll(alert).not.toBeNull();
+  await expect.poll(alert, sceneWait).not.toBeNull();
   expect(publish).not.toHaveBeenCalled();
   replace();
   await page.getByRole("button", { name: "Retry" }).click();
   await expect
-    .poll(() => (publish.mock.contexts.at(-1) as Sigma | undefined)?.getGraph().order)
+    .poll(() => (publish.mock.contexts.at(-1) as Sigma | undefined)?.getGraph().order, sceneWait)
     .toBe(4);
   expect(publish.mock.contexts.at(-1)).not.toBe(scene);
   expect(alert()).toBeNull();
@@ -627,13 +642,13 @@ for (const action of ["supersession", "unmount"]) {
       publish.mockRestore();
     });
     replace();
-    await expect.poll(() => pause.mock.calls.length).toBe(1);
+    await expect.poll(() => pause.mock.calls.length, sceneWait).toBe(1);
     if (action === "unmount") flushSync(() => react.render(null));
     else replace(ring(5));
     gate.reject(new Error("Cancelled scene"));
     await new Promise(requestAnimationFrame);
     if (action === "supersession") {
-      await expect.poll(() => scene.getGraph().order).toBe(5);
+      await expect.poll(() => scene.getGraph().order, sceneWait).toBe(5);
       expect(publish).toHaveBeenCalledTimes(1);
     } else expect(publish).not.toHaveBeenCalled();
     expect(host.querySelector("[data-lazy-chunk-error]")).toBeNull();

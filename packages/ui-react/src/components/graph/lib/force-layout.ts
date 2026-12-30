@@ -4,6 +4,10 @@ import defaults from "graphology-layout-forceatlas2/defaults.js";
 import { graphToByteArrays, assignLayoutChanges } from "graphology-layout-forceatlas2/helpers.js";
 import iterate from "graphology-layout-forceatlas2/iterate.js";
 
+// Both loops stop between indivisible operations. Leave room for a
+// slower next iteration or collision pass and for input on a busy frame.
+export const FORCE_SLICE_MS = 4;
+
 export interface ForceJob {
   nodes: Float32Array<ArrayBuffer>;
   edges: Float32Array<ArrayBuffer>;
@@ -75,7 +79,7 @@ export async function layoutForceGraph(
   for (let i = 0; i < iterations;) {
     await yieldTask();
     if (signal.aborted) return;
-    const until = performance.now() + 12;
+    const until = performance.now() + FORCE_SLICE_MS;
     const limit = Math.min(iterations, i + 10);
     do {
       iterate(settings, nodes, edges);

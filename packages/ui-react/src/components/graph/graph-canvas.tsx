@@ -18,7 +18,7 @@ import {
 } from "sigma/rendering";
 import { colorToArray, floatColor } from "sigma/utils";
 import type { NodeDisplayData } from "sigma/types";
-import { layoutForceGraph, yieldTask } from "./lib/force-layout.js";
+import { FORCE_SLICE_MS, layoutForceGraph, yieldTask } from "./lib/force-layout.js";
 import { useBrainConfig } from "../../root-context.js";
 import type {
   GraphEdgePayload,
@@ -842,7 +842,7 @@ export default function GraphCanvas({
         do {
           await yieldTask();
           if (signal.aborted) return;
-          const until = performance.now() + 12;
+          const until = performance.now() + FORCE_SLICE_MS;
           step = passes.next();
           while (!step.done && performance.now() < until) step = passes.next();
         } while (!step.done);

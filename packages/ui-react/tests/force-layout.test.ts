@@ -92,3 +92,35 @@ test("a worker error after transfer restarts from the original graph", () =>
         .digest("hex"),
     ).toBe(golden);
   }));
+
+test("the fallback yields before starting another iteration when a slice is spent", async () => {
+  const clock = Object.getOwnPropertyDescriptor(performance, "now");
+  const scheduler = Object.getOwnPropertyDescriptor(globalThis, "scheduler");
+  let time = 0;
+  let slices = 0;
+  try {
+    // Each iteration consumes the four milliseconds available to this slice.
+    Object.defineProperty(performance, "now", { configurable: true, value: () => (time += 4) });
+    Object.defineProperty(globalThis, "scheduler", {
+      configurable: true,
+      value: {
+        yield: async () => {
+          slices++;
+        },
+      },
+    });
+    const graph = fixture();
+    expect(await layoutForceGraph(graph, "", new AbortController().signal)).toBe("fallback");
+    expect(slices).toBe(150);
+    expect(
+      new Bun.CryptoHasher("sha256")
+        .update(new Float32Array(coordinates(graph).flat()))
+        .digest("hex"),
+    ).toBe(golden);
+  } finally {
+    if (scheduler) Object.defineProperty(globalThis, "scheduler", scheduler);
+    else Reflect.deleteProperty(globalThis, "scheduler");
+    if (clock) Object.defineProperty(performance, "now", clock);
+    else Reflect.deleteProperty(performance, "now");
+  }
+});
