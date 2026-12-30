@@ -134,10 +134,19 @@ function host() {
   };
   /** What managed storage's capability check refuses (#3135). */
   const refused = new Set<string>(),
-    asked: string[] = [];
+    asked: string[] = [],
+    reads: string[] = [];
   const tools = createReferenceTools({
     sources: counted,
     worktrees,
+    reads: {
+      read: async ({ request }) => {
+        reads.push(request.repository);
+        return { ok: false, code: "unavailable", message: "This fixture serves no reads." };
+      },
+      end() {},
+      async observeResult() {},
+    },
     requireCapability: async (id) => {
       asked.push(id);
       if (refused.has(id))
@@ -167,7 +176,20 @@ function host() {
       tools.call(turnId, caller, input);
     return { turnId, generation, views, call };
   }
-  return { pool, sources, worktrees, tools, turn, state, tips, released, views, refused, asked };
+  return {
+    pool,
+    sources,
+    worktrees,
+    tools,
+    turn,
+    state,
+    tips,
+    released,
+    views,
+    refused,
+    asked,
+    reads,
+  };
 }
 const ok = <T extends ReferenceToolResult>(result: ReferenceToolResult) => {
   expect(result.ok, JSON.stringify(result)).toBe(true);
@@ -177,14 +199,21 @@ const source = (repository: string, revision = "main"): ReferenceToolCall => ({
   tool: "reference_source",
   input: { repository, revision },
 });
+const read: ReferenceToolCall = {
+  tool: "reference_read",
+  toolCallId: "odysseus-read",
+  input: { repository: PUBLIC, revision: "main", path: "odyssey.md", offset: 0, maximum: 64 },
+};
 const worktree = (input: Record<string, unknown>): ReferenceToolCall => ({
   tool: "reference_worktree",
   input: input as never,
 });
 
 test("managed work asks for its own capability before it fetches or allocates; a held worktree can still be listed, renewed and released (#3135)", async () => {
-  const { turn, refused, asked, state, pool } = host();
+  const { turn, refused, asked, reads, state, pool } = host();
   const { call } = await turn(principal().id);
+  await call(read);
+  expect([asked.splice(0), reads.splice(0)]).toEqual([["managed_sources"], [PUBLIC]]);
   const held = ok<Extract<ReferenceToolResult, { worktree: unknown }>>(
     await call(worktree({ action: "request", repository: PUBLIC, revision: "main" })),
   ).worktree.id;
@@ -193,6 +222,7 @@ test("managed work asks for its own capability before it fetches or allocates; a
     records = pool.records.size;
   refused.add("managed_sources").add("managed_worktrees");
   for (const attempt of [
+    read,
     source(`${PUBLIC}-oar`),
     worktree({ action: "request", repository: `${PUBLIC}-oar`, revision: "main" }),
     worktree({ action: "access", worktreeId: held }),
@@ -207,11 +237,17 @@ test("managed work asks for its own capability before it fetches or allocates; a
     });
   expect({ ...state }).toEqual(before);
   expect(pool.records.size).toBe(records);
-  expect(asked.slice(1)).toEqual(["managed_sources", "managed_worktrees", "managed_worktrees"]);
+  expect(reads).toEqual([]);
+  expect(asked.slice(1)).toEqual([
+    "managed_sources",
+    "managed_sources",
+    "managed_worktrees",
+    "managed_worktrees",
+  ]);
   ok(await call(worktree({ action: "list" })));
   ok(await call(worktree({ action: "renew", worktreeId: held })));
   ok(await call(worktree({ action: "release", worktreeId: held })));
-  expect(asked).toHaveLength(4);
+  expect(asked).toHaveLength(5);
 });
 
 describe("shared reference source", () => {

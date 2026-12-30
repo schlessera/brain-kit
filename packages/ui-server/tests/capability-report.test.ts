@@ -294,8 +294,10 @@ describe("evidence", () => {
     await resolver.require("undo");
     const waiting = resolver.check("agent_turns");
     resolver.renew(["agent_turns"]);
-    answers[1]!({ ...good, availability: "unavailable", reason: "namespaces_unavailable" });
     answers[0]!(good);
+    // The dropped probe has ended and the new one still runs: the operation waits on.
+    await Bun.sleep(1);
+    answers[1]!({ ...good, availability: "unavailable", reason: "namespaces_unavailable" });
     expect((await waiting).availability, "RENEWED_PROBE_ANSWERS_THE_WAITING_OPERATION").toBe(
       "unavailable",
     );
