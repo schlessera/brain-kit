@@ -24,6 +24,7 @@ import { createTrustSettings, trustSettingsAuthority } from "./brain/trust-setti
 import { createNetworkRecipientRules } from "./brain/network-recipient-rules.js";
 import { createTrustSettingsRoutes } from "./routes/trust-settings.js";
 import { createTrustGitHubIdentity } from "./brain/trust-github-identity.js";
+import { safetyWritesSettled } from "./governance/safety-writes.js";
 import { SafetyHistory } from "./governance/safety-history.js";
 import { createSessionSafetyRoutes } from "./routes/session-safety.js";
 import { createNetworkGrantRoutes } from "./routes/network-grants.js";
@@ -190,7 +191,7 @@ import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
-import { mayActOnSession } from "./ws/session-recovery.js";
+import { announcedSession, mayActOnSession } from "./ws/session-recovery.js";
 import { hostActivityViewer } from "./ws/activity-viewer.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
 import { createDraftWrites } from "./drafts/writes.js";
@@ -2210,7 +2211,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const current = resolvePrincipal(db, principal.id);
         return !!current && isUsablePrincipal(current, Date.now());
       },
-      () => writer.idle(),
+      (principalId, target) => safetyWritesSettled(db, principalId, target),
+      Date.now,
+      (sessionId, principalId) => announcedSession(host, sessionId, principalId),
     );
     const accountSeed = await accountWrites(db).partitionSeed();
     const accountKeys = createAccountPartitionKeys(db, config.brainPath, authMode, accountSeed);
@@ -3005,6 +3008,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
         owns: (id, sessionId) =>
           ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
+        announced: (id, sessionId) => announcedSession(host, sessionId, id),
         log: brainLog,
       }),
     );
@@ -3058,6 +3062,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
         owns: (id, sessionId) =>
           ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
+        announced: (id, sessionId) => announcedSession(host, sessionId, id),
         context: (principalId, sessionId) =>
           googleReadContext.context({
             principalId,
@@ -3413,6 +3418,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         isPrincipalValid: (principal) => host.isPrincipalValid(principal),
         onGrantsChanged: (sessionId) => host.broadcastNetworkGrants(sessionId),
         owns: ownsSession,
+        announced: (sessionId, principalId) => announcedSession(host, sessionId, principalId),
       }),
     );
 

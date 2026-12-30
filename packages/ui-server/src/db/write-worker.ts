@@ -196,13 +196,14 @@ export function trackedCaller<F extends (...args: never[]) => Promise<unknown> =
 /**
  * Keeps `effect` among `sessionId`'s pending effects until `done` settles, so
  * a read can apply a submitted write before it commits; the list goes once
- * empty. Returns `done`.
+ * empty. Returns `done`; `removed` runs once the effect no longer counts.
  */
 export function trackPendingEffect<E, T>(
   effects: Map<string, E[]>,
   sessionId: string,
   effect: E,
   done: Promise<T>,
+  removed?: () => void,
 ): Promise<T> {
   const list = effects.get(sessionId) ?? [];
   list.push(effect);
@@ -215,6 +216,7 @@ export function trackPendingEffect<E, T>(
     .then(() => {
       list.splice(list.indexOf(effect), 1);
       if (list.length === 0 && effects.get(sessionId) === list) effects.delete(sessionId);
+      removed?.();
     });
   return done;
 }
