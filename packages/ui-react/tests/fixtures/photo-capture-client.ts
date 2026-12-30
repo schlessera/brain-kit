@@ -118,8 +118,9 @@ createRoot(document.getElementById("app")!).render(
   createElement(BrainUiProvider, { root, children: chat }),
 );
 
-const photosOnScreen = () =>
+const draftPhotos = () =>
   photosFor(root, root.stores.drafts.getState().idFor(root.stores.chat.getState().activeSessionId));
+const photosOnScreen = () => draftPhotos()?.summary;
 
 /** Needs `--expose-gc`. */
 async function collectGarbage() {
@@ -139,12 +140,8 @@ const photosPage = {
     return wsStatus === "connected" && awaitingFirstFrame === true;
   },
   /** Nothing of the photos is waited for any more: they are ready, or left with their message. */
-  photosReady: () => (photosOnScreen()?.summary.send ?? "ready") === "ready",
-  photosHeld: () => photosOnScreen()?.summary.held === true,
-  /** Count the actual drawings independently of the uploads and the URL spy. */
-  thumbnails: () =>
-    photosOnScreen()?.capture?.state().photos.filter((photo) => photo.thumb.startsWith("data:image/"))
-      .length ?? 0,
+  photosReady: () => (photosOnScreen()?.send ?? "ready") === "ready",
+  photosHeld: () => photosOnScreen()?.held === true,
   cameras: () => cameras.map((track) => track.readyState),
   camerasAtExit: () => JSON.parse(sessionStorage.getItem("cameras-at-exit") ?? "[]") as string[],
   asked: () => asked,
@@ -202,6 +199,11 @@ const photosPage = {
     }
     return sides;
   },
+  /** Count the actual drawings independently of the uploads and the URL spy. */
+  thumbnails: () =>
+    draftPhotos()
+      ?.capture?.state()
+      .photos.filter((photo) => photo.thumb.startsWith("data:image/")).length ?? 0,
   /** The work kept on this device is up to date. */
   saved: () => !root.localWork!.status.getState().pending,
   session: () => root.stores.chat.getState().activeSessionId,
