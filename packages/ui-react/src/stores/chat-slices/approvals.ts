@@ -618,15 +618,18 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         const msgs = [...chat.messages];
         // The first request settles provisional rows. Even when that drops
         // a shell, a stale re-announcement must keep its recorded closure.
-        const closed = chat.replay?.base.messages
-          .flatMap((m) => m.toolCalls)
-          .findLast(
-            (t) =>
-              t.id === toolUseId &&
-              t.readOnly &&
-              t.readOnly !== "unlisted" &&
-              (!turnId || !t.approvalTurnId || t.approvalTurnId === turnId),
-          );
+        const complete = (t: ToolCall) =>
+          t.status === "complete" && (t.output !== undefined || t.outputCut || t.isError);
+        const base = chat.replay?.base.messages ?? [];
+        let closed: ToolCall | undefined;
+        for (let i = base.length - 1; i >= 0 && !closed; i--) {
+          closed = base[i]!.toolCalls.findLast((t) => {
+            if (t.id !== toolUseId) return false;
+            const owner = t.approvalTurnId ?? replyTurnAt(base, i);
+            if (turnId && owner && turnId !== owner) return false;
+            return (t.readOnly && t.readOnly !== "unlisted") || (owner && complete(t));
+          });
+        }
         const request = (previous: ToolCall | undefined, restored: boolean): ToolCall =>
           closed ?? {
             id: toolUseId,
@@ -655,23 +658,21 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           if (m.role !== "assistant") return false;
           return m.toolCalls.some((t) => {
             if (t.id !== toolUseId) return false;
-            if (!turnId || !m.fromHistory || t.status !== "complete" || t.readOnly) return true;
-            const owner = replyTurnAt(msgs, i);
+            if (!turnId || (t.status !== "complete" && !t.readOnly)) return true;
+            const owner = t.approvalTurnId ?? replyTurnAt(msgs, i);
             // An unnamed completed result is already accounted for, even
             // when the next user prompt has not been saved yet.
-            return owner
-              ? owner === turnId
-              : i > lastPrompt && t.output === undefined && !t.outputCut && !t.isError;
+            return owner ? owner === turnId : i > lastPrompt && !complete(t);
           });
         });
         if (holder !== -1) {
           const target = msgs[holder]!;
-          const owner = target.turnId ?? target.streamTurnId;
+          const owner = replyTurnAt(msgs, holder);
           if (turnId && owner && turnId !== owner) return {};
           msgs[holder] = {
             ...target,
             toolCalls: target.toolCalls.map((t) =>
-              t.id !== toolUseId || (t.readOnly && t.readOnly !== "unlisted")
+              t.id !== toolUseId || complete(t) || (t.readOnly && t.readOnly !== "unlisted")
                 ? t
                 : request(t, !target.isStreaming),
             ),

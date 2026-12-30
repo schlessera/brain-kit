@@ -178,7 +178,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const conversation = createConversationClient(root, send, (sessionId, text) =>
     takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
       void services.answers.submit(answer).then((result) => {
-        if (result === "refused") {
+        if (result !== "admitted") {
           const drafts = root.stores.drafts.getState();
           const id = drafts.idFor(sessionId);
           const previous = drafts.drafts[id]?.text ?? "";

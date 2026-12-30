@@ -20,6 +20,7 @@ import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
 import { replyToToolApproval } from "../src/lib/tool-approval.js";
 import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { transcriptTimelineFor } from "../src/lib/transcript-timeline.js";
+import { draftOwner } from "../src/lib/ask-exchanges.js";
 import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed.js";
 
 interface Resume {
@@ -1330,4 +1331,305 @@ test("#6832 a late deferred tool result cannot defer the next request", () => {
     isError: false,
   });
   expect(buffer().askUser, "OLD_DEFERRAL_IGNORED").toBe(pending);
+});
+
+const namedStep = { ...splitStep, turnId: "two" };
+const savedDeferred = { ...answer("Wait.", "two"), toolCalls: [deferredSail] };
+const lateRequest = { ...sailRequest, awaiting: true };
+
+function sailing() {
+  const page = replayingCards();
+  const frame = (msg: object, turnId = "two") =>
+    page.socket.deliver({ sessionId: page.sessionId, turnId, ...msg });
+  const result = (toolUseId: string, output: string, turnId = "two") =>
+    frame({ type: "tool_result", toolUseId, output, isError: false }, turnId);
+  const tool = ({ id, name, input }: (typeof splitStep.toolCalls)[number], turnId = "two") => {
+    frame({ type: "tool_use_start", toolUseId: id, toolName: name }, turnId);
+    frame({ type: "tool_use_complete", toolUseId: id, toolName: name, input }, turnId);
+  };
+  const info = () => page.socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+  info();
+  return { ...page, frame, tool, result, info };
+}
+
+test("#6832 live tools move to a later saved step without a second copy", () => {
+  const h = sailing();
+  h.history([sailPrompt]);
+  h.status("two");
+  h.frame({ type: "text_delta", text: "Before we sail" });
+  for (const call of splitStep.toolCalls) h.tool(call);
+  h.socket.deliver(waxApproval("two"));
+  h.socket.deliver(sailRequest);
+  const draft = h.buffer().askUser!;
+  for (let i = 0; i < 2; i++) {
+    h.info();
+    h.resume(
+      [sailPrompt, answer("Before we sail"), splitStep, answer("Wait.", "two")],
+      waxApproval("two"),
+      sailRequest,
+    );
+    expect(
+      h.buffer().messages.map((m) => m.toolCalls.map((t) => t.id)),
+      "LIVE_STEP_ONCE",
+    ).toEqual([[], [], ["sail", "wax"], []]);
+    expect(
+      h.buffer().messages.map((m) => m.content),
+      "SAVED_STEP_TEXT",
+    ).toEqual([sailPrompt.content, "Before we sail", splitStep.content, "Wait."]);
+    expect(h.cards()).toEqual([draft]);
+    expect(h.approvals()).toHaveLength(1);
+  }
+  expect(
+    replyToToolApproval(
+      h.root,
+      h.sessionId,
+      (f) => h.root.connection.send(f),
+      h.approvals()[0]!,
+      false,
+    ),
+  ).toBe(true);
+});
+
+const firstTrip = [user("Where?"), { ...completed, turnId: "one" }];
+async function firstAnswer(received: boolean) {
+  const h = sailing();
+  h.history([firstTrip[0]!]);
+  h.socket.deliver(requestFrame("ask_user", "sail", "one"));
+  h.status("one");
+  expect(await h.submit("one")).toBe("admitted");
+  const receipt = () =>
+    h.frame(
+      {
+        type: "ask_answer_receipt",
+        requestId: "sail",
+        submissionId: h.answers()[0].submissionId,
+        state: "accepted",
+      },
+      "one",
+    );
+  if (received) receipt();
+  h.status("one", "idle");
+  h.info();
+  return { ...h, receipt };
+}
+
+for (const named of [true, false]) {
+  test(`#6832 a named accepted answer can precede a reused ID and an unsaved prompt, named row=${named}`, async () => {
+    const h = await firstAnswer(true);
+    for (let i = 0; i < 2; i++) {
+      h.resume(named ? firstTrip : [user("Where?"), completed], sailRequest);
+      expect(h.buffer().askUser?.turnId, "UNSAVED_REUSE").toBe("two");
+      expect(h.cards()).toMatchObject([
+        { answers: { "Which harbour first?": "Pylos" } },
+        { turnId: "two" },
+      ]);
+    }
+  });
+}
+
+test("#6832 a complete live result leaves a later turn free to ask for approval", () => {
+  const h = sailing();
+  h.history([firstTrip[0]!]);
+  h.status("one");
+  h.frame({ type: "text_delta", text: "Ithaca." }, "one");
+  h.tool(splitStep.toolCalls[1]!, "one");
+  h.result("wax", "Written", "one");
+  h.status("one", "idle");
+  h.chat().addUserMessage(h.sessionId, "Set sail", "typed");
+  h.status("two");
+  h.frame({ type: "text_delta", text: "The wax" });
+  h.root.connection.flushChatDeltas();
+  h.socket.deliver(waxApproval("two"));
+  expect(h.approvals(), "LIVE_APPROVAL_REUSE").toHaveLength(1);
+  expect(h.buffer().messages.at(-1)?.toolCalls[0]).toBe(h.approvals()[0]!);
+  expect(h.buffer().messages[1]?.toolCalls[0]?.output).toBe("Written");
+});
+
+for (const replay of [false, true]) {
+  test(`#6832 a completed approval stays complete after a duplicate, replay=${replay}`, () => {
+    const h = sailing();
+    h.resume([sailPrompt], waxApproval("two"));
+    const drawn = h.approvals()[0]!;
+    h.result("wax", "Written");
+    if (replay) {
+      h.info();
+      h.resume([sailPrompt], waxApproval("two"));
+    } else h.socket.deliver(waxApproval("two"));
+    expect(h.approvals(), "WRITTEN_STAYS_COMPLETE").toEqual([]);
+    expect(h.buffer().messages.flatMap((m) => m.toolCalls)).toMatchObject([
+      { id: "wax", output: "Written" },
+    ]);
+    expect(
+      replyToToolApproval(h.root, h.sessionId, (f) => h.root.connection.send(f), drawn, false),
+    ).toBe(false);
+  });
+}
+
+test("#6832 a stale deferral cannot take a reconstructed step before its request", () => {
+  const h = sailing();
+  h.history([sailPrompt, splitStep, answer("Wait.", "two")]);
+  h.status("two");
+  h.result("sail", deferredSail.output, "one");
+  h.socket.deliver(sailRequest);
+  expect(
+    takeComposerTextAsAnswer(h.chat(), h.sessionId, "Ithaca", () => {}),
+    "STEP_OWNER",
+  ).toBe(true);
+});
+
+test("#6832 a direct question keeps its draft across the grace window and saved result", () => {
+  const h = sailing();
+  h.resume([sailPrompt], sailRequest);
+  const initial = h.buffer().askUser!;
+  h.info();
+  h.history([sailPrompt, savedDeferred]);
+  expect(h.buffer().askUser).toBeNull();
+  h.socket.deliver(lateRequest);
+  h.status("two", "idle");
+  expect(h.cards()).toMatchObject([{ turnId: "two", awaiting: true }]);
+  expect(draftOwner(h.cards()[0]!), "CONFIRMED_GRACE_DRAFT").toBe(initial);
+  expect(takeComposerTextAsAnswer(h.chat(), h.sessionId, "Ithaca", () => {})).toBe(false);
+});
+
+test("#6832 an ended tool remains terminal when status settles a shorter replay", () => {
+  const h = sailing();
+  const rows = [sailPrompt, namedStep];
+  h.history(rows);
+  h.status("two", "idle");
+  h.chat().addUserMessage(h.sessionId, "What about the wax?", "typed");
+  h.info();
+  h.history(rows);
+  expect(h.cards()[0]?.terminal).toBe(true);
+  h.status("three");
+  expect(h.cards()[0]?.terminal, "SHORT_REPLAY_ENDED").toBe(true);
+  expect(h.buffer().askUser).toBeNull();
+});
+
+test("#6832 a missing receipt leaves a different turn's submission independent", async () => {
+  const h = await firstAnswer(false);
+  h.resume([...firstTrip, sailPrompt], sailRequest);
+  let submission: ReturnType<typeof h.root.answers.submit> | undefined;
+  expect(
+    takeComposerTextAsAnswer(h.chat(), h.sessionId, "Ithaca", (a) => {
+      submission = h.root.answers.submit(a);
+    }),
+  ).toBe(true);
+  expect(await submission, "MISSING_RECEIPT_ADMITTED").toBe("admitted");
+  expect(h.answers().map((a) => a.turnId)).toEqual(["one", "two"]);
+  h.receipt();
+  expect(h.chat().deliveries.sail).toMatchObject({ turnId: "two", state: "awaiting" });
+  expect(h.buffer().askUser?.answers).toEqual({ "Which harbour first?": "Ithaca" });
+  expect(await h.submit()).toBe("ignored");
+});
+
+test("#6832 a dismissed late answer survives a duplicate awaiting confirmation", () => {
+  const h = sailing();
+  h.resume([sailPrompt, savedDeferred], lateRequest);
+  h.status("two", "idle");
+  expect(
+    h.root.connection.send({
+      type: "ask_user_cancel",
+      requestId: "sail",
+      reason: "User dismissed",
+      turnId: "two",
+    }),
+  ).toBe(true);
+  h.chat().cancelAskUser(h.sessionId, "sail");
+  h.root.answers.dismissed("sail");
+  h.info();
+  h.history([sailPrompt, savedDeferred]);
+  h.socket.deliver(lateRequest);
+  h.status("two", "idle");
+  expect(h.cards()[0]?.cancelled, "LATE_DISMISSAL").toBe(true);
+  expect(h.buffer().askUser).toBeNull();
+});
+
+test("#6832 a direct question cannot take an unnamed unanswered tool across a prompt", () => {
+  const h = sailing();
+  const question = "Which port next?";
+  const request = {
+    ...sailRequest,
+    questions: [{ ...(INPUT.ask_user.questions as object[])[0], question }],
+  };
+  for (let i = 0; i < 2; i++) {
+    h.resume([user("Where?"), splitStep, sailPrompt], request);
+    expect(h.buffer().askUser?.questions[0]?.question, "DIRECT_AFTER_PROMPT").toBe(question);
+    expect(h.buffer().messages.at(-1)?.askUserExchanges?.[0]).toBe(h.buffer().askUser!);
+    expect(h.cards()[0]?.turnId).toBeUndefined();
+    expect(h.cards()[0]?.terminal, "NO_STALE_EDITOR").toBe(true);
+  }
+});
+
+for (const cut of [false, true]) {
+  test(`#6832 reconnect greeting keeps the question and approval before history, cut=${cut}`, () => {
+    const h = sailing();
+    const requests = [waxApproval("two"), sailRequest];
+    h.resume([sailPrompt], ...requests);
+    h.chat().cancelAskUser(h.sessionId, "sail");
+    h.chat().closeRestoredApprovals(h.sessionId, [{ toolUseId: "wax", closure: "answered" }]);
+    if (cut) {
+      h.info();
+      h.history([sailPrompt]);
+    }
+    const next = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    const info = { type: "session_info", sessionId: "s1", isNew: false };
+    const running = { type: "status", status: "thinking", sessionId: "s1", turnId: "two" };
+    next.deliver({ ...info, turnId: "two" });
+    next.deliver(running);
+    for (const request of requests) next.deliver(request);
+    next.deliver(info);
+    for (const raw of replyTo(next.resumes().at(-1)!, [sailPrompt])) next.raw(raw);
+    for (const request of requests) next.deliver(request);
+    next.deliver(running);
+    expect([h.cards()[0]?.cancelled, h.approvals()[0]?.readOnly], "RECONNECT_CLOSURES").toEqual([
+      true,
+      "answered",
+    ]);
+  });
+}
+
+for (const kind of KINDS) {
+  for (const saved of [false, true]) {
+    test(`#6832 a different client answers ${kind}, saved=${saved}`, () => {
+      const h = sailing();
+      const request = requestFrame(kind, "sail", "two");
+      const tool = { id: "sail", name: TOOL[kind], input: INPUT[kind] };
+      h.resume(saved ? [sailPrompt, { ...namedStep, toolCalls: [tool] }] : [sailPrompt], request);
+      const selection = selections[kind];
+      const { kind: _, ...payload } = selection;
+      h.result("sail", JSON.stringify(payload), "one");
+      expect(h.buffer().askUser?.turnId).toBe("two");
+      h.result("sail", JSON.stringify(payload));
+      h.socket.deliver(request);
+      expect(h.buffer().askUser, "PEER_RESULT_SETTLED").toBeNull();
+      expect(h.cards()).toMatchObject([
+        selection.kind === "ask_user_form" ? { formAnswers: selection.answers } : payload,
+      ]);
+      expect(h.answers()).toEqual([]);
+    });
+  }
+}
+
+test("#6832 a live request never moves onto a different turn's earlier saved step", () => {
+  const h = sailing();
+  h.history([sailPrompt]);
+  h.status("two");
+  h.frame({ type: "text_delta", text: "Before we sail" });
+  for (const call of splitStep.toolCalls) h.tool(call);
+  h.socket.deliver(waxApproval("two"));
+  h.socket.deliver(sailRequest);
+  h.info();
+  h.resume(
+    [sailPrompt, answer("Before we sail"), answer("Wait.", "one")],
+    waxApproval("two"),
+    sailRequest,
+  );
+  const old = h.buffer().messages[1]!;
+  expect(old.toolCalls, "NO_TOOLS_ON_EARLIER_STEP").toEqual([]);
+  expect(old.askUserExchanges).toBeUndefined();
+  expect(h.buffer().messages.at(-1)).toMatchObject({
+    turnId: "two",
+    askUserExchanges: [{ requestId: "sail" }],
+  });
+  expect(h.approvals()).toHaveLength(1);
 });

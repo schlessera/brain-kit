@@ -3,6 +3,8 @@
  * thinking and tool calls, and the per-message annotations a turn adds
  * while it runs.
  */
+import { isAskDeferredOutput } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { settleReceivedAsk } from "./ask-user.js";
 import type { ChatState, SessionChat } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, withoutRetry } from "./buffers.js";
@@ -202,7 +204,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         return { ...last, toolCalls };
       }),
 
-    setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) =>
+    setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) => {
       mutateToolHolder(
         key,
         toolUseId,
@@ -227,6 +229,9 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
           };
         },
         turnId,
-      ),
+      );
+      if (!isError && output && !isAskDeferredOutput(output))
+        mutateBuffer(key, (chat) => settleReceivedAsk(chat, toolUseId, output, turnId));
+    },
   };
 }

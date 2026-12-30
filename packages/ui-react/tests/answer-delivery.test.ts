@@ -2476,3 +2476,105 @@ describe("durable sent-flag and turnId persistence before transport.send (#5144)
     h1.root.dispose();
   });
 });
+
+test("#6832 simultaneous saves and a repeat tap use the whole question binding", async () => {
+  const h = await harness();
+  const next = { turnId: "turn-2" };
+  const submit = () => h.submit("ask_user", next);
+  expect(
+    await Promise.all([h.submit(), submit(), submit(), h.submit("ask_user", { sessionId: "s2" })]),
+    "DISTINCT_SAVES",
+  ).toEqual(["admitted", "admitted", "ignored", "admitted"]);
+  const held = (await h.storage!.load()) as QueuedAnswer[];
+  expect(held.map((item) => [item.sessionId, item.turnId])).toEqual([
+    ["s1", "turn-1"],
+    ["s1", "turn-2"],
+    ["s2", "turn-1"],
+  ]);
+  // The card in view belongs to s1, turn-1. A cancellation or a late
+  // receipt must never settle or remove either of the other submissions.
+  await h.queue.cancel("req-1");
+  expect(await h.storage!.load()).toEqual(held.slice(1));
+  h.receipt({
+    requestId: "req-1",
+    submissionId: held[0]!.submissionId,
+    state: "pending",
+    turnId: "turn-1",
+    sessionId: "s1",
+  });
+  h.queue.edit("req-1");
+  expect(h.root.stores.chat.getState().buffers.s1?.askUser?.answers).toBeUndefined();
+  expect(Object.values(h.root.stores.chat.getState().deliveries).map((d) => d.state)).toEqual([
+    "queued",
+    "queued",
+  ]);
+  h.connect();
+  expect(h.statuses()).toHaveLength(2);
+});
+
+test("#6832 dismissing one refused answer leaves another session's retry intact", async () => {
+  const h = await harness({ storage: null });
+  h.connect();
+  await h.submit();
+  const chat = h.root.stores.chat.getState();
+  chat.startAssistantMessage("s2");
+  chat.setAskUserRequest("s2", "req-1", [], "turn-1");
+  await h.submit("ask_user", { sessionId: "s2" });
+  h.queue.dismissed("req-1");
+  expect(
+    Object.values(h.root.stores.chat.getState().deliveries),
+    "OTHER_CHAT_REFUSAL",
+  ).toMatchObject([{ sessionId: "s2", state: "notSaved" }]);
+  chat.setActiveSession("s2");
+  h.clock.t++;
+  await h.queue.retry("req-1");
+  expect(h.delivery()).toMatchObject({
+    sessionId: "s2",
+    state: "notSaved",
+    submittedAt: h.clock.t,
+  });
+});
+
+test("#6832 mirrored submissions sharing a request id settle in either order", async () => {
+  const hub = createTabHub();
+  const storage = createMemoryAnswerStorage();
+  const a = await harness({ storage, tabs: hub.tab() });
+  const b = await harness({ storage, tabs: hub.tab() });
+  a.connect();
+  b.connect();
+  await a.submit();
+  await flush();
+  expect(await b.submit()).toBe("ignored");
+  expect(await b.submit("ask_user", { turnId: "turn-2" })).toBe("admitted");
+  await flush();
+  const first = a.delivery()!;
+  const second = b.delivery()!;
+  expect(first).toMatchObject({ turnId: "turn-2", mirror: true });
+  expect(second).toMatchObject({ turnId: "turn-2", state: "awaiting" });
+  const one = Object.values(a.root.stores.chat.getState().deliveries).find(
+    (d) => d.turnId === "turn-1",
+  )!;
+  b.receipt({
+    requestId: "req-1",
+    sessionId: "s1",
+    turnId: "turn-2",
+    submissionId: second.submissionId,
+    state: "accepted",
+  });
+  a.receipt({
+    requestId: "req-1",
+    sessionId: "s1",
+    turnId: "turn-1",
+    submissionId: one.submissionId,
+    state: "closed",
+    reason: "ended",
+  });
+  await flush();
+  for (const tab of [a, b]) {
+    expect(tab.delivery()).toMatchObject({ turnId: "turn-2", state: "answered" });
+    expect(
+      Object.values(tab.root.stores.chat.getState().deliveries).find((d) => d.turnId === "turn-1"),
+    ).toMatchObject({ state: "closed", reason: "ended" });
+  }
+  expect(storage.records.size).toBe(0);
+});

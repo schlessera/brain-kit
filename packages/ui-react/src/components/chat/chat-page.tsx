@@ -1511,7 +1511,7 @@ export function ChatPage() {
     (requestId: string) => {
       const chat = root.stores.chat.getState();
       const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
-      return buffer && currentAsk(buffer, requestId).exchange;
+      return buffer && currentAsk(buffer, requestId);
     },
     [sessionId, root],
   );

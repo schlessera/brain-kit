@@ -126,14 +126,49 @@ export interface AnswerDelivery {
  * learn their turn from the host after submitting. */
 export type BoundDelivery = AnswerDelivery & { turnId?: string | null };
 
-export function deliveryFor(
-  delivery: BoundDelivery | undefined,
-  sessionId: string | null,
-  turnId?: string | null,
-): BoundDelivery | undefined {
-  if (delivery?.sessionId !== sessionId) return undefined;
-  if (delivery.turnId && turnId && delivery.turnId !== turnId) return undefined;
-  return delivery;
+type Deliveries = Record<string, BoundDelivery>;
+type Binding = Pick<BoundDelivery, "requestId" | "sessionId" | "turnId">;
+
+// An unbound submission can still learn its turn from the host. Only
+// distinct known turns, or distinct sessions, prove separate requests.
+export function sameRequest(a: Binding, b: Binding) {
+  return (
+    a.requestId === b.requestId &&
+    a.sessionId === b.sessionId &&
+    (!a.turnId || !b.turnId || a.turnId === b.turnId)
+  );
+}
+
+export function deliveryFor(deliveries: Deliveries, binding: Binding): BoundDelivery | undefined {
+  const latest = deliveries[binding.requestId];
+  if (latest && sameRequest(latest, binding)) return latest;
+  return Object.values(deliveries).find((d) => sameRequest(d, binding));
+}
+
+/** The usual slot is the request id. Retain the previous occurrence on
+ * reuse, so its late receipt, cancellation or tab message updates only it.
+ * Always match the binding, even if a request id spells a storage key. */
+export function withDelivery(
+  deliveries: Deliveries,
+  requestId: string,
+  delivery: BoundDelivery,
+): Deliveries {
+  const previous = deliveryFor(deliveries, delivery);
+  if (previous && deliveries[requestId] !== previous) {
+    const key = deliveryKey(deliveries, previous);
+    return { ...deliveries, [key]: delivery };
+  }
+  if (!previous && Object.hasOwn(deliveries, requestId)) {
+    const other = deliveries[requestId]!;
+    let key = JSON.stringify([other.sessionId, other.turnId, other.requestId]);
+    while (Object.hasOwn(deliveries, key)) key += "_";
+    return { ...deliveries, [key]: other, [requestId]: delivery };
+  }
+  return { ...deliveries, [requestId]: delivery };
+}
+
+export function deliveryKey(deliveries: Deliveries, delivery: BoundDelivery) {
+  return Object.keys(deliveries).find((key) => deliveries[key] === delivery)!;
 }
 
 /** States in which the card keeps its editable form, because nothing was admitted. */

@@ -59,7 +59,11 @@ export function takeComposerTextAsAnswer(
   if (exchange.deferred || exchange.terminal) return false;
   // Already submitted and on its way (still being saved, say): this text is
   // not a second answer to it.
-  const delivery = deliveryFor(chat.deliveries[exchange.requestId], key, exchange.turnId);
+  const delivery = deliveryFor(chat.deliveries, {
+    requestId: exchange.requestId,
+    sessionId: key,
+    turnId: exchange.turnId,
+  });
   if (delivery && !isRefusedAdmission(delivery.state)) return false;
   const question = questionForTypedAnswer(exchange);
   if (!question) return false;

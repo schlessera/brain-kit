@@ -21,7 +21,7 @@ import {
   SENT_AS_MESSAGE_NOTE,
   type DeliveryAction,
 } from "../../lib/answer-delivery/copy.js";
-import type { AnswerDelivery } from "../../lib/answer-delivery/types.js";
+import { deliveryFor, type BoundDelivery } from "../../lib/answer-delivery/types.js";
 
 const LABELS: Record<DeliveryAction, string> = {
   cancel: "Cancel sending",
@@ -37,7 +37,7 @@ export function AnswerDeliveryStatus({
   answerText,
   onSendAsMessage,
 }: {
-  delivery: AnswerDelivery;
+  delivery: BoundDelivery;
   /** The submitted answer as plain text, for Copy and Send as message. */
   answerText: () => string;
   /** Sends `text` as a new ordinary chat message. */
@@ -60,9 +60,9 @@ export function AnswerDeliveryStatus({
     if (!delivery.focus || delivery.mirror) return;
     tagRef.current?.focus();
     const chat = root.stores.chat.getState();
-    const current = chat.deliveries[delivery.requestId];
+    const current = deliveryFor(chat.deliveries, delivery);
     if (current?.focus) chat.setDelivery(delivery.requestId, { ...current, focus: false });
-  }, [delivery.focus, delivery.mirror, delivery.requestId, root]);
+  }, [delivery, root]);
 
   const awaitingFirstFrame = useConnectionStore((s) => s.awaitingFirstFrame);
   const queue = root.answers;
@@ -93,7 +93,7 @@ export function AnswerDeliveryStatus({
         // Once (#3356): consume the action only after a successful send. Focus
         // stays on this card's outcome rather than on a removed button.
         const chat = root.stores.chat.getState();
-        const current = chat.deliveries[delivery.requestId];
+        const current = deliveryFor(chat.deliveries, delivery);
         if (
           !onSendAsMessage ||
           current?.sentAsMessage ||

@@ -2,7 +2,7 @@ import { useState, type ComponentType } from "react";
 import type { AskUserAnnotation, AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { AskDraftOwner } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot } from "../../root-context.js";
-import { currentAsk } from "../../lib/ask-exchanges.js";
+import { currentAsk, draftOwner } from "../../lib/ask-exchanges.js";
 import { activeChat, useChatStore, type AskUserExchange } from "../../stores/chat-store.js";
 import {
   deliveryFor,
@@ -58,19 +58,24 @@ export function DeliveredExchangeShell({
 }: DeliveredExchangeProps & { cards: DeliveredExchangeCards; cardReady?: boolean }) {
   const root = useBrainUiRoot();
   const sessionId = useChatStore((s) => s.activeSessionId);
+  const turnId = useChatStore((s) => {
+    const current = currentAsk(activeChat(s), exchange.requestId);
+    if (!current.exchange) return exchange.turnId;
+    return current.exchange === exchange ? current.turnId : null;
+  });
   const delivery = useChatStore((s) => {
-    const receipt = deliveryFor(
-      s.deliveries[exchange.requestId],
-      s.activeSessionId,
-      exchange.turnId,
-    );
-    if (!receipt) return undefined;
-    return currentAsk(activeChat(s), exchange.requestId).exchange === exchange
-      ? receipt
-      : undefined;
+    if (turnId === null) return undefined;
+    return deliveryFor(s.deliveries, {
+      requestId: exchange.requestId,
+      sessionId: s.activeSessionId,
+      turnId,
+    });
   });
   const [endedDismissed, setEndedDismissed] = useState(false);
+  // An older occurrence cannot open an editor whose submit callback
+  // would now address a different question with this id.
   const ended =
+    turnId !== null &&
     exchange.terminal === true &&
     !endedDismissed &&
     (!delivery || isRefusedAdmission(delivery.state));
@@ -86,7 +91,7 @@ export function DeliveredExchangeShell({
       requestId: exchange.requestId,
       submissionId: "",
       sessionId,
-      turnId: exchange.turnId,
+      turnId: turnId ?? exchange.turnId,
       state: "closed",
       reason: "ended",
       payload,
@@ -117,7 +122,7 @@ export function DeliveredExchangeShell({
   const cancel = ended ? () => setEndedDismissed(true) : onAskUserCancel;
   // A deferred question awaits its answer after its turn ended (#5691): its
   // Submit answers the request, and the answer starts the next turn.
-  const awaiting = exchange.awaiting === true && !ended && !delivery;
+  const awaiting = exchange.awaiting === true && !exchange.cancelled && !ended && !delivery;
   const endedPrompt = ended
     ? `The turn ${endedBy} before you answered · Submit keeps your answer here to send as a new message`
     : awaiting
@@ -183,7 +188,11 @@ export function DeliveredExchangeShell({
       questions={ex.questions}
       tooLong={
         delivery?.state === "tooLong" && delivery.payload.kind === "ask_user"
-          ? { sessionId: delivery.sessionId, typed: delivery.payload.typed }
+          ? {
+              sessionId: delivery.sessionId,
+              turnId: delivery.turnId,
+              typed: delivery.payload.typed,
+            }
           : undefined
       }
       answered={ex.answers}
@@ -214,7 +223,7 @@ export function DeliveredExchangeShell({
           Mount its editor again to read the confirmed draft. */}
       <AskDraftOwner.Provider
         key={ended && exchange.deferred ? "ended" : "active"}
-        value={waiting && exchange.turnId && !ended ? exchange : null}
+        value={waiting && exchange.turnId && !ended ? draftOwner(exchange) : null}
       >
         {card}
       </AskDraftOwner.Provider>

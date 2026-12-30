@@ -4,6 +4,7 @@
  * Dismissed requests reopen locally and send a normal composer reask message.
  */
 
+import { deliveryFor, deliveryKey } from "../../lib/answer-delivery/types.js";
 import { useAskDraft } from "@schlessera/brain-ui-kit/internal";
 import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
@@ -125,7 +126,7 @@ export function AskUserCard({
   /** The record's head while its answer is unconfirmed (#910). */
   record?: RecordHead;
   /** A rejected answer remains editable at its source. */
-  tooLong?: { sessionId: string | null; typed?: boolean };
+  tooLong?: { sessionId: string | null; turnId?: string | null; typed?: boolean };
   requestId: string;
   questions: AskUserQuestion[];
   answered?: Record<string, string>;
@@ -222,12 +223,12 @@ export function AskUserCard({
   useEffect(() => {
     if (!tooLong) return;
     const chat = root.stores.chat.getState();
-    const current = chat.deliveries[requestId];
+    const current = deliveryFor(chat.deliveries, { requestId, ...tooLong });
     if (current?.state !== "tooLong") return;
     // A multi-select includes its other picks and separators in the same value.
     const length =
       typedLength ?? Math.max(...state.map((s) => answerFor(s).join(MULTI_JOIN).length));
-    if (length <= MAX_ANSWER_CHARS) chat.setDelivery(requestId, null);
+    if (length <= MAX_ANSWER_CHARS) chat.setDelivery(deliveryKey(chat.deliveries, current), null);
     else if (length !== current.answerLength)
       chat.setDelivery(requestId, { ...current, answerLength: length });
   }, [tooLong, root, requestId, typedLength, state]);

@@ -16,7 +16,7 @@ import { insertRequestShell, replyTurnAt } from "./turn-reply.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
-import { sameAskKind } from "../../lib/ask-exchanges.js";
+import { keepAskDraft, sameAskKind } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
 import { drawAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
 
@@ -56,18 +56,25 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
         if (saved === live) temporary.set(live, i);
         return saved;
       }
+      // A repeated, completed step can have learned its turn from the
+      // earlier request. A later shell with the same id does not own it.
+      if (!turn && !saved.turnId && isSettledExchange(saved) && previous[i]?.id === row.id) {
+        const earlier = previous[i]!.askUserExchanges?.find(
+          (e) =>
+            e.turnId &&
+            e.requestId === saved.requestId &&
+            sameAskKind(e, saved) &&
+            isSettledExchange(e),
+        );
+        if (earlier && earlier !== live) return { ...saved, turnId: earlier.turnId };
+      }
       const binding = saved.turnId ?? turn;
       if (binding && live.turnId && binding !== live.turnId) return saved;
       const owner = owners.get(live);
       // An earlier answer must not take the new request's turn. A deferred
       // question can still be waiting on an older page, past later prompts.
       const repeated = owner?.id === row.id;
-      if (
-        !binding &&
-        !repeated &&
-        i < lastPrompt &&
-        (isSettledExchange(saved) || (saved.deferred && !live.deferred))
-      )
+      if (!binding && !repeated && i < lastPrompt && (isSettledExchange(saved) || !live.deferred))
         return saved;
       known.delete(saved.requestId);
       const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
@@ -79,7 +86,13 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
       const moving = page
         ? !saved.terminal || (saved.deferred && live.deferred) || isSettledExchange(live)
         : !live.deferred && !saved.terminal;
-      const card = moving && !isSettledExchange(saved) ? live : bound;
+      const dismissed = live.cancelled && !live.terminal;
+      const card =
+        (moving || dismissed) && !isSettledExchange(saved)
+          ? live
+          : saved.deferred && !isSettledExchange(saved)
+            ? keepAskDraft(live, bound)
+            : bound;
       if (slot?.requestId === live.requestId && slot.turnId === live.turnId) slot = card;
       return card;
     });
@@ -231,14 +244,41 @@ function keepDrawnMessages(
   // (a follow-up that started) means its turn is over.
   const tail = next.length - 1;
   let streaming = false;
+  // A single streaming row may span several consecutive saved steps.
+  // Merge only its unpublished remainder into the last step. Merging at
+  // its old position also copies every later tool onto the first step.
+  const drawn = previous.messages.at(-1);
+  const start = previous.messages.length - 1;
+  const split =
+    previous.isStreaming &&
+    drawn?.isStreaming &&
+    start >= kept.length &&
+    start < tail &&
+    next
+      .slice(start)
+      .every((m, i) => m.role === "assistant" && (!m.turnId || start + i === tail)) &&
+    (!next[tail]!.turnId ||
+      !(drawn.turnId ?? drawn.streamTurnId) ||
+      next[tail]!.turnId === (drawn.turnId ?? drawn.streamTurnId));
   const messages = [
     ...kept,
     ...next.slice(kept.length).map((received, at) => {
       const i = kept.length + at;
-      const old = previous.messages[i];
+      if (split && i >= start && i < tail) return received;
+      const old =
+        split && i === tail
+          ? afterPublishedSteps(drawn, next.slice(start, tail))
+          : previous.messages[i];
       // A request shell stands for the entire reply. Its cards can belong
       // to any saved step, so never merge it into the first by position.
       if (!old || old.turnShell || old.role !== received.role) return received;
+      // The first step can look just like a live answer to another prompt.
+      // Check the final step's owner before retaining text or tools.
+      const knownTurn = old.turnId ?? old.streamTurnId;
+      if (knownTurn && received.role === "assistant") {
+        const owner = replyTurnAt(next, i);
+        if (owner && owner !== knownTurn) return received;
+      }
       const toolsElided = received.content.match(/\n…\[(\d+) tool calls elided\]$/);
       const boundedTools = toolsElided && compatibleToolOrder(received.toolCalls, old.toolCalls);
       const content = boundedTools
@@ -334,9 +374,7 @@ function keepDrawnMessages(
           ? compatibleTools || (live && provenTurn)
           : old.toolCalls.length === m.toolCalls.length &&
             old.toolCalls.slice(0, shared).every((t, k) => t.id === m.toolCalls[k]!.id);
-      const knownTurn = old.turnId ?? old.streamTurnId;
-      const sameTurn = !knownTurn || !m.turnId || knownTurn === m.turnId;
-      if (!same || !sameTools || !sameTurn) return m;
+      if (!same || !sameTools) return m;
       if (live && i === tail) {
         streaming = true;
         return mergeLive(old, m);
@@ -626,9 +664,13 @@ function afterPublishedSteps(live: ChatMessage, steps: ChatMessage[]): ChatMessa
   if (!steps.length) return live;
   const text = steps.map(drawnText).join("");
   const thinking = steps.map((m) => m.thinking ?? "").join("");
+  // The host may have published more than this client saw before
+  // disconnection. In that case the whole drawn prefix is already here.
+  const published = (drawn: string, saved: string) =>
+    drawn.startsWith(saved) ? saved.length : saved.startsWith(drawn) ? drawn.length : 0;
   const skip = {
-    text: drawnText(live).startsWith(text) ? text.length : 0,
-    thinking: live.thinking?.startsWith(thinking) ? thinking.length : 0,
+    text: published(drawnText(live), text),
+    thinking: published(live.thinking ?? "", thinking),
   };
   const ids = new Set(steps.flatMap((m) => m.toolCalls.map((t) => t.id)));
   const toolCalls = live.toolCalls.filter((t) => !ids.has(t.id));

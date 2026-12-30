@@ -1439,7 +1439,10 @@ export const Composer = memo(function Composer({
     const keep = text.length > MAX_ANSWER_CHARS;
     takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
       void root.answers.submit(answer).then((result) => {
-        if (result === "refused" && !keep) root.stores.chat.getState().requestComposerInsert(text);
+        // The queue may already have the request by the time admission
+        // runs. Keep unsent text in the draft that supplied it.
+        if (result !== "admitted" && !keep)
+          setInput((current) => [text, current].filter(Boolean).join("\n\n"));
       });
     });
     if (keep) frameRef.current?.querySelector("textarea")?.focus();

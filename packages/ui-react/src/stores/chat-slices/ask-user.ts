@@ -6,8 +6,9 @@ import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../ch
 import { insertRequestShell, replyTurnAt, requestReplyIndex } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { deliveryFor } from "../../lib/answer-delivery/types.js";
-import { currentAsk, sameAskKind } from "../../lib/ask-exchanges.js";
+import { deliveryFor, deliveryKey, withDelivery } from "../../lib/answer-delivery/types.js";
+import { currentAsk, keepAskDraft, sameAskKind } from "../../lib/ask-exchanges.js";
+import { receivedAskResult } from "../../lib/ask-history.js";
 import { joinAskAnswers } from "../../lib/ask-answer-join.js";
 
 /** The exchange has an outcome: answered (in any of the four shapes) or dismissed. */
@@ -88,8 +89,29 @@ function addExchange(
           )
       : null;
   const lastPrompt = chat.messages.findLastIndex((m) => m.role === "user");
-  for (let i = chat.messages.length - 1; i >= 0; i--) {
-    const message = chat.messages[i]!;
+  // Only one occurrence of the id can be pending. A superseded unanswered
+  // history card must not submit through the new question's controls.
+  const messages = chat.messages.map((row, i) => {
+    if (
+      awaiting ||
+      !exchange.turnId ||
+      i >= lastPrompt ||
+      !row.askUserExchanges ||
+      replyTurnAt(chat.messages, i) === exchange.turnId
+    )
+      return row;
+    const stale = (e: AskUserExchange) =>
+      e.requestId === exchange.requestId && !e.turnId && !e.awaiting && !isSettledExchange(e);
+    if (!row.askUserExchanges.some(stale)) return row;
+    return {
+      ...row,
+      askUserExchanges: row.askUserExchanges.map((e): AskUserExchange =>
+        stale(e) ? { ...e, cancelled: true, terminal: true } : e,
+      ),
+    };
+  });
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
     const index =
       message.askUserExchanges?.findLastIndex(
         (e) => e.requestId === exchange.requestId && sameAskKind(e, exchange),
@@ -98,14 +120,13 @@ function addExchange(
     const existing = message.askUserExchanges![index]!;
     // A previous use of the tool id in history is a different occurrence.
     // A live card that already learned its turn still rejects contradictions.
-    const owner = replyTurnAt(chat.messages, i);
+    const owner = existing.turnId ?? replyTurnAt(chat.messages, i);
     if (exchange.turnId && existing.turnId !== exchange.turnId) {
-      if (!existing.turnId && owner && owner !== exchange.turnId) continue;
-      if (
-        i < lastPrompt &&
-        owner !== exchange.turnId &&
-        (isSettledExchange(existing) || (existing.deferred && !awaiting))
-      )
+      if (owner && owner !== exchange.turnId && (!existing.turnId || isSettledExchange(existing)))
+        continue;
+      // Only a deferred question may cross a later prompt. An unanswered
+      // tool on an earlier unnamed step cannot supply the new payload.
+      if (i < lastPrompt && owner !== exchange.turnId && (!awaiting || isSettledExchange(existing)))
         continue;
     }
     if (isSettledExchange(existing)) return {};
@@ -116,26 +137,25 @@ function addExchange(
         : existing.turnId || !exchange.turnId
           ? existing
           : { ...existing, turnId: exchange.turnId };
-    const msgs = [...chat.messages];
     const exchanges = [...message.askUserExchanges!];
     exchanges[index] = merged;
-    msgs[i] = { ...message, askUserExchanges: exchanges };
+    messages[i] = { ...message, askUserExchanges: exchanges };
     const slot = chat.askUser;
     const askUser =
       !slot || slot.requestId === merged.requestId || isSettledExchange(slot) ? merged : slot;
-    return { messages: msgs, askUser };
+    return { messages, askUser };
   }
   // Publishing just the prompt can replace the temporary answer at the
   // same index. Only the matching re-announcement can recover its draft.
   if (prior && isSettledExchange(prior)) {
-    const messages = [...chat.messages];
     drawAsk(messages, prior);
     return { messages };
   }
   if (prior && (!prior.deferred || (awaiting && prior.awaiting))) exchange = prior;
-  if (awaiting && !exchange.awaiting) exchange = { ...exchange, deferred: true, awaiting: true };
+  if (awaiting && !exchange.awaiting)
+    exchange = keepAskDraft(exchange, { ...exchange, deferred: true, awaiting: true });
   // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
-  const msgs = chat.messages.map((m) => endAwaiting(m, exchange.turnId));
+  const msgs = messages.map((m) => endAwaiting(m, exchange.turnId));
   if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
     drawAsk(msgs, exchange);
   else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
@@ -247,6 +267,29 @@ function updateExchange(
   return { messages, askUser: chat.askUser?.requestId === requestId ? next : chat.askUser };
 }
 
+/** A successful tool result can be another client's answer. It is not a
+ * delivery receipt. Keep any local submission, including its typed flag. */
+export function settleReceivedAsk(
+  chat: SessionChat,
+  requestId: string,
+  output: string,
+  turnId?: string,
+) {
+  const current = currentAsk(chat, requestId);
+  const card = current.exchange;
+  if (
+    !card ||
+    card.awaiting ||
+    card.terminal ||
+    isSettledExchange(card) ||
+    (turnId && current.turnId && current.turnId !== turnId)
+  )
+    return {};
+  const result = receivedAskResult(card, output);
+  if (!result.answers && !result.order && !result.formAnswers) return {};
+  return updateExchange(chat, requestId, () => result);
+}
+
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
   const { set, get, mutateBuffer } = ctx;
   return {
@@ -341,9 +384,8 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
     deliveries: {},
     setDelivery: (requestId, delivery) =>
       set((state) => {
-        const deliveries = { ...state.deliveries };
-        if (delivery) deliveries[requestId] = delivery;
-        else delete deliveries[requestId];
+        if (delivery) return { deliveries: withDelivery(state.deliveries, requestId, delivery) };
+        const { [requestId]: _removed, ...deliveries } = state.deliveries;
         return { deliveries };
       }),
 
@@ -366,19 +408,31 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
             return endedBy && exchange.endedBy !== endedBy ? { ...exchange, endedBy } : exchange;
           if (exchange.answers || exchange.order || exchange.formAnswers || exchange.cancelled)
             return exchange;
-          return { ...exchange, cancelled: true, terminal: true, ...(endedBy ? { endedBy } : {}) };
+          return keepAskDraft(exchange, {
+            ...exchange,
+            cancelled: true,
+            terminal: true,
+            ...(endedBy ? { endedBy } : {}),
+          });
         };
-        return {
-          messages: chat.messages.map((message, i) =>
+        const close = (rows: ChatMessage[]) =>
+          rows.map((message, i) =>
             message.askUserExchanges
               ? {
                   ...message,
                   askUserExchanges: message.askUserExchanges.map((e) =>
-                    end(e, replyTurnAt(chat.messages, i)),
+                    end(e, replyTurnAt(rows, i)),
                   ),
                 }
               : message,
-          ),
+          );
+        // A shorter replay is drawn a second time when the host confirms
+        // its boundary. Its saved prefix must carry the same terminal facts.
+        return {
+          messages: close(chat.messages),
+          ...(chat.replay && !chat.replay.requests
+            ? { replay: { ...chat.replay, received: close(chat.replay.received) } }
+            : {}),
           askUser: chat.askUser ? end(chat.askUser) : null,
         };
       }),
@@ -389,28 +443,29 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
       // takes an answer again; the receipt and the answer's message go.
       const state = get();
       const session = key === null ? state.draft : state.buffers[key];
-      const turn = session && currentAsk(session, requestId).exchange?.turnId;
+      const turn = session && currentAsk(session, requestId).turnId;
       if (turnId && turn && turn !== turnId) return;
-      const delivery = deliveryFor(state.deliveries[requestId], key, turnId ?? turn);
+      const delivery = deliveryFor(state.deliveries, {
+        requestId,
+        sessionId: key,
+        turnId: turnId ?? turn,
+      });
       const lost = fromHost === true && delivery?.state === "answered";
-      if (lost)
-        set((state) => {
-          const { [requestId]: _lost, ...deliveries } = state.deliveries;
-          return { deliveries };
-        });
+      if (lost) state.setDelivery(deliveryKey(state.deliveries, delivery), null);
       mutateBuffer(key, (chat) => {
         const defer = (e: AskUserExchange): AskUserExchange => {
           if (e.requestId !== requestId || e.awaiting) return e;
           if (!fromHost)
             return isSettledExchange(e) || e.terminal
               ? e
-              : { ...e, deferred: true, awaiting: true };
+              : keepAskDraft(e, { ...e, deferred: true, awaiting: true });
           // The host re-sent it as awaiting: a card that history or a missed
           // frame drew as ended takes its answer again, unless answered here
           // and not lost.
-          if (!lost && (e.answers || e.order || e.formAnswers)) return e;
+          if (!lost && (e.answers || e.order || e.formAnswers || (e.cancelled && !e.terminal)))
+            return e;
           const { terminal: _t, endedBy: _b, cancelled: _c, ...rest } = lost ? withoutAnswer(e) : e;
-          return { ...rest, deferred: true, awaiting: true };
+          return keepAskDraft(e, { ...rest, deferred: true, awaiting: true });
         };
         // The host says it awaits: no answer to it is on its way, so a
         // message drawn for one (here, or for another device's answer whose
@@ -432,10 +487,11 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
 
     answeredAwaiting: (key, requestId, turnId) =>
       mutateBuffer(key, (chat) => {
+        const owner = currentAsk(chat, requestId).turnId;
+        if (turnId && owner && turnId !== owner) return {};
         let found = false;
         const answer = (e: AskUserExchange): AskUserExchange => {
           if (e.requestId !== requestId || !e.awaiting) return e;
-          if (turnId && e.turnId && e.turnId !== turnId) return e;
           found = true;
           const { awaiting: _a, ...rest } = e;
           return rest;
@@ -464,21 +520,21 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
       }),
 
     lateAnswerClosed: (key, requestId, submissionId, reason, turnId) => {
-      const delivery = get().deliveries[requestId];
+      const delivery = deliveryFor(get().deliveries, { requestId, sessionId: key, turnId });
       const mine = delivery?.state === "answered" && delivery.submissionId === submissionId;
       // An end means no answer to it went through: a message another device
       // drew for this login's answer leaves too. Any other close may follow an
       // answer that did go through, so only this device's own is touched.
       if (!mine && reason !== "ended") return;
       if (mine)
-        set((state) => ({
-          deliveries: {
-            ...state.deliveries,
-            [requestId]: { ...delivery, state: "closed", reason, settledAt: Date.now() },
-          },
-        }));
+        get().setDelivery(requestId, {
+          ...delivery,
+          state: "closed",
+          reason,
+          settledAt: Date.now(),
+        });
       mutateBuffer(key, (chat) => {
-        const turn = currentAsk(chat, requestId).exchange?.turnId;
+        const turn = currentAsk(chat, requestId).turnId;
         if (turnId && turn && turnId !== turn) return {};
         const messages = withoutLateAnswer(chat, requestId);
         return messages.length === chat.messages.length ? {} : { messages };

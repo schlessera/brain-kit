@@ -23,6 +23,8 @@ type AskCall = Pick<
   "id" | "name" | "bridgeTool" | "input" | "output" | "outputCut" | "isError"
 >;
 
+type AskResult = Pick<AskCall, "output" | "isError" | "outputCut">;
+
 /**
  * Rebuild ask_user exchanges from a resumed message's tool calls.
  *
@@ -47,7 +49,7 @@ function isBareAnswersMap(v: unknown): v is Record<string, string> {
  * `outputCut`, with no output. A result exists, so the question was answered;
  * only what was chosen is not here. An errored call stays as it reads today.
  */
-function answerWithheld(tc: AskCall): boolean {
+function answerWithheld(tc: AskResult): boolean {
   return tc.outputCut === true && tc.output === undefined && !tc.isError;
 }
 
@@ -102,33 +104,47 @@ function reconstructAskExchanges(toolCalls: readonly AskCall[]): AskUserExchange
     if (!isAskUserTool(tc)) continue;
     const questions = (tc.input?.questions as AskUserQuestion[]) ?? [];
     const exchange: AskUserExchange = { requestId: tc.id, questions };
-    if (answerWithheld(tc)) {
-      exchanges.push({ ...exchange, answers: {}, answerWithheld: true });
-      continue;
-    }
-    if (tc.output) {
-      try {
-        const payload = JSON.parse(tc.output) as {
-          answers?: Record<string, string>;
-          annotations?: AskUserExchange["annotations"];
-        };
-        if (payload && typeof payload === "object" && payload.answers) {
-          exchange.answers = payload.answers;
-          exchange.annotations = payload.annotations;
-        } else if (isBareAnswersMap(payload)) {
-          // The pi backend persists the bare answers map, without the
-          // `{answers}` envelope the Claude tool writes.
-          exchange.answers = payload;
-        }
-      } catch {
-        // Non-JSON output means the question was dismissed or errored out.
-        exchange.cancelled = true;
-      }
-    }
-    if (tc.isError && !exchange.answers) exchange.cancelled = true;
-    exchanges.push(exchange);
+    exchanges.push(questionResult(exchange, tc));
   }
   return exchanges.length ? exchanges : undefined;
+}
+
+function questionResult(exchange: AskUserExchange, tc: AskResult): AskUserExchange {
+  if (answerWithheld(tc)) {
+    return { ...exchange, answers: {}, answerWithheld: true };
+  }
+  if (tc.output) {
+    try {
+      const payload = JSON.parse(tc.output) as {
+        answers?: Record<string, string>;
+        annotations?: AskUserExchange["annotations"];
+      };
+      if (payload && typeof payload === "object" && payload.answers) {
+        exchange.answers = payload.answers;
+        exchange.annotations = payload.annotations;
+      } else if (isBareAnswersMap(payload)) {
+        // The pi backend persists the bare answers map, without the
+        // `{answers}` envelope the Claude tool writes.
+        exchange.answers = payload;
+      }
+    } catch {
+      // Non-JSON output means the question was dismissed or errored out.
+      exchange.cancelled = true;
+    }
+  }
+  if (tc.isError && !exchange.answers) exchange.cancelled = true;
+  return exchange;
+}
+
+/** The host can return an answer submitted on a different device before
+ * the tool itself is saved. Use the same decoders as a full replay. */
+export function receivedAskResult(card: AskUserExchange, output: string) {
+  const call = { output };
+  const exchange = { ...card };
+  if (card.list) return listResult(exchange, call);
+  if (card.rank) return rankResult(exchange, card.rank, call);
+  if (card.form) return formResult(exchange, card.form, call);
+  return questionResult(exchange, call);
 }
 
 /**
@@ -169,6 +185,10 @@ function reconstructListExchange(tc: AskCall): AskUserExchange {
     questions: [],
     list: listSpecFromInput(tc.input),
   };
+  return listResult(exchange, tc);
+}
+
+function listResult(exchange: AskUserExchange, tc: AskResult): AskUserExchange {
   if (answerWithheld(tc)) return { ...exchange, answers: {}, answerWithheld: true };
   if (tc.output && !tc.isError) {
     try {
@@ -218,12 +238,24 @@ function reconstructFormExchange(tc: AskCall): AskUserExchange {
   };
   try {
     exchange.form = formSpecFromInput(tc.input);
+    return formResult(exchange, exchange.form, tc);
+  } catch {
+    return { ...exchange, cancelled: true };
+  }
+}
+
+function formResult(
+  exchange: AskUserExchange,
+  form: AskUserFormSpec,
+  tc: AskResult,
+): AskUserExchange {
+  try {
     if (answerWithheld(tc)) {
       exchange.formAnswers = {};
       exchange.visibleNodes = [];
       exchange.answerWithheld = true;
     } else if (tc.output && !tc.isError) {
-      const result = askUserFormPayload(exchange.form, JSON.parse(tc.output));
+      const result = askUserFormPayload(form, JSON.parse(tc.output));
       exchange.formAnswers = result.answers;
       exchange.visibleNodes = result.visibleNodes;
     } else if (tc.isError) exchange.cancelled = true;
@@ -243,6 +275,14 @@ function rankSpecFromInput(input: Record<string, unknown> | undefined): AskUserR
 function reconstructRankExchange(tc: AskCall): AskUserExchange {
   const rank = rankSpecFromInput(tc.input);
   const exchange: AskUserExchange = { requestId: tc.id, questions: [], rank };
+  return rankResult(exchange, rank, tc);
+}
+
+function rankResult(
+  exchange: AskUserExchange,
+  rank: AskUserRankSpec,
+  tc: AskResult,
+): AskUserExchange {
   if (answerWithheld(tc)) return { ...exchange, order: [], answerWithheld: true };
   if (tc.output && !tc.isError) {
     try {

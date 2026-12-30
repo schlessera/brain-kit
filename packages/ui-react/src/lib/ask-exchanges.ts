@@ -1,5 +1,17 @@
 import type { AskUserExchange, MessagePart, SessionChat, ToolCall } from "../stores/chat-state.js";
+import { replyTurnAt } from "../stores/chat-slices/turn-reply.js";
 import { isAskExchangeTool } from "./tool-names.js";
+
+// A deferral or a provisional end changes the card's state without changing
+// the draft. Keep its identity local to the same exchange, never just its id.
+const owners = new WeakMap<AskUserExchange, AskUserExchange>();
+export function draftOwner(exchange: AskUserExchange) {
+  return owners.get(exchange) ?? exchange;
+}
+export function keepAskDraft(previous: AskUserExchange, next: AskUserExchange) {
+  owners.set(next, draftOwner(previous));
+  return next;
+}
 
 export function sameAskKind(a: AskUserExchange, b: AskUserExchange): boolean {
   return !!a.list === !!b.list && !!a.rank === !!b.rank && !!a.form === !!b.form;
@@ -16,9 +28,10 @@ export function currentAsk(chat: SessionChat, requestId: string) {
         e.requestId === requestId &&
         (!slot || (sameAskKind(slot, e) && (!slot.turnId || slot.turnId === e.turnId))),
     );
-    if (exchange) return { at, exchange };
+    if (exchange)
+      return { at, exchange, turnId: exchange.turnId ?? replyTurnAt(chat.messages, at) };
   }
-  return { at: -1, exchange: slot };
+  return { at: -1, exchange: slot, turnId: slot?.turnId };
 }
 
 /**

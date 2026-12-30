@@ -389,6 +389,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     sessionId?: string;
     inHello?: boolean;
   }> = [];
+  let accept: ((frame: (typeof down)[number]) => boolean) | undefined;
   let drop!: () => void;
   const explicitResumes: boolean[] = [];
   await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
@@ -425,10 +426,19 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       const roles =
         type === "session_history" ? messages.map((m: { role: string }) => m.role) : undefined;
       down.push({ type, sessionId, requestId, turnId, startIndex, roles, incremental, unchanged });
-      route.send(message);
+      if (!accept || accept(down.at(-1)!)) route.send(message);
     });
   });
-  return { context, up, down, explicitResumes, drop: () => drop() };
+  return {
+    context,
+    up,
+    down,
+    explicitResumes,
+    drop: () => drop(),
+    filter: (fn?: typeof accept) => {
+      accept = fn;
+    },
+  };
 }
 
 async function openPage(context: BrowserContext, theme: "dark" | "light"): Promise<Page> {
@@ -457,37 +467,228 @@ async function resumeQuestion(page: Page) {
 }
 
 describe.skipIf(!executablePath)("a pending question after a full reload (#6786)", () => {
-  test("#6832 two real turns can answer the same request ID after the first receipt", async () => {
+  test("#6832 live tools move together onto a second saved step", async () => {
     const { context, up, down } = await newContext(390);
     try {
       const page = await openPage(context, "light");
-      for (const [i, choice] of ["Pylos", "Ithaca"].entries()) {
-        await page.locator("textarea.bk-composer").fill(REUSE);
-        await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
-        // A settled card may still be on screen. Wait for the backend
-        // to open the next question before requesting either replay.
-        await page.getByText("Checking the course.", { exact: false }).nth(i).waitFor();
-        for (let j = 0; j < 2; j++) await resumeQuestion(page);
-        const option = page.getByRole("radio", { name: new RegExp(choice) });
-        expect(await option.count(), "REUSED_ID_EDITABLE").toBe(1);
-        await option.press("Space");
-        await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
-        await page.getByText("Course recorded.", { exact: false }).nth(i).waitFor();
-        expect(settlements.get("toolu_harbour_again")?.[i]).toEqual({
-          answers: { [QUESTION_TEXT]: choice },
-        });
-      }
-      const answers = up.filter((f) => f.type === "ask_user_response");
-      expect(answers.map((f) => f.requestId)).toEqual([
-        "toolu_harbour_again",
-        "toolu_harbour_again",
+      await page.locator("textarea.bk-composer").fill(WITH_APPROVAL);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      const option = page.getByRole("radio", { name: /Pylos/ });
+      await option.press("Space");
+      const { sessionId, requestId, turnId } = down.find((f) => f.type === "ask_user_request")!;
+      const deny = page.getByRole("button", { name: "Deny", exact: true });
+      histories.set(sessionId!, [
+        { role: "user", content: WITH_APPROVAL, toolCalls: [] },
+        { role: "assistant", content: "Before we sail: ", toolCalls: [] },
+        {
+          role: "assistant",
+          content: "Check the wax.",
+          toolCalls: [
+            { id: requestId!, name: TOOL, input: { questions: QUESTIONS } },
+            {
+              id: "wax-" + requestId!.split("_").at(-1),
+              name: "Bash",
+              input: { command: "seal --ears crew" },
+            },
+          ],
+        },
+        { role: "assistant", content: "Wait.", toolCalls: [], turnId },
       ]);
-      expect(new Set(answers.map((f) => f.turnId)).size).toBe(2);
-      expect(down.filter((f) => f.type === "ask_answer_receipt")).toHaveLength(2);
+      for (let i = 0; i < 2; i++) await resumeQuestion(page);
+      expect([await option.count(), await deny.count()], "ONE_LIVE_PAIR").toEqual([1, 1]);
+      expect(await option.getAttribute("aria-checked")).toBe("true");
+      await deny.press("Enter");
+      await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
+      expect(up.filter((f) => f.type === "ask_user_response").map((f) => f.turnId)).toEqual([
+        turnId,
+      ]);
+      expect(settlements.get(requestId!)).toEqual([{ answers: { [QUESTION_TEXT]: "Pylos" } }]);
     } finally {
       await context.close();
     }
   }, 120_000);
+
+  test("#6832 a choice made before a missed grace result survives reconnect", async () => {
+    // Let the host finish deferring while the page still sees the direct question.
+    const wire = await newContext(390);
+    try {
+      const page = await openPage(wire.context, "light");
+      const deferred = Promise.withResolvers<void>();
+      let muted = false;
+      wire.filter((frame) => {
+        if (frame.type === "tool_result") muted = true;
+        if (muted && frame.type === "result") deferred.resolve();
+        return !muted;
+      });
+      await page.locator("textarea.bk-composer").fill("Ask me where to sail");
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      const option = page.getByRole("radio", { name: /Pylos/ });
+      await option.press("Space");
+      expect(await option.getAttribute("aria-checked")).toBe("true");
+      expect(await page.locator("[data-ask-awaiting]").count()).toBe(0);
+      await deferred.promise;
+      const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+      // Saved as separate steps so the question changes bubbles.
+      const rows = histories.get(sessionId)!;
+      const saved = rows.pop()!;
+      rows.push(
+        { role: "assistant", content: "Before we sail: ", toolCalls: [] },
+        { ...saved, content: "I will wait for your answer.", parts: saved.parts?.slice(1) },
+      );
+      wire.filter();
+      wire.drop();
+      await page.waitForFunction(
+        "window.__answers.historySettles() > 0 && window.__answers.activeAskOnTool()",
+      );
+      await page.locator("[data-ask-awaiting]").waitFor();
+      expect(await option.getAttribute("aria-checked"), "GRACE_DRAFT_PICK").toBe("true");
+      await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("Ithaca it is.", { exact: false }).first().waitFor();
+      expect(wire.up.filter((f) => f.type === "ask_user_response")).toHaveLength(1);
+    } finally {
+      await wire.context.close();
+    }
+  }, 120_000);
+
+  test("#6832 a cut between history and requests keeps the mounted selection", async () => {
+    const wire = await newContext(390);
+    try {
+      const page = await openPage(wire.context, "light");
+      await page.locator("textarea.bk-composer").fill(PROMPT_ONLY);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      const option = page.getByRole("radio", { name: /Pylos/ });
+      await option.waitFor();
+      await page.reload();
+      await page.waitForFunction(
+        "window.__answers?.historySettles() > 0 && window.__answers.activeAsk()",
+      );
+      await option.press("Space");
+      const { sessionId, requestId, turnId } = wire.down.find(
+        (f) => f.type === "ask_user_request",
+      )!;
+      const settled = await page.evaluate<number>("window.__answers.historySettles()");
+      let cut = false;
+      wire.filter((frame) => {
+        if (cut) return false;
+        if (frame.type === "session_history") cut = true;
+        return true;
+      });
+      const n = await page.evaluate<number>("window.__answers.resume()");
+      await page.waitForFunction(`window.__answers.historyLoads() > ${n}`);
+      histories.get(sessionId!)!.push({
+        role: "assistant",
+        content: "Before we sail: ",
+        turnId,
+        toolCalls: [{ id: requestId!, name: TOOL, input: { questions: QUESTIONS } }],
+      });
+      wire.filter();
+      wire.drop();
+      await page.waitForFunction(
+        `window.__answers.historySettles() > ${settled} && window.__answers.activeAskOnTool()`,
+      );
+      expect(await option.getAttribute("aria-checked"), "CUT_DRAFT_PICK").toBe("true");
+      await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
+      expect(wire.up.filter((f) => f.type === "ask_user_response")).toHaveLength(1);
+    } finally {
+      await wire.context.close();
+    }
+  }, 120_000);
+
+  for (const received of [true, false]) {
+    test(`#6832 an earlier delivery cannot cover a newer saved answer, received=${received}`, async () => {
+      const wire = await newContext(390);
+      try {
+        const page = await openPage(wire.context, "light");
+        if (!received) wire.filter((f) => f.type !== "ask_answer_receipt");
+        await page.locator("textarea.bk-composer").fill(REUSE);
+        await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+        await page.getByRole("radio", { name: /Pylos/ }).press("Space");
+        await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+        await page.getByText("Course recorded.", { exact: false }).first().waitFor();
+        const { sessionId, requestId, turnId } = wire.down.find(
+          (f) => f.type === "ask_user_request",
+        )!;
+        const rows = histories.get(sessionId!)!;
+        rows[1]!.turnId = turnId;
+        rows.push(
+          { role: "user", content: "And the next port?", toolCalls: [] },
+          {
+            role: "assistant",
+            content: "Course recorded.",
+            turnId: "next",
+            toolCalls: [
+              {
+                id: requestId!,
+                name: TOOL,
+                input: { questions: QUESTIONS },
+                output: JSON.stringify({ answers: { [QUESTION_TEXT]: "Scheria" } }),
+              },
+            ],
+          },
+        );
+        const settled = await page.evaluate<number>("window.__answers.historySettles()");
+        await page.evaluate("window.__answers.resume()");
+        await page.waitForFunction(`window.__answers.historySettles() > ${settled}`);
+        await page.getByText("And the next port?", { exact: true }).first().waitFor();
+        expect(
+          await page.getByText("Scheria", { exact: false }).count(),
+          "SAVED_ANSWER_VISIBLE",
+        ).toBeGreaterThan(0);
+      } finally {
+        await wire.context.close();
+      }
+    }, 120_000);
+  }
+
+  for (const received of [true, false]) {
+    test(`#6832 two real turns can answer the same request ID, received=${received}`, async () => {
+      const wire = await newContext(390);
+      const { context, up, down } = wire;
+      const start = settlements.get("toolu_harbour_again")?.length ?? 0;
+      let first: string | undefined;
+      if (!received)
+        wire.filter((f) => {
+          if (f.type === "ask_user_request") first ??= f.turnId;
+          return f.type !== "ask_answer_receipt" || f.turnId !== first;
+        });
+      try {
+        const page = await openPage(context, "light");
+        for (const [i, choice] of ["Pylos", "Ithaca"].entries()) {
+          await page.locator("textarea.bk-composer").fill(REUSE);
+          await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+          // A settled card may still be on screen. Wait for the backend
+          // to open the next question before requesting either replay.
+          await page.getByText("Checking the course.", { exact: false }).nth(i).waitFor();
+          for (let j = 0; j < 2; j++) await resumeQuestion(page);
+          const option = page.getByRole("radio", { name: new RegExp(choice) });
+          expect(await option.count(), "REUSED_ID_EDITABLE").toBe(1);
+          if (i === 1 && !received) {
+            const composer = page.locator("textarea.bk-composer");
+            await composer.fill(choice);
+            await composer.press("Enter");
+          } else {
+            await option.press("Space");
+            await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+          }
+          await page.getByText("Course recorded.", { exact: false }).nth(i).waitFor();
+          expect(settlements.get("toolu_harbour_again")?.[start + i]).toEqual({
+            answers: { [QUESTION_TEXT]: choice },
+          });
+        }
+        const answers = up.filter((f) => f.type === "ask_user_response");
+        expect(answers.map((f) => f.requestId)).toEqual([
+          "toolu_harbour_again",
+          "toolu_harbour_again",
+        ]);
+        expect(new Set(answers.map((f) => f.turnId)).size).toBe(2);
+        expect(down.filter((f) => f.type === "ask_answer_receipt")).toHaveLength(2);
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+  }
 
   test("#6832 selecting a late answer before its deferred tool arrives survives confirmation", async () => {
     const { context, up } = await newContext(390);

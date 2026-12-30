@@ -617,6 +617,17 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     /** A new socket: turns ended on the previous one no longer filter its frames. */
     resetTurns(): void {
       endedTurns.clear();
+      // A connect greeting may send status before re-announcing cards.
+      // It cannot settle an interrupted replay from the previous socket.
+      const chat = root.stores.chat;
+      const buffers = { ...chat.getState().buffers };
+      let interrupted = false;
+      for (const [id, buffer] of Object.entries(buffers)) {
+        if (!buffer.replay) continue;
+        buffers[id] = { ...buffer, replay: undefined };
+        interrupted = true;
+      }
+      if (interrupted) chat.setState({ buffers });
     },
   };
 }
