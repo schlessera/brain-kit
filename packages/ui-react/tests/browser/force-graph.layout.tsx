@@ -97,14 +97,17 @@ for (const configured of [true, false]) {
       // Long tasks carry frame attribution only. Mark every task in the
       // update, including the worker reply, each continuation and the label
       // refresh after publication. Unrelated work can run while we wait.
-      const marks: { phase: string; at: number }[] = [];
-      const long: { phase: string; duration: number }[] = [];
+      type Mark = { phase: string; at: number; elapsed?: number };
+      const marks: Mark[] = [];
+      const tasks: { startTime: number; duration: number; phases: Mark[] }[] = [];
       const record = (entries: PerformanceEntry[]) => {
         for (const { startTime, duration } of entries) {
           // Chromium truncates a 50.4 ms task to 50. Count it conservatively.
           if (duration < 50) continue;
-          const mark = marks.find(({ at }) => startTime <= at && at <= startTime + duration + 1);
-          if (mark) long.push({ phase: mark.phase, duration });
+          const phases = marks.filter(
+            ({ at }) => startTime <= at && at <= startTime + duration + 1,
+          );
+          tasks.push({ startTime, duration, phases });
         }
       };
       const observer = new PerformanceObserver((list) => record(list.getEntries()));
@@ -113,9 +116,44 @@ for (const configured of [true, false]) {
         // adding a new marker, or the 1 ms rounding allowance can charge a
         // continuation for an unrelated task that ended just before it.
         record(observer.takeRecords());
-        const at = performance.now();
-        marks.push({ phase, at });
+        const sample: Mark = { phase, at: performance.now() };
+        marks.push(sample);
+        return sample;
       };
+      const finish = (sample: Mark) => {
+        sample.elapsed = performance.now() - sample.at;
+      };
+      const measure = <T,>(phase: string, run: () => T) => {
+        const sample = mark(phase);
+        const value = run();
+        finish(sample);
+        return value;
+      };
+      let preparation: Mark | undefined;
+      let published = false;
+      let labels: Mark | undefined;
+      let drawing: Mark | undefined;
+      let applying = false;
+      // The scene effect reads the previous graph before gathering survivor
+      // seeds. React can run that effect in a task separate from its commit.
+      // Use the original method for the test's own reads below.
+      const getGraph = Sigma.prototype.getGraph;
+      const reads = vi.spyOn(Sigma.prototype, "getGraph").mockImplementation(function (
+        this: Sigma,
+      ) {
+        if (preparation?.elapsed === undefined) preparation = mark("prepare scene");
+        if (published && !labels) labels = mark("select labels");
+        return getGraph.call(this);
+      });
+      const setGraph = Sigma.prototype.setGraph;
+      const publish = vi.spyOn(Sigma.prototype, "setGraph").mockImplementation(function (
+        this: Sigma,
+        graph,
+      ) {
+        const result = measure("publish", () => setGraph.call(this, graph));
+        published = true;
+        return result;
+      });
       const postMessage = Worker.prototype.postMessage;
       let reply: Float32Array | undefined;
       const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
@@ -135,16 +173,31 @@ for (const configured of [true, false]) {
       });
       // ForceAtlas2's assignLayoutChanges writes both paths' final matrix
       // through this call. Separate iteration yields from later display work.
-      const assign = vi.spyOn(Graph.prototype, "updateEachNodeAttributes");
+      const update = Graph.prototype.updateEachNodeAttributes;
+      const assign = vi
+        .spyOn(Graph.prototype, "updateEachNodeAttributes")
+        .mockImplementation(function (this: Graph, ...args) {
+          applying = true;
+          return measure("apply positions", () => update.apply(this, args));
+        });
       const resume = window.scheduler.yield.bind(window.scheduler);
       const yieldTask = vi.spyOn(window.scheduler, "yield").mockImplementation(async () => {
+        // Observe both sides. A delay before the first yield belongs to
+        // the calling task even if React deferred the passive effect.
+        mark("yield");
+        const first = preparation?.elapsed === undefined ? preparation : undefined;
+        if (first) finish(first);
+        const separation = applying;
+        applying = false;
         await resume();
-        mark("continuation");
+        mark(first ? "build matrices" : separation ? "separation" : "continuation");
       });
       ctx.onTestFinished(() => {
         observer.disconnect();
         post.mockRestore();
         assign.mockRestore();
+        reads.mockRestore();
+        publish.mockRestore();
         yieldTask.mockRestore();
       });
       let observing = false;
@@ -156,34 +209,59 @@ for (const configured of [true, false]) {
         id,
         options,
       ) {
-        mark("WebGL " + id);
-        return createContext.call(this, id, options);
+        return measure("WebGL " + id, () => createContext.call(this, id, options));
       });
-      ctx.onTestFinished(() => contexts.mockRestore());
+      const canvas = HTMLCanvasElement.prototype;
+      const getContext = canvas.getContext;
+      const nativeContext = vi.spyOn(canvas, "getContext").mockImplementation(function (
+        this: HTMLCanvasElement,
+        ...args
+      ) {
+        return measure("getContext " + args[0], () => getContext.apply(this, args));
+      });
+      const gl = WebGL2RenderingContext.prototype;
+      const shader = gl.getShaderParameter;
+      const shaderCheck = vi.spyOn(gl, "getShaderParameter").mockImplementation(function (
+        this: WebGL2RenderingContext,
+        ...args
+      ) {
+        return measure("shader check", () => shader.apply(this, args));
+      });
+      ctx.onTestFinished(() => {
+        contexts.mockRestore();
+        nativeContext.mockRestore();
+        shaderCheck.mockRestore();
+      });
       const refresh = Sigma.prototype.refresh;
       const refreshSpy = vi.spyOn(Sigma.prototype, "refresh").mockImplementation(function (
         this: Sigma,
         options,
       ) {
-        mark(observing ? "refresh" : "first refresh");
+        const sample = mark(observing ? "refresh" : "first refresh");
         // On update the old label set may already match some new nodes.
         // Wait for this scene's own synchronous label pass after setGraph.
-        if (options?.skipIndexation && options.schedule === false) labeling = this.getGraph();
+        if (options?.skipIndexation && options.schedule === false) {
+          if (labels) finish(labels);
+          labeling = getGraph.call(this);
+          mark("draw labels");
+        }
         if (!observing) {
           observing = true;
-          this.on("beforeRender", () => mark("render"));
+          this.on("beforeRender", () => {
+            drawing = mark("render");
+          });
           // beforeRender marks the entire synchronous draw. A second marker
           // at its end can land on the next task's rounded start timestamp.
           this.on("afterRender", () => {
-            if (
-              labeling === this.getGraph() &&
-              this.getGraph().order === 500 &&
-              this.getNodeDisplayedLabels().size
-            )
-              painted = this.getGraph();
+            if (drawing) finish(drawing);
+            const graph = getGraph.call(this);
+            if (labeling === graph && graph.order === 500 && this.getNodeDisplayedLabels().size)
+              painted = graph;
           });
         }
-        return refresh.call(this, options);
+        const result = refresh.call(this, options);
+        finish(sample);
+        return result;
       });
       ctx.onTestFinished(() => refreshSpy.mockRestore());
       await new Promise(requestAnimationFrame);
@@ -191,7 +269,9 @@ for (const configured of [true, false]) {
       expect(PerformanceObserver.supportedEntryTypes).toContain("longtask");
       for (const phase of ["opening", "update"]) {
         const previous = painted;
-        marks.length = 0;
+        marks.length = tasks.length = 0;
+        preparation = labels = undefined;
+        published = false;
         post.mockClear();
         assign.mockClear();
         yieldTask.mockClear();
@@ -221,7 +301,34 @@ for (const configured of [true, false]) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         record(observer.takeRecords());
         observer.disconnect();
-        expect(long, phase).toEqual([]);
+        // Retain every observation, including tasks without graph work,
+        // and the measured nested operations for same-run diagnosis.
+        if (tasks.length)
+          console.info("force layout", JSON.stringify({ configured, phase, tasks, marks }));
+        expect
+          .soft(
+            tasks.filter((task) => task.phases.length > 0),
+            phase,
+          )
+          .toEqual([]);
+        for (const step of [
+          "prepare scene",
+          "build matrices",
+          "apply positions",
+          "separation",
+          "publish",
+          "select labels",
+          "draw labels",
+          "render",
+        ])
+          expect(
+            marks.some((m) => m.phase === step),
+            step,
+          ).toBe(true);
+        expect(marks.filter((m) => m.phase === "yield")).toHaveLength(yieldTask.mock.calls.length);
+        expect(
+          marks.filter((m) => ["continuation", "build matrices", "separation"].includes(m.phase)),
+        ).toHaveLength(yieldTask.mock.calls.length);
         expect(contexts.mock.calls.map(([id]) => id)).toEqual(["edges", "nodes", "hoverNodes"]);
         expect(post).toHaveBeenCalledTimes(configured ? 1 : 0);
         expect(assign).toHaveBeenCalledTimes(1);
