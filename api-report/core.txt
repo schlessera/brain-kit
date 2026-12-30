@@ -236,10 +236,6 @@ export "./internal/graph" (./src/internal-graph.ts)
   computeClusterLayout
   computeMetrics
 
-export "./internal/read-definitions" (./src/internal-read-definitions.ts)
-  BRAIN_READ_DEFINITION_VERSION
-  brainReadDefinitions
-
 export "./module" (./src/module.ts)
   type FrontmatterParseOptions
   GEMINI_FLASH_MODEL

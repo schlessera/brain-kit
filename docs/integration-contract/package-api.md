@@ -2362,16 +2362,19 @@ private member is.
 
 Entry points named `/internal` (`@schlessera/brain/internal`,
 `@schlessera/brain/internal/graph`, `@schlessera/brain/internal/apify` (additive, #3162),
-`@schlessera/brain/internal/read-definitions` (additive, #4325; the supported entry is `@schlessera/brain/read-definitions` since #6814),
 `@schlessera/brain-apify/internal` and `@schlessera/brain-apify/internal/catalog` (additive, #3162; moved out of `brain-common` by #5256),
 `@schlessera/brain-host-runtime/internal` (#5256),
 `@schlessera/brain-common/internal/module-settings-fields` (additive, #4716),
 `@schlessera/brain-scrape/internal`, `@schlessera/brain-render-template/internal`,
 `@schlessera/brain-ui-kit/internal`, `@schlessera/brain-ui-sdk/internal`,
 `@schlessera/brain-ui-sdk/internal/client`, `@schlessera/brain-ui-server/internal`,
-`@schlessera/brain-geo/internal` and the two backends' `/internal`)
+and `@schlessera/brain-backend-pi/internal`)
 are first-party implementation sharing with no compatibility guarantee. Use
-them only with the same lockstep version, if at all.
+them only with the same lockstep version, if at all. One exists only while
+something outside its package imports it: #1401 removed
+`@schlessera/brain/internal/read-definitions`, `@schlessera/brain-geo/internal`
+and `@schlessera/brain-backend-claude/internal`
+([the ruling](../decisions/unused-internal-entries.md)).
 
 **Breaking pre-1.0 narrowing (#1053).** The surfaces #534 left public because
 a public declaration reached them, or because their classification was
@@ -2418,8 +2421,7 @@ uncertain, follow a maintainer ruling per item:
   `registerShareTarget` and `readShareLaunchParams` stay); the kit's `TOKENS`,
   `LIGHT_TOKENS`, `canvas` and their `TokenName` key type; render-template's
   `applyExportLinkPolicy` and `protectExportLinkDestinations`; geo's
-  `MAX_ROUTE_BYTES`, in the new `@schlessera/brain-geo/internal` (public again
-  since #6814).
+  `MAX_ROUTE_BYTES` (public again since #6814).
 
 **Breaking pre-1.0 (0.45.0, #5256): the host runtime package.** The Linux
 worker sandbox and launcher, the maintenance worker, the egress proxy, the

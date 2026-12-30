@@ -270,9 +270,9 @@ export async function loadBackendModule(
   }
 }
 
-/** A first-party backend's `/internal` subpath, through the same non-literal import. */
+/** The pi backend's `/internal` subpath, through the same non-literal import. Claude has none (#1401). */
 export async function loadBackendInternal(
-  key: "claude" | "pi",
+  key: "pi",
   importer: (specifier: string) => Promise<unknown> = (specifier) => import(specifier),
 ): Promise<unknown> {
   return await importer(`${firstParty(key)!.specifier}/internal`);

@@ -85,7 +85,6 @@ export "./internal" (./src/internal.ts)
   type SessionCatalog
   buildKeyterms
   createSessionCatalog
-  createUiDb
 
 export "./package.json" (./package.json) [asset]
 

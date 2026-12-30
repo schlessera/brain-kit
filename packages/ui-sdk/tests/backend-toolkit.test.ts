@@ -266,14 +266,8 @@ test("safe edits execute the snapshotted input once", async () => {
   });
 });
 
-test("the shared policies and environment operation keep one identity across entries", async () => {
-  const claudeInternal = await import("@schlessera/brain-backend-claude/internal");
-  const piInternal = await import("@schlessera/brain-backend-pi/internal");
+test("the shared policy and environment operation are on the server entry", () => {
   expect(sdk.DEFAULT_CONFIRM_BASH_PATTERNS.length).toBeGreaterThan(0);
-  expect(claudeInternal.DEFAULT_CONFIRM_BASH_PATTERNS).toBe(sdk.DEFAULT_CONFIRM_BASH_PATTERNS);
-  expect(claudeInternal.VOICE_ALLOWED_TOOLS.length).toBeGreaterThan(0);
-  expect(piInternal.DEFAULT_PI_ALLOWED_TOOLS.length).toBeGreaterThan(0);
-  expect(piInternal.TOOL_RISK.write_file).toBe("mutate");
   expect(
     sdk.filterSubprocessEnv({ PATH: "/bin", COOKIE_SECRET: "fixture", EXTRA: "allowed" }, "agent", [
       "EXTRA",

@@ -60,9 +60,6 @@ export "." (./src/index.ts)
   trimRoute
   writeGpx
 
-export "./internal" (./src/internal.ts)
-  MAX_ROUTE_BYTES
-
 export "./package.json" (./package.json) [asset]
 
 export "./server" (./src/server/index.ts)

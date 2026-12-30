@@ -27,10 +27,6 @@ export "." (./src/index.ts)
   readEnvVar
   resolveEnv
 
-export "./internal" (./src/internal.ts)
-  DEFAULT_CONFIRM_BASH_PATTERNS
-  VOICE_ALLOWED_TOOLS
-
 export "./package.json" (./package.json) [asset]
 
 signatures (every public export and the types it is made of)

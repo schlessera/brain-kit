@@ -1,5 +1,8 @@
 # The public export boundary
 
+> **2026-12-30:** an `/internal` entry goes when nothing outside its package
+> imports it; three did ([the ruling](unused-internal-entries.md)).
+
 > **2026-12-30:** lint refuses private entries in extension source, except
 > `brain-common`'s exported ones ([the ruling](extension-import-gate.md)).
 
