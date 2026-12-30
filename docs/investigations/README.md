@@ -16,6 +16,7 @@ with their harnesses; their authored cases are kept in
 
 | Report | Historical evidence | Source issue |
 | --- | --- | --- |
+| [android-webview-host-investigation.md](android-webview-host-investigation.md) | Whether an Android WebView could host the browser: source reading and a desktop relay, no device evidence. | [#3124](https://github.com/schlessera/brain-kit/issues/3124) |
 | [audit-capability-investigation.md](audit-capability-investigation.md) | Audit suggestion and executable repair evidence. | [#841](https://github.com/schlessera/brain-kit/issues/841) |
 | [browser-computer-use-investigation.md](browser-computer-use-investigation.md) | One executor for two native computer-use tools, the support and refusal matrix, and unmeasured model cost. | [#3122](https://github.com/schlessera/brain-kit/issues/3122) |
 | [duplicate-pi-worker-acquisition.md](duplicate-pi-worker-acquisition.md) | Real-worker reachability of the pi pool's duplicate-resume branch and its loser's teardown. | [#2918](https://github.com/schlessera/brain-kit/issues/2918) |
