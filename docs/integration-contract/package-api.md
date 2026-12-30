@@ -3937,6 +3937,17 @@ from a hello without losing the frame. `@schlessera/brain-ui-kit` exports the
 presentational `LiveServiceSettings` group (`LiveServiceOption`,
 `LiveServiceSettingsProps`, `LiveServiceStatus`), which opens nothing itself.
 
+### Live thinking controls (#4014)
+
+`@schlessera/brain-ui-kit` exports `ThinkingLevel` (low, medium or high),
+`ThinkingLevelSettings` and `ThinkingLevelSettingsProps`. Settings shows the
+checked, saved, host-default and in-use levels and reports choices through
+`onChoose`. Callers own loading, save progress, errors and retries.
+`StartCardProps.thinking?` carries the effective level, default level and
+source (saved or host) for a thinking service. `onChangeThinking?` reports a
+temporary choice. The caller drops that choice when the service changes.
+Neither component reads history, starts audio or writes settings.
+
 ### Persona preview controls (#3981)
 
 `@schlessera/brain-ui-kit` exports `VoicePreviewPanel` and `VoicePreviewButton`

@@ -909,3 +909,8 @@ export {
   type VoicePreviewState,
   type VoicePreviewService,
 } from "./voice/VoicePreview.js";
+export {
+  ThinkingLevelSettings,
+  type ThinkingLevel,
+  type ThinkingLevelSettingsProps,
+} from "./voice/LiveServiceSettings.js";

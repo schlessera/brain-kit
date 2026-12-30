@@ -3613,3 +3613,28 @@ button.bk-photo-set-open { cursor: pointer; }
   .bk-preview-playing { display: none; }
 }
 .bk-preview .bk-text-btn { min-width: 44px; min-height: 44px; }
+
+.bk-live-service[data-thinking-settings] .bk-live-service-row { min-width: 0; overflow-wrap: anywhere; }
+.bk-live-service[data-thinking-settings] button { min-width: 44px; min-height: 44px; }
+@container (min-width: 760px) {
+  .bk-live-service[data-thinking-settings] .bk-live-service-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.bk-voice-service[data-thinking] .bk-voice-service-name { white-space: normal; overflow-wrap: anywhere; }
+.bk-thinking-options { display: flex; flex-direction: column; align-items: flex-end; }
+.bk-thinking-options [role="radiogroup"] { width: 100%; }
+.bk-thinking-options label {
+  display: flex;
+  gap: 8px;
+  min-height: 44px;
+  align-items: center;
+  font: 400 12px/1.45 'Plus Jakarta Sans', sans-serif;
+  color: var(--bk-color-ink);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.bk-thinking-options input { flex: none; accent-color: var(--bk-teal-ink); }
+.bk-thinking-options span { color: var(--bk-color-ink-mute); }
+.bk-voice-field:has([data-thinking]) .bk-voice-service { flex-wrap: wrap; }
+.bk-voice-field:has([data-thinking]) .bk-voice-service-name { flex: 1 1 5em; }
+.bk-voice-field:has([data-thinking]) .bk-voice-persona-name,
+.bk-voice-field:has([data-thinking]) .bk-voice-persona-voice { white-space: normal; overflow-wrap: anywhere; }

@@ -616,6 +616,9 @@ export "." (./src/index.ts)
   TextButton
   type TextButtonProps
   type TextMark
+  type ThinkingLevel
+  ThinkingLevelSettings
+  type ThinkingLevelSettingsProps
   type TickLayout
   type TimelineItem
   TimelineList
@@ -3441,6 +3444,20 @@ signatures (every public export and the types it is made of)
         readonly popover: 20;
         readonly raised: 10;
     };
+  LEVELS (packages/ui-kit/src/voice/LiveServiceSettings.tsx)
+    const LEVELS: readonly [{
+        readonly detail: "Quickest replies. Light reasoning.";
+        readonly id: "low";
+        readonly name: "Low";
+    }, {
+        readonly detail: "Balanced.";
+        readonly id: "medium";
+        readonly name: "Medium";
+    }, {
+        readonly detail: "Slowest replies. Most reasoning before it answers, and it may say “one moment” while it thinks.";
+        readonly id: "high";
+        readonly name: "High";
+    }];
   LINK_URL_MAX (packages/render-template/src/links.ts) recorded in api-report/render-template.txt
   Label (packages/ui-kit/src/primitives/Label.tsx)
     export function Label(p: LabelProps): import("react").JSX.Element;
@@ -4874,6 +4891,12 @@ signatures (every public export and the types it is made of)
         shared?: string[];
         onChangeService?: () => void;
         showService?: boolean;
+        thinking?: {
+            level: ThinkingLevel;
+            defaultLevel: ThinkingLevel;
+            source: "saved" | "host";
+        };
+        onChangeThinking?: (level: ThinkingLevel) => void;
         personas?: StartCardPersona[];
         selectedPersona?: string;
         onSelectPersona?: (id: string) => void;
@@ -5189,6 +5212,25 @@ signatures (every public export and the types it is made of)
         kind: "text";
         at: MarkupPoint;
         text: string;
+    }
+  ThinkingLevel (packages/ui-kit/src/voice/LiveServiceSettings.tsx)
+    export type ThinkingLevel = (typeof LEVELS)[number]["id"];
+  ThinkingLevelSettings (packages/ui-kit/src/voice/LiveServiceSettings.tsx)
+    export function ThinkingLevelSettings({ unavailable, onChoose, ...p }: ThinkingLevelSettingsProps): import("react").JSX.Element;
+  ThinkingLevelSettingsProps (packages/ui-kit/src/voice/LiveServiceSettings.tsx)
+    export interface ThinkingLevelSettingsProps {
+        checked: ThinkingLevel;
+        saved?: ThinkingLevel | null;
+        inUse?: ThinkingLevel | null;
+        unavailable?: boolean;
+        status?: LiveServiceStatus | null;
+        readOnly?: boolean;
+        disabled?: boolean;
+        loading?: boolean;
+        loadError?: boolean;
+        onChoose?: (level: ThinkingLevel) => void;
+        onRetry?: () => void;
+        onReload?: () => void;
     }
   TickLayout (packages/ui-kit/src/storage/capacity-geometry.ts)
     export interface TickLayout {
