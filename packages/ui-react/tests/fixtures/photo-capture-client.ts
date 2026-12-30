@@ -11,6 +11,7 @@ import { photoSetOf, photosFor } from "../../src/lib/draft-photos.ts";
 
 const cameras: MediaStreamTrack[] = [];
 const urls = new Set<string>();
+const revocations = new Map<string, number>();
 /** Every full-size picture this page got, from the camera or from the processing, while it can still be read. */
 const pictures: WeakRef<Blob>[] = [];
 let mostUrls = 0;
@@ -57,7 +58,8 @@ URL.createObjectURL = (source) => {
   return url;
 };
 URL.revokeObjectURL = (url) => {
-  urls.delete(url);
+  if (urls.delete(url) || revocations.has(url))
+    revocations.set(url, (revocations.get(url) ?? 0) + 1);
   revokeUrl(url);
 };
 const takePhoto = ImageCapture.prototype.takePhoto;
@@ -181,7 +183,7 @@ const photosPage = {
     spoiled?.go();
     spoiled = null;
   },
-  urls: () => ({ now: urls.size, most: mostUrls }),
+  urls: () => ({ now: urls.size, most: mostUrls, revocations: [...revocations.values()] }),
   /** Full-size pictures that something on this page still holds. */
   async heldPictures() {
     await collectGarbage();

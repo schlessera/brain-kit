@@ -177,6 +177,30 @@ const readBack = (scene: Scene, since = 0) => [
       .map((call) => Number(call.split("/").at(-1))),
   ),
 ];
+
+/** Hold only the page's thumbnail decode. Reduction and uploads carry on (#6834). */
+const holdThumbnail = (page: Page) =>
+  page.evaluateHandle(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "createImageBitmap")!;
+    const decode = globalThis.createImageBitmap.bind(globalThis);
+    const gate = Promise.withResolvers<void>();
+    let held = 0;
+    Object.defineProperty(globalThis, "createImageBitmap", {
+      ...descriptor,
+      value: (...args: Parameters<typeof decode>) => {
+        if (!(args[0] instanceof Blob) || args.length > 1) return decode(...args);
+        held++;
+        return gate.promise.then(() => decode(...args));
+      },
+    });
+    return {
+      held: () => held,
+      draw() {
+        Object.defineProperty(globalThis, "createImageBitmap", descriptor);
+        gate.resolve();
+      },
+    };
+  });
 /** What the host has of a set, from the host itself. */
 const onHost = async (page: Page, setId: string) =>
   (await (
@@ -615,6 +639,57 @@ describe.skipIf(!executablePath)("taking photos", () => {
     60_000,
   );
 
+  test.each<[string, (scene: Scene) => Promise<unknown>]>([
+    ["leaving the chat page", ({ page }) => page.evaluate(() => photosPage.leaveChat())],
+    [
+      "leaving the document",
+      ({ page }) => page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide"))),
+    ],
+    ["ending the app", ({ page }) => page.evaluate(() => photosPage.dispose())],
+    [
+      "signing out elsewhere",
+      ({ page }) => {
+        current.signedOut = true;
+        return page.evaluate(() => photosPage.call());
+      },
+    ],
+    [
+      "removing the set",
+      async ({ page, hold }) => {
+        // Remove it before the finished single photo gets a separate URL for the inline frame.
+        hold(/POST .*\/finish$/);
+        await finish(page).click();
+        await item(page).getByRole("button", { name: "Remove 1 photo" }).click();
+      },
+    ],
+  ])(
+    "%s releases the photo even with its thumbnail held (#6834)",
+    async (_way, leave) => {
+      await withPhone(async (scene) => {
+        const { page } = scene;
+        await openCamera(page);
+        const thumbnail = await holdThumbnail(page);
+        try {
+          await take(page, 1);
+          await line(page).getByText("1 photo · all stored").waitFor();
+          expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
+          expect((await page.evaluate(() => photosPage.urls())).now).toBe(1);
+          await leave(scene);
+          await page.waitForFunction(() => photosPage.urls().now === 0);
+        } finally {
+          await thumbnail.evaluate((t) => t.draw());
+          await thumbnail.dispose();
+        }
+        expect(await page.evaluate(() => photosPage.urls())).toEqual({
+          now: 0,
+          most: 1,
+          revocations: [1],
+        });
+      });
+    },
+    60_000,
+  );
+
   test("photos stay in the chat they were taken in when another one is opened", async () => {
     await withPhone(async ({ page, hold, release }) => {
       await send(page, "The ships are in.");
@@ -705,7 +780,21 @@ describe.skipIf(!executablePath)("after a reload", () => {
 
       await page.getByRole("button", { name: /^Attach/ }).click();
       await page.getByText("Add to your 12 photos").click();
-      await take(page, 13);
+      const thumbnail = await holdThumbnail(page);
+      try {
+        await take(page, 13);
+        await line(page).getByText("13 photos · all stored").waitFor();
+        expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
+        // Decode the picture actually showing on the button while the thumbnail is still held.
+        await screen(page)
+          .getByRole("button", { name: "Last: photo 13" })
+          .locator("img")
+          .evaluate((img: HTMLImageElement) => img.decode());
+        expect(readBack(scene), "NO_DOWNLOAD_OF_A_PHOTO_THIS_PAGE_TOOK").not.toContain(13);
+      } finally {
+        await thumbnail.evaluate((t) => t.draw());
+        await thumbnail.dispose();
+      }
       await finish(page).click();
       await item(page).getByText("13 photos", { exact: true }).waitFor();
       await page.waitForFunction(() => photosPage.set()?.state === "finished");

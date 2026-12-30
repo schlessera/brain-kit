@@ -44,14 +44,16 @@ export function DraftPhotos(props: DraftPhotosProps) {
     const hidden = () => {
       if (document.visibilityState === "hidden") capture.stopCamera();
     };
+    const leaving = (event: PageTransitionEvent) =>
+      capture.stopCamera(event.persisted ? undefined : "leave");
     document.addEventListener("visibilitychange", hidden);
-    window.addEventListener("pagehide", capture.stopCamera);
+    window.addEventListener("pagehide", leaving);
     return () => {
       mounted.current = false;
       document.removeEventListener("visibilitychange", hidden);
-      window.removeEventListener("pagehide", capture.stopCamera);
+      window.removeEventListener("pagehide", leaving);
       queueMicrotask(() => {
-        if (!mounted.current) capture.close();
+        if (!mounted.current) capture.close("leave");
       });
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mounted per set (`key`); its draft may get another id, and stays its draft.
