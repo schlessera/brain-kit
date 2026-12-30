@@ -178,7 +178,7 @@ import { bootstrapReads } from "./routes/bootstrap.js";
 import { createSessionRoutes } from "./routes/sessions.js";
 import { createComputeRoutes } from "./routes/compute.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
-import { createChatDeletion } from "./ws/chat-deletion.js";
+import { chatCleanupFailed, createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
@@ -2931,16 +2931,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         backends: () => registry.getBackends(),
         busy: (identities) => host.chatBusy(identities),
         retired: (principalId, retirement) => host.chatRetired(principalId, retirement),
-        failed: ({ error, lifecycleId, store }) =>
-          brainLog.emit({
-            severityText: "WARN",
-            body: "a deleted chat's cleanup did not finish; it is retried at the next start",
-            attributes: {
-              ...(lifecycleId ? { "chat.lifecycle_id": lifecycleId } : {}),
-              ...(store ? { "chat.store": store } : {}),
-              error: error instanceof Error ? error.message : String(error),
-            },
-          }),
+        failed: (failure) => {
+          const event = chatCleanupFailed(failure);
+          const { lifecycleId, store, message } = event.payload;
+          const warn = (body: string, error: string) =>
+            brainLog.emit({
+              severityText: "WARN",
+              body,
+              attributes: {
+                ...(lifecycleId ? { "chat.lifecycle_id": lifecycleId } : {}),
+                ...(store ? { "chat.store": store } : {}),
+                error,
+              },
+            });
+          warn("a deleted chat's cleanup did not finish; it is retried at the next start", message);
+          // The log goes with the container; the event stays where the owner reads it (#6616).
+          void activity.governanceWrites
+            .record(event)
+            .catch((error) =>
+              warn("a deleted chat's cleanup failure was not kept", boundedCauseText(error)),
+            );
+        },
       }));
       app.route(
         "/api",

@@ -500,6 +500,12 @@ signatures (every public export and the types it is made of)
         attributes: FlatAttributes;
         timestamp: number;
     }
+  ChatCleanupFailure (packages/ui-server/src/ws/chat-deletion.ts)
+    interface ChatCleanupFailure {
+        error: unknown;
+        lifecycleId?: string;
+        store?: HostChatStore;
+    }
   ChatDeletion (packages/ui-server/src/ws/chat-deletion.ts)
     export type ChatDeletion = ReturnType<typeof createChatDeletion>;
   ChatDeletionDeps (packages/ui-server/src/ws/chat-deletion.ts)
@@ -508,11 +514,7 @@ signatures (every public export and the types it is made of)
         backends(): Promise<AgentBackend[]>;
         busy(identities: RetiredChatIdentities): boolean;
         retired(principalId: string, retirement: Retired): void;
-        failed?(cause: {
-            error: unknown;
-            lifecycleId?: string;
-            store?: string;
-        }): void;
+        failed?(cause: ChatCleanupFailure): void;
     }
   ChatDeletionResult (packages/ui-server/src/ws/chat-deletion.ts)
     export type ChatDeletionResult = {
@@ -724,6 +726,20 @@ signatures (every public export and the types it is made of)
                     tokens: "tokens";
                     usd: "usd";
                 }>;
+            }, z.core.$strict>;
+            version: number;
+        };
+        readonly chat_cleanup_failed: {
+            payload: z.ZodObject<{
+                errorClass: z.ZodString;
+                lifecycleId: z.ZodNullable<z.ZodString>;
+                message: z.ZodString;
+                store: z.ZodNullable<z.ZodEnum<{
+                    dialogue: "dialogue";
+                    drafts: "drafts";
+                    projections: "projections";
+                    tasks: "tasks";
+                }>>;
             }, z.core.$strict>;
             version: number;
         };
