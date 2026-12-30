@@ -188,20 +188,20 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   // ---------------------------------------------------------------- views
 
+  /**
+   * A chat that is being checked is masked and is given no answer. A card it
+   * already holds still learns how its own submission stands, because nothing
+   * repeats an outcome later. That card keeps its own payload.
+   */
+  function update(delivery: AnswerDelivery): void {
+    const card = chat.getState().deliveries[delivery.requestId];
+    if (card?.submissionId === delivery.submissionId && card.sessionId === delivery.sessionId)
+      chat.getState().setDelivery(delivery.requestId, { ...delivery, payload: card.payload });
+  }
+
   function show(delivery: AnswerDelivery, broadcast: boolean): void {
-    // A login change can still mark an already displayed answer unsent.
-    // Never introduce a payload into a validating chat.
     if (disposed) return;
-    if (blocked(delivery.sessionId)) {
-      const current = chat.getState().deliveries[delivery.requestId];
-      if (delivery.state === "signedOut" && current?.submissionId === delivery.submissionId)
-        chat.getState().setDelivery(delivery.requestId, {
-          ...current,
-          state: "signedOut",
-          settledAt: delivery.settledAt,
-        });
-      return;
-    }
+    if (blocked(delivery.sessionId)) return update(delivery);
     chat.getState().setDelivery(delivery.requestId, delivery);
     if (broadcast)
       tabs?.post({ type: "delivery", delivery: { ...delivery, focus: false, mirror: false } });
@@ -1050,24 +1050,20 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   function onTabMessage(message: TabMessage): void {
     if (disposed || (options.activePrincipal && !login())) return;
     if (message.type === "removed") deferred.delete(message.submissionId);
-    if ("delivery" in message && message.delivery?.sessionId && options.deletions?.awaitingHello())
-      return;
-    if (message.type === "delivery" && blocked(message.delivery.sessionId)) return;
+    // Before a hello, or during its chat's check, another tab may only update
+    // a card this one already holds.
+    const mirror = (delivery: AnswerDelivery) => {
+      const card = { ...delivery, mirror: true, focus: false };
+      if (delivery.sessionId && (options.deletions?.awaitingHello() || blocked(delivery.sessionId)))
+        update(card);
+      else chat.getState().setDelivery(delivery.requestId, card);
+    };
     switch (message.type) {
       case "item": {
         const item = parseQueuedAnswer(message.item);
         if (!item || !admitted(item.principalKey) || (principal && item.principalKey !== principal))
           return;
         if (item.sessionId && options.deletions?.known(item.sessionId)) return;
-        if (item.sessionId && options.deletions?.awaitingHello()) {
-          defer(item);
-          void options.deletions.validate([item.sessionId], "restore");
-          return;
-        }
-        if (blocked(item.sessionId)) {
-          defer(item);
-          return;
-        }
         const known = entries.get(item.submissionId);
         if (known) {
           if (
@@ -1077,6 +1073,15 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             known.item.principalKey === item.principalKey
           )
             known.item = item;
+          return;
+        }
+        if (item.sessionId && options.deletions?.awaitingHello()) {
+          defer(item);
+          void options.deletions.validate([item.sessionId], "restore");
+          return;
+        }
+        if (blocked(item.sessionId)) {
+          defer(item);
           return;
         }
         const entry = track(item, false);
@@ -1097,11 +1102,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             (!entry || !admitted(entry.item.principalKey)))
         )
           return;
-        chat.getState().setDelivery(message.delivery.requestId, {
-          ...message.delivery,
-          mirror: true,
-          focus: false,
-        });
+        mirror(message.delivery);
         return;
       }
       case "removed": {
@@ -1126,16 +1127,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
           entry.removed = true;
           forget(entry);
         }
-        if (
-          message.delivery &&
-          current?.mirror &&
-          current.submissionId === message.submissionId &&
-          !blocked(message.delivery.sessionId)
-        ) {
-          chat
-            .getState()
-            .setDelivery(message.requestId, { ...message.delivery, mirror: true, focus: false });
-        }
+        if (message.delivery && current?.mirror && current.submissionId === message.submissionId)
+          mirror(message.delivery);
         return;
       }
       case "cleared": {
@@ -1291,8 +1284,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     validated(key: string) {
       releaseAdmissions(key);
       void resumeDeferred(key);
-      if (transport.ready())
-        for (const entry of entries.values()) if (entry.item.sessionId === key) replay(entry);
+      // Offline, this only redraws the card. replay() sends nothing then.
+      for (const entry of entries.values()) if (entry.item.sessionId === key) replay(entry);
     },
     /** @internal Drop only answers and cancellations bound to this chat. */
     retire(sessionId: string) {

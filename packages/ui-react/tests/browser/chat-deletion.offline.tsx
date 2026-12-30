@@ -827,6 +827,59 @@ test(
   watchdogMs(90_000),
 );
 
+for (const state of ["accepted", "closed", "retired"] as const)
+  test(
+    "two top-level tabs – a mirrored answer settles while its own tab checks the chat, " + state,
+    async (ctx) => {
+      const first = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      ctx.onTestFinished(() => first.close());
+      await expect.poll(() => first.call("ready")).toBe(true);
+      const peer = await first.sibling();
+      ctx.onTestFinished(() => peer.close());
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      await first.call("ask");
+      await peer.call("ask");
+      expect(await first.call("answer")).toBe("admitted");
+      await expect
+        .poll(() => peer.call("card"))
+        .toMatchObject({ drawn: "awaiting", mirror: true, stored: 1, frames: 0 });
+      await peer.call("holdValidation");
+      await expect.poll(() => peer.call("card")).toMatchObject({ validating: true, masked: true });
+      await first.call("receipt", state === "closed" ? "closed" : "accepted");
+      const drawn = state === "closed" ? "closed" : "answered";
+      await expect.poll(() => first.call("card")).toMatchObject({ drawn, held: 0, stored: 0 });
+      // The peer has the outcome once it no longer tracks the submission.
+      await expect.poll(() => peer.call("card")).toMatchObject({ validating: true, held: 0 });
+      if (state === "retired") {
+        await peer.call("retire");
+        await peer.call("releaseValidation");
+        await expect.poll(() => peer.call("evidence")).toMatchObject({ closed: true });
+        expect(await peer.call("card")).toMatchObject({ validating: false, stored: 0, frames: 0 });
+        expect(await peer.call("evidence")).toMatchObject({ answer: false, marker: false });
+        return;
+      }
+      await peer.call("releaseValidation");
+      const settled = {
+        drawn,
+        state: drawn,
+        heading: drawn === "answered" ? "ANSWERED" : "NOT DELIVERED · QUESTION CLOSED",
+        mirror: true,
+        masked: false,
+        validating: false,
+        held: 0,
+        stored: 0,
+        frames: 0,
+      };
+      await expect.poll(() => peer.call("card")).toEqual(settled);
+      await peer.call("reconnect");
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      await expect.poll(() => peer.call("card")).toMatchObject({ state: drawn, frames: 0 });
+    },
+    watchdogMs(60_000),
+  );
+
 test("a login change during review or final verification cannot carry consent across logins", async (ctx) => {
   const s = await scene(ctx);
   await review();

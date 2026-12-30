@@ -290,6 +290,58 @@ defineScene({
       payload: { kind: "ask_user", answers: { course: marker } },
     });
   },
+  /** Both pages show one question. Only the page that answers it owns it. */
+  ask() {
+    chat.getState().startAssistantMessage(id, "voyage");
+    net.socket()!.deliver({
+      type: "ask_user_request",
+      sessionId: id,
+      requestId: "sail",
+      turnId: "voyage",
+      questions: [
+        {
+          question: "Which harbour first?",
+          header: "Harbour",
+          multiSelect: false,
+          options: [
+            { label: "Ithaca", description: "Home" },
+            { label: "Pylos", description: "Nestor" },
+          ],
+        },
+      ],
+    });
+  },
+  answer: () =>
+    root.connection.answers.submit({
+      sessionId: id,
+      requestId: "sail",
+      turnId: "voyage",
+      payload: { kind: "ask_user", answers: { "Which harbour first?": "Ithaca" } },
+    }),
+  receipt(state: "accepted" | "closed") {
+    net.socket()!.deliver({
+      type: "ask_answer_receipt",
+      requestId: "sail",
+      submissionId: chat.getState().deliveries.sail!.submissionId,
+      state,
+      ...(state === "closed" ? { reason: "ended" } : {}),
+    });
+  },
+  /** The question's card as this page draws it, and what this page holds. */
+  async card() {
+    const el = document.querySelector<HTMLElement>("[data-answer-delivery]");
+    return {
+      drawn: el?.dataset.answerDelivery,
+      heading: el?.querySelector("h4")?.textContent,
+      masked: !!el?.closest("[inert]"),
+      state: chat.getState().deliveries.sail?.state,
+      mirror: chat.getState().deliveries.sail?.mirror,
+      validating: deletions.getState().validating.has(id),
+      held: root.connection.answers.held().length,
+      stored: (await root.answerStorage!.load()).length,
+      frames: net.frames.filter((frame) => /"ask_(answer|user)/.test(String(frame.data))).length,
+    };
+  },
   click(label: string) {
     const button = [...document.querySelectorAll<HTMLElement>('button,[role="button"]')].find(
       (el) =>
