@@ -319,6 +319,70 @@ function cuts(rows: ChatMessage[]): ChatMessage[][][] {
   );
 }
 
+describe("a running answer that the host has in several rows, below a failed one", () => {
+  const TIDE = "And the tide?";
+  const tool = { id: "row", name: "Bash", input: {}, status: "done" };
+  const stored = () => [
+    ...news(),
+    you(ASK),
+    you(TIDE),
+    it("Heave.", {
+      toolCalls: [tool],
+      parts: [
+        { kind: "text", text: "Heave." },
+        { kind: "tool", toolIndex: 0 },
+      ],
+    }),
+    it("Row."),
+    it("Rest."),
+  ];
+  for (let cut = 0; cut < cuts(stored()).length; cut++)
+    test(`is drawn once whichever chunks bring it (${cut})`, () => {
+      replay([news()]);
+      fail();
+      chat().addUserMessage(VOYAGE, TIDE);
+      chat().startAssistantMessage(VOYAGE);
+      chat().appendText(VOYAGE, "Heave.");
+      chat().startToolCall(VOYAGE, "row", "Bash");
+      chat().appendText(VOYAGE, "Row.Rest. ");
+      const above = [...NEWS, ASK, "!", TIDE];
+      let text = "Rest. ";
+      for (let n = 0; n < 2; n++) {
+        cuts(stored())[cut]!.forEach((rows, at) => {
+          if (at) chat().appendMessages(VOYAGE, rows);
+          else chat().setMessages(VOYAGE, rows);
+          // Its words go on between the chunks.
+          chat().appendText(VOYAGE, "Hard. ");
+          text += "Hard. ";
+        });
+        chat().finishHistoryReplay(VOYAGE, true, "tide-turn");
+        apart();
+        expect(drawn()).toEqual([...above, "Heave.", "Row.", text]);
+        const rows = chat().buffers[VOYAGE]!.messages;
+        expect(rows.flatMap(({ toolCalls }) => toolCalls.map(({ id }) => id))).toEqual(["row"]);
+        expect(rows.at(-1)!.isStreaming).toBe(true);
+      }
+    });
+  for (let cut = 0; cut < cuts(stored()).length; cut++)
+    test(`keeps the rest of it with its failure, whichever chunks bring it (${cut})`, () => {
+      replay([news()]);
+      fail();
+      chat().addUserMessage(VOYAGE, TIDE);
+      chat().startAssistantMessage(VOYAGE);
+      chat().appendText(VOYAGE, "Heave.");
+      chat().startToolCall(VOYAGE, "row", "Bash");
+      chat().appendText(VOYAGE, "Row.Rest.");
+      replayDuring("tide-turn", stored());
+      chat().appendText(VOYAGE, " Hard.");
+      chat().failAssistantMessage(VOYAGE, NO_CREW, "tide-turn");
+      for (let n = 0; n < 3; n++) {
+        replay([...cuts(stored())[cut]!, [you("When?"), it("At dawn.")]]);
+        const answer = ["Heave.", "Row.", "Rest.", "Hard.!"];
+        expect(drawn()).toEqual([...NEWS, ASK, "!", TIDE, ...answer, "When?", "At dawn."]);
+      }
+    });
+});
+
 describe("the same words sent more than once, however the replay is cut", () => {
   const LONG = `${ASK} ${"row ".repeat(40)}`;
   const short = (text: string) => `${text.slice(0, 30)}\n…[${text.length - 30} chars elided]`;

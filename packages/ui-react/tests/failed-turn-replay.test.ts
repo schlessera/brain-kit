@@ -3386,14 +3386,14 @@ describe("a failed message when the next one waits for an approval", () => {
       row("assistant", "are", "two"),
     ];
     const above: Shown[] = [...shown(LOG), said(ASK), ["The oars", "failed"], said(ASK)];
-    const stored = [said("The oars"), said("are")];
     page.says("two", "The oars are");
     await returns(page, host, [], "two");
-    expect(words(page)).toEqual([...above, ...stored]);
+    expect(words(page)).toEqual([...above, said("The oars"), said("are")]);
     page.says("two", " out.");
     for (let n = 0; n < 3; n++) {
       await returns(page, host, [], "two");
-      expect(words(page), `running ${n + 1}`).toEqual([...above, ...stored, said(" out.")]);
+      const rows = [said("The oars"), said("are out.")];
+      expect(words(page), `running ${n + 1}`).toEqual([...above, ...rows]);
     }
   });
 
@@ -3690,6 +3690,288 @@ describe("a failed message when the next one waits for an approval", () => {
       respond(await page.reconnect(), [...held, ...last]);
       expect(words(page)).toEqual([...shown(LOG), ...both, ...shown(last)]);
     }
+  });
+
+  // The page draws a running answer as one row, and the host can store each of its steps.
+  describe("over an answer that the host has in several rows", () => {
+    const [ONE, TWO] = ["Keep ", "starboard."];
+    const ran = {
+      "an error": ends["an error"],
+      "a result": ends["a result"],
+      success,
+    };
+    const finish = (end: keyof typeof ran, turnId = "two") =>
+      Socket.last.deliver({ ...ran[end], sessionId: VOYAGE, turnId }, { ...idle, turnId });
+    const answer = (...texts: string[]) => texts.map((text) => row("assistant", text));
+    const mark = (end: keyof typeof ran) => (end === "success" ? undefined : "failed");
+    /** The last of the answer's rows has how it ended, and none is there twice. */
+    const drawnAs = (texts: string[], end: keyof typeof ran): Shown[] =>
+      texts.map((text, i): Shown => [text, i === texts.length - 1 ? mark(end) : undefined]);
+    const FAILED: Shown[] = [said("The sail "), ["is ready.", "failed"]];
+
+    for (const second of [TIDE, ASK])
+      for (const waits of [true, false])
+        for (const named of [true, false])
+          for (const folded of [true, false])
+            for (const incremental of [true, false])
+              for (const end of Object.keys(ran) as (keyof typeof ran)[])
+                test(`draws it once, with its end (${second === ASK ? "same words" : "other words"}, ${waits ? "after a card" : "no card"}, the failed one ${named ? "named" : "not named"}, ${folded ? "one row" : "two rows"}, ${incremental ? "partial" : "whole"}, ${end})`, async () => {
+                  const page = await sending(incremental);
+                  page.send(ASK, "one");
+                  page.starts("one", "one");
+                  page.says("one", "The sail ");
+                  const first = [...LOG, row("user", ASK), ...answer("The sail ")];
+                  await returns(page, first, [], "one");
+                  page.says("one", "is ready.");
+                  Socket.last.deliver(page.error("one", "one"), { ...idle, turnId: "one" });
+                  page.send(second, "second");
+                  page.starts("two", "second");
+                  page.says("two", ONE);
+                  const asked = [
+                    ...first,
+                    row("assistant", "is ready.", named ? "one" : undefined),
+                    row("user", second),
+                  ];
+                  const above = [...shown(LOG), said(ASK), ...FAILED, said(second)];
+                  await returns(page, asked, waits ? [card("row")] : []);
+                  if (waits) {
+                    expect(pending(page)).toEqual([["row", "two"]]);
+                    Socket.last.deliver({ ...expired("row"), outcome: "granted" });
+                  }
+                  expect(pending(page)).toEqual([]);
+                  page.says("two", TWO);
+                  expect(words(page)).toEqual([...above, said(ONE + TWO)]);
+                  const texts = folded ? [ONE + TWO] : [ONE, TWO];
+                  const all = [...asked, ...answer(...texts)];
+                  for (let n = 0; n < 3; n++) {
+                    await returns(page, all, []);
+                    expect(words(page), `running ${n + 1}`).toEqual([...above, ...texts.map(said)]);
+                    expect(messages(page).at(-1)!.isStreaming).toBe(true);
+                  }
+                  finish(end);
+                  const done = [...above, ...drawnAs(texts, end)];
+                  expect(words(page), "ended").toEqual(done);
+                  for (let n = 0; n < 3; n++) {
+                    respond(await page.reconnect(), all);
+                    expect(words(page), `replay ${n + 1}`).toEqual(done);
+                  }
+                });
+
+    /** The page after a failed message, with the next one running on what it has said. */
+    const after = async (incremental: boolean, text: string) => {
+      const page = await sending(incremental);
+      page.turn(ASK, "one", {});
+      page.send(TIDE, "second");
+      page.starts("two", "second");
+      page.says("two", text);
+      const asked = [...LOG, row("user", ASK), row("user", TIDE)];
+      const above = [...shown(LOG), ...lost(ASK), said(TIDE)];
+      return { page, asked, above };
+    };
+    for (const incremental of [true, false])
+      for (const end of Object.keys(ran) as (keyof typeof ran)[]) {
+        const how = `${incremental ? "partial" : "whole"}, ${end}`;
+        test(`goes on with it as the host stores each step (${how})`, async () => {
+          const { page, asked, above } = await after(incremental, "Heave.");
+          const steps = ["Heave.", "Row.", "Rest."];
+          for (let n = 1; n <= steps.length; n++) {
+            if (n > 1) page.says("two", steps[n - 1]!);
+            for (let again = 0; again < 2; again++) {
+              await returns(page, [...asked, ...answer(...steps.slice(0, n))], []);
+              expect(words(page), `${n} steps`).toEqual([...above, ...steps.slice(0, n).map(said)]);
+            }
+          }
+          page.says("two", " Hard.");
+          finish(end);
+          const rows = ["Heave.", "Row.", "Rest. Hard."];
+          expect(words(page)).toEqual([...above, ...drawnAs(rows, end)]);
+          for (let n = 0; n < 3; n++) {
+            respond(await page.reconnect(), [...asked, ...answer(...rows)]);
+            expect(words(page)).toEqual([...above, ...drawnAs(rows, end)]);
+          }
+        });
+
+        test(`sets only what is new below the host's steps (${how})`, async () => {
+          const { page, asked, above } = await after(incremental, "Heave.Row.");
+          page.says("two", " Rest.");
+          const host = [...asked, ...answer("Heave.", "Row.")];
+          for (let n = 0; n < 2; n++) {
+            await returns(page, host, []);
+            expect(words(page)).toEqual([...above, said("Heave."), said("Row. Rest.")]);
+          }
+          page.says("two", " Hard.");
+          finish(end);
+          expect(words(page)).toEqual([...above, ...drawnAs(["Heave.", "Row. Rest. Hard."], end)]);
+          if (end === "success") return;
+          for (let n = 0; n < 3; n++) {
+            respond(await page.reconnect(), host);
+            const rest = drawnAs(["Heave.", "Row.", "Rest. Hard."], end);
+            expect(words(page), `replay ${n + 1}`).toEqual([...above, ...rest]);
+          }
+        });
+
+        test(`keeps the message and words of another turn below what the host has (${how})`, async () => {
+          const { page, asked, above } = await after(incremental, "We anchor.");
+          const host = [...asked, ...answer("Heave.", "Row.")];
+          const rows = [...above, said("Heave."), said("Row."), said(TIDE)];
+          for (let n = 0; n < 2; n++) {
+            await returns(page, host, []);
+            expect(words(page)).toEqual([...rows, said("We anchor.")]);
+          }
+          finish(end);
+          expect(words(page)).toEqual([...rows, ["We anchor.", mark(end)]]);
+        });
+      }
+
+    test("draws an answer once whose start this page missed", async () => {
+      const page = await sending(false);
+      const asked = [...LOG, row("user", ASK)];
+      page.send(ASK, "one");
+      page.starts("one", "one");
+      await returns(page, asked, [], "one");
+      page.says("one", "are out.");
+      Socket.last.deliver(page.error("one", "one"), { ...idle, turnId: "one" });
+      const host = [...asked, ...answer("The oars", "are out.")];
+      for (let n = 0; n < 4; n++) {
+        respond(await page.reconnect(), host);
+        expect(words(page), `replay ${n + 1}`).toEqual([
+          ...shown(asked),
+          said("The oars"),
+          ["are out.", "failed"],
+        ]);
+      }
+    });
+
+    test("keeps the end of a failed answer that nothing shows to be the host's", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "one", { partial: "are out." });
+      const host = [...LOG, row("user", ASK), ...answer("The oars", "are out.")];
+      for (let n = 0; n < 4; n++) {
+        respond(await page.reconnect(), host);
+        expect(words(page), `replay ${n + 1}`).toEqual([...shown(host), ["are out.", "failed"]]);
+      }
+    });
+
+    test("does not draw a message again when the host lacks the answer above it", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "one", { partial: "The oars are out." });
+      const first = [...LOG, row("user", ASK), ...answer("The oars", "are out.")];
+      const drawn: Shown[] = [...shown(first.slice(0, -1)), ["are out.", "failed"]];
+      respond(await page.reconnect(), first);
+      page.turn(ASK, "second", { answer: "Aye." });
+      page.send(ASK, "third");
+      page.starts("three", "third");
+      page.says("three", "Heave.");
+      const asked = [...first, row("user", ASK), row("user", ASK)];
+      for (let n = 0; n < 3; n++) {
+        await returns(page, asked, [], "three");
+        expect(words(page)).toEqual([...drawn, said(ASK), said(ASK), said("Heave.")]);
+      }
+    });
+
+    test("goes on with it below the first steps when an earlier answer starts alike", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "one", {});
+      page.turn(ASK, "two", { answer: "The oars" });
+      page.send(ASK, "third");
+      page.starts("three", "third");
+      page.says("three", "The oars are");
+      const before = [
+        ...LOG,
+        row("user", ASK, "one"),
+        row("user", ASK, "two"),
+        row("assistant", "The oars", "two"),
+        row("user", ASK, "three"),
+        row("assistant", "The oars"),
+      ];
+      const above = [...shown(LOG), ...lost(ASK), said(ASK), said("The oars"), said(ASK)];
+      await returns(page, [...before, row("assistant", "are", "three")], [], "three");
+      expect(words(page)).toEqual([...above, said("The oars"), said("are")]);
+      page.says("three", " out.");
+      for (let n = 0; n < 3; n++) {
+        await returns(page, [...before, row("assistant", "are", "three")], [], "three");
+        expect(words(page)).toEqual([...above, said("The oars"), said("are out.")]);
+      }
+    });
+
+    test("keeps the host's row and all of a failed answer when another in the same words waits", async () => {
+      const page = await sending(false);
+      page.begin(ASK, "one");
+      page.says("one", "The oars");
+      const host = [...LOG, row("user", ASK), ...answer("The oars")];
+      await returns(page, host, [], "one");
+      page.says("one", " are out.");
+      Socket.last.deliver(page.error("one"), { ...idle, turnId: "one" });
+      page.begin(ASK, "second");
+      page.says("two", "Heave.");
+      for (let n = 0; n < 3; n++) {
+        await returns(page, host, []);
+        expect(words(page)).toEqual([
+          ...shown(host),
+          ["The oars are out.", "failed"],
+          said("Heave."),
+        ]);
+      }
+    });
+
+    for (const steps of [["Heave."], ["Heave.", "Row."]])
+      test(`keeps all of a failed answer below ${steps.length} of the host's that can be another's`, async () => {
+        const page = await sending(false);
+        page.begin(ASK, "one");
+        page.says("one", "Heave.Row. Rest.");
+        Socket.last.deliver(page.error("one"), { ...idle, turnId: "one" });
+        const host = [...LOG, row("user", ASK), ...answer(...steps)];
+        for (let n = 0; n < 4; n++) {
+          respond(await page.reconnect(), host);
+          expect(words(page), `replay ${n + 1}`).toEqual([
+            ...shown(host),
+            ["Heave.Row. Rest.", "failed"],
+          ]);
+        }
+      });
+
+    test("keeps the next answer when two in the same words are above it", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "one", { partial: "The oars are out." });
+      const held = [...LOG, row("user", ASK), row("user", ASK), ...answer("The", "oars")];
+      respond(await page.reconnect(), held);
+      const asked = [...held, row("user", ASK)];
+      await returns(page, asked, [], "three");
+      page.says("three", "Heave.");
+      for (let n = 0; n < 3; n++) {
+        await returns(page, asked, [], "three");
+        const drawn = words(page);
+        expect(drawn.filter(([text]) => text === ASK)).toHaveLength(3);
+        expect(drawn).toContainEqual(["The oars are out.", "failed"]);
+        expect(drawn.slice(-2)).toEqual([said(ASK), said("Heave.")]);
+      }
+    });
+
+    // Another message in the same words failed too, and the host has one of them.
+    for (const receipt of [true, false])
+      test(`keeps the host's row and all of a longer failed answer when two asked the same (${receipt ? "a receipt" : "no receipt"})`, async () => {
+        const page = await sending(false);
+        if (receipt) page.turn(ASK, "one", { partial: "We row." });
+        else {
+          page.begin(ASK, "one");
+          page.says("one", "We row.");
+          Socket.last.deliver(page.error("one"), { ...idle, turnId: "one" });
+        }
+        page.begin(ASK, "second");
+        const asked = [...LOG, row("user", ASK)];
+        await returns(page, asked, []);
+        page.says("two", "The oars are out.");
+        finish("an error");
+        const host = [...asked, ...answer("The oars")];
+        for (let n = 0; n < 4; n++) {
+          respond(await page.reconnect(), host);
+          const drawn = words(page).slice(LOG.length);
+          const at = drawn.findIndex(([text]) => text === "The oars");
+          expect(drawn[at], `replay ${n + 1}`).toEqual(said("The oars"));
+          expect(drawn).toContainEqual(["We row.", "failed"]);
+          expect(drawn.slice(at + 1)).toContainEqual(["The oars are out.", "failed"]);
+        }
+      });
   });
 
   // An approval says no more about the messages than the status that follows it.
