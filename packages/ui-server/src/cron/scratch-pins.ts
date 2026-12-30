@@ -27,6 +27,9 @@ const BLOCK_NAMES = new Set([
   // Transcripts from before the server was renamed.
   visibleToolName(SHOW_BLOCK_TOOL_NAME, "mcp__brain_ui__"),
 ]);
+/** One session's pins from several readings: a link any of them found stays. */
+const union = (...lists: (readonly string[] | undefined)[]): string[] =>
+  [...new Set(lists.flatMap((list) => list ?? []))].sort();
 const PIN_FILE = ".brain/scratch-pins/pins.json";
 type Snapshot = { version: 1; ready: boolean; sessions: Record<string, string[]> };
 
@@ -256,9 +259,7 @@ function openScratchPins(root: string, registry: BackendRegistry) {
     close,
     record(sessionId: string, backendId: string, messages: SessionHistoryMessage[]): void {
       const key = JSON.stringify([backendId, sessionId]);
-      const paths = [
-        ...new Set([...(state.sessions[key] ?? []), ...scratchLinks(messages)]),
-      ].sort();
+      const paths = union(state.sessions[key], scratchLinks(messages));
       state.sessions[key] = paths;
       if (recordedDuringScan) recordedDuringScan[key] = paths;
       publish();
@@ -291,9 +292,7 @@ function openScratchPins(root: string, registry: BackendRegistry) {
               );
               signal.throwIfAborted();
               const key = JSON.stringify([backend.id, session.id]);
-              next[key] = [
-                ...new Set([...(previous[key] ?? []), ...scratchLinks(messages)]),
-              ].sort();
+              next[key] = union(previous[key], scratchLinks(messages));
             }
             // First-party listings can degrade to a partial or empty array.
             // Confirm missing sessions through history before releasing pins;
@@ -326,12 +325,16 @@ function openScratchPins(root: string, registry: BackendRegistry) {
               );
               signal.throwIfAborted();
               if (messages.length === 0) delete next[key];
-              else next[key] = [...new Set([...paths, ...scratchLinks(messages)])].sort();
+              else next[key] = union(paths, scratchLinks(messages));
             }
           }
           signal.throwIfAborted();
+          // A turn that ended during the scan adds its links; the scan may have
+          // read others of that session after or before it.
+          for (const [key, paths] of Object.entries(recordedDuringScan!))
+            next[key] = union(next[key], paths);
           // Only complete enumeration releases deleted/out-of-retention sessions.
-          state = { version: 1, ready: true, sessions: { ...next, ...recordedDuringScan } };
+          state = { version: 1, ready: true, sessions: next };
           publish();
         } catch (error) {
           state.ready = false;
