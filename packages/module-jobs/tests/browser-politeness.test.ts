@@ -1,3 +1,4 @@
+import { CHROME_PATHS } from "../../../tests/helpers/chrome-path";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { tempDirs } from "../../../tests/helpers/temp";
 import { existsSync, readFileSync } from "node:fs";
@@ -11,14 +12,7 @@ import { runScrape } from "../src/scrape.js";
 
 const tempDir = tempDirs();
 
-const executablePath =
-  process.env.PUPPETEER_EXECUTABLE_PATH ??
-  [
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].find(existsSync);
+const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH ?? CHROME_PATHS.find(existsSync);
 if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("Jobs browser politeness requires real Chrome");
 if (!executablePath) console.warn("Skipping jobs browser politeness: no Chrome installed");
