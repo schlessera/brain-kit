@@ -1,18 +1,10 @@
 import { expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { chromium } from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import { expectRejectedValue } from "./fixtures/expect-rejected-value.js";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Browser rejection runtime proof requires real Chrome");
+const executablePath = chromePath("browser-rejection-runtime.test.ts");
 
 // Test-only view of pinned Playwright's collocated protocol boundary. Observe
 // actual messages; never manufacture, delay or replace a protocol delivery.
