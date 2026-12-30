@@ -201,6 +201,7 @@ export "./internal" (./src/internal.ts)
   type InferenceRelay
   type InferenceRelayEvent
   type InferenceRelayForwarding
+  type InferenceRelayResultHold
   type InferenceTimingMark
   type LaunchedWorker
   MAINTENANCE_HOME
@@ -733,12 +734,6 @@ signatures (every public export and the types it is made of)
         publicHeader?(name: string, value: string): boolean;
         egress?: {
             inference(method: string, target: URL, signal: AbortSignal): InferenceRelayOperation;
-            resultHold?: {
-                paused(): Promise<void> | undefined;
-                dispatching(): Promise<void> | undefined;
-                answering(): void;
-                recorded?(): Promise<void>;
-            };
         } & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
         observe?(event: InferenceRelayEvent): void;
         forwarding?(sent: InferenceRelayForwarding): void;

@@ -100,6 +100,22 @@ export async function deferredHoldFixture(
   let refusing = false,
     losing = false;
   const credentials: number[] = [];
+  // As the turn's own proxy carries it: the hold is not part of the public egress type.
+  const egress = {
+    ...proxy,
+    resultHold: f.journal.resultHold("voyage"),
+    inference(...input: Parameters<typeof proxy.inference>) {
+      const operation = proxy.inference(...input);
+      if (!refusing) return operation;
+      return {
+        ...operation,
+        async admit() {
+          operation.finish("denied", "call_not_admitted");
+          return false;
+        },
+      };
+    },
+  };
   const relay = startInferenceRelay({
     upstream: upstream.url.origin,
     routes: ["/v1/messages"],
@@ -108,21 +124,7 @@ export async function deferredHoldFixture(
       if (losing) throw new Error("no credential");
       return {};
     },
-    egress: {
-      ...proxy,
-      resultHold: f.journal.resultHold("voyage"),
-      inference(...input: Parameters<typeof proxy.inference>) {
-        const operation = proxy.inference(...input);
-        if (!refusing) return operation;
-        return {
-          ...operation,
-          async admit() {
-            operation.finish("denied", "call_not_admitted");
-            return false;
-          },
-        };
-      },
-    },
+    egress,
   });
   const revokeSocket = registerFixtureSocket(relay.socketPath);
   const child = Bun.spawn([process.execPath, "-e", CLIENT, relay.socketPath], {

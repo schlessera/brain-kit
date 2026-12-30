@@ -377,6 +377,30 @@ export async function recordingSettled(
   }
 }
 
+/**
+ * When a request may leave after a tool result whose observation is still to
+ * come (#4292). The hosting server puts it on the turn's `egress` as
+ * `resultHold`, which a backend passes on whole. First-party wiring, so it is
+ * not part of the public `egress` type. Absent: at once, as for a turn nothing
+ * observes.
+ */
+export interface InferenceRelayResultHold {
+  /** Settles once the turn is no longer paused; undefined when it is not. */
+  paused(): Promise<void> | undefined;
+  /**
+   * Asked in the same tick as the send. A promise: nothing may leave; ask
+   * again once it settled, and never send if it rejected.
+   */
+  dispatching(): Promise<void> | undefined;
+  /** The worker is about to be answered without a send. */
+  answering(): void;
+  /**
+   * Settles once what the turn's requests recorded has committed or
+   * failed. A request refused after it waited here is answered only then.
+   */
+  recorded?(): Promise<void>;
+}
+
 export interface InferenceRelayOptions {
   /** Server-selected upstream base, e.g. `https://api.anthropic.com`. */
   upstream: string;
@@ -395,26 +419,6 @@ export interface InferenceRelayOptions {
   /** Concrete turn proxy: share its destination admission, application-byte ceiling and audit. */
   egress?: {
     inference(method: string, target: URL, signal: AbortSignal): InferenceRelayOperation;
-    /**
-     * When a request may leave after a tool result whose observation is still
-     * to come (#4292). Absent: at once, as for a turn nothing observes.
-     */
-    resultHold?: {
-      /** Settles once the turn is no longer paused; undefined when it is not. */
-      paused(): Promise<void> | undefined;
-      /**
-       * Asked in the same tick as the send. A promise: nothing may leave; ask
-       * again once it settled, and never send if it rejected.
-       */
-      dispatching(): Promise<void> | undefined;
-      /** The worker is about to be answered without a send. */
-      answering(): void;
-      /**
-       * Settles once what the turn's requests recorded has committed or
-       * failed. A request refused after it waited here is answered only then.
-       */
-      recorded?(): Promise<void>;
-    };
   } & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
   /** Called for every request, forwarded or refused. Values are never logged. */
   observe?(event: InferenceRelayEvent): void;
@@ -494,6 +498,8 @@ export interface InferenceRelay {
 }
 
 export function startInferenceRelay(options: InferenceRelayOptions): InferenceRelay {
+  const resultHold = (options.egress as { resultHold?: InferenceRelayResultHold } | undefined)
+    ?.resultHold;
   const upstream = new URL(options.upstream);
   if (upstream.protocol !== "https:" && upstream.protocol !== "http:") {
     throw new Error("The inference upstream must be an http(s) URL");
@@ -586,7 +592,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
           });
         } finally {
           // Every answer leaves here, a thrown one's 500 too. After a send this finds nothing left to take.
-          options.egress?.resultHold?.answering();
+          resultHold?.answering();
           if (!streaming) slot?.leave();
         }
       },
@@ -681,7 +687,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     const unpermitted = async () => {
       const cause = captureEgressFailure(signal, operation);
       operation?.finish(cause.outcome, "client_disconnected");
-      const recorded = options.egress?.resultHold?.recorded;
+      const recorded = resultHold?.recorded;
       const settled = await recordingSettled(
         recorded && { pendingRecording: () => [recorded()] },
         request.signal,
@@ -791,7 +797,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       : "";
     let credentials: Readonly<Record<string, string>>;
     // An owner may take long to answer a cap: the credential is resolved after that.
-    for (let paused; (paused = options.egress?.resultHold?.paused());)
+    for (let paused; (paused = resultHold?.paused());)
       if (!(await permitted(paused))) return unpermitted();
     if (signal.aborted) {
       const cause = captureEgressFailure(signal, operation);
@@ -841,7 +847,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         return chargeDenied(operation?.failure() ?? { ok: false, reason: "unavailable" });
       // The worker is stopped here, with its whole request read, and nothing is
       // awaited from here to the send below (#4292). A wait admits again.
-      const wait = options.egress?.resultHold?.dispatching();
+      const wait = resultHold?.dispatching();
       if (!wait) break;
       if (!(await permitted(wait))) return unpermitted();
     }

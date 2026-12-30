@@ -20,6 +20,7 @@ import {
   validatedEgressProvenance,
   EgressAdmissionRefused,
   type EgressRecord,
+  type InferenceRelayResultHold,
 } from "@schlessera/brain-host-runtime/internal";
 import {
   requestToolPermission,
@@ -1724,7 +1725,12 @@ export async function prepareTurnEgress(options: {
   return {
     ...proxy,
     ...(options.resultHold
-      ? { resultHold: { ...options.resultHold, recorded: settleRecords } }
+      ? {
+          resultHold: {
+            ...options.resultHold,
+            recorded: settleRecords,
+          } satisfies InferenceRelayResultHold,
+        }
       : {}),
     stop() {
       releaseTrust?.();

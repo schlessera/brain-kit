@@ -84,6 +84,7 @@ export type {
   InferenceRelay,
   InferenceRelayEvent,
   InferenceRelayForwarding,
+  InferenceRelayResultHold,
   InferenceRefusalClaim,
 } from "./server/inference-relay.js";
 export {
