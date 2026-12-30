@@ -477,12 +477,236 @@ test("a style the renderer applies, or that changes nothing, is drawn", async ()
   ).toEqual(GREEN);
 });
 
+// Each value is fine on another element, or by itself: what counts is where it lands (#3986).
+test("a value both read alike gives no preview where the renderer draws it in another way", async () => {
+  const marker =
+    '<marker id="m" markerWidth="4" markerHeight="4"><path d="M0 0H4V4z" fill="#0a0"/></marker>';
+  const line = '<path d="M32 16H64" stroke="#0a0" marker-end="url(#m)"/>';
+  const filtered = (primitives: string, region = "") =>
+    `<filter id="f" ${region}>${primitives}</filter>${right('fill="#0a0" filter="url(#f)"')}`;
+  const gradient = (stops: string, attributes = "") =>
+    `<linearGradient id="g" ${attributes}>${stops}</linearGradient>`;
+  const stops = '<stop stop-color="#0a0"/><stop offset="1" stop-color="#0a0"/>';
+  const pattern =
+    '<pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 0H4V4H0z" fill="#0a0"/></pattern>';
+  const lost: Record<string, string[]> = {
+    // The renderer takes the colour where the paint is given, a browser where it is used.
+    LANDS_CURRENT_COLOUR: [
+      `<g fill="currentColor" color="#a00">${right('color="#0a0"')}</g>`,
+      `<g style="stroke:currentColor">${right('style="color:#0a0"')}</g>`,
+      `<style>g{fill:currentColor}rect{color:#0a0}</style><g>${right("")}</g>`,
+      `<g fill="currentColor"><g color="#0a0">${right("")}</g></g>`,
+      `<defs><g id="a">${right('color="#0a0"')}</g></defs><use href="#a" fill="currentColor"/>`,
+      `<g fill="currentColor"><g fill="inherit">${right('color="#0a0"')}</g></g>`,
+      `<g color="#0a0">${right('fill="currentColor" color="currentColor"')}</g>`,
+    ],
+    LANDS_BLANK: [
+      `<style>[fill]{stroke:#0a0}</style>${right('fill=""')}`,
+      `${green}<ellipse cx="9" cy="9" rx="9" ry=""/>`,
+      `<filter id="f"><feFlood x=""/></filter>${green}`,
+    ],
+    LANDS_FILTER: [
+      '<feComposite operator="lighter" in2="SourceGraphic"/>',
+      '<feOffset dx="9" width="9" result="a"/><feTile/>',
+      '<feTurbulence baseFrequency=".1"/>',
+      "<feDiffuseLighting><feDistantLight/></feDiffuseLighting>",
+      "<feSpecularLighting><fePointLight/></feSpecularLighting>",
+      '<feDisplacementMap in2="SourceGraphic" scale="9"/>',
+      '<feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1"/>',
+      "<feImage/>",
+      "<feSail/>",
+      '<feOffset in="BackgroundImage"/>',
+      '<feMerge><feMergeNode in="FillPaint"/></feMerge>',
+      '<feGaussianBlur stdDeviation="2 x"/>',
+      '<feMorphology operator="dilate" radius="0"/>',
+      '<feMorphology operator="dilate" radius="-1"/>',
+    ].map((primitive) => filtered(primitive)),
+    LANDS_FILTER_TURNED: [
+      'transform="rotate(30 48 16)"',
+      'transform="translate(1) skewX(9)"',
+      'transform="matrix(1 0 .1 1 0 0)"',
+      'transform="translate(96) scale(-1 1)"',
+      'style="transform:matrix(1,.1,0,1,0,0)"',
+    ].flatMap((turned) => [
+      `<g ${turned}>${filtered('<feDropShadow dx="9"/>')}</g>`,
+      `<defs><g id="a">${filtered('<feDropShadow dx="9"/>')}</g></defs><g ${turned}><use href="#a"/></g>`,
+      `<g ${turned}>${filtered('<feGaussianBlur stdDeviation="2 0"/>')}</g>`,
+      `<g ${turned}>${filtered('<feColorMatrix width="9"/>')}</g>`,
+      `<rect x="32" width="32" height="32" fill="#0a0" filter="drop-shadow(9px 0 0 black)" ${turned}/>`,
+    ]),
+    LANDS_FILTER_REGION: [
+      'x=".5"',
+      'x="0" width="50%"',
+      'y="10%"',
+      'y="0" height=".9"',
+      'width="0"',
+    ].map((region) => filtered('<feOffset dx="1"/>', region)),
+    LANDS_MARKER: [
+      right('fill="#0a0" marker-start="url(#m)"'),
+      right('fill="#0a0" style="marker-end:url(#m)"'),
+      `<style>rect{marker-mid:url(#m)}</style>${green}`,
+      `<style>*{marker-start:url(#m)}</style>${green}`,
+      `<g marker-end="url(#m)">${green}</g>`,
+      `<g style="marker-start:url(#m)"><g><circle cx="48" cy="16" r="9"/></g></g>`,
+      `<defs><g id="a">${green}</g></defs><use href="#a" marker-start="url(#m)"/>`,
+      '<polygon points="32,0 64,0 64,32" marker-start="url(#m)"/>',
+      '<path d="M32 0H64V32z" marker-start="url(#m)"/>',
+      '<path d="M32 0A9 9 0 0 0 64 32" marker-mid="url(#m)"/>',
+      `<marker id="n"><path d="M0 0H4" marker-end="url(#m)"/></marker>${line}`,
+    ].map((body) => marker + body),
+    LANDS_GRADIENT: [
+      gradient("") + right('fill="url(#g) #0a0"'),
+      gradient('<stop stop-color="#0a0"/>') +
+        '<path d="M32 16H64" stroke-width="32" stroke="url(#g)"/>',
+      `${gradient('<stop stop-color="#0a0"/>')}<g stroke="url(#g)"><path d="M32 16H64"/></g>`,
+      gradient(stops, 'gradientTransform="scale(0)"') + right('fill="url(#g)"'),
+    ],
+    LANDS_SELECTOR: [
+      `<style>.b .a{fill:#0a0}</style><defs><g class="b">${right('id="a" class="a"')}</g></defs><use href="#a"/>`,
+      `<style>g>rect{fill:#0a0}</style><g>${right('id="a"')}</g><use href="#a" x="1"/>`,
+      `<style>rect:first-child{fill:#0a0}</style><g>${right('id="a"')}</g><use href="#a" x="1"/>`,
+    ],
+    LANDS_BOX: [
+      `<svg x="32" width="32" height="32" viewBox="0 0 0 32">${green}</svg>`,
+      `<svg x="32" width="32" height="32" viewBox="0 0 32 -32">${green}</svg>`,
+      `<symbol id="a" viewBox="0 0 0 0"><rect width="9" height="9"/></symbol><use href="#a"/>`,
+      `<svg width="0" height="32">${green}</svg>`,
+      `<symbol id="a"><rect width="50%" height="32"/></symbol><use href="#a" width="9" height="9"/>`,
+      `<symbol id="a">${green}</symbol><clipPath id="c"><path d="M0 0H64V32"/></clipPath><use href="#a" clip-path="url(#c)"/>`,
+    ],
+    LANDS_NUMBER: [
+      right('fill="#0a0" stroke="#0a0" stroke-width="-4"'),
+      right('fill="#0a0" style="stroke:#0a0;stroke-width:-4px"'),
+      '<text y="20" font-size="-9">Argo</text>',
+      '<text y="20" style="font-size:20">Argo</text>',
+      '<polygon points="32,0 64,0 64,32 x"/>',
+      '<polygon points="32,0 64,0 64,3.2.e1"/>',
+      '<path d="M32 0H6.e1V32z"/>',
+      '<rect x="32" width="3.e1" height="32"/>',
+      right('fill="#0a0" transform="translate(1,1) sail(3)"'),
+      right('fill="#0a0" transform="rotate(45deg)"'),
+      right('fill="#0a0" transform="scale(1,1,1)"'),
+    ],
+    LANDS_TEXT: [
+      `${pattern}<text y="20" fill="url(#p)">Argo</text>`,
+      `${pattern}<g fill="url(#p)"><text y="20">Argo</text></g>`,
+      '<g text-anchor="middle"><text x="40" y="20" textLength="60">Argo</text></g>',
+      '<text id="a" y="20">Argo</text><text y="9"><tref href="#a"/></text>',
+    ],
+    LANDS_STYLE: [
+      `<clipPath id="c"><g>${green}</g></clipPath><linearGradient id="g" opacity=".5">${stops}</linearGradient>${green}`,
+      `<pattern id="p" width="4" height="4" display="none"/>${green}`,
+      `<style>stop{filter:url(#f)}</style><filter id="f"><feFlood/></filter>${gradient(stops)}${green}`,
+      `<clipPath id="c" clipPathUnits="objectBoundingBox"><path d="M0 0H1V1"/></clipPath><g clip-path="url(#c)">${green}</g>`,
+    ],
+  };
+  for (const [name, bodies] of Object.entries(lost))
+    for (const body of bodies) expect(await partAt(body), `${name} ${body}`).toBe(LOST);
+  const shares = '<rect width="100%" height="100%" fill="#0a0"/><path d="M300 0V150"/>';
+  for (const size of ["", 'width="100%" height="100%"', 'width="300"'])
+    expect(await partAt(shares, size), `LANDS_NO_SIZE ${size}`).toBe(LOST);
+  expect(await partAt(green, ""), "LANDS_NO_SIZE_NEEDED").not.toBe(LOST);
+  // The same through the production child, one of each reported kind.
+  for (const [body, name] of [
+    [lost.LANDS_CURRENT_COLOUR![0]!, "CURRENT_COLOUR"],
+    [filtered('<feComposite operator="lighter" in2="SourceGraphic"/>'), "FILTER"],
+    [marker + right('fill="#0a0" marker-start="url(#m)"'), "MARKER"],
+  ])
+    expect(await refusal(svg(beside + body)), `LANDS_CHILD_${name}`).toBe(LOST);
+});
+
+test("the same values are drawn where the renderer follows a browser", async () => {
+  const at = (body: string, attributes?: string) => partAt(body, attributes);
+  for (const body of [
+    // A blank attribute is as good as none: what the parent says holds.
+    `<g fill="#0a0">${right('fill=""')}</g>`,
+    `<g fill="#0a0">${right('fill=" " stroke="" transform="" opacity="" filter=""')}</g>`,
+    `<g style="fill:#0a0">${right("fill='' class=\"\"")}</g>`,
+    `<style>rect.sail{fill:#0a0}</style>${right('class="sail" fill=""')}`,
+    `<g color="#0a0">${right('fill="currentColor"')}</g>`,
+    `<g fill="currentColor" color="#0a0">${right("")}</g>`,
+    `<g fill="currentColor">${right('fill="#0a0" color="#a00"')}</g>`,
+    `<g fill="currentColor" style="fill:#0a0">${right('color="#a00"')}</g>`,
+    `<style>.b .a{fill:#0a0}</style><g class="b">${right('class="a"')}</g>`,
+    `<style>.a{fill:#0a0}</style><defs><g>${right('id="a" class="a"')}</g></defs><use href="#a"/>`,
+    `<linearGradient id="g"><stop stop-color="#0a0"/></linearGradient>${right('fill="url(#g)"')}`,
+    `<linearGradient id="g"/>${green}${right('fill="url(#g)"')}`,
+    `<svg x="32" width="32" height="32" viewBox="0 0 9 9"><rect width="9" height="9" fill="#0a0"/></svg>`,
+    `<symbol id="a" viewBox="0 0 9 9"><rect width="9" height="9" fill="#0a0"/></symbol><use href="#a" x="32" width="32" height="32"/>`,
+    '<polygon points="32,0 64,0 64,32 32,32" fill="#0a0"/>',
+    '<path d="M32-0H6.4e1V32H32z" fill="#0a0"/>',
+    right('fill="#0a0" transform="translate(1 1),scale(1)"'),
+    right('fill="#0a0" stroke="#0a0" stroke-width="0"'),
+  ])
+    expect(await at(body), `LANDS_KEPT ${body}`).toEqual(GREEN);
+  for (const primitives of [
+    '<feGaussianBlur stdDeviation="1"/>',
+    '<feGaussianBlur in="SourceAlpha" stdDeviation="1"/><feOffset dy="1" result="a"/><feMerge><feMergeNode in="a"/><feMergeNode in="SourceGraphic"/></feMerge>',
+    '<feDropShadow dx="1" dy="1" stdDeviation="1"/>',
+    '<feFlood flood-color="#0a0"/><feComposite operator="in" in2="SourceGraphic"/>',
+    '<feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>',
+    '<feBlend in2="SourceGraphic"/>',
+    '<feMorphology operator="dilate" radius="1"/>',
+  ])
+    for (const region of ["", 'x="-50%" y="-50%" width="200%" height="200%"'])
+      expect(
+        await at(
+          `<filter id="f" color-interpolation-filters="sRGB" ${region}>${primitives}</filter>${right('fill="#0a0" filter="url(#f)"')}`,
+        ),
+        `LANDS_FILTER_KEPT ${primitives} ${region}`,
+      ).toEqual(GREEN);
+  for (const upright of ["translate(1) scale(1 .9)", "rotate(0)", "matrix(1 0 0 1 0 0)"])
+    expect(
+      await at(
+        `<g transform="${upright}">${right('fill="#0a0" style="filter:drop-shadow(1px 0 0 black)"')}</g><g transform="rotate(9)"/>`,
+      ),
+      `LANDS_UPRIGHT_KEPT ${upright}`,
+    ).toEqual(GREEN);
+  for (const how of ['filter="url(#f)"', 'style="filter:blur(1px)"'])
+    expect(
+      await at(
+        `<filter id="f"><feGaussianBlur stdDeviation="1"/></filter><g transform="rotate(5 48 16)">${right(`fill="#0a0" ${how}`)}</g>`,
+      ),
+      `LANDS_TURNED_BLUR_KEPT ${how}`,
+    ).toEqual(GREEN);
+  // The marker covers the point the test looks at, and the line does not.
+  const marker =
+    '<marker id="m" markerWidth="32" markerHeight="32" refX="16" refY="16" markerUnits="userSpaceOnUse"><rect width="32" height="32" fill="#0a0" marker-end="none"/></marker>';
+  for (const body of [
+    '<path d="M32 30L48 16" marker-end="url(#m)"/>',
+    '<g marker-end="url(#m)"><path d="M32 30L48 16"/></g>',
+    '<style>.a{marker-end:url(#m)}</style><path class="a" d="M32 30L48 16"/>',
+    '<style>path{marker-end:url(#m)}</style><path d="M32 30L48 16"/>',
+    '<line x1="32" y1="30" x2="48" y2="16" marker-end="url(#m)"/>',
+    '<g marker-end="url(#m)"><path d="M32 30L48 16"/><rect width="1" height="1" marker-end="none"/></g>',
+  ])
+    expect(await at(marker + body), `LANDS_MARKER_KEPT ${body}`).toEqual(GREEN);
+  // What is behind a picture is no part of it: on its own the green keeps its colour.
+  expect(
+    await at(right('fill="#0a0" style="mix-blend-mode:difference"')),
+    "LANDS_BLEND_ON_NOTHING",
+  ).toEqual(GREEN);
+  expect(
+    await at(right('fill="#fff"') + right('fill="#f5f" style="mix-blend-mode:difference"')),
+    "LANDS_BLEND_ON_PART",
+  ).toEqual(GREEN);
+});
+
+test("looking for where rules land is bounded", async () => {
+  const rules = Array.from({ length: 2_100 }, (_, n) => `g .a${n},*{fill:#0a0}`).join("");
+  const crowd = svg(`<style>${rules}</style>${"<g/>".repeat(1_000)}${green}`);
+  expect(await refusal(crowd), "LANDS_BOUND").toBe("too_large");
+  // Deep, with a style that each level passes on and a copy of every level.
+  const deep = `${Array.from({ length: 200 }, (_, n) => `<g id="d${n}" marker-end="none" fill="#0a0">`).join("")}${green}${"</g>".repeat(200)}`;
+  expect(await refusal(svg(deep)), "LANDS_DEEP").toBe("image");
+});
+
 test("an SVG that is broken, empty, unfaithful or past a bound is refused with its reason", async () => {
   const cases: [string, Uint8Array, SvgRasterRefusal][] = [
     ["unclosed", svg("<g>"), "malformed"],
     ["not UTF-8", Uint8Array.from([...svg("<g/>"), 0xff]), "malformed"],
     ["another root", new TextEncoder().encode("<html/>"), "malformed"],
-    ["no size", svg("<rect/>", 'width="0" height="0"'), "malformed"],
+    ["no size", svg("<rect/>", 'width="0" height="0"'), "unsupported_content"],
     ["nothing drawn", svg("<g/>"), "empty"],
     ["nothing visible", svg('<rect width="9" height="9" opacity="0"/>'), "empty"],
     ["drawn outside", svg('<rect x="900" width="9" height="9"/>'), "empty"],
@@ -507,7 +731,7 @@ test("an SVG that is broken, empty, unfaithful or past a bound is refused with i
 
 test("a drawing past its time, processor or memory bound is stopped, and the next one is drawn", async () => {
   const slow = svg(
-    `<filter id="f"><feTurbulence numOctaves="9" baseFrequency=".9"/></filter>${'<rect width="100%" height="100%" filter="url(#f)"/>'.repeat(40)}`,
+    `<filter id="f"><feMorphology operator="dilate" radius="60"/></filter>${'<rect width="100%" height="100%" filter="url(#f)"/>'.repeat(40)}`,
     'width="1568" height="1568"',
   );
   const quick = svg('<rect width="64" height="32"/>');

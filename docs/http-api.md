@@ -1582,6 +1582,28 @@ an original that is not an SVG.
   `scale()` and `matrix()`, and CSS shapes, masks and sizes; and any property or
   value the host does not know. The list is an allowlist, in
   `packages/ui-server/src/attachments/svg-fidelity.ts`.
+- What counts is where a style lands: by an attribute, by a rule, from a parent
+  or through a `use` (`cascade`,
+  `packages/ui-server/src/attachments/svg-cascade.ts`). Refused are
+  `currentColor` that an element with another `color` inherits; a marker on a
+  basic shape or a closed line, and a middle one on an arc; a pattern on text; a
+  rule that depends on where an element stands, when a `use` copies the element;
+  and a clip, mask or filter on a `use` of an `svg` or a `symbol`.
+- Of the filter primitives, tiles, noise, light, displacement, convolution and
+  pictures are refused, and so are `operator="lighter"`, a region smaller than
+  the box it filters, and a shadow or another filter with a direction on what is turned, slanted or
+  mirrored.
+- A blank style attribute such as `fill=""` is the same as none. A blank
+  measure, a size or a `viewBox` of zero, a negative stroke, and a number, a
+  list of points or a transform in a wrong form are refused.
+- Working out where styles land stops after 2,000,000 steps, which refuses the
+  drawing as too large.
+- Known small differences: text can look slightly bolder or lighter, and the
+  edges of small pattern tiles sharper. Where a filter's region ends, the edge
+  can be sharper or softer, if the region is given in the drawing's own units,
+  if the stroke is wider than a tenth of its shape, or if the element is turned.
+  A drawing that says no size is shown whole instead of in a browser's 300 by
+  150 window.
 - What changes nothing in a still picture on a light screen is let through: dark
   and print rules, `:hover`, `cursor`, and which font is chosen. Bold and italic
   text is set in the bundled upright face.

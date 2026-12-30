@@ -2,10 +2,14 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { Font } from "fontkit";
 import type { SaxesTagNS } from "saxes";
+import { cascade, type StyledElement } from "./svg-cascade.js";
 import {
+  isBlankNone,
+  isDrawn,
   newFidelity,
   readAttribute,
   readSheet,
+  turns,
   type Fidelity,
   type LocalReference,
 } from "./svg-fidelity.js";
@@ -139,8 +143,11 @@ const edited = (svg: string, edits: Edit[]) => {
 interface Open {
   local: string;
   uri: string;
-  /** Of a `switch`: its opening tag, and the child a browser shows. */
+  /** Its opening tag and, of a `switch`, the child a browser shows. */
   tag: { from: number; to: number };
+  /** Its place among the elements, and its name. */
+  at: number;
+  id?: string;
   shows?: string;
 }
 
@@ -165,14 +172,56 @@ function conditionsHold({ attributes, local }: SaxesTagNS): boolean {
 }
 
 /** Whether every name leads to the one element the renderer would take too. */
-function resolves(references: LocalReference[], ids: Map<string, string | null>): boolean {
-  return references.every(({ id, of }) => {
+function resolves(
+  references: LocalReference[],
+  ids: Map<string, string | null>,
+  stops: Map<string, number>,
+): boolean {
+  return references.every(({ id, of, fallback }) => {
     const element = ids.get(id);
+    // A gradient without a stop is no paint: a browser takes the colour beside it.
+    if (fallback && stops.get(id) === 0) return false;
     // Twice: a browser takes the first, the renderer the last.
     if (element === null) return false;
     // Without the filter the renderer leaves the whole element out. Any other missing part is nothing to both.
     if (element === undefined) return !of.includes("filter");
     return of.length === 0 || of.includes(element);
+  });
+}
+
+/** The attributes of an opening tag, each with the space before it. The parser has read the tag already. */
+function* attributesOf(svg: string, { from, to }: { from: number; to: number }) {
+  const tag = svg.slice(from, to);
+  const attribute = /\s+([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/gy;
+  attribute.lastIndex = /^<[^\s/>]+/.exec(tag)![0].length;
+  for (const { 0: text, 1: name, index } of tag.matchAll(attribute))
+    yield { name: name!, from: from + index, to: from + index + text.length };
+}
+/** A blank one of these is not the same as none. */
+const NOT_BLANK = new Set(
+  "class id lang media requiredExtensions style systemLanguage type".split(" "),
+);
+/** A filter with one of these shows which way it is turned. */
+const DIRECTED = /^fe(?:DropShadow|Flood|Morphology|Offset)$/;
+/** What a share of a window can be given for. */
+const MEASURED = "x y width height cx cy r rx ry x1 y1 x2 y2 stroke-width".split(" ");
+/** They have no place in the drawing of their own: a condition that does not hold takes them away for the renderer. */
+const NAMED_ONLY =
+  /^(?:clipPath|cursor|filter|linearGradient|marker|mask|pattern|radialGradient|symbol)$/;
+
+/** Whether a filter shows less than the box of what it is on: the renderer cuts that before the filter, a browser after. */
+function crops(has: (name: string) => string | undefined): boolean {
+  if (has("filterUnits") === "userSpaceOnUse") return false;
+  const share = (name: string, absent: number) => {
+    const value = has(name);
+    return value === undefined ? absent : parseFloat(value) / (value.includes("%") ? 100 : 1);
+  };
+  return [
+    ["x", "width"],
+    ["y", "height"],
+  ].some(([start, size]) => {
+    const from = share(start!, -0.1);
+    return from > 0 || from + share(size!, 1.2) < 1;
   });
 }
 
@@ -193,6 +242,14 @@ async function check(svg: string): Promise<Checked> {
   const switches: Edit[] = [];
   /** The element of each name, or null for a name used twice. */
   const ids = new Map<string, string | null>();
+  const elementsOf: StyledElement[] = [];
+  /** The stops of each gradient. */
+  const stops = new Map<string, number>();
+  const boxed = new Set<string>();
+  const patterns = new Set<string>();
+  const directed = new Set<string>();
+  /** The document says how large it is. Otherwise the renderer measures shares by a window of its own. */
+  let sized = true;
   let unusual = false;
   const inside = (css: string) => {
     if (checkCss(css)) unusual = true;
@@ -230,6 +287,14 @@ async function check(svg: string): Promise<Checked> {
     const source = { from: svg.lastIndexOf("<", parser.position - 1), to: parser.position };
     // An animation can set a link as well as a colour.
     const setsLink = /(?:^|:)href$/.test(tag.attributes.attributeName?.value.trim() ?? "");
+    const styled: StyledElement = {
+      local: own ? tag.local : "",
+      parent: parent?.at ?? -1,
+      classes: [],
+      attributes: [],
+      style: [],
+    };
+    const blank = new Set<string>();
     for (const attribute of Object.values(tag.attributes)) {
       if (attribute.uri === "" && CSS_ATTRIBUTES.has(attribute.local)) {
         inside(attribute.value);
@@ -237,13 +302,22 @@ async function check(svg: string): Promise<Checked> {
         if (targets.some((target) => target.trim() && !target.trim().startsWith("#")))
           throw new Refused("external_reference");
       }
-      if (own && attribute.uri === "")
-        readAttribute(attribute.local, attribute.value, seen, !parent);
+      if (own && attribute.uri === "") {
+        const { local: name, value } = attribute;
+        if (value.trim() || NOT_BLANK.has(name)) {
+          const styles = readAttribute(tag.local, name, value, seen, !parent);
+          if (name === "style") styled.style = styles;
+          else styled.attributes.push(...styles);
+        } else if (isBlankNone(tag.local, name)) blank.add(name);
+        else seen.lost = true;
+      }
       if (attribute.local !== "href" || tag.local === "a") continue;
       const target = attribute.value.trim();
       if (target.startsWith("#")) {
         if (/[%\s]/.test(attribute.value)) seen.lost = true;
-        seen.references.push({ id: target.slice(1), of: [] });
+        const of = tag.local === "textPath" ? ["path"] : [];
+        seen.references.push({ id: target.slice(1), of });
+        if (tag.local === "use") styled.uses = target.slice(1);
         continue;
       }
       if (tag.local !== "image" || !EMBEDDED_RASTER.test(target))
@@ -251,30 +325,57 @@ async function check(svg: string): Promise<Checked> {
       pictures.add(attribute.value);
     }
     if (own) {
-      const has = (name: string) => tag.attributes[name]?.value;
+      const has = (name: string) => (blank.has(name) ? undefined : tag.attributes[name]?.value);
       const id = has("id") ?? has("xml:id");
       // The renderer takes an `xml:id` for an `id`.
       if (id) ids.set(id, ids.has(id) || has("id") === undefined ? null : tag.local);
+      styled.id = id;
+      styled.classes = (has("class") ?? "").split(/\s+/).filter(Boolean);
+      if (id && tag.local.endsWith("Gradient")) stops.set(id, 0);
+      if (tag.local === "stop" && parent?.id) stops.set(parent.id, (stops.get(parent.id) ?? 0) + 1);
+      const byBox = (name: string) => has(name) === "objectBoundingBox";
+      if (id && (byBox("clipPathUnits") || byBox("maskContentUnits"))) boxed.add(id);
+      if (id && tag.local === "pattern") patterns.add(id);
+      const measured = ["x", "y", "width", "height"].some((name) => has(name) !== undefined);
+      const uneven = /\d[\s,]+\S/.test(has("stdDeviation") ?? "");
+      if (
+        parent?.id &&
+        parent.local === "filter" &&
+        (DIRECTED.test(tag.local) || measured || uneven)
+      )
+        directed.add(parent.id);
+      const line = tag.local === "path" ? (has("d") ?? "") : "";
+      styled.closed = /z/i.test(line);
+      styled.arcs = /a/i.test(line);
+      styled.shifted = has("textLength") !== undefined || /[1-9]/.test(has("dx") ?? "");
+      styled.turned = turns(has("transform") ?? has("patternTransform") ?? "");
+      styled.relative = MEASURED.some((name) => has(name)?.includes("%"));
+      if (!parent && has("viewBox") === undefined)
+        sized = [has("width"), has("height")].every((one) => one && !one.includes("%"));
       const links = Object.values(tag.attributes).filter(({ local }) => local === "href");
       const sheetFor = [has("media")?.trim() || "all", has("type") ?? "text/css"].join(" ");
       if (
         ANIMATION.test(tag.local) ||
+        !isDrawn(tag.local) ||
+        (NAMED_ONLY.test(tag.local) && !conditionsHold(tag)) ||
         links.some(({ value }) => value !== links[0]!.value) ||
         (tag.local === "style" && !/^(?:all|screen) text\/css$/.test(sheetFor)) ||
         // The renderer leaves out a picture of which it is not told both.
         (tag.local === "image" && !(has("width")?.trim() && has("height")?.trim())) ||
         (tag.local === "textPath" && has("path") !== undefined) ||
+        // A browser does not follow it.
+        (tag.local === "filter" && (links.length > 0 || crops(has))) ||
         (!parent && has("transform") !== undefined)
       )
         seen.lost = true;
       scaledDashes ||= has("pathLength") !== undefined;
-      // Browsers ignore it. The renderer skips an element that names a feature it does not know.
-      if (has("requiredFeatures") !== undefined) {
-        const [found] = svg.slice(source.from, source.to).matchAll(REQUIRED_FEATURES);
-        if (!found) throw new Refused("unsupported_content");
-        const from = source.from + found.index;
-        edits.push({ from, to: from + found[0].length, text: " " });
-      }
+      // A browser takes a blank one as absent, the renderer as a value.
+      // Browsers ignore `requiredFeatures`. The renderer skips an element that names a feature it does not know.
+      if (has("requiredFeatures") !== undefined) blank.add("requiredFeatures");
+      if (blank.size)
+        for (const { name, from, to } of attributesOf(svg, source))
+          if (blank.delete(name)) edits.push({ from, to, text: "" });
+      if (blank.size) throw new Refused("unsupported_content");
       if (choice && choice.shows === undefined && conditionsHold(tag)) {
         choice.shows = tag.local;
         if (tag.local === "foreignObject")
@@ -282,7 +383,13 @@ async function check(svg: string): Promise<Checked> {
         else if (!SHOWN.has(tag.local)) seen.lost = true;
       }
     } else if (tag.local === "style") seen.lost = true;
-    open.push({ local: tag.local, uri: tag.uri, tag: source });
+    open.push({
+      local: tag.local,
+      uri: tag.uri,
+      tag: source,
+      at: elementsOf.push(styled) - 1,
+      id: styled.id,
+    });
     if (tag.local === "text") textDepth++;
   });
   parser.on("closetag", (tag) => {
@@ -307,20 +414,29 @@ async function check(svg: string): Promise<Checked> {
   if (
     (scaledDashes && seen.dashed) ||
     (seen.keepsSpaces && /\s\s|[\n\t]/.test(drawnText)) ||
-    !resolves(seen.references, ids)
+    // An attribute was taken out that a rule could ask for.
+    (seen.asksAttributes && edits.length > 0) ||
+    (!sized && elementsOf.some(({ relative }) => relative)) ||
+    !resolves(seen.references, ids, stops)
   )
     seen.lost = true;
+  if (!seen.lost) {
+    // One without a stop can have those of another.
+    const few = [...stops].filter(([, count]) => count < 2);
+    const flat = new Set(few.some(([, count]) => count === 1) ? few.map(([id]) => id) : []);
+    const landed = cascade(elementsOf, seen.rules, { boxed, patterns, flat, directed });
+    if (landed === "long") throw new Refused("too_large");
+    seen.lost = landed === "lost";
+  }
   return { ...seen, text: drawnText, pictures, unusual, edits, switches };
 }
 
-const REQUIRED_FEATURES = /\srequiredFeatures\s*=\s*(?:"[^"]*"|'[^']*')/g;
-
 /** Gives a `switch` the n-th mark, in place of an opacity of its own. */
-function markSwitch(svg: string, { from, to }: { from: number; to: number }, n: number): Edit {
-  const tag = svg.slice(from, to);
-  const own = /\sopacity\s*=\s*(?:"[^"]*"|'[^']*')/.exec(tag);
-  const at = from + (own ? own.index : tag.length - 1);
-  return { from: at, to: at + (own?.[0].length ?? 0), text: ` opacity="${markOf(n)}"` };
+function markSwitch(svg: string, tag: { from: number; to: number }, n: number): Edit {
+  const text = ` opacity="${markOf(n)}"`;
+  for (const { name, from, to } of attributesOf(svg, tag))
+    if (name === "opacity") return { from, to, text };
+  return { from: tag.to - 1, to: tag.to - 1, text };
 }
 
 /**
@@ -443,7 +559,16 @@ export async function rasterizeSvg(svg: string, maxEdge: number): Promise<SvgRas
     // The renderer's own `innerBBox()` leaves out the transform of a group, so it calls a moved drawing empty.
     if (!leavesMark(new Resvg(svg, { ...sized, background: undefined })))
       return { refused: "empty" };
-    const image = new Resvg(svg, sized).render();
+    let image = new Resvg(svg, sized).render();
+    if (checked.blends) {
+      // Drawn on nothing first, then laid on white: a browser blends the parts with each other only.
+      const { width, height } = image;
+      const png = new Resvg(svg, { ...sized, background: undefined }).render().asPng();
+      image = new Resvg(
+        `<svg xmlns="${SVG_NAMESPACE}" width="${width}" height="${height}"><image width="${width}" height="${height}" href="data:image/png;base64,${png.toString("base64")}"/></svg>`,
+        { background: "#fff", logLevel: "off", font: { loadSystemFonts: false } },
+      ).render();
+    }
     return { png: image.asPng(), width: image.width, height: image.height };
   } catch {
     return { refused: "malformed" };
