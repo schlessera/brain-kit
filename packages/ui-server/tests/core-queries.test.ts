@@ -1,4 +1,4 @@
-import { requireCore } from "../src/core-peer";
+import { requireCore, resolveCore } from "../src/core-peer";
 import { coreMetadata, storageReferences } from "../src/storage/process";
 import { tempDirs } from "../../../tests/helpers/temp";
 import { inProcessPlanner } from "../src/brain/application";
@@ -7,9 +7,9 @@ import { coreSitePermission } from "../src/apify/site-permission";
 import { computeFixture } from "./helpers/compute-host-fixture";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { symlinkSync } from "node:fs";
+import { readFileSync, symlinkSync } from "node:fs";
 import { createRequire } from "module";
-import { join } from "path";
+import { join, relative } from "path";
 import { createRecordingObservability } from "../src/observability";
 import {
   CORE_QUERIES_RANGE,
@@ -507,4 +507,36 @@ test("real peer plans without writing, refreshes the index and serves both isola
     ok: true,
     value: { sources: [] },
   });
+});
+
+test("CI selects this server's tests for every core entry the peer can load", () => {
+  // The type makes a new feature fail typecheck here until it is listed.
+  const features: Record<Parameters<typeof resolveCore>[0], true> = {
+    queries: true,
+    scratch: true,
+    references: true,
+    storage: true,
+    host: true,
+  };
+  const root = join(import.meta.dir, "../../..");
+  const loaded = new Set<string>();
+  setCoreModuleLoaderForTesting(() => ({
+    resolve(specifier) {
+      const file = real.resolve(specifier);
+      loaded.add(relative(root, file));
+      return file;
+    },
+    load: (specifier) => real(specifier),
+  }));
+  for (const feature of Object.keys(features) as (keyof typeof features)[])
+    expect(resolveCore(feature).ok, feature).toBe(true);
+
+  const declarations: { owner: string; inputs: { expression: string; targets: string[] }[] }[] =
+    JSON.parse(readFileSync(join(root, "scripts/unit-proof-inputs.json"), "utf8"));
+  const inputs = declarations.find(
+    ({ owner }) => owner === "packages/ui-server/src/core-peer.ts",
+  )?.inputs;
+  expect(inputs ?? [], "PEER_LOADER_DECLARED").not.toEqual([]);
+  for (const { expression, targets } of inputs ?? [])
+    expect(targets.toSorted(), `PEER_TARGETS_DECLARED: ${expression}`).toEqual([...loaded].sort());
 });
