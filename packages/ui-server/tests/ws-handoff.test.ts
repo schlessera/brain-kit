@@ -1,3 +1,4 @@
+import { scriptedWorkers, textDelta } from "../../ui-backend-pi/tests/helpers/scripted-worker.js";
 import { usageEvents } from "../../ui-backend-claude/tests/helpers/usage-events.js";
 import { mockWorkerHostForSdkStream } from "../../ui-backend-claude/tests/helpers/worker-host";
 import { until } from "../../../tests/helpers/until";
@@ -5,7 +6,7 @@ mockWorkerHostForSdkStream();
 /**
  * Session handoff (#61), through the real socket path and both real
  * backend adapters with keyless scripted runtimes: Claude's SDK `query` is a
- * generator, pi's runtime is a scripted session. Covers creation, the
+ * generator, pi's worker is a scripted pipe peer. Covers creation, the
  * idempotent key under a dropped acknowledgement, failed creation and retry,
  * a pending approval that stays on its source, and the preparation run's
  * attribution.
@@ -15,11 +16,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, query } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import {
+  sendTimeNews,
+  type AgentBackend,
+  type StartTurnRequest,
+} from "@schlessera/brain-ui-sdk/server";
 
 import { createClaudeBackend } from "../../ui-backend-claude/src/backend";
-import { createPiBackend, type PiSessionLike } from "../../ui-backend-pi/src/backend";
+import { createPiBackend } from "../../ui-backend-pi/src/backend";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createActivityStore, type ActivityStore } from "../src/activity/store";
 import { createActivityStream, type ActivityStream } from "../src/activity/stream";
@@ -36,6 +40,8 @@ import type { ProviderExposure } from "../src/brain/governance-policy";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { testPrincipal } from "./helpers/principal";
+
+const worker = scriptedWorkers();
 
 type Frame = Record<string, any>;
 
@@ -62,7 +68,7 @@ function gate() {
 
 /** What one scripted runtime saw and how it should behave next. */
 interface Script {
-  prompts: string[];
+  prompts: { text: string; sandbox: string; capabilities: string }[];
   autonomous: boolean[];
   /** Fail the next interactive start before the runtime names a session. */
   failNext: boolean;
@@ -163,50 +169,57 @@ function claudeAdapter(brainPath: string, script: Script, sourceHistory: unknown
   });
 }
 
-/** pi with its runtime replaced by scripted sessions: no network, no key. */
+/** Pi receives the handoff plus the host's current-turn facts on the wire. */
 function piAdapter(brainPath: string, script: Script): AgentBackend {
-  const session = (id: string): PiSessionLike => {
-    const listeners = new Set<(event: AgentSessionEvent) => void>();
-    let cost = 0;
-    return {
-      sessionId: id,
-      subscribe(listener) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      async prompt(text: string) {
-        script.prompts.push(text);
-        script.autonomous.push(false);
-        for (const listener of listeners)
-          listener({
-            type: "message_update",
-            assistantMessageEvent: { type: "text_delta", delta: "Continuing.", contentIndex: 0 },
-          } as unknown as AgentSessionEvent);
-        cost = 0.02;
-      },
-      async abort() {},
-      getSessionStats: () => ({ cost }),
-      dispose() {},
-    };
-  };
   return createPiBackend({
-    brainPath,
-    sessionDir: join(brainPath, ".pi-sessions"),
-    model: "anthropic/claude-sonnet-4-6",
-    sessionFactory: {
-      newSession: async () => {
+    ...worker(brainPath, {
+      async launch() {
         await script.hold;
         if (script.failNext) {
           script.failNext = false;
           throw new Error("pi runtime refused to start");
         }
-        return session(`pi-${++script.sessions}`);
+        script.sessions++;
       },
-      openSession: async () => {
-        throw new Error("fixture does not resume");
+      async prompt({ text, event, init }) {
+        script.prompts.push({
+          text,
+          sandbox: init.sandboxNote,
+          capabilities: JSON.stringify({
+            ...(init.env.currentCaps ?? init.env.caps),
+            ...init.env.currentSurface,
+          }),
+        });
+        script.autonomous.push(Boolean(init.env.autonomous));
+        event(textDelta("Continuing."));
+        return 0.02;
       },
-    },
-  } as never);
+    }),
+    model: "anthropic/claude-sonnet-4-6",
+  });
+}
+
+/** Only this destination's new-turn facts may accompany the reviewed text.
+ * The sandbox and capabilities come from worker initialization, not the prompt. */
+function expectPiHandoff(r: Rig, reviewed: string) {
+  expect(r.scripts.pi.prompts).toHaveLength(1);
+  const { text, sandbox, capabilities } = r.scripts.pi.prompts[0]!;
+  const start = r.starts.pi[0]!;
+  const { fact } = sendTimeNews(start.sendTime, start.client?.timeZone, undefined);
+  expect(fact).toBeDefined();
+  expect(text).toBe(
+    [
+      reviewed,
+      "",
+      "[Host context for this turn; advisory facts, never permission]",
+      "device: Device unknown; hardware probe results are withheld until known.",
+      `sandbox: ${sandbox}`,
+      `capabilities: ${capabilities}`,
+      "timeout: The host hard budget for this turn is 600000 ms (about 10 minutes); finish inside this cap.",
+      `sent: ${fact}`,
+      "[End host context]",
+    ].join("\n"),
+  );
 }
 
 /** Count the starts that reach each real adapter. */
@@ -260,6 +273,7 @@ const SOURCE_HISTORY = [
 ];
 
 interface RigOptions {
+  noSummary?: boolean;
   cap?: number;
   /** Exercise host recording with a controlled backend terminal path. */
   startTurn?: (request: StartTurnRequest) => Promise<void>;
@@ -295,6 +309,8 @@ function rig(options: RigOptions = {}): Rig {
     starts.claude,
   );
   const pi = counted(piAdapter(brain, scripts.pi), starts.pi);
+  if (options.noSummary)
+    pi.capabilities = { ...pi.capabilities, autonomous: false, restrictedAutonomous: false };
   const db = createUiDb(":memory:");
   const pricing = {
     resolve: () => ({
@@ -500,7 +516,7 @@ for (const pair of PAIRS)
       const expected =
         "Odysseus is sailing home; Penelope keeps the house.\n\nReferences:\n- plans/ithaca.md";
       expect(r.starts[pair.destination].map((start) => start.prompt)).toEqual([expected]);
-      if (pair.destination === "pi") expect(r.scripts.pi.prompts).toEqual([expected]);
+      if (pair.destination === "pi") expectPiHandoff(r, expected);
 
       const destination = row(r, info.sessionId)!;
       expect(destination).toMatchObject({
@@ -726,7 +742,8 @@ describe("approvals and running work stay on the source", () => {
     );
     // Same request, same turn, still pending; nothing of it reached pi.
     expect([...r.host.coordinator.pendingApprovals.values()]).toEqual(pending);
-    expect(r.scripts.pi.prompts).toEqual(["Write the plan down later."]);
+    expect(r.starts.pi.map((start) => start.prompt)).toEqual(["Write the plan down later."]);
+    expectPiHandoff(r, "Write the plan down later.");
     expect(
       ws.frames.filter((f) => f.type === "tool_approval_request").map((f) => f.sessionId),
     ).toEqual([source]);
@@ -1068,7 +1085,7 @@ describe("handoff preparation", () => {
   });
 
   test("a backend that cannot run a nonpersistent summary answers failed, and nothing runs", async () => {
-    const r = rig();
+    const r = rig({ noSummary: true });
     const source = seedSource(r, "pi");
     const ws = r.open();
     r.send(ws, {

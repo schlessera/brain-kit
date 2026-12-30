@@ -103,12 +103,13 @@ export type ActionsLens = "needs-you" | "running" | "done";
 export function ActivityPage() {
   const root = useBrainUiRoot();
   const hygiene = useHygieneReview();
-  const hygieneDesktop = useMediaQuery("(min-width: 900px)");
+  const desktop = useMediaQuery("(min-width: 900px)");
   const api = root.api;
   const request = useRef(0);
   const supported = useActivityStore((s) => s.supported);
   const connectionEpoch = useActivityStore((s) => s.connectionEpoch);
   const liveSpans = useActivityStore((s) => s.spans);
+  const subscribed = useActivityStore((s) => s.subscribed);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const openSettings = useUIStore((s) => s.openSettings);
   const settingsPanelOpen = useUIStore((s) => s.settingsPanelOpen);
@@ -419,18 +420,14 @@ export function ActivityPage() {
     setMissed(null);
   }, [root]);
 
-  // Reconnects heal the REST snapshot and establish a new subscription.
-  // Cleanup also invalidates responses from the old root or request generation.
+  // Reconnects heal the REST snapshot. A change to the live list's
+  // projection alone should never restart these reads.
   useEffect(() => {
     refresh();
-    if (supported) root.connection.send({ type: "activity_subscribe", view: "index" });
     const invalidate = () => {
       request.current++;
     };
-    return () => {
-      invalidate();
-      if (supported) root.connection.send({ type: "activity_unsubscribe", view: "index" });
-    };
+    return invalidate;
   }, [supported, connectionEpoch, root, refresh]);
 
   // The one place a run id reaches the detail, from a link or a tap alike.
@@ -899,6 +896,46 @@ export function ActivityPage() {
   const openDetail =
     detailRunId !== null || missed !== null || detailActionId !== null || queueReceiptId !== null;
 
+  // A chat subscription already supplies that row's steps. While other
+  // rows are visible, replace the same index scope with spans but no events.
+  // Its snapshot catches up steps recorded while the list was hidden.
+  const showSteps =
+    lens === "running" &&
+    !queueOpen &&
+    (desktop || !openDetail) &&
+    liveRoots.some((span) => !span.sessionId || !subscribed[span.sessionId]);
+  useEffect(() => {
+    if (!supported) return;
+    return () => {
+      root.connection.send({ type: "activity_unsubscribe", view: "index" });
+    };
+  }, [root, supported, connectionEpoch]);
+  useEffect(() => {
+    if (supported)
+      root.connection.send({
+        type: "activity_subscribe",
+        view: "index",
+        ...(showSteps ? { spansOnly: true } : { rootsOnly: true }),
+      });
+  }, [root, supported, connectionEpoch, showSteps]);
+
+  // Only an open trace needs events. A linked run can already have
+  // children before its root is recorded, even on a different lens.
+  const watchRun =
+    detailRunId &&
+    previousRoot.current === root &&
+    !known.has(detailRunId) &&
+    !settled.has(detailRunId)
+      ? detailRunId
+      : null;
+  useEffect(() => {
+    if (!supported || !watchRun) return;
+    root.connection.send({ type: "activity_subscribe", view: "run", runId: watchRun });
+    return () => {
+      root.connection.send({ type: "activity_unsubscribe", view: "run", runId: watchRun });
+    };
+  }, [root, supported, connectionEpoch, watchRun]);
+
   // Pressing Actions while it is shown (D52 N3). Every column it draws goes
   // to its top: the list, the detail, and the evidence rail. Nothing closes.
   // From `laptop:` focus goes to the selected row in the list; below it, an
@@ -994,8 +1031,8 @@ export function ActivityPage() {
     const id = hygiene.read.review.pendingActionId;
     if (!id || inboxItems[id]?.queue !== "actions") return;
     handledResumeFocus.current = hygiene.resumeFocus;
-    if (hygieneDesktop && !isEditableTarget(document.activeElement)) setDetailActionId(id);
-  }, [hygiene.resumeFocus, hygiene.read.review.pendingActionId, hygieneDesktop, inboxItems]);
+    if (desktop && !isEditableTarget(document.activeElement)) setDetailActionId(id);
+  }, [hygiene.resumeFocus, hygiene.read.review.pendingActionId, desktop, inboxItems]);
   const queueReceiptItem = queueReceiptId ? inboxItems[queueReceiptId] : undefined;
   const detailAction = detailActionId ? inboxItems[detailActionId] : undefined;
   const nextBack = snoozedDecisions.reduce<number | null>(
@@ -1103,8 +1140,8 @@ export function ActivityPage() {
                 <section aria-labelledby="needs-you-heading">
                   <HygieneReviewStrip
                     controller={hygiene}
-                    showEnd={!hygieneDesktop}
-                    showBlocker={!hygieneDesktop}
+                    showEnd={!desktop}
+                    showBlocker={!desktop}
                     onOpen={() => {
                       if (hygiene.action) openAction(hygiene.action.id);
                     }}
@@ -1115,7 +1152,7 @@ export function ActivityPage() {
                         key={hygiene.action.id}
                         item={hygiene.action}
                         controller={hygiene}
-                        compact={hygieneDesktop}
+                        compact={desktop}
                         onOpen={() => openAction(hygiene.action!.id)}
                       />
                     </div>
@@ -1497,7 +1534,7 @@ export function ActivityPage() {
             onQueue={(q) => openQueue(q)}
             onDecided={onDecided}
           />
-        ) : hygieneDesktop && ["complete", "blocked"].includes(hygiene.read.review.status) ? (
+        ) : desktop && ["complete", "blocked"].includes(hygiene.read.review.status) ? (
           <div className="max-w-2xl overflow-y-auto p-4">
             <HygieneReviewStrip
               controller={hygiene}

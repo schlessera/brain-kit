@@ -1,3 +1,4 @@
+import { hostToolHistory } from "./agent/host-tool-names.js";
 import { createGoogleApprovalRoutes } from "./routes/google-approvals.js";
 import {
   googleBrainId,
@@ -131,6 +132,8 @@ import {
   referenceCredentialValues,
   resolveComputeConfig,
   resolveServerConfig,
+  hostWebConfigPath,
+  piAgentDirOverride,
   resolveWebSearchEnv,
   subprocessEnv,
   type ServerConfig,
@@ -160,7 +163,6 @@ import {
   serverRunsAsRoot,
 } from "./agent/worker-host.js";
 import type { WorkerHostMode } from "./activity/runtime-status.js";
-import { resolveWebSearchConfigPath } from "@schlessera/brain-ui-sdk/internal";
 import {
   createNativeBrainManagerClient,
   PROVIDER_CACHE_FILES,
@@ -172,7 +174,9 @@ import { createBrainRoutes } from "./routes/brain.js";
 import { createOwnerPolicyReviews, OwnerPolicyReviewError } from "./brain/owner-policy-reviews.js";
 import { createSessionProfiles } from "./ws/session-profiles.js";
 import { createSessionProfileRoutes } from "./routes/session-profiles.js";
+import { bootstrapReads } from "./routes/bootstrap.js";
 import { createSessionRoutes } from "./routes/sessions.js";
+import { createComputeRoutes } from "./routes/compute.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
 import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
@@ -217,6 +221,7 @@ import { createRenderRoutes, type AppRenderer } from "./routes/render.js";
 import { createProviderRoutes } from "./routes/providers.js";
 import { createModelRoutes } from "./routes/models.js";
 import { createPiAuthRoutes } from "./routes/pi-auth.js";
+import { loadWebSearchSettings } from "./agent/web-search-settings.js";
 import { createWebSearchRoutes } from "./routes/web-search.js";
 import { createToolPermissionRoutes } from "./routes/tool-permissions.js";
 import { createSkillRoutes } from "./routes/skills.js";
@@ -324,7 +329,7 @@ import { createScratchPins } from "./cron/scratch-pins.js";
 import { startScratchPrune } from "./cron/scratch-prune.js";
 import { WsHost } from "./ws/host.js";
 import { handoffInherits } from "./ws/handoff-links.js";
-import { createWsUpgrade, websocket } from "./ws/connection.js";
+import { answerQueueKey, createWsUpgrade, websocket } from "./ws/connection.js";
 import { createSessionCatalog } from "./ws/session-catalog.js";
 import { createJevClient, createTurnClassifier } from "./classification/index.js";
 import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
@@ -682,7 +687,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   ];
   const hostMaskedHomes = [...googleMasks.homes, ...secretsMasks.homes];
   // Pi's agent directory, as the pi backend reads it, holds the npm resources a pi worker binds (#5540).
-  const piAgentDir = resolveWebSearchEnv().PI_CODING_AGENT_DIR;
+  const piAgentDir = piAgentDirOverride();
   try {
     assertOperationalStateOutsideBrain({
       brainPath: config.brainPath,
@@ -1286,12 +1291,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             brainPath: config.brainPath,
           })
         : undefined;
+    // The backends exist later in this start; until then only first-party names are known.
+    let declaredPrefixes = (): readonly (string | null)[] => [];
     const hygieneReview = createHygieneReview(db, {
       brain,
       timeZone: config.inbox?.budget?.timeZone,
       ...(worktreeHygiene ? { worktrees: worktreeHygiene } : {}),
       // Exact-operation approval stays fail-closed unless the gated engine runs.
-      ...(dispatchFixture ? { allowedOperations: createInboxOperationEnvelope(db) } : {}),
+      ...(dispatchFixture
+        ? { allowedOperations: createInboxOperationEnvelope(db, () => declaredPrefixes()) }
+        : {}),
     });
     await hygieneReview.recover();
 
@@ -1360,6 +1369,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         getBillingOverrides: () => getBillingOverrides(db, dbLog),
         log: observability.logger("agent"),
       });
+    declaredPrefixes = () =>
+      (registry.peekBackends?.() ?? []).map((backend) => backend.bridgeToolPrefix);
     const scratchPins = createScratchPins(config.brainPath, registry);
     disposal.own("scratch-pins", () => scratchPins.close());
     const scratchPrune = startScratchPrune({
@@ -2099,11 +2110,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const module = (await loadBackendInternal(
           "pi",
         )) as import("./web-tools/host.js").PiWebExecutorModule;
-        const webEnv = resolveWebSearchEnv();
+        const settings = await loadWebSearchSettings();
+        const webEnv = resolveWebSearchEnv(settings.envNames);
         webTools = createHostWebTools({
           module,
+          settings,
           root: webExecutorRoot,
-          hostConfigPath: () => resolveWebSearchConfigPath(webEnv),
+          hostConfigPath: () => settings.configPath(webEnv),
           env: webEnv,
           runtime: process.execPath,
           path: subprocessEnv("brainCli").PATH ?? "/usr/bin:/bin",
@@ -2209,7 +2222,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       secretStore,
       secretRelay: {
         store: secretStore,
-        allowRanges: () => hostSsrfAllowRanges(resolveWebSearchConfigPath(resolveWebSearchEnv())),
+        allowRanges: () => hostSsrfAllowRanges(hostWebConfigPath()),
         // The owner's secrets go out only in the owner's turns: the rule the Gmail tools use (#5945).
         owner: (principalId) => googleOwner({ id: principalId } as Principal),
       },
@@ -2462,7 +2475,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // supplies its own frame-ancestors directive. The one exception is a
     // successful interactive HTML preview (#1084): it carries the sandboxing
     // CSP with `frame-ancestors 'self'`, so the file viewer may frame it.
-    // Compressible HTTP responses >= 1 KiB are gzip-encoded here once headers
+    // Bounded HTTP responses negotiate content coding here once headers
     // are in place so WebSocket upgrades stay bypassed and the route inventory
     // stays unchanged.
     const compress = compressMiddleware();
@@ -2490,6 +2503,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // route's: it keeps its own header (#5604 item 74), `immutable` under the
     // embedder's `staticImmutablePrefix`, `no-cache` otherwise.
     const privateNoStore = [
+      "/api/bootstrap",
       "/api/files/links/*",
       // Google: every route under these two (#5604 item 59).
       "/api/google/*",
@@ -2577,6 +2591,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // behind it: an unauthenticated client gets 401 (password/proxy) or 403
     // (tailscale) from /api/vpn-check and shows the login / VPN screen.
     app.use("/api/*", authGuard(authMode, auth, db));
+    // Bind concurrent boot reads to the login named by server_hello. This
+    // opaque comparison is never an account partition or an authorization.
+    for (const path of ["/api/vpn-check", "/api/sessions"])
+      app.use(path, async (c, next) => {
+        const principal = c.get("principal");
+        const startup = c.req.header("X-Brain-Startup") === "1";
+        // A later list refresh names its login too, and stays revalidatable.
+        const refresh = path === "/api/sessions" && c.req.header("X-Brain-Login") === "1";
+        if (principal && c.req.method === "GET" && (startup || refresh)) {
+          if (startup) c.header("Cache-Control", "private, no-store");
+          c.header("X-Brain-Principal", answerQueueKey(principal.id));
+        }
+        await next();
+      });
     // The account partition key rides on the probe every client already makes
     // before it mounts anything (#1014): an agent principal gets none.
     app.get("/api/vpn-check", (c) => {
@@ -2610,6 +2638,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createStatusRoutes({
         getJournalRecovery: () => journal.recoveryStatus(),
+        getComputeRecovery: () => computeHost.recoveryStatus(),
         getJournalCleanup: () => journal.cleanupStatus(),
         sourceCommit: config.sourceCommit,
         getBackendAvailability: () => backendAvailability,
@@ -2736,9 +2765,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // another account's earlier voice records (#5940). A read that fails refuses that chat, logged by class.
     const ownsSession = (sessionId: string, principalId: string) =>
       mayActOnSession(host, sessionId, principalId);
+    const bootstrap = bootstrapReads(
+      app,
+      (principal) => host.isPrincipalValid(principal),
+      indexBatch,
+    );
     app.route("/api", createSessionProfileRoutes(sessionProfiles, ownsSession));
-    app.route(
-      "/api",
+    bootstrap.mount(
       createSessionRoutes({
         registry,
         db,
@@ -2768,9 +2801,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           const stored = db
             .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
             .get(sessionId) as { backendId: string | null } | null;
-          return (await registry.getBackendForSession(stored?.backendId ?? null)).getHistory(
-            sessionId,
-          );
+          const backend = await registry.getBackendForSession(stored?.backendId ?? null);
+          return hostToolHistory(await backend.getHistory(sessionId), backend.bridgeToolPrefix);
         },
         settled: () => host.historySettled(),
       }),
@@ -2789,9 +2821,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           const stored = db
             .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
             .get(sessionId) as { backendId: string | null } | null;
-          return (await registry.getBackendForSession(stored?.backendId ?? null)).getHistory(
-            sessionId,
-          );
+          const backend = await registry.getBackendForSession(stored?.backendId ?? null);
+          return hostToolHistory(await backend.getHistory(sessionId), backend.bridgeToolPrefix);
         },
         settled: () => host.historySettled(),
         log: brainLog,
@@ -2880,6 +2911,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             policy: () => governancePolicyReaderFor(config.brainPath).load().policy.google,
             policyHash: googlePolicyHash,
           }),
+      }),
+    );
+    app.route(
+      "/api",
+      createComputeRoutes({
+        compute: computeHost,
+        governance: activity.governanceWrites,
+        // The host owner in none mode has no authentication for this decision.
+        authenticatedOwner: (principal) => authMode !== "none" && googleOwner(principal),
+        log: authLog,
+        principalValid: (principal) => host.isPrincipalValid(principal),
       }),
     );
     // Explicit local chat deletion (#3230), on a catalog that can retire chats.
@@ -3108,7 +3150,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       activity.pushSender,
     );
     disposal.own("storage-sampling", () => storageSampling.close());
-    app.route("/api", createStorageRoutes(storage, storageGuidance));
+    bootstrap.mount(createStorageRoutes(storage, storageGuidance));
     const storageMaintenance = createStorageMaintenance(db, {
       writer,
       brainPath: config.brainPath,
@@ -3204,8 +3246,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createSessionSafetyRoutes(safetyHistory, (principal) => host.isPrincipalValid(principal)),
     );
-    app.route(
-      "/api",
+    bootstrap.mount(
       createNetworkGrantRoutes({
         db,
         governanceWrites: activity.governanceWrites,
@@ -3220,7 +3261,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createAgentPolicyRoutes(host, () => activity.runtime.snapshot().workerHost?.limits ?? null),
     );
-    app.route("/api", createDraftRoutes(drafts));
+    bootstrap.mount(createDraftRoutes(drafts));
     // The markup layer's own bounded upload (#3975): too large for a socket frame.
     app.route("/api", createMarkupRoutes(host.coordinator));
     app.route("/api", createSecretRoutes(secretStore, auth.trustProxy, googleOwner));
@@ -3255,11 +3296,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }),
     );
     // Only where server_hello advertises attachmentReads (#3589).
-    if (host.attachmentLimits) app.route("/api", createAttachmentReadRoutes(host));
+    if (host.attachmentLimits) bootstrap.mount(createAttachmentReadRoutes(host));
     // Behind the guard by mount position, like /api/status: the activity
     // record leaks strictly more (session activity, errors, spend).
-    app.route(
-      "/api",
+    bootstrap.mount(
       createActivityRoutes({
         db,
         settingsWrites,
@@ -3276,8 +3316,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createPushRoutes({ sender: activity.pushSender, notices: activity.actionNotices }),
     );
-    app.route(
-      "/api",
+    bootstrap.mount(
       createVoiceRoutes({ voice: config.voice, keyterms, speechProviders, db, settingsWrites }),
     );
     app.route(
@@ -3298,8 +3337,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createTranscriptionRoutes({ store: transcriptions, keyterms, speechProviders, db }),
     );
-    app.route(
-      "/api",
+    bootstrap.mount(
       createFilesRoutes({
         brainRoot: config.brainPath,
         log: observability.logger("files"),
@@ -3336,7 +3374,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }),
     );
     app.route("/api", createRenderRoutes(options.renderer, observability.logger("render"), brain));
-    app.route("/api", createProviderRoutes({ registry }));
+    bootstrap.mount(createProviderRoutes({ registry }));
+    app.get("/api/bootstrap", bootstrap.handler);
     app.route(
       "/api",
       createModelRoutes({

@@ -1,5 +1,7 @@
+import { BRAIN_APPLICATION_TOOLS } from "@schlessera/brain-ui-sdk/server";
 import type {
   BackendBridge,
+  BrainApplicationOperation,
   BrainApplicationPolicy,
   BrainApplicationResult,
 } from "@schlessera/brain-ui-sdk/server";
@@ -12,24 +14,10 @@ import type { IndexBatch } from "../../brain/index-batch.js";
 import type { BridgeContext, BridgeSlice, MakeBridgeOptions } from "./context.js";
 
 /** A tool name per application operation, as the backend registers it. */
-function operationToolNames(backendId: string) {
-  return backendId === "claude"
-    ? {
-        add: "mcp__brain-ui__brain_add",
-        update: "mcp__brain-ui__brain_update",
-        archive: "mcp__brain-ui__brain_archive",
-        write: "mcp__brain-ui__write_file",
-        edit: "mcp__brain-ui__edit_file",
-        staged: "mcp__brain-ui__apply_staged_changes",
-      }
-    : {
-        add: "brain_add",
-        update: "brain_update",
-        archive: "brain_archive",
-        write: "write_file",
-        edit: "edit_file",
-        staged: "apply_staged_changes",
-      };
+function operationToolNames(toolName: BridgeContext["toolName"]) {
+  return Object.fromEntries(
+    Object.entries(BRAIN_APPLICATION_TOOLS).map(([operation, name]) => [operation, toolName(name)]),
+  ) as Record<BrainApplicationOperation, string>;
 }
 
 /**
@@ -56,7 +44,6 @@ export function createApplication(
     authorization,
     signal,
     work,
-    backendId,
     recorder,
     maskGuard,
     toolName,
@@ -68,7 +55,7 @@ export function createApplication(
     current,
   } = ctx;
   const { protectedPaths, turnData } = options;
-  const operationTools = operationToolNames(backendId);
+  const operationTools = operationToolNames(toolName);
   const effectCurrent = () => current() && recordingAvailable();
   // A sibling's pending evidence write alone (#4578).
   const evidenceHold = holdOf(() => false);

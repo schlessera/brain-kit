@@ -96,7 +96,7 @@ async function mountedShare(ctx: TestContext) {
       }),
     );
   };
-  return { root, host, uploads, sent, ready };
+  return { root, host, uploads, sent, ready, account };
 }
 
 test("an unseen share stays under review across connection changes, and dismiss cancels a confirmed upload without dispatch", async (ctx) => {
@@ -125,7 +125,16 @@ test("only an explicitly confirmed share resumes after an interrupted upload, re
   await expect.poll(() => h.uploads[0]!.signal.aborted).toBe(true);
   expect(h.sent).toHaveLength(0);
   await expect.poll(() => h.host.textContent).toContain("waiting for connection");
-  h.root.stores.connection.getState().setWsStatus("connected");
+  // The cancelled upload has finished unwinding. Confirm sets busy before
+  // its IndexedDB write, so a resume cannot hide behind a slow storage task.
+  await expect.poll(() => h.root.stores.share.getState().busy).toBe(false);
+  flushSync(() =>
+    h.root.stores.connection.setState({ wsStatus: "connected", awaitingFirstFrame: true }),
+  );
+  window.dispatchEvent(new Event("online"));
+  expect(h.root.stores.share.getState().busy).toBe(false);
+  expect(h.uploads).toHaveLength(1);
+  h.root.stores.connection.setState({ awaitingFirstFrame: false });
   await expect.poll(() => h.uploads.length).toBe(2);
   expect(await h.uploads[1]!.original).toBe(trackOriginal());
   h.ready(1);
@@ -147,10 +156,18 @@ test("only an explicitly confirmed share resumes after an interrupted upload, re
   await expect.poll(() => h.root.stores.share.getState().queue.length).toBe(0);
   const form = new FormData();
   form.set("text", "Inspect the next unconfirmed route.");
-  await handleShareTargetRequest(
+  const received = await handleShareTargetRequest(
     new Request(`${location.origin}/share-target`, { method: "POST", body: form }),
   );
+  // Keep the same review mounted. Another tab announces the new stash,
+  // and the receiving tab must still wait for consent after reconnecting.
+  const id = new URL(received.headers.get("Location")!).searchParams.get("share");
+  expect(id).toBeTruthy();
+  const peer = new BroadcastChannel(`brain-ui:share-review:${h.account}`);
+  peer.postMessage({ type: "share-stashed", id });
+  peer.close();
   await expect.poll(() => h.root.stores.share.getState().queue.length).toBe(1);
+  expect(h.root.stores.share.getState().queue[0]!.id).toBe(id);
   h.root.stores.connection.getState().setWsStatus("disconnected");
   h.root.stores.connection.getState().setWsStatus("connected");
   expect(h.uploads).toHaveLength(2);

@@ -4,16 +4,14 @@ import { installDbRepeatObservation, repeatWarmIndex } from "./db-repeat-observa
 import { installBootPruneCapture } from "./boot-prune-capture.js";
 /** Focused scratch application: real admitted native witness; original SDK proof remains separate. */
 import { expect } from "bun:test";
-import { lstatSync, mkdirSync, statSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createApp } from "../../../ui-server/src/app.js";
 import { testServerConfig } from "../../../ui-server/tests/helpers/test-config.js";
 import { until } from "../../../../tests/helpers/until.js";
 import { createStaticBackendRegistry } from "../../../ui-server/src/agent/backend.js";
 import { createRecordingObservability } from "../../../ui-server/src/observability/index.js";
 import { createPrincipal } from "../../../ui-server/src/db/principals.js";
-import { createClaudeBackend } from "../../../ui-backend-claude/src/backend.js";
-import { isSessionTitleRequest, nativeModelReply } from "../../../ui-backend-claude/tests/helpers/native-model-reply.js";
+import { startIdentityModel, observeIdentityLaunch, recordFixtureRootMetadata } from "./identity-ws-fixture.js";
 import { serializeSigned } from "hono/utils/cookie";
 import { seedServingDb } from "../../../ui-server/tests/helpers/serving-seed.js";
 
@@ -29,23 +27,8 @@ const stageStarted = performance.now();
 const stage = (stage: string) => { if (sharedGit) console.log(JSON.stringify({ sharedAppStage: { profile, warm, stage, elapsedMs: performance.now() - stageStarted } })); };
 stage("module-loaded");
 const brain = "/brain-fixture/brain", root = profile === "strict" ? "/identity-server-private/server-ws-strict" : "/identity-server-private/server-ws";
-const home = join(root, "home"), config = join(home, ".claude"), data = root;
-mkdirSync(data, { mode: 0o700, recursive: true }); mkdirSync(config, { recursive: true, mode: 0o700 });
-const requests: Array<{ model: string; history: number; apiCredential: boolean }> = [];
-let titleRequests = 0;
-// Native worker calls this loopback provider directly. The outer Docker network
-// namespace has no external route; no fetch implementation or native SDK is mocked.
-const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-  const body = await request.json() as { model: string; messages: unknown[] };
-  // A new session's title request (#5694) is not one of the turn's own requests.
-  if (isSessionTitleRequest(body)) { titleRequests++; return nativeModelReply(); }
-  requests.push({ model: body.model, history: body.messages.length, apiCredential: request.headers.get("x-api-key") === "odysseus-fictional-api-key" });
-  return nativeModelReply();
-} });
-const backend = createClaudeBackend({ brainPath: brain, profiles: [{ id: "odysseus-haiku", label: "Odysseus Haiku", billing: "api",
-  requiredEnvKeys: [], model: "claude-haiku-4-5", buildEnv: () => ({ ANTHROPIC_BASE_URL: provider.url.origin,
-    ANTHROPIC_API_KEY: "odysseus-fictional-api-key", HOME: home, CLAUDE_CONFIG_DIR: config, PATH: "/usr/local/bin:/usr/bin:/bin",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" }) }], log() {} });
+const model = startIdentityModel(brain, root);
+const { backend, provider, requests } = model;
 const backendProfiles: Array<string | undefined> = [];
 const observedBackend = { ...backend, async startTurn(request: Parameters<typeof backend.startTurn>[0]) {
   backendProfiles.push(request.workerSandbox?.profile);
@@ -60,45 +43,14 @@ const observability = createRecordingObservability(), secret = "odysseus-fixture
 let app: Awaited<ReturnType<typeof createApp>> | undefined;
 let server: ReturnType<typeof Bun.serve> | undefined;
 let socket: WebSocket | undefined;
-const spawnDescriptor = Object.getOwnPropertyDescriptor(Bun, "spawn")!, spawn = Bun.spawn, observedAdapters = new Set<string>();
-Object.defineProperty(Bun, "spawn", { ...spawnDescriptor, value: (...args: any[]) => {
-  const options = Array.isArray(args[0]) ? args[1] : args[0];
-  const launch = options?.env?.BRAIN_WORKER_LAUNCH;
-  if (launch) {
-    const outer = JSON.parse(launch);
-    dbObservation?.observe(outer);
-    const source = outer.maintenance?.git?.source;
-    if (source && !observedAdapters.has(source)) {
-      observedAdapters.add(source);
-      const nodes = [dirname(source), source, `${source}/config.json`].map((path, index) => {
-        try { const info = index === 0 ? statSync(path) : lstatSync(path); return { uid: info.uid, gid: info.gid, mode: (info.mode & 0o7777).toString(8), directory: info.isDirectory() }; }
-        catch (error) { return { error: (error as NodeJS.ErrnoException).code }; }
-      });
-      console.log(JSON.stringify({ actualFrozenGitAdapterOwnership: { serverUid: process.getuid?.(), serverGid: process.getgid?.(),
-        classes: ["attested-stage-container", "git-adapter", "frozen-config"], nodes } }));
-    }
-  }
-  return Reflect.apply(spawn, Bun, args);
-} });
-// Local diagnostic artifact only: fixed disposable fixture root, no contents or recursion.
-function recordFixtureRootMetadata(phase: "before-app" | "after-app") {
-  if (!sharedGit) return;
-  const names = readdirSync("/brain-fixture/brain");
-  if (names.length > 512) throw Error("FIXTURE_ROOT_METADATA_ENTRY_BOUND");
-  const entries = names.sort().map(name => {
-    const info = lstatSync(join("/brain-fixture/brain", name));
-    return { name, uid: info.uid, gid: info.gid, mode: info.mode & 0o7777, dev: String(info.dev), ino: String(info.ino),
-      type: info.isDirectory() ? "directory" : info.isFile() ? "file" : info.isSymbolicLink() ? "symlink" : "other" };
-  });
-  const receipt = JSON.stringify({ localFixtureRootMetadata: { phase, entries } });
-  if (Buffer.byteLength(receipt) > 65536) throw Error("FIXTURE_ROOT_METADATA_BYTE_BOUND");
-  console.log(receipt);
-}
+const restoreSpawn = observeIdentityLaunch(launch => dbObservation?.observe(launch));
 try {
   if (sharedGit && !appOnly) {
     stage("git-consumer:start");
     const { captureSharedGitMaintenance } = await import("../shared-git-maintenance.native.js");
-    await captureSharedGitMaintenance(brain, profile === "strict" ? "strict" : warm ? "warm" : "fresh");
+    const gitPhase = profile === "strict" ? "strict" : warm ? "warm" : "fresh";
+    // "fresh" runs this only as the standalone composition's first phase.
+    await captureSharedGitMaintenance(brain, gitPhase, gitPhase === "fresh" ? "absent" : "prepared");
     stage("git-consumer:done");
   }
   if (profile === "governed" && !warm && !appOnly && defaultIdentityPhase(process.argv.slice(2)) !== "fresh") {
@@ -108,11 +60,11 @@ try {
     stage("stage-controls:done");
   }
   if (profile === "governed") prepareNativeScratchMask(brain, warm);
-  recordFixtureRootMetadata("before-app");
+  recordFixtureRootMetadata(sharedGit, "before-app");
   if (dbRepeat) dbObservation = installDbRepeatObservation();
   if (bootPruneCapture) ownedBootPrune = installBootPruneCapture();
   stage("app-create:start");
-  app = await createApp({ workerProfile: profile, config: testServerConfig({ brain, db: join(data, "ui.db") }, { AUTH_MODE: "password", BRAIN_UI_PASSWORD_HASH: "fixture-hash", COOKIE_SECRET: secret,
+  app = await createApp({ workerProfile: profile, config: testServerConfig({ brain, db: join(root, "ui.db") }, { AUTH_MODE: "password", BRAIN_UI_PASSWORD_HASH: "fixture-hash", COOKIE_SECRET: secret,
     AGENT_BACKEND: "claude", BRAIN_UI_TURN_TIMEOUT_MS: "30000",
     BRAIN_UI_NATIVE_BRAIN_SOCKET: "/native-runtime/server-ws-manager.sock" }), registry: createStaticBackendRegistry([observedBackend], "claude"), observability });
   if (ownedBootPrune) { ownedBootPrune.capture(); stage("boot-prune:captured"); }
@@ -163,7 +115,7 @@ try {
   console.log(JSON.stringify({ profile, warm, admittedProfiles, backendProfiles, requests, terminal: frames.filter(frame => frame.type === "result" || frame.type === "error"),
     limitations: observability.logs.records().filter(log => log.severity === "WARN" || String(log.body).includes("governed profile is unavailable")).map(log => log.body) }));
   expect(requests, "SCRATCH_FIXTURE_PROVIDER_SCOPE").toEqual(profile === "governed" ? [] : [{ model: "claude-haiku-4-5", history: 1, apiCredential: true }]);
-  expect(titleRequests, "SCRATCH_FIXTURE_TITLE_REQUEST_SCOPE").toBe(profile === "governed" ? 0 : 1);
+  expect(model.titleRequests, "SCRATCH_FIXTURE_TITLE_REQUEST_SCOPE").toBe(profile === "governed" ? 0 : 1);
   expect(frames.some(frame => frame.type === "result" && frame.outcome === "success"), "ACTUAL_MANAGED_WS_NATIVE_RESULT").toBe(true);
   expect(frames.some(frame => frame.type === "error"), "ACTUAL_MANAGED_WS_ADMISSION_NO_ERROR").toBe(false);
   const unavailable = observability.logs.records().filter(log => String(log.body).includes("the governed profile is unavailable"));
@@ -187,8 +139,8 @@ try {
     }
   }
   stage("cleanup:done");
-  recordFixtureRootMetadata("after-app");
+  recordFixtureRootMetadata(sharedGit, "after-app");
   console.log(JSON.stringify({ actualMaintenanceFinalDiagnostics: observability.logs.records().filter(log => String(log.body).includes("version probe failed") || String(log.body).includes("scratch prune failed")).map(log => ({ body: log.body, attributes: log.attributes })) }));
   if (sharedGit) expect(observability.logs.records().filter(log => String(log.body).includes("version probe failed") || String(log.body).includes("scratch prune failed")),
     "SHARED_GIT_FRESH_WARM_CLI_SCRATCH_DIAGNOSTICS_CLEAN").toEqual([]);
-  } finally { try { dbObservation?.restore(); } finally { try { ownedBootPrune?.restore(); } finally { Object.defineProperty(Bun, "spawn", spawnDescriptor); } } } }
+  } finally { try { dbObservation?.restore(); } finally { try { ownedBootPrune?.restore(); } finally { restoreSpawn(); } } } }

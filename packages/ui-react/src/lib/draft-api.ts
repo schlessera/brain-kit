@@ -23,9 +23,14 @@ interface DraftFailureBody {
   error?: DraftErrorResponse["error"] | string;
   message?: string;
   current?: Draft;
+  /** The host left `current` out of a frame it was too large for (#6281). */
+  currentOmitted?: true;
   tombstoneRevision?: number;
   limit?: number;
   bound?: string;
+  /** Photo-set refusals (#6581): why a set takes no change, and the highest number it used. */
+  reason?: string;
+  lastNumber?: number;
 }
 
 export type DraftCallResult<T> =
@@ -34,7 +39,7 @@ export type DraftCallResult<T> =
   | { ok: false; status: number; body: DraftFailureBody };
 
 export interface DraftApi {
-  list(): Promise<DraftCallResult<DraftListResponse>>;
+  list(includeBodies?: boolean): Promise<DraftCallResult<DraftListResponse>>;
   get(draftId: string): Promise<DraftCallResult<Draft>>;
   save(
     draftId: string,
@@ -57,56 +62,69 @@ export interface DraftApi {
 /** How long one draft call may take before it counts as no answer. */
 const DRAFT_CALL_TIMEOUT_MS = 15_000;
 
-export function createDraftApi(
-  base: () => string,
-  request: (url: string, init?: RequestInit) => Promise<Response>,
-): DraftApi {
-  async function call<T>(
-    path: string,
-    init: RequestInit,
-    parse: (body: unknown) => T | null,
-  ): Promise<DraftCallResult<T>> {
-    let res: Response;
-    try {
-      res = await request(`${base()}${path}`, {
-        cache: "no-store",
-        signal: AbortSignal.timeout(DRAFT_CALL_TIMEOUT_MS),
-        ...init,
-      });
-    } catch {
-      return { ok: false, status: 0, body: {} };
-    }
-    // A delete's acknowledgement has no body.
-    if (res.status === 204) return { ok: true, value: null as T };
-    const body: unknown = await res.json().catch(() => undefined);
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        body: body && typeof body === "object" ? (body as DraftFailureBody) : {},
-      };
-    }
-    const value = parse(body);
-    // A 200 the client cannot read proves nothing was stored as it believes.
-    if (value === null) return { ok: false, status: 0, body: {} };
-    return { ok: true, value };
+type Request = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** One call to a draft or photo-set route, its answer classified. */
+export async function draftCall<T>(
+  request: Request,
+  url: string,
+  init: RequestInit,
+  parse: (body: unknown) => T | null,
+): Promise<DraftCallResult<T>> {
+  let res: Response;
+  try {
+    res = await request(url, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(DRAFT_CALL_TIMEOUT_MS),
+      ...init,
+    });
+  } catch {
+    return { ok: false, status: 0, body: {} };
   }
-  const json = (
-    method: string,
-    payload: unknown,
-    headers: Record<string, string> = {},
-  ): RequestInit => ({
-    method,
-    headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify(payload),
-  });
+  // A delete's acknowledgement has no body.
+  if (res.status === 204) return { ok: true, value: null as T };
+  const body: unknown = await res.json().catch(() => undefined);
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      body: body && typeof body === "object" ? (body as DraftFailureBody) : {},
+    };
+  }
+  const value = parse(body);
+  // A 200 the client cannot read proves nothing was stored as it believes.
+  if (value === null) return { ok: false, status: 0, body: {} };
+  return { ok: true, value };
+}
+
+export const jsonCall = (
+  method: string,
+  payload: unknown,
+  headers: Record<string, string> = {},
+): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json", ...headers },
+  body: JSON.stringify(payload),
+});
+
+export function createDraftApi(base: () => string, request: Request): DraftApi {
+  const call = <T>(path: string, init: RequestInit, parse: (body: unknown) => T | null) =>
+    draftCall(request, `${base()}${path}`, init, parse);
   const id = (draftId: string) => encodeURIComponent(draftId);
 
   return {
-    list: () =>
-      call("/drafts", {}, (body) => {
+    list: (includeBodies) =>
+      call(includeBodies ? "/drafts?include=body" : "/drafts", {}, (body) => {
         const parsed = draftListResponseSchema.safeParse(body);
-        return parsed.success ? (parsed.data as DraftListResponse) : null;
+        if (!parsed.success) return null;
+        const { drafts, draftCount, bodies, omittedDraftIds } = parsed.data;
+        if (bodies || omittedDraftIds || draftCount !== undefined) {
+          if (!bodies || !omittedDraftIds || draftCount !== drafts.length) return null;
+          const ids = new Set([...bodies.map((body) => body.draftId), ...omittedDraftIds]);
+          if (ids.size !== drafts.length || drafts.some((summary) => !ids.has(summary.draftId)))
+            return null;
+        }
+        return parsed.data;
       }),
     get: (draftId) =>
       call(`/drafts/${id(draftId)}`, {}, (body) => {
@@ -116,7 +134,7 @@ export function createDraftApi(
     save: (draftId, ifMatch, idempotencyKey, body) =>
       call(
         `/drafts/${id(draftId)}`,
-        json("PUT", body, { "If-Match": String(ifMatch), "Idempotency-Key": idempotencyKey }),
+        jsonCall("PUT", body, { "If-Match": String(ifMatch), "Idempotency-Key": idempotencyKey }),
         (answer) => {
           const parsed = draftSaveResponseSchema.safeParse(answer);
           return parsed.success ? (parsed.data as DraftSaveResponse) : null;
@@ -144,7 +162,7 @@ export function createDraftApi(
         () => null,
       ),
     bind: (draftId, body) =>
-      call(`/drafts/${id(draftId)}/bind`, json("POST", body), (answer) => {
+      call(`/drafts/${id(draftId)}/bind`, jsonCall("POST", body), (answer) => {
         const revision = (answer as { revision?: unknown } | undefined)?.revision;
         return typeof revision === "number" && Number.isInteger(revision) && revision > 0
           ? { revision }

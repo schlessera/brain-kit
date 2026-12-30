@@ -15,13 +15,10 @@ import type {
 
 import type { TurnContext } from "./turn-context.js";
 
-/**
- * The slice of pi's AgentSession this backend drives — also the injection
- * surface for the cross-backend contract tests (no live model needed).
- */
+/** The session surface shared by the worker and its host proxy. */
 export interface PiSessionLike {
   readonly reportsPromptPrefix?: boolean;
-  /** Native assembly state; absent in older injected sessions means unknown coverage. */
+  /** Native assembly state. Absence means unknown coverage. */
   readonly systemPrompt?: string;
   readonly agent?: {
     state: { tools: ReadonlyArray<{ name: string; description: string; parameters: unknown }> };
@@ -51,24 +48,10 @@ export interface PiSessionLike {
   dispose(): void;
 }
 
-/**
- * The per-session curated toolset and its mutable turn holder. Passed to the
- * @internal sessionFactory so injected fake sessions can exercise the real
- * per-session tool binding (the tools close over `turnContext`).
- */
+/** The worker's curated tools and the turn they serve. */
 export interface SessionToolkit {
   tools: ToolDefinition[];
   turnContext: TurnContext;
-}
-
-/**
- * @internal Test seam — replaces createAgentSession-based session acquisition.
- * The optional `toolkit` is the per-session curated toolset the real path wires
- * into createAgentSession; fakes may ignore it or use it to run the real tools.
- */
-export interface PiSessionFactory {
-  newSession(profileId?: string, toolkit?: SessionToolkit): Promise<PiSessionLike>;
-  openSession(sessionId: string, toolkit?: SessionToolkit): Promise<PiSessionLike>;
 }
 
 /**
@@ -101,7 +84,7 @@ export interface CreatePiBackendOptions {
   /** Resolved host wrapper. Explicit {} disables wrapping; omission retains ambient compatibility. */
   exec?: import("@schlessera/brain-ui-sdk/server").ExecWrapperConfig;
   /** Host-only admission for short startup Git queries; absent standalone callers retain private defaults. */
-  maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+  maintenance?: import("@schlessera/brain-host-runtime").MaintenanceHost;
   /** Full SemVer minimum for the primary SDK; composed with all three manifest constraints. Pi has no separate runtime identity. */
   versionRequirements?: BackendVersionRequirements;
   /** Absolute path to the brain repository (the agent's cwd). */
@@ -173,8 +156,6 @@ export interface CreatePiBackendOptions {
   writeLock?: WriteLock;
   /** Where this backend reports degradations. Absent means silence. */
   log?: BackendLogFn;
-  /** @internal Test seam — inject session acquisition (contract tests). */
-  sessionFactory?: PiSessionFactory;
 }
 
 /** Capability shape shared by the deployment roster and current-handler advisory facts. */
@@ -228,17 +209,17 @@ export interface SessionEnv {
   sendTime?: import("@schlessera/brain-ui-sdk/server").TurnSendTime;
   /** Trusted host acquisition cancellation; removed before worker serialization. */
   workerSignal?: AbortSignal;
-  workerStartupView?: import("@schlessera/brain-host-runtime/internal").WorkerStartupView;
+  workerStartupView?: import("@schlessera/brain-host-runtime").WorkerStartupView;
   workerStarted?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["workerStarted"];
   /** Host-only per-call execution evidence (#2834); never serialized into a worker. */
   toolExecution?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["toolExecution"];
   /** Host-only report of the origin the turn's inference relay forwards to (#5550); never serialized into a worker. */
   inferenceRelayOrigin?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["inferenceRelayOrigin"];
-  workerSandbox?: import("@schlessera/brain-host-runtime/internal").WorkerSandbox;
+  workerSandbox?: import("@schlessera/brain-host-runtime").WorkerSandbox;
   /** Host-admitted provider masks for the restricted envelope; never serialized into a worker. */
-  workerProviderMasks?: import("@schlessera/brain-host-runtime/internal").WorkerProviderMasks;
+  workerProviderMasks?: import("@schlessera/brain-host-runtime").WorkerProviderMasks;
   /** Host-prepared turn data tree for the restricted envelope (#2848); never serialized into a worker. */
-  workerDataTree?: import("@schlessera/brain-host-runtime/internal").WorkerDataTree;
+  workerDataTree?: import("@schlessera/brain-host-runtime").WorkerDataTree;
   workerLock?: import("@schlessera/brain-ui-sdk/server").KeyedLock;
   autonomous?: AutonomousTurnOptions;
   client?: ClientEnvironment;

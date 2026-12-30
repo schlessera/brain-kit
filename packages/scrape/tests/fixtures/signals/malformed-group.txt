@@ -1,0 +1,16 @@
+User-agent: *
+Content-Signal: ai-input=no
+
+User-agent: Ithaca
+Content-Signal: ai-input=maybe
+
+User-agent: Ogygia
+Content-Signal: /ships/ search
+
+User-agent: Troy
+Content-Signal: ai-input=maybe
+Content-Signal: search=yes
+
+User-agent: Scheria
+Content-Signal: ai-input=maybe
+Allow: /

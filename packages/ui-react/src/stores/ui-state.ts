@@ -100,6 +100,7 @@ export interface UIState {
   filePanelOpen: boolean;
   settingsPanelOpen: boolean;
   settingsTab: SettingsTab;
+  settingsTarget: "trust" | null;
   /**
    * @internal The desktop command palette, open or not. Kept in the root's
    * store so the rail's `All commands` button opens this application's
@@ -173,7 +174,7 @@ export interface UIState {
   setFilePanelOpen: (open: boolean) => void;
   setSettingsPanelOpen: (open: boolean) => void;
   /** Open settings straight onto a tab (menu entries, deep links). */
-  openSettings: (tab: SettingsTab) => void;
+  openSettings: (tab: SettingsTab, target?: "trust") => void;
   setSettingsTab: (tab: SettingsTab) => void;
   /** Persisted per root; `dark` until the user says otherwise, which is what
    * the app has always been. A host that wants `system` as its default sets
@@ -199,6 +200,7 @@ const CLOSED = {
   addPanelOpen: false,
   filePanelOpen: false,
   settingsPanelOpen: false,
+  settingsTarget: null,
 };
 
 /**
@@ -326,9 +328,16 @@ export function createUIStore(env?: Pick<StoreEnvironment, "storage" | "storageK
     setSettingsPanelOpen: (open) =>
       open
         ? set({ settingsPanelOpen: true })
-        : leaveSettings(() => set({ settingsPanelOpen: false })),
-    openSettings: (tab) =>
-      leaveSettings(() => set({ ...CLOSED, settingsPanelOpen: true, settingsTab: tab })),
-    setSettingsTab: (tab) => leaveSettings(() => set({ settingsTab: tab })),
+        : leaveSettings(() => set({ settingsPanelOpen: false, settingsTarget: null })),
+    openSettings: (tab, target) =>
+      leaveSettings(() =>
+        set({
+          ...CLOSED,
+          settingsPanelOpen: true,
+          settingsTab: tab,
+          settingsTarget: target ?? null,
+        }),
+      ),
+    setSettingsTab: (tab) => leaveSettings(() => set({ settingsTab: tab, settingsTarget: null })),
   }));
 }

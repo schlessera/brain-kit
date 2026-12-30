@@ -36,6 +36,7 @@ import { createGitHubReferenceAccess } from "../src/brain/github-reference-acces
 import { createTrustGitHubIdentity } from "../src/brain/trust-github-identity.js";
 import { createPrincipal, revokePrincipal } from "../src/db/principals.js";
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants.js";
+import { hostBrain } from "./helpers/host-brain.js";
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
@@ -1553,6 +1554,7 @@ for (const policy of ["unchanged", "changed"] as const)
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "pi"),
       catalog: createSessionCatalog(() => f.db),
       originTrust: f.settings.live,
@@ -2051,6 +2053,7 @@ for (const timeout of [false, true])
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "pi"),
       catalog: createSessionCatalog(() => f.db),
       turnTimeoutMs: 5000,

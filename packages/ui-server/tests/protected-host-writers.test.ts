@@ -6,6 +6,7 @@
  * descendants, and the refusal is the hosted application's. A target outside
  * the set still writes.
  */
+import { claudeMaskFilename } from "@schlessera/brain-backend-claude";
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
@@ -50,7 +51,7 @@ import { WsHost } from "../src/ws/host.js";
 import { runSession } from "../src/ws/run-session.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
 import { createMaskApplication, readMaskBase } from "../src/brain/mask-application.js";
@@ -161,28 +162,11 @@ async function autonomousApply(
     escalations = 0;
   const backend: AgentBackend = {
     id: "pi",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: autonomousCapabilities(),
     startTurn: async (req) => {
       applied = await req.bridge.applyBrain!(proposal);
-      req.bridge.emit({
-        type: "result",
-        sessionId: "runtime",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
     },
     listProfiles: () => [],
     listSessions: async () => [],
@@ -430,6 +414,7 @@ test("an image mask refuses a target a protected link names, and still writes be
   const view = createFixtureWorkerStartupView(brain);
   cleanup.push(() => view.cleanup());
   const apply = createMaskApplication({
+    maskFilename: claudeMaskFilename,
     maintenance: {
       startupView: view,
       tempDomain: { statePath: join(view.storage.root, "maintenance-state.db") },
@@ -447,7 +432,7 @@ test("an image mask refuses a target a protected link names, and still writes be
   const refused = await apply({
     principalId: "odysseus",
     turnId: "mask",
-    base: readMaskBase(brain, "assets/raft.png"),
+    base: readMaskBase(brain, "assets/raft.png", claudeMaskFilename),
     input: { imagePath: "assets/raft.png", maskPath: "assets/raft-mask.png", png },
   });
   expect({ ok: refused.ok, code: refused.code }, "MASK_PROTECTED_LINK_TARGET_REFUSED").toEqual({
@@ -459,7 +444,7 @@ test("an image mask refuses a target a protected link names, and still writes be
   const written = await apply({
     principalId: "odysseus",
     turnId: "mask",
-    base: readMaskBase(brain, "notes/raft.png"),
+    base: readMaskBase(brain, "notes/raft.png", claudeMaskFilename),
     input: { imagePath: "notes/raft.png", maskPath: "notes/raft-mask.png", png },
   });
   expect(written.ok, written.message).toBe(true);
@@ -478,6 +463,7 @@ test("an image mask's scratch prune keeps the expired file a protected link name
   const view = createFixtureWorkerStartupView(brain);
   cleanup.push(() => view.cleanup());
   const apply = createMaskApplication({
+    maskFilename: claudeMaskFilename,
     maintenance: {
       startupView: view,
       tempDomain: { statePath: join(view.storage.root, "maintenance-state.db") },
@@ -495,7 +481,7 @@ test("an image mask's scratch prune keeps the expired file a protected link name
   const result = await apply({
     principalId: "odysseus",
     turnId: "prune",
-    base: readMaskBase(brain, ".brain/scratch/raft.png"),
+    base: readMaskBase(brain, ".brain/scratch/raft.png", claudeMaskFilename),
     input: { imagePath: ".brain/scratch/raft.png", maskPath: ".brain/scratch/raft-mask.png", png },
   });
   expect(result.ok, result.message).toBe(true);
@@ -745,13 +731,7 @@ const verifyInboxProtection = async (variant: StagingVariant[0], protect: Stagin
           failure = error as Error & { code?: string };
         }
         request.bridge.emit({ type: "session_info", sessionId: "session-bow", isNew: true });
-        request.bridge.emit({
-          type: "result",
-          sessionId: "session-bow",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(resultFrame("session-bow", { outcome: undefined, costUsd: undefined }));
       },
     }),
     brainApplicationPolicy: createPiBackend({ brainPath: brain, loadExtensions: false })

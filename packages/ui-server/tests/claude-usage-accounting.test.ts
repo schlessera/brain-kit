@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { hostBrain } from "./helpers/host-brain";
 import { until } from "../../../tests/helpers/until";
 import { sumModelUsage } from "@schlessera/brain-ui-sdk/protocol";
 import { reconcileClaudeUsage } from "../src/ws/claude-usage-accounting.js";
@@ -212,6 +213,7 @@ for (const accountingModel of ["claude-sonnet-4-6", "__proto__", "constructor", 
         },
       });
       const host = new WsHost({
+        brainPath: hostBrain(),
         registry: createStaticBackendRegistry([backend], "claude"),
         catalog,
         activity: { store, stream },

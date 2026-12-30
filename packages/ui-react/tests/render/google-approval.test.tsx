@@ -15,7 +15,9 @@ import { ApprovalCard, approvalOutcome } from "../../src/components/activity/app
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolPermissionCard } from "../../src/components/chat/tool-permission-card.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { expectTimelineApproval } from "./timeline-approval.js";
+import { openTimelineRow, timelineHeader, visibleElement } from "./timeline-row.js";
+import { ToolMessage } from "../tool-message.js";
 import { googleCalendarApprovalProps } from "../../src/components/chat/google-calendar-approval.js";
 import { calendarApprovalTime } from "../../src/components/chat/renderers/calendar-mapping.js";
 import { googleMailApprovalProps } from "../../src/components/chat/google-mail-approval.js";
@@ -34,6 +36,7 @@ import { createActivityStore } from "../../../ui-server/src/activity/store.js";
 import { createActivityStream } from "../../../ui-server/src/activity/stream.js";
 import { recordGovernanceEvent } from "../../../ui-server/src/governance/events.js";
 import { makeFakeBackend } from "../../../ui-server/tests/helpers/fake-backend.js";
+import { hostBrain } from "../../../ui-server/tests/helpers/host-brain.js";
 import { testAuthorization, testPrincipal } from "../../../ui-server/tests/helpers/principal.js";
 
 const roots: BrainUiRoot[] = [];
@@ -72,12 +75,14 @@ afterEach(() => {
   for (const root of roots.splice(0)) root.dispose();
 });
 afterAll(unregisterGoogleApprovalDom);
+
 function scene(
   input: Record<string, unknown> = googleApproval(),
   timeline = false,
   sessionId: string | null = null,
   surface?: "actions" | "subagent" | "restored",
 ) {
+  const inTimeline = timeline && (surface === undefined || surface === "restored");
   const toolName =
     input.operation === "calendar.event.respond"
       ? "brain_google_calendar_respond"
@@ -175,8 +180,8 @@ function scene(
           }}
         />
       );
-    return timeline ? (
-      <ToolCallTimeline live toolCalls={calls} onApproval={reply} />
+    return inTimeline ? (
+      <ToolMessage live toolCalls={calls} onApproval={reply} />
     ) : (
       <ToolPermissionCard toolCall={calls[0]!} onApproval={reply} />
     );
@@ -187,6 +192,7 @@ function scene(
       <textarea data-composer />
     </BrainUiProvider>,
   );
+  if (inTimeline) expectTimelineApproval(view.container, "google-card");
   return {
     root,
     sent,
@@ -609,7 +615,7 @@ function socketScene(
         </>
       );
     return surface === "timeline" ? (
-      <ToolCallTimeline live toolCalls={calls} onApproval={reply} />
+      <ToolMessage live toolCalls={calls} onApproval={reply} />
     ) : calls[0] ? (
       <ToolPermissionCard toolCall={calls[0]} onApproval={reply} />
     ) : null;
@@ -620,6 +626,7 @@ function socketScene(
       <textarea data-composer />
     </Provided>,
   );
+  if (surface === "timeline") expectTimelineApproval(view.container, "google-card");
   const answers = () =>
     socket.sent
       .map((frame) => JSON.parse(frame) as ClientMessage)
@@ -1034,7 +1041,12 @@ test.each([
         .getState()
         .closeRestoredApprovals(null, [{ toolUseId: "google-card", closure }]);
   });
-  expect(s.view.container.textContent).toContain(word || "brain_google_gmail_modify");
+  // Revocation replaces the request ID.
+  const row = visibleElement(s.view.container, "[data-tool-call]");
+  const header = within(row).getByRole("button", { name: /^brain_google/ });
+  expect(
+    word ? visibleElement(row, "[data-restored-closure]").textContent : header.textContent,
+  ).toContain(word || "brain_google_gmail_modify");
   expect(s.view.container.querySelector("[data-kit-approval-card]")).toBeNull();
   expect(s.card()).toBeNull();
   expect(
@@ -1142,9 +1154,9 @@ test.each(["idle", "cancelled"] as const)(
         voice.frame({ type: "status", sessionId: "ithaca", turnId: "turn-ithaca", status });
       });
       expect(s.card()).toBeNull();
-      expect(s.view.container.textContent).toContain(
-        status === "cancelled" ? "Cancelled" : "Expired",
-      );
+      expect(
+        visibleElement(s.view.container, "[data-voice-permission-receipt]").textContent,
+      ).toContain(status === "cancelled" ? "Cancelled" : "Expired");
       expect(s.sent).toEqual([]);
     } finally {
       voice.dispose();
@@ -1173,7 +1185,9 @@ test("a host result withdraws the Google card, and late delivery cannot reopen a
         "google",
       );
   });
-  expect(s.view.container.textContent).toContain("ended with the turn");
+  expect(visibleElement(s.view.container, "[data-restored-closure]").textContent).toContain(
+    "ended with the turn",
+  );
   expect(s.card()).toBeNull();
   expect(s.sent).toEqual([]);
 });
@@ -1198,8 +1212,8 @@ test("send-list refusal uses approved copy in the tool row without changing stor
     s.root.stores.chat.getState().setToolResult(null, "google-card", output, true);
   });
   // Completion collapses the details. Open the actual row to inspect its error.
-  fireEvent.click(s.view.container.querySelector("button")!);
-  expect(s.view.container.textContent).toContain(
+  const row = openTimelineRow(s.view.container, "google-card", /.+/);
+  expect(visibleElement(row, "pre").textContent).toContain(
     "Not sent: one recipient isn't on your send list.",
   );
   expect(activeChat(s.root.stores.chat.getState()).messages[0]!.toolCalls[0]!.output).toBe(output);
@@ -1359,7 +1373,9 @@ test("host tool_resolution withdraws a Google approval without needing its resul
     }),
   );
   expect(s.card()).toBeNull();
-  expect(s.view.container.textContent).toContain("ended with the turn");
+  expect(visibleElement(s.view.container, "[data-restored-closure]").textContent).toContain(
+    "ended with the turn",
+  );
   expect(s.decide("google-card", true)).toBe(false);
   expect(s.sent).toEqual([]);
 });
@@ -1413,8 +1429,10 @@ for (const surface of ["card", "timeline", "restored", "actions", "subagent"] as
           },
         ]);
         expect(
-          s.view.container.querySelector("[data-google-read-approval][data-answered]")
-            ?.textContent ?? "",
+          visibleElement(
+            s.view.container,
+            "[data-google-read-approval][data-answered] [data-google-answered-text]",
+          ).textContent,
           "GOOGLE_READ_TIMELINE_RECEIPT",
         ).toContain("Allowed once");
       }
@@ -1628,10 +1646,18 @@ function pointer(fine: boolean) {
     else Reflect.deleteProperty(window, "matchMedia");
   });
 }
-/** A mail card's own buttons: its allow, then its refusal. */
-const mailButtons = (card: HTMLElement) => [
-  ...card.querySelectorAll<HTMLElement>("[data-kit-approval-actions] [role=button]"),
-];
+/** The card's own actions, with approval first when offered. */
+const approvalButtons = (card: HTMLElement) => {
+  const actions = visibleElement(card, "[data-kit-approval-actions]");
+  const buttons = within(actions).getAllByRole("button", { name: /.+/ });
+  expect(buttons, "APPROVAL_AND_REFUSAL_VISIBLE").toHaveLength(2);
+  for (const button of buttons)
+    expect(
+      button.closest(':disabled, [aria-disabled="true"], [inert]') === null,
+      "OPERABLE_APPROVAL_ACTION",
+    ).toBe(true);
+  return buttons;
+};
 /** The host raises the same card again, as `revision` and with `input`. */
 const reraise = (input: Record<string, unknown>, revision: string) => ({
   type: "tool_approval_request",
@@ -1649,7 +1675,7 @@ test.each(["card", "actions"] as const)(
   async (surface) => {
     const s = socketScene(googleApproval(), surface);
     await settle();
-    const deny = mailButtons(s.card()!)[1]!;
+    const deny = approvalButtons(s.card()!)[1]!;
     // Both presses reach the card as it was drawn: the first answer has not redrawn the page yet.
     act(() => {
       deny.click();
@@ -1711,14 +1737,14 @@ test.each([
   [
     "another mail write",
     googleApproval("gmail.trash"),
-    (card: HTMLElement) => mailButtons(card)[1]!,
+    (card: HTMLElement) => approvalButtons(card)[1]!,
   ],
 ] as const)(
   "an Allow or a refusal on the Actions pane that lands after the host replaced its request with %s sends nothing, and the redrawn card answers the new request (#5560)",
   async (_change, input, refusal) => {
     const s = socketScene(googleApproval(), "actions", { revision: "ithaca-rev-1" });
     await settle();
-    const [allow, deny] = mailButtons(s.card()!);
+    const [allow, deny] = approvalButtons(s.card()!);
     // The new request arrives, and both presses land on the card as it was drawn before it. The app could
     // refuse an Allow of a request it cannot read for that reason alone; only the drawn request stops the
     // refusal from denying a request nobody saw.
@@ -1856,7 +1882,7 @@ test.each([
     act(() => s.root.stores.ui.getState().setSingleKeyShortcuts(enabled));
     await settle();
     const card = s.card()!;
-    const printed = mailButtons(card)
+    const printed = approvalButtons(card)
       .map((button) => / ([ad])$/.exec(button.querySelector("span")?.textContent ?? "")?.[1])
       .filter(Boolean);
     const bound = operation === "gmail.modify" ? ["a", "d"] : ["d"];
@@ -1910,7 +1936,7 @@ const readFor = (threadId: string) => ({
 });
 /** Each way a chat mail card can allow: its Allow, its standing choice, and its `a`. */
 const ALLOW_GESTURES = [
-  ["Allow", (card: HTMLElement) => fireEvent.click(mailButtons(card)[0]!)],
+  ["Allow", (card: HTMLElement) => fireEvent.click(approvalButtons(card)[0]!)],
   [
     "the standing choice",
     (card: HTMLElement) =>
@@ -1941,7 +1967,7 @@ for (const [surface, history] of [
         "pending_approval",
         "ithaca-rev-2",
       ]);
-      fireEvent.click(mailButtons(s.card()!)[1]!);
+      fireEvent.click(approvalButtons(s.card()!)[1]!);
       expect(s.answers(), "CHAT_REDRAWN_CARD_ANSWERS_NEW_REQUEST").toEqual([
         { ...DENIAL, revision: "ithaca-rev-2" },
       ]);
@@ -1956,7 +1982,7 @@ test.each([
   "a refusal on a chat mail card that lands after the host replaced it with %s denies nothing (#5560)",
   async (_change, input) => {
     const s = socketScene(googleApproval(), "card", { revision: "ithaca-rev-1" });
-    const deny = mailButtons(s.card()!)[1]!;
+    const deny = approvalButtons(s.card()!)[1]!;
     act(() => {
       s.socket.deliver(reraise(input, "ithaca-rev-2"));
       deny.click();
@@ -1994,7 +2020,7 @@ for (const surface of ["card", "actions"] as const) {
     async (_field, change) => {
       const s = socketScene(googleApproval(), surface, { revision: "ithaca-rev-1" });
       await settle();
-      const allow = mailButtons(s.card()!)[0]!;
+      const allow = approvalButtons(s.card()!)[0]!;
       act(() => {
         s.socket.deliver({ ...reraise(googleApproval(), "ithaca-rev-1"), ...change });
         allow.click();
@@ -2010,7 +2036,7 @@ for (const surface of ["card", "actions"] as const) {
   test(`an Allow that lands after the host raised the same request again, its fields in another order, still answers it (${surface}) (#5560)`, async () => {
     const s = socketScene(googleApproval(), surface, { revision: "ithaca-rev-1" });
     await settle();
-    const allow = mailButtons(s.card()!)[0]!;
+    const allow = approvalButtons(s.card()!)[0]!;
     act(() => {
       s.socket.deliver(
         reraise(reordered(googleApproval()) as Record<string, unknown>, "ithaca-rev-1"),
@@ -2060,7 +2086,7 @@ test.each(["card", "timeline"] as const)(
 );
 
 /** A mail card's Allow, and the refusal of a card that only refuses. */
-const mailAllow = (card: HTMLElement) => mailButtons(card)[0]!;
+const mailAllow = (card: HTMLElement) => approvalButtons(card)[0]!;
 const dontAllow = (card: HTMLElement) => within(card).getByRole("button", { name: "Don't allow" });
 const readAllowOnce = (card: HTMLElement) =>
   within(card).getByRole("button", { name: "Allow once" });
@@ -2279,7 +2305,7 @@ test.each([
 
 /** The chat's group around a read card, whatever state the card is in. */
 const readRow = (s: ReturnType<typeof socketScene>) =>
-  s.view.container.querySelector<HTMLElement>("[data-google-read-row]")!;
+  visibleElement(s.view.container, "[data-google-read-row]");
 /** The name a group is announced by: its role and its label, as the transcript reads it. */
 const announced = (s: ReturnType<typeof socketScene>, element: HTMLElement) =>
   within(s.view.container).queryAllByRole("group").includes(element)
@@ -2326,7 +2352,7 @@ test("a read card the host closed is a group named by how it closed and what was
   );
   await settle();
   expect(
-    readRow(s).querySelector("[data-google-answered-text]")!.textContent,
+    visibleElement(readRow(s), "[data-google-answered-text]").textContent,
     "READ_ROW_CLOSED_LINE",
   ).toMatch(/^Ended without an answer · Read thread/);
   expect(announced(s, readRow(s)), "READ_ROW_CLOSED_NAME").toBe(
@@ -2358,7 +2384,7 @@ test.each([
     // The host took the owner's answer: the card says what was chosen.
     act(() => s.socket.deliver(readGranted()));
     await settle();
-    const line = () => readRow(s).querySelector("[data-google-answered-text]")!.textContent;
+    const line = () => visibleElement(readRow(s), "[data-google-answered-text]").textContent;
     expect(line(), "READ_CARD_ALLOWED_BEFORE_WITHHELD").toMatch(
       new RegExp(`^${allowed} · Read thread`),
     );
@@ -2375,7 +2401,7 @@ test.each([
     );
     fireEvent.click(within(readRow(s)).getByRole("button", { name: /^Withheld · Read thread/ }));
     expect(
-      readRow(s).querySelector("[data-google-answer-withheld]")?.textContent,
+      visibleElement(readRow(s), "[data-google-answer-withheld]").textContent,
       "READ_CARD_WITHHELD_CAUSE",
     ).toBe("recipient_restricted");
     // A mark is only ever added: a later resolution without it, a late reply's, leaves the card withheld.
@@ -2402,6 +2428,7 @@ function readHost(from: "memory" | "audit") {
   });
   const store = createActivityStore(db, { writer: "ithaca-read-host" });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     ...(from === "audit"
@@ -2516,7 +2543,7 @@ test.each(["memory", "audit"] as const)(
     await settle();
     act(() => s.socket.deliver(readGranted()));
     await settle();
-    const line = () => readRow(s).querySelector("[data-google-answered-text]")!.textContent;
+    const line = () => visibleElement(readRow(s), "[data-google-answered-text]").textContent;
     expect(line(), "MISSED_CARD_ALLOWED").toMatch(/^Allowed once · Read thread/);
     expect(
       s.root.stores.chat.getState().buffers.ithaca?.isStreaming,
@@ -2562,7 +2589,7 @@ test("a withheld mark changes no denied read card and no card answered elsewhere
   act(() => denied.socket.deliver(readGranted({ withheld: { reason: "recipient_restricted" } })));
   await settle();
   expect(
-    readRow(denied).querySelector("[data-google-answered-text]")!.textContent,
+    visibleElement(readRow(denied), "[data-google-answered-text]").textContent,
     "READ_CARD_DENIAL_NOT_WITHHELD",
   ).toMatch(/^Not allowed · Read thread/);
   // A denial is sent unchecked: the chat keeps no mark for it.
@@ -2580,14 +2607,14 @@ test("a withheld mark changes no denied read card and no card answered elsewhere
   );
   await settle();
   expect(
-    readRow(elsewhere).querySelector("[data-google-answered-text]")!.textContent,
+    visibleElement(readRow(elsewhere), "[data-google-answered-text]").textContent,
     "READ_CARD_ELSEWHERE_NOT_WITHHELD",
   ).toMatch(/^Answered on another device · Read thread/);
 });
 
 /** The chat's group around one of Brain's own cards, whatever state the card is in. */
 const brainRow = (s: ReturnType<typeof socketScene>, kind: "training" | "note") =>
-  s.view.container.querySelector<HTMLElement>(`[data-google-${kind}-row]`)!;
+  visibleElement(s.view.container, `[data-google-${kind}-row]`);
 
 test.each([
   [
@@ -2652,16 +2679,13 @@ test.each([
     );
     await settle();
     expect(
-      brainRow(s, kind).querySelector(`[data-google-${kind}-line]`)!.textContent,
+      visibleElement(brainRow(s, kind), `[data-google-${kind}-line]`).textContent,
       "BRAIN_ROW_CLOSED_LINE",
     ).toMatch(/^Ended without an answer · /);
     expect(announced(s, brainRow(s, kind)), "BRAIN_ROW_CLOSED_NAME").toBe(name);
   },
 );
 
-/** A row's own header button, which opens its details. */
-const openRow = (s: ReturnType<typeof socketScene>, id: string) =>
-  fireEvent.click(s.view.container.querySelector<HTMLElement>(`[data-tool-call="${id}"] button`)!);
 /** Raw input with a repository path and markup in it: as a Google row's, it must stay text. */
 const LURE = {
   operation: "gmail.modify",
@@ -2674,7 +2698,7 @@ test.each([
     "a Gmail write it refused",
     "brain_google_gmail_modify",
     googleApproval(),
-    (card: HTMLElement) => mailButtons(card)[1]!,
+    (card: HTMLElement) => approvalButtons(card)[1]!,
     "Label_12",
   ],
   [
@@ -2691,12 +2715,11 @@ test.each([
     fireEvent.click(refusal(s.card()!));
     await settle();
     expect(s.card(), "SETTLED_GOOGLE_ROW_CARD_GONE").toBeNull();
-    openRow(s, "google-card");
-    const row = s.view.container.querySelector<HTMLElement>('[data-tool-call="google-card"]')!;
-    expect(row.querySelector("[data-plain-input]"), "SETTLED_GOOGLE_ROW_PLAIN").not.toBeNull();
+    const row = openTimelineRow(s.view.container, "google-card", /.+/);
+    const inputView = visibleElement(row, "[data-plain-input]");
     expect(row.querySelectorAll("a, [href]").length, "SETTLED_GOOGLE_ROW_NO_LINK").toBe(0);
     expect(row.querySelector("img"), "SETTLED_GOOGLE_ROW_MARKUP_ESCAPED").toBeNull();
-    expect(row.textContent, "SETTLED_GOOGLE_ROW_INPUT_SHOWN").toContain(shown);
+    expect(inputView.textContent, "SETTLED_GOOGLE_ROW_INPUT_SHOWN").toContain(shown);
   },
 );
 
@@ -2710,8 +2733,8 @@ test("a restored Google card closed by the host keeps its raw input as plain tex
   );
   expect(s.card(), "RESTORED_GOOGLE_CARD_CLOSED").toBeNull();
   // A closed card stays pending in the store, so its row stays open.
-  const row = s.view.container.querySelector<HTMLElement>('[data-tool-call="google-card"]')!;
-  expect(row.querySelector("[data-plain-input]"), "SETTLED_GOOGLE_ROW_PLAIN").not.toBeNull();
+  const { row } = timelineHeader(s.view.container, "google-card", /^brain_google/);
+  expect(visibleElement(row, "[data-plain-input]").textContent).toContain(LURE.note);
   expect(row.querySelectorAll("a, [href]").length, "SETTLED_GOOGLE_ROW_NO_LINK").toBe(0);
 });
 
@@ -2742,7 +2765,7 @@ test.each([
     function View() {
       const messages = useChatStore((s) => activeChat(s).messages);
       return (
-        <ToolCallTimeline
+        <ToolMessage
           live
           toolCalls={messages.flatMap((m) => m.toolCalls)}
           onApproval={() => false}
@@ -2754,8 +2777,13 @@ test.each([
         <View />
       </Provided>,
     );
-    fireEvent.click(view.container.querySelector<HTMLElement>('[data-tool-call="stored"] button')!);
-    const row = view.container.querySelector<HTMLElement>('[data-tool-call="stored"]')!;
+    const row = openTimelineRow(
+      view.container,
+      "stored",
+      google ? /^brain_google/ : /^ithaca_ledger/,
+    );
+    const input = visibleElement(row, google ? "[data-plain-input]" : "a[href]");
+    expect(input.textContent).toContain("notes/ithaca.md");
     expect(
       row.querySelector("[data-plain-input]") !== null,
       "HISTORY_ROW_PLAIN_ONLY_FOR_GOOGLE",
@@ -2771,7 +2799,7 @@ test.each([
     "the chat's mail card",
     "card",
     googleApproval(),
-    (card: HTMLElement) => mailButtons(card)[0]!,
+    (card: HTMLElement) => approvalButtons(card)[0]!,
     { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
   ],
   [
@@ -2798,7 +2826,7 @@ test.each([
     "the pane's mail card",
     "actions",
     googleApproval(),
-    (card: HTMLElement) => mailButtons(card)[0]!,
+    (card: HTMLElement) => approvalButtons(card)[0]!,
     { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
   ],
   [
@@ -2950,7 +2978,7 @@ for (const surface of ["chat", "actions"] as const) {
         3,
       );
       await settle();
-      const body = s.card()!.querySelector("[data-google-calendar-approval]");
+      const body = visibleElement(s.card()!, "[data-google-calendar-approval]");
       expect(body?.getAttribute("data-google-calendar-approval"), "CALENDAR_CARD").toBe(
         input.operation,
       );
@@ -2979,7 +3007,7 @@ for (const surface of ["chat", "actions"] as const) {
       }
       fireEvent.keyDown(s.card()!, { key: "a" });
       expect(s.answers()).toEqual([]);
-      fireEvent.click(body!.querySelector("[data-kit-approval-actions] [role=button]")!);
+      fireEvent.click(approvalButtons(body)[0]!);
       await settle();
       expect(s.answers(), "CALENDAR_ECHO").toEqual([
         {
@@ -3144,11 +3172,7 @@ for (const surface of ["timeline", "actions"] as const) {
       const s = socketScene(input, surface, { toolName, revision: "rev-1" }, false, 3);
       await settle();
       const allow = () =>
-        s
-          .card()!
-          .querySelector(
-            "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
-          )!;
+        approvalButtons(visibleElement(s.card()!, "[data-google-calendar-approval]"))[0]!;
       const pressed = allow();
       fireEvent.pointerDown(pressed);
       const replacement = structuredClone(input);

@@ -1,3 +1,4 @@
+import { permissionRpc } from "../../ui-backend-pi/tests/helpers/permission-rpc.js";
 /** Actual authoritative-file effects after healthy backend admission. */
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +7,6 @@ import { join } from "node:path";
 import { createKeyedLock, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks";
 import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
-import { createPermissionGate } from "../../ui-backend-pi/src/permission-gate";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { openSqliteWriter } from "../src/db/write-worker";
@@ -135,6 +135,7 @@ for (const adverse of [false, true])
     const ctx = createBridgeContext(host, turn, {
       promptText: "Return to Ithaca",
       backendId: "claude",
+      bridgeToolPrefix: "mcp__brain-ui__",
     });
     const bridge = { emit() {}, admissionSafety: f.safety } as unknown as BackendBridge;
     Object.assign(
@@ -247,6 +248,7 @@ for (const backendId of ["claude", "pi"] as const)
       const bridge = await makeBridge(host, turn, {
         promptText: "Return to Ithaca",
         backendId,
+        bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
         applicationPolicy: { available: ["write"], autoAllowed: ["write"], lock },
       });
       bridge.inputSafety = f.collector;
@@ -308,18 +310,14 @@ for (const backendId of ["claude", "pi"] as const)
             ),
           ).toEqual([]);
         } else {
-          let gate: any;
-          const extension = createPermissionGate({
-            turn: { ...createTurnContext(), bridge, signal: f.controller.signal },
-            allowedTools: new Set([name]),
-            confirmPatterns: [],
-          });
-          const factory = typeof extension === "function" ? extension : extension.factory;
-          await factory({
-            on(_event: any, fn: any) {
-              gate = fn;
+          const gate = permissionRpc(
+            {
+              turn: { ...createTurnContext(), bridge, signal: f.controller.signal },
+              allowedTools: new Set([name]),
+              confirmPatterns: [],
             },
-          } as never);
+            "strict",
+          );
           expect(
             await gate({ toolName: name, toolCallId: "composed-application", input }),
           ).toBeUndefined();
@@ -407,6 +405,7 @@ for (const backendId of ["claude", "pi"] as const)
       const bridge = await makeBridge(host, turn, {
         promptText: "Return to Ithaca",
         backendId,
+        bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
         applicationPolicy: { available: ["write"], autoAllowed: ["write"], lock },
       });
       bridge.inputSafety = f.collector;
@@ -471,18 +470,14 @@ for (const backendId of ["claude", "pi"] as const)
             ),
           ).toEqual([]);
         } else {
-          let gate: any;
-          const extension = createPermissionGate({
-            turn: { ...createTurnContext(), bridge, signal: f.controller.signal },
-            allowedTools: new Set([name]),
-            confirmPatterns: [],
-          });
-          const factory = typeof extension === "function" ? extension : extension.factory;
-          await factory({
-            on(_event: any, fn: any) {
-              gate = fn;
+          const gate = permissionRpc(
+            {
+              turn: { ...createTurnContext(), bridge, signal: f.controller.signal },
+              allowedTools: new Set([name]),
+              confirmPatterns: [],
             },
-          } as never);
+            "strict",
+          );
           expect(
             await gate({ toolName: name, toolCallId: "composed-application", input }),
           ).toBeUndefined();
@@ -623,6 +618,7 @@ for (const adverse of [false, true])
     const bridge = await makeBridge(host, turn, {
       promptText: "Return to Ithaca",
       backendId: "claude",
+      bridgeToolPrefix: "mcp__brain-ui__",
     });
     bridge.inputSafety = f.collector;
     let work: Promise<any> | undefined;

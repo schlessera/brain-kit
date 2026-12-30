@@ -2,7 +2,9 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { BrainUiServices } from "../root.js";
 import { disposeTracks } from "./draft-tracks.js";
 import { disposeFiles } from "./draft-files.js";
+import { disposePhotos } from "./draft-photos.js";
 import { registerUpdateHold } from "./update-holds.js";
+import { verifiedLogin } from "../ws-client/startup.js";
 
 /**
  * Start watching the root's sign-in. The check it returns says whether that
@@ -54,6 +56,7 @@ export function createAuthLock(
     root.stores.drafts.getState().release();
     disposeTracks(root);
     disposeFiles(root);
+    disposePhotos(root);
     root.stores.file.getState().reset();
     root.stores.graph.getState().reset();
     root.stores.graph.clearSceneCache();
@@ -101,9 +104,15 @@ export function createAuthLock(
       }
       if (transition || disposed || state.getState().phase !== "active")
         return transition ?? Promise.resolve();
+      const login = verifiedLogin(root);
+      // A refused probe clears the page's account but not its login. Name the
+      // account again, so waiting work is saved for it and it can unlock.
+      if (login && !discardLocalWork && !root.stores.connection.getState().accountKey)
+        root.stores.connection.getState().setAccountKey(login.account);
       const connection = root.stores.connection.getState();
       // A cold unauthenticated visit has no protected work to lock.
       if (
+        !login &&
         !connection.accountKey &&
         connection.vpnStatus !== "connected" &&
         connection.wsStatus !== "connected"

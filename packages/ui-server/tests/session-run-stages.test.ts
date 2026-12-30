@@ -61,6 +61,7 @@ import type { SessionSlot, TurnRun } from "../src/ws/session-run/types";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { budgetPolicy, READ_AT } from "./helpers/turn-budget-history";
+import { hostBrain } from "./helpers/host-brain";
 
 const AUTHORIZATION = testAuthorization();
 
@@ -73,6 +74,8 @@ function catalog(): SessionCatalog {
   };
 }
 
+const hosts: WsHost[] = [];
+
 function setupHost(
   backend: AgentBackend = makeFakeBackend({ id: "fake" }),
   options: { registry?: BackendRegistry; catalog?: SessionCatalog; turnTimeoutMs?: number } = {},
@@ -84,11 +87,13 @@ function setupHost(
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: options.registry ?? createStaticBackendRegistry([backend], backend.id),
     catalog: options.catalog ?? catalog(),
     observability: createRecordingObservability(),
     turnTimeoutMs: options.turnTimeoutMs ?? 5_000,
   });
+  hosts.push(host);
   host.clients.add(ws, AUTHORIZATION.principalId);
   return { host, sent };
 }
@@ -151,8 +156,9 @@ function spyOn<T extends object, K extends keyof T>(target: T, key: K, replaceme
     else delete (target as Record<PropertyKey, unknown>)[key as PropertyKey];
   });
 }
-afterEach(() => {
+afterEach(async () => {
   while (restores.length) restores.pop()!();
+  await Promise.all(hosts.splice(0).map((host) => host.close()));
 });
 
 type SlotInput = Parameters<typeof registerSessionSlot>[1];

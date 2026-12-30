@@ -1,7 +1,9 @@
+import { makeEmptyBrain } from "./helpers.js";
+import { scriptedWorkers, emptyUsage } from "./helpers/scripted-worker.js";
 // A pi turn whose provider call failed ends as a failure (#575). pi does not
 // throw for one: `prompt()` resolves and the turn's last assistant message
 // has `stopReason: "error"` (pi-coding-agent 1.8.0, `_handlePostAgentRun`).
-// The fake session below emits the events the real AgentSession emits for
+// The worker peer below emits the events the real AgentSession emits for
 // that — `message_end`, `auto_retry_start` — through the real turn runner.
 import { describe, expect, test } from "bun:test";
 import { request } from "node:http";
@@ -15,10 +17,13 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 
-import { createPiBackend, type PiSessionLike } from "../src/backend";
+import { registerFixtureSocket } from "../../../scripts/test-network-guard";
+import { createPiBackend } from "../src/backend";
 import { normalizeMessages, retriedAttempts } from "../src/history";
 import { createTurnFailureTracker, failureFromPiError } from "../src/turn-failure";
 import { piRelayRefusals } from "../src/worker-launch";
+
+const worker = scriptedWorkers();
 
 const PROVIDER_400 =
   '400 {"type":"error","error":{"type":"invalid_request_error","message":"model: unsupported-model-id"}}';
@@ -31,7 +36,12 @@ function assistantEnd(stopReason: string, extra: Record<string, unknown> = {}): 
       model: "claude-opus-5-5",
       content: [],
       stopReason,
-      usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0.001 } },
+      usage: {
+        ...emptyUsage,
+        input: 10,
+        totalTokens: 10,
+        cost: { ...emptyUsage.cost, total: 0.001 },
+      },
       ...extra,
     },
   } as unknown as AgentSessionEvent;
@@ -40,7 +50,7 @@ function assistantEnd(stopReason: string, extra: Record<string, unknown> = {}): 
 const textDelta = (delta: string) =>
   ({
     type: "message_update",
-    assistantMessageEvent: { type: "text_delta", delta, contentIndex: 0 },
+    assistantMessageEvent: { type: "text_delta", delta },
   }) as unknown as AgentSessionEvent;
 
 const retryStart = (attempt: number, errorMessage: string) =>
@@ -53,35 +63,29 @@ const retryStart = (attempt: number, errorMessage: string) =>
   }) as AgentSessionEvent;
 
 async function runTurn(events: AgentSessionEvent[], thrown?: string): Promise<ServerMessage[]> {
-  const listeners = new Set<(event: AgentSessionEvent) => void>();
-  const session: PiSessionLike = {
-    sessionId: "pi-575",
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    async prompt() {
-      for (const event of events) for (const listener of listeners) listener(event);
-      if (thrown) throw new Error(thrown);
-    },
-    async abort() {},
-    getSessionStats: () => ({ cost: 0 }),
-    dispose() {},
-  };
+  const brain = makeEmptyBrain();
   const frames: ServerMessage[] = [];
-  const backend = createPiBackend({
-    brainPath: "/brain",
-    sessionFactory: { newSession: async () => session, openSession: async () => session },
-  });
-  await backend.startTurn({
-    prompt: "Test",
-    signal: new AbortController().signal,
-    bridge: {
-      emit: (frame) => frames.push(frame),
-      requestPermission: async () => ({ behavior: "allow" }),
-    },
-  });
-  return frames;
+  const backend = createPiBackend(
+    worker(brain.root, {
+      prompt({ event }) {
+        for (const value of events) event(value);
+        if (thrown) throw new Error(thrown);
+      },
+    }),
+  );
+  try {
+    await backend.startTurn({
+      prompt: "Test",
+      signal: new AbortController().signal,
+      bridge: {
+        emit: (frame) => frames.push(frame),
+        requestPermission: async () => ({ behavior: "allow" }),
+      },
+    });
+    return frames;
+  } finally {
+    brain.cleanup();
+  }
 }
 
 function terminal(frames: ServerMessage[]) {
@@ -396,6 +400,7 @@ describe("a refusal the relay names", () => {
   // name included, so the turn binds it.
   test("pi's installed Anthropic provider repeats the refusal's name, and its failure is bound to it", async () => {
     const { relay, refusals } = refusingRelay();
+    const revoke = registerFixtureSocket(relay.socketPath);
     try {
       const result = await complete(
         {
@@ -426,6 +431,7 @@ describe("a refusal the relay names", () => {
         "PI_PROVIDER_FAILURE_BOUND_TO_ITS_REFUSAL",
       ).toEqual({ errorClass: "host_refused", status: 403, message: UNCONFIRMED });
     } finally {
+      revoke();
       relay.stop();
     }
   });
@@ -504,6 +510,7 @@ describe("a stream the relay ends itself", () => {
       observe: refusals.observe,
       forwarding: refusals.forwarding,
     });
+    const revoke = registerFixtureSocket(relay.socketPath);
     // The worker's loopback route to the relay's socket, as `worker-entry.ts` builds it.
     const forward = Bun.serve({
       hostname: "127.0.0.1",
@@ -524,6 +531,7 @@ describe("a stream the relay ends itself", () => {
       baseUrl: `http://127.0.0.1:${forward.port}`,
       stop() {
         void forward.stop(true);
+        revoke();
         relay.stop();
         void provider.stop(true);
       },

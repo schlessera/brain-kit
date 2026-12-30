@@ -69,6 +69,8 @@ export interface DraftIndicatorInput {
   store: Pick<DraftStoreState, "supported" | "limits">;
   /** This view's own upload queue: items Send moved into a held snapshot are not the draft's. */
   queued: readonly QueuedFile[];
+  /** Photos of this draft that the host has not confirmed (#6585), and whether that needs the owner. */
+  photos?: { waiting: number; failed: boolean };
   /** The socket is connected and the browser says it is online. */
   online: boolean;
   /** A failed device write (#1014) takes back the claim that text is kept on this device. */
@@ -85,9 +87,10 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export function draftAcknowledged(
   d: ComposerDraft | undefined,
   queued: readonly QueuedFile[],
+  photosWaiting = 0,
 ): boolean {
   if (!d || d.conflict || !d.host || d.host.edit !== d.edit) return false;
-  if (queued.length > 0) return false;
+  if (queued.length > 0 || photosWaiting > 0) return false;
   const files = draftFiles(d);
   // A file carried from another draft id is not bound by this one.
   if (files.some((f) => f.lineage !== d.draftId)) return false;
@@ -106,6 +109,7 @@ export function draftIndicatorView(input: DraftIndicatorInput): DraftIndicatorVi
   const clock = input.clock ?? clockTime;
   const kept = input.localFailed ? "" : " Your text is kept in this tab.";
   const own = input.queued;
+  const photos = input.photos ?? { waiting: 0, failed: false };
   const files = draftFiles(d);
 
   const note = input.switchNote ? VERSION_SWITCH_COPY[input.switchNote] : null;
@@ -163,7 +167,7 @@ export function draftIndicatorView(input: DraftIndicatorInput): DraftIndicatorVi
     };
   }
   const content = !!d && (d.text.length > 0 || d.attachments.length > 0 || files.length > 0);
-  if (!content && own.length === 0) return { key: "none" };
+  if (!content && own.length === 0 && photos.waiting === 0) return { key: "none" };
 
   if (store.supported === false) {
     return {
@@ -210,6 +214,17 @@ export function draftIndicatorView(input: DraftIndicatorInput): DraftIndicatorVi
       facts: failed.map((item) => ({ key: "Not stored", value: item.name })),
     };
   }
+  if (photos.waiting > 0 && photos.failed) {
+    const what = plural(photos.waiting, "photo", "photos");
+    const sentence = `Draft not saved: ${what} ${photos.waiting === 1 ? "isn't" : "aren't"} stored`;
+    return {
+      key: "upload_failed",
+      state: "failed",
+      stateLabel: sentence,
+      summary: `${sentence}.`,
+      facts: [{ key: "Not stored", value: what }],
+    };
+  }
   if (d?.failure?.kind === "too_large") {
     const limit =
       d.failure.bound === "imageCount" ? `${d.failure.limit} images` : formatBytes(d.failure.limit);
@@ -245,7 +260,7 @@ export function draftIndicatorView(input: DraftIndicatorInput): DraftIndicatorVi
     };
   }
   const lastSaved = d?.host ? clock(d.host.updatedAt) : "never";
-  if (!online && !draftAcknowledged(d, own)) {
+  if (!online && !draftAcknowledged(d, own, photos.waiting)) {
     return {
       key: "offline",
       state: "attention",
@@ -267,6 +282,16 @@ export function draftIndicatorView(input: DraftIndicatorInput): DraftIndicatorVi
       stateLabel: "Not saved yet: files still uploading",
       summary: `Not saved yet: ${names} still uploading.${kept}`,
       facts: [{ key: "Waiting for", value: uploading.map((item) => item.name).join(", ") }],
+    };
+  }
+  if (photos.waiting > 0) {
+    const what = plural(photos.waiting, "photo", "photos");
+    return {
+      key: "queued",
+      state: "queued",
+      stateLabel: "Not saved yet: waiting for photos",
+      summary: `Not saved yet: ${what} ${photos.waiting === 1 ? "isn't" : "aren't"} stored yet.${kept}`,
+      facts: [{ key: "Waiting for", value: what }],
     };
   }
   if (d && files.some((f) => f.lineage !== d.draftId)) {

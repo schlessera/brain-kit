@@ -2,7 +2,7 @@
 # measurement data ref (docs/decisions/ci-evidence.md). Measurement only: never
 # a proof/merge gate. Executes trusted default-branch tooling with no
 # dependency install, reads the archive and main's history, and writes nothing
-# but its own artifacts and job summary.
+# but its own artifacts and job summary. Only delivery can comment.
 name: ci-evidence-report
 
 on:
@@ -24,6 +24,8 @@ concurrency:
 
 jobs:
   report:
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -54,6 +56,7 @@ jobs:
             if [ -s "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
           done
       - name: Retain the reports
+        id: upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -61,3 +64,30 @@ jobs:
           path: tmp/ci-evidence/
           if-no-files-found: error
           retention-days: 90
+
+  deliver:
+    needs: report
+    if: github.repository == 'schlessera/brain-kit' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.2"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ci-evidence-report
+          path: tmp/ci-evidence/
+      - name: Post due summaries to the pinned tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_ISSUE: "6643"
+          REPORT_ARTIFACT: ${{ needs.report.outputs.artifact }}
+        run: bun scripts/ci-evidence-delivery.ts

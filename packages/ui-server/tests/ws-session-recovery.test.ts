@@ -47,6 +47,7 @@ import { recoveryDeadline } from "./helpers/recovery-deadline";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const QUESTIONS: AskUserQuestion[] = [
   {
@@ -106,6 +107,7 @@ function world(
   options: {
     db?: Database;
     principalValid?: () => boolean;
+    principalAuthorized?: (principalId: string) => boolean;
     turnTimeoutMs?: number;
     historyRead?: () => Promise<void>;
     governedTurns?: import("../src/brain/governed-turn.js").GovernedTurns;
@@ -165,6 +167,8 @@ function world(
       }),
   });
   const host = new WsHost({
+    isPrincipalAuthorized: options.principalAuthorized ?? (() => true),
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -506,9 +510,9 @@ describe("latest accepted work", () => {
   });
 });
 
-/** A finished turn and a second one running, on one chat. */
-async function voyage() {
-  const w = world();
+/** A finished turn and a second one running, on one chat. `unowned` leaves it open to a second principal. */
+async function voyage({ unowned = false } = {}) {
+  const w = world(unowned ? { principalAuthorized: () => false } : {});
   await w.chat("Count the crew");
   (await w.turn(0)).finish();
   await w.idle();
@@ -617,7 +621,7 @@ describe("a pending follow-up deleted before it ran (#6568)", () => {
   });
 
   test("a newer one lost to its sender's revocation stays the latest when the last pending one is deleted", async () => {
-    const { w, sid, queue, slot, withdraw } = await voyage();
+    const { w, sid, queue, slot, withdraw } = await voyage({ unowned: true });
     await queue("req-sirens");
     const tablet = createWsHandlers(w.host, testPrincipal("principal-borrowed-tablet"));
     const ws: WSContext = { send: () => {} };
@@ -641,7 +645,7 @@ describe("a pending follow-up deleted before it ran (#6568)", () => {
   });
 
   test("a newer one the catalog could not record stays unknown when the last pending one is deleted", async () => {
-    const { w, sid, queue, slot, withdraw } = await voyage();
+    const { w, sid, queue, slot, withdraw } = await voyage({ unowned: true });
     await queue("req-sirens");
     const tablet = createWsHandlers(w.host, testPrincipal("principal-borrowed-tablet"));
     const ws: WSContext = { send: () => {} };
@@ -1010,7 +1014,12 @@ describe("a stalled backend", () => {
     const hosts: { host: WsHost; db: Database }[] = [];
     const makeHost = () => {
       const db = createUiDb(":memory:");
-      const host = new WsHost({ registry, catalog: createSessionCatalog(() => db) });
+      const host = new WsHost({
+        isPrincipalAuthorized: () => true,
+        brainPath: hostBrain(),
+        registry,
+        catalog: createSessionCatalog(() => db),
+      });
       hosts.push({ host, db });
       return host;
     };

@@ -12,12 +12,13 @@ import {
   GITHUB_TOOL_CONTRACTS,
   GITHUB_TOOL_NAME_LIST,
   GITHUB_TOOL_NAMES,
+  INTERACTIVE_BRIDGE_TOOLS,
   toolInputJsonSchema,
 } from "@schlessera/brain-ui-sdk/server";
 import { createSessionPool } from "../src/session-pool.js";
 import { createPiBridgeTools } from "../src/bridge-tools.js";
 import { createTurnContext } from "../src/turn-context.js";
-import { decidePiToolPermission } from "../src/permission-gate.js";
+import { decidePiToolPermission, piToolAvailabilityRefusal } from "../src/permission-gate.js";
 import { DEFAULT_PI_ALLOWED_TOOLS, TOOL_RISK } from "../src/tools.js";
 import type { SessionEnv } from "../src/backend-options.js";
 
@@ -39,7 +40,7 @@ async function acquiredTools(
       turnContext: createTurnContext(),
     };
   };
-  const pool = createSessionPool({ newSession: make, openSession: make } as never, false);
+  const pool = createSessionPool({ newSession: make, openSession: make } as never);
   const bridge = {
     emit() {},
     requestPermission: async () => ({ behavior: "allow" }),
@@ -214,4 +215,19 @@ test("a call forwards the parsed input only, and a refusal is a tool error", asy
   expect(calls, "PI_GITHUB_FORWARDS_PARSED_INPUT").toEqual([
     { tool: "brain_github_issue_read", input: { repository: "odysseus/ithaca", number: 7 } },
   ]);
+});
+
+test("a tool added only to the shared interactive list is refused on a voice turn (#2490)", () => {
+  const shared = INTERACTIVE_BRIDGE_TOOLS as Set<string>;
+  const turn = createTurnContext();
+  shared.add("tune_lyre");
+  try {
+    expect(piToolAvailabilityRefusal(turn, "tune_lyre")).toBeUndefined();
+    turn.posture = "voice";
+    expect(piToolAvailabilityRefusal(turn, "tune_lyre"), "SHARED_LIST_DECIDES").toBe(
+      'Tool "tune_lyre" requires an interactive typed grant surface.',
+    );
+  } finally {
+    shared.delete("tune_lyre");
+  }
 });

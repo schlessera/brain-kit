@@ -85,7 +85,6 @@ export "./internal" (./src/internal.ts)
   type SessionCatalog
   buildKeyterms
   createSessionCatalog
-  createUiDb
 
 export "./package.json" (./package.json) [asset]
 
@@ -163,7 +162,7 @@ signatures (every public export and the types it is made of)
             span: SpanRow;
         }>;
         latestChangeCursor(): number;
-        snapshotRun(runId: string, rootOnly?: boolean): RunSnapshot | null;
+        snapshotRun(runId: string, rootOnly?: boolean, includeEvents?: boolean): RunSnapshot | null;
         runHighWaterSeq(runId: string): number;
         getSpan(spanId: string): SpanRow | null;
         previousSessionRoot?(spanId: string, sessionId: string): SpanRow | null;
@@ -299,6 +298,7 @@ signatures (every public export and the types it is made of)
         getBackendsInfo(): Promise<Record<string, {
             id: string;
             capabilities: BackendCapabilities;
+            bridgeToolPrefix: string | null;
             stateRoomAllowance?: {
                 bytes: number;
                 observedAt: number;
@@ -719,6 +719,15 @@ signatures (every public export and the types it is made of)
                     tokens: "tokens";
                     usd: "usd";
                 }>;
+            }, z.core.$strict>;
+            version: number;
+        };
+        readonly compute_abandon: {
+            payload: z.ZodObject<{
+                jobId: z.ZodString;
+                lostRecord: z.ZodOptional<z.ZodLiteral<true>>;
+                principalId: z.ZodString;
+                reason: z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>;
             }, z.core.$strict>;
             version: number;
         };
@@ -2106,17 +2115,6 @@ signatures (every public export and the types it is made of)
     }
   ModelDiscoverySource (packages/ui-server/src/agent/backend.ts)
     export type ModelDiscoverySource = BackendModelSource;
-  NativeCheckpoint (packages/host-runtime/src/server/native-brain-manager-protocol.ts)
-    export interface NativeCheckpoint {
-        id: string;
-        sourceUuid: string;
-        path: string;
-        fsid: string;
-        rootId: string;
-        uuid: string;
-        transaction: string;
-        readOnly: true;
-    }
   NativeCheckpointFile (packages/host-runtime/src/server/native-brain-manager-client.ts)
     export interface NativeCheckpointFile {
         workerUid: number;
@@ -3049,7 +3047,9 @@ signatures (every public export and the types it is made of)
     };
   WSContext (packages/ui-server/src/ws/clients.ts)
     export type WSContext = {
-        send: (data: string) => void;
+        send: (data: string, options?: {
+            compress: boolean;
+        }) => void;
         close?: (code?: number, reason?: string) => void;
         raw?: unknown;
     };
@@ -3745,6 +3745,7 @@ signatures (every public export and the types it is made of)
     }> & {
         principalId: string;
     }>;
-  websocket re-exported from hono
+  websocket (packages/ui-server/src/ws/connection.ts)
+    const websocket: typeof honoWebsocket;
   withBrainDb (packages/ui-server/src/db/brain-db.ts)
     export function withBrainDb<T>(brainPath: string, options: OpenBrainDbOptions, fn: (db: Database, schemaVersion: number) => T): T;

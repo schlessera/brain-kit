@@ -37,12 +37,32 @@ const safetyProjection: SafetyHistoryProjection = {
 /** One valid example of every member of the union. */
 const SAMPLES: ServerMessage[] = [
   {
+    type: "draft_save_receipt",
+    draftId: "draft-ithaca",
+    requestId: "r1",
+    status: 200,
+    saved: { revision: 2, updatedAt: 1 },
+    repeated: true,
+  },
+  {
     type: "inbox_snapshot",
     view: "actions",
     threads: [thread],
     items: [actionItem],
     highWaterSeq: { [thread.id]: 1 },
     cursor: 2,
+  },
+  {
+    type: "inbox_catch_up",
+    view: "actions",
+    sinceCursor: 2,
+    changes: [
+      { kind: "remove_item", changeId: 3, threadId: thread.id, itemId: actionItem.id, seq: 2 },
+    ],
+    highWaterSeq: { [thread.id]: 2 },
+    cursor: 3,
+    append: true,
+    complete: true,
   },
   {
     type: "inbox_delta",
@@ -1174,4 +1194,20 @@ describe("a Google read card's resolution marked withheld (#5604 item 9)", () =>
         `RESOLUTION_BAD_MARK_DROPPED ${JSON.stringify(withheld)}`,
       ).toEqual({ ok: true, message: granted });
   });
+});
+
+test("usage preserves all seven budget coverage literals through frame validation", () => {
+  const usage = SAMPLES.find((f) => f.type === "usage")!;
+  for (const coverage of [
+    "Built-in inference only; provider and tool spend is not metered",
+    "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered",
+    "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered",
+    "Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
+  ]) {
+    const frame = { ...usage, budget: { ...usage.budget, coverage } };
+    expect(parse(frame)).toMatchObject({ ok: true, message: frame });
+  }
 });

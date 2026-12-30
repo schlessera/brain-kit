@@ -502,7 +502,8 @@ does not take is a usage error, and no flag names a caller: the caller is
 only by the caller kind and principal that started it, so a job started
 through MCP is `job_unknown` here and the reverse.
 
-`abandon` and `reconcile` are CLI-only operator verbs. `abandon` accepts an
+Neither operator verb is an MCP tool. Hosted jobs have a separate
+[owner route](http.md#hosted-compute-abandonment). The CLI's `abandon` accepts an
 unresolved `uncertain` outcome and needs `--confirm`; `reconcile` visits every
 unfinished job of this brain that no live process holds.
 
@@ -1185,6 +1186,8 @@ resumption. The host must retain a successful complete export at least every
 | Command | Shape |
 |---------|-------|
 | `brain search "q" --json` | `{ "results": SearchResult[], "warnings": string[] }` — `warnings` reports degraded modes (no vectors, model mismatch, missing key, a reranker that did not run, a [withheld provider key](#withheld-provider-keys-additive-0440-1666)). `--rerank none\|heuristic\|jev`: `jev` added in 0.39.0, additively; unset, the configured `reranker.provider` (judgment requires `reranker.enabled: true`; otherwise local `heuristic`, or `none` when selected). `--rerank-dry-run` (0.39.0) prints the reranker's outbound request to stderr and sends nothing, even while disabled or keyless. Date filters `--updated-since`, `--updated-before`, `--deadline-from`, `--deadline-to` (`YYYY-MM-DD`, inclusive; a deadline filter drops undated docs), `--sort score\|updated\|deadline` (default `score`; `updated` newest first, `deadline` earliest first with undated docs last) and `--upcoming` (= `--deadline-from <today, UTC> --sort deadline`) added in 0.38.0, additively. Stored dates are compared as their UTC day (sorts keep full timestamp precision). A stored value counts only as an ISO `YYYY-MM-DD`, optionally followed by `T` or a space, `HH:MM`, seconds, a fraction and a `Z` or `±HH:MM` offset. Anything else, `2026-02-30` and `now` included, counts as missing: it matches no bound and sorts last. With a query, a date sort picks the results by date from a candidate pool: the full-text lane's best `max(limit × 20, 500)` documents, plus the documents behind the vector lane's nearest chunks (at most that many documents, from at most 500 chunks). An invalid date or sort is a usage error (exit `1`). `--limit` is a whole number of `1` or more, default `20`, with no upper bound; the whole argument must be an integer literal. `--mode` is `fts`, `vector` or `hybrid`, or `grep` or `semantic-grep` ([Search grep modes](#search-grep-modes-additive-0460-6026), additive in 0.46.0). Anything else (`--limit abc`, `0`, `-5`, `1.5`, `10abc`, an empty value, `--mode bogus`, or either flag, or a filter flag, without a value) is a usage error (exit `1`, a message on stderr, nothing on stdout) in human and JSON modes, and no query runs. **Breaking in 0.45.0 (#1352):** `--limit` used to be read with `parseInt`, so `10abc` searched with 10 and `1.5` with 1, `abc` came back as an empty result with an `FTS search failed: datatype mismatch` warning, and `0` or a negative was passed on to the query; an unknown `--mode` ran neither lane and returned nothing, without a warning |
+| `brain accept-mtime [path] --json` | `{ "accepted": number, "path": string }` acknowledges the exact indexed content at a repository-relative path, or every indexed document with a file mtime when omitted (`"(all)"`). Counts matching rows, including repeats. A repeat that would observe no further revocation is counted but [not recorded again](#recorded-operations). |
+| `brain accept-mtime --revoke [path] --json` | `{ "revoked": number, "path": string }` with the same selection and counts. Records a tombstone even without prior acceptance. Both commands exit 1 for an unknown path or an unknown flag. `--revoke` also exits 1 for an empty or extra path and for a flag of another command. Without it, those keep their earlier meaning: an empty path selects every document and is echoed as `""`, and an extra path or such a flag is ignored. An unusable indexed hash fails the whole selection with exit 2. Run `brain index` and retry. Every revoke is recorded, including a repeat. Legacy date baselines remain local and are superseded only for the matching path and hash. Only an acceptance that has observed every revocation for the same path and SHA-256 suppresses silent-edit findings in hygiene and briefing. Tag rewrites acknowledge only the bytes they wrote. Neither command changes document content, review state or permissions. |
 | `brain audit --json` | `{ "issues": AuditIssue[], "errors", "warnings", "infos", "mustFix", "informational" }` — markdown documents only (assets excluded). The three severity counts are the number of issues at each severity. `mustFix` is `errors + warnings` and `informational` is `infos` (both additive in 0.40.0): severity stays the one classification, and the two totals only name its halves. Every count is of issues, not of markers. **Breaking in 0.40.0:** `todo` and `verify` issues are grouped, one per document and category (see [`AuditIssue`](#auditissue)), and `verify` is `info` instead of `warning`, so a brain with markers reports fewer issues and fewer warnings than before for the same content. **Additive in 0.41.0:** `brain audit --fix --json` returns `AuditFixResult[]`, one result per finding in finding order: `{ path, issue, suggestion, canAutoFix, fix?, repair? }`. `path` is the finding path, `issue` its message, and `suggestion` its own advice (or "Manual review needed."); an unavailable `index-stale` instead names the failed repair premise, or says no registry content change is required. `canAutoFix` is true only for an actually available deterministic registry repair: safe contained path, valid opted-in registry with a content change, configured child types and no validation errors under the index directory. Available results also carry `repair: { capability: "registry", path: <index path> }`; all other categories and failed premises are manual with no `repair`. `repair` describes availability, grants no permission, and applies nothing. Optional `fix` means exact replacement text; this command never emits it. No completion provider is called, even if configured |
 | `brain context "q" --max-tokens N` | assembled markdown context (text). Repeatable `--include <path>` and `--exclude <path>` (additive, 0.45.0, #3644) scope every lane and add a `### Coverage` note after the context; see [Scoped context](mcp.md#scoped-context-additive-0450-3644). `--max-tokens` is a whole number of `1` or more, default `4000`; anything else (`abc`, `0`, `1.5`, or no value) is a usage error (exit `1`) and no query runs. **Breaking in 0.45.0 (#1352):** it used to be read with `parseInt`, so `10abc` meant 10 and `abc` reached the assembler as `NaN` |
 | `brain read <path> [--section <heading>] [--max-tokens N]` | the document text; the flags behave as `brain_read`'s `section` and `max_tokens`, and an unknown section exits `1` (flags additive in 0.38.0) |
@@ -1197,7 +1200,7 @@ resumption. The host must retain a successful complete export at least every
 | `brain registry [--check] --json` | `{ "indexes", "written", "stale", "invalid": [{ "path", "error" }] }` (additive in 0.38.0). Regenerates the registry table of every `_index.md` whose frontmatter has a `registry:` block. `indexes` counts them, valid or not. `written` lists the files rewritten. `stale` lists out-of-date indexes left as they are: all of them under `--check`, which writes nothing, and otherwise one whose file changed between being read and being written (it is regenerated on the next run). `invalid` lists indexes that cannot be generated, which are left untouched: a `registry:` block that does not validate, an index or a child that cannot be read, whose frontmatter does not parse, or whose frontmatter opens and never closes (an `_index.md` whose frontmatter does not parse counts when it has a `registry:` line, quoted or not), or malformed region markers. Exit `1` under `--check` when anything is stale or invalid, `2` without it when anything is invalid, else `0` |
 | `brain list --json` | `ListedDocument[]` — a bare array, newest `updated` first. With `--path-prefix <path>`, `--overview` or `--cursor <cursor>` (additive in 0.45.0, #3643) it prints one bounded page instead, `{ "documents", "next_cursor", "total", "truncated"?, "warnings" }`, the same object `brain_list` returns for the same inputs, specified in [the paged inventory](../content-index-queries.md#paged-inventory-and-the-overview-projection); a malformed prefix or cursor, or a cursor from another listing, is a usage error (exit `1`, nothing on stdout). Filters: `--type`, `--tag`, `--status`, `--relevance`. `--limit` is a whole number from `1` to `100`, default `20`; the whole argument must be an integer literal. Anything else (`abc`, `10abc`, `1.5`, `0`, `-1`, `101`, or `--limit` with no value) is a usage error (exit `1`, a message on stderr, nothing on stdout) in human and JSON modes, and no query runs. **Breaking in 0.41.0 (#1351):** `--limit` used to be read with `parseInt`, so `10abc` listed 10, `1.5` listed 1, `abc` was passed through as `NaN`, and values above 100 were honoured |
 | `brain add "<content>" --json` | `{ "action": "created"\|"appended", "path", "title", "type", "indexed", "indexError"? }` — `path` is repo-relative. `indexed` is `false` when the file was written but the reindex after it failed, and `indexError` (a string) is present only then. `appended` means the content went under a new dated heading in an existing document of the same title and type. `--smart` hands the capture to the coding agent and prints its text instead |
-| `brain sync` | `{ run, agent }` in machine mode (`--json`, or stdout not a TTY); its text report in human mode (`--human`, or a terminal). With no verb, `sync` runs `brain sync run`. When an agent runner is configured and the run needs one (a conflict no strategy merges, or an `UNKNOWN` leftover), it then runs the `/sync` skill and exits `0`. Media never needs one: since 0.45.0 (#2780) a `MEDIA`/`LARGE` leftover is not handed to the agent, at a terminal or not, and hygiene review decides it. The `report` names no media path: when the run assessed media, it ends with one line, `Media awaiting review: N`, then ` · M set aside` (valid dismissed or snoozed) and ` · K kept as a copy` when non-zero, then ` · review in Actions` while `N` is above zero. A report without media is unchanged. `run.leftovers.mediaPending` and `run.leftovers.mediaSetAside: { dismissed, snoozed, kept }` carry those numbers; they are computed offline from the same inventory and disposition rules as `brain hygiene next`'s `media`. Media never changes `status` or the exit code. Without an agent runner the exit code is `run`'s: `0` complete, `1` failed, `3` something left for judgment: a conflict no strategy merges (left in progress, nothing pushed) or a file holding conflict markers (left uncommitted, never pushed). An agent run that fails exits `2`, its error on stderr. **Machine mode** prints exactly one JSON document on stdout, whatever the agent did, and nothing else: no report, no progress, no agent text beside it. `run` is the envelope `brain sync run --json` prints (its `status` and `report` are contract; its other fields drive the `/sync` skill and are not). `agent` is `{ invoked: false, reason: "not-needed" \| "no-runner" }` — `no-runner` when the run needed an agent and none was available — or `{ invoked: true, runner: string, outcome: "success" \| "failed", runtime: { name: string, version: string \| null } \| null, text: string \| null, error?: string }`. `runtime` is what that agent run reported about itself while it ran, never probed and never taken from another run: `null` when it reported nothing (a runner that does not report, or a run that ended first), `version: null` when it named itself without a version. The built-in `claude` runner reports `{ name: "claude-code", version }` from the Claude Code session's `system`/`init` event (`claude_code_version`), the field chat records as `runtime_observed`. A failed agent run still prints the result, with `outcome: "failed"`, `text: null`, `error`, and any runtime it reported before failing. Not invoking an agent says nothing about model cost: the sync judge and enrichment can call a model without one. **Human mode** prints the report, then the agent's final text when it ran, with tool progress on stderr. **Breaking in 0.40.0 (#290):** bare `sync` printed its text report in every output mode, so a caller that read stdout as text passes `--human`, or reads `run.report` and `agent.text`. **Breaking in 0.39.0:** it used to run the agent unconditionally, print only the agent's text, and exit `1` when no agent runner was available. The verb is the first positional argument, so output-mode flags may come before it: `brain sync --json` is still the bare form, and `brain sync --json assess` is `assess --json`. An unknown flag exits `1` (`Unknown flag: --x`). The mechanical verbs (`run`, `assess`, `group`, `commit`, `stash`, `pull`, `resolve`, `conflicts`, `conclude`, `push`, `post-sync`) follow the usual output mode — JSON when stdout is not a TTY or with `--json`, otherwise command-specific human-readable text — and their shapes, which exist for the `/sync` skill to drive, are not part of this contract |
+| `brain sync` | `{ run, agent }` in machine mode (`--json`, or stdout not a TTY); its text report in human mode (`--human`, or a terminal). With no verb, `sync` runs `brain sync run`. When an agent runner is configured and the run needs one (a conflict no strategy merges, or an `UNKNOWN` leftover), it then runs the `/sync` skill and exits `0`. Media never needs one: since 0.45.0 (#2780) a `MEDIA`/`LARGE` leftover is not handed to the agent, at a terminal or not, and hygiene review decides it. The `report` names no media path: when the run assessed media, it ends with one line, `Media awaiting review: N`, then ` · M set aside` (valid dismissed or snoozed) and ` · K kept as a copy` when non-zero, then ` · review in Actions` while `N` is above zero. A report without media is unchanged. `run.leftovers.mediaPending` and `run.leftovers.mediaSetAside: { dismissed, snoozed, kept }` carry those numbers; they are computed offline from the same inventory and disposition rules as `brain hygiene next`'s `media`. Media never changes `status` or the exit code. Without an agent runner the exit code is `run`'s: `0` complete, `1` failed, `3` something left for judgment: a conflict no strategy merges (left in progress, nothing pushed) or a file holding conflict markers (left uncommitted, never pushed). An agent run that fails exits `2`, its error on stderr. **Machine mode** prints exactly one JSON document on stdout, whatever the agent did, and nothing else: no report, no progress, no agent text beside it. `run` is the envelope `brain sync run --json` prints (its `status`, `report` and optional [`checkpoint`](#mechanical-edit-checkpoints) are contractual. Its remaining fields drive the `/sync` skill). `agent` is `{ invoked: false, reason: "not-needed" \| "no-runner" }` — `no-runner` when the run needed an agent and none was available — or `{ invoked: true, runner: string, outcome: "success" \| "failed", runtime: { name: string, version: string \| null } \| null, text: string \| null, error?: string }`. `runtime` is what that agent run reported about itself while it ran, never probed and never taken from another run: `null` when it reported nothing (a runner that does not report, or a run that ended first), `version: null` when it named itself without a version. The built-in `claude` runner reports `{ name: "claude-code", version }` from the Claude Code session's `system`/`init` event (`claude_code_version`), the field chat records as `runtime_observed`. A failed agent run still prints the result, with `outcome: "failed"`, `text: null`, `error`, and any runtime it reported before failing. Not invoking an agent says nothing about model cost: the sync judge and enrichment can call a model without one. **Human mode** prints the report, then the agent's final text when it ran, with tool progress on stderr. **Breaking in 0.40.0 (#290):** bare `sync` printed its text report in every output mode, so a caller that read stdout as text passes `--human`, or reads `run.report` and `agent.text`. **Breaking in 0.39.0:** it used to run the agent unconditionally, print only the agent's text, and exit `1` when no agent runner was available. The verb is the first positional argument, so output-mode flags may come before it: `brain sync --json` is still the bare form, and `brain sync --json assess` is `assess --json`. An unknown flag exits `1` (`Unknown flag: --x`). The mechanical verbs (`run`, `assess`, `group`, `commit`, `stash`, `pull`, `resolve`, `conflicts`, `conclude`, `push`, `post-sync`) follow the usual output mode — JSON when stdout is not a TTY or with `--json`, otherwise command-specific human-readable text — and their shapes are internal to the `/sync` skill except for the contractual `run` fields listed above |
 | `brain module list --json` | `{ "enabled": [{ "name", "key", "description", "types", "commands", "tools": string[], "cron": [{ "name", "schedule", "command" }], "state": "active" \| "dormant", "contextTokens": number }], "available": [{ "key", "description", "enabled": false }], "catalogue": [{ "key", "description", "install" }] }` — Existing fields and envelope are retained. The historical `enabled` array includes every configured module, even dormant ones. `key` is the module's `brain.config` key. `types` and `commands` are its declared type names and CLI words; `tools` stays the declared canonical names. `description` is from package.json, or null. Each configured module additionally includes `version: string | null` from package.json and `renderers: Record<string, { fences?: string[], extensions?: string[], client: string, static?: string }>` (empty object when absent). Each configured module also includes `repositories: string[]` (empty when none are declared), the repositories its config asks the host to fetch for its cron jobs ([package API](package-api.md#module-repositories)); a module that fails to load omits it. Dormant modules retain their declared renderer metadata; only active modules participate in dispatch. `/api/modules` passes through this metadata. `available` lists declared packages absent from config. `catalogue` (additive, 0.46.0, #5705) lists the first-party modules the brain neither declares in `package.json` nor configures, from a static table in core: `description` is the module's package.json description and `install` is a step addressed to the brain's owner. It is present on a config error too, and human output does not show it. `cron` is shape-constrained and empty for dormant modules. `contextTokens` is a nonnegative integer active-context estimate (see Module dormancy below). |
 | `brain module enable <name> --json` / `disable <name> --json` | `{ "module": string, "state": "active" \| "dormant", "changed": boolean, "context": { "entered": string[], "left": string[] } }` — Toggle a configured manifest name, preserving domain config and documents. Synchronize managed skills and owned instruction regions. Unchanged repeated commands return changed:false. Errors use the existing nonzero-exit/stderr convention. |
 | `brain --version` | text: the core package's SemVer version and a newline, nothing else (`0.37.0`). `-v` is the same. Only as the first argument |
@@ -1227,6 +1230,7 @@ resumption. The host must retain a successful complete export at least every
 | `brain travel validate --json` | `{ "validation": { "valid": boolean, "files": number, "issues": [{ "file", "level": "error", "message" }] } }` — read-only canonical format, reference and asset checks. `files` counts successfully parsed travel/trip/place documents. Exit `0` when valid, `1` on domain errors. File paths are root-relative; messages are prose |
 | `brain travel migrate [--dry-run] --json` | `{ "migration": { "path", "changed": boolean, "dry_run": boolean } }` — `path` is `brain.config.ts` or `brain.config.json`; `changed` reports the proposed edit even during dry run. Reapplication reports false without a write. Refusals exit `1` with actionable stderr and no success envelope |
 | `brain travel photo <files> --to <dir> [--name <descriptor>] [--date YYYY-MM-DD] [--force-date] --json` | `{ "photo": { "files": [{ "source", "output", "width", "height", "bytes", "captured_at": string \| null, "location": { "lat", "lon" } \| null, "date_source": "exif" \| "flag" \| "none" }], "errors": [{ "source", "message" }] } }` — [photo and naming contract](frontmatter.md#travel-photo-copies); exit `0` for complete success, `2` for input failures, `1` for usage/output-directory refusal without an envelope |
+| `brain travel discover <place> --activity <activity> [filters] [--region-id <id>] --json` | `{ "discovery": { "status": "ok" \| "empty" \| "partial" \| "ambiguous", "partial": boolean, "attribution": "Outdooractive", "regions": [{ "name": string, "url": string }], "counts": { "fetches": number, "routes": number, "results": number, "subregions": number }, "candidates": [{ "name": string \| null, "distance_km": number \| null, "ascent_m": number \| null, "descent_m": number \| null, "duration_min": number \| null, "difficulty": string \| null, "shape": "loop" \| "one_way" \| null, "region": string, "start": { "lat": number, "lon": number } \| null, "url": string, "attribution": "Outdooractive" }] } }`. Exit 0 includes empty, partial and ambiguous results. Multiple matches return regions without routes. A cap sets `partial` even on ambiguity. An unavailable or unreadable geography sitemap, an unverified translated name or an unavailable region, guide or route page can leave partial results. A matching region whose centre cannot be verified, including when an enabled geocoder finds no such place or no geocoder can check a typed qualifier such as `Ithaca, Ionian Islands`, is left out with `partial` set. Exit 1 and stderr only for invalid input, robots.txt or Content-Signal refusal, unavailable or unrecognizable policy or fatal request errors. See [discovery filters, counts and limits](../../packages/module-travel/README.md#route-discovery). |
 | `brain travel route <url\|file> --to <dir> [--name <label>] [--date YYYY-MM-DD] [--trim-start-m N] [--trim-end-m N] --json` | `{ "route": { "source_kind": "local_gpx" \| "gpx_url" \| "komoot_tour" \| "komoot_smarttour", "gpx": string, "date_source": "flag" \| "none", "distance_km": number, "ascent_m": number \| null, "altitude_min_m": number \| null, "altitude_max_m": number \| null, "shape": "loop" \| "one_way" \| "unknown", "recorded_duration_s": number \| null, "points": number, "segments": number, "trim": { "start_m": number, "end_m": number }, "warnings": string[] } }` — With `--name`, the stem is `[<date>-]<slug(label)>`; dates come only from a valid flag, never GPX timestamps. `date_source` is `flag` only when that date is applied to a requested name, otherwise `none`. Without `--name`, legacy names stay unchanged. Naming validation follows the [photo rules](frontmatter.md#travel-photo-copies). `gpx` is the new root-relative asset path. All metrics describe serialized retained geometry. Nonnegative cuts use metres, with a 1 mm minimum for a nonzero cut. Missing elevations/timestamps stay `null`; segment gaps are excluded. Exit `0` after creating a new file, `1` with stderr and no success envelope on refusal. Existing outputs and sources are preserved. Outdooractive URLs currently refuse pending written site permission (#568). [Metric and trimming semantics](../../packages/module-travel/README.md#route-import) are part of this contract; warnings are prose |
 | `brain travel sync [--check] --json` | `{ "sync": { "check": boolean, "files": string[] } }` — regenerates the trip and place registry regions; `files` are the root-relative registries written (or stale, with `--check`). Exit `0` when written or current, `1` for `--check` with stale registries, and `1` with stderr and no envelope when a canonical record is invalid or a region is malformed; nothing is written then. [Registry contract](frontmatter.md#travel-registries) |
 | `brain jobs scrape --json` | `{ "report": ScrapeReport }` — a module command, listed here because a hosting container runs it on a schedule (see Consumers). `sources[].status` added in 0.37.0 |
@@ -1532,6 +1536,283 @@ line (`--set`, `--baseline`, `--out`) still names it. A redacted run still
 works as a baseline. A baseline is refused (exit `2`) unless every query
 appears once in every mode it names, keeps its class across modes, and has a
 hit or miss at every k, with `hit_at` null exactly for the `no-answer` class.
+
+#### Mechanical-edit checkpoints
+
+`brain sync run --json` and the `run` of bare `brain sync --json` report
+`checkpoint: { operations: number, boundary: "none" | "local" | "remote", contentSynced?: true }`
+when checkpointing operations or reporting an export failure. The count
+covers the attempted snapshot, including operations merged or still to be
+merged from the fetched main. It excludes later local writes, which remain
+pending for the next sync, and [operations withheld](#withheld-operations)
+from Git. A failed capture can report zero. The boundary describes the
+entire snapshot.
+`none` means no verified commit of that snapshot, `local` a verified local
+commit, and `remote` a successful push or a freshly fetched main that
+contains the entire snapshot. This also applies if an unrelated conflict
+stops sync before a push. The usual failure exit and reason apply. A failed
+export or commit leaves the previous checkpoint committed. A rejected push
+leaves a new commit local. A retry can finish an interrupted export when
+the staged and working bytes both match the intended checkpoint. Sync
+never overwrites a different staged version: it [holds back the
+acknowledgements](#invalid-checkpoints). The report follows a
+concluded or refused merge: `none` when no commit holds both sides.
+
+On a hosted sync the worker's mirror is intermediate. A refused local
+publication reports `none`. A successful local publication followed by a
+failed outward push reports `local` for the worker's committed snapshot.
+The mirror push alone cannot establish `remote`.
+
+`contentSynced` is present only on a `failed` run whose content completed and
+that withheld nothing but [acknowledgements it could not
+read](#invalid-checkpoints). An index that could not be read cannot be
+refreshed after the sync either, and that counts as the same cause. The text
+report then has the line `Content synced; only acknowledgements were
+withheld`. A hosted sync publishes such a run to the outward remote as it does
+a complete one, and still fails. It removes the field when its own
+publication or outward push fails. A worker without the field is not
+published, as for any other failure.
+
+<a id="withheld-operations"></a>
+
+The index also covers Markdown that Git ignores or that is not committed yet.
+Sync publishes an operation only when `HEAD` tracks its path with exactly the
+acknowledged content, after any Git filter, or when committed checkpoints
+already name that path and hash. The second rule lets a revocation follow a
+published acceptance. Every other operation, with its path and hash, stays in
+the local index: it works there, no commit names it, and deleting the
+database loses it. A later sync publishes it once the content is committed.
+
+<a id="opting-out"></a>
+
+Where Git ignores the checkpoint file itself and `HEAD` lacks it, all
+operations stay local and the boundary is `none`. To stop sharing a published
+checkpoint, run `git rm --cached` on it, ignore it in `.gitignore` and commit
+both. Sync then publishes the removal instead of restoring the file. The
+removal also wins over a clone that changed the checkpoint meanwhile. Each
+clone keeps the operations its index has, or gets when it pulls the removal,
+and Git's history keeps those already published. A rule in
+`.git/info/exclude` covers only its own clone, so another one can publish the
+file again. Neither half is enough alone: sync restores a deleted file that no
+rule ignores, and keeps a tracked file that one does. While the removal is
+staged but not committed, sync [holds back the
+acknowledgements](#invalid-checkpoints).
+
+The tracked file is `.brain-cache/mtime-acknowledgements.json`. It lists
+documents of every folder, so it is in the directory that
+[provider-restricted turns](../supported-inputs.md) read as empty. It is not a
+derived cache: nothing regenerates it, and Git must not merge it by line.
+Version 1 is UTF-8 compact JSON followed by LF, with keys in the order shown.
+
+```ts
+{
+  version: 1,
+  operations: Array<{
+    id: string,        // UUID
+    path: string,      // exact repository-relative path
+    hash: string,      // lowercase SHA-256 of the indexed file's bytes
+    kind: "accept" | "revoke",
+    observed: string[] // revocation IDs observed by this accept, empty on revoke
+  }>
+}
+```
+
+<a id="recorded-operations"></a>
+
+Only explicit operations are stored, and they are kept forever. The file
+grows by one operation for each path and content accepted, and by one for each
+revoke. Accepting the same content again adds one only when a revocation has
+arrived that no known acceptance of it observed. A repeated revoke is always
+added: it must also beat an acceptance that observed the earlier one on
+another device and has not arrived yet. Operations sort by ID and observed IDs
+are sorted and unique. Sync takes one consistent database snapshot, writes
+atomically, and unions committed records by ID across pulls and conflicts.
+Malformed UTF-8, different payloads for one ID and unsupported data make a
+checkpoint [invalid](#invalid-checkpoints). An accept cannot observe itself. Each observed ID present
+in the union must identify a revoke of the same path and hash.
+
+Under the default [`sync.pull: "rebase"`](../configuration.md#sync), local
+commits that wrote the checkpoint are rebased while the fetched main has not
+written it since the merge base, `HEAD` has every operation and no local
+commit is a merge. Otherwise replaying them could drop an operation, so sync
+merges, as it does when a rebase stops.
+
+Both full sync and `brain sync pull` validate incoming records before moving
+HEAD. A pull preserves the committed union even without a database, including
+when one side omits the file. If a fast-forward would drop an operation,
+sync holds both parents until it can commit their union. An interrupted merge
+can recover from the parents after resolving any other conflicts. It also
+does when a `merge` attribute of the owner had Git join both versions into an
+invalid file. Anything else staged there must be valid. Before
+committing a resolution, sync checks for conflicting IDs in pending local
+operations. A standalone pull or conclusion leaves these database writes
+for the next full sync. Revocations remain
+indefinitely.
+
+The union covers the two heads, their merge base and every version committed
+since, so two heads with the same stale copy cannot discard a revocation,
+whatever their JSON formatting or the owner's Git diff settings. An invalid or contradictory version that a
+later commit replaced loses only what is invalid or contradicts the heads. `brain sync commit` commits the union of
+the edited file and those versions, without pending database operations. An
+edit that adds nothing is undone, except that a changed file mode is committed.
+An invalid edit fails that commit. `brain sync commit --plan-file` checks the whole plan first,
+before it takes out the checkpoint. A path outside the tracked set, a file in
+two commits, an empty subject or an empty commit refuses every commit and
+changes nothing. A commit that Git rejects fails alone. No sync verb pushes a `main` that lacks an operation its history
+holds: `brain sync push` reports `rejected` with the reason in `detail`, and
+a full sync repairs `main` first. Nor does one push a `main` that gives an
+ID another meaning than the remote does. The check reads `main`, the branch
+that is pushed, whichever branch is checked out. A merge that sync or `brain sync conclude`
+commits is imported into an existing database, so a later acceptance
+observes its revocations.
+
+<a id="invalid-checkpoints"></a>
+
+Acknowledgements that cannot be read hold back only themselves. The content
+still commits, integrates and pushes. `brain sync run` then ends `failed`
+with exit 1 and a `reason` that includes `checkpoint: ` and the cause, unless
+a conflict already ended it `needs-judgment`. A successful `brain sync pull`
+keeps its status and exit code and puts the cause in `reason`. This covers:
+
+- An index that cannot be opened or read, or whose operations are invalid or
+  contradict `HEAD`. Sync never changes it for that reason. The report counts
+  the committed operations with the boundary `none`. The recovery depends on
+  the cause:
+  - Invalid operations: run `brain index --force`. It discards only those,
+    says how many on stderr, and keeps every other one. A revocation whose
+    list of observed IDs is damaged is repaired, not discarded. Plain
+    `brain index` keeps them all and warns. Until then, a damaged
+    acceptance counts for nothing, so its edit is flagged again, and a
+    damaged revocation still counts. `brain briefing`, `brain hygiene` and
+    `brain accept-mtime` keep working, and you can accept the content again.
+    Only content whose revocation cannot be repaired is different:
+    `accept-mtime` refuses it with exit 2, records nothing for the whole
+    selection and names the path.
+  - Operations that contradict `HEAD`: either side can be the wrong one, so
+    `brain index --force` keeps both and warns. An ID keeps the meaning it was
+    published with. So delete the index database, run `brain index`, which
+    takes what `HEAD` has, and repeat any acknowledgement or revocation that
+    is then missing.
+  - A file that is not a database: delete it and run `brain index`.
+
+  Deleting the database loses the operations recorded only in it.
+- An invalid checkpoint in `HEAD` that the fetched main has too, or that only
+  this clone committed. Its bytes stay as they are, since they can be a newer
+  format. Correct or delete the file and sync again: the valid versions behind
+  it supply what the correction lacks. When there are none, a checkpoint
+  without operations is a complete correction. A clone never pushes an invalid
+  version the remote does not have, so in that case content waits too.
+- An edit of the working file that is invalid, not a regular file, or staged
+  in another version. It stays uncommitted, and stays yours: see below.
+- A checkpoint that Git or a commit hook refuses to commit, or that a hook
+  takes out of the commit or changes in it. The file goes back to what it was,
+  the operations stay in the index, and every sync tries again. A commit that
+  the hook left without the operations is undone, so repeated syncs add none.
+  A hook that also takes the file out of other commits of sync, such as those
+  of notes or a merge, cannot withdraw what is already committed: sync puts
+  that version back in the commit, without running the hooks again, and leaves
+  everything else they did. That includes an invalid version, which a hook
+  cannot remove or replace on your behalf. To withdraw the file,
+  [ignore it](#opting-out). A hook can format the file as it is committed: the same operations in the same
+  order count as committed, and the hook's format stays. The same applies to a
+  changed mode or JSON format of the file alone. Otherwise sync commits a
+  changed mode, as it does that of a note.
+- A checkpoint that Git would not store exactly as written, because a filter
+  (such as `git-crypt`), a `working-tree-encoding` or a line-ending rule of
+  yours covers it. Every clone must read the committed bytes, so sync commits
+  none in another form. Nor does it pass by your filter, which can be there to
+  protect them: the operations stay in the index. Choose one:
+  - Exempt the file, for example with
+    `/.brain-cache/mtime-acknowledgements.json -filter -text -working-tree-encoding`
+    as the last line of `.gitattributes`. That commits the paths and hashes of
+    your documents as plain text.
+  - [Ignore it](#opting-out), which keeps acknowledgements out of Git.
+
+  Commit that change, and the next sync publishes what waited or withdraws the
+  file. Until then the converted file that Git checks out is no edit of yours.
+  After an exemption, sync replaces it with the committed bytes, also when
+  `git commit -a` took the converted file along. It recognizes the file by the
+  attributes in the history of `HEAD`, for which it needs Git 2.41. If you
+  changed something else, such as `.git/info/attributes` or the filter command,
+  and sync calls the file invalid, run `git checkout HEAD -- .brain-cache/mtime-acknowledgements.json`.
+  Operations of other clones still arrive. A version that you committed
+  through the filter yourself is an invalid checkpoint, as above.
+- A checkpoint that sync cannot read or write, for example in a read-only
+  `.brain-cache`. The operations stay in the index, and the next sync after
+  you correct the permissions publishes them. Content waits too when the
+  pull itself must commit the checkpoint, when a failed write changed the file,
+  and, for the push alone, when `main` lacks an operation that sync cannot
+  restore. A pull that must write a checkpoint that Git would not
+  store as written undoes its merge, so nothing is left half done. It can
+  finish once either side has exempted the file.
+- A link or a file at `.brain-cache` where a directory belongs. Sync never
+  reads or writes behind it. Without an operation to publish or a committed
+  checkpoint it makes no difference, and the run can complete.
+
+A pull sets such an edit, or what is at `.brain-cache`, aside in the Git
+directory as `BRAIN_SYNC_CHECKPOINT`, so that Git can integrate the remote.
+It then puts back the file and its index entry, each as it was. A side that
+was as `HEAD` had it follows the new `HEAD`. When a conflict leaves the merge
+in progress, an edit that is a regular file or staged stays there until the
+merge is finished. A link, a directory or a file at `.brain-cache` does not:
+it stands at its own place while the merge waits, and each sync command moves
+it aside only while it runs. `reason` says which of the two applies. So a
+hosted sync can publish the conflict: its host accepts no link in the Git
+directory and no directory in place of anything else. After you finish or
+abort the merge yourself, run `brain sync conclude`, which puts back what is
+missing. Git itself has these limits:
+
+- `git merge --abort` can put a directory in place of a link at
+  `.brain-cache`. The record also holds the link as text, and `brain sync
+  conclude` makes it again. If you added files to that directory first, they
+  stay and the link stays recorded. A host refuses to publish that directory
+  alone, so abort and conclude in one command there, after
+  `git update-index -q --refresh`, because publication replaced every file.
+- Git refuses to abort, and changes nothing, when another tracked file under
+  `.brain-cache` must be restored where you left a file, or a link to a
+  directory that has it. Move yours away, abort, put it back and conclude.
+- A conflict in another file under `.brain-cache` cannot be settled behind a
+  link. Remove the link, settle the conflict and conclude, which makes the
+  link again. A file you left there you put back yourself.
+
+After a run that was stopped, the next `brain sync`, `brain sync
+pull` or `brain sync conclude` puts it back. If you edited the file again in
+between, sync keeps the newer edit and leaves the earlier one in
+`BRAIN_SYNC_CHECKPOINT-<UUID>`, which it names once. It does the same with a
+link you replaced while a merge waited. Such a record holds only data: its
+`state.json` has the target of the link as `link`, or as `links` those of the
+links in a directory, and the files are next to it. Sync never uses or
+removes it. One case still stops the pull: a merge that was already in
+progress, whose own checkpoint conflict you have edited and not staged.
+
+When the fetched main has corrected an invalid checkpoint in `HEAD`, sync
+takes the correction and restores to it any operation of the earlier valid
+versions that it lacks. Sync still refuses, before moving `HEAD`, an invalid
+or contradictory version that arrives from the remote, and an invalid `HEAD`
+that both sides changed: choosing between them needs its owner. A correction
+committed here replaces the invalid version of the remote, also when the
+remote has other new commits.
+
+An acceptance must cover every revocation for that exact path and hash.
+Neither clocks nor omission determine the outcome. Erasing the database can
+lose subsequent accepts and revocations. No document, permission or review
+state depends on this file.
+
+Both `brain index` on a fresh clone and `brain index --force` restore
+`accept-mtime` operations from the checkpoint committed at `HEAD`. An
+uncommitted working copy cannot advance that boundary. Restoration adds
+operations, including tombstones and observed IDs, to any local pending
+operations. Suppression uses only the exact path and indexed hash, regardless
+of checkout mtime. Deleting the database loses a later acceptance (the edit
+can be flagged again) or a later revocation (a committed acceptance can
+apply again). An unreadable or invalid checkpoint produces a warning on
+stderr. So does one whose observed ID names anything but a revocation of the
+same path and hash in the database: no operation of it is kept. Only `--force`
+discards operations in the index, and only [invalid
+ones](#invalid-checkpoints).
+Document indexing continues with the existing local operations and
+the usual JSON counters. The private hygiene repair index also preserves
+local operations when a checkpoint conflicts with them.
 
 <a id="brain-index-counters"></a>
 

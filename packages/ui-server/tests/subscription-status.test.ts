@@ -42,7 +42,7 @@ import {
 } from "../src/observability/index";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { requireTurnFreeSpace } from "./helpers/turn-free-space.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
@@ -291,15 +291,7 @@ const subscriptionRun: Script = (bridge) => {
     billing: "subscription",
     policy: "subscription",
   });
-  bridge.emit({
-    type: "result",
-    sessionId: "sess-1",
-    outcome: "success",
-    costUsd: 0,
-    durationMs: 1,
-    numTurns: 1,
-    isError: false,
-  });
+  bridge.emit(resultFrame("sess-1"));
 };
 
 function failingRun(errorClass: string): Script {
@@ -418,15 +410,7 @@ describe("/api/status's subscription", () => {
     const at = host();
     const { app } = await boot(at, { CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN }, (bridge) => {
       bridge.activity?.({ kind: "runtime_observed", billing: "api", policy: "subscription" });
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-1",
-        outcome: "success",
-        costUsd: 0,
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-1"));
     });
     try {
       await turn(app);
@@ -683,7 +667,7 @@ describe("/api/status's subscription", () => {
     );
     try {
       const warning = (await status(app)).subscription;
-      expect(warning).toMatchObject({
+      expect(structuredClone(warning)).toMatchObject({
         mintedAt: null,
         expiresAt: null,
         expiryWarning: {

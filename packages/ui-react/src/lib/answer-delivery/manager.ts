@@ -23,6 +23,7 @@
 import type { ClientMessage, ServerAskAnswerReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatState } from "../../stores/chat-state.js";
+import { visibleTimeout } from "../visible-timeout.js";
 import { parseQueuedAnswer } from "./parse.js";
 import type { AnswerStorage } from "./storage.js";
 import type { TabCoordinator, TabMessage } from "./tabs.js";
@@ -68,6 +69,9 @@ interface AnswerDeliveryOptions {
   /** null: a single tab, which owns everything it knows. */
   tabs: TabCoordinator | null;
   transport: DeliveryTransport;
+  /** A gated root returns null until verified. Only standalone pages may
+   * return undefined to restore their saved login while offline. */
+  activePrincipal?: () => string | null | undefined;
   /** A stored record failed validation and was dropped. */
   onCorruptRecord?: () => void;
   now?: () => number;
@@ -80,7 +84,7 @@ interface Entry {
   item: QueuedAnswer;
   owned: boolean;
   letGo?: () => void;
-  watchdog?: unknown;
+  stopWatchdog?: () => void;
   expiry?: unknown;
   /** Waiting for a status reply before (re)sending. */
   checking?: boolean;
@@ -103,9 +107,17 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   const newId = options.newId ?? (() => crypto.randomUUID());
   let storage = options.storage;
   const tabs = options.tabs;
+  const login = () => {
+    const key = options.activePrincipal?.();
+    return key === undefined ? principal : key;
+  };
+  const admitted = (key: string) => !options.activePrincipal || login() === key;
 
   const entries = new Map<string, Entry>();
   const byRequest = new Map<string, string>();
+  // The Web Lock may be granted before the owner's final broadcast. Keep
+  // authority only for the exact mirror still on screen, never a new answer.
+  const awaitingRemoval = new WeakMap<AnswerDelivery, { principalKey: string; epoch: number }>();
   /** Cancelled submissions still owed a status reply (Cancel sending). */
   const cancelled = new Map<string, QueuedAnswer>();
   /** Answers refused admission, kept so `Try again` can resubmit them. */
@@ -113,6 +125,28 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** Requests with a Submit in flight, so a second tap is not a second answer. */
   const saving = new Set<string>();
   let principal: string | null = null;
+  /**
+   * The login the latest hello proved, once this tab has recorded it as the
+   * device's newest under the admission lock. Null until then.
+   */
+  let claimed: string | null = null;
+  // The last login a hello proved here. It outlives `claimed`, so a tab that
+  // may no longer clear the device still knows which answers are its own.
+  let proved: string | null = null;
+  // The device's newest login when this page began, then the one it recorded.
+  // Another value later means that another tab has signed in since, also for a
+  // tab that never got a hello. Undefined: could not be read.
+  let newestSeen: string | null | undefined;
+  const began = storage
+    ? storage.getPrincipalKey().then(
+        (key) => {
+          if (newestSeen === undefined) newestSeen = key;
+        },
+        () => {},
+      )
+    : null;
+  /** This tab's login was signed out, here or by another tab. Until the next hello. */
+  let ended = false;
   let disposed = false;
   let started: Promise<void> | null = null;
   /** start() has finished, so a Submit need not wait for it. */
@@ -215,7 +249,23 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // A newer entry with the same id does not authorize this continuation.
       if (entries.get(submissionId) !== entry) return;
       if (!fresh) {
+        const mirror = chat.getState().deliveries[entry.item.requestId];
+        if (
+          mirror?.mirror &&
+          mirror.submissionId === submissionId &&
+          admitted(entry.item.principalKey)
+        )
+          awaitingRemoval.set(mirror, { principalKey: entry.item.principalKey, epoch });
         entry.removed = true;
+        forget(entry);
+        return;
+      }
+      if (
+        !admitted(fresh.principalKey) ||
+        fresh.principalKey !== entry.item.principalKey ||
+        fresh.requestId !== entry.item.requestId ||
+        fresh.sessionId !== entry.item.sessionId
+      ) {
         forget(entry);
         return;
       }
@@ -228,7 +278,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   }
 
   function forget(entry: Entry): void {
-    clearTimer(entry.watchdog);
+    entry.stopWatchdog?.();
     clearTimer(entry.expiry);
     entries.delete(entry.item.submissionId);
     if (byRequest.get(entry.item.requestId) === entry.item.submissionId)
@@ -260,15 +310,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   // ---------------------------------------------------------------- sending
 
   function armWatchdog(entry: Entry): void {
-    clearTimer(entry.watchdog);
-    entry.watchdog = setTimer(() => {
-      if (!entries.has(entry.item.submissionId) || !entry.owned) return;
-      // No receipt in 5 s: prove the socket, then ask where it stands. The
-      // same submission, never a new one, and never assumed rejected.
-      transport.checkLiveness();
-      if (transport.ready()) askStatus(entry);
-      else armWatchdog(entry);
-    }, RECEIPT_WATCHDOG_MS);
+    entry.stopWatchdog?.();
+    // The 24-hour expiry stays absolute. A missed receipt check runs once
+    // on foreground return, retaining this submission and its original age.
+    entry.stopWatchdog = visibleTimeout(
+      () => {
+        if (!entries.has(entry.item.submissionId) || !entry.owned) return;
+        // No receipt in 5 s: prove the socket, then ask where it stands. The
+        // same submission, never a new one, and never assumed rejected.
+        transport.checkLiveness();
+        if (transport.ready()) askStatus(entry);
+        else armWatchdog(entry);
+      },
+      RECEIPT_WATCHDOG_MS,
+      (run, ms) => {
+        const timer = setTimer(run, ms);
+        return () => clearTimer(timer);
+      },
+    );
   }
 
   function askStatus(entry: Entry): void {
@@ -477,6 +536,75 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     transmit(entry.item);
   }
 
+  /**
+   * Is the login this tab proved still the last one proved on this device?
+   * Another tab may have signed in since. Call under the admission lock, which
+   * also covers every write of the stored key.
+   */
+  async function newestLogin(store: AnswerStorage): Promise<boolean> {
+    if (!claimed || login() !== claimed) return false;
+    try {
+      return (await store.getPrincipalKey()) === claimed;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Offline: may an answer still wait for this tab's login to come back? Not
+   * once that login was signed out, or another tab signed in after it. The
+   * next socket then carries another login, so the answer could never be sent.
+   */
+  async function mayWait(store: AnswerStorage, key: string): Promise<boolean> {
+    await began;
+    const newest = await store.getPrincipalKey();
+    return !ended && (newest === key || newest === newestSeen);
+  }
+
+  // Under the admission lock, drop the records of other logins without
+  // claiming, displaying or broadcasting them (#910: a login change clears the
+  // old queue). Only the newest login may drop unexpired ones, so a tab still
+  // on an older login cannot delete what the new one saved. Expired records can
+  // never be sent, and any login may drop those.
+  async function loadHeld(store: AnswerStorage): Promise<unknown[]> {
+    const held: unknown[] = [];
+    const newest = await newestLogin(store);
+    for (const raw of await store.load()) {
+      const item = parseQueuedAnswer(raw);
+      if (
+        item &&
+        !disposed &&
+        login() &&
+        !admitted(item.principalKey) &&
+        ((newest && login() === claimed) || now() - item.submittedAt >= MAX_REPLAY_AGE_MS)
+      ) {
+        try {
+          await store.remove(item.submissionId);
+          continue;
+        } catch {
+          // A failed deletion still consumes space. Retry on the next load.
+        }
+      }
+      held.push(raw);
+    }
+    return held;
+  }
+
+  /** A hello proved `key`: record it as the newest login and clear the others. */
+  async function claimDevice(store: AnswerStorage, key: string): Promise<void> {
+    const provedIn = epoch;
+    claimed = null;
+    await exclusive(async () => {
+      if (disposed || epoch !== provedIn || principal !== key || login() !== key) return;
+      await store.setPrincipalKey(key);
+      if (disposed || epoch !== provedIn || principal !== key) return;
+      claimed = newestSeen = key;
+      await loadHeld(store);
+    }).catch(() => {
+      // Without the record there is no authority to clear. The next hello retries.
+    });
+  }
+
   // ---------------------------------------------------------------- inputs
 
   /**
@@ -487,7 +615,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    */
   async function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored"> {
     if (disposed) return "ignored";
-    if (!loaded) await start();
+    // With no socket and no known login there is nothing to restore first. The
+    // answer goes on to be refused in view, and is never stored or sent.
+    const unknown = options.activePrincipal?.() === null && !transport.ready();
+    if (!loaded && !unknown) await start();
     if (disposed) return "ignored";
     const { requestId } = input;
     if (saving.has(requestId)) return "ignored";
@@ -516,7 +647,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       });
       return "refused" as const;
     };
-    const key = transport.principalKey() ?? principal;
+    const key = options.activePrincipal ? login() : (transport.principalKey() ?? principal);
     // A host known not to do receipts cannot take this answer now. Kept on
     // the device it survives `Reload app` (and replays, status first, once
     // the host is updated); with nowhere to keep it, say Update needed
@@ -545,7 +676,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // device holds, and an unreadable record is still held until removed.
       let held: unknown[];
       try {
-        held = await store.load();
+        if (!transport.ready() && !(await mayWait(store, key))) return "notSaved" as const;
+        held = await loadHeld(store);
       } catch {
         return "notSaved" as const;
       }
@@ -639,7 +771,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     }
     const entry = entries.get(frame.submissionId);
     if (!entry || !entry.owned || entry.item.requestId !== frame.requestId) return;
-    clearTimer(entry.watchdog);
+    entry.stopWatchdog?.();
     if (frame.state === "accepted") {
       settle(entry, { state: "answered" });
       return;
@@ -677,7 +809,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (!entry || !entry.owned || entry.item.sent || entry.cancelling) return;
     const cancelledIn = epoch;
     entry.cancelling = true;
-    clearTimer(entry.watchdog);
+    entry.stopWatchdog?.();
     try {
       const store = storage;
       if (store) await exclusive(() => store.remove(entry.item.submissionId));
@@ -740,18 +872,39 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     settle(entry, { state: "signedOut" });
   }
 
-  /** Logout: no principal may replay what another submitted. */
-  async function logout(): Promise<void> {
+  /**
+   * Logout: no principal may replay what another submitted. `device` says the
+   * browser's own login ended, so everything goes. Without it only this tab's
+   * login did, and a newer login in another tab keeps its answers. `login` is
+   * the login the page check verified, for a tab whose socket never opened.
+   */
+  async function logout(device: boolean = true, login?: string): Promise<void> {
+    ended = true;
     epoch++;
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
-    principal = null;
-    tabs?.post({ type: "cleared" });
+    principal = claimed = null;
+    if (device) tabs?.post({ type: "cleared" });
     try {
       // Under the admission lock: a Submit already writing either finishes
       // first and is cleared here, or sees the new epoch and takes it back.
       const store = storage;
-      if (store) await exclusive(() => store.clear());
+      if (store)
+        await exclusive(async () => {
+          if (device) return store.clear();
+          await began;
+          // With no known login, a new record since the page began is not ours.
+          // With nothing to compare at all, clear, as a sign-out must.
+          const mine = proved ?? login ?? newestSeen;
+          if (mine === undefined || (await store.getPrincipalKey()) === mine) {
+            tabs?.post({ type: "cleared" });
+            return store.clear();
+          }
+          for (const raw of await store.load()) {
+            const item = parseQueuedAnswer(raw);
+            if (item?.principalKey === mine) await store.remove(item.submissionId);
+          }
+        });
     } catch {
       // The next hello will refuse any survivor whose principal differs.
     }
@@ -772,10 +925,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       for (const entry of [...entries.values()]) {
         if (entry.item.principalKey !== key) signOut(entry);
       }
-      if (principal !== key) {
-        principal = key;
-        void storage?.setPrincipalKey(key).catch(() => {});
-      }
+      principal = proved = key;
+      ended = false;
+      // On every hello, even for a known login: another tab may have signed in
+      // between, and the cookie of the newest hello decides.
+      if (storage) void claimDevice(storage, key);
     }
     for (const entry of entries.values()) replay(entry);
     // A cancel made offline still owes the user an honest Edit: ask now.
@@ -793,18 +947,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** The socket went away: what was awaiting stays awaiting; nothing is retried blind. */
   function disconnected(): void {
-    for (const entry of entries.values()) clearTimer(entry.watchdog);
+    for (const entry of entries.values()) entry.stopWatchdog?.();
   }
 
   function onTabMessage(message: TabMessage): void {
-    if (disposed) return;
+    if (disposed || (options.activePrincipal && !login())) return;
     switch (message.type) {
       case "item": {
         const known = entries.get(message.item.submissionId);
         const item = parseQueuedAnswer(message.item);
-        if (!item) return;
+        if (!item || !admitted(item.principalKey)) return;
         if (known) {
-          if (!known.owned) known.item = item;
+          if (
+            !known.owned &&
+            known.item.requestId === item.requestId &&
+            known.item.sessionId === item.sessionId &&
+            known.item.principalKey === item.principalKey
+          )
+            known.item = item;
           return;
         }
         const entry = track(item, false);
@@ -816,7 +976,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       case "delivery": {
         const id = message.delivery.submissionId;
         const entry = entries.get(id);
-        if (entry?.owned) return;
+        if (
+          entry?.owned ||
+          (entry &&
+            (entry.item.requestId !== message.delivery.requestId ||
+              entry.item.sessionId !== message.delivery.sessionId)) ||
+          (options.activePrincipal && (!entry || !admitted(entry.item.principalKey)))
+        )
+          return;
         chat.getState().setDelivery(message.delivery.requestId, {
           ...message.delivery,
           mirror: true,
@@ -826,11 +993,27 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       case "removed": {
         const entry = entries.get(message.submissionId);
-        if (entry && !entry.owned) {
+        const current = chat.getState().deliveries[message.requestId];
+        const proof = current && awaitingRemoval.get(current);
+        if (
+          entry?.owned ||
+          (entry &&
+            (entry.item.requestId !== message.requestId || !admitted(entry.item.principalKey)))
+        )
+          return;
+        if (!entry && (!proof || proof.epoch !== epoch || !admitted(proof.principalKey))) return;
+        if (
+          message.delivery &&
+          (message.delivery.requestId !== message.requestId ||
+            message.delivery.submissionId !== message.submissionId ||
+            message.delivery.sessionId !== current?.sessionId)
+        )
+          return;
+        if (entry) {
           entry.removed = true;
           forget(entry);
         }
-        if (message.delivery && !entry?.owned) {
+        if (message.delivery && current?.mirror && current.submissionId === message.submissionId) {
           chat
             .getState()
             .setDelivery(message.requestId, { ...message.delivery, mirror: true, focus: false });
@@ -847,7 +1030,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             show(viewOf(entry, { state: "signedOut", settledAt: now(), mirror: true }), false);
           }
         }
-        principal = null;
+        ended = true;
+        principal = claimed = null;
         return;
       }
     }
@@ -857,6 +1041,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** Load what this device kept. Safe to call more than once. */
   function start(): Promise<void> {
+    if (disposed || options.activePrincipal?.() === null) return Promise.resolve();
     started ??= (async () => {
       await restore();
       loaded = true;
@@ -880,7 +1065,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         // that principal, including with an empty first-visit value.
         principal ??= storedPrincipal;
       }
-      raws = await exclusive(() => store.load());
+      raws = await exclusive(() => loadHeld(store));
     } catch {
       // Unreadable for now. Nothing is restored, a Submit still tries the
       // store itself (and says Not saved if it fails), and the next
@@ -899,7 +1084,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (typeof id === "string") void storage.remove(id).catch(() => {});
         continue;
       }
-      if (entries.has(item.submissionId)) continue;
+      if (!admitted(item.principalKey) || entries.has(item.submissionId)) continue;
       const entry = track(item, false);
       if (now() - item.submittedAt >= MAX_REPLAY_AGE_MS) {
         entry.owned = true;

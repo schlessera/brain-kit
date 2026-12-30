@@ -7,7 +7,15 @@
  * for the brain on a second machine. Everything is Odysseus's.
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -93,6 +101,41 @@ export function brainWithRemote(): Brain {
   git(root, "remote", "add", "origin", remote);
   git(root, "push", "-q", "-u", "origin", "main");
   return { root, remote, base };
+}
+
+/** Take `brain` out of the cleanup after each case. The returned function removes it. */
+export function keepFixture(brain: Brain): () => void {
+  for (const dir of [brain.root, brain.base]) dirs.splice(dirs.indexOf(dir), 1);
+  return () => {
+    for (const dir of [brain.root, brain.base]) rmSync(dir, { recursive: true, force: true });
+  };
+}
+
+/**
+ * A second `brain` in directories of its own, with a remote of its own. No
+ * file is shared: `cp -a` writes each one anew, keeps a link a link, and
+ * keeps the times by which the index and Git tell an edit.
+ */
+export function copyBrain(brain: Brain): Brain {
+  const root = mkdtempSync(join(tmpdir(), "brain-test-"));
+  const base = mkdtempSync(join(tmpdir(), "brain-sync-run-"));
+  dirs.push(root, base);
+  for (const [from, to] of [
+    [brain.root, root],
+    [brain.base, base],
+  ] as const) {
+    const copied = Bun.spawnSync(["cp", "-a", `${from}/.`, to]);
+    if (copied.exitCode !== 0) throw new Error(`cannot copy ${from}: ${copied.stderr}`);
+  }
+  // Git keeps the remote's absolute path in these two files.
+  for (const name of ["config", "FETCH_HEAD"]) {
+    const path = join(root, ".git", name);
+    if (existsSync(path))
+      writeFileSync(path, readFileSync(path, "utf8").replaceAll(brain.base, base));
+  }
+  // The copies are new inodes, which Git's index would otherwise call changed.
+  git(root, "update-index", "-q", "--refresh");
+  return { root, base, remote: join(base, "remote.git") };
 }
 
 /**

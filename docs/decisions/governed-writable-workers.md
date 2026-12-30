@@ -1567,8 +1567,8 @@ classification:
   `BRAIN_LOCK_KEY` (`export function lockKeyForTool`,
   `packages/ui-backend-claude/src/tool-policy.ts`). The parent process is
   shared across sessions, so the lock is too.
-- Pi takes its lock inside the worker (`lock: init.sharedLock`,
-  `packages/ui-backend-pi/src/worker-entry.ts`). Under `governed`, pi's tool
+- Pi takes its lock inside the worker (`createWorkerToolBindings`,
+  `packages/ui-backend-pi/src/worker-tools.ts`). Under `governed`, pi's tool
   lock must instead be the server's keyed lock, acquired over the worker RPC.
   Otherwise two pi sessions can interleave `git add` and `git commit`.
 
@@ -1682,7 +1682,7 @@ evidence is unproven.
 | Host bridge writers: the application route (`brain_add`, `brain_update`, `brain_archive`, strict `write_file` and `edit_file`), `inbox_add`, `resolve_action`, `complete_share`, `request_image_mask`, `propose_policy_change`, reference tools | In the host's handler; their writes finish before the result | Same | Observed |
 | Pi `read_file` (direct worker read) | The curated `readFileSync` in the worker | The governed `read_start` and `read_end` RPCs for that call, and no lock | Not observed |
 | Pi `write_file`, `edit_file` (direct worker writers) | The curated write under its path lock | The lock RPC plus `write_check` and `write_end` | Observed |
-| `bash`, `grep`, `brain_search`, `brain_context`, `brain_read`, `brain_list`, `brain_graph`, `brain_read_many`, extension and subagent tools, anything else | A subprocess, or brain-owned code: `brain.config.ts` evaluated in the worker by the first index query (`async function ensureContext`, `packages/ui-backend-pi/src/brain-access.ts`), which stays loaded. Index readers also run a host index barrier first, which can write `.brain-index/` | None | Observed, and every later result of the turn is observed too |
+| `bash`, `grep`, `brain_search`, `brain_context`, `brain_read`, `brain_list`, `brain_graph`, `brain_read_many`, extension and subagent tools, anything else | A subprocess, or brain-owned code: `brain.config.ts` evaluated in the worker by the first index query ([`ensureContext`](https://github.com/schlessera/brain-kit/blob/8ee48659a08fa8bceb0e83271be978f907b35007/packages/ui-backend-pi/src/brain-access.ts#L178)), which stays loaded. Index readers also run a host index barrier first, which can write `.brain-index/` | None | Observed, and every later result of the turn is observed too |
 | Every Claude tool | Built-ins run in the worker next to project settings hooks and the brain's own MCP server, which can run brain-owned code on any tool event | None reported; no proof condition holds for a journaled Claude turn ([#2875](#claude-tool-execution-evidence--2026-11-15-2875)) | Observed, as before |
 
 The pi backend reports evidence only from its own record of each call's RPCs.
@@ -1697,7 +1697,7 @@ With extensions loaded every result is observed as before.
 Whether a worker loaded any is read from the worker's own loader, not only
 from its configuration (#2874). The curated default
 (`export function discoversPiExtensions`,
-`packages/ui-backend-pi/src/extension-inspection.ts`) loads none. A
+`packages/ui-backend-pi/src/extension-policy.ts`) loads none. A
 worker with discovery on counts every extension, extension load error and
 extension runner path its session holds (`export function loadedPiExtensions`,
 `packages/ui-backend-pi/src/native-session-runtime.ts`) and sends

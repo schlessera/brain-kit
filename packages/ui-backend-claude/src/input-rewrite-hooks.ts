@@ -1,5 +1,5 @@
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
-import { bashCommand } from "@schlessera/brain-ui-sdk/internal";
+import { bashCommand } from "@schlessera/brain-ui-sdk/server";
 
 /**
  * What a rewrite hook is allowed to do for ONE tool.

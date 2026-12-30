@@ -1,5 +1,9 @@
-import { parseImportedTrack, summarizeTrack, type ImportedTrack } from "@schlessera/brain-geo";
-import { MAX_ROUTE_BYTES } from "@schlessera/brain-geo/internal";
+import {
+  parseImportedTrack,
+  summarizeTrack,
+  type ImportedTrack,
+  MAX_ROUTE_BYTES,
+} from "@schlessera/brain-geo";
 import { createHash } from "node:crypto";
 import type { Logger } from "@opentelemetry/api-logs";
 import { closeSync, lstatSync } from "node:fs";

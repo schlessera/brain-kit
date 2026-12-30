@@ -137,7 +137,7 @@ on the provider's credentials and model availability.
 | `sessionDir` | `~/.local/state/brain-kit/pi/<SHA-256 of canonical brain path>/sessions` | Server-owned session JSONL trees outside the brain and its ancestors; aliases into the brain refuse. |
 | `loadExtensions` | `false` | Curated tools only; installed extensions stay installed and inactive. Skills and both cwd `AGENTS.md`/`CLAUDE.md` files still load. `true` opts into discovery, but a loaded extension or loading error refuses a managed turn and reports incomplete collection. Before 0.45 the default was `true` (#3658). |
 | `confirmBashPatterns` | shared `DEFAULT_CONFIRM_BASH_PATTERNS` | Regex sources, or `{ pattern, effect }`; a matching `bash` command raises a confirmation card even though bash is auto-allowed, and the card shows the pattern's `effect` (a bare source gets a generic sentence). `[]` disables confirmation. A nonempty list with no valid regex rejects construction; mixed lists report invalid entries and retain valid patterns and effects. |
-| `allowedTools` | `DEFAULT_PI_ALLOWED_TOOLS` | Tool names that run without an approval card. Every executed tool NOT in the list raises one. |
+| `allowedTools` | `DEFAULT_PI_ALLOWED_TOOLS` | Tools exempt from the ordinary tool-grant card. Command confirmations and server-owned approval checks still apply. |
 | `writeLock` | fresh keyed lock | Legacy whole-lock serialization for authoritative server applications. Inject one to share a lock with another server writer. Worker scratch is separate per turn. |
 
 ## Reasoning effort
@@ -162,7 +162,7 @@ request as separate turns. Legacy messages can still use native `followUp()`.
 | Capability | Value | Justification |
 |---|---|---|
 | `resume` | `true` | The server reads JSONL by id and reconstructs the worker session with `SessionManager.inMemory`. |
-| `permissions` | `true` | The outer Agent tool hook awaits `bridge.requestPermission()` for gated calls (non-allowlisted tools, destructive bash shapes). |
+| `permissions` | `true` | The worker asks the host before execution. The server decides exact routed applications and requests their approvals. |
 | `thinking` | `true` | `message_update`'s `thinking_delta` maps to `thinking_delta` frames. |
 | `attachments` | `true` | Image attachments become pi `ImageContent` on `session.prompt({ images })`. |
 | `askUser` | `true` | The `ask_user` tool routes to `bridge.askUser`; degrades to a tool error if the host lacks it. |
@@ -221,50 +221,46 @@ has no running turn (the host then queues the message as the next turn instead).
 **Shared-repo safety.** Authoritative applications use the server route's
 contention keys and recheck exact authority under the write lock before writing
 and indexing. The legacy `writeLock` option supplies a shared whole lock to that
-route. Worker tools retain their local contention keys; each turn has separate
-writable scratch, and `bash` cannot stage or mutate the read-only brain.
+route. Worker tools use their local contention keys or, when the host supplies
+a shared lock, request those keys over the worker pipe. The host sets the
+30-second wait limit and the turn's priority. An interactive waiter triggers
+the autonomous holder's configured yield checkpoint (20 seconds by default)
+before cancellation. The host retains outstanding locks until worker exit.
+Strict turns have separate writable scratch and a read-only brain.
 Permission decisions precede execution and locking.
 
 ## Curated tools, permissions & risk classes
 
-Approvals live in ONE place: `createPermissionGate` registers a `tool_call`
-handler (as an inline extension on every session's resource loader) that fires
-before every tool execution — curated and extension-registered alike. The
-policy mirrors the Claude backend:
+The worker's outer Agent hook asks the host over the permission RPC before
+each tool call. Routed application tools defer approval to the server's
+application route. A governed worker's native `write_file` and `edit_file`
+instead need an ordinary grant for their exact input. The host checks Bash
+again at dispatch after rewrites and lock waits.
 
-- **Allowlisted tools run with no round-trip** (`DEFAULT_PI_ALLOWED_TOOLS`:
-  every curated tool except `brain_archive`, including the four host-owned
-  web tools).
-  This includes `brain_read_base`, which reads the authoritative content and
-  base hash before an edit. An explicit `allowedTools` list still replaces
-  the default; native base reads still require an admitted grant for the exact
-  path and a live turn.
-- **Destructive `bash` shapes confirm first** (shared
-  `DEFAULT_CONFIRM_BASH_PATTERNS`: recursive delete, `git push --force`,
-  `git reset --hard`, `brain archive`, …). Each pattern carries its effect
-  in words ("delete a directory and everything inside it"), and that is what
-  the card says.
-- **`brain_update` with `status: "archived"` confirms first** (shared
-  `archivesDocument`) — the same visibility change `brain_archive` is off the
-  allowlist for, through a tool that is on it. Any other update runs
-  unprompted.
-- **Everything else asks** — e.g. a third-party MCP tool through
-  `pi-mcp-adapter`, exactly like a non-allowlisted MCP tool on the Claude
-  backend.
+- **The allowlist controls ordinary tool grants.** An explicit `allowedTools`
+  list replaces `DEFAULT_PI_ALLOWED_TOOLS`. Interactive calls outside it ask
+  for a grant. A turn with no grant surface refuses calls that need one.
+  `brain_read_base` is allowed by default. Each read still needs an exact
+  path grant on a live turn.
+- **Destructive Bash commands require confirmation.** The shared
+  `DEFAULT_CONFIRM_BASH_PATTERNS` cover actions such as recursive deletion,
+  `git push --force`, `git reset --hard` and `brain archive`. The card
+  describes the effect even when the tool itself is allowed.
+- **The server approves the exact application.** Both `brain_archive` and
+  `brain_update` with `status: "archived"` require per-use confirmation.
+  Both remove a document from search, briefings and context assembly.
+  Other updates and captures are allowed by default. The server rejects
+  every edited application approval (`updatedInput`), even a summary edit on
+  the same document. Reissue the new proposal with the required base so
+  the server can validate it and decide it afresh.
 
-An approval that carries an edited input (`updatedInput`) is re-checked
-before it is applied, the same way on both backends (#145). The shared
-`checkEditedApproval` runs the confirm policy again on the edited input: an
-edit that needs no confirmation, or only the confirmations the card already
-showed (the same command, the same archived document), is applied; one
-that needs a confirmation the card did not show is refused whole, and the model
-is told why. The write lock is taken on the edited input's key. pi applies a passing edit by patching the tool
-arguments in place, as its runtime intends.
+For ordinary permissions such as Bash, `checkEditedApproval` checks an edit
+against the confirmations already shown. A new confirmation requirement
+refuses the whole call. A passing edit replaces the arguments in place
+before the tool chooses its lock key. A denial reaches the model as an
+error tool result.
 
-A denial blocks the call with the host's message; pi feeds the block back to
-the model as an `isError` tool result, so a denial never crashes the turn. An
-approval may carry `updatedInput`, which, once re-checked as above, patches
-the tool arguments in place before execution. `bash` commands are additionally routed through
+Bash commands are additionally routed through
 [rtk](https://github.com/rtk-ai/rtk) when the binary is on PATH — a
 token-optimizing proxy rewrite (`git status` → `rtk git status`) applied AFTER
 the gate, so confirm patterns always see the command as the model wrote it.
@@ -289,9 +285,9 @@ output reads `(no output)`; a nonzero exit retains its trailing `[exit N]` marke
 | `show_block` | read | auto-allow | validates and echoes one answer block; no bridge, no side effect |
 | `web_search`, `fetch_content`, `get_search_content`, `source_check` | read | auto-allow | routes to `bridge.webAccess`: the host's web executor runs the call; interactive sessions only, never autonomous |
 | `request_image_mask` | mutate | auto-allow (the mask editor IS the approval) | server PNG application; writes `<image>.mask.png` |
-| `write_file` | mutate | auto-allow | server-validated Markdown application |
-| `edit_file` | mutate | auto-allow | server-validated Markdown application; `old_string` must be unique |
-| `bash` | mutate | auto-allow, **confirm patterns ask** | writable worker scratch; the brain remains read-only |
+| `write_file` | mutate | auto-allow | server-validated Markdown application or governed native write |
+| `edit_file` | mutate | auto-allow | server-validated application or governed native edit with a unique `old_string` |
+| `bash` | mutate | auto-allow, **confirm patterns ask** | strict worker scratch or governed working directory |
 | `brain_add` | mutate | auto-allow | server-owned capture (Markdown + reindex) |
 | `brain_update` | mutate | auto-allow, **`status: "archived"` asks** | server-owned frontmatter/body update + reindex |
 | `brain_archive` | mutate | **approval** | server-owned archive (visibility change) |
@@ -301,10 +297,12 @@ output reads `(no output)`; a nonzero exit retains its trailing `[exit N]` marke
 when the host bridge provides the corresponding seam, and the system-prompt
 brief names them on the same condition.
 
-Read tools call core inside the read-only worker: graph and listing use the
-supported `@schlessera/brain/queries` API, while search/context use the
-lockstep-only `@schlessera/brain/internal` entry. Authoritative writes go only
-through the server application route; a missing route visibly refuses. Search
+Read tools run inside the read-only worker, over core's supported surfaces:
+graph and listing use the `@schlessera/brain/queries` API, search and document
+parts run a `brain` command per call, and context uses one `brain mcp` server
+the worker starts on first use and keeps for the turn. Aborting the turn ends a
+running call, and the worker stops every such child before it exits; one call
+may take at most 60 seconds. Routed writes require the server application route. A missing route visibly refuses. Search
 degrades to FTS-only when no embedding key is configured (the same keyless
 behaviour the CLI has).
 
@@ -371,6 +369,12 @@ credential on every request; the executor holds a placeholder, knows only
 that model from Pi's built-in catalog while the call runs, and refuses a
 request for any other model. No live login has been qualified for this path:
 the proof is offline, with a fictional stored login.
+
+This package owns what `web-search.json` means. A host shows and edits it
+through the exported `webSearchSettings` adapter (`configPath`, `status`,
+`update`, `brief`), which never returns a key's value. A saved change reaches
+the next conversation without a restart; a running one keeps the copy its
+executor started with.
 
 ## Extensions (MCP, subagents)
 
@@ -474,11 +478,12 @@ the in-process `brain_search`/`brain_context` wrappers against a keyless FTS
 corpus, the pure `mapPiEvent` adapter, and history normalization (synthetic +
 a real `SessionManager` session file).
 
-## The exec wrapper, and what it does not cover
+## The exec wrapper, and what it covers
 
 `BRAIN_UI_EXEC_WRAPPER` (below) is an absolute path to an executable that the
-`bash` and `grep` tools are launched through:
-`<wrapper> bash --noprofile --norc -c <cmd>` and `<wrapper> grep …`. It is an
+`bash` and `grep` tools and the brain reads are launched through:
+`<wrapper> bash --noprofile --norc -c <cmd>`, `<wrapper> grep …` and
+`<wrapper> bun <brain CLI> …`. It is an
 argv[0], never a command line — no shell parses it — so a host can run the
 agent's children as another user without this package knowing how. Unset,
 spawns are exactly what they were. When it is set, the child leads its own
@@ -494,24 +499,25 @@ profile put on `PATH` belongs on the server's own `PATH`; a variable a profile
 exported is set in the server's environment and admitted through
 `BRAIN_UI_SUBPROCESS_ENV_EXTRA`.
 
-**It does not cover `brain.config.ts`.** `createBrainAccess` calls
-`initContext`, which `await import`s the repository's config — executable
-TypeScript owned by the brain, evaluated in the server process, not in a child.
-No wrapper reaches it. The wrapper bounds what the agent's *tools* can do; it
-does not bound what the brain's own config can do, and anyone who can write
-that file already has the server's privileges. Search, context and writes still
-initialize this config. Graph and listing instead use core's supported
-`@schlessera/brain/queries` results and do not initialize config or providers.
-Moving the remaining operations through the CLI is a different design for this
-package rather than a patch to it.
+**It covers `brain.config.ts` too.** The repository's config is executable
+TypeScript owned by the brain. This package never evaluates it: search, context
+and document parts run core's own `brain` CLI and `brain mcp` as children,
+which load the config under the wrapper with the same filtered environment a
+tool gets. The wrapper's user must therefore be able to read the installed
+packages and the Bun executable. An embedding or reranking key under a custom
+name reaches those children when an operator admits it through
+`BRAIN_UI_SUBPROCESS_ENV_EXTRA`, as it reaches the worker itself. The launcher
+hands the worker the admitted names, never a value or the setting; a restricted
+autonomous worker gets neither. The server
+process may still evaluate the config for its own work; the wrapper does not
+bound that.
 
 Graph and listing open the current index read-only for each call, with one
-snapshot for compatibility and results. A replaced index is read on the next
-call. Incompatible or corrupt indexes request a rebuild, busy indexes request
-a retry, and native database diagnostics never reach these tool errors. Search,
-context and writes retain native handles through the explicitly unsupported
-`@schlessera/brain/internal` entry; this implementation path requires matching
-lockstep versions and is not a supported query API.
+snapshot for compatibility and results, and start no child. A replaced index is
+read on the next call, by every read. A missing, incompatible or corrupt index
+asks for a rebuild and a busy one for a retry; no read tool creates or migrates
+an index. Native database diagnostics never reach the graph, listing and
+context errors.
 
 ## Environment
 
@@ -537,7 +543,6 @@ to touch `process.env`.
 | `BRAIN_UI_PI_CREDENTIAL_ORIGINS` | Exact origins (scheme, host and port) each pi provider's credential may reach through a governed turn's inference relay, besides the origins of that provider's built-in models: `provider=origin[,origin];provider=origin`. Required when pi's models.json points a provider at another origin on a host with managed native storage; otherwise that turn is refused before its credential is read. A malformed entry refuses every relayed pi turn. | — |
 | `BRAIN_UI_REVERSE_GEOCODE` | "0"/"off"/"false" disables reverse geocoding in the location tool (raw coordinates only). | enabled |
 | `BRAIN_UI_SUBPROCESS_ENV_EXTRA` | Comma-separated environment variable names to admit to pi tool subprocesses when an operator integration needs a variable outside the shipped agent allowlist. Names are trimmed; malformed entries are ignored; the control variable itself is never forwarded. | (empty) |
-| `GEMINI_API_KEY` | Default API key gating the brain's embedding provider (default name only — a config `apiKeyEnv` can point elsewhere). Absent key degrades search to FTS-only. | — |
 | `NOMINATIM_PUBLIC_SERVICE_ELIGIBLE` | Explicit informed public Nominatim eligibility; enabled alone does not qualify. Configure a suitable endpoint for excluded uses. | false |
 | `NOMINATIM_URL` | Reverse-geocoding endpoint. | https://nominatim.openstreetmap.org |
 | `NOMINATIM_USER_AGENT` | Identifying User-Agent for Nominatim (usage-policy requirement). | brain-kit-ui/1.0 |
@@ -546,8 +551,7 @@ Reads whose variable *name* is configuration rather than code:
 
 | Name comes from | What the value is used for |
 | --- | --- |
-| brain.config `embeddings.apiKeyEnv` | API key presence check for the configured embedding provider, read at call time under whatever name the config declares (default: GEMINI_API_KEY). |
-| filtered environment snapshot (`subprocessEnv`) | At each tool spawn, forwards the SDK agent allowlist plus valid operator names from BRAIN_UI_SUBPROCESS_ENV_EXTRA and explicitly admitted per-spawn names. The control variable itself is never forwarded. This is internal transport, not unrestricted inheritance or additional supported configuration. |
+| filtered environment snapshot (`subprocessEnv`) | At each tool or brain command spawn, forwards the SDK agent allowlist plus valid operator names from BRAIN_UI_SUBPROCESS_ENV_EXTRA and explicitly admitted per-spawn names. The control variable itself is never forwarded. This is internal transport, not unrestricted inheritance or additional supported configuration. |
 | pi provider API key for a restricted autonomous turn | The selected provider's key from pi's own environment variable, or a `$NAME` reference in `auth.json` or `models.json`, read in the server for the inference relay. The worker never receives the value. |
 | web-search provider catalog (`WEB_SEARCH_PROVIDERS`) | Presence check for each web-search provider's API key (EXA_API_KEY, PERPLEXITY_API_KEY, BRAVE_API_KEY, …), so a provider configured by environment rather than by `web-search.json` is not reported as unusable. Values are never read out. |
 

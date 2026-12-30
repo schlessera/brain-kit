@@ -6,7 +6,8 @@
  * header for where it is mounted alone.
  *
  * The inventory is read from the app as `createApp` builds it (#5604 item 70): each route factory's router is found
- * where the app mounted it, and every route it registers, its middleware (`ALL`) included, is requested at that
+ * where the served app mounted it (a private router holding the same child, as the bootstrap aggregate's does, is not
+ * a public mount), and every route it registers, its middleware (`ALL`) included, is requested at that
  * mount, every parameter filled and the filled path checked against the route's own pattern. Each
  * `src/routes/google-*.ts` factory takes part, so a Google route added there is covered without a list to keep.
  */
@@ -78,6 +79,40 @@ async function bootRecordingMounts(boot: () => Promise<TestApp>) {
   }
 }
 
+/** The recorded app that answers `served`'s requests, found by asking for one: never by the order of the mounts. */
+async function servedApp(served: Pick<TestApp, "fetch">, mounts: Mount[]): Promise<Hono<AppEnv>> {
+  const parents = [...new Set(mounts.map((mount) => mount.parent))];
+  const asked: Hono<AppEnv>[] = [];
+  const spies = parents.map((parent) => {
+    const getPath = parent.getPath;
+    return spyOn(parent, "getPath").mockImplementation((...args) => {
+      asked.push(parent);
+      return getPath(...args);
+    });
+  });
+  try {
+    await served.fetch("/api/storage");
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+  expect(asked.length, "SERVED_APP_FOUND_ONCE").toBe(1);
+  return asked[0]!;
+}
+
+/** Every place `app` reaches a mounted router, one entry for each chain of mounts, with the chain's whole prefix. */
+function mountsReachedFrom(
+  app: Hono<AppEnv>,
+  mounts: Mount[],
+  above = "",
+): { prefix: string; child: Hono<AppEnv> }[] {
+  return mounts
+    .filter((mount) => mount.parent === app)
+    .flatMap(({ prefix: own, child }) => {
+      const prefix = `${above}${own.replace(/\/$/, "")}`;
+      return [{ prefix, child }, ...mountsReachedFrom(child, mounts, prefix)];
+    });
+}
+
 const signature = (app: Hono<AppEnv>) => app.routes.map((route) => `${route.method} ${route.path}`);
 
 /**
@@ -92,19 +127,16 @@ function fill(pattern: string) {
 }
 
 /**
- * Each family's routes where `createApp` mounted its router (#5604 item 70). A factory's router is the one mount whose
- * every route the factory registers when built alone; its prefix is the whole chain of mounts above it, and each joined
- * pattern must be a route of the app itself.
+ * Each family's routes where `createApp` mounted its router (#5604 item 70). A factory's router is the one mount
+ * reached from the served app whose every route the factory registers when built alone; its prefix is the whole chain of
+ * mounts above it, and each joined pattern must be a route of the app itself.
  */
-async function mountedRoutes(mounts: Mount[], families: Family[]): Promise<Route[]> {
-  const prefixOf = (app: Hono<AppEnv>): string => {
-    const mount = mounts.find((candidate) => candidate.child === app);
-    return mount ? `${prefixOf(mount.parent)}${mount.prefix.replace(/\/$/, "")}` : "";
-  };
-  const rootOf = (app: Hono<AppEnv>): Hono<AppEnv> => {
-    const mount = mounts.find((candidate) => candidate.child === app);
-    return mount ? rootOf(mount.parent) : app;
-  };
+async function mountedRoutes(
+  app: Hono<AppEnv>,
+  mounts: Mount[],
+  families: Family[],
+): Promise<Route[]> {
+  const reached = mountsReachedFrom(app, mounts);
   // Registering a route reads none of a factory's dependencies beyond their presence (the training confirmation's
   // `confirm` is mounted only with its `voice`), so each is built alone with every dependency present.
   const present: unknown = new Proxy(
@@ -117,16 +149,14 @@ async function mountedRoutes(mounts: Mount[], families: Family[]): Promise<Route
     const create = module[factory] as (...deps: unknown[]) => Hono<AppEnv>;
     expect(typeof create, `ROUTE_FACTORY_EXISTS ${file} ${factory}`).toBe("function");
     const alone = new Set(signature(create(present, present)));
-    const found = mounts.filter(({ child }) => {
+    const found = reached.filter(({ child }) => {
       const own = signature(child);
       return (
         own.some((entry) => !entry.startsWith("ALL ")) && own.every((entry) => alone.has(entry))
       );
     });
     expect(found.length, `ROUTE_FACTORY_MOUNTED_ONCE ${file} ${factory}`).toBe(1);
-    const { child } = found[0]!;
-    const prefix = prefixOf(child),
-      app = rootOf(child);
+    const { child, prefix } = found[0]!;
     for (const { method, path } of child.routes) {
       if (covers && !covers(path)) continue;
       const pattern = `${prefix}${path === "/" ? "" : path}`;
@@ -138,8 +168,8 @@ async function mountedRoutes(mounts: Mount[], families: Family[]): Promise<Route
       // The filled path reaches this route's own pattern: a parameter form `fill` does not know fails here.
       const probe = new Hono();
       probe.on(method === "ALL" ? "GET" : method, pattern, (c) => c.text("matched"));
-      const reached = await probe.request(filled, { method: method === "ALL" ? "GET" : method });
-      expect(await reached.text(), `ROUTE_PATH_FILLED ${file} ${method} ${pattern} ${filled}`).toBe(
+      const answer = await probe.request(filled, { method: method === "ALL" ? "GET" : method });
+      expect(await answer.text(), `ROUTE_PATH_FILLED ${file} ${method} ${pattern} ${filled}`).toBe(
         "matched",
       );
       routes.set(`${method} ${filled}`, { file, method, pattern, path: filled });
@@ -190,6 +220,7 @@ async function expectGuardRefusalsPrivate(app: TestApp, routes: Route[], label: 
 describe("routes documented private stay private through the app's own refusals (#5604 items 59, 69 and 70)", () => {
   let app: TestApp;
   let mounts: Mount[];
+  let served: Hono<AppEnv>;
   beforeAll(async () => {
     const booted = await bootRecordingMounts(async () =>
       createTestApp({
@@ -202,13 +233,14 @@ describe("routes documented private stay private through the app's own refusals 
     );
     app = booted.app;
     mounts = booted.mounts;
+    served = await servedApp(app, mounts);
   });
   afterAll(async () => {
     await app?.teardown();
   });
 
   test("another site's request and an unauthenticated one each get private, no-store on every Google route", async () => {
-    const routes = await mountedRoutes(mounts, await googleFamilies());
+    const routes = await mountedRoutes(served, mounts, await googleFamilies());
     // The route the app mounts only with its checks is among them.
     expect(
       routes.some(
@@ -236,7 +268,7 @@ describe("routes documented private stay private through the app's own refusals 
   });
 
   test("another site's request and an unauthenticated one each get private, no-store on every storage, history restoration, configuration coverage and trust Settings route (#5604 item 69)", async () => {
-    const routes = await mountedRoutes(mounts, PRIVATE_FAMILIES);
+    const routes = await mountedRoutes(served, mounts, PRIVATE_FAMILIES);
     // Each family the documentation names, at the paths it names.
     expect(
       routes.map((route) => `${route.method} ${route.path}`),
@@ -266,6 +298,42 @@ describe("routes documented private stay private through the app's own refusals 
     ).toEqual(["/api/journal/configuration-coverage"]);
     await expectGuardRefusalsPrivate(app, routes, "PRIVATE");
   });
+});
+
+test("only the served app's mounts are public, whichever router mounted a child first (#6283)", async () => {
+  const child = new Hono<AppEnv>().get("/storage", (c) => c.text("ithaca"));
+  const group = new Hono<AppEnv>();
+  const served = new Hono<AppEnv>();
+  const aggregate = new Hono<AppEnv>();
+  const internal: Mount = { parent: aggregate, prefix: "/private", child };
+  const nested: Mount = { parent: group, prefix: "/palace/", child };
+  const outer: Mount = { parent: served, prefix: "/api", child: group };
+  for (const { parent, prefix, child: router } of [internal, nested, outer])
+    parent.route(prefix, router);
+  const host = {
+    fetch: async (path: string) => served.fetch(new Request(`http://localhost${path}`)),
+  };
+  const prefixes = (mounts: Mount[]) =>
+    mountsReachedFrom(served, mounts)
+      .filter((mount) => mount.child === child)
+      .map((mount) => mount.prefix);
+  for (const mounts of [
+    [internal, nested, outer],
+    [outer, nested, internal],
+  ]) {
+    expect((await servedApp(host, mounts)) === served, "SERVED_APP_NOT_THE_AGGREGATE").toBe(true);
+    expect(prefixes(mounts), "PUBLIC_MOUNT_WITH_ITS_WHOLE_PREFIX").toEqual(["/api/palace"]);
+  }
+  // The private mount alone is no public one, and a second public one is counted, at the same prefix or another.
+  expect(prefixes([internal, outer]), "PRIVATE_MOUNT_IS_NOT_PUBLIC").toEqual([]);
+  expect(prefixes([internal, nested, nested, outer]), "SECOND_PUBLIC_MOUNT_COUNTED").toEqual([
+    "/api/palace",
+    "/api/palace",
+  ]);
+  expect(
+    prefixes([{ parent: served, prefix: "/", child }, internal, nested, outer]),
+    "SECOND_PUBLIC_MOUNT_COUNTED",
+  ).toEqual(["", "/api/palace"]);
 });
 
 test("the Gmail detail route answers private, no-store where it is mounted alone (#5604 item 59)", async () => {

@@ -20,6 +20,7 @@
  * importable by plain Node consumers without depending on a test runner.
  */
 
+import { bridgeToolPrefixProblem } from "../tool-contracts/bridge-names.js";
 import type { ProviderInfo, ServerMessage } from "../protocol.js";
 import type {
   AgentBackend,
@@ -212,6 +213,14 @@ export function runBackendContract(
   const { describe, expect, test } = primitives;
 
   describe(`AgentBackend contract: ${harness.name}`, () => {
+    test("declares a usable bridge tool prefix, and one only", () => {
+      const declared = harness.hanging().bridgeToolPrefix;
+      expect(bridgeToolPrefixProblem(declared)).toBe(null);
+      expect(harness.scripted({ sessionId: "declared", textDeltas: [] }).bridgeToolPrefix).toBe(
+        declared,
+      );
+    });
+
     async function permissionTurn(
       scenario: PermissionScenario,
       posture: Pick<StartTurnRequest, "enforceAllowedTools" | "noGrantSurface">,
@@ -405,7 +414,10 @@ export function runBackendContract(
     });
 
     test("an explicit autonomous request honors its lifecycle or rejects safely", async () => {
-      const backend = harness.scripted({ sessionId: "autonomous-1", textDeltas: ["fixture"] });
+      const backend = harness.scripted({
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        textDeltas: ["fixture"],
+      });
       const { frames, bridge } = makeBridge();
       const events: BackendActivityEvent[] = [];
       bridge.activity = (event) => events.push(event);
@@ -434,7 +446,8 @@ export function runBackendContract(
       expect(
         events.some(
           (event) =>
-            event.kind === "autonomous_identity" && event.runtimeSessionId === "autonomous-1",
+            event.kind === "autonomous_identity" &&
+            event.runtimeSessionId === "11111111-1111-4111-8111-111111111111",
         ),
       ).toBe(true);
       expect(
@@ -447,7 +460,10 @@ export function runBackendContract(
     });
 
     test("turn lifecycle: session_info first, deltas, terminal result, then resolve", async () => {
-      const backend = harness.scripted({ sessionId: "sess-42", textDeltas: ["a", "b"] });
+      const backend = harness.scripted({
+        sessionId: "11111111-1111-4111-8111-111111111112",
+        textDeltas: ["a", "b"],
+      });
       const { frames, bridge } = makeBridge();
 
       await backend.startTurn({
@@ -468,7 +484,7 @@ export function runBackendContract(
       const result = frames.filter((f) => f.type === "result").at(-1);
       expect(result).toBeDefined();
       if (result?.type === "result") {
-        expect(result.sessionId).toBe("sess-42");
+        expect(result.sessionId).toBe("11111111-1111-4111-8111-111111111112");
         expect(result.outcome).toBe("success");
         // Omitted cost is unknown, including on a cost-reporting backend.
         if (result.costUsd !== undefined) {
@@ -487,8 +503,8 @@ export function runBackendContract(
       const controller = new AbortController();
 
       const turn = backend.startTurn({ prompt: "hi", signal: controller.signal, bridge });
-      // Give the backend a beat to enter the hanging runtime, then cancel.
-      await new Promise((r) => setTimeout(r, 10));
+      // Cancel the running turn only once its runtime identity is observable.
+      await waitFor(() => frames.some((frame) => frame.type === "session_info"));
       controller.abort();
       await turn; // must RESOLVE, not reject
 
@@ -696,14 +712,19 @@ export function runBackendContract(
     });
 
     test("multi-session backends scope frames with sessionId", async () => {
-      const backend = harness.scripted({ sessionId: "scope-1", textDeltas: ["x"] });
+      const backend = harness.scripted({
+        sessionId: "11111111-1111-4111-8111-111111111113",
+        textDeltas: ["x"],
+      });
       if (!backend.capabilities.concurrentSessions) return;
       const { frames, bridge } = makeBridge();
       await backend.startTurn({ prompt: "hi", signal: new AbortController().signal, bridge });
 
       const info = frames.findIndex((f) => f.type === "session_info");
       for (const frame of frames.slice(info + 1)) {
-        expect("sessionId" in frame ? frame.sessionId : undefined).toBe("scope-1");
+        expect("sessionId" in frame ? frame.sessionId : undefined).toBe(
+          "11111111-1111-4111-8111-111111111113",
+        );
       }
     });
 

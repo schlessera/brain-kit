@@ -30,12 +30,18 @@
  */
 import {
   ACTIVITY_COMPUTE_CAPABILITY,
+  BUDGET_COMPUTE_CAPABILITY,
   APPROVAL_UPDATES_CAPABILITY,
   ASK_RECEIPTS_CAPABILITY,
   ATTACHMENT_READS_CAPABILITY,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   FOLLOW_UP_QUEUE_CAPABILITY,
+  HISTORY_PAGING_CAPABILITY,
   IMAGE_MARKUP_CAPABILITY,
+  COMPACT_HISTORY_CAPABILITY,
+  INCREMENTAL_HISTORY_CAPABILITY,
+  HELLO_BOOTSTRAP_CAPABILITY,
+  INBOX_CATCH_UP_CAPABILITY,
   SECRET_CAPTURE_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -46,6 +52,7 @@ import {
   PROTOCOL_REV_CLIENT_ECHO,
 } from "../protocol.js";
 import type {
+  ClientBootstrap,
   ClientMessage,
   ConsumerServerMessage,
   UnreadableGoogleApproval,
@@ -56,6 +63,7 @@ import { parseUnreadableGoogleApproval } from "../schemas-definitions.js";
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
 /** Backoff schedule: 1s doubling to a 30s ceiling. */
+const FAST_RECONNECT_MS = 150;
 const BASE_RECONNECT_MS = 1000;
 const MAX_RECONNECT_MS = 30_000;
 
@@ -128,7 +136,16 @@ export interface WebSocketClose {
 }
 
 export interface BrainUiClientOptions {
-  url: string;
+  /** A function is asked again for every connection attempt. */
+  url: string | (() => string);
+  /**
+   * The requests to put into this connection's `client_hello` (#6278), asked
+   * once as it opens, or null for none. The consumer still sends each of them
+   * through `send` when it is due: one the host answers with the hello is not
+   * sent a second time, and a host that does not take them gets each frame the
+   * consumer sent, once, after its first valid frame.
+   */
+  bootstrap?: () => ClientBootstrap | null;
   handlers?: ServerFrameHandlers;
   onStatusChange?: (status: ConnectionStatus) => void;
   /**
@@ -261,9 +278,44 @@ function closedRequest(
   return null;
 }
 
+/**
+ * What a bootstrap request asks for, without how: a resume's proof and an
+ * inbox view's cursor only shorten the answer. A page of a chat is another
+ * request than its whole history. A safety read is its request ID.
+ */
+function requestKey(msg: ClientMessage): string | null {
+  switch (msg.type) {
+    case "session_resume":
+      return JSON.stringify([msg.type, msg.sessionId, msg.pageId]);
+    case "activity_subscribe":
+      return JSON.stringify([msg.type, msg.view, msg.sessionId, msg.runId]);
+    case "inbox_subscribe":
+      return JSON.stringify([msg.type, msg.view, msg.threadId]);
+    case "safety_read":
+    case "safety_subscribe":
+      return JSON.stringify([msg.type, msg.requestId]);
+    default:
+      return null;
+  }
+}
+
+/** What this connection's `client_hello` asked for, until the host's first frame is handled. */
+interface Offer {
+  principalKey: string;
+  /** Each request by its key, with the frame the consumer sent for it since. */
+  requests: Map<string, ClientMessage | null>;
+}
+
+const offerOf = ({ principalKey, requests }: ClientBootstrap): Offer => ({
+  principalKey,
+  requests: new Map(requests.map((request) => [requestKey(request)!, null])),
+});
+
 export class BrainUiClient {
   private ws: WebSocket | null = null;
   private reconnectAttempt = 0;
+  private recoveringDrop = false;
+  private firstFrameAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   /** requestId/toolUseId → the turn id of the request that raised it. */
@@ -277,6 +329,7 @@ export class BrainUiClient {
   /** Sockets abandoned by `replace`; their late callbacks are ignored. */
   private readonly retired = new WeakSet<WebSocket>();
   private foreground = true;
+  private offer: Offer | null = null;
 
   /** Whether the current connection's host sent `server_hello` first. */
   hello: HelloState = "pending";
@@ -291,7 +344,7 @@ export class BrainUiClient {
   constructor(private readonly options: BrainUiClientOptions) {}
 
   get isConnected(): boolean {
-    return this.ws?.readyState === 1;
+    return !this.closed && this.ws?.readyState === 1;
   }
 
   /**
@@ -303,6 +356,10 @@ export class BrainUiClient {
   }
 
   connect(): void {
+    if (this.closed) {
+      this.recoveringDrop = false;
+      this.reconnectAttempt = 0;
+    }
     this.closed = false;
     // One live socket at a time: a pending retry or an earlier socket must
     // not open a second connection beside this one.
@@ -315,10 +372,8 @@ export class BrainUiClient {
       this.retired.add(prior);
       this.ws = null;
       this.stopLiveness();
-      this.protocolRev = null;
-      this.capabilities = {};
-      this.principalKey = null;
-      this.turnByRequest.clear();
+      this.endOutageIfStable();
+      this.clearHandshake();
       try {
         prior.close();
       } catch {
@@ -328,15 +383,14 @@ export class BrainUiClient {
     this.options.onStatusChange?.("connecting");
 
     try {
-      const ws = this.options.socketFactory
-        ? this.options.socketFactory(this.options.url)
-        : new WebSocket(this.options.url);
+      const url = typeof this.options.url === "function" ? this.options.url() : this.options.url;
+      const ws = this.options.socketFactory ? this.options.socketFactory(url) : new WebSocket(url);
       this.ws = ws;
       this.hello = "pending";
       let opened = false;
       // A socket replaced as half-open can still deliver a late message or
       // close; it must not reset the replacement's hello, timers or turn map.
-      const current = () => !this.retired.has(ws);
+      const current = () => this.ws === ws && !this.retired.has(ws);
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = setTimeout(() => {
         this.connectTimer = null;
@@ -345,7 +399,7 @@ export class BrainUiClient {
       }, this.options.liveness?.connectMs ?? CONNECT_TIMEOUT_MS);
 
       ws.onopen = () => {
-        if (!current()) return;
+        if (this.closed || !current()) return;
         if (this.connectTimer) clearTimeout(this.connectTimer);
         // A host speaks first (its hello, or any frame from one too old to
         // send it). An open socket that delivers nothing at all within the
@@ -366,6 +420,8 @@ export class BrainUiClient {
         // decide which revision's rules apply to this connection; a host that
         // does not understand the frame ignores it, since unknown frame types
         // are not errors in either direction.
+        const bootstrap = this.options.bootstrap?.() ?? null;
+        this.offer = bootstrap && offerOf(bootstrap);
         try {
           ws.send(
             JSON.stringify({
@@ -375,11 +431,13 @@ export class BrainUiClient {
                 [SESSION_SAFETY_CAPABILITY]: true,
                 [ASK_RECEIPTS_CAPABILITY]: true,
                 [FOLLOW_UP_QUEUE_CAPABILITY]: true,
+                [HISTORY_PAGING_CAPABILITY]: true,
                 [FOLLOW_UP_ACTIONS_CAPABILITY]: true,
                 toolResolution: true,
                 sessionDialogue: true,
                 dialogueTools: true,
                 [ACTIVITY_COMPUTE_CAPABILITY]: true,
+                [BUDGET_COMPUTE_CAPABILITY]: true,
                 [ATTACHMENT_READS_CAPABILITY]: true,
                 [IMAGE_MARKUP_CAPABILITY]: true,
                 [SECRET_CAPTURE_CAPABILITY]: true,
@@ -387,7 +445,11 @@ export class BrainUiClient {
                 [NETWORK_APPROVAL_SCOPES_CAPABILITY]: true,
                 [NETWORK_GRANTS_CAPABILITY]: true,
                 [NETWORK_TURNS_CAPABILITY]: true,
+                [INCREMENTAL_HISTORY_CAPABILITY]: true,
+                [COMPACT_HISTORY_CAPABILITY]: true,
+                [INBOX_CATCH_UP_CAPABILITY]: true,
               },
+              ...(bootstrap ? { bootstrap } : {}),
             }),
           );
         } catch {
@@ -397,7 +459,7 @@ export class BrainUiClient {
         this.scheduleIdleCheck();
       };
       ws.onmessage = (evt: MessageEvent) => {
-        if (current()) this.receive(evt.data);
+        if (!this.closed && current()) this.receive(evt.data);
       };
       ws.onclose = (event) => {
         if (!current()) return;
@@ -405,17 +467,16 @@ export class BrainUiClient {
           clearTimeout(this.connectTimer);
           this.connectTimer = null;
         }
+        this.retired.add(ws);
         this.stopLiveness();
-        this.hello = "pending";
-        // A new connection re-negotiates: the old hello does not describe it.
-        this.protocolRev = null;
-        this.capabilities = {};
-        this.principalKey = null;
-        // Pending exchanges do not survive a reconnect; the host drains them.
-        this.turnByRequest.clear();
+        const established = opened && this.hello !== "pending";
+        this.endOutageIfStable();
+        const fast = established && event.code === 1006 && this.foreground && !this.recoveringDrop;
+        this.clearHandshake();
         this.options.onClose?.({ code: event.code, reason: event.reason, opened });
+        if (this.ws !== ws) return;
         this.options.onStatusChange?.("disconnected");
-        if (!this.closed) this.scheduleReconnect();
+        if (!this.closed && this.ws === ws) this.scheduleReconnect(fast);
       };
       ws.onerror = () => {
         // onclose always follows; reconnecting here too would double-schedule.
@@ -440,6 +501,7 @@ export class BrainUiClient {
       }
       this.arrived(kept);
       onUnreadable(kept);
+      this.settleOffer();
       return;
     }
     const frame = parsed.message;
@@ -462,7 +524,14 @@ export class BrainUiClient {
     }
 
     this.arrived(frame);
+    try {
+      this.dispatch(frame);
+    } finally {
+      this.settleOffer();
+    }
+  }
 
+  private dispatch(frame: ConsumerServerMessage): void {
     if (frame.type === "server_hello") {
       this.protocolRev = frame.protocolRev;
       this.capabilities = frame.capabilities ?? {};
@@ -506,7 +575,8 @@ export class BrainUiClient {
    * caller that just staged an upload needs to know it did not go out.
    */
   send(msg: ClientMessage): boolean {
-    if (this.ws?.readyState !== 1) return false;
+    if (this.closed || this.ws?.readyState !== 1) return false;
+    if (this.offered(msg)) return true;
     const { frame, settles, unbound } = this.withTurnId(msg);
     if (unbound && this.hostRequiresEcho()) {
       this.options.onUnboundReply?.(msg);
@@ -525,6 +595,34 @@ export class BrainUiClient {
   }
 
   /**
+   * Whether the hello already asked for this (#6278), so no frame is needed
+   * yet. The offer lasts until the host's first valid frame has been handled:
+   * a request made after that is a new one.
+   */
+  private offered(msg: ClientMessage): boolean {
+    const key = this.offer && requestKey(msg);
+    if (!key || !this.offer!.requests.has(key)) return false;
+    this.offer!.requests.set(key, msg);
+    return true;
+  }
+
+  /**
+   * The host's first frame says whether it answers the hello's requests. One
+   * that does not is sent the frames the consumer sent meanwhile, once each.
+   */
+  private settleOffer(): void {
+    const offer = this.offer;
+    if (!offer || this.hello === "pending") return;
+    this.offer = null;
+    if (
+      this.capabilities[HELLO_BOOTSTRAP_CAPABILITY] === true &&
+      this.principalKey === offer.principalKey
+    )
+      return;
+    for (const msg of offer.requests.values()) if (msg) this.send(msg);
+  }
+
+  /**
    * What every frame handed to the consumer does first: it proves the path is
    * open, settles the handshake, a closed request stops counting, and a request
    * remembers its own turn.
@@ -535,7 +633,8 @@ export class BrainUiClient {
     this.scheduleIdleCheck();
 
     if (this.hello === "pending") {
-      this.reconnectAttempt = 0;
+      this.firstFrameAt = this.lastInboundAt;
+      if (!this.recoveringDrop) this.reconnectAttempt = 0;
       this.hello = frame.type === "server_hello" ? "received" : "absent";
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = null;
@@ -618,6 +717,26 @@ export class BrainUiClient {
     return ASK_ANSWERS.has(msg.type) && this.supportsAskReceipts;
   }
 
+  /**
+   * Every path that gives up a socket calls this before it forgets the
+   * handshake. An immediate greeting followed by another loss is still the
+   * same outage, so the backoff starts again only after a full base interval
+   * since the first valid frame. A socket without one proves nothing.
+   */
+  private endOutageIfStable(): void {
+    if (this.hello === "pending" || Date.now() - this.firstFrameAt < BASE_RECONNECT_MS) return;
+    this.recoveringDrop = false;
+    this.reconnectAttempt = 0;
+  }
+
+  private clearHandshake(): void {
+    this.protocolRev = null;
+    this.capabilities = {};
+    this.principalKey = null;
+    this.hello = "pending";
+    this.turnByRequest.clear();
+  }
+
   close(): void {
     this.closed = true;
     this.stopLiveness();
@@ -627,8 +746,10 @@ export class BrainUiClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    // Clear authority now, even when the browser posts close in a later task.
+    // Keep this socket identifiable until then, unless connect replaces it.
+    this.clearHandshake();
     this.ws?.close();
-    this.ws = null;
   }
 
   /**
@@ -725,19 +846,18 @@ export class BrainUiClient {
     this.stopLiveness();
     this.retired.add(stale);
     this.ws = null;
-    this.protocolRev = null;
-    this.capabilities = {};
-    this.principalKey = null;
-    this.hello = "pending";
-    this.turnByRequest.clear();
+    this.endOutageIfStable();
+    this.clearHandshake();
     try {
       stale.close(STALE_SOCKET_CLOSE_CODE, reason);
     } catch {
       // Already closing; its callbacks are ignored either way.
     }
     this.options.onClose?.({ code: STALE_SOCKET_CLOSE_CODE, reason, opened });
+    // A callback that already connected again owns the replacement.
+    if (this.ws) return;
     this.options.onStatusChange?.("disconnected");
-    if (this.closed) return;
+    if (this.closed || this.ws) return;
     if (backoff) {
       this.scheduleReconnect();
       return;
@@ -770,9 +890,12 @@ export class BrainUiClient {
     this.probe = null;
   }
 
-  private scheduleReconnect(): void {
-    const delay = Math.min(BASE_RECONNECT_MS * 2 ** this.reconnectAttempt, MAX_RECONNECT_MS);
-    this.reconnectAttempt++;
+  private scheduleReconnect(fast = false): void {
+    const delay = fast
+      ? FAST_RECONNECT_MS
+      : Math.min(BASE_RECONNECT_MS * 2 ** this.reconnectAttempt, MAX_RECONNECT_MS);
+    if (fast) this.recoveringDrop = true;
+    else this.reconnectAttempt++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();

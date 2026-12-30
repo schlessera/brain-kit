@@ -21,10 +21,16 @@ export { ScrapeClient } from "./fetch/http.js";
 export type { ScrapeClientOptions, FetchOptions, FetchedPage } from "./fetch/http.js";
 
 // Politeness primitives, exported so a caller can share one across clients.
-export { RateLimiter } from "./politeness/rate-limit.js";
+export { hostOf, RateLimiter } from "./politeness/rate-limit.js";
 export type { RateLimiterOptions, RateLimiterClock } from "./politeness/rate-limit.js";
 export { RobotsCache, RobotsDisallowedError } from "./politeness/robots.js";
-export type { RobotsRules, RobotsCacheOptions, RobotsFetcher } from "./politeness/robots.js";
+export type {
+  ContentSignals,
+  RobotsRules,
+  RobotsCacheOptions,
+  RobotsFetcher,
+} from "./politeness/robots.js";
+export { Semaphore } from "./browser/semaphore.js";
 export { NonPublicAddressError } from "./politeness/address.js";
 export type { AddressLookup, AddressPolicy, ResolvedAddress } from "./politeness/address.js";
 

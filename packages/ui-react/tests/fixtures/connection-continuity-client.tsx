@@ -17,7 +17,7 @@ const queueReceipts = new Map<string, number>();
 let queueReceiptOverflow = false;
 const NativeSocket = WebSocket;
 const backoff = reconnectClock();
-let connectionAttempts = 0;
+let connectionAttempts = 0, helloAt = 0;
 const observePreparation = (window as unknown as { __observeContinuityPreparation?: boolean }).__observeContinuityPreparation === true;
 type PreparationFrame = { socket: number; direction: "sent" | "received"; type: string; sessionId?: string; turnId?: string; detail?: string; append?: boolean };
 const preparationFrames: PreparationFrame[] = [];
@@ -38,6 +38,7 @@ class ObservedSocket extends NativeSocket {
     if (recording) socketIds.set(this, socket);
     this.addEventListener("message", event => {
       const frame = JSON.parse(event.data);
+      if(frame.type==="server_hello") helloAt=Date.now();
       frames.push({ at: Date.now(), type: frame.type, sessionId: frame.sessionId, turnId: frame.turnId,
         status: frame.status, text: frame.text?.slice(-240), followUps: frame.followUps, started: frame.started, dropped: frame.dropped });
       if (frames.length > 256) frames.shift();
@@ -62,7 +63,12 @@ const originalSendDescriptor = Object.getOwnPropertyDescriptor(ObservedSocket.pr
 if (observePreparation) Object.defineProperty(ObservedSocket.prototype, "send", { configurable: true, writable: true,
   value: function(this: WebSocket, ...args: Parameters<typeof originalSend>) {
     const result = Reflect.apply(originalSend, this, args);
-    try { recordPreparation(socketIds.get(this) ?? 0, "sent", JSON.parse(String(args[0]))); }
+    try {
+      const frame = JSON.parse(String(args[0]));
+      // A hello's requests are answered like frames of their own (#6278).
+      for (const each of [frame, ...(frame.bootstrap?.requests ?? [])])
+        recordPreparation(socketIds.get(this) ?? 0, "sent", each);
+    }
     catch { observationErrors++; }
     return result;
   } });
@@ -113,6 +119,8 @@ try {
     __continuity: {
       backoff,
       connectionAttempts: () => connectionAttempts,
+      sinceHello:()=>Date.now()-helloAt,
+      lastCloseCode: () => root.stores.connection.getState().lastCloseCode,
       handshakeFailures: () => root.stores.connection.getState().handshakeFailures,
       diagnostic: () => {
         const chat = root.stores.chat.getState();
@@ -164,6 +172,13 @@ try {
       queueReceipts: (messages: string[]) => {
         if (queueReceiptOverflow) throw new Error("Continuity queue receipt capacity exceeded");
         return messages.map(message => queueReceipts.get(message) ?? 0);
+      },
+      queueConfirmed: (sessionId: string) => {
+        const pending = root.stores.followUp.getState().pending[sessionId] ?? [];
+        const entry = pending[0];
+        return root.stores.chat.getState().activeSessionId === sessionId
+          && pending.length === 1 && entry?.confirmed === true && !!entry.requestId
+          && root.stores.drafts.getState().sends[entry.requestId]?.state === "accepted";
       },
       queueOnlyUpdate: (message: string) => {
         const report = JSON.parse(message);

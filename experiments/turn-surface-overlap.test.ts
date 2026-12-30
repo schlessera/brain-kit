@@ -1,27 +1,25 @@
-import { expect, test } from "bun:test";
-import { captureSurface } from "../scripts/measure/capture-turn-surface";
+import { expect } from "bun:test";
+import { captureSurface, type CapturedRequest } from "../scripts/measure/capture-turn-surface";
 import type { SurfaceDecision } from "../scripts/measure/turn-surface-overlap";
 import { observedSkills } from "../scripts/measure/turn-surface-skills";
 import { deferredToolNames } from "../scripts/measure/turn-surface-token-groups";
 import { STABLE_BRIDGE_ROSTER } from "../scripts/measure/turn-surface-fixture";
+import { inlineReads, deferredCore } from "./turn-surface-inventory";
+import { offlineClaudeSuite } from "../tests/helpers/offline-claude-suite";
 
-// Independent inventories from core registrations and the stable bridge roster
-// production assembly registers. The installed CLI sends bridge schemas in the
-// first request and keeps the core tools discoverable through deferred tool search.
-const completeBridgeNames = STABLE_BRIDGE_ROSTER.map((name) => `mcp__brain-ui__${name}`).sort();
-const completeCoreNames = [
-  "brain_add",
-  "brain_archive",
-  "brain_context",
-  "brain_graph",
-  "brain_list",
-  "brain_read",
-  "brain_read_many",
-  "brain_search",
-  "brain_update",
-]
-  .map((name) => `mcp__brain__${name}`)
-  .sort();
+// These tests start the installed Claude Code CLI in this process (#6509).
+const { test } = offlineClaudeSuite(import.meta.path);
+
+const completeBridgeNames = STABLE_BRIDGE_ROSTER.map((name) => `mcp__brain-ui__${name}`);
+const eagerMcp = (request: CapturedRequest) =>
+  request.tools
+    .filter((tool) => tool.name.startsWith("mcp__"))
+    .map((tool) => tool.name)
+    .sort();
+const deferredMcp = (request: CapturedRequest) =>
+  deferredToolNames(request)
+    .filter((name) => name.startsWith("mcp__"))
+    .sort();
 
 test("installed CLI spawns before routing settles, then applies MCP load set", async () => {
   let spawned = false;
@@ -49,8 +47,14 @@ test("installed CLI spawns before routing settles, then applies MCP load set", a
     true,
   );
   expect(result.request.tools.some((tool) => tool.name === "ToolSearch")).toBe(true);
-  const core = result.request.tools.filter((tool) => tool.name.startsWith("mcp__brain__"));
-  expect(core).toHaveLength(0);
+  expect(eagerMcp(result.request)).toEqual(["mcp__brain-ui__show_block"]);
+  expect(deferredMcp(result.request)).toEqual(
+    [
+      ...completeBridgeNames.filter((name) => name !== "mcp__brain-ui__show_block"),
+      ...inlineReads,
+      ...deferredCore,
+    ].sort(),
+  );
   expect(result.requests).toHaveLength(2);
   const recovered = result.requests[1]!.tools.find(
     (tool) => tool.name === "mcp__brain__brain_search",
@@ -79,7 +83,8 @@ test("installed CLI hard pruning removes rejected MCP tools and project skill li
       "claude-api",
     ],
   });
-  expect(result.request.tools.filter((tool) => tool.name.startsWith("mcp__"))).toHaveLength(1);
+  expect(eagerMcp(result.request)).toEqual(["mcp__brain-ui__show_block"]);
+  expect(deferredMcp(result.request)).toEqual([]);
   expect(result.request.tools.some((tool) => tool.name === "mcp__brain-ui__show_block")).toBe(true);
   const messages = JSON.stringify(result.request.messages);
   expect(messages).toContain("voyage-plan:");
@@ -115,17 +120,8 @@ test("installed CLI relevance hint follows the unchanged complete skill listing"
   });
   const skills = observedSkills(result.request);
   expect(skills).toEqual(baselineSkills);
-  expect(
-    result.request.tools
-      .filter((tool) => tool.name.startsWith("mcp__"))
-      .map((tool) => tool.name)
-      .sort(),
-  ).toEqual(completeBridgeNames);
-  expect(
-    deferredToolNames(result.request)
-      .filter((name) => name.startsWith("mcp__brain__"))
-      .sort(),
-  ).toEqual(completeCoreNames);
+  expect(eagerMcp(result.request)).toEqual([...completeBridgeNames, ...inlineReads].sort());
+  expect(deferredMcp(result.request)).toEqual(deferredCore);
   const messages = JSON.stringify(result.request.messages);
   const hint = messages.indexOf("<tool_relevance>");
   expect(hint).toBeGreaterThan(0);
@@ -154,6 +150,10 @@ test("native skill load set keeps rejected names discoverable without their desc
     skillCatalogue: ["voyage-plan", "shipbuilding", "crew-log", "dataviz"],
   });
   const messages = JSON.stringify(result.request.messages);
+  expect(eagerMcp(result.request)).toEqual([]);
+  expect(deferredMcp(result.request)).toEqual(
+    [...completeBridgeNames, ...inlineReads, ...deferredCore].sort(),
+  );
   expect(messages).toContain("voyage-plan: Plan Odysseus");
   expect(messages).toContain("shipbuilding");
   expect(messages).not.toContain("Review timber and assembly notes for Odysseus");
@@ -165,17 +165,8 @@ test("router fallback preserves all actual MCP tools and all project skills", as
   const result = await captureSurface({
     decision: Promise.resolve({ arm: "hard-prune", routed: false, tools: [], skills: [] }),
   });
-  expect(
-    result.request.tools
-      .filter((tool) => tool.name.startsWith("mcp__"))
-      .map((tool) => tool.name)
-      .sort(),
-  ).toEqual(completeBridgeNames);
-  expect(
-    deferredToolNames(result.request)
-      .filter((name) => name.startsWith("mcp__brain__"))
-      .sort(),
-  ).toEqual(completeCoreNames);
+  expect(eagerMcp(result.request)).toEqual([...completeBridgeNames, ...inlineReads].sort());
+  expect(deferredMcp(result.request)).toEqual(deferredCore);
   expect(
     result.request.tools
       .filter((tool) => tool.name.startsWith("mcp__"))

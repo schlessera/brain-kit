@@ -1,5 +1,6 @@
 import {
   FIRST_PARTY_FAILURE_CLASSES,
+  stateRoomEligible,
   HOST_TIMEOUT_OUTCOME_DETAIL,
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -7,30 +8,21 @@ import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.j
 import { ownImageCount } from "../../lib/photo-set.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
-  ASK_USER_FORM_INPUT_SCHEMA,
-  isAskDeferredOutput,
   GOOGLE_CALENDAR_ANSWERED_SCHEMA,
   GOOGLE_READ_ANSWERED_SCHEMA,
+  isAskDeferredOutput,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { askUserFormSpec, askUserFormPayload } from "@schlessera/brain-ui-sdk/internal/client";
-import type { ChatMessage, ToolCall, AskUserExchange } from "../../stores/chat-store.js";
+import type { ChatMessage, ToolCall, SessionChat } from "../../stores/chat-store.js";
 import type {
-  AskUserListSpec,
-  AskUserRankSpec,
-  AskUserFormSpec,
-  AskUserQuestion,
   ServerMessage,
   SessionHistoryMessage,
   TurnFailure,
 } from "@schlessera/brain-ui-sdk/protocol";
-import {
-  isAskUserFormTool,
-  isAskUserListTool,
-  isAskUserRankTool,
-  isAskUserTool,
-} from "../../lib/tool-names.js";
+import { formSpecFromInput, reconstructAskUserExchanges } from "../../lib/ask-history.js";
+import { bridgePrefixOf } from "../../lib/bridge-tools.js";
+import { declaredBridgeTool } from "../../lib/tool-names.js";
 import { replayedStatsSections } from "../../lib/stats/context-text.js";
-import type { ServerMessageHandlerMap } from "./types.js";
+import type { DispatchContext, ServerMessageHandlerMap } from "./types.js";
 
 type ChatFrame =
   | "text_delta"
@@ -62,7 +54,10 @@ function historyId() {
   return `hist-${++historyMessageCounter}-${Date.now()}`;
 }
 
-function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
+function convertHistoryMessage(
+  msg: SessionHistoryMessage,
+  prefix: string | null | undefined,
+): ChatMessage {
   // Fallback for history without chronological parts: synthesize the legacy
   // grouped order (thinking, tools, text).
   const parts = msg.parts ?? [
@@ -70,17 +65,12 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
     ...msg.toolCalls.map((_, i) => ({ kind: "tool", toolIndex: i }) as const),
     ...(msg.content ? [{ kind: "text", text: msg.content } as const] : []),
   ];
-  const askUserExchanges = reconstructAskUserExchanges(msg.toolCalls);
-  const images = ownImageCount(msg);
-  return {
-    id: historyId(),
-    fromHistory: true,
-    role: msg.role,
-    content: msg.content,
-    thinking: msg.thinking,
-    toolCalls: msg.toolCalls.map((tc): ToolCall => ({
+  const toolCalls = msg.toolCalls.map((tc): ToolCall => {
+    const bridgeTool = declaredBridgeTool(tc.name, prefix);
+    return {
       id: tc.id,
       name: tc.name,
+      ...(bridgeTool !== undefined ? { bridgeTool } : {}),
       input: tc.input,
       inputJson: JSON.stringify(tc.input, null, 2),
       output: tc.output,
@@ -89,7 +79,17 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
       isError: tc.isError,
       status: "complete",
       ...(tc.policyChange ? { policyChange: tc.policyChange } : {}),
-    })),
+    };
+  });
+  const askUserExchanges = reconstructAskUserExchanges(toolCalls);
+  const images = ownImageCount(msg);
+  return {
+    id: historyId(),
+    fromHistory: true,
+    role: msg.role,
+    content: msg.content,
+    thinking: msg.thinking,
+    toolCalls,
     parts,
     isStreaming: false,
     timestamp: Date.now(),
@@ -168,248 +168,13 @@ function localAnswerFields(msg: SessionHistoryMessage): Partial<ChatMessage> {
   };
 }
 
-/**
- * Rebuild ask_user exchanges from a resumed message's tool calls.
- *
- * The persisted tool output is `{answers, annotations}` (Claude) or the bare
- * answers map (pi). Neither carries whether the answer was chosen from the
- * options or typed into the composer (`AskUserExchange.typed`), nor when it
- * was given, so a resumed exchange comes back as a plain `answered` one with
- * no time. Carrying `typed` would mean widening the `ask_user` response —
- * a `CONTRACT:` change — not guessing here.
- */
-function isBareAnswersMap(v: unknown): v is Record<string, string> {
-  return (
-    !!v &&
-    typeof v === "object" &&
-    !Array.isArray(v) &&
-    Object.values(v).every((x) => typeof x === "string")
-  );
-}
-
-/**
- * A call whose answer the replayed history withheld (#4652): marked
- * `outputCut`, with no output. A result exists, so the question was answered;
- * only what was chosen is not here. An errored call stays as it reads today.
- */
-function answerWithheld(tc: SessionHistoryMessage["toolCalls"][number]): boolean {
-  return tc.outputCut === true && tc.output === undefined && !tc.isError;
-}
-
-/**
- * A card whose ask returned the deferred result (#5691). Drawn as ended, with
- * Send as message, until the host re-sends it as still awaiting or a later
- * message carries its answer (`joinAskAnswers`).
- */
-function deferredExchange(exchange: AskUserExchange): AskUserExchange {
-  const {
-    answers: _a,
-    annotations: _n,
-    notes: _o,
-    order: _r,
-    unchanged: _u,
-    formAnswers: _f,
-    visibleNodes: _v,
-    cancelled: _c,
-    ...rest
-  } = exchange;
-  return { ...rest, deferred: true, terminal: true };
-}
-
-function reconstructAskUserExchanges(
-  toolCalls: SessionHistoryMessage["toolCalls"],
-): AskUserExchange[] | undefined {
-  const built = reconstructAskExchanges(toolCalls);
-  if (!built) return undefined;
-  return built.map((exchange) => {
-    const call = toolCalls.find((tc) => tc.id === exchange.requestId);
-    return call && !call.isError && isAskDeferredOutput(call.output)
-      ? deferredExchange(exchange)
-      : exchange;
-  });
-}
-
-function reconstructAskExchanges(
-  toolCalls: SessionHistoryMessage["toolCalls"],
-): AskUserExchange[] | undefined {
-  const exchanges: AskUserExchange[] = [];
-  for (const tc of toolCalls) {
-    if (isAskUserFormTool(tc.name)) {
-      exchanges.push(reconstructFormExchange(tc));
-      continue;
-    }
-    if (isAskUserRankTool(tc.name)) {
-      exchanges.push(reconstructRankExchange(tc));
-      continue;
-    }
-    if (isAskUserListTool(tc.name)) {
-      exchanges.push(reconstructListExchange(tc));
-      continue;
-    }
-    if (!isAskUserTool(tc.name)) continue;
-    const questions = (tc.input?.questions as AskUserQuestion[]) ?? [];
-    const exchange: AskUserExchange = { requestId: tc.id, questions };
-    if (answerWithheld(tc)) {
-      exchanges.push({ ...exchange, answers: {}, answerWithheld: true });
-      continue;
-    }
-    if (tc.output) {
-      try {
-        const payload = JSON.parse(tc.output) as {
-          answers?: Record<string, string>;
-          annotations?: AskUserExchange["annotations"];
-        };
-        if (payload && typeof payload === "object" && payload.answers) {
-          exchange.answers = payload.answers;
-          exchange.annotations = payload.annotations;
-        } else if (isBareAnswersMap(payload)) {
-          // The pi backend persists the bare answers map, without the
-          // `{answers}` envelope the Claude tool writes.
-          exchange.answers = payload;
-        }
-      } catch {
-        // Non-JSON output means the question was dismissed or errored out.
-        exchange.cancelled = true;
-      }
-    }
-    if (tc.isError && !exchange.answers) exchange.cancelled = true;
-    exchanges.push(exchange);
-  }
-  return exchanges.length ? exchanges : undefined;
-}
-
-/**
- * The list request as the card drew it, from the tool call's own input, with
- * the tool's defaults applied. The persisted result carries only the answers
- * (`{answers, skipped, notes?}`), so the input is the one place the items and
- * the scale survive a reload.
- */
-function listSpecFromInput(input: Record<string, unknown> | undefined): AskUserListSpec {
-  const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
-  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-  const scale = (Array.isArray(input?.scale) ? input.scale : []).filter(record).flatMap((o) => {
-    const label = str(o.label);
-    const description = str(o.description);
-    return label ? [{ label, ...(description ? { description } : {}) }] : [];
-  });
-  const items = (Array.isArray(input?.items) ? input.items : []).filter(record).flatMap((i) => {
-    const id = str(i.id);
-    const label = str(i.label);
-    const detail = str(i.detail);
-    const link = str(i.link);
-    return id && label
-      ? [{ id, label, ...(detail ? { detail } : {}), ...(link ? { link } : {}) }]
-      : [];
-  });
-  return {
-    prompt: str(input?.prompt) ?? "",
-    scale,
-    items,
-    allowSkip: input?.allowSkip !== false,
-    notes: input?.notes === true,
-  };
-}
-
-function reconstructListExchange(tc: SessionHistoryMessage["toolCalls"][number]): AskUserExchange {
-  const exchange: AskUserExchange = {
-    requestId: tc.id,
-    questions: [],
-    list: listSpecFromInput(tc.input),
-  };
-  if (answerWithheld(tc)) return { ...exchange, answers: {}, answerWithheld: true };
-  if (tc.output && !tc.isError) {
-    try {
-      const payload = JSON.parse(tc.output) as {
-        answers?: unknown;
-        notes?: unknown;
-      };
-      if (payload && isBareAnswersMap(payload.answers)) {
-        exchange.answers = payload.answers;
-        if (isBareAnswersMap(payload.notes)) exchange.notes = payload.notes;
-      } else {
-        exchange.cancelled = true;
-      }
-    } catch {
-      exchange.cancelled = true;
-    }
-  } else if (tc.isError) {
-    exchange.cancelled = true;
-  }
-  return exchange;
-}
-
-function formSpecFromInput(input: Record<string, unknown> | undefined): AskUserFormSpec {
-  const parsed = ASK_USER_FORM_INPUT_SCHEMA.parse(input);
-  // A historical request already passed its host configuration. Check structure
-  // without imposing this client's defaults on a host's larger valid form.
-  return askUserFormSpec(parsed, {
-    maxDepth: parsed.nodes.length,
-    maxNodes: parsed.nodes.length,
-    maxOptions: Math.max(
-      2,
-      ...parsed.nodes.map((node) =>
-        node.kind === "single" || node.kind === "multi"
-          ? node.options.length
-          : node.kind === "scale"
-            ? node.scale.length
-            : 0,
-      ),
-    ),
-  });
-}
-function reconstructFormExchange(tc: SessionHistoryMessage["toolCalls"][number]): AskUserExchange {
-  const exchange: AskUserExchange = {
-    requestId: tc.id,
-    questions: [],
-    form: { prompt: "Conditional questions", nodes: [] },
-  };
-  try {
-    exchange.form = formSpecFromInput(tc.input);
-    if (answerWithheld(tc)) {
-      exchange.formAnswers = {};
-      exchange.visibleNodes = [];
-      exchange.answerWithheld = true;
-    } else if (tc.output && !tc.isError) {
-      const result = askUserFormPayload(exchange.form, JSON.parse(tc.output));
-      exchange.formAnswers = result.answers;
-      exchange.visibleNodes = result.visibleNodes;
-    } else if (tc.isError) exchange.cancelled = true;
-    // No output yet: the question is still open, as for the other three
-    // kinds, so the host's re-delivery can bind to this card (#910).
-  } catch {
-    exchange.cancelled = true;
-  }
-  return exchange;
-}
-
-function rankSpecFromInput(input: Record<string, unknown> | undefined): AskUserRankSpec {
-  const list = listSpecFromInput(input);
-  const cutoff = typeof input?.cutoff === "number" ? input.cutoff : undefined;
-  return { prompt: list.prompt, items: list.items, ...(cutoff !== undefined ? { cutoff } : {}) };
-}
-function reconstructRankExchange(tc: SessionHistoryMessage["toolCalls"][number]): AskUserExchange {
-  const rank = rankSpecFromInput(tc.input);
-  const exchange: AskUserExchange = { requestId: tc.id, questions: [], rank };
-  if (answerWithheld(tc)) return { ...exchange, order: [], answerWithheld: true };
-  if (tc.output && !tc.isError) {
-    try {
-      const payload = JSON.parse(tc.output);
-      const ids = rank.items.map((item) => item.id);
-      if (
-        !Array.isArray(payload.order) ||
-        payload.order.length !== ids.length ||
-        new Set(payload.order).size !== ids.length ||
-        payload.order.some((item: unknown) => typeof item !== "string" || !ids.includes(item)) ||
-        typeof payload.unchanged !== "boolean"
-      )
-        throw new Error("Invalid rank result");
-      exchange.order = payload.order;
-      exchange.unchanged = ids.every((item, index) => item === payload.order[index]);
-    } catch {
-      exchange.cancelled = true;
-    }
-  } else if (tc.isError) exchange.cancelled = true;
-  return exchange;
+/** Reads against an existing tail have no closing status. A changed
+ * range can replace the tail. Both modes are independent of turn state. */
+export function isOlderHistory(
+  msg: ServerMessage,
+  buffer: SessionChat | null | undefined,
+): boolean {
+  return msg.type === "session_history" && !!msg.mode && !!buffer?.historyPage;
 }
 
 /** Map a frame to the run-state its session should show in the session list. */
@@ -420,6 +185,26 @@ export function runStateForFrame(msg: ServerMessage): "streaming" | "queued" | "
     if (msg.status === "idle" || msg.status === "cancelled") return "idle";
   }
   return "streaming";
+}
+
+/**
+ * Whether the open reply is that of a message the host has not answered yet,
+ * and this end is about something before it (#6269): a chat takes the next
+ * message once a turn's result is in, and the turn's closing status, or the
+ * answer to a history request, can still be on its way. Neither ends that
+ * reply, nor takes the message out of the chat. An end that names the message,
+ * or that names no turn and closes no history, is not one of these.
+ */
+function sentSince(
+  msg: Extract<ServerMessage, { type: "status" }>,
+  context: DispatchContext,
+): boolean {
+  const chat = context.buffer();
+  const reply = chat?.messages.at(-1);
+  if (reply?.role !== "assistant" || !reply.isStreaming || !reply.requestId) return false;
+  if (reply.turnId || reply.streamTurnId || msg.requestId === reply.requestId) return false;
+  if (!context.frameTurnId && !chat?.replay) return false;
+  return context.stores.drafts.getState().sends[reply.requestId]?.state === "pending";
 }
 
 export const chatFrameHandlers = {
@@ -462,6 +247,16 @@ export const chatFrameHandlers = {
     // from the activity stream — putting it in the flat transcript would
     // interleave fan-out work with the main turn's steps.
     if (msg.parentToolUseId) return;
+    // As a delta does. A page that reconnects can get a turn's tool before the history that shows
+    // its answer: an earlier turn's finished answer is not the one that uses it (#6269).
+    const chat = context.buffer();
+    if (
+      chat &&
+      !chat.isStreaming &&
+      context.frameTurnId &&
+      unownedReplyIndex(chat.messages, context.frameTurnId) === -1
+    )
+      context.state.startAssistantMessage(context.key, context.frameTurnId);
     context.state.startToolCall(context.key, msg.toolUseId, msg.toolName);
     // As a delta does: a tool-only reply still belongs to its turn (#4565).
     if (context.frameTurnId)
@@ -586,13 +381,7 @@ export const chatFrameHandlers = {
     if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   result: (msg, context) => {
-    if (
-      context.key !== null &&
-      msg.stateRoom &&
-      !["worker_state_busy", "session_too_large", "worker_state_exceeded"].includes(
-        msg.failure?.errorClass ?? "",
-      )
-    )
+    if (context.key !== null && msg.stateRoom && stateRoomEligible(msg.failure))
       context.state.setStateRoom(context.key, msg.stateRoom);
     if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
     // The host's hard turn limit ended it (#3356): the conversation says so,
@@ -734,7 +523,9 @@ export const chatFrameHandlers = {
   },
   session_history: (msg, context) => {
     const buffer = context.key === null ? context.state.draft : context.state.buffers[context.key];
-    const converted = msg.messages.map(convertHistoryMessage).map((message) => {
+    const prefix = bridgePrefixOf(context.stores, context.key);
+    const converted = msg.messages.map((entry) => {
+      const message = convertHistoryMessage(entry, prefix);
       if (!message.turnId) return message;
       const old =
         buffer?.journals?.[message.turnId] ??
@@ -766,6 +557,21 @@ export const chatFrameHandlers = {
         },
       };
     });
+    const page =
+      msg.hasMore && msg.startIndex && msg.totalMessages && msg.rangeDigest
+        ? {
+            startIndex: msg.startIndex,
+            totalMessages: msg.totalMessages,
+            rangeDigest: msg.rangeDigest,
+          }
+        : undefined;
+    if (context.key !== null && isOlderHistory(msg, buffer)) {
+      context.state.applyOlderHistory(context.key, converted, msg.mode === "replace", page);
+      context.state.joinAskAnswers(context.key);
+      if (msg.stateRoom) context.state.setStateRoom(context.key, msg.stateRoom, true);
+      context.state.setContextSize(context.key, msg.contextSize);
+      return;
+    }
     if (msg.append) {
       context.state.appendMessages(context.key, converted);
       context.state.joinAskAnswers(context.key);
@@ -773,7 +579,7 @@ export const chatFrameHandlers = {
       // First (replacing) chunk = fresh authoritative transcript. Cancel any
       // pending reconnect resync so we don't redundantly re-fetch it, and
       // mark this session cold-resumed so idle-status handling doesn't loop.
-      context.state.setMessages(context.key, converted);
+      context.state.setMessages(context.key, converted, page);
       context.state.joinAskAnswers(context.key);
       if (context.key !== null) context.state.setStateRoom(context.key, msg.stateRoom, true);
       if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
@@ -785,13 +591,13 @@ export const chatFrameHandlers = {
     }
   },
   status: (msg, context) => {
+    const ended = msg.status === "idle" || msg.status === "cancelled";
+    // Asked before the replay below is closed.
+    const unheard = ended && sentSince(msg, context);
     // Both a resume and the host's connect snapshot send their scoped status
     // after all history chunks. A queued request is not that answer.
     if (context.frameSessionId && msg.status !== "queued") {
-      context.state.finishHistoryReplay(
-        context.key,
-        msg.status !== "idle" && msg.status !== "cancelled",
-      );
+      context.state.finishHistoryReplay(context.key, !ended || unheard);
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     // A model call the runtime is retrying: the turn is alive, and says why
@@ -800,7 +606,7 @@ export const chatFrameHandlers = {
       context.state.setRetry(context.key, msg.retry ?? null);
     }
     // Only finish streaming if this buffer actually started it
-    if ((msg.status === "idle" || msg.status === "cancelled") && context.buffer()?.isStreaming) {
+    if (ended && !unheard && context.buffer()?.isStreaming) {
       context.state.finishAssistantMessage(context.key);
     }
     // A session that finished while we were offline never delivers its

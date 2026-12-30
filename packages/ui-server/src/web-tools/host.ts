@@ -37,7 +37,6 @@
  * item 58).
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { webSearchBrief } from "@schlessera/brain-ui-sdk/internal";
 import {
   EgressAdmissionRefused,
   isEgressAllowRange,
@@ -56,6 +55,7 @@ import {
   type WebReceipt,
 } from "./broker.js";
 import { configuredWebHosts, webHostRecipient } from "./recipients.js";
+import type { WebSearchSettingsMirror } from "../agent/web-search-settings.js";
 import { createChildWebExecutor } from "./child-executor.js";
 
 /** What ui-server uses of the pi backend's internal entry, mirrored structurally. */
@@ -75,6 +75,8 @@ export interface PiWebExecutorModule {
 
 interface HostWebToolsOptions {
   module: PiWebExecutorModule;
+  /** Pi's own reading of the host config. */
+  settings: Pick<WebSearchSettingsMirror, "brief">;
   root: string;
   hostConfigPath: () => string;
   /** The catalog providers' environment, as `resolveWebSearchEnv` reads it. */
@@ -157,16 +159,6 @@ function readHostConfig(path: string): Record<string, unknown> {
   } catch {
     return {};
   }
-}
-
-/** The providers a call may name explicitly: configured and usable by the executor. */
-function admittedWebProviders(
-  config: Record<string, unknown>,
-  env: Readonly<Record<string, string | undefined>>,
-): string[] {
-  return webSearchBrief(config, { toolName: "web_search", env: { ...env } }).providers.map(
-    (provider) => provider.id,
-  );
 }
 
 /**
@@ -527,8 +519,14 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
   };
   const broker: WebBroker = createWebBroker({
     executor,
+    // The providers a call may name explicitly: configured and usable by the executor.
     admittedProviders: () =>
-      admittedWebProviders(readHostConfig(options.hostConfigPath()), options.env),
+      options.settings
+        .brief(readHostConfig(options.hostConfigPath()), {
+          toolName: "web_search",
+          env: options.env,
+        })
+        .providers.map((provider) => provider.id),
     ...(options.limits ? { limits: options.limits } : {}),
     ...(options.onReceipt ? { onReceipt: options.onReceipt } : {}),
   });

@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * A question left unanswered until the host's turn limit ran out (#3356), in
@@ -152,6 +153,7 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "ended-scripted",
+    bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: {
       resume: true,
       permissions: false,
@@ -332,12 +334,12 @@ async function newContext(width: number): Promise<{ context: BrowserContext; fra
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
   const frames: Frames = { up: [] };
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     const upstream = route.connectToServer();
     route.onMessage((message) => {
       try {
-        const frame = JSON.parse(String(message));
-        frames.up.push({ type: frame.type, requestId: frame.requestId, text: frame.text });
+        for (const { type, requestId, text } of carriedFrames<Frames["up"][number]>(message))
+          frames.up.push({ type, requestId, text });
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }

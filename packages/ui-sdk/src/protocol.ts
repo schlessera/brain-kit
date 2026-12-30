@@ -79,6 +79,8 @@ import type { ImportedTrack, TrackFormat, TrackSummary } from "@schlessera/brain
 import type { AskUserFormSpec } from "./tool-contracts/form.js";
 import type { Block } from "./tool-contracts/blocks.js";
 export { stateRoomWarning, stateRoomCopy } from "./state-room.js";
+export { historyDigestRow, historyDigestSession } from "./history-digest.js";
+export { compactHistoryRow, type CompactHistoryMessage } from "./compact-history.js";
 export {
   LONG_CHAT_STEP_TOKENS,
   CACHE_LIFETIME_FALLBACK_MS,
@@ -210,6 +212,9 @@ export const FOLLOW_UP_EDIT_HOLD_MS = 120_000;
  */
 export const ACTIVITY_COMPUTE_CAPABILITY = "activityCompute";
 
+/** `client_hello` opt-in to budget coverage naming hosted compute, independent of Activity (#3349). */
+export const BUDGET_COMPUTE_CAPABILITY = "budgetCompute";
+
 /**
  * `server_hello` capability (additive, #4966): the host updates pending
  * Network taint approval cards in place under the same `toolUseId` with a new
@@ -246,6 +251,20 @@ export const NETWORK_GRANTS_CAPABILITY = "networkGrants";
  * to connections declaring the flag.
  */
 export const NETWORK_TURNS_CAPABILITY = "networkTurns";
+
+/**
+ * Both hellos (additive, #6277): `session_resume` may prove the history rows
+ * a client already holds, and `session_history` then carries only what
+ * follows them. Without it on both sides every replay is full.
+ */
+export const INCREMENTAL_HISTORY_CAPABILITY = "incrementalHistory";
+
+/**
+ * Both hellos (additive, #6280): `session_history` rows may leave out text
+ * their `parts` repeat (`compactHistoryRow`). `parseServerMessage` restores it,
+ * so a client that declares this must read its frames through that.
+ */
+export const COMPACT_HISTORY_CAPABILITY = "compactHistory";
 
 /** Host-advertised scope choices for a tainted Network approval (#3595). */
 export type NetworkApprovalScope = "once" | "origin" | "session";
@@ -428,6 +447,7 @@ export type ClientMessage =
   | ClientRetryTurn
   | ClientRetryStatus
   | ClientChatMessage
+  | ClientDraftSaveAndSend
   | ClientToolApproval
   | ClientToolDenial
   | ClientCancelRequest
@@ -503,6 +523,38 @@ export interface ClientHello {
   /** Coarse, additive capability flags. `toolResolution: true` asks for
    * `tool_resolution` frames; a client that omits it never receives one. */
   capabilities?: Record<string, boolean>;
+  /** Requests the host answers with this hello, instead of after it (#6278). */
+  bootstrap?: ClientBootstrap;
+}
+
+/**
+ * `server_hello` (additive, #6278): the host runs `client_hello.bootstrap`.
+ * One that does not declare this ignores the field, so a client sends its
+ * requests as frames of their own once it has read the host's first frame.
+ */
+export const HELLO_BOOTSTRAP_CAPABILITY = "helloBootstrap";
+/** Most requests one `client_hello.bootstrap` carries (#6278). */
+export const MAX_BOOTSTRAP_REQUESTS = 8;
+/**
+ * The WebSocket upgrade's query parameter (#6278), with the value `1`: the
+ * client resumes the chat it shows, so the host sends no history of its own on
+ * connect. A flag only: no chat, digest or account is ever named in the URL.
+ */
+export const EXPLICIT_RESUME_PARAM = "explicitResume";
+
+/** A frame `client_hello.bootstrap` may carry, exactly as it would be sent alone. */
+export type BootstrapRequest =
+  | ClientSessionResume
+  | ClientActivitySubscribe
+  | ClientInboxSubscribe
+  | ClientSafetyRead
+  | ClientSafetySubscribe;
+
+export interface ClientBootstrap {
+  /** The account these requests are for: the `principalKey` of an earlier
+   * `server_hello`. A connection of another account runs none of them. */
+  principalKey: string;
+  requests: BootstrapRequest[];
 }
 
 /** Host-confirmed next-turn preference and currently resolved policy facts (#1663). */
@@ -1035,6 +1087,10 @@ export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt" | "files">;
 export interface DraftListResponse {
   /** Every live draft, newest change first; bounded by `maxDrafts`. */
   drafts: DraftSummary[];
+  /** With include=body, the full list count and whole records at the listed revisions. */
+  draftCount?: number;
+  bodies?: Draft[];
+  omittedDraftIds?: string[];
 }
 
 /** Body of `PUT /api/drafts/:draftId` (headers `If-Match`, `Idempotency-Key`). */
@@ -1133,6 +1189,67 @@ export type DraftErrorResponse =
   | { error: "DRAFT_OUTGOING_FULL"; message: string; limit: number }
   /** 409 (additive, #3588): a delete would drop a `held` or `dispatched` snapshot. Nothing was removed. */
   | { error: "DRAFT_OUTGOING_PENDING"; message: string; current: Draft };
+
+/**
+ * `server_hello` capability (additive, #6281): the host takes
+ * `draft_save_and_send` and answers it with a `draft_save_receipt`.
+ */
+export const DRAFT_SAVE_AND_SEND_CAPABILITY = "draftSaveAndSend";
+
+/** The message of a `draft_save_and_send`. The host adds its `draftRef`; one sent here is refused. */
+export type DraftSendMessage = ClientChatMessage & { requestId: string };
+
+/**
+ * Save a draft and, once it is stored, send the message that save hands over
+ * (#6281): the `PUT /api/drafts/:draftId` and the `chat_message` of a Send in
+ * one frame. `save.snapshots` must hold exactly one snapshot for the message's
+ * `requestId`, which this save makes `dispatched`, with the message's text,
+ * files and session. The save's result and the message's acceptance stay two
+ * answers: a `draft_save_receipt`, then what a `chat_message` gets.
+ */
+export interface ClientDraftSaveAndSend {
+  type: "draft_save_and_send";
+  draftId: string;
+  /** `If-Match`: the revision edited, 0 to create. Without it the save is refused with 428. */
+  ifMatch?: number;
+  /** `Idempotency-Key` of the save. */
+  idempotencyKey: string;
+  save: DraftSaveRequest;
+  message: DraftSendMessage;
+}
+
+/** Why a `draft_save_and_send` stored and sent nothing: the body its `PUT` would have answered. */
+export interface DraftSaveFailure {
+  error: string;
+  [detail: string]: unknown;
+}
+
+/**
+ * What the save of a `draft_save_and_send` came to (#6281), before anything
+ * else about its message. Not the message's acceptance, which only its
+ * `session_info` or `status: queued` says.
+ */
+export interface ServerDraftSaveReceipt {
+  type: "draft_save_receipt";
+  draftId: string;
+  requestId: string;
+  /** The status `PUT /api/drafts/:draftId` would have answered. */
+  status: number;
+  /** With status 200. */
+  saved?: DraftSaveResponse;
+  /** With any other status: nothing was stored and nothing sent. */
+  error?: DraftSaveFailure;
+  /**
+   * The `current` draft of this conflict is too large for a frame. Read it
+   * from `GET /api/drafts/:draftId`.
+   */
+  currentOmitted?: true;
+  /**
+   * The host took this command before, and this repeat sends nothing. Whether
+   * the message was accepted then is not known here.
+   */
+  repeated?: true;
+}
 
 // ============================================================
 // Session recovery (additive; #964, design D52 §4 and §6)
@@ -1396,9 +1513,27 @@ export interface ClientFollowUpMove {
   to: FollowUpPosition;
 }
 
+/** Optional transcript windows, independent of byte chunking (#6706). */
+export const HISTORY_PAGING_CAPABILITY = "historyPaging";
+
 export interface ClientSessionResume {
+  /** Opt in with a unique pageId and a size from 1 to 100. */
+  limit?: number;
+  pageId?: string;
+  /** Exclusive absolute end of an older page and the host's proof for the loaded suffix. */
+  beforeIndex?: number;
+  rangeDigest?: string;
   type: "session_resume";
   sessionId: string;
+  /**
+   * Incremental replay (additive, #6277): how many leading history rows this
+   * client holds, and the digest that proves them (`headDigest`). The host
+   * sends only what follows a prefix that matches exactly; any other pair,
+   * a missing one included, gets the full replay.
+   */
+  sinceIndex?: number;
+  /** Lowercase hex SHA-256 over the session id and those rows (`historyDigestRow`). */
+  headDigest?: string;
 }
 
 /**
@@ -1509,6 +1644,8 @@ export type ServerMessage =
   | ServerHandoffDraft
   | ServerHandoffReceipt
   | InboxSnapshot
+  | InboxCatchUp
+  | ServerDraftSaveReceipt
   | InboxDelta
   | ServerToolResolution
   | ServerSessionQueue
@@ -1611,6 +1748,14 @@ export interface ServerHello {
 }
 
 export interface ServerSessionHistory extends SessionScoped {
+  /** Present on every frame of a negotiated page. Offsets count messages from zero. */
+  pageId?: string;
+  mode?: "replace" | "prepend";
+  hasMore?: boolean;
+  /** Absolute offset of this transport chunk within the complete transcript. */
+  chunkIndex?: number;
+  /** Opaque proof for [startIndex, totalMessages), never proof of a prefix. */
+  rangeDigest?: string;
   type: "session_history";
   messages: SessionHistoryMessage[];
   /** Latest retained admission observation; replay is historical, not a new measurement. */
@@ -1624,6 +1769,27 @@ export interface ServerSessionHistory extends SessionScoped {
    * continuation frames set `append: true` (the client concatenates them).
    */
   append?: boolean;
+  /**
+   * Incremental replay (additive, #6277), on the first frame only, and only
+   * for a connection that declared `incrementalHistory`.
+   * With `incremental` or `unchanged`, the transcript is the `startIndex` rows
+   * the client offered, then the rows of this frame and its continuations.
+   */
+  incremental?: boolean;
+  /** Every offered row is the whole transcript: `messages` is empty. */
+  unchanged?: boolean;
+  /**
+   * Absolute zero-based index of the first row this reply carries: on every
+   * frame of a page, and on the first frame of an incremental replay's reply.
+   */
+  startIndex?: number;
+  /** Rows in the whole transcript, the ones not carried here included; beside `startIndex`. */
+  totalMessages?: number;
+  /**
+   * Lowercase hex SHA-256 of the whole transcript (`historyDigestRow`), on the
+   * first frame. A page has it only when it opens a chat with all of its rows.
+   */
+  headDigest?: string;
 }
 
 /**
@@ -2105,7 +2271,7 @@ export interface TurnFailure {
   authAction?: SubscriptionAuthAction;
 }
 
-export { FIRST_PARTY_FAILURE_CLASSES } from "./failure-classes.js";
+export { FIRST_PARTY_FAILURE_CLASSES, stateRoomEligible } from "./failure-classes.js";
 
 /**
  * A model call that failed and will be retried (additive; #575), on a
@@ -2720,6 +2886,20 @@ export interface JournalRecoveryStatus {
 }
 
 export interface SystemStatus {
+  /** Host owner only. Jobs and orphan reservations in slow reconciliation after repeated failures. */
+  computeRecovery?: {
+    unresolvedJobs: number;
+    firstCause: {
+      jobId: string;
+      at: number;
+      site: "budget" | "activity" | "host" | "publication" | "observation" | "visit";
+      /** The kind of failure, from a fixed set, else `unknown`. */
+      errorClass: string;
+      /** A system or SQLite code from a fixed set, or null. */
+      errorCode?: string | null;
+      message: string;
+    } | null;
+  };
   /** Journal I/O recovery refreshed at startup and by idle maintenance; only on authenticated status. */
   journalRecovery?: JournalRecoveryStatus;
   /** Native quarantine reported at server boot; only on authenticated status. */
@@ -4900,6 +5080,14 @@ export interface ClientActivitySubscribe {
   sessionId?: string;
   /** Required when `view` is "run". */
   runId?: string;
+  /** Session view only. Both default to true. */
+  includePayloads?: boolean;
+  includeLifecycleSubPhases?: boolean;
+  /** Index view only. Omit live child spans and events when true. */
+  rootsOnly?: boolean;
+  /** Index only. Include open runs' child spans, without span events.
+   *  rootsOnly takes precedence when both are true. */
+  spansOnly?: boolean;
 }
 
 export interface ClientActivityUnsubscribe {
@@ -5022,7 +5210,7 @@ export interface ServerActivitySnapshot {
   append?: boolean;
 }
 
-/** One committed change. Exactly one of `span`, `event`, `lifecycle` is present. */
+/** One committed change. Exactly one of `span`, `event`, `payloadSpanId`, `lifecycle` is present. */
 export interface ServerActivityDelta {
   lifecycle?: ActivityTurnLifecycle;
   type: "activity_delta";
@@ -5030,6 +5218,8 @@ export interface ServerActivityDelta {
   seq: number;
   span?: ActivitySpan;
   event?: ActivitySpanEvent;
+  /** A slim session omitted this span's tool payload. */
+  payloadSpanId?: string;
 }
 
 // ============================================================
@@ -5338,6 +5528,38 @@ export interface ActivityRunDetail {
   events?: ActivitySpanEvent[];
   highWaterSeq?: number;
   rollup?: ActivityRunRollup;
+}
+
+/** Optional non-payload detail on the run list. */
+export interface ActivityRunList {
+  live: ActivityRunSummary[];
+  history: ActivityRunSummary[];
+  lifecycles?: ActivityTurnLifecycle[];
+  details?: ActivityRunDetail[];
+  omittedRunIds?: string[];
+}
+
+/** Fields the session history mirror consumes from a batched detail. */
+export type ActivityRunSpans = Required<
+  Pick<ActivityRunDetail, "runId" | "spans" | "events" | "highWaterSeq" | "detailPruned">
+>;
+
+export type BootstrapSection =
+  | "sessions"
+  | "voiceProviders"
+  | "providers"
+  | "storage"
+  | "wikilinks"
+  | "drafts"
+  | "inbox"
+  | "digest"
+  | "attachments"
+  | "grants"
+  | "runs";
+
+/** Each body is decoded by the caller of the corresponding individual route. */
+export interface BootstrapResponse {
+  sections: Partial<Record<BootstrapSection, { status: number; body: unknown }>>;
 }
 
 export interface ActivityAggregate {
@@ -6069,7 +6291,16 @@ export interface ClientInboxSubscribe {
   view: InboxView;
   /** Optional thread filter, subject to server-side principal authorization. */
   threadId?: string;
+  /**
+   * Both hellos declared `inboxCatchUp` (#6278): the change this client has
+   * applied everything up to, and the `baseline` of the snapshot it did so on.
+   */
+  sinceCursor?: number;
+  baseline?: string;
 }
+
+/** Both hellos (additive, #6278): an unfiltered inbox view may be caught up. */
+export const INBOX_CATCH_UP_CAPABILITY = "inboxCatchUp";
 
 export interface ClientInboxUnsubscribe {
   type: "inbox_unsubscribe";
@@ -6109,6 +6340,33 @@ export interface InboxSnapshot {
   highWaterSeq: Record<string, number>;
   cursor: number;
   append?: boolean;
+  /**
+   * Only for a connection that declared `inboxCatchUp`, on the last chunk of an
+   * unfiltered view: the snapshot is whole, and this opaque value names its
+   * account, view and change log for a later `sinceCursor` (#6278).
+   */
+  baseline?: string;
+}
+
+/**
+ * The answer to `inbox_subscribe.sinceCursor` when the host can continue from
+ * it (#6278): every change to the view after `sinceCursor`, in order. Nothing
+ * is applied before the frame with `complete: true`, which a view without
+ * changes gets too. A host that cannot continue sends an `inbox_snapshot`.
+ */
+export interface InboxCatchUp {
+  type: "inbox_catch_up";
+  view: InboxView;
+  sinceCursor: number;
+  changes: InboxChange[];
+  /** Sequence of every thread changed since, in this view or the other. */
+  highWaterSeq: Record<string, number>;
+  /** Everything up to this change is applied once the catch-up is complete. */
+  cursor: number;
+  /** A later chunk of the same catch-up. */
+  append?: true;
+  /** The last chunk. */
+  complete?: true;
 }
 
 export interface InboxDelta {

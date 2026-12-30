@@ -300,7 +300,8 @@ adapters keep their own degradation/error mapping. Pi's graph and listing use
 these results without executable config/provider initialization. They preserve
 the pi tool envelopes and map an absent graph path to an empty walk; typed
 failures become sanitized thrown tool errors, with rebuild/retry instructions
-where applicable. Search/context and writes remain on explicitly unsupported
-native-handle helpers through `@schlessera/brain/internal`.
+where applicable. Its search, document parts and context briefing go through
+the `brain` CLI and `brain mcp`, and its writes through the server's
+application route; none of them opens a native handle.
 The [direct-SQL guarantees](integration-contract.md#braindb-direct-sql-reads)
 remain binding until the separately tracked consumer transition and retirement.

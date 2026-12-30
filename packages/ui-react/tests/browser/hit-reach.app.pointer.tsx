@@ -24,10 +24,9 @@ import { Share2 } from "lucide-react";
 import { FileViewerBinary } from "../../src/components/files/file-viewer-binary.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { DiagnosticReview } from "../../src/components/report/diagnostic-review.js";
-import {
-  ToolCallTimeline,
-  ToolCallTimelineCell,
-} from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
+import { ToolCallTimelineCellView } from "../../src/components/chat/tool-call-timeline-view.js";
+import { SYNC_CHAT_SLOTS } from "../../src/components/chat/chat-slots-sync.js";
 import {
   ChatPolicyProvider,
   useChatPolicyController,
@@ -40,6 +39,7 @@ import {
   edgeOwners,
   OWNED,
   probeScope,
+  scrollForReach,
   touchFloor,
 } from "./hit-reach.js";
 import { mount, reach } from "./hit-reach-scene.js";
@@ -48,11 +48,52 @@ const noop = () => {};
 const offline = async () => Response.json({});
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 
+test("a hidden box clips both controls while a scrollable panel still exposes its control", async (ctx) => {
+  const scene = await mount(ctx, 320, offline);
+  const control = { display: "block", width: 120, height: 32, margin: "16px" } as const;
+  scene.draw(
+    <>
+      <div style={{ height: 144, overflow: "hidden" }}>
+        <div style={{ height: 200 }} />
+        <button className="bk-hit" style={control}>
+          Sail
+        </button>
+        <button className="bk-hit" style={control}>
+          Row
+        </button>
+      </div>
+      <div style={{ overflow: "hidden" }}>
+        <div style={{ height: 144, overflow: "auto" }}>
+          <div style={{ height: 200 }} />
+          <button className="bk-hit" style={control}>
+            Steer
+          </button>
+        </div>
+      </div>
+    </>,
+  );
+  const [sail, row, steer] = scene.host.querySelectorAll("button");
+  const box = sail!.parentElement!;
+  const resting = box.scrollTop;
+  expect(row!.getBoundingClientRect().top).toBeGreaterThan(box.getBoundingClientRect().bottom);
+  expect.soft(touchFloor(sail!), "HIDDEN_TARGET_CANNOT_MEET_FLOOR").not.toBe("met");
+  expect.soft(box.scrollTop, "FLOOR_PRESERVES_CLIP").toBe(resting);
+  const clipped = probeScope(scene.host).filter(
+    ({ owners }) => JSON.stringify(owners) !== JSON.stringify(OWNED),
+  );
+  expect(
+    clipped.map(({ name }) => name),
+    "HIDDEN_EDGES_AT_REST",
+  ).toEqual(['button "Sail"', 'button "Row"']);
+  expect(box.scrollTop, "EDGE_PROBES_PRESERVE_CLIP").toBe(resting);
+  expect(touchFloor(steer!), "SCROLLABLE_TARGET_MEETS_FLOOR").toBe("met");
+});
+
 /** A raw control migrated to `.bk-hit` keeps its own paint under 44px. */
 function rawReach(el: HTMLElement, label: string) {
   expect(el.classList.contains("bk-hit"), `${label}: carries the hit-area utility`).toBe(true);
   expect(el.getBoundingClientRect().height, `${label}: paint stays under 44px`).toBeLessThan(44);
-  el.scrollIntoView({ block: "center" });
+  scrollForReach(el);
   expect(
     edgeOwners(el, coarsePointer() ? 44 : 0),
     `${label}: owns each edge of its target`,
@@ -113,7 +154,8 @@ function SafetyTimelines({ collapsed, cells }: { collapsed: boolean; cells: bool
         <div data-scene="expanded" className={cells ? "space-y-3" : undefined}>
           {cells ? (
             steps.map((step, i) => (
-              <ToolCallTimelineCell
+              <ToolCallTimelineCellView
+                slots={SYNC_CHAT_SLOTS}
                 key={step.id}
                 toolCalls={steps}
                 toolIndex={i}
@@ -126,7 +168,7 @@ function SafetyTimelines({ collapsed, cells }: { collapsed: boolean; cells: bool
               />
             ))
           ) : (
-            <ToolCallTimeline live turnId="voyage" toolCalls={steps} onApproval={noop} />
+            <ToolMessage live turnId="voyage" toolCalls={steps} onApproval={noop} />
           )}
         </div>
         {collapsed && (
@@ -134,7 +176,7 @@ function SafetyTimelines({ collapsed, cells }: { collapsed: boolean; cells: bool
             <div className="chat-message-body text-sm leading-relaxed">
               The crew rowed past the island at dawn.
             </div>
-            <ToolCallTimeline
+            <ToolMessage
               turnId="voyage"
               toolCalls={[tool("marked_a", "Grep"), tool("plain_a", "Read")]}
               onApproval={noop}
@@ -452,9 +494,12 @@ for (const width of [320, 1280]) {
       // positions Chromium gives that contained text the paint's last pixel
       // under any pointer, on main as here.
       s.draw(<SafetyTimelines collapsed={rootPx === 16} cells={cells} />);
-      const marks = () => [
-        ...s.host.querySelectorAll<HTMLButtonElement>("[data-safety-indicator] > button"),
-      ];
+      // MessageBubble keeps the collapsed steps mounted. Probe the summary
+      // and the expanded steps, each of which must paint its own mark.
+      const marks = () =>
+        [...s.host.querySelectorAll<HTMLButtonElement>("[data-safety-indicator] > button")].filter(
+          (button) => !button.closest("[hidden]"),
+        );
       await expect
         .poll(() => marks().length, {
           message: "every marked step and the summary row draw a mark",
@@ -500,10 +545,10 @@ for (const width of [320, 1280]) {
       const subagent = s.host.querySelector<HTMLElement>(
         '[data-tool-call="scout"] button[class*="ml-6"]',
       )!;
+      scrollForReach(subagent);
       const mark = s.host
         .querySelector<HTMLElement>('[data-tool-call="scout"] [data-safety-indicator] > button')!
         .getBoundingClientRect();
-      subagent.scrollIntoView({ block: "center" });
       const under = document.elementFromPoint(
         mark.left + mark.width / 2,
         subagent.getBoundingClientRect().top + 1,
@@ -516,7 +561,7 @@ for (const width of [320, 1280]) {
       const policyMark = s.host.querySelector<HTMLElement>(
         '[data-tool-call="policy"] [data-safety-indicator] > button',
       )!;
-      policyMark.scrollIntoView({ block: "center" });
+      scrollForReach(policyMark);
       const pm = policyMark.getBoundingClientRect(),
         x = pm.left + pm.width / 2;
       const above = s.host.querySelector<HTMLElement>(

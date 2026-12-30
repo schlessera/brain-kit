@@ -12,17 +12,21 @@ import { commands, page, userEvent } from "vitest/browser";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-import { BrainUiProvider } from "../../src/root-context.js";
+import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
+import { BrainUiProvider, useRootStore } from "../../src/root-context.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { ChatPolicyDisc } from "../../src/components/chat/chat-policy-disc.js";
+import { eagerLazyChunk } from "../../src/lib/lazy-chunk.js";
 import {
-  ChatPolicyControl,
+  ChatPolicySheet,
   ChatPolicyProvider,
   useChatPolicyController,
 } from "../../src/components/chat/chat-policy.js";
 import { inputHost } from "../../src/components/chat/chat-policy-groups.js";
 import { createSafetyClient } from "../../src/lib/safety-client.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { timelineHeaders } from "./timeline-headers.js";
+import { ToolMessage } from "../tool-message.js";
 import { turnToolIndexBuilds } from "../../src/components/chat/turn-tool-index.js";
 import { ASK_USER_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import { SAFETY_READ_CAPABILITIES } from "@schlessera/brain-ui-sdk/protocol";
@@ -60,8 +64,16 @@ async function disposeView() {
   host = undefined;
 }
 afterEach(async () => {
+  policySheet = ChatPolicySheet;
+  withSettings = false;
+  passkeyCount = 30;
+  passkeyRead = undefined;
+  trustRead = undefined;
+  readHosts = undefined;
+  hostStatusReply = undefined;
   statusBarrier = undefined;
   prepareBarrier = undefined;
+  beforeCommit = undefined;
   commitBarrier = undefined;
   await disposeView();
   if (fixture) await commands.safetyServer({ op: "stop", id: fixture.id });
@@ -108,6 +120,23 @@ const defaultMessage: ChatMessage = {
     { kind: "text", text: "Voyage notes retained." },
   ],
 };
+let policySheet = ChatPolicySheet;
+let withSettings = false;
+let passkeyCount = 30;
+let passkeyRead: Promise<void> | undefined;
+let trustRead: Promise<void> | undefined;
+function SecurityDestination() {
+  const open = useRootStore("ui", (s) => s.settingsPanelOpen);
+  return (
+    <SettingsPanel
+      open={open}
+      onClose={() => ui!.stores.ui.getState().setSettingsPanelOpen(false)}
+    />
+  );
+}
+let readHosts: string[] | undefined;
+let hostStatusReply: ((host: string) => Promise<Response>) | undefined;
+let beforeCommit: (() => Promise<void>) | undefined;
 let prepareBarrier: Promise<void> | undefined;
 let commitBarrier: ((result: { status: number; body: unknown }) => Promise<void>) | undefined;
 let statusBarrier:
@@ -126,7 +155,8 @@ function Harness({ message, phone }: { message: ChatMessage; phone: boolean }) {
   return (
     <ChatPolicyProvider value={controller}>
       <div style={{ position: "relative", paddingTop: 56 }}>
-        <ChatPolicyControl
+        <ChatPolicyDisc
+          Sheet={policySheet}
           controller={controller}
           phone={phone}
           onNewChat={noop}
@@ -156,7 +186,44 @@ async function view(independentSocket = false, message = defaultMessage) {
     storage: null,
     config: { backendUrl: f.url },
     request: async (url, init) => {
+      if (withSettings && String(url).endsWith("/auth/passkey/list")) {
+        if (passkeyRead) await passkeyRead;
+        return Response.json({
+          credentials: Array.from({ length: passkeyCount }, (_, i) => ({
+            id: `key_${i}`,
+            label: `Ship key ${i + 1}`,
+            rpId: "ithaca.example",
+            createdAt: message.timestamp,
+            lastUsedAt: null,
+            backedUp: false,
+            deviceType: null,
+            transports: null,
+            aaguid: null,
+          })),
+        });
+      }
+      if (trustRead && String(url).endsWith("/trust-settings")) {
+        await trustRead;
+        return Response.json({
+          revision: "1",
+          policyHash: null,
+          error: null,
+          rules: [],
+          origins: [],
+          repositories: [],
+          mutationAllowed: true,
+          capabilities: { originRules: true },
+        });
+      }
+      if (withSettings && !String(url).includes("/safety/reviews/"))
+        return Response.json({ error: "Unavailable" }, { status: 404 });
       if (!String(url).includes("/safety/reviews/")) return Response.json({ providers: [] });
+      if (readHosts && String(url).endsWith("/future/host/status")) {
+        const host = JSON.parse(String(init?.body)).host;
+        readHosts.push(host);
+        return hostStatusReply ? hostStatusReply(host) : Response.json(null);
+      }
+      if (beforeCommit && String(url).endsWith("/commit")) await beforeCommit();
       const result = (await patch({
         action: "request",
         path: new URL(url).pathname,
@@ -223,6 +290,7 @@ async function view(independentSocket = false, message = defaultMessage) {
     renderer!.render(
       <BrainUiProvider root={current}>
         <Harness message={message} phone={innerWidth < 480} />
+        {withSettings && <SecurityDestination />}
       </BrainUiProvider>,
     ),
   );
@@ -250,7 +318,7 @@ async function scene(
 const message = defaultMessage;
 
 const discIn = (root: ParentNode = host!) =>
-  root.querySelector<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
+  root.querySelector<HTMLButtonElement>('button[aria-label^="Chat policy:"]')!;
 const panel = () => document.querySelector<HTMLElement>("[data-policy-panel]");
 /** The overview's rows: one per host (#5983), one per source, detector and turn for every other input (#6025). */
 const rows = () =>
@@ -709,7 +777,7 @@ const asked: ChatMessage = {
   toolCalls: [
     {
       id: "tool_c",
-      name: visibleToolName(ASK_USER_CONTRACT.name, "claude"),
+      name: visibleToolName(ASK_USER_CONTRACT.name, "mcp__brain-ui__"),
       inputJson: "{}",
       input: {},
       status: "complete",
@@ -780,6 +848,7 @@ test("calls under a reused ID and an ID that looks like a repeat keep distinct c
         message: "BUBBLE_DRAWS_EVERY_CALL",
       })
       .toBe(3);
+    expect(timelineHeaders(host!)).toHaveLength(3);
     const timeline = document.createElement("div");
     document.body.append(timeline);
     const extra = createRoot(timeline);
@@ -787,14 +856,11 @@ test("calls under a reused ID and an ID that looks like a repeat keep distinct c
       flushSync(() =>
         extra.render(
           <BrainUiProvider root={ui!}>
-            <ToolCallTimeline live toolCalls={calls} onApproval={noop} />
+            <ToolMessage live toolCalls={calls} onApproval={noop} />
           </BrainUiProvider>,
         ),
       );
-      expect(
-        timeline.querySelectorAll("[data-tool-call]").length,
-        "TIMELINE_DRAWS_EVERY_CALL",
-      ).toBe(3);
+      expect(timelineHeaders(timeline).length, "TIMELINE_DRAWS_EVERY_CALL").toBe(3);
     } finally {
       flushSync(() => extra.unmount());
       timeline.remove();
@@ -1643,8 +1709,12 @@ test("a workspace search names the known source and a live recorder can still ac
  * mark is focused and in view. Evidence is set on the store directly; the
  * page's own socket is not opened.
  */
-for (const width of [390, 1280])
-  test(`${width}: Show in chat reaches an input outside the rendered message window`, async () => {
+for (const [width, paged] of [
+  [390, false],
+  [1280, false],
+  [390, true],
+] as const)
+  test(`${width}: Show in chat reaches an input outside the ${paged ? "loaded history" : "rendered message window"}`, async () => {
     await page.viewport(width, 800);
     document.documentElement.dataset.theme = "light";
     ui = createBrainUiRoot({ storage: null });
@@ -1653,6 +1723,9 @@ for (const width of [390, 1280])
     const early: ChatMessage = {
       ...defaultMessage,
       id: "early",
+      // Two runs in this message reuse tool_c. Text separates the runs.
+      toolCalls: [...defaultMessage.toolCalls, { ...defaultMessage.toolCalls[1]!, name: "Bash" }],
+      parts: [...defaultMessage.parts, { kind: "tool", toolIndex: 2 }],
       turnId: "early-turn",
       timestamp: at,
     };
@@ -1670,12 +1743,49 @@ for (const width of [390, 1280])
           parts: [{ kind: "text", text: `Day ${i + 1} at sea: the crew rows on.` }],
         }) as ChatMessage,
     );
-    const messages = [early, ...filler];
+    // A later use of the same ID in this turn is in the initial window.
+    const reuse: ChatMessage = {
+      ...early,
+      id: "later",
+      timestamp: at + 61 * 60_000,
+      toolCalls: [{ ...early.toolCalls[1]!, name: "Bash" }],
+      parts: [
+        { kind: "tool", toolIndex: 0 },
+        { kind: "text", text: "Later step." },
+      ],
+      content: "Later step.",
+    };
+    const messages = paged
+      ? [...filler, { ...reuse, turnId: "latest" }]
+      : [early, ...filler, reuse];
+    const range = { startIndex: 200, totalMessages: 300, rangeDigest: "a".repeat(64) };
+    const reads: number[] = [];
+    if (paged) {
+      ui.stores.connection.setState({ wsStatus: "connected" });
+      ui.connection.send = (message) => {
+        if (message.type !== "session_resume" || !message.beforeIndex) return false;
+        reads.push(message.beforeIndex);
+        ui!.stores.chat.setState(({ buffers }) => ({
+          buffers: {
+            ithaca: {
+              ...buffers.ithaca!,
+              historyPage: {
+                ...range,
+                startIndex: message.beforeIndex!,
+                status: reads.length === 1 ? "failed" : "loading",
+              },
+            },
+          },
+        }));
+        return true;
+      };
+    }
     ui.stores.chat.setState({
       activeSessionId: "ithaca",
       buffers: {
         ithaca: {
           messages,
+          historyPage: paged ? range : undefined,
           isStreaming: false,
           askUser: null,
           lastTouched: messages.at(-1)!.timestamp,
@@ -1699,7 +1809,7 @@ for (const width of [390, 1280])
       exposureId: null,
       exposure: "finalized",
       summary: "Sailing notice",
-      entry: { kind: "tool", toolUseId: "tool_a" },
+      entry: { kind: "tool", toolUseId: "tool_c" },
       detector: "proxy_input",
       provenance: null,
     };
@@ -1756,6 +1866,7 @@ for (const width of [390, 1280])
       })
       .toBeNull();
     expect(host!.textContent).toMatch(/Show \d+ earlier messages?/);
+    expect(host!.textContent).toContain("Later step.");
     const disc = discIn();
     expect(disc.getAttribute("aria-label")).toBe("Chat policy: 1 input to review");
     // This project emulates the OS reduced-motion preference: recording draws a static ring.
@@ -1775,24 +1886,71 @@ for (const width of [390, 1280])
     expect(discBox.left - area.left, "DISC_IS_TOP_LEFT").toBeLessThanOrEqual(16);
     expect(discBox.top - area.top, "DISC_IS_IN_THE_TOP_BAND").toBeLessThanOrEqual(10);
     await openPanel(disc);
+    expect(panel()!.querySelector("[data-policy-total]")?.textContent).toBe("1total");
     await openRow("Web fetch");
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(1);
+    if (paged) {
+      expect(reads, "look for the missing input only when its detail opens").toEqual([200]);
+      await userEvent.click(page.getByRole("button", { name: "Retry earlier messages" }));
+      expect(reads).toEqual([200, 200]);
+      flushSync(() =>
+        ui!.stores.chat
+          .getState()
+          .applyOlderHistory("ithaca", [], false, { ...range, startIndex: 100 }),
+      );
+      expect(reads).toEqual([200, 200, 100]);
+      flushSync(() => ui!.stores.chat.getState().applyOlderHistory("ithaca", [early], false));
+    }
     await userEvent.click(page.getByRole("button", { name: /^Show .* in chat$/ }));
     await expect.poll(() => panel(), { message: "SHOW_IN_CHAT_CLOSES_THE_PANEL" }).toBeNull();
     await expect
       .poll(
         () =>
           document.activeElement
-            ?.closest("[data-safety-indicator]")
+            ?.closest('[data-tool-call="tool_c"] [data-safety-indicator]')
             ?.getAttribute("data-occurrences"),
         { message: "SHOW_IN_CHAT_FOCUSES_THE_STEP_MARK" },
       )
       .toBe("occ_early");
+    const original = document.activeElement!.closest("[data-arrival-key]")!;
+    expect(original.textContent).toContain("Voyage notes retained.");
+    const expanded = () =>
+      [...original.querySelectorAll<HTMLElement>('[role="button"],button')].filter(
+        (b) => b.textContent === "Hide steps",
+      );
+    const summary = (label: string) =>
+      [...original.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+    expect(expanded().length, "ONLY_THE_ORIGINAL_RUN_EXPANDS").toBe(1);
+    expect(
+      [...original.querySelectorAll("[data-tool-call]")].filter((row) => row.checkVisibility()),
+    ).toHaveLength(2);
+    expect(summary("1 step")).toBeDefined();
+    expect(summary("2 steps")).toBeUndefined();
+    expect(disc.getAttribute("aria-label")).toBe("Chat policy: 1 input to review");
     const mark = document.activeElement!.getBoundingClientRect(),
       scroller = document.activeElement!.closest(".overflow-y-auto")!.getBoundingClientRect();
     expect(
       mark.top >= scroller.top && mark.bottom <= scroller.bottom,
       "SHOW_IN_CHAT_SCROLLS_THE_STEP_INTO_VIEW",
     ).toBe(true);
+
+    // Manual toggles address the same run as Show in chat.
+    await userEvent.click(summary("1 step")!);
+    await expect.poll(() => expanded().length).toBe(2);
+    await userEvent.click(expanded()[0]!);
+    await expect.poll(() => expanded().length, { message: "COLLAPSE_ONLY_THE_FIRST_RUN" }).toBe(1);
+    expect(summary("2 steps")).toBeDefined();
+    expect(summary("1 step")).toBeUndefined();
+
+    // Events with no step still reveal the turn itself.
+    const { entry: _step, ...event } = occurrence;
+    flushSync(() => ui!.stores.safety.setState({ records: { occ_early: event } }));
+    await openPanel(disc);
+    await openRow("Web fetch");
+    await userEvent.click(page.getByRole("button", { name: /^Show .* in chat$/ }));
+    await expect
+      .poll(() => document.activeElement === original, { message: "TURN_EVENT_FOCUSES_TURN" })
+      .toBe(true);
   });
 
 /** "Save rule" from a host's detail (#5987), against the real combined host operation. */
@@ -1834,3 +1992,1279 @@ for (const width of [320, 1280])
       .toContain("trusted from now on");
     expect((await patch()).commits, "RELOAD_STATUS_NEVER_REPLAYS").toBe(1);
   });
+
+async function markedHosts(width: number, count: number, oneHost = false) {
+  await scene(width, "light");
+  const state = ui!.stores.safety.getState();
+  const sample = Object.values(state.records).find((r) => r.kind === "occurrence");
+  if (sample?.kind !== "occurrence") throw new Error("Missing occurrence");
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < count; i++) {
+    const id = `isle_${i}`;
+    records[id] = {
+      ...sample,
+      id,
+      occurrenceId: id,
+      observedAt: message.timestamp + i,
+      sequence: String(i + 1),
+      source: "web_fetch",
+      detector: "proxy_input",
+      entry: i < (oneHost ? 1 : 2) ? { kind: "tool", toolUseId: "tool_a" } : undefined,
+      provenance: {
+        kind: "web_origin",
+        origin: {
+          scheme: "https",
+          host: oneHost ? "ithaca.example" : `isle-${i}.example`,
+          port: 443,
+        },
+        verifiedBy: "host_transport",
+      },
+      turnId: i < 2 ? "voyage" : `turn_${i}`,
+    };
+  }
+  flushSync(() =>
+    ui!.stores.safety.setState({
+      records,
+      projection: { ...state.projection!, unresolvedCount: count },
+    }),
+  );
+  readHosts = [];
+  return marks().find((b) => b.parentElement?.dataset.occurrences?.split(" ").includes("isle_0"))!;
+}
+
+for (const width of [390, 1280])
+  test(`${width}: a retained multi-group mark reveals the late row after refresh`, async () => {
+    const mark = await markedHosts(width, 1000);
+    const safety = ui!.stores.safety;
+    const ready = safety.getState();
+    flushSync(() => safety.getState().begin("return"));
+    await userEvent.click(mark);
+    await expect.poll(() => rows().length).toBe(20);
+    expect(rowButton("isle-1.example")).toBeNull();
+    expect(rowNamed("isle-1.example")?.hasAttribute("data-highlighted")).toBe(true);
+    expect(readHosts).toHaveLength(0);
+    flushSync(() => safety.setState(ready));
+    await expect
+      .poll(focusedRow, { message: "FOCUS_WHEN_THE_BUTTON_MOUNTS" })
+      .toBe("isle-1.example");
+    const rect = document.activeElement!.getBoundingClientRect();
+    const bounds = panel()!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+    expect(rows()).toHaveLength(20);
+    expect(readHosts).toHaveLength(20);
+  });
+
+for (const width of [390, 1280])
+  test(`${width}: delayed rule status keeps the marked row focused unless focus moved`, async () => {
+    const mark = await markedHosts(width, 25);
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    hostStatusReply = async (host) => {
+      if (host !== "isle-1.example") return Response.json(null);
+      await delayed;
+      return Response.json({ error: "Unavailable" }, { status: 503 });
+    };
+    await userEvent.click(mark);
+    await expect.poll(focusedRow).toBe("isle-1.example");
+    expect(readHosts).toHaveLength(20);
+    const row = () => rowNamed("isle-1.example")!;
+    release();
+    await expect.poll(() => row().dataset.policyRow).toBe("unconfirmed");
+    expect(
+      document.activeElement === row().querySelector("button"),
+      "FOLLOW_THE_REPLACED_CONTROL",
+    ).toBe(true);
+    const rect = document.activeElement!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(panel()!.getBoundingClientRect().top - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(panel()!.getBoundingClientRect().bottom + 1);
+    expect(panel()!.querySelector("[data-rule-progress]")?.textContent).toContain(
+      "Rule count incomplete",
+    );
+    // Focus is now on Check. Move it before that control is replaced again.
+    const recheck = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    hostStatusReply = async () => {
+      await recheck;
+      return Response.json(null);
+    };
+    await userEvent.click(row().querySelector("button")!);
+    const other = rowButton("isle-0.example")!;
+    other.focus();
+    release();
+    await expect.poll(() => rowButton("isle-1.example")).not.toBeNull();
+    expect(document.activeElement === other, "LEAVE_INTENTIONAL_FOCUS_ALONE").toBe(true);
+    expect(readHosts).toHaveLength(21);
+  });
+
+for (const width of [390, 1024])
+  test(`${width}: a late step opens scrolled to its input, including a repeated desktop press`, async () => {
+    await scene(width, "light");
+    const state = ui!.stores.safety.getState();
+    const sample = Object.values(state.records).find((r) => r.kind === "occurrence");
+    if (sample?.kind !== "occurrence") throw new Error("Missing occurrence");
+    const records: Record<string, SafetyRecord> = {};
+    readHosts = [];
+    for (let i = 0; i < 1000; i++) {
+      const id = `sail_${i}`;
+      records[id] = {
+        ...sample,
+        id,
+        occurrenceId: id,
+        observedAt: message.timestamp + i,
+        sequence: String(i + 1),
+        source: "web_fetch",
+        detector: "proxy_input",
+        entry: i === 0 ? { kind: "tool", toolUseId: "tool_a" } : undefined,
+        provenance: {
+          kind: "web_origin",
+          origin: {
+            scheme: "https",
+            host: i < 150 ? "ithaca.example" : `sail-${i}.example`,
+            port: 443,
+          },
+          verifiedBy: "host_transport",
+        },
+        turnId: i < 150 ? "voyage" : `turn_${i}`,
+      };
+    }
+    flushSync(() =>
+      ui!.stores.safety.setState({
+        records,
+        projection: { ...state.projection!, unresolvedCount: 1000 },
+      }),
+    );
+    const mark = marks().find((b) => b.parentElement?.dataset.occurrences === "sail_0")!;
+    await userEvent.click(mark);
+    const focused = () => {
+      const row = detail()?.querySelector<HTMLElement>("[data-occurrence][data-highlighted]");
+      if (!row || row !== document.activeElement) return false;
+      const rect = row.getBoundingClientRect();
+      const bounds = panel()!.getBoundingClientRect();
+      return (
+        rect.top >= Math.max(0, bounds.top) - 1 &&
+        rect.bottom <= Math.min(innerHeight, bounds.bottom) + 1
+      );
+    };
+    await expect.poll(focused, { message: "SCROLLED_TO_LATE_MARK" }).toBe(true);
+    expect(readHosts).toHaveLength(20);
+    expect(readHosts).toContain("ithaca.example");
+    readHosts.length = 0;
+    window.dispatchEvent(new Event("focus"));
+    expect(readHosts).toHaveLength(20);
+    if (width >= 480) {
+      mark.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(focused, { message: "REPEATED_MARK_REFOCUSES" }).toBe(true);
+    }
+    expect(detail()!.querySelectorAll("[data-occurrence]").length).toBeLessThanOrEqual(100);
+    await back();
+    expect(rows().length).toBeLessThanOrEqual(20);
+    expect(focusedRow()).toBe("ithaca.example");
+    if (width >= 480) {
+      // The same mark now spans two late groups. Repeating it from another
+      // detail must supersede that detail's usual Back focus.
+      const other = records.sail_150!;
+      if (other.kind !== "occurrence") throw new Error("Missing second target");
+      flushSync(() =>
+        ui!.stores.safety.setState({
+          records: {
+            ...records,
+            sail_150: { ...other, turnId: "voyage", entry: { kind: "tool", toolUseId: "tool_a" } },
+          },
+        }),
+      );
+      const multi = marks().find((b) =>
+        b.parentElement?.dataset.occurrences?.split(" ").includes("sail_0"),
+      )!;
+      multi.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(focusedRow).toBe("sail-150.example");
+      await openRow("sail-999.example");
+      multi.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect
+        .poll(focusedRow, { message: "MULTI_MARK_SUPERSEDES_BACK" })
+        .toBe("sail-150.example");
+      expect(rows().length).toBeLessThanOrEqual(20);
+    }
+  });
+
+for (const width of [390, 1280])
+  for (const move of [false, true])
+    test(`${width}: cached Security rows revalidate after Trust navigation${move ? " and a focus change" : ""}`, async () => {
+      withSettings = true;
+      passkeyCount = 1;
+      await scene(width, "light");
+      await page.viewport(width, 800);
+      const heading = () => document.querySelector<HTMLElement>("[data-trust-settings] h3");
+      const firstKey = () =>
+        document.querySelector<HTMLButtonElement>('[aria-label="Rename Ship key 1"]');
+      flushSync(() => ui!.stores.ui.getState().openSettings("security"));
+      await expect.poll(firstKey).not.toBeNull();
+      expect(document.activeElement).not.toBe(heading());
+      flushSync(() => ui!.stores.ui.getState().setSettingsPanelOpen(false));
+      await expect.poll(heading).toBeNull();
+
+      // Reopen against the one cached row. Delay the real list response
+      // until after the drawer and its destination have taken focus.
+      let release!: () => void;
+      passkeyRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      passkeyCount = 30;
+      await openPanel();
+      await openRow("Web fetch");
+      await userEvent.click(action("Trusted sources")!);
+      await expect.poll(() => document.activeElement === heading()).toBe(true);
+      expect(firstKey(), "THE_CACHED_ROW_IS_MOUNTED").not.toBeNull();
+      expect(document.body.textContent).not.toContain("Ship key 30");
+      if (move) firstKey()!.focus();
+      release();
+      await expect.poll(() => document.body.textContent?.includes("Ship key 30")).toBe(true);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      const intended = move ? firstKey() : heading();
+      expect(document.activeElement === intended, "TRUST_DOES_NOT_RETARGET_FOCUS").toBe(true);
+      const rect = intended!.getBoundingClientRect();
+      expect(rect.top).toBeGreaterThanOrEqual(0);
+      expect(rect.bottom, "FOCUSED_DESTINATION_AFTER_REVALIDATION").toBeLessThanOrEqual(
+        innerHeight,
+      );
+      expect(ui!.stores.ui.getState().settingsTarget).toBeNull();
+    });
+
+for (const width of [390, 1280])
+  test(`${width}: Trusted sources lands below the passkeys only from chat policy`, async () => {
+    withSettings = true;
+    await scene(width, "light");
+    await openPanel();
+    await openRow("Web fetch");
+    await userEvent.click(action("Trusted sources")!);
+    const heading = () => document.querySelector<HTMLElement>("[data-trust-settings] h3");
+    await expect.poll(() => document.body.textContent?.includes("Ship key 30")).toBe(true);
+    await expect
+      .poll(() => document.activeElement === heading(), { message: "FOCUS_ON_TRUST" })
+      .toBe(true);
+    const box = heading()!.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(innerHeight);
+    expect(heading()!.checkVisibility()).toBe(true);
+    flushSync(() => ui!.stores.ui.getState().setSettingsPanelOpen(false));
+    await expect.poll(heading).toBeNull();
+    flushSync(() => ui!.stores.ui.getState().openSettings("security"));
+    await expect.poll(heading).not.toBeNull();
+    expect(document.activeElement).not.toBe(heading());
+    expect(heading()!.getBoundingClientRect().top).toBeGreaterThan(innerHeight);
+  });
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: a lost host reply after a live verdict keeps Refresh on a regrouped input`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+      await openPanel();
+      const host = "ithaca.invalid";
+      await openRow(host);
+      const input = Object.values(safety.getState().records).find(
+        (r) => r.kind === "occurrence" && labelFor(r.id) === host,
+      );
+      if (input?.kind !== "occurrence") throw new Error("Missing verified input");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let receipt: unknown;
+      commitBarrier = async (result) => {
+        receipt = result.body;
+        await held;
+        throw new TypeError("Network connection lost");
+      };
+      await userEvent.click(action("Accept")!);
+      await expect
+        .poll(() => rowNamed(host)?.dataset.policyRow, { timeout: watchdogMs(5000) })
+        .toBe("cleared");
+      await expect
+        .poll(() => receipt, { timeout: watchdogMs(5000) })
+        .toMatchObject({
+          receipt: { stage: "verdict_committed", occurrenceIds: [input.id] },
+        });
+      release();
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("result unknown");
+      flushSync(() =>
+        safety.setState({
+          records: {
+            ...safety.getState().records,
+            [input.id]: { ...input, detailPruned: true, provenance: null },
+          },
+        }),
+      );
+      const source = labelFor(input.id);
+      expect(source).not.toBe(host);
+      expect(rowNamed(source)?.textContent).toContain("result unknown");
+      const opened = await openRow(source);
+      expect(
+        opened.querySelector("[data-occurrence=unknown]")?.textContent ?? "",
+        "REGROUPED_OUTCOME_IN_DETAIL",
+      ).toContain("result unknown");
+      expect(enabled(action("Refresh"))).toBe(true);
+      const tick = safety.getState().refreshTick;
+      await userEvent.click(action("Refresh")!);
+      await expect.poll(() => safety.getState().refreshTick).toBe(tick + 1);
+      expect((await patch()).decisions).toHaveLength(1);
+    },
+  );
+}
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: a proved partial host save keeps Refresh after the live verdict`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+      await openPanel();
+      const host = "ithaca.invalid";
+      await openRow(host);
+      await userEvent.click(action("Always allow…")!);
+      const save = () =>
+        [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? [])].at(
+          -1,
+        );
+      await expect.poll(() => save()?.textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // The real live verdict can trigger a read before the commit reply.
+      // Model the partial operation consistently from the first such read.
+      let partial: unknown;
+      readHosts = [];
+      hostStatusReply = async (name) => Response.json(name === host ? (partial ?? null) : null);
+      commitBarrier = async (result) => {
+        partial = { ...(result.body as Record<string, unknown>), stage: "partial", verdict: null };
+        result.body = partial;
+        await held;
+      };
+      try {
+        await userEvent.click(save()!);
+        await expect
+          .poll(() => safety.getState().projection?.unresolvedCount, { timeout: watchdogMs(5000) })
+          .toBe(3);
+        await expect
+          .poll(() => partial, { timeout: watchdogMs(5000) })
+          .toMatchObject({ host, rule: { publication: "proved", currentRule: "present" } });
+        readHosts.length = 0;
+        window.dispatchEvent(new Event("focus"));
+        await expect.poll(() => readHosts?.includes(host)).toBe(true);
+        expect(save()?.textContent).toBe("Saving rule…");
+      } finally {
+        release();
+      }
+      await expect
+        .poll(() => panel()?.querySelector("[data-policy-rule-unconfirmed]")?.textContent ?? "", {
+          message: "PROVED_RULE_AND_INCOMPLETE_DECISION",
+          timeout: watchdogMs(5000),
+        })
+        .toContain("The rule was saved");
+      await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
+      await expect.poll(() => enabled(action("Refresh"))).toBe(true);
+      await back();
+      expect(rowNamed(host)?.textContent).toContain("result incomplete");
+      await openRow(host);
+      await userEvent.click(action("Refresh")!);
+      await expect.poll(() => safety.getState().status).toBe("ready");
+      await back();
+      await expect.poll(() => rowNamed(host)?.textContent ?? "").toContain("Undo");
+      expect((await patch()).commits).toBe(1);
+    },
+  );
+}
+
+for (const width of [390, 1280])
+  test(`${width}: a retained mark follows a pruned input out of a large host`, async () => {
+    const mark = await markedHosts(width, 150, true);
+    const safety = ui!.stores.safety;
+    const retained = safety.getState();
+    const { records } = retained;
+    flushSync(() => safety.getState().begin("return"));
+    await userEvent.click(mark);
+    const selected = () =>
+      detail()?.querySelector<HTMLElement>("[data-occurrence][data-highlighted]");
+    await expect.poll(() => selected() === document.activeElement).toBe(true);
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(100);
+    const input = records.isle_0;
+    if (input?.kind !== "occurrence") throw new Error("Missing selected input");
+    flushSync(() =>
+      safety.setState({
+        ...retained,
+        records: { ...records, isle_0: { ...input, detailPruned: true, provenance: null } },
+      }),
+    );
+    await expect
+      .poll(() => selected() === document.activeElement, { message: "PRUNED_MARK_FOCUS" })
+      .toBe(true);
+    const rect = selected()!.getBoundingClientRect();
+    const bounds = panel()!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(1);
+    expect(readHosts).toEqual(["ithaca.example"]);
+    await back();
+    expect(
+      document.activeElement ===
+        panel()!.querySelector("[data-policy-row][data-highlighted] button"),
+    ).toBe(true);
+  });
+
+for (const width of [390, 1280])
+  test(`${width}: a mark on a cleared input keeps the whole 100-input review acceptable`, async () => {
+    const mark = await markedHosts(width, 101, true);
+    const safety = ui!.stores.safety;
+    const { records, projection } = safety.getState();
+    const input = records.isle_0;
+    if (input?.kind !== "occurrence" || !projection?.session)
+      throw new Error("Missing marked input");
+    const cleared: SafetyRecord = {
+      kind: "safe_decision",
+      id: "verdict_isle_0",
+      sequence: "102",
+      observedAt: input.observedAt,
+      turnId: input.turnId,
+      bindingId: input.bindingId,
+      occurrenceId: input.id,
+      detailPruned: false,
+      session: projection.session,
+      requestId: "req_isle",
+      principalId: "odysseus",
+      verdict: "safe",
+      channel: "owner_history",
+    };
+    flushSync(() =>
+      safety.setState({
+        records: Object.fromEntries(
+          [...Object.values(records), cleared].map((r) => [
+            r.id,
+            r.kind === "occurrence" ? { ...r, exposure: "finalized" as const } : r,
+          ]),
+        ),
+        projection: { ...projection, unresolvedCount: 100 },
+      }),
+    );
+    await userEvent.click(mark);
+    const selected = () =>
+      detail()?.querySelector<HTMLElement>("[data-occurrence][data-highlighted]");
+    await expect.poll(() => selected() === document.activeElement).toBe(true);
+    expect(selected()!.dataset.occurrence).toBe("accepted");
+    expect(
+      detail()!.querySelectorAll('[data-occurrence="review"]').length,
+      "ALL_NAMED_REVIEWS_DRAWN",
+    ).toBe(100);
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(101);
+    expect(enabled(action("Accept 100"))).toBe(true);
+    const rect = selected()!.getBoundingClientRect();
+    const bounds = panel()!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+  });
+
+for (const width of [390, 1280])
+  test(
+    `${width}: focus recovers the receipt after a lost Save rule reply`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+      await openPanel();
+      const host = "ithaca.invalid";
+      await openRow(host);
+      await userEvent.click(action("Always allow…")!);
+      const screen = () => panel()?.querySelector("[data-policy-rule]");
+      const save = () =>
+        [...(screen()?.querySelectorAll<HTMLElement>("[role=button]") ?? [])].at(-1);
+      await expect.poll(() => save()?.textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
+      // The receipt becomes readable on focus, never on a read triggered
+      // by the earlier live verdict.
+      readHosts = [];
+      let receipt: unknown;
+      commitBarrier = async (result) => {
+        receipt = result.body;
+        throw new TypeError("Network connection lost");
+      };
+      await userEvent.click(save()!);
+      await expect
+        .poll(() => safety.getState().projection?.unresolvedCount, { timeout: watchdogMs(5000) })
+        .toBe(3);
+      await expect
+        .poll(() => !!panel()?.querySelector("[data-policy-rule-unconfirmed]"))
+        .toBe(true);
+      expect(receipt).toMatchObject({ stage: "verdict_committed", host });
+      readHosts = undefined;
+      window.dispatchEvent(new Event("focus"));
+      await expect
+        .poll(() => rowNamed(host)?.textContent ?? "", { timeout: watchdogMs(5000) })
+        .toContain("Undo");
+      await expect.poll(() => !screen(), { message: "SHOW_THE_CONFIRMED_RECEIPT" }).toBe(true);
+      const undo = rowNamed(host)!.querySelector("button")!;
+      expect(document.activeElement === undo).toBe(true);
+      expect(undo.checkVisibility()).toBe(true);
+      expect((await patch()).commits).toBe(1);
+    },
+  );
+
+async function boundaryReview(width: number, marked: "single" | "page" | null) {
+  await scene(width, "light");
+  await patch({ action: "add_verified" });
+  const safety = ui!.stores.safety;
+  await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+  const host = "ithaca.invalid";
+  const input = Object.values(safety.getState().records).find(
+    (r) => r.kind === "occurrence" && labelFor(r.id) === host,
+  );
+  if (input?.kind !== "occurrence") throw new Error("Missing verified input");
+  // Surround the real review with 24 other hosts, placing it last on page one.
+  const mark = { turnId: "voyage", entry: { kind: "tool", toolUseId: "tool_a" } } as const;
+  const records: Record<string, SafetyRecord> = {
+    [input.id]: marked ? { ...input, ...mark } : input,
+  };
+  for (let i = 0; i < 25; i++) {
+    if (i === 5) continue;
+    const id = `isle_${i}`;
+    records[id] = {
+      ...input,
+      ...(marked === "page" && i > 5 ? mark : { entry: undefined }),
+      id,
+      occurrenceId: id,
+      observedAt: input.observedAt + i - 5,
+      provenance: {
+        kind: "web_origin",
+        origin: { scheme: "https", host: `isle-${i}.example`, port: 443 },
+        verifiedBy: "host_transport",
+      },
+    };
+  }
+  flushSync(() =>
+    safety.setState({
+      records,
+      projection: { ...safety.getState().projection!, unresolvedCount: 25 },
+    }),
+  );
+  readHosts = [];
+  return { safety, host, input, records, mark };
+}
+
+for (const width of [390, 1280])
+  for (const marked of [false, true])
+    test(
+      `${width}: a lost reply on row 20 leaves both the warning and next row visible with ${marked ? 20 : 0} highlighted groups`,
+      { timeout: watchdogMs(20000) },
+      async () => {
+        const { host } = await boundaryReview(width, marked ? "page" : null);
+        if (marked) {
+          const step = marks().find((button) => reviewCount(button) === 20);
+          expect(!!step).toBe(true);
+          await openPanel(step);
+          expect(rows().filter((r) => r.hasAttribute("data-highlighted"))).toHaveLength(20);
+        } else await openPanel();
+        expect(rows().map(labelOf).at(-1)).toBe(host);
+        await openRow(host);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        commitBarrier = async () => {
+          await held;
+          throw new TypeError("Network connection lost");
+        };
+        await userEvent.click(action("Accept")!);
+        try {
+          await expect.poll(focusedRow, { timeout: watchdogMs(5000) }).toBe("isle-4.example");
+        } finally {
+          release();
+        }
+        await expect
+          .poll(() => rowNamed(host)?.textContent ?? "", { message: "LAST_ROW_KEEPS_WARNING" })
+          .toContain("result unknown");
+        expect(rows()).toHaveLength(20);
+        expect(focusedRow()).toBe("isle-4.example");
+        const next = document.activeElement!.getBoundingClientRect();
+        const bounds = panel()!.getBoundingClientRect();
+        expect(next.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+        expect(next.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+        await openRow(host);
+        expect(enabled(action("Refresh"))).toBe(true);
+        expect((await patch()).decisions).toHaveLength(1);
+      },
+    );
+
+for (const width of [390, 1280])
+  for (const move of [false, true])
+    test(`${width}: a retained Trust draft respects ${move ? "a later focus change" : "the requested heading"}`, async () => {
+      withSettings = true;
+      trustRead = Promise.resolve();
+      await scene(width, "light");
+      const heading = () => document.querySelector<HTMLElement>("[data-trust-settings] h3");
+      const field = () => document.querySelector<HTMLInputElement>('[data-trust-focus="label"]');
+      flushSync(() => ui!.stores.ui.getState().openSettings("security"));
+      await page.getByRole("button", { name: "Add origin" }).click();
+      await userEvent.fill(field()!, "Harbor");
+      expect(document.activeElement === field()).toBe(true);
+      flushSync(() => ui!.stores.ui.getState().setSettingsPanelOpen(false));
+      await expect.poll(heading).toBeNull();
+
+      let release!: () => void;
+      trustRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await openPanel();
+      await openRow("Web fetch");
+      await userEvent.click(action("Trusted sources")!);
+      await expect.poll(() => document.activeElement === heading()).toBe(true);
+      const intended = move
+        ? document.querySelector<HTMLElement>('[aria-label="Rename Ship key 1"]')!
+        : heading()!;
+      if (move) intended.focus();
+      expect(field()?.value).toBe("Harbor");
+      expect(document.body.textContent).toContain("No trust policy loaded");
+      release();
+      await expect.poll(() => document.body.textContent?.includes("Trust revision 1")).toBe(true);
+      expect(document.activeElement === intended, "DRAFT_READ_KEEPS_THE_DESTINATION").toBe(true);
+      expect(field()?.value).toBe("Harbor");
+      const bounds = intended.getBoundingClientRect();
+      expect(bounds.top).toBeGreaterThanOrEqual(0);
+      expect(bounds.bottom).toBeLessThanOrEqual(innerHeight);
+      expect(ui!.stores.ui.getState().settingsTarget).toBeNull();
+    });
+
+for (const width of [390, 1280])
+  for (const stage of ["lost", "partial"] as const)
+    test(
+      `${width}: Back twice before the live verdict keeps a ${stage} rule reply reachable`,
+      { timeout: watchdogMs(20000) },
+      async () => {
+        await scene(width, "light");
+        await patch({ action: "add_verified" });
+        const safety = ui!.stores.safety;
+        await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+        await openPanel();
+        const filter = () => panel()!.querySelector<HTMLElement>('[data-filter="review"]')!;
+        await userEvent.click(filter());
+        const host = "ithaca.invalid";
+        await openRow(host);
+        await userEvent.click(action("Always allow…")!);
+        const save = () =>
+          [
+            ...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? []),
+          ].at(-1);
+        await expect
+          .poll(() => save()?.textContent, { timeout: watchdogMs(5000) })
+          .toBe("Save rule");
+        let send!: () => void, respond!: () => void;
+        const request = new Promise<void>((resolve) => {
+          send = resolve;
+        });
+        const reply = new Promise<void>((resolve) => {
+          respond = resolve;
+        });
+        let submitted = false;
+        beforeCommit = () => {
+          submitted = true;
+          return request;
+        };
+        let receipt: unknown;
+        commitBarrier = async (result) => {
+          receipt = result.body;
+          await reply;
+          if (stage === "lost") throw new TypeError("Network connection lost");
+          result.body = { ...(result.body as Record<string, unknown>), stage, verdict: null };
+        };
+        try {
+          await userEvent.click(save()!);
+          await expect.poll(() => submitted).toBe(true);
+          await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
+          await expect.poll(detailLabel).toBe(host);
+          expect(enabled(action("Accept")), "NO_COMPETING_ACCEPT_AFTER_BACK").toBe(false);
+          expect(enabled(action("Always allow…"))).toBe(false);
+          expect(action("Saving rule…")?.getAttribute("aria-disabled")).toBe("true");
+          expect(detail()?.querySelectorAll('[data-occurrence="accepting"]')).toHaveLength(1);
+          await back();
+          expect(filter().getAttribute("aria-pressed")).toBe("true");
+          expect(rowNamed(host)?.dataset.policyRow).toBe("review");
+          readHosts = [];
+          send();
+          await expect
+            .poll(() => safety.getState().projection?.unresolvedCount, {
+              timeout: watchdogMs(5000),
+            })
+            .toBe(3);
+          await expect.poll(() => receipt).toMatchObject({ stage: "verdict_committed", host });
+        } finally {
+          send();
+          respond();
+        }
+        await expect
+          .poll(() => rowNamed(host)?.textContent ?? "", { message: "RECOVERY_AFTER_BACK" })
+          .toContain(stage === "lost" ? "result unknown" : "result incomplete");
+        expect(filter().getAttribute("aria-pressed")).toBe("false");
+        await openRow(host);
+        expect(enabled(action("Refresh"))).toBe(true);
+        const tick = safety.getState().refreshTick;
+        await userEvent.click(action("Refresh")!);
+        await expect.poll(() => safety.getState().refreshTick).toBe(tick + 1);
+        expect((await patch()).commits).toBe(1);
+      },
+    );
+
+for (const width of [390, 1280]) {
+  for (const trigger of ["reopen", "focus"] as const)
+    test(
+      `${width}: ${trigger} resolving a lost save reads only one page`,
+      { timeout: watchdogMs(20000) },
+      async () => {
+        const { host } = await boundaryReview(width, null);
+        await openPanel();
+        await openRow(host);
+        await userEvent.click(action("Always allow…")!);
+        const save = () =>
+          [
+            ...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? []),
+          ].at(-1);
+        await expect.poll(() => save()?.textContent).toBe("Save rule");
+        let receipt: unknown;
+        commitBarrier = async (result) => {
+          receipt = result.body;
+          throw new TypeError("Network connection lost");
+        };
+        await userEvent.click(save()!);
+        await expect
+          .poll(() => !!panel()?.querySelector("[data-policy-rule-unconfirmed]"))
+          .toBe(true);
+        await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
+        await back();
+        await openRow("isle-24.example");
+        await back();
+        await expect.poll(() => rowNamed(host)?.textContent).toContain("result unknown");
+        expect(receipt).toMatchObject({ stage: "verdict_committed", host });
+        const drawn = rows().map(labelOf);
+        expect(drawn).toHaveLength(20);
+        if (trigger === "reopen") await closePanel();
+        readHosts = [];
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        hostStatusReply = async (name) => {
+          if (name !== host) return Response.json(null);
+          await held;
+          return Response.json(receipt);
+        };
+        try {
+          if (trigger === "focus") window.dispatchEvent(new Event("focus"));
+          else await openPanel();
+          await expect.poll(() => readHosts?.includes(host)).toBe(true);
+          expect(rowNamed(host)?.textContent).toContain("result unknown");
+        } finally {
+          release();
+        }
+        await expect.poll(() => rows().length === 20 && !rowNamed(host)).toBe(true);
+        expect((await patch()).commits).toBe(1);
+        expect(readHosts.slice().sort(), "ONLY_ORIGINAL_PAGE_READ").toEqual(drawn.sort());
+      },
+    );
+
+  test(
+    `${width}: pruning a marked input during Accept reveals the next row`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      const { host, safety, records, input, mark } = await boundaryReview(width, "single");
+      await openPanel(marks().find((button) => reviewCount(button) === 1)!);
+      await expect.poll(detailLabel).toBe(host);
+      let send!: () => void, respond!: () => void;
+      const request = new Promise<void>((resolve) => {
+        send = resolve;
+      });
+      const reply = new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+      let submitted = false;
+      beforeCommit = () => {
+        submitted = true;
+        return request;
+      };
+      commitBarrier = async () => {
+        await reply;
+        throw new TypeError("Network connection lost");
+      };
+      try {
+        await userEvent.click(action("Accept")!);
+        await expect.poll(() => submitted).toBe(true);
+        flushSync(() =>
+          safety.setState({
+            records: {
+              ...records,
+              [input.id]: { ...input, ...mark, detailPruned: true, provenance: null },
+            },
+          }),
+        );
+        expect(detailLabel()).toBe(labelFor(input.id));
+        expect(detailLabel()).not.toBe(host);
+        send();
+        await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(3);
+        await expect
+          .poll(focusedRow, { message: "REVEAL_NEXT_AFTER_PRUNING" })
+          .toBe("isle-4.example");
+        expect(detail()).toBeNull();
+        const bounds = document.activeElement!.getBoundingClientRect();
+        expect(bounds.top).toBeGreaterThanOrEqual(panel()!.getBoundingClientRect().top - 1);
+        expect(bounds.bottom).toBeLessThanOrEqual(panel()!.getBoundingClientRect().bottom + 1);
+      } finally {
+        send();
+        respond();
+      }
+      await expect
+        .poll(() => rowNamed(labelFor(input.id))?.textContent)
+        .toContain("result unknown");
+      expect(focusedRow()).toBe("isle-4.example");
+      expect((await patch()).decisions).toHaveLength(1);
+    },
+  );
+}
+
+for (const width of [390, 1280]) {
+  test(`${width}: a mark cannot cross generations while the policy chunk loads`, async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    policySheet = eagerLazyChunk(async () => {
+      await held;
+      return { default: ChatPolicySheet };
+    });
+    const mark = await markedHosts(width, 25, true);
+    await userEvent.click(mark);
+    expect(discIn().getAttribute("aria-expanded")).toBe("true");
+    expect(panel()).toBeNull();
+    const safety = ui!.stores.safety;
+    const state = safety.getState();
+    const input = state.records.isle_0;
+    if (input?.kind !== "occurrence") throw new Error("Missing marked input");
+    const projection = state.projection;
+    if (!projection?.session) throw new Error("Missing marked history");
+    const identity = { ...projection.session, historyGeneration: "2" };
+    expect(identity.historyGeneration).not.toBe(projection.session.historyGeneration);
+    flushSync(() =>
+      safety.setState({
+        identity,
+        projection: { ...projection, session: identity, unresolvedCount: 1 },
+        records: {
+          isle_0: {
+            ...input,
+            provenance: {
+              kind: "web_origin",
+              origin: { scheme: "https", host: "harbor.example", port: 443 },
+              verifiedBy: "host_transport",
+            },
+          },
+        },
+      }),
+    );
+    release();
+    await expect.poll(() => !!panel()).toBe(true);
+    expect(!detail(), "NO_STALE_LAZY_MARK").toBe(true);
+    expect(rows().map(labelOf)).toEqual(["harbor.example"]);
+    expect(panel()!.querySelector("[data-highlighted]")).toBeNull();
+    await closePanel();
+    await userEvent.click(marks().find((button) => reviewCount(button) === 1)!);
+    await expect.poll(detailLabel).toBe("harbor.example");
+    await expect
+      .poll(
+        () =>
+          document.activeElement === detail()?.querySelector("[data-occurrence][data-highlighted]"),
+      )
+      .toBe(true);
+  });
+}
+
+/** Holds the live evidence updates; complete reads still arrive. */
+function holdUpdates() {
+  const ws = socket!,
+    deliver = ws.onmessage!,
+    held: MessageEvent[] = [];
+  ws.onmessage = (event) => {
+    if (JSON.parse(String(event.data)).type === "safety_update") held.push(event);
+    else deliver.call(ws, event);
+  };
+  return {
+    held,
+    release() {
+      ws.onmessage = deliver;
+      for (const event of held.splice(0)) deliver.call(ws, event);
+    },
+  };
+}
+const saveButton = () =>
+  [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? [])].at(-1);
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: Back once during a save holds Accept until Check reads the decision`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      const count = () => safety.getState().projection?.unresolvedCount;
+      await expect.poll(count).toBe(4);
+      const host = "ithaca.invalid";
+      await openPanel();
+      await openRow(host);
+      await userEvent.click(action("Always allow…")!);
+      await expect
+        .poll(() => saveButton()?.textContent, { timeout: watchdogMs(5000) })
+        .toBe("Save rule");
+      const live = holdUpdates();
+      let respond!: () => void, receipt: unknown;
+      const reply = new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+      commitBarrier = async (result) => {
+        receipt = result.body;
+        await reply;
+        throw new TypeError("Network connection lost");
+      };
+      try {
+        await userEvent.click(saveButton()!);
+        await expect.poll(() => receipt).toMatchObject({ stage: "verdict_committed", host });
+        await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
+        await expect.poll(detailLabel).toBe(host);
+        await expect
+          .poll(() => live.held.length, { message: "HOLD_THE_LIVE_VERDICT" })
+          .toBeGreaterThan(0);
+        respond();
+        await expect
+          .poll(() => enabled(action("Refresh")), { message: "RECOVERY_IN_THE_OPEN_DETAIL" })
+          .toBe(true);
+        expect(count(), "THE_LIVE_VERDICT_IS_STILL_HELD").toBe(4);
+        expect(enabled(action("Accept")), "NO_COMPETING_ACCEPT_AFTER_LOSS").toBe(false);
+        expect(enabled(action("Always allow…"))).toBe(false);
+        const button = action("Refresh")!.getBoundingClientRect();
+        expect(button.top).toBeGreaterThanOrEqual(0);
+        expect(button.bottom).toBeLessThanOrEqual(innerHeight);
+        await back();
+        const check = () => rowNamed(host)?.querySelector("button") ?? null;
+        await expect.poll(() => check()?.textContent).toBe("Check");
+        await userEvent.click(check()!);
+        // Only the read that the confirmation asks for can bring the verdict.
+        await expect
+          .poll(count, { message: "FRESH_EVIDENCE_AFTER_CONFIRMATION", timeout: watchdogMs(5000) })
+          .toBe(3);
+        await expect.poll(() => rowNamed(host)?.textContent ?? "").toContain("Undo");
+      } finally {
+        respond();
+        live.release();
+      }
+      await expect.poll(() => rowNamed(host)?.textContent ?? "").toContain("Undo");
+      const server = await patch();
+      expect([server.commits, server.decisions.length], "ONE_DECISION").toEqual([1, 1]);
+    },
+  );
+
+  test(
+    `${width}: a new save withdraws the earlier rule's Undo until its receipt arrives`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+      const host = "ithaca.invalid";
+      let receipt: Record<string, unknown> | undefined;
+      const rule = {
+        version: 1,
+        requestId: "req_earlier",
+        operationId: "op_earlier",
+        stage: "committed",
+        publication: "proved",
+        ruleId: "rule_earlier",
+        publishedTrustRevision: "1",
+        currentRule: "present",
+        enforcement: "enforced",
+        reason: null,
+      };
+      const earlier = {
+        version: 1,
+        requestId: "req_earlier",
+        session: safety.getState().identity,
+        host,
+        occurrenceIds: [],
+        stage: "rule_saved",
+        rule,
+        verdict: null,
+        currentProjection: safety.getState().projection,
+      };
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      readHosts = [];
+      hostStatusReply = async (name) => {
+        if (name !== host) return Response.json(null);
+        if (!receipt) return Response.json(earlier);
+        await held;
+        return Response.json(receipt);
+      };
+      commitBarrier = async (result) => {
+        receipt = result.body as Record<string, unknown>;
+      };
+      await openPanel();
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("trusted from now on");
+      await openRow(host);
+      await userEvent.click(action("Always allow…")!);
+      await expect
+        .poll(() => saveButton()?.textContent, { timeout: watchdogMs(5000) })
+        .toBe("Save rule");
+      await userEvent.click(saveButton()!);
+      try {
+        await expect
+          .poll(() => rowNamed(host)?.dataset.policyRow, { timeout: watchdogMs(5000) })
+          .toBe("cleared");
+        await expect.poll(() => rowNamed(host)?.textContent).toMatch(/checking the rule|Undo/);
+        expect(rowNamed(host)?.textContent, "NO_UNDO_OF_THE_EARLIER_RULE").not.toContain("Undo");
+      } finally {
+        release();
+      }
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("Undo");
+      expect((await patch()).commits).toBe(1);
+    },
+  );
+
+  test(
+    `${width}: one focus reads 100 drawn expired inputs once as receipts arrive`,
+    { timeout: watchdogMs(30000) },
+    async () => {
+      const { safety, input } = await boundaryReview(width, null);
+      const records: Record<string, SafetyRecord> = {};
+      for (let i = 0; i < 126; i++) {
+        const expired = i < 120,
+          id = expired ? `old_${i}` : `isle_${i - 120}`;
+        records[id] = {
+          ...input,
+          entry: undefined,
+          id,
+          occurrenceId: id,
+          observedAt: input.observedAt + i,
+          detailPruned: expired,
+          provenance: expired
+            ? null
+            : {
+                kind: "web_origin",
+                origin: { scheme: "https", host: `isle-${i - 120}.example`, port: 443 },
+                verifiedBy: "host_transport",
+              },
+        };
+      }
+      flushSync(() =>
+        safety.setState({
+          records,
+          projection: { ...safety.getState().projection!, unresolvedCount: 126 },
+        }),
+      );
+      const reads: string[] = [];
+      statusBarrier = async (body, result) => {
+        reads.push(String(body.occurrenceId));
+        result.status = 200;
+        result.body = null;
+      };
+      await openPanel();
+      await openRow(labelFor("old_0"));
+      const drawn = () => detail()!.querySelectorAll("[data-occurrence]").length;
+      await expect.poll(() => reads.length, { timeout: watchdogMs(10000) }).toBe(100);
+      expect(drawn()).toBe(100);
+      const waiting: (() => void)[] = [];
+      hostStatusReply = async (name) => {
+        const i = Number(/isle-(\d)/.exec(name)?.[1]);
+        await new Promise<void>((resolve) => waiting.push(resolve));
+        return Response.json({
+          version: 1,
+          requestId: `req_${i}`,
+          session: safety.getState().identity,
+          host: name,
+          occurrenceIds: [`old_${i}`],
+          stage: "partial",
+          rule: {
+            version: 1,
+            requestId: `req_${i}`,
+            operationId: `op_${i}`,
+            stage: "committed",
+            publication: "proved",
+            ruleId: `rule_${i}`,
+            publishedTrustRevision: "1",
+            currentRule: "present",
+            enforcement: "enforced",
+            reason: null,
+          },
+          verdict: null,
+          currentProjection: safety.getState().projection,
+        });
+      };
+      reads.length = 0;
+      window.dispatchEvent(new Event("focus"));
+      await expect.poll(() => waiting.length).toBe(6);
+      for (const release of waiting) {
+        release();
+        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      }
+      await expect.poll(() => detail()?.textContent).toContain("The rule was saved");
+      await expect
+        .poll(() => reads.length, { timeout: watchdogMs(10000) })
+        .toBeGreaterThanOrEqual(100);
+      // Every read started by a receipt reaches the barrier behind this one.
+      await patch();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(reads.length, "ONE_READ_PER_DRAWN_INPUT").toBe(100);
+      expect(new Set(reads).size).toBe(100);
+      expect(drawn()).toBe(100);
+    },
+  );
+}
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: filters keep the rule totals of 25 checked hosts`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await boundaryReview(width, null);
+      const ruled = "isle-0.example";
+      hostStatusReply = async (name) =>
+        Response.json(
+          name === ruled
+            ? {
+                version: 1,
+                requestId: "req_rule",
+                session: ui!.stores.safety.getState().identity,
+                host: name,
+                occurrenceIds: [],
+                stage: "rule_saved",
+                rule: {
+                  version: 1,
+                  requestId: "req_rule",
+                  operationId: "op_rule",
+                  stage: "committed",
+                  publication: "proved",
+                  ruleId: "rule_isle",
+                  publishedTrustRevision: "1",
+                  currentRule: "present",
+                  enforcement: "enforced",
+                  reason: null,
+                },
+                verdict: null,
+                currentProjection: ui!.stores.safety.getState().projection,
+              }
+            : null,
+        );
+      await openPanel();
+      const more = () => panel()!.querySelector<HTMLElement>("[data-check-rules]");
+      const progress = () => panel()!.querySelector("[data-rule-progress]")?.textContent ?? "";
+      const filter = (name: string) =>
+        panel()!.querySelector<HTMLElement>(`[data-filter="${name}"]`)!;
+      await expect.poll(() => more()?.textContent).toContain("5 more hosts");
+      await userEvent.click(more()!);
+      await expect.poll(progress).toBe("");
+      expect(new Set(readHosts).size).toBe(25);
+      for (const name of ["rules", "review", "rules"]) {
+        readHosts = [];
+        await userEvent.click(filter(name));
+        await expect.poll(progress).toBe("");
+        expect(more(), "NOTHING_IS_LEFT_TO_CHECK").toBeNull();
+        expect(readHosts.length, "ONLY_THE_DRAWN_PAGE").toBeLessThanOrEqual(20);
+        expect(filter("rules").getAttribute("aria-label")).toBe("1 rules");
+      }
+      expect(rows().map(labelOf)).toEqual([ruled]);
+    },
+  );
+
+  test(
+    `${width}: a partial save another request finished stays quiet after a page load`,
+    { timeout: watchdogMs(30000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const projected = () => ui!.stores.safety.getState().projection!;
+      await expect.poll(() => projected()?.unresolvedCount).toBe(4);
+      const host = "ithaca.invalid";
+      const input = Object.values(ui!.stores.safety.getState().records).find(
+        (r) => r.kind === "occurrence" && labelFor(r.id) === host,
+      )!;
+      let reported = projected();
+      readHosts = [];
+      hostStatusReply = async (name) =>
+        Response.json(
+          name === host
+            ? {
+                version: 1,
+                requestId: "req_partial",
+                session: ui!.stores.safety.getState().identity,
+                host,
+                occurrenceIds: [input.id],
+                stage: "partial",
+                rule: {
+                  version: 1,
+                  requestId: "req_partial",
+                  operationId: "op_partial",
+                  stage: "committed",
+                  publication: "proved",
+                  ruleId: "rule_partial",
+                  publishedTrustRevision: "1",
+                  currentRule: "present",
+                  enforcement: "enforced",
+                  reason: null,
+                },
+                verdict: null,
+                currentProjection: reported,
+              }
+            : null,
+        );
+      const reload = async () => {
+        await disposeView();
+        await view();
+        await openPanel();
+      };
+      await openPanel();
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("result incomplete");
+      await openRow(host);
+      await userEvent.click(action("Refresh")!);
+      await expect.poll(() => enabled(action("Accept"))).toBe(true);
+      // A separate request accepts the input on the real server.
+      await userEvent.click(action("Accept")!);
+      await expect.poll(() => projected()?.unresolvedCount, { timeout: watchdogMs(5000) }).toBe(3);
+      // The older status cannot tell whose decision that was.
+      await reload();
+      await expect
+        .poll(() => rowNamed(host)?.textContent, { message: "AMBIGUOUS_VERDICT_WARNS" })
+        .toContain("result incomplete");
+      // At a revision that includes the decision, the save is still partial.
+      reported = projected();
+      await reload();
+      await expect
+        .poll(() => rowNamed(host)?.querySelector("button")?.textContent, {
+          message: "UNDO_AFTER_A_PAGE_LOAD",
+        })
+        .toBe("Undo");
+      expect(rowNamed(host)?.textContent).not.toContain("result incomplete");
+      const server = await patch();
+      expect([server.commits, server.decisions.length], "ONE_DECISION").toEqual([1, 1]);
+    },
+  );
+}

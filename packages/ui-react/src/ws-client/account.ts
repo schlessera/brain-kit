@@ -2,6 +2,7 @@ import { createSafetyClient } from "../lib/safety-client.js";
 import type { BrainUiClient, WebSocketClose } from "@schlessera/brain-ui-sdk/client";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
+import { canPollVpn } from "../lib/vpn-check.js";
 import { REFUSAL_ATTEMPTS } from "../lib/connection-issue.js";
 import { createAnswerDelivery } from "../lib/answer-delivery/manager.js";
 import { createTrackerClient } from "../lib/tracker-client.js";
@@ -44,10 +45,14 @@ export function createAccountServices(
    * host predates it), so the answer queue can tell what this host supports.
    */
   let answersReady = false;
+  // Offline submissions can use this login after a verified first frame.
+  // A gated root never infers it from the last key in shared device storage.
+  let admitted: string | null | undefined = null;
   const makeAnswers = () =>
     createAnswerDelivery({
       chat: root.stores.chat,
       storage: root.answerStorage,
+      activePrincipal: () => (root.authLock.state.getState().phase === "active" ? admitted : null),
       tabs: root.answerTabs,
       transport: {
         send: (message) => deps.send(message),
@@ -71,7 +76,6 @@ export function createAccountServices(
     });
 
   const answers = makeAnswers();
-  void answers.start();
   const services = {
     answers,
     safety: createSafetyClient(root, (message) => deps.send(message)),
@@ -81,6 +85,11 @@ export function createAccountServices(
     drafts: makeDrafts(),
     /** What the agent read of sent composer originals (#3155, #3589). Reads only. */
     attachmentReads: createAttachmentReadClient(root),
+    startStandalone(): void {
+      if (admitted !== null || answersReady) return;
+      admitted = undefined;
+      void services.answers.start();
+    },
     /**
      * The first frame of a connection settles what its host supports: a hello,
      * or anything else from a host too old to send one. Only then can queued
@@ -88,7 +97,12 @@ export function createAccountServices(
      */
     frameSeen(): void {
       const socket = deps.socket();
-      if (answersReady || !socket || socket.hello === "pending") return;
+      if (
+        !socket ||
+        socket.hello === "pending" ||
+        (answersReady && admitted === socket.principalKey)
+      )
+        return;
       // A host too old to send a hello has no recovery to offer.
       if (socket.hello === "absent") {
         root.stores.trackers.getState().setRecoverySupported(false);
@@ -100,6 +114,8 @@ export function createAccountServices(
         root.stores.handoff.getState().setRetrySupported(false);
       }
       answersReady = true;
+      admitted = socket.principalKey;
+      void services.answers.start();
       services.answers.connected();
     },
     /** The socket is no longer connected: queued answers wait for the next hello. */
@@ -113,6 +129,8 @@ export function createAccountServices(
       services.answers.disconnected();
     },
     dispose(): void {
+      admitted = null;
+      answersReady = false;
       services.answers.dispose();
       services.trackers.dispose();
       services.drafts.dispose();
@@ -121,7 +139,6 @@ export function createAccountServices(
     },
     restore(): void {
       services.answers = makeAnswers();
-      void services.answers.start();
       services.safety = createSafetyClient(root, (message) => deps.send(message));
       services.trackers = createTrackerClient(root);
       services.drafts = makeDrafts();
@@ -149,7 +166,18 @@ export function handleSocketClose(
     trackers.revoked();
     void root.authLock.expire(close.reason);
   }
-  if (!close.opened && root.stores.connection.getState().handshakeFailures >= REFUSAL_ATTEMPTS) {
+  const current = root.stores.connection.getState();
+  if (close.opened || current.handshakeFailures < REFUSAL_ATTEMPTS) return;
+  if (canPollVpn()) {
     root.recheckVpn?.();
+  } else if (
+    typeof navigator !== "undefined" &&
+    navigator.onLine === false &&
+    current.vpnStatus === "connected"
+  ) {
+    // Offline plus repeated failed handshakes is a lost connection, not
+    // evidence of server refusal. Keep the last authenticated account and
+    // never replace an authorization failure with a connectivity diagnosis.
+    current.setVpnStatus("unreachable");
   }
 }

@@ -138,13 +138,16 @@ test("both controller call sites require shared cleanup validation", () => {
 const [UNKNOWN, INTERRUPTED] = DEADLINE_CLIENT_ERRORS.map(
   (wording) => `NativeBrainManagerError: ${wording}`,
 );
+const timedOut = `${UNKNOWN} TimeoutError: The operation timed out.`;
+const requestAborted = `${UNKNOWN} AbortError [ABORT_ERR]: The operation was aborted`;
 function reproduction(
   directory: string,
   signals: object[],
-  clientError = `${UNKNOWN} TimeoutError: The operation timed out.`,
+  clientError = timedOut,
+  stderrError = clientError,
 ) {
   const stderr =
-    `error: NATIVE_AUTOMATIC_INDEX_COMPLETED: ${clientError}\n` +
+    `error: NATIVE_AUTOMATIC_INDEX_COMPLETED: ${stderrError}\n` +
     "(fail) native hosted pi uid 0 first/warm admission, health, WebSocket, Stop and cancellation [1ms]\n" +
     ["descriptor records", "cwd records", "descriptor released just after its delete"]
       .map((name) => `(pass) ${name} [1ms]`)
@@ -232,7 +235,7 @@ function reproduction(
       .join("\n"),
   );
 }
-const kill = (reason?: string, signal = "SIGKILL") =>
+const kill = (reason?: string, signal: string | number = "SIGKILL") =>
   reason === undefined ? { signal } : { signal, abort: { reason } };
 
 const compactSource = (text: string) =>
@@ -255,13 +258,17 @@ test("the expected sync kill accepts either equal deadline's abort reason and no
   const directory = mkdtempSync(join(tmpdir(), "index-release-abort-"));
   try {
     for (const reason of DEADLINE_ABORT_REASONS) {
-      reproduction(directory, [kill(reason)]);
+      reproduction(
+        directory,
+        [kill(reason)],
+        reason === DEADLINE_ABORT_REASONS[0] ? timedOut : INTERRUPTED,
+      );
       expect(verifyIndexReleaseReproduction(directory, 1).kind, reason).toBe(
         "expected-automatic-index-failure",
       );
     }
     // A redundant kill after the deadline kill (the manager's catch path) does not change what ended the process.
-    reproduction(directory, [kill(DEADLINE_ABORT_REASONS[1]), kill()]);
+    reproduction(directory, [kill(DEADLINE_ABORT_REASONS[1]), kill()], INTERRUPTED);
     expect(verifyIndexReleaseReproduction(directory, 1).kind).toBe(
       "expected-automatic-index-failure",
     );
@@ -310,8 +317,9 @@ test("the expected client failure accepts either deadline outcome's wording and 
   );
   const directory = mkdtempSync(join(tmpdir(), "index-release-client-"));
   try {
-    for (const clientError of [`${UNKNOWN} TimeoutError: The operation timed out.`, INTERRUPTED]) {
-      reproduction(directory, [kill(DEADLINE_ABORT_REASONS[1])], clientError);
+    for (const clientError of [timedOut, requestAborted, INTERRUPTED]) {
+      const reason = DEADLINE_ABORT_REASONS[clientError === INTERRUPTED ? 1 : 0];
+      reproduction(directory, [kill(reason)], clientError);
       expect(verifyIndexReleaseReproduction(directory, 1).kind, clientError).toBe(
         "expected-automatic-index-failure",
       );
@@ -326,6 +334,65 @@ test("the expected client failure accepts either deadline outcome's wording and 
         "NATIVE_INDEX_RELEASE_REPRO_EXACT_HOSTED_ASSERTION",
       );
     }
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+const [closed, managerTimeout] = DEADLINE_ABORT_REASONS;
+for (const { label, signals, error, stderr, fact } of [
+  {
+    label: "socket reset never proves the request deadline",
+    signals: [kill(closed)],
+    error: `${UNKNOWN} Error: socket hang up`,
+    fact: "EXACT_HOSTED_ASSERTION",
+  },
+  {
+    label: "a manager interruption requires a manager timeout kill",
+    signals: [kill(closed)],
+    error: INTERRUPTED,
+    fact: "CONNECTION_ABORT",
+  },
+  {
+    label: "a lost request requires a connection-close kill",
+    signals: [kill(managerTimeout)],
+    error: timedOut,
+    fact: "CONNECTION_ABORT",
+  },
+  {
+    label: "an earlier numeric kill cannot be skipped",
+    signals: [kill(undefined, 9), kill(closed)],
+    error: timedOut,
+    fact: "CONNECTION_ABORT",
+  },
+  {
+    label: "stderr must repeat the ordinal-1 event exactly",
+    signals: [kill(managerTimeout)],
+    error: INTERRUPTED,
+    stderr: timedOut,
+    fact: "EVENT_MISMATCH",
+  },
+]) {
+  test(`index release refuses inconsistent evidence: ${label}`, () => {
+    const directory = mkdtempSync(join(tmpdir(), "index-release-inconsistent-"));
+    try {
+      reproduction(directory, signals, error, stderr);
+      expect(() => verifyIndexReleaseReproduction(directory, 1), label).toThrow(
+        `NATIVE_INDEX_RELEASE_REPRO_${fact}`,
+      );
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+}
+
+test("a lone numeric SIGKILL records the same request deadline", () => {
+  const directory = mkdtempSync(join(tmpdir(), "index-release-numeric-"));
+  try {
+    reproduction(directory, [kill(closed, 9)], requestAborted);
+    expect(verifyIndexReleaseReproduction(directory, 1).kind).toBe(
+      "expected-automatic-index-failure",
+    );
   } finally {
     rmSync(directory, { recursive: true });
   }

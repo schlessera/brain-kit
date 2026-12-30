@@ -20,6 +20,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 describe("durable inbox stream", () => {
   let dir: string, db: Database, foreignDb: Database;
@@ -35,6 +36,7 @@ describe("durable inbox stream", () => {
     stream = createInboxStream(store, db);
     const backend = makeFakeBackend({ id: "fake" });
     host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       inbox: stream,
@@ -259,6 +261,69 @@ describe("durable inbox stream", () => {
       item: { payload: { detail: "界".repeat(1200) } },
     });
   });
+  test("each adapter gets its own compression argument, by UTF-8 bytes", async () => {
+    type Sent = { bytes: number; args: unknown[] };
+    const sent: Record<"raw" | "hono" | "structural", Sent[]> = {
+      raw: [],
+      hono: [],
+      structural: [],
+    };
+    const record =
+      (list: Sent[]) =>
+      (...args: unknown[]) => {
+        list.push({ bytes: Buffer.byteLength(args[0] as string), args: args.slice(1) });
+        return 1;
+      };
+    const raw = socket(),
+      hono = socket(),
+      structural = socket();
+    raw.ws.raw = { send: record(sent.raw) };
+    hono.ws.send = record(sent.hono);
+    delete structural.ws.raw;
+    structural.ws.send = (data: string) => void record(sent.structural)(data);
+    for (const s of [raw, hono, structural]) await s.subscribe("actions");
+    ingest("seed", foreign);
+    // 200 characters but more than 256 bytes.
+    foreign.commit([{ kind: "item", item: action("decision", "thread-seed", "界".repeat(80)) }]);
+    stream.pump();
+    for (const list of Object.values(sent)) {
+      expect(list.some((f) => f.bytes < 256)).toBe(true);
+      expect(list.some((f) => f.bytes >= 256)).toBe(true);
+      expect(list.map((f) => f.bytes)).toEqual(sent.raw.map((f) => f.bytes));
+    }
+    // Bun reads a bare boolean. Hono reads `options.compress` and ignores a boolean.
+    expect(sent.raw.map((f) => f.args)).toEqual(sent.raw.map((f) => [f.bytes >= 256]));
+    expect(sent.hono.map((f) => f.args)).toEqual(
+      sent.hono.map((f) => [{ compress: f.bytes >= 256 }]),
+    );
+    expect(structural.closed).toEqual([]);
+  });
+  test("a dropped or throwing raw socket closes alone, and a queued frame is not sent again", async () => {
+    const statuses = { dropped: 0, queued: -1, throws: "throw", healthy: 1 } as const;
+    const peers = Object.entries(statuses).map(([name, status]) => {
+      const s = socket();
+      let frames = 0;
+      let broken = false;
+      s.ws.raw = {
+        send() {
+          frames++;
+          if (broken && status === "throw") throw new Error("ended");
+          return broken ? status : 1;
+        },
+      };
+      return { name, s, frames: () => frames, breaks: () => (broken = true) };
+    });
+    for (const { s } of peers) await s.subscribe();
+    const before = peers.map((p) => p.frames());
+    for (const p of peers) p.breaks();
+    ingest("seed", foreign);
+    stream.pump();
+    stream.pump();
+    expect(
+      Object.fromEntries(peers.map((p, i) => [p.name, [p.frames() - before[i]!, p.s.closed]])),
+    ).toEqual({ dropped: [1, [1011]], queued: [2, []], throws: [1, [1011]], healthy: [2, []] });
+    expect(stream.subscriptionCount()).toBe(2);
+  });
   test("an oversized delta stops the subscription", async () => {
     ingest("seed");
     const item = action("oversized");
@@ -379,6 +444,7 @@ describe("durable inbox stream", () => {
   test("an unavailable host reports unsupported subscriptions and preserves the ordinary handshake", async () => {
     const backend = makeFakeBackend({ id: "old-host" });
     const old = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
     });

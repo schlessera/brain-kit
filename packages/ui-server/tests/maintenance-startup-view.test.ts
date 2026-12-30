@@ -1,3 +1,4 @@
+import { installFakeBrain } from "./helpers/fake-brain-cli";
 import { controlDirectory } from "./helpers/control-directory.js";
 import * as fs from "node:fs";
 import { afterEach, expect, test, spyOn } from "bun:test";
@@ -641,13 +642,11 @@ test("separate maintenance clients serialize frozen preparation through publicat
 test("app close drains its real deferred maintenance refresh before closing the writer gate database", async () => {
   const fixture = await createTestApp({
     prepare(brain) {
-      mkdirSync(join(brain, "node_modules/.bin"), { recursive: true });
-      writeFileSync(
-        join(brain, "node_modules/.bin/brain"),
-        `#!${process.execPath}\nif(process.argv.includes("--version")) console.log("${MIN_BRAIN_CLI_VERSION}");
+      installFakeBrain(brain, {
+        version: null,
+        body: `if(process.argv.includes("--version")) console.log("${MIN_BRAIN_CLI_VERSION}");
 else if(process.argv.includes("index")) {await Bun.sleep(700);console.log("{}");} else console.log("{}");`,
-        { mode: 0o755 },
-      );
+      });
     },
   });
   try {

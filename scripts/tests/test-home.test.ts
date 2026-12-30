@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -195,6 +196,59 @@ test("every repetition retains owned storage", async () => {
         child.kill("SIGTERM");
         await child.exited;
       }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+for (const runner of ["direct", "launcher"] as const)
+  test(`a test host's brains leave nothing in the caller's home (${runner} runner)`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "odysseus-caller-home-"));
+    try {
+      const home = join(root, "home");
+      mkdirSync(home);
+      const report = join(root, "report.jsonl");
+      const helper = join(import.meta.dir, "../../packages/ui-server/tests/helpers/host-brain.ts");
+      const files = ["first", "last"].map((name) => join(root, `${name}.test.ts`));
+      for (const file of files)
+        writeFileSync(
+          file,
+          `
+import { expect, test } from "bun:test";
+import { appendFileSync, existsSync } from "node:fs";
+import { hostBrain } from ${JSON.stringify(helper)};
+test("a host gets a brain of its own", () => {
+  const brains = [hostBrain(), hostBrain()];
+  expect(new Set(brains).size).toBe(2);
+  for (const brain of brains) {
+    expect(existsSync(brain)).toBe(true);
+    appendFileSync(${JSON.stringify(report)}, JSON.stringify(brain) + "\\n");
+  }
+});`,
+        );
+      const entry = runner === "direct" ? ["test"] : ["run", "test"];
+      // Bun repeats the last file after the preload's cleanup has run once.
+      const child = Bun.spawn([process.execPath, ...entry, "--rerun-each=2", ...files], {
+        cwd: join(import.meta.dir, "../.."),
+        env: { ...process.env, HOME: home },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(code, `EVERY_REPETITION_GETS_BRAINS\n${stdout}${stderr}`).toBe(0);
+      const brains = readFileSync(report, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string);
+      expect(brains).toHaveLength(8);
+      // Bun itself keeps its transpiler cache in the home it started with.
+      const left = readdirSync(home).filter((name) => name !== ".bun");
+      expect(left, "THE_CALLERS_HOME_STAYS_EMPTY").toEqual([]);
+      expect(brains.filter(existsSync), "NO_BRAIN_OUTLIVES_ITS_RUN").toEqual([]);
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });

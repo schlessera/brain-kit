@@ -13,11 +13,10 @@ import { ZoomableImage } from "../../src/components/images/zoomable-image.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { TrackChip } from "../../src/components/chat/track-chip.js";
 import { CommandPalette } from "../../src/components/chat/command-palette.js";
-import {
-  ToolCallTimeline,
-  ToolCallTimelineCell,
-} from "../../src/components/chat/tool-call-timeline.js";
-import { ClampedPre, ToolOutputView } from "../../src/components/chat/tool-views.js";
+import { ToolMessage } from "../tool-message.js";
+import { ToolCallTimelineCellView } from "../../src/components/chat/tool-call-timeline-view.js";
+import { SYNC_CHAT_SLOTS } from "../../src/components/chat/chat-slots-sync.js";
+import { ClampedPre, ProseOutput, ReadOutputStub } from "../../src/components/chat/tool-views.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
 import type { PendingTrack } from "../../src/lib/track-uploads.js";
 
@@ -128,20 +127,20 @@ export const batch3Controls: Batch3Control[] = [
   {
     site: "timeline summary",
     name: /1 step/,
-    view: <ToolCallTimeline toolCalls={[tool]} onApproval={noop} />,
+    view: <ToolMessage toolCalls={[tool]} onApproval={noop} />,
     row: true,
   },
   {
     site: "timeline header",
     name: /Read/,
-    view: <ToolCallTimeline toolCalls={[tool]} onApproval={noop} live />,
+    view: <ToolMessage toolCalls={[tool]} onApproval={noop} live />,
     row: true,
   },
   {
     site: "timeline subagent row",
     name: /^Inspect rigging/,
     view: (
-      <ToolCallTimeline
+      <ToolMessage
         toolCalls={[
           {
             ...tool,
@@ -159,21 +158,22 @@ export const batch3Controls: Batch3Control[] = [
   {
     site: "timeline output copy",
     name: "Copy output",
-    view: <ToolCallTimeline toolCalls={[tool]} onApproval={noop} live />,
+    view: <ToolMessage toolCalls={[tool]} onApproval={noop} live />,
     sm: true,
     openTool: true,
   },
   {
     site: "timeline hide",
     name: "Hide steps",
-    view: <ToolCallTimeline toolCalls={[tool]} onApproval={noop} />,
+    view: <ToolMessage toolCalls={[tool]} onApproval={noop} />,
     expand: true,
   },
   {
     site: "timeline cell hide",
     name: "Hide steps",
     view: (
-      <ToolCallTimelineCell
+      <ToolCallTimelineCellView
+        slots={SYNC_CHAT_SLOTS}
         toolCalls={[tool]}
         toolIndex={0}
         live={false}
@@ -188,9 +188,9 @@ export const batch3Controls: Batch3Control[] = [
   {
     site: "clamped prose",
     name: "Show all (20 lines)",
-    view: <ToolOutputView tool={{ ...tool, name: "Agent" }} />,
+    view: <ProseOutput output={output} />,
   },
-  { site: "read disclosure", name: "20 lines read", view: <ToolOutputView tool={tool} /> },
+  { site: "read disclosure", name: "20 lines read", view: <ReadOutputStub output={output} /> },
 ];
 
 export async function mountBatch3Control(ctx: TestContext, theme: string, control: Batch3Control) {

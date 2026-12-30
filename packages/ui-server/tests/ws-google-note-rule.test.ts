@@ -55,6 +55,7 @@ import { createInboxResolver } from "../src/inbox/resolve.js";
 import { registerInboxWrites } from "../src/inbox/write-runtime.js";
 import { holdSiblingEvidence } from "./helpers/pending-sibling-evidence.js";
 import { testAuthorization } from "./helpers/principal.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const { createFixtureHostBoundary } = installNativeHostFixtures();
 
@@ -63,7 +64,8 @@ const LETTER =
 const THREAD = "19a0c3d2e4f50601";
 const SESSION = "voyage-chat";
 
-for (const backendId of ["claude", "pi"] as const)
+// The rule holds for a backend the host does not know too (#2538).
+for (const backendId of ["claude", "pi", "odyssey"] as const)
   test(`${backendId}: the session bridge binds the note rule to its chat, and the application route asks it first`, async () => {
     expect(noteWords(LETTER).length, "the letter is a paragraph").toBeGreaterThan(60);
     const root = mkdtempSync(join(tmpdir(), "ws-google-note-"));
@@ -286,6 +288,7 @@ test("a note card whose owner's last client leaves before it is shown is withdra
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => true,

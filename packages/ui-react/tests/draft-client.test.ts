@@ -489,6 +489,38 @@ function boot(
   return { ui, socket, drafts: () => ui.stores.drafts.getState() };
 }
 
+test("draft list retries stop while hidden and recover once on return", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+  try {
+    const host = fakeHost();
+    const reads = () => host.calls.filter((call) => call === "GET /drafts").length;
+    host.setDown(true);
+    const { ui } = boot(host);
+    await clock.advance(FIRST_RETRY - 1);
+    expect(reads()).toBe(1);
+    page.visibilityState = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await clock.advance(8 * FIRST_RETRY);
+    expect(reads()).toBe(1);
+    host.setDown(false);
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await clock.advance(0);
+    expect(reads()).toBe(2);
+    await clock.advance(8 * FIRST_RETRY);
+    expect(reads()).toBe(2);
+    ui.dispose();
+    page.dispatchEvent(new Event("visibilitychange"));
+    await clock.advance(0);
+    expect(reads()).toBe(2);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "document", descriptor);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
 describe("saving", () => {
   test("host deletion refresh never uploads a rotated device-only transcript", async () => {
     const host = fakeHost();
@@ -1183,6 +1215,10 @@ describe("uncertain answers, continued", () => {
     ui.connection.reconnectNow();
     const next = FixtureSocket.last!;
     next.open();
+    expect(ui.connection.drafts.resend("req-1")).toBe(false);
+    expect(ui.stores.trackers.getState().unconfirmed[ITHACA]).toBe("req-1");
+    expect(drafts().sends["req-1"]?.state).toBe("unconfirmed");
+    expect(next.frames("chat_message")).toHaveLength(0);
     next.deliver({ type: "server_hello", protocolRev: 5, capabilities: { chatRequestAck: true } });
     expect(ui.connection.drafts.resend("req-1")).toBe(true);
     const sent = next.frames("chat_message").at(-1)!;
@@ -2243,4 +2279,46 @@ describe("check again (#3155, rev 5 §1)", () => {
     expect(await ui.connection.drafts.checkSave(id)).toBe("none");
     expect(host.calls.length).toBe(before);
   });
+});
+
+test("cold draft batches reuse matched revisions, recover omissions, and keep warm refreshes summary-only", async () => {
+  const host = fakeHost();
+  for (const id of ["ship", "sea", "harbour"]) {
+    host.rows.set(id, {
+      draftId: id,
+      sessionId: id,
+      revision: 2,
+      text: id,
+      updatedAt: 1,
+      attachments: [],
+    });
+  }
+  const transport = host.request;
+  const lists: string[] = [];
+  host.request = async (url, init) => {
+    const response = await transport(url, init);
+    if (!new URL(url).pathname.endsWith("/drafts")) return response;
+    lists.push(url);
+    if (!url.includes("include=body")) return response;
+    return Response.json({
+      ...(await response.json()),
+      draftCount: 3,
+      bodies: [host.rows.get("ship"), { ...host.rows.get("sea"), revision: 1, text: "old" }],
+      omittedDraftIds: ["harbour"],
+    });
+  };
+  const { drafts, socket } = boot(host);
+  await settle();
+  for (const id of ["ship", "sea", "harbour"]) expect(drafts().drafts[id]?.text).toBe(id);
+  expect(host.calls.filter((call) => call.startsWith("GET /drafts/"))).toEqual([
+    "GET /drafts/sea",
+    "GET /drafts/harbour",
+  ]);
+  socket.deliver({
+    type: "server_hello",
+    protocolRev: 5,
+    capabilities: { chatRequestAck: true, sessionDrafts: true },
+  });
+  await settle();
+  expect(lists.map((url) => new URL(url).search)).toEqual(["?include=body", ""]);
 });

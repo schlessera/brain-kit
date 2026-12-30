@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  cameraOffered,
   detectClientEnvironment,
+  primeCameraAccess,
   primeClientEnvironment,
   resetClientEnvironmentCache,
   READING_COLUMN_ATTR,
@@ -189,5 +191,33 @@ describe("detectClientEnvironment", () => {
 
   test("returns undefined without a DOM (SSR / tests)", () => {
     expect(detectClientEnvironment()).toBeUndefined();
+  });
+});
+
+describe("cameraOffered (#6585)", () => {
+  /** `permissions.query({ name: "camera" })`, or a browser that does not know the name. */
+  const permission = (state: PermissionState | "unknown") =>
+    Object.defineProperty(navigator, "permissions", {
+      configurable: true,
+      value: {
+        query: async () => {
+          if (state === "unknown") throw new TypeError("camera is not a permission name");
+          return { state };
+        },
+      },
+    });
+
+  test.each([
+    ["a phone that was not asked yet", ["videoinput"], "prompt", true],
+    ["a phone that said yes", ["videoinput"], "granted", true],
+    ["a browser that does not tell", ["videoinput"], "unknown", true],
+    ["a camera that is blocked", ["videoinput"], "denied", false],
+    ["a computer without a camera", ["audioinput"], "prompt", false],
+    ["a browser without camera access", undefined, "prompt", false],
+  ] as const)("%s", async (_device, devices, state, offered) => {
+    install({ devices: devices && [...devices] });
+    permission(state);
+    await primeCameraAccess();
+    expect(cameraOffered()).toBe(offered);
   });
 });

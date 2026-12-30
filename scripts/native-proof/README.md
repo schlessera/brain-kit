@@ -458,7 +458,10 @@ The flag requires explicit Pi UID 0 and never applies to the default matrix.
 Inspect `run/index-descendant-lifetime.json` for the witnessed namespace and
 its retained descriptor/close time, then correlate it with the failing root's
 `run/native-release/<checkpoint-id>.json`, native operations and ordinal-1
-failure event. The descriptor's `mnt:[...]` identity must match the witnessed
+failure event. The hosted assertion must repeat that event's error exactly.
+The first SIGKILL (including signal 9) must show connection close for a client
+timeout or the operation timeout for a manager interruption. A reset or a
+later kill cannot supply that evidence. The descriptor's `mnt:[...]` identity must match the witnessed
 worker namespace after the marked child exits. Root-path descriptor/cwd and
 mount lists can all be empty while that namespace handle retains the mounts.
 The observer reports such namespace handles separately; they are not asserted
@@ -598,7 +601,24 @@ carries `io`: the pool loop device's block reads and writes from
 `/proc/diskstats`, and this process's own I/O with its reaped transport
 workers from `/proc/self/io`, both since the previous row and after a `sync`.
 Cold, warm and refresh rows add `peak`, the highest combined charge and
-reservation sampled every 50 ms while the step ran. The run checks:
+reservation sampled while the step ran. The next sample starts 50 ms after
+the last answer, because the manager runs one operation at a time and samples
+on a fixed timer would queue ahead of the step. `reference-efficiency-manager.json`,
+written even when the case fails, holds the manager's side of the case with the
+host's load at the end. `spans` times how long each request that got the
+manager's lock waited for it and held it. `requests` has every request that
+reached the manager, with its arrival and end:
+
+- `lock: "acquired"`: `request` is the number of its spans. If it then failed
+  with its client gone, whether it took effect is not known from this file.
+- `lock: "never"`: it ended without the lock and did nothing. With
+  `code: "aborted"`, its client gave up while it queued (`abortedAt`). Its
+  arrival to its end is time in the queue, not time the lock was held; the
+  spans of the same period show who held it.
+- `lock: "unknown"`: it had not ended when the file was written.
+
+A client call that timed out with no entry never reached the manager, and a
+client's own elapsed time is not a lock time. The run checks:
 
 - **Reuse.** A repeat read inside the refresh window, and an unchanged
   refresh after it, reuse the one source root and allocate at most 256 KiB.

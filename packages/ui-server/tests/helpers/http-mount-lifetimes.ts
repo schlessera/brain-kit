@@ -6,6 +6,10 @@
  * New routes must choose a lifetime explicitly; the mount test checks coverage.
  */
 export const mountLifetimes: Record<string, { shared: boolean; effects: string }> = {
+  "GET /api/bootstrap": {
+    shared: false,
+    effects: "Reads authenticated draft state and can also request a digest visit.",
+  },
   "GET /api/storage/history": {
     shared: false,
     effects:
@@ -450,6 +454,10 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
   "GET /api/sessions/:sessionId/turns/:turnId/revert/:operationId": {
     shared: true,
     effects: "Missing receipt returns before interrupted-operation reconciliation.",
+  },
+  "POST /api/compute/jobs/:id/abandon": {
+    shared: false,
+    effects: "A compute decision affects the job, governance, budget ledger and Activity.",
   },
   "POST /api/chat-deletions": {
     shared: false,

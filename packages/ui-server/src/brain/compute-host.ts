@@ -16,7 +16,8 @@
  * - Credentials come only from names the operator binds on the host
  *   (BRAIN_UI_COMPUTE_KEYS; a built-in's own default variable is bound
  *   implicitly once the operator lists its provider there, ruling R6). A
- *   bound name that would also reach a worker disables hosted compute. Each
+ *   bound name that would also reach a worker stops every new admission and
+ *   is withheld. A job admitted under another name keeps going (#3347). Each
  *   provider call gets only its own instance's bound credential.
  * - A run is approved per use on an interactive typed turn and never
  *   remembered; a turn that cannot show a card is refused without one. Each
@@ -37,9 +38,11 @@
  *
  * docs/decisions/external-compute.md ("Settled by #3108").
  */
+import { hostedCleanup } from "@schlessera/brain-common/internal/compute-cleanup";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import type { Database } from "bun:sqlite";
-import { posix } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import { z } from "zod";
 
 import { isEnvName, PROTECTED_TIER_A } from "@schlessera/brain-common/internal/protected-paths";
@@ -60,16 +63,26 @@ import type {
   ComputeToolResult,
   ComputeToolRefusalCode,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { SystemStatus } from "@schlessera/brain-ui-sdk/protocol";
 import type { Logger } from "@opentelemetry/api-logs";
 
 import type { ActivityRuntime } from "../activity/runtime.js";
 import { COMPUTE_RUN_PREFIX } from "../activity/stream.js";
-import type { SpanOutcome } from "../activity/store.js";
+import type { EndSpanInput, SpanOutcome, StartSpanInput } from "../activity/store.js";
+import { getActivityBatchOps } from "../activity/store-capabilities.js";
 import type { GovernanceEventInput } from "../governance/events.js";
 import { sessionTaint } from "../governance/session-taint.js";
 import { ProviderMaskRefusedError } from "./provider-mask-refusal.js";
 import type { TurnBudgets } from "./turn-budgets.js";
 import { procedureCaller, trackedCaller, type SqliteWriter } from "../db/write-worker.js";
+import {
+  ComputeCredentialError,
+  computeFailureKind,
+  ComputeSettlementError,
+  ComputeVerificationError,
+  settlementMessage,
+  type SettlementSite,
+} from "./compute-failure.js";
 import * as computeHostWrites from "./compute-host-writes.js";
 
 type CoreInternal = typeof import("@schlessera/brain/internal");
@@ -112,6 +125,7 @@ const HostedComputeSummary = z.strictObject({
 });
 export type HostedComputeConfig = z.infer<typeof HostedComputeSummary>;
 type InstanceConfig = z.infer<typeof InstanceSummary>;
+type InstanceBinding = Pick<InstanceConfig, "provider" | "byValue" | "apiKeyEnv">;
 
 /** A configuration read: the summary, or why it could not be established. */
 type ComputeConfigRead = { ok: true; config: HostedComputeConfig } | { ok: false; reason: string };
@@ -226,6 +240,19 @@ export interface ComputeHost {
   cancelTurn(turnId: string, reason: string): Promise<void>;
   /** A turn that ended normally: its jobs keep running under the host driver (R7). */
   endTurn(turnId: string): void;
+  /** Host HTTP only. The callback commits the current owner's decision. */
+  abandon(
+    jobId: string,
+    authorize: (accepts: "uncertain" | "lost_record") => Promise<boolean>,
+    acceptLostRecord?: boolean,
+  ): Promise<
+    | { jobId: string; state: string; cleanup: string; settled: boolean }
+    | "unknown"
+    | "conflict"
+    | "record_lost"
+    | "record_unusable"
+    | "unavailable"
+  >;
   /** A deleted conversation: cancel its jobs. */
   cancelSession(sessionId: string): Promise<void>;
   /** Boot: reattach every unsettled hosted job before any turn starts. No vendor call unless a job needs one. */
@@ -233,6 +260,8 @@ export interface ComputeHost {
   /** Shutdown: stop driving; cancel jobs whose provider has no remote expiry. */
   close(): Promise<void>;
   status(): ComputeReadiness;
+  /** Owner-only diagnostic, independent of Activity detail retention. */
+  recoveryStatus(): NonNullable<SystemStatus["computeRecovery"]>;
   /** Visit tracked jobs now (tests). */
   drive(): Promise<void>;
 }
@@ -256,7 +285,6 @@ const refusal = (code: ComputeToolRefusalCode, message: string): ComputeToolResu
   error: { code, message },
 });
 const MAX_RECORDED_INPUT = 8192;
-const SPAN_NAME = "compute_job";
 
 /** Outcome of a settled job's Activity run. Unknown is never success. */
 function spanOutcome(job: ComputeJobOutput): SpanOutcome {
@@ -275,13 +303,29 @@ function spanOutcome(job: ComputeJobOutput): SpanOutcome {
 export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   const { db, brainPath } = options;
   const now = options.clock ?? Date.now;
-  const credential = options.credential ?? hostComputeCredential;
+  function credential(name: string) {
+    try {
+      return (options.credential ?? hostComputeCredential)(name);
+    } catch {
+      throw new ComputeCredentialError();
+    }
+  }
+
+  // An unreadable credential is unavailable. A failed readiness probe
+  // must not suppress the owner's recovery status for the affected job.
+  function credentialPresent(name: string): boolean {
+    try {
+      return Boolean(credential(name));
+    } catch {
+      return false;
+    }
+  }
   const loadCore =
     (options.core as (() => Promise<CoreInternal>) | undefined) ??
     (() => import("@schlessera/brain/internal"));
   const turnConfigs = new Map<string, Promise<ComputeConfigRead>>();
   let core: CoreInternal | null | undefined;
-  let lastInstances: ComputeReadiness["instances"] = null;
+  let lastInstances: (InstanceBinding & { id: string })[] | null = null;
   const builtins = new Map<
     string,
     { package: "present" | "missing"; remoteExpiry: boolean | null; defaultKeyEnv: string | null }
@@ -294,12 +338,19 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     attributes?: Record<string, string | number | boolean>,
   ) => options.log?.emit({ severityText: severity, body, ...(attributes ? { attributes } : {}) });
 
+  /** A failure as log attributes: its class and code, never its text. */
+  const failureKind = (error: unknown): Record<string, string> => {
+    const { errorClass, errorCode } = computeFailureKind(error);
+    return { errorClass, ...(errorCode ? { errorCode } : {}) };
+  };
+
   async function coreModule(): Promise<CoreInternal | null> {
-    if (core !== undefined) return core;
+    // A missing optional peer can return. Only a successful load is final.
+    if (core) return core;
     try {
       core = await loadCore();
     } catch {
-      core = null;
+      core ??= null;
     }
     return core;
   }
@@ -314,7 +365,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     defaultKeyEnv: string | null;
   }> {
     const known = builtins.get(provider);
-    if (known) return known;
+    if (known?.package === "present") return known;
     const internal = await coreModule();
     let found: {
       package: "present" | "missing";
@@ -334,7 +385,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         /* missing package: provider_unavailable */
       }
     }
-    builtins.set(provider, found);
+    // Missing is a readiness observation, not a permanent cache entry.
+    // A concurrent load may already have discovered the default credential.
+    const current = builtins.get(provider);
+    if (current?.package === "present") return current;
+    if (internal) builtins.set(provider, found);
     return found;
   }
 
@@ -362,11 +417,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     );
   }
 
-  /** The providers the operator listed; `recover` loads each at boot, so readiness does not change after a turn. */
+  /** Only the providers the operator listed, even after a later successful load. */
   const providersOfInterest = () => Object.keys(options.keys).sort();
 
-  /** Why hosted compute refuses everything, or null. */
-  function disabledReason(): string | null {
+  /** Why this host can act on no job at all, or null. */
+  function hostUnusable(): string | null {
     if (!options.stateDir)
       return "hosted compute needs durable host state: the server database is ephemeral";
     if (!options.stateMasked) {
@@ -376,17 +431,37 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         : "the host compute state directory is not masked from workers";
     }
     if (core === null) return "@schlessera/brain is not installed on this host";
-    for (const provider of providersOfInterest()) {
-      for (const name of boundNames(provider)) {
-        if (leaked(name))
-          return `the compute credential variable ${name} would also reach worker processes (BRAIN_UI_SUBPROCESS_ENV_EXTRA or an agent credential); hosted compute is off until it is not forwarded`;
-      }
-    }
     return null;
   }
 
+  const leakReason = (name: string) =>
+    `the compute credential variable ${name} would also reach worker processes (BRAIN_UI_SUBPROCESS_ENV_EXTRA or an agent credential); hosted compute is off until it is not forwarded`;
+
+  /** Why hosted compute refuses every new admission, or null: any forwarded name is enough. */
+  function disabledReason(): string | null {
+    const unusable = hostUnusable();
+    if (unusable) return unusable;
+    for (const provider of providersOfInterest())
+      for (const name of boundNames(provider)) if (leaked(name)) return leakReason(name);
+    return null;
+  }
+
+  /**
+   * Why the host cannot act on a job it already admitted, or null. Only the
+   * job's own credential counts: another binding's forwarded name says nothing
+   * about this job, and holding it would leave its sandbox running unattended.
+   */
+  function jobUnusable(instance: InstanceConfig | null): string | null {
+    const unusable = hostUnusable();
+    if (unusable) return unusable;
+    const name = instance ? keyEnvOf(instance) : null;
+    return name && boundNames(instance!.provider!).has(name) && leaked(name)
+      ? leakReason(name)
+      : null;
+  }
+
   /** The variable an instance reads its credential from, or null. */
-  function keyEnvOf(instance: InstanceConfig): string | null {
+  function keyEnvOf(instance: InstanceBinding): string | null {
     if (instance.byValue || instance.provider === null) return null;
     return instance.apiKeyEnv ?? builtins.get(instance.provider)?.defaultKeyEnv ?? null;
   }
@@ -396,11 +471,22 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
    * variable, when it is bound for its provider, and nothing else, so a
    * call can never carry a key bound for another provider or instance.
    */
-  function credentialEnvFor(instance: InstanceConfig | undefined): NodeJS.ProcessEnv {
+  function credentialEnvFor(
+    instance: InstanceConfig | undefined,
+    onRead?: () => void,
+  ): NodeJS.ProcessEnv {
     const name = instance ? keyEnvOf(instance) : null;
     if (!instance || !name || !boundNames(instance.provider!).has(name)) return {};
-    const value = credential(name);
-    return value ? { [name]: value } : {};
+    // Resolve only when core needs the provider. Local settlement after
+    // abandonment must work even when the credential store is unavailable.
+    return {
+      get [name]() {
+        // A retry can discover a forwarded default after the initial check.
+        const value = jobUnusable(instance) ? undefined : credential(name);
+        if (value) onRead?.();
+        return value;
+      },
+    };
   }
 
   /** Every bound credential value, for redaction of anything a provider echoed. */
@@ -455,6 +541,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       );
     }
     const known = await builtin(instance.provider);
+    const disabled = disabledReason();
+    if (disabled)
+      return refusal("compute_disabled", `Hosted external compute is off: ${disabled}.`);
     if (known.package === "missing") return null; // core reports the missing package as provider_unavailable
     const keyEnv = keyEnvOf(instance);
     if (keyEnv && !boundNames(instance.provider).has(keyEnv)) {
@@ -466,18 +555,19 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return null;
   }
 
-  function recordInstances(config: HostedComputeConfig): void {
-    lastInstances = Object.entries(config.providers).map(([id, instance]) => {
+  function instanceReadiness(): ComputeReadiness["instances"] {
+    if (!lastInstances) return null;
+    return lastInstances.map((instance) => {
       const keyEnv = keyEnvOf(instance);
       const bound =
         instance.provider !== null && keyEnv !== null && boundNames(instance.provider).has(keyEnv);
       return {
-        id,
+        id: instance.id,
         provider: instance.provider,
         builtin: !instance.byValue && instance.provider !== null,
         credential: keyEnv,
         bound,
-        present: bound && Boolean(credential(keyEnv!)),
+        present: bound && credentialPresent(keyEnv!),
         refusal: instance.byValue ? "provider value" : !bound ? "credential not bound" : null,
       };
     });
@@ -498,7 +588,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             };
           for (const instance of Object.values(parsed.data.providers))
             if (instance.provider && !instance.byValue) await builtin(instance.provider);
-          recordInstances(parsed.data);
+          // Retain names only. A later successful load can supply a default
+          // for a configuration this turn has already read.
+          lastInstances = Object.entries(parsed.data.providers).map(
+            ([id, { provider, byValue, apiKeyEnv }]) => ({ id, provider, byValue, apiKeyEnv }),
+          );
           return { ok: true as const, config: parsed.data };
         },
         (error) => {
@@ -511,7 +605,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           }
           return {
             ok: false as const,
-            reason: `the brain's compute configuration could not be read: ${error instanceof Error ? error.message : String(error)}`,
+            reason: "the brain's compute configuration could not be read",
           };
         },
       );
@@ -525,11 +619,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     caller: ComputeCaller,
     providers: Record<string, InstanceConfig>,
     env: NodeJS.ProcessEnv,
+    budget: ComputeBudget = ledger,
     hosted?: {
       sourcePolicy: Pick<EffectiveGovernancePolicy, "providers">;
       approve: (plan: ComputePlan) => Promise<"approved" | "required" | "denied">;
       recheck: () => boolean;
-      budget: ComputeBudget;
     },
   ): Promise<ComputeOps | null> {
     const internal = await coreModule();
@@ -550,10 +644,56 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       hosted: {
         sourcePolicy: { providers: hosted?.sourcePolicy.providers ?? [] },
         approve: hosted ? (plan) => hosted.approve(plan) : () => "denied",
-        budget: hosted?.budget ?? ledger,
+        budget,
         ...(hosted ? { recheck: () => hosted.recheck() } : {}),
       },
     });
+  }
+
+  // The host state root is trusted. Job IDs can also come from damaged
+  // ledger rows, so never interpret one as a path.
+  function jobFile(jobId: string): string {
+    if (!options.stateDir || !/^[a-zA-Z0-9_-]+$/.test(jobId))
+      throw new ComputeSettlementError("visit", "AdmissionUnreadable");
+    return join(options.stateDir, "jobs", jobId, "job.json");
+  }
+
+  // Older peers return job_unknown even on a transient read failure.
+  // An inaccessible entry or a dangling link is not evidence of absence.
+  function hasJobFile(jobId: string): boolean {
+    try {
+      lstatSync(jobFile(jobId));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw new ComputeSettlementError("visit", { error });
+    }
+  }
+
+  function hostedRecord(jobId: string) {
+    const record = JSON.parse(readFileSync(jobFile(jobId), "utf8"));
+    if (
+      record?.schema !== 1 ||
+      record.id !== jobId ||
+      record.caller?.kind !== "hosted" ||
+      !(record.reservation?.usd === null || Number.isFinite(record.reservation?.usd))
+    )
+      throw new ComputeVerificationError("Cannot verify hosted compute record");
+    return record;
+  }
+
+  // An older core can settle through its two-argument callback or return
+  // a shell-settled view without invoking it. Check the durable record at
+  // both boundaries. Only a genuinely lost allocation can end as unknown.
+  function terminalRecord(jobId: string) {
+    const record = hostedRecord(jobId);
+    if (
+      !record.terminal ||
+      record.terminal.state !== record.state ||
+      hostedCleanup(record) !== "final"
+    )
+      throw new ComputeSettlementError("visit", "CleanupUnverified");
+    return record;
   }
 
   /**
@@ -561,17 +701,18 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
    * the turn's frozen admission, accounting is unavailable and nothing
    * starts. A warning the reservation crosses is recorded for the turn.
    */
-  const ledgerFor = (ctx?: ComputeTurnContext): ComputeBudget => ({
+  const ledgerFor = (ctx?: ComputeTurnContext, orphan = false): ComputeBudget => ({
     async reserve(jobId, usd, caller) {
       if (!options.budgets) throw new Error("this host has no budget ledger");
       if (caller.kind !== "hosted")
         throw new Error("only a hosted caller reserves against turn budgets");
-      const reserved = await options.budgets.compute.reserve(
-        jobId,
-        caller.turn,
-        caller.session,
-        usd,
-      );
+      let reserved;
+      try {
+        reserved = await options.budgets.compute.reserve(jobId, caller.turn, caller.session, usd);
+      } catch (error) {
+        // Core includes the reason in the refusal it returns to the caller.
+        throw new ComputeSettlementError("budget", { error });
+      }
       for (const item of reserved.warnings) {
         const unit = item.costUsd !== null && item.costUsd >= item.warnUsd ? "usd" : "tokens";
         try {
@@ -586,16 +727,48 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             } as never,
           });
         } catch (error) {
-          log("WARN", `compute budget warning not recorded: ${String(error)}`);
+          log("WARN", "compute budget warning not recorded", failureKind(error));
         }
       }
       return reserved.verdict;
     },
-    async settle(jobId, actualUsd) {
-      await options.budgets?.compute.settle(jobId, actualUsd);
+    async settle(jobId, actualUsd, reservedUsd) {
+      if (!options.budgets) throw new Error("this host has no budget ledger");
+      try {
+        // Older peers pass only two arguments and can price abandonment
+        // before returning the view to observe(). Under their owner lock,
+        // verify the terminal record before accepting any provider reading.
+        if (reservedUsd === undefined && actualUsd === null) {
+          // Unknown actual spend still has an original reservation, possibly
+          // itself null. The admission charge survives failed publication,
+          // including a failed first publish with no job file to read.
+          if (!ctx || hasJobFile(jobId)) terminalRecord(jobId);
+          const charge = db
+            .query<{ reserved_usd: number | null }, [string]>(
+              "SELECT reserved_usd FROM compute_budget_charges WHERE job_id = ?",
+            )
+            .get(jobId);
+          if (!charge) throw new ComputeVerificationError("Missing compute budget charge");
+          reservedUsd = charge.reserved_usd;
+        } else if (reservedUsd === undefined) {
+          const record = terminalRecord(jobId);
+          reservedUsd = record.reservation.usd;
+          if (record.terminal.state === "abandoned") actualUsd = null;
+        }
+        // Zero changes can mean a replay, a missing reservation or a suppressed write.
+        const orphanRunId = orphan ? COMPUTE_RUN_PREFIX + jobId : undefined;
+        if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd, orphanRunId))) {
+          computeHostWrites.requireSettledReservation(db, jobId, actualUsd, reservedUsd);
+        }
+      } catch (error) {
+        // Both current and older peers persist the thrown message in a
+        // receipt. Never pass through database, file or credential errors.
+        throw new ComputeSettlementError("budget", { error });
+      }
     },
   });
   const ledger = ledgerFor();
+  const orphanLedger = ledgerFor(undefined, true);
   // Job records commit on the writer; every read of them waits for the
   // records submitted before it.
   const writes = trackedCaller(procedureCaller(db, computeHostWrites, undefined, options.writer));
@@ -613,19 +786,36 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     turn: row.turn_id,
   });
 
+  /** The configuration a job was admitted under, or null when it cannot be read. */
+  function admittedInstance(row: JobRow): InstanceConfig | null {
+    try {
+      return InstanceSummary.parse(JSON.parse(row.instance_config));
+    } catch {
+      return null;
+    }
+  }
+
   /** The job's admitted instance, its credential only, and the caller: the turn's, or the job's own for the driver. */
   async function opsForJob(
     row: JobRow,
     caller: ComputeCaller = callerOf(row),
+    budget: ComputeBudget = ledger,
+    onCredentialRead?: () => void,
   ): Promise<ComputeOps | null> {
-    let instance: InstanceConfig;
-    try {
-      instance = InstanceSummary.parse(JSON.parse(row.instance_config));
-    } catch {
-      return null;
-    }
+    const instance = admittedInstance(row);
+    if (!instance) return null;
     if (instance.provider) await builtin(instance.provider);
-    return opsFor(caller, { [row.instance]: instance }, credentialEnvFor(instance));
+    const ops = await opsFor(
+      caller,
+      { [row.instance]: instance },
+      credentialEnvFor(instance, onCredentialRead),
+      budget,
+    );
+    // Peers predating hosted abandonment may otherwise issue a usage read
+    // and save over damaged evidence before the host sees the callback.
+    if (ops && !ops.abandonHosted && hostedCleanup(hostedRecord(row.job_id)) === "invalid")
+      throw new ComputeSettlementError("visit", "CleanupUnverified");
+    return ops;
   }
 
   // ---------------------------------------------------------------- Activity
@@ -634,63 +824,175 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     try {
       const result = write();
       if (result && typeof (result as Promise<unknown>).then === "function") {
-        (result as Promise<unknown>).then(
-          () => options.activity?.stream.pump(),
-          (error) => log("WARN", `compute activity ${what} failed: ${String(error)}`),
-        );
+        void Promise.resolve(result)
+          .then(() => options.activity?.stream.pump())
+          .catch((error) => log("WARN", `compute activity ${what} failed`, failureKind(error)));
       } else options.activity?.stream.pump();
     } catch (error) {
-      log("WARN", `compute activity ${what} failed: ${String(error)}`);
+      log("WARN", `compute activity ${what} failed`, failureKind(error));
     }
   };
 
-  function startRun(row: JobRow, attrs: Record<string, unknown>): void {
-    const store = options.activity?.store;
-    if (!store) return;
-    activityWrite("start", () =>
-      store.startSpan({
-        spanId: row.run_id,
-        runId: row.run_id,
-        name: SPAN_NAME,
-        kind: "tool",
-        origin: "compute",
-        sessionId: row.session_id,
-        jobName: row.instance,
-        principalId: row.principal_id,
-        startedAt: row.created_at,
-        attrs: {
-          "brain.compute.job": row.job_id,
-          "brain.compute.turn": row.turn_id,
-          ...(row.tool_use_id ? { "brain.compute.tool_use": row.tool_use_id } : {}),
-          ...attrs,
-        },
-      }),
-    );
+  function rootSpan(row: JobRow, attrs: Record<string, unknown>): StartSpanInput {
+    return {
+      spanId: row.run_id,
+      runId: row.run_id,
+      name: computeHostWrites.COMPUTE_SPAN_NAME,
+      kind: "tool",
+      origin: "compute",
+      sessionId: row.session_id,
+      jobName: row.instance,
+      principalId: row.principal_id,
+      startedAt: row.created_at,
+      attrs: {
+        "brain.compute.job": row.job_id,
+        "brain.compute.turn": row.turn_id,
+        ...(row.tool_use_id ? { "brain.compute.tool_use": row.tool_use_id } : {}),
+        ...attrs,
+      },
+    };
   }
 
-  /** Mark the host's row settled once; false when another path already did. */
-  async function settleRow(row: JobRow): Promise<boolean> {
-    const at = now();
-    const changed = await writes.call("settled", row.job_id, at);
-    row.settled_at = at;
-    return changed;
+  function startRun(row: JobRow, attrs: Record<string, unknown>): void {
+    const store = options.activity?.store;
+    if (store) activityWrite("start", () => store.startSpan(rootSpan(row, attrs)));
+  }
+
+  /**
+   * A stale writer can lose its span to the Activity sweep before recovery.
+   * Keep that write-once interruption and its rollup. With retained detail,
+   * record the job's later result separately in the host settlement transaction.
+   */
+  async function finishActivity(
+    store: ActivityRuntime["store"],
+    row: JobRow,
+    end: EndSpanInput,
+  ): Promise<boolean> {
+    const id = row.run_id;
+    if (id !== COMPUTE_RUN_PREFIX + row.job_id)
+      throw new ComputeVerificationError("Inconsistent compute run identity");
+    let { span, rollup } = computeHostWrites.readComputeActivity(store, row, end, "resume");
+
+    // A failed start must not turn a no-op finish into success. Never
+    // recreate pruned detail when the durable rollup already exists.
+    if (!span && !rollup) {
+      await store.startSpan(rootSpan(row, {}));
+      ({ span, rollup } = computeHostWrites.readComputeActivity(store, row, end, "resume"));
+    }
+    if (span && span.outcome === null) {
+      const batch = getActivityBatchOps(store);
+      if (batch) {
+        await batch.finishRun(id, id, end, {
+          outcome: end.outcome,
+          reason: end.reason ?? "compute job ended",
+        });
+      } else {
+        await store.endSpan(id, end);
+        await store.rollupRun(id);
+      }
+    } else if (span && !rollup) {
+      // The end may have committed before a failed standalone rollup.
+      await store.rollupRun(id);
+    }
+
+    const finished = computeHostWrites.readComputeActivity(store, row, end, "finished");
+    return finished.span?.outcome === "interrupted";
+  }
+
+  /**
+   * The open host row is the durable retry signal. Leave it open until the
+   * terminal span and rollup commit, including on the missing-job path. A
+   * crash after Activity commits can safely repeat the idempotent finish.
+   */
+  async function finishRun(
+    row: JobRow,
+    end: EndSpanInput,
+    reservedUsd: number | null,
+    job?: { state: string; cleanup: { state: string } },
+    bound = true,
+  ): Promise<ComputeSettlementError | undefined> {
+    const activity = options.activity;
+    let interrupted = false;
+    try {
+      if (activity) interrupted = await finishActivity(activity.store, row, end);
+    } catch (error) {
+      return new ComputeSettlementError("activity", { error });
+    }
+    const actualUsd = end.usage?.costUsd ?? null;
+    const result = activity
+      ? {
+          end,
+          interrupted,
+          state: job?.state ?? null,
+          cleanup: job?.cleanup.state ?? null,
+        }
+      : undefined;
+    try {
+      row.settled_at = bound
+        ? await writes.call("settled", row, now(), actualUsd, reservedUsd, result)
+        : await writes.call(
+            "settledUnbound",
+            row.job_id,
+            row,
+            now(),
+            actualUsd,
+            reservedUsd,
+            result,
+          );
+    } catch (error) {
+      return new ComputeSettlementError("host", { error });
+    }
+    try {
+      activity?.stream.pump();
+    } catch (error) {
+      log("WARN", "compute Activity notification failed", failureKind(error));
+    }
   }
 
   /**
    * Record what a visit saw: a new state as one event, uncertainty as a
    * stuck flag, settlement as the run's end. A job is settled only once core
    * reports it settled, its reservation included, and the host ledger has
-   * committed the settlement; a ledger write that fails leaves the job open
+   * committed the settlement. A failed ledger or Activity write leaves it open
    * and tracked, so the next visit retries it. A settled row is never
    * rewritten.
    */
-  async function observe(row: JobRow, job: ComputeJobOutput): Promise<void> {
+  async function observe(
+    row: JobRow,
+    job: ComputeJobOutput,
+    bound = true,
+  ): Promise<ComputeSettlementError | undefined> {
+    // Older shell reconcilers can publish a provider reading even after
+    // abandonment. Normalize the host view, including subsequent tool reads,
+    // before either the ledger or Activity sees it. Leave the CLI record alone.
+    if (job.terminal?.state === "abandoned")
+      job.cost = {
+        estimate: job.cost.estimate,
+        actual: { usd: null, coverage: "unknown", source: "none" },
+      };
     if (row.settled_at !== null) return;
+    // A shell may have settled the core record without a host ledger.
+    // Every early return, including a failed observation, is still pending
+    // for the turn until the host stamp commits.
+    const coreSettled = job.settled;
+    job.settled = false;
     const store = options.activity?.store;
     const key = `${job.state}/${job.cleanup.state}`;
+    const changed = row.observed !== key;
+    if (changed) {
+      try {
+        // Without a hosted row there is no observation to keep. The marker
+        // holds the retry open once the ledger has settled.
+        if (bound) await writes.call("observed", row.job_id, key);
+        else await writes.call("unfinished", row.job_id);
+        row.observed = key;
+      } catch (error) {
+        return new ComputeSettlementError("observation", { error });
+      }
+    }
     if (store) {
       activityWrite("heartbeat", () => store.heartbeat(row.run_id, now()));
-      if (row.observed !== key) {
+      if (changed) {
         activityWrite("event", () =>
           store.appendEvent(
             row.run_id,
@@ -700,7 +1002,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
               cleanup: job.cleanup.state,
               ...(job.exit ? { exit: job.exit } : {}),
               ...(job.uncertain ? { uncertain: job.uncertain } : {}),
-              ...(job.blocked ? { blocked: job.blocked } : {}),
+              // A package loader's exception can include credential values.
+              ...(job.blocked ? { blocked: settlementMessage("visit") } : {}),
             },
             now(),
           ),
@@ -718,11 +1021,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         }
       }
     }
-    if (row.observed !== key) {
-      await writes.call("observed", row.job_id, key);
-      row.observed = key;
+    if (!coreSettled || !job.terminal) return;
+    try {
+      const record = terminalRecord(row.job_id);
+      if (record.state !== job.state || record.cleanup.state !== job.cleanup.state)
+        return new ComputeSettlementError("visit", "CleanupUnverified");
+    } catch (error) {
+      return new ComputeSettlementError("visit", { error });
     }
-    if (!job.settled || !job.terminal) return;
     // Core settled the reservation through the ledger it was given. A process
     // without this host's ledger (a shell reconcile over a shared pool) settles
     // the job without it, so the host settles here too; the ledger keeps the
@@ -731,21 +1037,18 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       await ledger.settle(
         row.job_id,
         job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
+        job.cost.estimate.usd,
       );
     } catch (error) {
-      log(
-        "WARN",
-        `compute ledger settle failed for ${row.job_id}; retried on the next visit: ${String(error)}`,
-      );
-      return;
+      return new ComputeSettlementError("budget", { error });
     }
-    if (!(await settleRow(row)) || !store) return;
     const complete = job.cost.actual.coverage === "complete" && job.cost.actual.usd !== null;
-    activityWrite("end", () =>
-      store.endSpan(row.run_id, {
+    const failure = await finishRun(
+      row,
+      {
         outcome: spanOutcome(job),
         endedAt: now(),
-        reason: `${job.terminal!.state}: ${job.terminal!.reason}; cleanup ${job.cleanup.state}`,
+        reason: `${job.terminal.state}: ${job.terminal.reason}; cleanup ${job.cleanup.state}`,
         attrs: {
           "brain.compute.cleanup": job.cleanup.state,
           "brain.compute.stuck": false,
@@ -755,38 +1058,294 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             : {}),
         },
         ...(complete ? { usage: { costUsd: job.cost.actual.usd! } } : {}),
-      }),
+      },
+      job.cost.estimate.usd,
+      job,
+      bound,
     );
-    activityWrite("rollup", () => store.rollupRun(row.run_id));
+    job.settled = row.settled_at !== null;
+    return failure;
   }
 
   /**
-   * Stop following a job the host can no longer read: its reservation settles
-   * as unknown (it keeps counting at its reserved amount, never zero) before
-   * the run ends. False when the ledger write failed; the next visit retries.
+   * The finished view of a job whose admission is lost or unreadable, or null
+   * while anything about it is still open. The record must say core settled
+   * it with a verified release: then nothing is left to call, choose or
+   * accept, and the host only copies the result (#3347).
    */
-  async function abandonRun(row: JobRow, reason: string): Promise<boolean> {
-    try {
-      await ledger.settle(row.job_id, null);
-    } catch (error) {
-      log(
-        "WARN",
-        `compute ledger settle failed for abandoned ${row.job_id}; retried on the next visit: ${String(error)}`,
-      );
-      return false;
-    }
+  function finishedJob(
+    jobId: string,
+  ): { record: ReturnType<typeof hostedRecord>; job: ComputeJobOutput } | null {
+    const record = hostedRecord(jobId);
+    if (
+      !record.terminal ||
+      record.terminal.state !== record.state ||
+      hostedCleanup(record) !== "final" ||
+      record.reservation.settled !== true ||
+      record.reservation.settlementPending ||
+      record.uncertain !== null
+    )
+      return null;
+    const { cleanup } = record;
+    return {
+      record,
+      job: {
+        ...record,
+        cleanup: {
+          state: cleanup.state,
+          retainedUntil:
+            cleanup.retainedUntil === null ? null : new Date(cleanup.retainedUntil).toISOString(),
+          lastError: cleanup.lastError,
+        },
+        cost: structuredClone(record.cost),
+        blocked: null,
+        settled: true,
+      },
+    };
+  }
+
+  /** The admission charge, which outlives the reservation, the binding and the record. */
+  const chargeOf = (jobId: string) =>
+    db
+      .query<
+        {
+          turn_id: string;
+          session_id: string | null;
+          reserved_usd: number | null;
+          settled_at: number | null;
+          actual_usd: number | null;
+        },
+        [string]
+      >(
+        "SELECT turn_id, session_id, reserved_usd, settled_at, actual_usd FROM compute_budget_charges WHERE job_id = ?",
+      )
+      .get(jobId);
+
+  /** Core's refusal of an owner decision, as the route answers it. */
+  function refused(code: string): "record_unusable" | "conflict" | "unavailable" {
+    // The host knows this job. Its record is damaged or names another one.
+    if (code === "job_unknown") return "record_unusable";
+    return code === "policy_denied" || code === "concurrency_exhausted"
+      ? "conflict"
+      : "unavailable";
+  }
+
+  /**
+   * A stand-in for a missing hosted row, enough to finish the job's own
+   * Activity run and nothing else. It is never stored and never used for a
+   * provider call. A retained run keeps its own start and tool call.
+   */
+  function unboundRow(
+    jobId: string,
+    known: Pick<JobRow, "principal_id" | "session_id" | "turn_id" | "instance" | "created_at">,
+  ): JobRow {
+    const run_id = COMPUTE_RUN_PREFIX + jobId;
     const store = options.activity?.store;
-    if (!(await settleRow(row)) || !store) return true;
-    activityWrite("end", () =>
-      store.endSpan(row.run_id, { outcome: "error", endedAt: now(), reason }),
+    const span = store?.getSpan(run_id);
+    const toolUse = span?.attrs["brain.compute.tool_use"];
+    return {
+      ...known,
+      job_id: jobId,
+      run_id,
+      tool_use_id: typeof toolUse === "string" ? toolUse : null,
+      instance_config: "null",
+      created_at: span?.startedAt ?? store?.runRollup?.(run_id)?.startedAt ?? known.created_at,
+      settled_at: null,
+      observed: null,
+    };
+  }
+
+  /** Whether the admission charge names this record's own turn, conversation and amount. */
+  function chargedFor(jobId: string, record: ReturnType<typeof hostedRecord>): boolean {
+    const charge = chargeOf(jobId);
+    return (
+      charge !== null &&
+      charge.turn_id === record.caller.turn &&
+      charge.session_id === record.caller.session &&
+      charge.reserved_usd === record.reservation.usd
     );
-    activityWrite("rollup", () => store.rollupRun(row.run_id));
-    return true;
+  }
+
+  /** Finish a job whose hosted row is lost, once its own record proves it over. */
+  async function finishUnbound(jobId: string): Promise<boolean> {
+    let finished;
+    try {
+      finished = finishedJob(jobId);
+    } catch (error) {
+      throw new ComputeSettlementError("visit", { error });
+    }
+    if (!finished) return false;
+    const { record, job } = finished;
+    if (!chargedFor(jobId, record)) throw new ComputeSettlementError("visit", "AdmissionMissing");
+    const row = unboundRow(jobId, {
+      principal_id: record.caller.principal,
+      session_id: record.caller.session,
+      turn_id: record.caller.turn,
+      instance: record.instance,
+      created_at: record.createdAt,
+    });
+    const failed = await observe(row, job, false);
+    if (failed) throw failed;
+    return row.settled_at !== null;
+  }
+
+  /**
+   * Settle a job whose record is permanently lost, after the owner accepted
+   * that. No provider is called and no release is claimed: cleanup stays
+   * unknown and the admitted amount keeps counting. A result that Activity
+   * or the ledger committed before the loss stands.
+   */
+  async function settleLost(jobId: string, row: JobRow | null): Promise<{ cleanup: string }> {
+    const charge = chargeOf(jobId);
+    if (!charge) throw new ComputeSettlementError("budget", "AdmissionMissing");
+    const actual = charge.settled_at === null ? null : charge.actual_usd;
+    if (!row) {
+      try {
+        await writes.call("unfinished", jobId);
+      } catch (error) {
+        throw new ComputeSettlementError("observation", { error });
+      }
+    }
+    await ledger.settle(jobId, actual, charge.reserved_usd);
+    const store = options.activity?.store;
+    const runId = COMPUTE_RUN_PREFIX + jobId;
+    const span = store?.getSpan(runId) ?? null;
+    const rollup = store?.runRollup?.(runId) ?? null;
+    const evidence = span ?? rollup;
+    let subject = row;
+    if (!subject && evidence) {
+      // Only the run's own identity is left. The charge must agree with it.
+      if (
+        evidence.sessionId !== charge.session_id ||
+        (span && span.attrs["brain.compute.turn"] !== charge.turn_id)
+      )
+        throw new ComputeSettlementError("activity", "AdmissionMissing");
+      subject = unboundRow(jobId, {
+        principal_id: evidence.principalId!,
+        session_id: evidence.sessionId!,
+        turn_id: charge.turn_id,
+        instance: evidence.jobName!,
+        created_at: evidence.startedAt,
+      });
+    }
+    if (!subject) {
+      try {
+        await writes.call("settledUnbound", jobId, null, now(), actual, charge.reserved_usd);
+      } catch (error) {
+        throw new ComputeSettlementError("host", { error });
+      }
+      return { cleanup: "unknown" };
+    }
+    const usage = actual === null ? {} : { usage: { costUsd: actual } };
+    const closed = evidence?.outcome && evidence.outcome !== "interrupted" ? evidence : null;
+    const recorded = span?.attrs["brain.compute.cleanup"];
+    const cleanup = closed && typeof recorded === "string" ? recorded : "unknown";
+    const reason = closed
+      ? ((span ? span.outcomeReason : rollup!.failureReason) ?? undefined)
+      : "abandoned: the owner accepted that the job record is permanently lost; cleanup unknown";
+    const end: EndSpanInput = {
+      outcome: closed ? closed.outcome! : "error",
+      endedAt: closed?.endedAt ?? now(),
+      ...(reason === undefined ? {} : { reason }),
+      attrs: closed
+        ? (span?.attrs ?? {})
+        : {
+            "brain.compute.cleanup": "unknown",
+            "brain.compute.stuck": false,
+            "brain.compute.cost_coverage": actual === null ? "unknown" : "complete",
+          },
+      ...usage,
+    };
+    const failed = await finishRun(
+      subject,
+      end,
+      charge.reserved_usd,
+      { state: "abandoned", cleanup: { state: cleanup } },
+      row !== null,
+    );
+    if (failed) throw failed;
+    return { cleanup };
+  }
+
+  /**
+   * A lost admission for an unchanged job with no uncertainty ends the
+   * run at unknown cost. The last observation alone can predate a release,
+   * cancellation or settlement. Require the current job to corroborate it
+   * before taking this fallback, even when the observation write failed.
+   */
+  async function abandonRun(row: JobRow): Promise<ComputeSettlementError | undefined> {
+    let reservedUsd: number | null;
+    try {
+      const job = hostedRecord(row.job_id);
+      if (
+        job.caller.principal !== row.principal_id ||
+        job.caller.session !== row.session_id ||
+        job.caller.turn !== row.turn_id ||
+        job.instance !== row.instance ||
+        // A damaged configuration cannot stand in for the owner's decision,
+        // even when an uncertain allocation returned no sandbox reference.
+        job.state === "uncertain" ||
+        job.uncertain !== null ||
+        job.cancelRequested !== false ||
+        job.outcome !== null ||
+        job.terminal !== null ||
+        job.reservation.settled !== false ||
+        job.reservation.settlementPending ||
+        job.state === "releasing" ||
+        hostedCleanup(job) === "invalid" ||
+        job.cleanup.state === "release_failed" ||
+        row.observed !== `${job.state}/${job.cleanup.state}`
+      )
+        return new ComputeSettlementError("visit", "AdmissionUnreadable");
+      reservedUsd = job.reservation.usd;
+    } catch (error) {
+      return new ComputeSettlementError("visit", { error });
+    }
+    try {
+      await ledger.settle(row.job_id, null, reservedUsd);
+    } catch (error) {
+      return new ComputeSettlementError("budget", { error });
+    }
+    return finishRun(
+      row,
+      {
+        outcome: "error",
+        endedAt: now(),
+        reason:
+          "the job's admission record cannot be read; reconcile it with brain compute reconcile",
+        attrs: { "brain.compute.stuck": false, "brain.compute.cost_coverage": "unknown" },
+      },
+      reservedUsd,
+    );
+  }
+
+  /** A damaged admission: copy a proven result, or end an unchanged unfinished job. */
+  async function finishUnreadable(row: JobRow): Promise<ComputeSettlementError | undefined> {
+    try {
+      const finished = finishedJob(row.job_id);
+      if (finished) {
+        const { caller, instance } = finished.record;
+        if (
+          caller.principal !== row.principal_id ||
+          caller.session !== row.session_id ||
+          caller.turn !== row.turn_id ||
+          instance !== row.instance
+        )
+          return new ComputeSettlementError("visit", "AdmissionUnreadable");
+        return await observe(row, finished.job);
+      }
+    } catch (error) {
+      return new ComputeSettlementError("visit", { error });
+    }
+    return abandonRun(row);
   }
 
   // ------------------------------------------------------------------ driver
 
-  const tracked = new Map<string, { failures: number; retryAt?: number }>();
+  const tracked = new Map<
+    string,
+    { failures: number; retryAt?: number; reported?: boolean; orphan?: boolean }
+  >();
   const initialDelay = options.driver?.initialDelayMs ?? 2_000;
   const maxDelay = options.driver?.maxDelayMs ?? 15_000;
   const perPass = options.driver?.visitsPerPass ?? 16;
@@ -804,27 +1363,213 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     (timer as { unref?: () => void }).unref?.();
   };
 
-  async function visit(jobId: string): Promise<"keep" | "drop"> {
+  /**
+   * Whether this visit reached the job, so its earlier failure is over. Core
+   * reads the credential only under the job's lock, so an unread one means
+   * another process held it. A poll the provider refused still returns a
+   * running view, and so does a failed search for a lost allocation. Only
+   * the receipts tell those from an answer.
+   */
+  function reached(jobId: string, job: ComputeJobOutput, credentialRead: boolean): boolean {
+    if (!credentialRead) return false;
+    const record = hostedRecord(jobId);
+    const last = record.receipts?.at(-1);
+    if (record.state !== job.state) return false;
+    if (job.state === "running") return last?.step === "poll" && last.outcome === "running";
+    return (
+      job.state === "uncertain" &&
+      (last?.step !== "find" || last.outcome === "ok" || last.outcome === "not_found")
+    );
+  }
+
+  /**
+   * One visit. "hold" is neither progress nor a failure: nothing was learned,
+   * so the entry keeps its failures and its cadence.
+   */
+  async function visit(jobId: string, orphan = false): Promise<"keep" | "drop" | "hold"> {
     const row = await jobRow(jobId);
-    if (!row || row.settled_at !== null) return "drop";
-    const ops = await opsForJob(row);
-    if (!ops)
-      return (await abandonRun(
-        row,
-        "the job's admission record cannot be read; reconcile it with brain compute reconcile",
-      ))
-        ? "drop"
-        : "keep";
-    const result = await ops.status({ job: jobId });
-    if (!result.ok) {
-      if (result.error.code === "job_unknown")
-        return (await abandonRun(row, "the job record is gone from the compute state directory"))
-          ? "drop"
-          : "keep";
-      return "keep";
+    if (row?.settled_at != null) return "drop";
+    if (
+      computeHostWrites.hasAcceptedLoss(db, jobId) &&
+      computeHostWrites.hasPendingSettlement(db, jobId)
+    ) {
+      if (!hasJobFile(jobId)) {
+        await settleLost(jobId, row);
+        return "drop";
+      }
+      // The record is back, so it decides again. A later loss is a new one.
+      try {
+        await writes.call("withdrawLoss", jobId);
+      } catch (error) {
+        throw new ComputeSettlementError("observation", { error });
+      }
     }
-    await observe(row, result.job);
-    return row.settled_at !== null ? "drop" : "keep";
+    if (!row) {
+      const pending = db
+        .query<{ orphan: number; reserved_usd: number | null }, [string]>(
+          "SELECT orphan, reserved_usd FROM compute_pending_settlements WHERE job_id = ?",
+        )
+        .get(jobId);
+      if (!pending) return "drop";
+      // Only a boot-discovered reservation with no evidence of a published
+      // job can settle locally. A missing binding cannot authorize a provider
+      // call or prove cleanup. Recheck for a repaired admission on each visit.
+      const runId = COMPUTE_RUN_PREFIX + jobId;
+      const published = hasJobFile(jobId);
+      // A record that proves the job over needs neither.
+      if (published && (await finishUnbound(jobId))) return "drop";
+      if (
+        !orphan ||
+        !pending.orphan ||
+        published ||
+        computeHostWrites.hasComputeActivity(db, runId)
+      )
+        throw new ComputeSettlementError(
+          "visit",
+          published ? "AdmissionMissing" : "JobRecordMissing",
+        );
+      await orphanLedger.settle(jobId, null, pending.reserved_usd);
+      return "drop";
+    }
+    // No evidence about the admission or cleanup is available while core
+    // cannot load. Keep the reservation and retry the same job.
+    if (!(await coreModule())) throw new ComputeSettlementError("visit", "CoreUnavailable");
+    // Core records a failed budget attempt in its private receipts and still
+    // returns a job view. Observe this visit's ledger directly: cleanup and
+    // partial usage can also legitimately leave a terminal job unsettled.
+    let failed: ComputeSettlementError | undefined;
+    let committed = false;
+    let credentialRead = false;
+    let live: ComputeJobOutput | undefined;
+    const ops = await opsForJob(
+      row,
+      undefined,
+      {
+        ...ledger,
+        async settle(...args) {
+          try {
+            await ledger.settle(...args);
+            committed = true;
+          } catch (error) {
+            failed = new ComputeSettlementError("budget", { error });
+            throw error;
+          }
+        },
+      },
+      () => {
+        credentialRead = true;
+      },
+    );
+    if (!ops) {
+      failed = await finishUnreadable(row);
+    } else {
+      const result = await ops.status({ job: jobId }).catch((error: unknown) => {
+        // The job store publishes core's outcome after the ledger has committed.
+        // Never expose a filesystem error or confuse this with a rejected charge.
+        if (committed) throw new ComputeSettlementError("publication", { error });
+        if (failed) throw failed;
+        throw error;
+      });
+      if (result.ok) {
+        const observed = await observe(row, result.job);
+        failed ??= observed;
+        // A readable record can still report a failed visit. A running
+        // command, an owner decision or a partial usage read can wait
+        // normally when neither the target nor cleanup has failed.
+        if (row.settled_at === null) {
+          if (result.job.cleanup.state === "release_failed")
+            failed ??= new ComputeSettlementError("visit", "ReleaseFailed");
+          else if (result.job.blocked != null)
+            failed ??= new ComputeSettlementError("visit", "ProviderBlocked");
+        }
+        // An ended or releasing job still owes its settlement, which alone
+        // clears its cause.
+        if (!result.job.terminal && result.job.state !== "releasing") live = result.job;
+      } else {
+        // A refusal (including a temporarily missing file) gives no
+        // evidence of progress or cleanup. Keep the existing obligation.
+        throw new ComputeSettlementError(
+          "visit",
+          hasJobFile(jobId) ? "JobRefused" : "JobRecordMissing",
+        );
+      }
+    }
+    if (failed) throw failed;
+    if (row.settled_at !== null) return "drop";
+    if (!live) return "keep";
+    if (!reached(jobId, live, credentialRead)) return "hold";
+    return (await recover(row, live)) ? "keep" : "hold";
+  }
+
+  /** Clear an outage, or an uncertainty the job came back from, that this visit proved over. */
+  async function recover(row: JobRow, job: ComputeJobOutput): Promise<boolean> {
+    const span = options.activity?.store.getSpan(row.run_id);
+    const stuck =
+      job.state === "running" &&
+      span?.outcome === null &&
+      span.attrs["brain.compute.stuck"] === true;
+    if (!stuck && !computeHostWrites.hasOpenFailure(db, row.job_id)) return true;
+    let recovered: boolean;
+    try {
+      recovered = await writes.call(
+        "recovered",
+        row.job_id,
+        row.run_id,
+        `${job.state}/${job.cleanup.state}`,
+        job.state === "uncertain" ? (job.uncertain?.reason ?? "unknown") : null,
+        now(),
+      );
+    } catch (error) {
+      throw new ComputeSettlementError("observation", { error });
+    }
+    if (recovered) activityWrite("recovery", () => undefined);
+    return recovered;
+  }
+
+  async function reportSettlementFailure(id: string, failure: ComputeSettlementError) {
+    const { site, message, errorClass, errorCode } = failure;
+    const cause = { jobId: id, at: now(), site, errorClass, errorCode, message };
+    // A log attribute is never null. An absent code says the same.
+    const logged = {
+      jobId: id,
+      at: cause.at,
+      site,
+      message,
+      retrying: true,
+      ...failureKind(failure),
+    };
+    try {
+      if (!(await writes.call("recordFailure", id, site, cause.at, errorClass, errorCode)))
+        return true;
+    } catch (error) {
+      const unsaved = computeFailureKind(error);
+      log("WARN", "Could not record compute settlement failure", {
+        ...logged,
+        recordErrorClass: unsaved.errorClass,
+        ...(unsaved.errorCode ? { recordErrorCode: unsaved.errorCode } : {}),
+      });
+      return false;
+    }
+    log("WARN", "Hosted compute settlement entered slow reconciliation", logged);
+    const store = options.activity?.store;
+    if (store) {
+      const runId = COMPUTE_RUN_PREFIX + id;
+      // A completed span is immutable. The event also reaches closed runs
+      // while detail is retained. Owner status survives pruning or a failed start.
+      activityWrite("settlement failure", () =>
+        store.appendEvent(runId, "compute_settlement_failed", cause, cause.at),
+      );
+      activityWrite("stuck", () =>
+        store.patchSpan(runId, {
+          attrs: {
+            "brain.compute.stuck": true,
+            "brain.compute.uncertain": cause.message,
+            "brain.compute.reconcile_failed_at": cause.at,
+          },
+        }),
+      );
+    }
+    return true;
   }
 
   async function pass(): Promise<void> {
@@ -844,34 +1589,31 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         if (!entry) continue;
         tracked.delete(id);
         try {
-          if ((await visit(id)) === "keep") tracked.set(id, { failures: 0 });
+          const result = await visit(id, entry.orphan);
+          if (result === "keep") tracked.set(id, { failures: 0 });
+          else if (result === "hold")
+            tracked.set(id, {
+              ...entry,
+              ...(entry.failures >= maxFailures ? { retryAt: now() + maxDelay } : {}),
+            });
         } catch (error) {
           const failures = Math.min(entry.failures + 1, maxFailures);
-          tracked.set(id, {
+          const retry = {
             failures,
+            orphan: entry.orphan,
+            reported: entry.reported ?? false,
             ...(failures >= maxFailures ? { retryAt: now() + maxDelay } : {}),
-          });
-          if (entry.failures < maxFailures && failures >= maxFailures) {
-            // Keep the reservation and retry owner until positive settlement.
-            const cause =
-              error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-            log(
-              "WARN",
-              `hosted compute ${id} entered slow reconciliation after ${maxFailures} failed visits`,
-              { error: cause, retrying: true },
+          };
+          tracked.set(id, retry);
+          if (failures >= maxFailures && !retry.reported) {
+            // Unexpected exceptions can contain credentials. Report only
+            // the failed operation and the kind of failure.
+            retry.reported = await reportSettlementFailure(
+              id,
+              error instanceof ComputeSettlementError
+                ? error
+                : new ComputeSettlementError("visit", { error }),
             );
-            const row = await jobRow(id),
-              store = options.activity?.store;
-            if (row && row.settled_at === null && store)
-              activityWrite("stuck", () =>
-                store.patchSpan(row.run_id, {
-                  attrs: {
-                    "brain.compute.stuck": true,
-                    "brain.compute.uncertain": `Visits failed: ${cause}; reconciliation continues with its reservation held`,
-                    "brain.compute.reconcile_failed_at": now(),
-                  },
-                }),
-              );
           }
         }
       }
@@ -883,9 +1625,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     }
   }
 
-  function track(jobId: string): void {
+  function track(jobId: string, orphan = false): void {
     if (closed || tracked.has(jobId)) return;
-    tracked.set(jobId, { failures: 0 });
+    tracked.set(jobId, { failures: 0, orphan });
     delay = initialDelay;
     if (timer) {
       clearTimeout(timer);
@@ -916,7 +1658,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           if (result.ok) await observe(row, result.job);
           if (!result.ok || row.settled_at === null) track(row.job_id);
         } catch (error) {
-          log("WARN", `hosted compute could not cancel ${row.job_id}: ${String(error)}`);
+          log("WARN", `hosted compute could not cancel ${row.job_id}`, failureKind(error));
           track(row.job_id);
         }
       }),
@@ -1026,18 +1768,19 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       if (ctx.autonomous)
         return refusal("policy_denied", "External compute is not available to autonomous turns.");
       await coreModule();
-      const disabled = disabledReason();
+      const jobCall =
+        call.tool === "brain_compute_status" ||
+        call.tool === "brain_compute_cancel" ||
+        call.tool === "brain_compute_collect";
+      // A forwarded name stops new work. A job tool answers for its own job below.
+      const disabled = jobCall ? hostUnusable() : disabledReason();
       if (disabled)
         return refusal("compute_disabled", `Hosted external compute is off: ${disabled}.`);
       const who = caller();
       if ("ok" in who) return who;
       const toolName = ctx.toolName(call.tool);
 
-      if (
-        call.tool === "brain_compute_status" ||
-        call.tool === "brain_compute_cancel" ||
-        call.tool === "brain_compute_collect"
-      ) {
+      if (jobCall) {
         // Only this conversation's own jobs, by the host's record; core checks
         // the session again. A later turn of the conversation may follow them
         // whichever principal the host authorized for it (R7): a re-login is
@@ -1069,10 +1812,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             { owner: row.principal_id, principal: who.principal, turn: who.turn },
           );
         }
-        const ops = await opsForJob(row, who);
-        if (!ops)
-          return refusal("provider_unavailable", "The job's admission record cannot be read.");
         try {
+          const ops = await opsForJob(row, who);
+          if (!ops)
+            return refusal("provider_unavailable", "The job's admission record cannot be read.");
+          // Checked once the provider has loaded: it can name the job's default variable.
+          const unusable = jobUnusable(admittedInstance(row));
+          if (unusable)
+            return refusal("compute_disabled", `Hosted external compute is off: ${unusable}.`);
           const result =
             call.tool === "brain_compute_status"
               ? await ops.status(jobInput)
@@ -1094,15 +1841,22 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             });
           }
           return redact(result);
-        } catch (error) {
-          log("WARN", `hosted compute ${call.tool} failed: ${String(error)}`);
+        } catch {
+          log("WARN", `hosted compute ${call.tool} failed`);
           return refusal(
             "provider_unavailable",
-            "The compute service failed; the job's record is unchanged. Try status again later.",
+            "The compute service could not confirm the job's state. Try status again later.",
           );
         }
       }
 
+      // Runtime input from a backend must never select an operator operation.
+      if (
+        call.tool !== "brain_compute_health" &&
+        call.tool !== "brain_compute_plan" &&
+        call.tool !== "brain_compute_run"
+      )
+        return refusal("policy_denied", "Unknown compute tool.");
       const read = await turnConfig(ctx);
       if (!read.ok)
         return refusal(
@@ -1183,6 +1937,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           return refusal("source_refused", error.message);
         throw error;
       }
+      // Another call can discover a forwarded default while the card is open.
+      let late: string | null = null;
+      const recheck = () => !stopped() && (late = disabledReason()) === null;
       const run = call.tool === "brain_compute_run";
       const approve = async (plan: ComputePlan): Promise<"approved" | "required" | "denied"> => {
         if (!run) return canAsk() ? "approved" : "required";
@@ -1210,7 +1967,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
               } as never,
             });
           } catch (error) {
-            log("WARN", `compute outward action not recorded: ${String(error)}`);
+            log("WARN", "compute outward action not recorded", failureKind(error));
           }
         };
         if (!canAsk()) {
@@ -1234,7 +1991,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         who,
         instance ? { [input.provider]: instance } : builtinsOnly,
         credentialEnvFor(instance),
-        { sourcePolicy: ctx.policy, approve, recheck: () => !stopped(), budget: ledgerFor(ctx) },
+        ledgerFor(ctx),
+        { sourcePolicy: ctx.policy, approve, recheck },
       );
       if (!ops)
         return refusal("compute_disabled", "@schlessera/brain is not installed on this host.");
@@ -1257,13 +2015,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
               observed: null,
             };
             // Submitted now, so it commits before any later write or read of
-            // this job; a record that fails leaves the reservation to
-            // recovery's orphan settlement.
+            // this job. A lost binding leaves the reservation unresolved
+            // while evidence of the job survives.
             const { settled_at: _settled, observed: _observed, ...record } = row;
             writes
               .call("created", record)
-              .catch((error: unknown) =>
-                log("ERROR", `compute job ${jobId} was not recorded: ${String(error)}`),
+              .catch((error) =>
+                log("ERROR", `compute job ${jobId} was not recorded`, failureKind(error)),
               );
             startRun(row, {
               "brain.compute.provider": instance?.provider ?? null,
@@ -1305,11 +2063,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
                 }),
               );
             await observe(row, result.job);
-          }
+          } else result.job.settled = false;
+        } else if (late) {
+          // Core can only say the turn lost its authority. Name the real cause.
+          return refusal("compute_disabled", `Hosted external compute is off: ${late}.`);
         }
         return redact(result);
-      } catch (error) {
-        log("WARN", `hosted compute ${call.tool} failed: ${String(error)}`);
+      } catch {
+        log("WARN", `hosted compute ${call.tool} failed`);
         return refusal(
           "provider_unavailable",
           "The compute service failed before the job started; nothing new is running.",
@@ -1337,6 +2098,74 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       turnConfigs.delete(turnId);
     },
 
+    async abandon(jobId, authorize, acceptLostRecord = false) {
+      const row = await jobRow(jobId);
+      if (row?.settled_at != null) return "conflict";
+      // A job can lose its hosted row and still be named in recovery. An
+      // admission still in progress has no failure and stays unknown here.
+      const reported =
+        computeHostWrites.hasPendingSettlement(db, jobId) &&
+        computeHostWrites.hasOpenFailure(db, jobId);
+      if (!row && !reported) return "unknown";
+      if (core === null) await coreModule();
+      if (hostUnusable() || !options.budgets) return "unavailable";
+      if (!hasJobFile(jobId)) {
+        // Repeated visits must have missed it first: a record can be absent
+        // for a moment, and only the owner can call that permanent.
+        if (!reported) return "conflict";
+        if (row && jobUnusable(admittedInstance(row))) return "unavailable";
+        if (!acceptLostRecord) return "record_lost";
+        if (!(await authorize("lost_record")) || hasJobFile(jobId)) return "conflict";
+        if (!(await writes.call("acceptLoss", jobId, now()))) return "conflict";
+        let cleanup = "unknown";
+        let settled = false;
+        try {
+          ({ cleanup } = await settleLost(jobId, await jobRow(jobId)));
+          settled = true;
+        } catch (error) {
+          log("WARN", `hosted compute ${jobId} still owes its settlement`, failureKind(error));
+          track(jobId);
+        }
+        return { jobId, state: "abandoned", cleanup, settled };
+      }
+      let record;
+      try {
+        record = hostedRecord(jobId);
+      } catch {
+        return "record_unusable";
+      }
+      if (!row) {
+        // The admission is lost, so the host cannot call the provider. The
+        // decision itself needs no call: core records it on the job, and a
+        // sandbox still waits for `brain compute reconcile` to release it.
+        if (!chargedFor(jobId, record)) return "record_unusable";
+        const local = await opsFor(record.caller, {}, {});
+        if (!local?.abandonHosted) return "unavailable";
+        const result = await local.abandonHosted({ job: jobId }, () => authorize("uncertain"));
+        if (!result.ok) return refused(result.error.code);
+        let settled = false;
+        try {
+          settled = await finishUnbound(jobId);
+        } catch (error) {
+          log("WARN", `hosted compute ${jobId} still owes its settlement`, failureKind(error));
+        }
+        if (!settled) track(jobId);
+        return { jobId, state: result.job.state, cleanup: result.job.cleanup.state, settled };
+      }
+      const ops = await opsForJob(row);
+      if (!ops?.abandonHosted || jobUnusable(admittedInstance(row))) return "unavailable";
+      const result = await ops.abandonHosted({ job: jobId }, () => authorize("uncertain"));
+      if (!result.ok) return refused(result.error.code);
+      await observe(row, result.job);
+      if (row.settled_at === null) track(jobId);
+      return {
+        jobId,
+        state: result.job.state,
+        cleanup: result.job.cleanup.state,
+        settled: row.settled_at !== null,
+      };
+    },
+
     async cancelSession(sessionId) {
       await cancelRows(
         await openRows(" AND session_id = ?", sessionId),
@@ -1355,23 +2184,6 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       // unconfigured host stays silent (its readiness still says why).
       if (disabled && Object.keys(options.keys).length > 0)
         log("WARN", `hosted external compute is off: ${disabled}`);
-      // A reservation whose job never got a host record (the process died
-      // between reserving and recording it) settles as unknown: it keeps
-      // counting at its reserved amount, never zero. No run is admitting yet.
-      const orphans = db
-        .query(`SELECT job_id FROM compute_budget_reservations WHERE status = 'active'
-        AND job_id NOT IN (SELECT job_id FROM compute_hosted_jobs)`)
-        .all() as Array<{ job_id: string }>;
-      for (const { job_id } of orphans) {
-        try {
-          await ledger.settle(job_id, null);
-        } catch (error) {
-          log(
-            "WARN",
-            `compute reservation ${job_id} without a job was not settled: ${String(error)}`,
-          );
-        }
-      }
       for (const row of await openRows()) {
         // Reattach: keep the run alive in Activity and visit it once now, so a
         // job that finished while the host was down settles its ledger once.
@@ -1379,6 +2191,15 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           activityWrite("heartbeat", () => options.activity!.store.heartbeat(row.run_id, now()));
         track(row.job_id);
       }
+      // No new admission is running yet. Use the job driver's bounded
+      // passes, backoff and durable diagnostics even without a host row.
+      const unbound = db
+        .query<{ job_id: string; orphan: number }, []>(
+          `SELECT job_id, orphan FROM compute_pending_settlements p
+          WHERE NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = p.job_id)`,
+        )
+        .all();
+      for (const { job_id, orphan } of unbound) track(job_id, !!orphan);
       if (tracked.size) {
         if (timer) {
           clearTimeout(timer);
@@ -1435,17 +2256,51 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             credentials: [...boundNames(provider)].sort().map((name) => ({
               name,
               implicit: !explicit.has(name),
-              present: Boolean(credential(name)),
+              present: credentialPresent(name),
               leakedToWorkers: leaked(name),
             })),
           };
         }),
-        instances: lastInstances,
+        instances: instanceReadiness(),
         openJobs: (
           db
             .query("SELECT COUNT(*) AS n FROM compute_hosted_jobs WHERE settled_at IS NULL")
             .get() as { n: number }
         ).n,
+      };
+    },
+
+    recoveryStatus() {
+      const first = db
+        .query<
+          {
+            job_id: string;
+            site: SettlementSite;
+            failed_at: number;
+            error_class: string | null;
+            error_code: string | null;
+            total: number;
+          },
+          []
+        >(
+          `SELECT j.job_id, f.site, f.failed_at, f.error_class, f.error_code, COUNT(*) OVER () AS total
+          FROM compute_pending_settlements j JOIN compute_settlement_failures f
+            ON j.job_id = f.job_id AND f.resolved_at IS NULL
+          ORDER BY f.failed_at, j.job_id LIMIT 1`,
+        )
+        .get();
+      return {
+        unresolvedJobs: first?.total ?? 0,
+        firstCause: first
+          ? {
+              jobId: first.job_id,
+              at: first.failed_at,
+              site: first.site,
+              errorClass: first.error_class ?? "unknown",
+              errorCode: first.error_code,
+              message: settlementMessage(first.site),
+            }
+          : null,
       };
     },
 

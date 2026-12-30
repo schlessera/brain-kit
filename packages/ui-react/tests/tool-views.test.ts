@@ -1,7 +1,6 @@
 import { describe, test, expect } from "bun:test";
-import type { ToolCall } from "../src/stores/chat-store";
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import {
-  getToolSummary,
   getOutputMeta,
   getTouchedFile,
   toRepoRelative,
@@ -14,42 +13,44 @@ import {
   computeDiffRows,
   diffText,
 } from "../src/components/chat/tool-views";
+import { claudeToolPack } from "../src/components/chat/renderers/claude-tools.js";
 import { formatDuration } from "../src/lib/duration.js";
 
-// Minimal ToolCall factory — only the fields the pure helpers read.
-function tc(partial: Partial<ToolCall> & { name: string }): ToolCall {
-  return {
-    id: "t1",
-    input: {},
-    inputJson: "{}",
-    status: "complete",
-    ...partial,
-  } as ToolCall;
+// Minimal call factory: only the fields the pure helpers read.
+function tc(partial: Partial<ToolCallView> & { name: string }): ToolCallView {
+  return { id: "t1", input: {}, inputJson: "{}", status: "complete", ...partial };
 }
 
+/** The Claude pack's own entry for a call: its summary and size meta are per tool. */
+function claudeEntry(tool: ToolCallView) {
+  const entry = claudeToolPack.renderers.find(({ match }) => match === tool.name);
+  if (!entry) throw new Error(`No Claude renderer for ${tool.name}`);
+  return entry;
+}
+const summaryOf = (tool: ToolCallView) => claudeEntry(tool).summary!(tool);
+const metaOf = (tool: ToolCallView) => claudeEntry(tool).meta!(tool);
+
 // ----------------------------------------------------------------------------
-// getToolSummary
+// Summaries of the Claude renderers
 // ----------------------------------------------------------------------------
 
-describe("getToolSummary", () => {
+describe("Claude tool summaries", () => {
   test("Bash prefers description over command", () => {
     expect(
-      getToolSummary(
-        tc({ name: "Bash", input: { description: "run tests", command: "bun test" } }),
-      ),
+      summaryOf(tc({ name: "Bash", input: { description: "run tests", command: "bun test" } })),
     ).toBe("run tests");
   });
 
   test("Bash falls back to a truncated command", () => {
     const long = "echo " + "x".repeat(200);
-    const out = getToolSummary(tc({ name: "Bash", input: { command: long } }));
+    const out = summaryOf(tc({ name: "Bash", input: { command: long } }));
     expect(out).toBe(long.slice(0, 80));
     expect(out!.length).toBe(80);
   });
 
   test("Read renders offset+limit range", () => {
     expect(
-      getToolSummary(
+      summaryOf(
         tc({
           name: "Read",
           input: { file_path: "/data/brain/notes/foo.md", offset: 10, limit: 20 },
@@ -59,39 +60,39 @@ describe("getToolSummary", () => {
   });
 
   test("Read without range is just the basename", () => {
-    expect(
-      getToolSummary(tc({ name: "Read", input: { file_path: "/data/brain/notes/foo.md" } })),
-    ).toBe("foo.md");
+    expect(summaryOf(tc({ name: "Read", input: { file_path: "/data/brain/notes/foo.md" } }))).toBe(
+      "foo.md",
+    );
   });
 
   test("WebFetch shortens to host + path", () => {
     expect(
-      getToolSummary(tc({ name: "WebFetch", input: { url: "https://example.com/docs/page?x=1" } })),
+      summaryOf(tc({ name: "WebFetch", input: { url: "https://example.com/docs/page?x=1" } })),
     ).toBe("example.com/docs/page");
   });
 
   test("WebFetch drops a bare root path", () => {
-    expect(getToolSummary(tc({ name: "WebFetch", input: { url: "https://example.com/" } }))).toBe(
+    expect(summaryOf(tc({ name: "WebFetch", input: { url: "https://example.com/" } }))).toBe(
       "example.com",
     );
   });
 
   test("Skill joins skill and args", () => {
-    expect(getToolSummary(tc({ name: "Skill", input: { skill: "verify", args: "--fast" } }))).toBe(
+    expect(summaryOf(tc({ name: "Skill", input: { skill: "verify", args: "--fast" } }))).toBe(
       "verify --fast",
     );
   });
 
   test("LSP joins op and file basename", () => {
     expect(
-      getToolSummary(
+      summaryOf(
         tc({ name: "LSP", input: { operation: "definition", file_path: "/data/brain/src/x.ts" } }),
       ),
     ).toBe("definition · x.ts");
   });
 
   test("Grep returns the pattern", () => {
-    expect(getToolSummary(tc({ name: "Grep", input: { pattern: "TODO" } }))).toBe("TODO");
+    expect(summaryOf(tc({ name: "Grep", input: { pattern: "TODO" } }))).toBe("TODO");
   });
 });
 
@@ -99,32 +100,42 @@ describe("getToolSummary", () => {
 // getOutputMeta
 // ----------------------------------------------------------------------------
 
-describe("getOutputMeta", () => {
+describe("Claude tool output meta", () => {
   test("Grep counts matches", () => {
-    expect(getOutputMeta(tc({ name: "Grep", output: "a\nb\nc" }))).toBe("3 matches");
+    expect(metaOf(tc({ name: "Grep", output: "a\nb\nc" }))).toBe("3 matches");
   });
 
   test("Grep reports no matches", () => {
-    expect(getOutputMeta(tc({ name: "Grep", output: "No matches found" }))).toBe("no matches");
+    expect(metaOf(tc({ name: "Grep", output: "No matches found" }))).toBe("no matches");
   });
 
   test("Glob pluralizes files", () => {
-    expect(getOutputMeta(tc({ name: "Glob", output: "a.md\nb.md" }))).toBe("2 files");
-    expect(getOutputMeta(tc({ name: "Glob", output: "only.md" }))).toBe("1 file");
+    expect(metaOf(tc({ name: "Glob", output: "a.md\nb.md" }))).toBe("2 files");
+    expect(metaOf(tc({ name: "Glob", output: "only.md" }))).toBe("1 file");
   });
 
   test("Read counts lines", () => {
-    expect(getOutputMeta(tc({ name: "Read", output: "l1\nl2\nl3\nl4" }))).toBe("4 lines");
+    expect(metaOf(tc({ name: "Read", output: "l1\nl2\nl3\nl4" }))).toBe("4 lines");
   });
 
   test("appends a formatted duration", () => {
-    expect(
-      getOutputMeta(tc({ name: "Grep", output: "a\nb", startedAt: 1000, endedAt: 3500 })),
-    ).toBe("2 matches · 2.5s");
+    expect(metaOf(tc({ name: "Grep", output: "a\nb", startedAt: 1000, endedAt: 3500 }))).toBe(
+      "2 matches · 2.5s",
+    );
   });
 
   test("errored output contributes no size meta", () => {
-    expect(getOutputMeta(tc({ name: "Grep", output: "a\nb", isError: true }))).toBeNull();
+    expect(metaOf(tc({ name: "Grep", output: "a\nb", isError: true }))).toBeNull();
+  });
+
+  test("a call without a size of its own shows only its duration", () => {
+    expect(
+      getOutputMeta(tc({ name: "Grep", output: "a\nb", startedAt: 1000, endedAt: 3500 })),
+    ).toBe("2.5s");
+  });
+
+  test("a call reloaded from history without timing shows only its size", () => {
+    expect(metaOf(tc({ name: "Grep", output: "a\nb", startedAt: 1000 }))).toBe("2 matches");
   });
 });
 

@@ -85,7 +85,7 @@ try {
     }, profile: { id: "fixture", label: "Fixture", model: "claude-sonnet-4-6", billing: "api", requiredEnvKeys: [], buildEnv: () => ({
       HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), ANTHROPIC_BASE_URL: server.url.origin, ANTHROPIC_API_KEY: "offline-odysseus",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-    }) }, abortController: controller, allowedTools: ["Read", "Write", "Edit", "NotebookEdit", ...BRIDGE_TOOL_POSTURE.allowedTools("claude"), "mcp__brain__brain_add"], confirmPatterns: [], turnLock: lock, log() {} });
+    }) }, abortController: controller, allowedTools: ["Read", "Write", "Edit", "NotebookEdit", ...BRIDGE_TOOL_POSTURE.allowedTools("mcp__brain-ui__"), "mcp__brain__brain_add"], confirmPatterns: [], turnLock: lock, log() {} });
     turn.options.hooks!.PreToolUse = turn.options.hooks!.PreToolUse!.map(group => ({ ...group, hooks: group.hooks.map(hook => async (...args) => {
       const result = await hook(...args);
       if ("hookSpecificOutput" in result && result.hookSpecificOutput?.hookEventName === "PreToolUse" && result.hookSpecificOutput.permissionDecision === "deny" && args[0].hook_event_name === "PreToolUse") active.denials.push(args[0].tool_name);

@@ -1,0 +1,3 @@
+Content-Signal: search=no
+User-agent: *
+Content-Signal: ai-input=maybe, search , =no, ai-train=yes=no, voyage-2 = YES, bad name=yes

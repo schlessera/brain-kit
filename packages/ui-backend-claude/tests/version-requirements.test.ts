@@ -208,7 +208,7 @@ for (const js of [false, true])
       });
       expect(h.released).toHaveLength(0);
       expect(h.calls).toHaveLength(0);
-      expect(h.frames.find((msg) => msg.type === "error")).toMatchObject({
+      expect(structuredClone(h.frames.find((msg) => msg.type === "error"))).toMatchObject({
         type: "error",
         message: expect.stringMatching(
           /runtime.*(?:start|resume).*detected "2\.1\.282".*host.*2\.1\.283/,
@@ -290,7 +290,7 @@ for (const version of [
     });
     expect(h.released).toHaveLength(0);
     expect(h.calls).toHaveLength(0);
-    expect(h.frames.find((msg) => msg.type === "error")).toMatchObject({
+    expect(structuredClone(h.frames.find((msg) => msg.type === "error"))).toMatchObject({
       type: "error",
       message: expect.stringContaining("host versionRequirements.runtime"),
     });

@@ -16,7 +16,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -77,14 +77,7 @@ test("host admission, tool completion and terminal observation produce scoped re
       await writeFile(resolve(brain, "notes/journal.md"), "Penelope\r\n");
       history.push({ role: "assistant", content: "The return is recorded.", toolCalls: [] });
       bridge.emit({ type: "text_delta", text: "The return is recorded." });
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   const password = "the bow only Odysseus can string";
@@ -416,14 +409,7 @@ test("the host observes after a tool result unless the backend proved where that
       // the worker: it and every later result are observed.
       await call("read-unproven", "read_file");
       await call("read-after-unproven", "read_file", "worker_read");
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   const native = createNativeJournalFixture(brain, root),
@@ -521,14 +507,7 @@ test("an automatically admitted conversation task keeps real effects, receipts a
         expectedBaseHash: null,
       });
       req.bridge.emit({ type: "text_delta", text: "The watch note was written." });
-      req.bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   backend.brainApplicationPolicy = production.brainApplicationPolicy;
@@ -702,7 +681,7 @@ test("an admission refusal retains its filesystem cause in the error and Activit
     }
     const failure = frames().find((frame) => frame.type === "error");
     expect(called, "REFUSED_ADMISSION_NEVER_STARTS_BACKEND").toBe(false);
-    expect(failure, "ADMISSION_CAUSE_REACHES_ERROR").toMatchObject({
+    expect(structuredClone(failure), "ADMISSION_CAUSE_REACHES_ERROR").toMatchObject({
       code: "JOURNAL_UNAVAILABLE",
       message: expect.stringContaining(
         "Native journal ignore rules require a bounded regular file.",
@@ -768,13 +747,7 @@ test("a new writable session contains checkout failure in both worker and hosted
           content: "---\ntype: note\ntitle: Raft\n---\nAthena inspects the raft.\n",
         });
         request.bridge.emit({ type: "session_info", sessionId: "sess-ithaca", isNew: true });
-        request.bridge.emit({
-          type: "result",
-          sessionId: "sess-ithaca",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(resultFrame("sess-ithaca", { outcome: undefined, costUsd: undefined }));
       },
     }),
     brainApplicationPolicy: () => ({

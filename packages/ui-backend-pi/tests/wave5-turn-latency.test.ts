@@ -1,3 +1,4 @@
+import { applications } from "./helpers/pi-application-fixture.js";
 /**
  * Keyless behavioral & guard proofs for Wave 5 Pi backend turn-latency optimizations (#6300, #6301).
  */
@@ -68,6 +69,7 @@ describe("Wave 5 Pi backend turn-latency optimizations (#6300, #6301)", () => {
       const loaded = Object.keys(require.cache).filter(
         (p) =>
           p.includes("/host-runtime/src/internal") ||
+          p.includes("/host-runtime/src/index") ||
           p.includes("/host-runtime/src/server/worker-launcher") ||
           p.includes("/pi-coding-agent/dist/index.js"),
       );
@@ -247,7 +249,7 @@ describe("Wave 5 Pi backend turn-latency optimizations (#6300, #6301)", () => {
     expect((entries[0] as { id: string }).id).toBe("s1");
   });
 
-  test("createBrainAccess.update and archive pass targeted paths to indexAll", async () => {
+  test("routed update and archive pass targeted paths to indexAll", async () => {
     const brain = tempDir("odysseus-pi-reindex-");
     mkdirSync(join(brain, "projects", "active"), { recursive: true });
     writeFileSync(
@@ -278,9 +280,12 @@ describe("Wave 5 Pi backend turn-latency optimizations (#6300, #6301)", () => {
       return origIndexAll(d, opts);
     });
     try {
-      const access = createBrainAccess(brain);
-      await access.update({ path: "projects/active/voyage.md", summary: "Updated summary" });
-      await access.archive("projects/active/voyage.md");
+      const { apply: run } = applications(brain);
+      await run("brain_update", "update", {
+        path: "projects/active/voyage.md",
+        summary: "Updated summary",
+      });
+      await run("brain_archive", "archive", { path: "projects/active/voyage.md" });
       expect(recordedPaths, "TARGETED_INDEX_PATHS").toEqual([
         ["projects/active/voyage.md"],
         ["projects/active/voyage.md", "projects/archive/voyage.md"],

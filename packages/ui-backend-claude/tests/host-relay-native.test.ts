@@ -1,13 +1,10 @@
 /** Native protocol proof, not ordinary-worker launcher or host-filesystem isolation proof. */
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { sdkRequire } from "./fixtures/host-relay-sdk.js";
 import { readFileSync, readlinkSync } from "node:fs";
 
 test("installed native first-party relay preserves resumed history, per-turn model, current host login and native billing observations without worker credentials", async () => {
-  const sdkRequire = createRequire(
-    createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"),
-  );
   const native = JSON.parse(
     readFileSync(
       sdkRequire.resolve("@anthropic-ai/claude-agent-sdk-linux-x64/package.json"),

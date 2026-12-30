@@ -49,7 +49,7 @@ export function suggestionsOf(message: ChatMessage): SuggestionsBlock | null {
   for (const part of message.parts) {
     if (part.kind !== "tool") continue;
     const tool = message.toolCalls[part.toolIndex];
-    if (!tool || !isShowBlockTool(tool.name)) continue;
+    if (!tool || !isShowBlockTool(tool)) continue;
     const payload = parseShowBlockPayload(tool.output);
     if (payload?.block.kind === "suggestions") found = payload.block;
   }

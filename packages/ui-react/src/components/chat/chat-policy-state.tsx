@@ -6,11 +6,12 @@ import {
   useMemo,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import { useStore } from "zustand";
 import type { ChatPolicyState, ChatProfileFacts } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useChatStore } from "../../stores/chat-store.js";
+import { useChatStore, type ToolCall } from "../../stores/chat-store.js";
 import type { SafetyState } from "../../stores/safety-state.js";
 import { safetyEvidence, type SafetyEvidence } from "../../lib/safety-evidence.js";
 
@@ -192,12 +193,37 @@ interface ChatPolicyPanelController {
   target: readonly string[] | null;
   /** Counts `openAt`: the same mark pressed again is a new request. */
   request?: number;
-  openAt(target?: readonly string[]): void;
+  /** The history that supplied the clicked mark, even during a refresh. */
+  targetScope?: string;
+  openAt(target?: readonly string[], targetScope?: string): void;
   close(): void;
 }
 
 const ChatPolicyContext = createContext<ChatPolicyPanelController | null>(null);
-export const ChatPolicyProvider = ChatPolicyContext.Provider;
+const RetainedRead = createContext<PolicyRead | null>(null);
+
+/** A step revealed mid-refresh needs the same committed evidence as the disc. */
+export function ChatPolicyProvider({
+  value,
+  children,
+}: {
+  value: ChatPolicyPanelController;
+  children: ReactNode;
+}) {
+  const { read } = usePolicyRead();
+  // Bind the press to the rendered evidence. A replacement snapshot can
+  // arrive in the same update, before even the eager disc renders again.
+  const scope = policyScope(read);
+  const controller = useMemo(
+    () => ({ ...value, openAt: (target?: readonly string[]) => value.openAt(target, scope) }),
+    [value, scope],
+  );
+  return (
+    <ChatPolicyContext.Provider value={controller}>
+      <RetainedRead.Provider value={read}>{children}</RetainedRead.Provider>
+    </ChatPolicyContext.Provider>
+  );
+}
 /** Null outside Chat: a step mark there opens nothing. */
 export function useChatPolicyPanel() {
   return useContext(ChatPolicyContext);
@@ -207,6 +233,7 @@ export function useChatPolicyController(): ChatPolicyPanelController {
   const [state, setState] = useState<{
     open: boolean;
     target: readonly string[] | null;
+    targetScope?: string;
     request: number;
   }>({
     open: false,
@@ -214,9 +241,10 @@ export function useChatPolicyController(): ChatPolicyPanelController {
     request: 0,
   });
   const openAt = useCallback(
-    (target?: readonly string[]) =>
+    (target?: readonly string[], targetScope?: string) =>
       setState((s) => ({
         open: true,
+        targetScope,
         target: target?.length ? [...target] : null,
         request: s.request + 1,
       })),
@@ -224,7 +252,8 @@ export function useChatPolicyController(): ChatPolicyPanelController {
   );
   // A no-op when already closed: the same state keeps the controller stable.
   const close = useCallback(
-    () => setState((s) => (s.open || s.target ? { ...s, open: false, target: null } : s)),
+    () =>
+      setState((s) => (s.open || s.target ? { open: false, target: null, request: s.request } : s)),
     [],
   );
   return useMemo(() => ({ ...state, openAt, close }), [state, openAt, close]);
@@ -244,8 +273,23 @@ export function useChatProfileSlot() {
   return useContext(ProfileSlotContext);
 }
 
-/** The store-derived facts, retained through a refresh within one history scope. */
-export function useChatPolicyFacts() {
+interface PolicyRead {
+  scope: string;
+  records: SafetyState["records"];
+  source: SafetyState["records"];
+  status: SafetyState["status"];
+  projection: SafetyHistoryProjection | null;
+  complete: boolean;
+}
+
+const policyScope = (read: PolicyRead) =>
+  `${read.scope}\0${JSON.stringify(read.projection?.session)}`;
+const NO_RECORDS: SafetyState["records"] = {};
+
+/** A partial read can add evidence until the first complete read. After
+ * that, only a complete read replaces it: a verdict may be on a later page.
+ * Keep this in React state so discarded renders cannot publish evidence. */
+export function usePolicyRead() {
   const root = useBrainUiRoot(),
     state = useStore(root.stores.safety),
     sessionId = useChatStore((s) => s.activeSessionId),
@@ -255,65 +299,54 @@ export function useChatPolicyFacts() {
     auth === "active" &&
     state.supported &&
     (state.status !== "unavailable" || state.reason === "disconnected");
-  // A refresh clears records and projection until its first page: keep the
-  // last read for this scope, read-only, so rows and marks do not flicker.
-  type RetainedPolicy = {
-    scope: string;
-    entries: SafetyEvidence[];
-    projection: SafetyHistoryProjection | null;
-    complete: boolean;
-  };
-  const live = useMemo(() => [...safetyEvidence(state.records).values()], [state.records]);
-  const computeRetained = (prev: RetainedPolicy): RetainedPolicy => {
-    if (!allowed) {
-      if (
-        prev.scope === scope &&
-        prev.entries.length === 0 &&
-        prev.projection === null &&
-        !prev.complete
-      ) {
-        return prev;
-      }
-      return { scope, entries: [], projection: null, complete: false };
-    }
-    const base: RetainedPolicy =
-      prev.scope !== scope ? { scope, entries: [], projection: null, complete: false } : prev;
-    // Once a complete read is held, only another complete read replaces it: a
-    // refresh's first page can hold an input without the verdict that resolved
-    // it. Before then, each page is the best evidence there is.
-    const nextEntries =
-      state.status === "ready" ? live : !base.complete && live.length ? live : base.entries;
-    const nextComplete = state.status === "ready" ? true : base.complete;
-    const nextProjection = state.projection ?? base.projection;
-    if (
-      base === prev &&
-      nextEntries === prev.entries &&
-      nextComplete === prev.complete &&
-      nextProjection === prev.projection
-    ) {
-      return prev;
-    }
-    return {
+  const shared = useContext(RetainedRead);
+  const [held, setHeld] = useState<PolicyRead | null>(null);
+  // begin() clears the projection while reconnecting. The first replacement
+  // page, even a partial one, must belong to the same history to retain rows.
+  const sameHistory =
+    !state.projection ||
+    !held?.projection ||
+    JSON.stringify(state.projection.session) === JSON.stringify(held.projection.session);
+  const base = allowed && sameHistory && held?.scope === scope ? held : null;
+  const ready = state.status === "ready";
+  const source = allowed ? state.records : NO_RECORDS;
+  const projection = allowed ? (state.projection ?? base?.projection ?? null) : null;
+  let read = shared ?? held;
+  if (
+    !read ||
+    (!shared &&
+      (read.scope !== scope ||
+        read.source !== source ||
+        read.projection !== projection ||
+        read.status !== state.status ||
+        (!allowed && read.complete)))
+  ) {
+    const records =
+      !base || ready
+        ? source
+        : base.complete || state.status !== "partial"
+          ? base.records
+          : // A reconnect starts pagination over. A different page arriving first
+            // must not erase a step already shown. These rows remain read-only.
+            { ...base.records, ...source };
+    read = {
       scope,
-      entries: nextEntries,
-      projection: nextProjection,
-      complete: nextComplete,
+      records,
+      status: state.status,
+      source,
+      projection,
+      complete: allowed && (ready || !!base?.complete),
     };
-  };
-  const [retained, setRetained] = useState<RetainedPolicy>(() =>
-    computeRetained({
-      scope: "",
-      entries: [],
-      projection: null,
-      complete: false,
-    }),
-  );
-  const currentRetained = computeRetained(retained);
-  if (currentRetained !== retained) {
-    setRetained(currentRetained);
+    setHeld(read);
   }
-  const entries = allowed ? currentRetained.entries : [];
-  const projection = allowed ? (state.projection ?? currentRetained.projection) : null;
+  return { state, sessionId, auth, scope, allowed, read };
+}
+
+/** The store-derived facts, retained through a refresh within one history scope. */
+export function useChatPolicyFacts() {
+  const { state, sessionId, auth, allowed, read } = usePolicyRead();
+  const { records, projection } = read;
+  const entries = useMemo(() => [...safetyEvidence(records).values()], [records]);
   // Any delivery still open is recording, including one trusted at admission,
   // which the host leaves out of the unresolved count.
   // An open exposure in an ended epoch has no delivery left to wait for; its
@@ -368,9 +401,9 @@ export function useChatPolicyFacts() {
     state,
     allowed,
     auth,
-    scope,
+    scope: policyScope(read),
     openEpochs,
-    complete: currentRetained.complete,
+    complete: read.complete,
   };
 }
 
@@ -390,9 +423,14 @@ export interface ChatPolicyControlProps {
   controller: ChatPolicyPanelController;
   phone: boolean;
   onNewChat(): void;
+  /** Present while the transcript can still gain earlier turns. */
+  earlier?: {
+    status: "offline" | "loading" | "failed" | "ready";
+    load(): boolean;
+  };
   /** Whether the input's turn is in this transcript. */
   canShow(turnId: string): boolean;
   /** Reveal and focus the input's step, or its turn when no step is drawn. */
-  onShow(turnId: string, occurrenceId: string): void;
+  onShow(turnId: string, occurrenceId: string, step?: ToolCall): void;
   style?: CSSProperties;
 }

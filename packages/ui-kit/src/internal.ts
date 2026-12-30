@@ -16,6 +16,7 @@ export {
   TranscriptSymbols,
   type TranscriptQualifiersProps,
 } from "./conversation/TranscriptQualifiers.js";
+export { AskDraftOwner, useAskDraft } from "./internal/ask-draft.js";
 export { TranscriptReadingScope } from "./conversation/TranscriptReadingScope.js";
 export { guardApprovalActivation } from "./internal/approval-activation.js";
 export { Field as GoogleField } from "./google/shared.js";
@@ -30,3 +31,4 @@ export {
 } from "./google/GoogleTrainingWarningCard.js";
 export { googleNoteCardName, googleNoteSettledName } from "./google/GoogleNoteBodyCard.js";
 export { networkAllowKeyChoice } from "./decisions/NetworkApprovalCard.js";
+export { failureNotice, lostNote } from "./photos/photo-set.js";

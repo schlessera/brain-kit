@@ -1,4 +1,4 @@
-import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
+import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime";
 import type { RelayRefusal } from "./host-refusal.js";
 
 /** The relay's answer when it has no usable credential (`INFERENCE_REFUSAL_MESSAGES`). */

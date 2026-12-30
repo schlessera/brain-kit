@@ -47,10 +47,20 @@ function loadNativeFlock(): NativeFlock | undefined {
   return nativeFlock ?? undefined;
 }
 
+/**
+ * Which lock directory an exclusion is held in; the host's own by default.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export interface HostCredentialDomain {
   /** Trusted operational state, outside repository input. Tests supply their own private domain. */
   directory: string;
 }
+/**
+ * The exclusion was not acquired: another holder has it, the host cannot lock, or the caller stopped waiting.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export class HostCredentialExclusionError extends Error {
   constructor(readonly reason: "busy" | "unavailable" | "cancelled") {
     super(`Host credential maintenance ${reason}.`);
@@ -67,6 +77,8 @@ function check(signal?: AbortSignal): void {
  * description until release. No shell, repository program, credential or host
  * environment enters the helper. Process exit closes the FD and releases the
  * lock without guessing about a stale PID or deleting another owner's file.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export async function acquireHostCredentialExclusion(
   options: {

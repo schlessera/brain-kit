@@ -88,3 +88,20 @@ export const FIRST_PARTY_FAILURE_CLASSES: Readonly<{ [Class in FirstPartyFailure
     safety_recording_brain_full: "safety_recording_brain_full",
     unknown: "unknown",
   });
+
+/** These turns never ran, or ended past their limit, so a reading does not describe the chat's room. */
+const NO_STATE_ROOM: ReadonlySet<string | undefined> = new Set([
+  FIRST_PARTY_FAILURE_CLASSES.worker_state_busy,
+  FIRST_PARTY_FAILURE_CLASSES.session_too_large,
+  FIRST_PARTY_FAILURE_CLASSES.worker_state_exceeded,
+]);
+
+/**
+ * Whether a turn's `result` may carry `stateRoom`, given its `failure`. A
+ * backend asks before it attaches the observation, a client before it keeps one.
+ *
+ * @experimental Shared by backends and clients (#2492); may change before 1.0.
+ */
+export function stateRoomEligible(failure: { errorClass?: string } | null | undefined): boolean {
+  return !NO_STATE_ROOM.has(failure?.errorClass);
+}

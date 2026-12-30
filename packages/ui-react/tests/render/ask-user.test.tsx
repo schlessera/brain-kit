@@ -20,6 +20,7 @@ import {
   reaskMessage,
   takeComposerTextAsAnswer,
 } from "../../src/components/chat/ask-user-typed.js";
+import { sendReask } from "../../src/components/chat/reask-send.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import {
   ImageMaskFallback,
@@ -381,6 +382,40 @@ describe("AskUserCard · answered, typed, dismissed — all stay in the transcri
     expect(queryByText("Alpha")).toBeNull();
     expect(queryByText("Submit")).toBeNull();
     expect(queryByRole("button")).toBeNull();
+  });
+
+  test("a reopened card keeps its choice while the transport waits for hello", () => {
+    const root = createBrainUiRoot({ storage: null });
+    const sent: string[] = [];
+    try {
+      root.stores.connection.setState({ wsStatus: "connected", awaitingFirstFrame: true });
+      const view = render(
+        <AskUserCard
+          requestId="req-voyage"
+          questions={single}
+          cancelled
+          onSubmit={() => {}}
+          onCancel={() => {}}
+          onReask={(text) =>
+            sendReask(root.stores, null, text, () => {
+              sent.push(text);
+              return true;
+            })
+          }
+        />,
+      );
+      fireEvent.click(view.getByRole("button", { name: "Ask again" }));
+      fireEvent.click(view.getByText("Beta"));
+      fireEvent.click(view.getByText("Submit"));
+      expect(sent).toEqual([]);
+      expect(view.queryByText("Submit")).not.toBeNull();
+      root.stores.connection.setState({ awaitingFirstFrame: false });
+      fireEvent.click(view.getByText("Submit"));
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Beta");
+    } finally {
+      root.dispose();
+    }
   });
 
   test("Ask again reopens the card locally, and its Submit sends a composer message, not an ask_user_response", () => {

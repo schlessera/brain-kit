@@ -31,6 +31,35 @@ Undo; it does not revive the original turn.
 The optional budget and scope receipts below supply enforced inference facts.
 Missing facts remain unknown; neither receipt implies network enforcement.
 
+**Final worktree checkpoint (additive, #3208).** A retained partial summary
+may carry `checkpointFailure` when the pool refused a final worktree
+checkpoint solely because allocation changed during observation. Another
+accounting refusal, a failed admission check or an unverifiable prerequisite
+suppresses this attribution. New checkpoints require a free identity,
+sufficient backing headroom and the full physical checkpoint reserve.
+An existing reservation has already been charged. Both paths require a
+free destination in the verified roots directory, a verified writable
+source, a protected emergency file with its full measured allocation
+at the data profile's replication factor, and verified quota
+limits and combined membership for every live or still dropping pool root.
+These diagnostic checks leave admission and accounting unchanged. The object has
+`cause: "changing"`, `phase: "final"`, the host's `turnId`, logical UUID
+`worktreeId`, closing `observedAt` in epoch milliseconds and boolean
+`multipleFailures`. The latter flags additional capture failures or missing
+observations, including checkout restrictions, unconfirmed memory saves
+and configuration inputs the journal could not identify. Closing and
+replay use the same test. The closing record retains that flag even if
+the separate evidence for an additional failure is later lost. Replay
+also checks any other evidence still present.
+The final checkpoint may also have a checkout failure record for its own
+worktree. Only an exact duplicate of the original refusal is counted once.
+A replacement cause, including quarantine on recovery, counts separately.
+Losing the record needed to confirm that duplicate makes the diagnostic
+unavailable, even when another failure is already known. Earlier updates,
+legacy or expired records and unavailable or malformed detail may omit it.
+Absence gives no cause. The journal remains partial and keeps its broad
+failure class. These facts never enter provider history.
+
 **Configuration coverage (additive, #1846).** The optional
 `configurationCoverage` is `incomplete` when the retained configuration-input
 inventory is nonempty, regardless of journal state; it is `complete` only for
@@ -135,6 +164,30 @@ request declares `?activityCompute=1`, and `GET /api/activity/runs/:runId`
 for a `compute:` run without it answers `404` as an unknown run. The shipped
 client declares it on both.
 
+If the Activity sweep closed a stale writer's run before compute recovery,
+the span and rollup keep their `interrupted` outcome. On settlement the host
+appends a `compute_settlement` event to retained detail (#3347). It carries
+`{ outcome, state, cleanup, actualUsd }` for the job. The outcome is the
+result the run would have recorded, `state` and `cleanup` are null for a
+missing job, and `actualUsd` is null without a complete price. An
+[owner abandonment](http.md#hosted-compute-abandonment) always records
+`error` and unknown cost. Recovery reuses an existing matching event and
+refuses conflicting or duplicate results. The same Activity capability gates
+the event.
+
+When settlement enters slow reconciliation, Activity can also append a
+`compute_settlement_failed` event to retained run detail. The payload is
+the [compute recovery cause](http.md#hosted-compute-abandonment). This
+historical event follows the same capability and audience rules as the
+run. An open span is flagged stuck. When a later visit proves a running job
+healthy, its `brain.compute.stuck` becomes false and
+`brain.compute.uncertain` becomes null. The event and
+`brain.compute.reconcile_failed_at` stay as history, and a later outage
+appends another event. A running job that was only uncertain before is
+cleared the same way. A closed span keeps its outcome and
+attributes. Owner status reports which jobs are still
+in slow reconciliation.
+
 The outward `action` vocabulary gains `compute_run` (a run's approval
 decision, its target the instance id), in governance events and in the
 journal's `outwardActions` rows (`JournalOutwardAction.action`). The `taint`
@@ -192,6 +245,22 @@ spend is unknown, not zero. A host without an Apify ledger keeps the earlier
 value and never sends `apifyUsd`. A client that validated the earlier
 literals must accept both new values. `listPriceCostUsd` and `tokens` stay
 the agent's own completed inference.
+
+**Hosted compute (additive, #3349).** The shipped client declares
+`capabilities.budgetCompute: true` in `client_hello` (`BUDGET_COMPUTE_CAPABILITY`).
+This opt-in applies to one connection, independently of `activityCompute`.
+When any turn, session or UTC day scope counts a hosted compute job, including
+an unpriced one, new receipts on that connection use one of three values.
+
+- Without an Apify ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered`.
+- With a readable ledger, `Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered`.
+- With an unreadable ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered`.
+
+This applies to `usage`, `turn_journal` and replayed session history. Before
+opt-in, including on HTTP, the host sends the corresponding earlier text above
+byte for byte. Receipts without compute keep their wording. No earlier receipt
+is rewritten or upgraded on replay. The SDK accepts all seven statements.
+Accounting, provider-facing limits and earlier provider history stay unchanged.
 
 A turn refused because its safety record could not be written ends with the
 additive error code `SAFETY_RECORDING_UNAVAILABLE` (#3810, #3812) and the
@@ -474,6 +543,222 @@ invalidates a known older allowance/dismissal until a fresh observation arrives;
 it is metadata, not a boolean capability or a new grant. Older clients ignore
 both optional additions. The protocol revision remains 5.
 
+Each entry of the roster's `backends` also carries `bridgeToolPrefix`
+(`string | null`, additive, #1371): what every bridge tool's streamed name
+starts with on that backend, `""` for bare names, or null for a backend without
+bridge tools. Tool names in frames and history are unchanged and keep the
+backend's own spelling; a client reads which bridge tool a call is from the
+prefix of the backend that owns the session. A host that predates the field
+omits it, and a client then recognizes the bare and `mcp__brain-ui__` names, as
+it recognizes the retired `mcp__brain_ui__` in old transcripts.
+
+<a id="incremental-history-additive-0470-6277"></a>
+
+### Incremental history (additive, 0.47.0, #6277)
+
+```
+server_hello.capabilities.incrementalHistory: true
+client_hello.capabilities.incrementalHistory?: boolean
+session_resume.sinceIndex?:  number   // leading rows the client holds
+session_resume.headDigest?:  string   // 64 lowercase hex: SHA-256 of those rows
+session_history.incremental?:   true  // the rows below follow the offered ones
+session_history.unchanged?:     true  // the offered rows are the whole transcript
+session_history.startIndex?:    number
+session_history.totalMessages?: number
+session_history.headDigest?:    string
+```
+
+A client that holds a session's history as the host sent it may prove it in
+`session_resume`. The host then sends only what follows. Each side uses the
+fields only when both hellos declared `incrementalHistory`; a client may offer
+a proof before it has read `server_hello`, because an older host ignores it.
+
+- **The digest** is SHA-256, in lowercase hex, of this UTF-8 text: the session
+  id as a JSON string and a line feed, then each row in order as compact JSON,
+  each followed by a line feed. Object keys are sorted by UTF-16 code unit at
+  every depth; array order, values and absent keys stay as received. Rows are
+  the ones on the wire, already bounded
+  ([cut outputs](#cut-tool-outputs-in-replayed-history-additive-4652)).
+  Frame metadata (`stateRoom`, `contextSize`) is not part of it.
+  `historyDigestSession` and `historyDigestRow` build the text. It is an
+  equality check, never an authorization: the chat's ownership is checked first,
+  as for every resume.
+
+  ```
+  "ogygia"
+  {"content":"Wax","role":"user","toolCalls":[]}
+  ```
+
+- **The reply** has its fields on the first, replacing frame only:
+  `totalMessages` counts the whole transcript, `startIndex` is the absolute
+  zero-based index of the first row sent, and `headDigest` proves the whole
+  transcript, offered rows included. Continuation frames (`append: true`)
+  follow as before.
+- **An exact match** (`headDigest` equals the digest of the host's first
+  `sinceIndex` rows) is answered with `unchanged: true` and no rows when nothing
+  follows, otherwise with `incremental: true` and the rows after `sinceIndex`.
+- **Anything else** is answered with the full history, `startIndex: 0` and
+  neither mark: an edit anywhere in the offered rows, a shorter history, half a
+  proof, a malformed one or `sinceIndex: 0`. A cursor of another extension
+  proves nothing here.
+- **A client** must not show a partial reply it cannot place: an `incremental`
+  or `unchanged` frame that answers no offer of its own, starts elsewhere, or
+  has rows that do not reach `totalMessages` and `headDigest`. It sends one
+  `session_resume` without a proof instead.
+
+The host's own snapshot on connect, and every reply to a connection that
+declared nothing, is unchanged. Everything a resume replays after the history
+(pending cards, queue, tallies, status) follows in the same order whichever
+reply was sent. The protocol revision remains 5. Nothing here enters provider
+history.
+
+<a id="compact-history-additive-0470-6280"></a>
+
+### Compact history (additive, 0.47.0, #6280)
+
+```
+server_hello.capabilities.compactHistory: true
+client_hello.capabilities.compactHistory?: boolean
+session_history.messages[].elided?: {
+  content?:  "concat" | "paragraphs"
+  thinking?: "concat" | "paragraphs"
+}
+```
+
+An answer's `content` and `thinking` usually repeat its `parts`. A connection
+that declared `compactHistory` may receive a row without either field, and
+`elided` says how to restore it: join the `text` of the row's `text` parts for
+`content`, or of its `thinking` parts for `thinking`, in order, with nothing
+between them (`concat`) or a blank line (`paragraphs`).
+
+- The host omits a field only when that rule reproduces it exactly. Any other
+  row, a short text included, is sent whole.
+- A client restores the row before it validates or uses it. It rejects the
+  frame when `elided` is empty, names another field or rule, names a field the
+  row also carries, or has no part to restore it from.
+- [Incremental history](#incremental-history-additive-0470-6277) digests and the
+  size bounds are over whole rows, so both extensions work together or alone.
+- A connection that declared nothing gets the rows it always got. That includes
+  the snapshot on connect when the host sends it before it reads the client's
+  hello. The protocol revision remains 5.
+
+<a id="requests-in-the-hello-additive-0470-6278"></a>
+
+### Requests in the hello (additive, 0.47.0, #6278)
+
+```
+GET /ws?explicitResume=1
+server_hello.capabilities.helloBootstrap: true
+client_hello.bootstrap?: {
+  principalKey: string    // server_hello.principalKey of an earlier connection
+  requests: Array<session_resume | activity_subscribe | inbox_subscribe
+                | safety_read | safety_subscribe>          // at most 8
+}
+```
+
+A returning client knows what it will ask for before the host greets it. It may
+ask in its hello, so the answers follow the greeting without another round trip.
+
+- **`explicitResume=1`** on the upgrade says that this client sends a
+  `session_resume` for the chat it shows. The host then leaves out the history
+  it otherwise sends unasked while a turn runs. The greeting, the turn's status
+  with its scope, pending cards and follow-ups come as before. It is a flag
+  only: another value, or none, changes nothing, and no chat, digest or account
+  is ever put into the URL. A host that predates it sends that history too.
+  The client also sends a `session_resume` for any other chat it held over the
+  drop when it opens it again, since the host sends that history to nobody
+  unasked.
+  When the requested history cannot be read, the `SESSION_LOAD_ERROR` is followed
+  by the `status` of the turn that runs then, if any.
+- **`bootstrap.requests`** are frames exactly as they would be sent alone. The
+  host runs them in order, after the first `client_hello` of a connection. Each
+  one is metered, validated, authorized, answered and cleaned up as a frame of
+  its own, so a refused one does not affect the others. A frame of any other
+  type is answered with `PARSE_ERROR`. More than eight, or a malformed
+  envelope, refuse the whole `client_hello`.
+- **`bootstrap.principalKey`** must be the connection's own. Otherwise none of
+  the requests runs, and the greeting tells the client whose connection it is.
+- **The client** sends its hello before it has read the host's, so it settles
+  this with the host's first valid frame. When that is a `server_hello` with
+  `helloBootstrap` and the same `principalKey`, every request was taken and is
+  not sent again. In any other case, an older host or one that sends no hello,
+  none ran, and the client sends each request once as an ordinary frame. A
+  client must not put requests into the hello while it does not know which
+  account it is signed in to.
+
+A bootstrapped `inbox_subscribe` may carry
+[a cursor](#inbox-catch-up-additive-0470-6278) and a `session_resume`
+[a proof](#incremental-history-additive-0470-6277): a host that runs the
+requests reads both. The protocol revision remains 5.
+
+<a id="optional-transcript-pages-additive-6706"></a>
+
+### Optional transcript pages (additive, #6706)
+
+Both hellos advertise `capabilities.historyPaging: true`. A reader opts in
+per `session_resume` with a fresh `pageId` (an ordinary protocol id) and
+`limit` (a safe integer from 1 through 100). A cold client may offer these
+additive keys immediately after its hello. A host without the capability
+ignores them. A server with no client capability, id or limit sends the
+original full replay. Unsolicited snapshots stay full. Neither peer changes
+the protocol revision.
+
+A negotiated initial read sends `mode: "replace"` and the newest `limit`
+messages if the total is at least 300. Smaller chats come back whole.
+The PWA requests 100. Every frame of a logical page carries the same
+`pageId`, `sessionId`, `mode`, `startIndex` (absolute zero-based first
+message), `totalMessages` (complete bounded row count) and `hasMore`
+(exactly when `startIndex > 0`). Indexes and totals are safe nonnegative
+integers. A nonempty unseen prefix means the frame also carries
+`rangeDigest`, an opaque 64-character lowercase hex cursor for the
+delivered suffix from `startIndex` to `totalMessages` exclusive.
+
+An older read uses a fresh id, the same limit, `beforeIndex` (the previous
+`startIndex`, a positive safe integer) and the previous `rangeDigest`.
+The host checks ownership and publishes fresh history as on any resume.
+It checks the account, session, both bounds and **every bounded row of the
+delivered suffix**. A match returns `mode: "prepend"` from
+`max(0, beforeIndex - limit)` to `beforeIndex` exclusive. A missing proof,
+changed row or count, out-of-range cursor or newly short chat returns
+`mode: "replace"` from zero through the full current log. Both outcomes
+of this older read send history only, without announcing the chat,
+replaying approvals, queues or other cards, or changing turn status.
+
+Transport chunking is independent. `chunkIndex` is the absolute offset of
+this frame's first row. The first chunk starts at `startIndex` and carries
+available `stateRoom` and `contextSize` (including host-computed `ageMs`).
+Subsequent chunks carry `append: true` without observations. The same
+400,000-byte batching and tool bounds apply. A receiver checks the active
+request, socket, account and session, contiguous offsets and exact end
+before applying any page. A changed or interrupted read cannot advance a
+cursor. The PWA retries invalid page assembly once without proof and
+retains a visible retry for failed earlier reads.
+
+`startIndex` and `totalMessages` have the same absolute meaning in every
+replay extension. A page is distinguished by its mode and id. The extensions
+combine on one connection as follows.
+
+- **A request is a page or a proof.** The host answers a negotiated page
+  request as a page and ignores a `sinceIndex` or `headDigest` beside it. A
+  page never has `incremental` or `unchanged`.
+- **A page that opens a chat whole** (`mode: "replace"`, `startIndex: 0`, no
+  `beforeIndex` in the request) also has `headDigest` on its first frame when
+  both hellos declared
+  [`incrementalHistory`](#incremental-history-additive-0470-6277), so the next
+  resume can prove those rows. No other page has it: `rangeDigest` and a
+  suffix prove no unseen prefix. A row that the first
+  frame's metadata forces the host to cut further makes that digest unusable,
+  and the client then offers no proof.
+- **Rows of a page** are [compact](#compact-history-additive-0470-6280) when
+  that was negotiated. `rangeDigest` stays over whole rows.
+- **[The hello](#requests-in-the-hello-additive-0470-6278)** may carry a page
+  request. A page and a request for the whole history are different requests:
+  one does not stand for the other.
+
+Reattachment and resync ask for the whole history, with a proof when the client
+holds one. The transcript stored on
+the host, provider input, and voice dialogue reads are independent of paging.
+
 <a id="cut-tool-outputs-in-replayed-history-additive-4652"></a>
 
 ### Cut tool outputs in replayed history (additive, #4652)
@@ -506,6 +791,50 @@ A client that cannot read the marker (an older one, or a value other than
 output as a call with no output. The bound, the `…[N tool calls elided]`
 notice for calls past the array limit, and live `tool_result` frames are
 unchanged. The protocol revision remains 5.
+
+<a id="inbox-catch-up-additive-0470-6278"></a>
+
+### Inbox catch-up (additive, 0.47.0, #6278)
+
+```
+server_hello.capabilities.inboxCatchUp: true
+client_hello.capabilities.inboxCatchUp?: boolean
+inbox_snapshot.baseline?:      string  // last chunk of an unfiltered view
+inbox_subscribe.sinceCursor?:  number
+inbox_subscribe.baseline?:     string
+inbox_catch_up {
+  view, sinceCursor, changes: InboxChange[], highWaterSeq, cursor,
+  append?: true, complete?: true
+}
+```
+
+A client that holds a whole [inbox view](#durable-queue-and-actions-additive)
+may continue it after a reconnect instead of receiving it again. Both hellos
+must declare `inboxCatchUp`. A host without it refuses `sinceCursor` and
+`baseline` as unknown fields, so a client sends them only to a host that
+declared it, or in [a hello's requests](#requests-in-the-hello-additive-0470-6278).
+
+- **The baseline** is an opaque name for one account, view and change log. It
+  comes only on the last chunk of a snapshot, so a client that has it has the
+  whole view. A filtered view has none and is never continued. It authorizes
+  nothing.
+- **`sinceCursor`** is the last change the client has applied: the snapshot's
+  `cursor`, then the `changeId` of each delta of that view.
+- **The host continues** when the baseline is the one it would give now and at
+  most 500 changes follow the cursor. It sends every change that concerns the
+  view, in order, with the `highWaterSeq` of every thread changed since. The
+  last chunk has `complete: true`; a view without changes gets one empty,
+  complete frame. Live deltas follow it.
+- **Otherwise it sends a fresh `inbox_snapshot`**: a restarted host, another
+  account, view or filter, a cursor past the log, half of the pair, too many
+  changes, or a change that fits no frame. A client must be ready for either
+  answer to every subscription.
+- **A client** applies nothing before `complete: true`, and then treats the
+  result as the snapshot it equals. That includes decisions it sent and never
+  saw confirmed. It subscribes again without the pair when a catch-up starts
+  past what it holds, or when an `append` chunk has no beginning.
+
+The protocol revision remains 5.
 
 <a id="durable-queue-and-actions-additive"></a>
 
@@ -559,7 +888,8 @@ record exceeding the limit produces `INBOX_FRAME_TOO_LARGE` and closes the
 connection with code 1009; the server preflights every snapshot chunk before
 sending its first frame. It never clips a field or silently omits a row.
 A connection permits 64 distinct view/filter subscriptions; further scopes
-receive `INBOX_SUBSCRIPTION_LIMIT`. Repeating a scope sends a fresh snapshot.
+receive `INBOX_SUBSCRIPTION_LIMIT`. Repeating a scope sends a fresh snapshot,
+or [what changed since the last one](#inbox-catch-up-additive-0470-6278).
 
 Subscriptions bind to the server-owned authorization context, using the
 existing single-owner principal model. Delivery and idle polling recheck the
@@ -1168,6 +1498,33 @@ current root. Legacy lifecycle stores read the sequence before the row, so
 concurrent writes can advance the row without acknowledging unseen data.
 REST also returns that conservative `lifecycleSeq` when a legacy store lacks
 both atomic lifecycle readers, reading the sequence before the row.
+
+Session subscriptions may set `includePayloads: false` to omit
+`tool_input` and `tool_output` events and independently set
+`includeLifecycleSubPhases: false` to omit `subPhases` and `openSubPhases`
+on snapshots, append frames, private repairs and live changes. Both default
+to true. Index subscriptions may set `rootsOnly: true` to receive live
+roots and lifecycles without child spans or events. For a live list,
+`spansOnly: true` includes the children of open roots in the snapshot
+and sends live spans and lifecycles without any span events. If both
+options are true, `rootsOnly` wins. The default index still receives
+live children and events. Run subscriptions always get full detail.
+Older hosts may ignore the options.
+
+A new subscription replaces the options for that view and scope on that
+socket. Unsubscribe removes only that scope. A matching live change is
+sent once with the union of requested detail. Session snapshots also take
+that union before advancing shared floors. Index snapshots carry open
+roots and lifecycles, plus child spans only for the span list above.
+All index projections use the same pending-change floor.
+When only a slim session wants a live tool event, `activity_delta` carries
+`payloadSpanId` in place of `event` at the original sequence. It carries no
+payload. A matching full view still receives just the event. An index with
+either list filter alone receives neither. The hint does not establish a
+snapshot floor. For omitted payloads use the authorized run detail with
+`include=payloads` and optionally `payloadSpanId` to select one tool.
+Payload events can be merged by span and event index even across a newer
+span update, without applying a stale span or advancing a live floor.
 
 **Who receives a run's Activity (#5933).** A run's snapshot rows and deltas
 (its spans, events, lifecycle and high-water entries) reach a subscription
@@ -2984,7 +3341,8 @@ The six routes, their headers, bodies and error codes are specified in the
   the host's `current` version; the host never merges. A save cannot move a
   draft to another session.
 - **Receipts.** A successful save or upload is stored under its
-  `Idempotency-Key` (per draft and operation, the 32 most recent). The same
+  `Idempotency-Key` (per draft and operation, the 32 most recent; a
+  [combined send](#save-and-send-additive-0470-6281) stores two). The same
   request under the same key returns the stored response; a different one
   is 409 `DRAFT_KEY_REUSED`. An upload receipt whose image is no longer
   stored is not replayed: the retried upload is stored again under a new id.
@@ -3019,6 +3377,78 @@ nothing. For a new conversation with a `requestId`, the host also records
 that this draft's request started that session, which is the only proof
 `POST /api/drafts/:draftId/bind` accepts. Draft text and images never enter
 logs, push payloads or the transcript store.
+
+<a id="save-and-send-additive-0470-6281"></a>
+
+### Save and send in one frame (additive, 0.47.0, #6281)
+
+A host that keeps drafts sends `server_hello.capabilities.draftSaveAndSend:
+true` (`DRAFT_SAVE_AND_SEND_CAPABILITY`) and takes `draft_save_and_send`: one
+draft save together with the one message that this save hands over. Without it
+a client saves with `PUT /api/drafts/:draftId`, waits for the answer and then
+sends its `chat_message`.
+
+`ClientDraftSaveAndSend` is `{ draftId, ifMatch?, idempotencyKey, save, message }`:
+
+- `ifMatch` and `idempotencyKey` are what the `PUT` carries as `If-Match` and
+  `Idempotency-Key`, and `save` is its body, a `DraftSaveRequest`. The save
+  has every rule, limit and error of the `PUT`.
+- `message` is a `chat_message` with a `requestId` and without `draftRef`,
+  which the host sets to the revision it stores. `save.snapshots` must hold
+  exactly one snapshot with that `requestId`, in state `dispatched`, whose
+  `text` and `fileIds` are the message's `text` and `attachmentRefs` in the
+  same order, and `save.sessionId` must be the message's chat. An image frame
+  must name one of those files. `files`, `handoff` and `historyOwnerId` are
+  not taken. Anything else is 400 `DRAFT_INVALID`, and nothing is stored.
+
+The host saves, answers with a receipt, and then treats the message exactly as
+a `chat_message` that arrived at that moment. Its acceptance or refusal is
+that message's own, by its `requestId`. A message refused after a successful
+save stays in its saved `dispatched` snapshot. Another frame, another draft
+and another chat wait for none of this.
+
+`draft_save_receipt` (`ServerDraftSaveReceipt`) goes to the asking connection
+only, always before anything about the message:
+
+- `status` is the status of the `PUT`. `200` carries `saved`, the
+  `DraftSaveResponse`. Any other carries `error`, the same body the `PUT`
+  answers, so a 409 `DRAFT_CONFLICT` has the host's `current` draft. The
+  message of a refused save is not sent.
+- `currentOmitted: true` says that `current` was left out because the receipt
+  would exceed the frame limit. Read it with `GET /api/drafts/:draftId`. A
+  draft is never cut to fit.
+- `repeated: true` says that the host already took this command. It confirms
+  the save and nothing else: the message is not sent again, and this
+  connection gets no answer about it.
+
+**Once.** The save and the record that its message may be sent commit in one
+transaction. The same command again, on any connection and after the message
+was accepted, is `repeated`. A command that differs in any field of the
+message, the save or the key is 409 `DRAFT_KEY_REUSED`. So is one whose
+`idempotencyKey` a `PUT` already used, since that save was stored without a
+message to send. A snapshot that an earlier save already made `dispatched` is
+400 `DRAFT_INVALID`: its message may have been sent. A host that stops between
+the save and the message sends it for nobody afterwards; the snapshot keeps it.
+The record is one of the draft's 32 save receipts, so a combined command takes
+two of them. Once it has gone, a repeat no longer matches the revision and is
+409 `DRAFT_CONFLICT` or 410 `DRAFT_DELETED`, and still sends nothing.
+
+**No answer.** A client that gets no receipt knows neither whether the draft
+was saved nor whether the message was sent. It may ask for the save again with
+a `PUT` under the same `If-Match`, key and body, which never sends the
+message, and must leave the message to its reader. `PARSE_ERROR`,
+`RATE_LIMITED` and an `error` without a `requestId` leave it as unknown as a
+closed socket does. A whole command must fit `MAX_CLIENT_FRAME_BYTES`.
+
+**The React client** sends every message this way whose snapshot becomes
+`dispatched` in the save at hand, once the host's first frame arrived. It uses
+the two steps for a host without the capability, a command over the frame
+limit, a conversation a voice call owns, two messages due at once, and one
+whose save already went. An unanswered save, whether a command or a `PUT`, is
+asked for again by its `PUT`, exactly as it was, before anything else is saved
+or sent from that draft. No verdict is no answer: a closed connection, a 502 or
+a 504, and for the repeat also a 401, 403, 429 or 503. The message of an
+unanswered command is shown as unconfirmed.
 
 <a id="composer-file-attachments-additive-0450-3153"></a>
 
@@ -3113,7 +3543,9 @@ D52's tab-only track path.
   `dispatched`, in the same `PUT` that clears the composer, and the
   `chat_message` follows only once the host acknowledges a revision that
   holds it dispatched, with that revision as `draftRef` and the snapshot's
-  `fileIds` as `attachmentRefs`. The frame's shape is unchanged. Send again
+  `fileIds` as `attachmentRefs`. The frame's shape is unchanged. Since 0.47.0
+  one [`draft_save_and_send`](#save-and-send-additive-0470-6281) does both on
+  a host that takes it. Send again
   is two saves: the old snapshot moves to `returned`, then is left out in the
   save that creates its successor under a new `snapshotId` and `requestId`.
   A host without the limit field keeps D52's tab-local path.

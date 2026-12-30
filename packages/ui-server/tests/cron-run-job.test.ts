@@ -516,6 +516,9 @@ describe("cron runs jobs through the exec wrapper", () => {
     wrapper = undefined;
   });
 
+  /** The options `runJob` passed with the command {@link commandSeenBySpawn} returned. */
+  let spawnOptions: object | undefined;
+
   async function commandSeenBySpawn(command: string[], jobName = "maintain"): Promise<string[]> {
     const dir = mkdtempSync(join(tmpdir(), "brain-ui-cron-wrapper-"));
     let seen: string[] = [];
@@ -532,8 +535,9 @@ describe("cron runs jobs through the exec wrapper", () => {
         },
         {
           sinkPath: join(dir, "sink.jsonl"),
-          spawn: (cmd) => {
+          spawn: (cmd, options) => {
             seen = [...cmd];
+            spawnOptions = options;
             return {
               stdout: stream(),
               stderr: stream(),
@@ -556,11 +560,15 @@ describe("cron runs jobs through the exec wrapper", () => {
       "/bin/echo",
       "hello",
     ]);
+    // A timeout signals the wrapper's whole group, so the wrapper has to lead one (#2772).
+    expect(spawnOptions, "WRAPPED_JOB_STARTS_DETACHED").toMatchObject({ detached: true });
   });
 
   test("leaves the command untouched when no wrapper is configured", async () => {
     wrapper = undefined;
     expect(await commandSeenBySpawn(["job", "--flag"])).toEqual(["job", "--flag"]);
+    expect(spawnOptions, "UNWRAPPED_JOB_NOT_DETACHED").toBeDefined();
+    expect(spawnOptions, "UNWRAPPED_JOB_NOT_DETACHED").not.toHaveProperty("detached");
   });
 
   test("the hygiene job reaches spawn behind the configured exec wrapper", async () => {

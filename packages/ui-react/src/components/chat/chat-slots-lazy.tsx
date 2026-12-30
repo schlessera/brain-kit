@@ -24,9 +24,7 @@ import { TurnErrorView } from "./turn-error-view.js";
 const loadToolCallEntry = () =>
   import("./tool-call-entry.js").then((m) => ({ default: m.ToolCallEntry }));
 const LazyToolCallEntryInner = eagerLazyChunk(loadToolCallEntry);
-const preloadToolCallEntry = () => {
-  LazyToolCallEntryInner.preload();
-};
+export const preloadToolCallEntry = () => LazyToolCallEntryInner.preload();
 const LazyToolCallEntry: ChatSlots["ToolCallEntry"] = (props) => {
   const { policyChange, approvalKind } = props.toolCall;
   const pendingDecision = awaitsDecision(props.toolCall);
@@ -116,7 +114,7 @@ function useLazyRenderers(
     getHeavyRenderersSnapshot,
     getHeavyRenderersSnapshot,
   );
-  const needsHeavy = active && toolCalls.some((t) => needsHeavyRenderer(t.name));
+  const needsHeavy = active && toolCalls.some((t) => needsHeavyRenderer(t));
   const heavyModule = getLoadedHeavyModule();
   if (active && heavyModule) {
     // Register heavy packs before core packs to preserve precedence order.

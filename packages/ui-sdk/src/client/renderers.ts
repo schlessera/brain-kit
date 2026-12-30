@@ -6,7 +6,8 @@
  *
  * Resolution order for a tool call:
  *   1. backend-scoped exact name match
- *   2. global exact name match
+ *   2. global exact name match; a call the client recognized as a bridge tool
+ *      (`ToolCallView.bridgeTool`) matches under its canonical name too
  *   3. scored predicates (shape-sniffing capability fallbacks live here)
  *   4. null → the caller's generic renderer
  */
@@ -16,7 +17,14 @@ import type { ComponentType } from "react";
 /** The neutral tool-call shape the client store keeps per tool use. */
 export interface ToolCallView {
   id: string;
+  /** The name as the backend's model called it. */
   name: string;
+  /**
+   * The canonical bridge tool `name` stands for on a backend whose declared
+   * prefix says so, or null when the backend's prefix makes it no bridge tool.
+   * Absent when the name's own spelling already says which.
+   */
+  bridgeTool?: string | null;
   input: Record<string, unknown>;
   output?: string;
   isError?: boolean;
@@ -153,7 +161,14 @@ export function createToolRendererRegistry(): ToolRendererRegistry {
       const scoped = state.scoped.get(backendId)?.get(tool.name);
       if (scoped) return scoped;
 
-      const global = state.global.get(tool.name);
+      // A name this backend's prefix says is no bridge tool never takes a
+      // global renderer bound to one.
+      const global =
+        typeof tool.bridgeTool === "string"
+          ? (state.global.get(tool.name) ?? state.global.get(tool.bridgeTool))
+          : tool.bridgeTool === null
+            ? undefined
+            : state.global.get(tool.name);
       if (global) return global;
 
       let best: { renderer: ToolRenderer; score: number } | null = null;

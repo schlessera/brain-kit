@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import type { AskUserRankSpec } from "@schlessera/brain-ui-sdk";
 import {
@@ -58,4 +59,7 @@ export function createAskUserRankTool(handler: AskUserRankHandler) {
 export { ASK_USER_RANK_DESCRIPTION, ASK_USER_RANK_INPUT_SCHEMA };
 
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
-export const ASK_USER_RANK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+export const ASK_USER_RANK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(
+  SHARED_TOOL_NAME,
+  BRIDGE_MCP_PREFIX,
+);

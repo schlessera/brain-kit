@@ -22,7 +22,7 @@ import { createPrincipal } from "../src/db/principals.js";
 import { queryGovernanceEvents } from "../src/governance/events.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 const PUSH = "git push https://github.com/odysseus/voyage.git main";
@@ -155,14 +155,7 @@ test("a WebFetch taints the session: outward asks, a non-listed host asks and, d
         curlDetail: `${out} ${err}`.trim(),
         note: workerOutwardNote(true, taint),
       });
-      request.bridge.emit({
-        type: "result",
-        sessionId,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
     },
   });
   const registry = createStaticBackendRegistry([backend], backend.id);

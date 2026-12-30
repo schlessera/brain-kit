@@ -15,7 +15,7 @@ import { createPrincipal } from "../src/db/principals.js";
 import { WsHost } from "../src/ws/host.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
@@ -40,14 +40,7 @@ test("actual hosted admission supplies only real journal/revert capabilities, in
       const sessionId = `sess-ithaca-${requests.length}`;
       req.bridge.emit({ type: "session_info", sessionId, isNew: true });
       req.bridge.emit({ type: "text_delta", text: "Athena records the return." });
-      req.bridge.emit({
-        type: "result",
-        sessionId,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
     },
   });
   const registry = createStaticBackendRegistry([backend], backend.id);

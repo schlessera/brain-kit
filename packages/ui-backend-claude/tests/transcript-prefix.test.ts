@@ -1,4 +1,7 @@
-import { withoutMessageCacheControls } from "../../../tests/helpers/provider-history.js";
+import {
+  offlineClaudeSandbox,
+  withoutMessageCacheControls,
+} from "../../../tests/helpers/provider-history.js";
 /** Exact provider-history regression using the installed runtimes, no live provider. */
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -11,15 +14,7 @@ for (const cacheEnabled of [false, true])
     try {
       const child = Bun.spawn(
         [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
+          ...offlineClaudeSandbox(scratch),
           process.execPath,
           "--preload",
           join(root, "scripts/test-network-child-preload.ts"),

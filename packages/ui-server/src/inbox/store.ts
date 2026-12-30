@@ -33,6 +33,11 @@ export type InboxStoreSnapshot = Pick<
   InboxSnapshot,
   "threads" | "items" | "highWaterSeq" | "cursor"
 >;
+export interface InboxStoreCatchUp {
+  changes: InboxChange[];
+  highWaterSeq: Record<string, number>;
+  cursor: number;
+}
 /** Retained prompt facts are audit data, never an authority source. */
 export interface InboxCheckpointFacts {
   decisions: string[];
@@ -136,15 +141,7 @@ export type InboxMutation =
       reraiseCondition: string;
     }
   | { kind: "heartbeat"; name: string; tickAt: number; changeCursor: number }
-  | { kind: "reserve"; reservation: InboxReservation }
-  | {
-      kind: "settle";
-      reservationId: string;
-      status: "settled" | "released";
-      observedCostUsd: number | null;
-      chargedCostUsd: number;
-      chargedTurns: number;
-    };
+  | { kind: "reserve"; reservation: InboxReservation };
 
 interface ThreadRow {
   id: string;
@@ -917,36 +914,6 @@ export class InboxStore {
           );
         return;
       }
-      case "settle": {
-        assertMoney(mutation.chargedCostUsd);
-        assertTime(mutation.chargedTurns);
-        if (mutation.observedCostUsd !== null) assertMoney(mutation.observedCostUsd);
-        const row = this.db
-          .query("SELECT status, billing_mode FROM inbox_budget_reservations WHERE id = ?")
-          .get(mutation.reservationId) as {
-          status: string;
-          billing_mode: string;
-        } | null;
-        if (!row || row.status !== "active")
-          throw new Error("Reservation already settled or missing");
-        if (row.billing_mode === "subscription" && mutation.chargedCostUsd !== 0)
-          throw new Error("Subscription settlement must cost zero");
-        if (mutation.observedCostUsd !== null && mutation.chargedCostUsd < mutation.observedCostUsd)
-          throw new Error("Settlement cannot erase observed spend");
-        this.db
-          .query(
-            "UPDATE inbox_budget_reservations SET status = ?, observed_cost_usd = ?, charged_cost_usd = ?, charged_turns = ?, settled_at = ? WHERE id = ?",
-          )
-          .run(
-            mutation.status,
-            mutation.observedCostUsd,
-            mutation.chargedCostUsd,
-            mutation.chargedTurns,
-            now,
-            mutation.reservationId,
-          );
-        return;
-      }
     }
   }
 
@@ -996,6 +963,23 @@ export class InboxStore {
         seq: row.seq,
       }),
     );
+  }
+  /**
+   * Every change after `cursor`, with the sequence each changed thread ends
+   * at and the cursor they reach. Null when more than `limit` changes follow,
+   * or when `cursor` is past the log.
+   */
+  catchUp(cursor: number, limit: number): InboxStoreCatchUp | null {
+    return readSnapshot(this.db, () => {
+      const changes = this.changesSince(cursor, limit + 1);
+      const last = this.db
+        .query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes")
+        .get() as { cursor: number };
+      if (changes.length > limit || last.cursor < cursor) return null;
+      const highWaterSeq: Record<string, number> = Object.create(null);
+      for (const change of changes) highWaterSeq[change.threadId] = change.seq;
+      return { changes, highWaterSeq, cursor: last.cursor };
+    });
   }
   orderedItems(): Array<{ item: InboxItem; priority: number }> {
     const snapshot = this.snapshot(),

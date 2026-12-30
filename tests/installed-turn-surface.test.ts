@@ -6,11 +6,15 @@
 // honours it. Split verbatim from the turn-surface measurement test (#1386),
 // whose token-group arithmetic stays in experiments/turn-surface-capture.test.ts.
 // Keyless: the capture runs against a loopback fixture model.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { captureSurface } from "../scripts/measure/capture-turn-surface";
 import { STABLE_BRIDGE_ROSTER } from "../scripts/measure/turn-surface-fixture";
 import { deferredToolNames } from "../scripts/measure/turn-surface-token-groups";
 import { installTestHome } from "../scripts/test-home";
+import { offlineClaudeSuite } from "./helpers/offline-claude-suite";
+
+// This test starts the installed Claude Code CLI in this process (#6509).
+const { afterEach, beforeEach, test } = offlineClaudeSuite(import.meta.path);
 
 // The host's prompt-context store is separate from the scripted CLI's home.
 // Own it per test, including repetitions after the preload's cleanup (#4244).

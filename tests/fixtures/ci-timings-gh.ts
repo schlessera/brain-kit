@@ -12,13 +12,19 @@ const sha = "a".repeat(40), stamp = "2026-07-12T10:00:00Z";
 const run = (id: number) => ({ id, run_attempt: id === 12 && config.rerun ? 2 : 1,
   name: "CI", path: ".github/workflows/ci.yml", event: "pull_request", head_sha: sha,
   head_branch: "feat/ithaca", created_at: stamp, run_started_at: stamp,
-  status: "completed", conclusion: "success", pull_requests: config.pullCount ? [{ number: 42 }] : [] });
+  status: "completed", conclusion: (config.conclusionRun ?? id) === id ? config.conclusion ?? "success" : "success", pull_requests: config.pullCount ? [{ number: 42 }] : [] });
 let body: unknown, code = 0;
 if (path === "rate_limit") body = config.badQuota ? {} : { resources: { core: { remaining, limit: 1000, reset: 1783854000 } } };
 else if (path.includes("actions/workflows/ci-timings.yml/runs")) body = { workflow_runs: [{
   id: 99, path: ".github/workflows/ci-timings.yml", head_branch: "main", status: "completed", event: "schedule" }] };
 else if (path.includes("actions/runs/99/artifacts")) body = { artifacts: [{ id: 77, name: "ci-timings", expired: false }] };
 else if (path.endsWith("actions/artifacts/77/zip")) body = readFileSync(config.seedZip);
+else if (config.mergeLog && path.includes("actions/workflows/merge.yml/runs")) body={total_count:1,workflow_runs:[{
+  id:601,run_attempt:1,event:"workflow_dispatch",path:".github/workflows/merge.yml",head_branch:"main",head_sha:sha,
+  display_title:"Merge of PR 42",created_at:stamp,status:"completed"}]};
+else if (config.mergeLog && path.includes("actions/runs/601/attempts/1/jobs?")) body={total_count:1,jobs:[{id:602,name:"merge",run_id:601,run_attempt:1}]};
+else if (config.mergeLog && path.endsWith("actions/jobs/602/logs")) body=config.mergeLog;
+else if (path.includes("pulls?state=open") || path.includes("pulls?state=all") && path.endsWith("&page=2")) body=[];
 else if (path.includes("actions/workflows/contract.yml/runs")) body = { total_count: 0, workflow_runs: [] };
 else if (path.includes("actions/workflows/ci.yml/runs")) {
   const page = Number(new URL("https://fixture.invalid/" + path).searchParams.get("page"));
@@ -28,7 +34,7 @@ else if (path.includes("actions/workflows/ci.yml/runs")) {
 } else if (path.includes("/jobs?")) {
   const id = Number(/actions\/runs\/(\d+)/.exec(path)![1]);
   const attempt = Number(/attempts\/(\d+)/.exec(path)![1]);
-  body = { total_count: 1, jobs: [{ id: id * 10 + attempt, run_id: id, run_attempt: attempt, name: "unit",
+  body = config.jobsError ? "invalid inventory" : config.inventory ?? { total_count: 1, jobs: [{ id: id * 10 + attempt, run_id: id, run_attempt: attempt, name: "unit",
     status: "completed", conclusion: "success", started_at: stamp, completed_at: "2026-07-12T10:01:00Z",
     steps: [{ number: 1, name: "Unit proof", status: "completed", conclusion: "success", started_at: stamp }] }] };
 } else if (/actions\/runs\/\d+\/attempts\/\d+$/.test(path)) {

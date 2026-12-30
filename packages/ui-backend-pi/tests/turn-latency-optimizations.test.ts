@@ -1,6 +1,6 @@
 /**
  * Keyless behavioral proofs for Pi turn-latency optimizations (#6081):
- * - lazy @schlessera/brain loading and concurrent ensureContext() deduplication
+ * - lazy @schlessera/brain loading (the shared context server: `brain-process.test.ts`)
  * - single DefaultPackageManager.resolve() pass with missing-package refusal preserved
  * - concurrent ModelRuntime.create + resource load with resumed model pinning preserved
  * - memoized bridge tool JSON schemas without duplicate createPiBridgeTools builds
@@ -130,50 +130,6 @@ test("brain-access and brain-tools do not eagerly import @schlessera/brain on wo
   expect(result.loaded, "PI_WORKER_BOOT_DEFERS_BRAIN_CORE_IMPORT").toEqual([]);
 });
 
-test("createBrainAccess deduplicates concurrent ensureContext() calls into one initContext()", async () => {
-  mkdirSync(join(brain, "notes"));
-  writeFileSync(
-    join(brain, "brain.config.json"),
-    JSON.stringify({ profile: { name: "Odysseus" } }),
-  );
-  writeFileSync(
-    join(brain, "notes/voyage.md"),
-    "---\ntitle: Voyage\ntype: note\nstatus: active\nrelevance: primary\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\nHomeward to Ithaca.\n",
-  );
-  const setupCtx = await brainInternal.initContext({ root: brain });
-  const db = brainInternal.openDatabase(setupCtx.dbPath);
-  try {
-    await brainInternal.indexAll(db, {
-      root: setupCtx.root,
-      taxonomy: setupCtx.taxonomy,
-      force: true,
-      quiet: true,
-    });
-  } finally {
-    db.close();
-  }
-
-  let calls = 0;
-  const originalInit = brainInternal.initContext;
-  const spy = spyOn(brainInternal, "initContext").mockImplementation(async (opts) => {
-    calls++;
-    await Bun.sleep(25);
-    return originalInit(opts);
-  });
-  cleanups.push(() => spy.mockRestore());
-
-  const access = createBrainAccess(brain);
-  const results = await Promise.all([
-    access.search({ query: "Ithaca" }),
-    access.search({ query: "Voyage" }),
-    access.context("Ithaca", 500),
-  ]);
-  expect(calls, "BRAIN_ACCESS_ENSURE_CONTEXT_DEDUPLICATES_CONCURRENT_CALLS").toBe(1);
-  expect(results[0]!.results.length).toBeGreaterThan(0);
-  expect(results[1]!.results.length).toBeGreaterThan(0);
-  expect(results[2]!).toContain("Ithaca");
-});
-
 test("createPiBridgeTools memoizes static JSON schemas while preserving byte-identical output", () => {
   const turn = createTurnContext();
   const first = createPiBridgeTools({
@@ -219,15 +175,11 @@ test("session-resources runs DefaultPackageManager.resolve once per build while 
     backend: { brainPath: brain, loadExtensions: false },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     settingsSnapshot: "{}",
     requireInstalledPackages: true,
-    managedToolSafety: true,
   });
-  const toolkit = resources.buildToolkit(INTERACTIVE_SESSION_CAPS);
-  const { loader } = await resources.build(toolkit, { caps: INTERACTIVE_SESSION_CAPS });
+  const { loader } = await resources.build({ caps: INTERACTIVE_SESSION_CAPS });
   expect(resolveSpy.mock.calls.length, "SESSION_RESOURCES_SINGLE_PACKAGE_RESOLVE").toBe(1);
   expect(loader.getAgentsFiles().agentsFiles.some((f) => f.content.includes("Odysseus"))).toBe(
     true,
@@ -239,15 +191,12 @@ test("session-resources runs DefaultPackageManager.resolve once per build while 
     backend: { brainPath: brain, loadExtensions: false },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     settingsSnapshot: JSON.stringify({ packages: ["npm:odysseus-nonexistent-package-6081"] }),
     requireInstalledPackages: true,
-    managedToolSafety: true,
   });
   await expect(
-    missingResources.build(toolkit, { caps: INTERACTIVE_SESSION_CAPS }),
+    missingResources.build({ caps: INTERACTIVE_SESSION_CAPS }),
     "SESSION_RESOURCES_STILL_REFUSES_MISSING_PACKAGE",
   ).rejects.toThrow("Pi worker requires prepared package resources:");
   expect(resolveSpy.mock.calls.length).toBe(1);
@@ -499,45 +448,6 @@ test("resumed turn emits transcript_append on first message and appends without 
   );
 });
 
-test("createBrainAccess recovers and retries ensureContext() after an initial initContext failure", async () => {
-  mkdirSync(join(brain, "notes"));
-  writeFileSync(
-    join(brain, "brain.config.json"),
-    JSON.stringify({ profile: { name: "Odysseus" } }),
-  );
-  writeFileSync(
-    join(brain, "notes/ithaca.md"),
-    "---\ntitle: Ithaca\ntype: note\nstatus: active\nrelevance: primary\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\nReturn home.\n",
-  );
-  const setupCtx = await brainInternal.initContext({ root: brain });
-  const db = brainInternal.openDatabase(setupCtx.dbPath);
-  try {
-    await brainInternal.indexAll(db, {
-      root: setupCtx.root,
-      taxonomy: setupCtx.taxonomy,
-      force: true,
-      quiet: true,
-    });
-  } finally {
-    db.close();
-  }
-
-  let attempts = 0;
-  const originalInit = brainInternal.initContext;
-  const spy = spyOn(brainInternal, "initContext").mockImplementation(async (opts) => {
-    attempts++;
-    if (attempts === 1) throw new Error("Transient initContext failure");
-    return originalInit(opts);
-  });
-  cleanups.push(() => spy.mockRestore());
-
-  const access = createBrainAccess(brain);
-  await expect(access.search({ query: "Ithaca" })).rejects.toThrow("Transient initContext failure");
-  const recovered = await access.search({ query: "Ithaca" });
-  expect(attempts, "ENSURE_CONTEXT_RETRIES_AFTER_FAILURE").toBe(2);
-  expect(recovered.results.length).toBeGreaterThan(0);
-});
-
 test("permission-gate caches compiled command policy and git remote lookups per turn while enforcing live taint/safety fences", async () => {
   const compileSpy = spyOn(hostRuntime, "compileWorkerCommandPolicy");
   const maintenanceSpy = spyOn(hostRuntimeInternal, "runMaintenanceWorkerSync").mockReturnValue({
@@ -628,7 +538,7 @@ test("permission-gate caches compiled command policy and git remote lookups per 
   expect(maintenanceSpy.mock.calls.length).toBe(1);
 });
 
-test("brain-tools static schema bounds stay identical to @schlessera/brain/internal and init serialization matches JSON.stringify byte-for-byte", () => {
+test("brain-tools static schema bounds stay identical to core and init serialization matches JSON.stringify byte-for-byte", () => {
   const tools = createBrainTools({
     brain: createBrainAccess(brain),
     turn: createTurnContext(),
@@ -735,12 +645,9 @@ test("createSessionRuntime preserves resumed model pinning and refuses missing s
     backend,
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     settingsSnapshot: "{}",
     requireInstalledPackages: true,
-    managedToolSafety: true,
   });
   const savedEntries = [
     {

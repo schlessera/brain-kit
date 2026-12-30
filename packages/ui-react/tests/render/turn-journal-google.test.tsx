@@ -354,7 +354,7 @@ const chatTurn = (...calls: ToolCall[]): ChatMessage => ({
 /** A Gmail label change the model asked for in the chat, with its result once `output` is given. */
 const gmailWrite = (output?: string): ToolCall => ({
   id: "gmail-write-1",
-  name: "mcp__brain__brain_google_gmail_modify",
+  name: "mcp__brain-ui__brain_google_gmail_modify",
   input: {},
   inputJson: "{}",
   status: output === undefined ? "streaming" : "complete",
@@ -483,13 +483,14 @@ test("a refusal shows the host's message under its row, and Undo stays offered",
     routes,
   );
   fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
-  await waitFor(() =>
+  // The refusal can render before the request settles and releases the button.
+  await waitFor(() => {
     expect(
       view.container.querySelector("[data-google-undo-refusal]")?.textContent,
       "UNDO_REFUSAL_SHOWN",
-    ).toBe(refused),
-  );
-  expect(button(view, "Undo this Gmail label change").getAttribute("aria-disabled")).toBeNull();
+    ).toBe(refused);
+    expect(button(view, "Undo this Gmail label change").getAttribute("aria-disabled")).toBeNull();
+  });
 });
 
 test("a request the host turned away shows why; a lost answer may have run", async () => {
@@ -503,9 +504,10 @@ test("a request the host turned away shows why; a lost answer may have run", asy
   const refusal = () =>
     view.container.querySelector("[data-google-undo-refusal]")?.textContent ?? null;
   fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
-  await waitFor(() =>
-    expect(refusal(), "UNDO_TURNED_AWAY_SHOWN").toBe("Google undo requires owner access."),
-  );
+  await waitFor(() => {
+    expect(refusal(), "UNDO_TURNED_AWAY_SHOWN").toBe("Google undo requires owner access.");
+    expect(button(view, "Undo this Gmail label change").getAttribute("aria-disabled")).toBeNull();
+  });
   answer = () => Promise.reject(new TypeError("network down"));
   fireEvent.click(button(view, "Undo this Gmail label change"));
   await waitFor(() => expect(refusal(), "UNDO_LOST_MAY_HAVE_RUN").toBe(UNDO_ANSWER_LOST));

@@ -18,6 +18,7 @@ import {
   act,
   cleanup,
   fireEvent,
+  isInaccessible,
   render as mount,
   within,
   type RenderResult,
@@ -42,7 +43,8 @@ import {
   GENERIC_RENDERER,
   registerBuiltinRenderers,
 } from "../../src/components/chat/renderers/index.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { openTimelineRow, timelineHeader } from "./timeline-row.js";
+import { ToolMessage } from "../tool-message.js";
 import {
   createBodyLoader,
   type BodyDetail,
@@ -154,8 +156,8 @@ type Tool = "search" | "read";
 /** The names a Gmail call arrives under: the Claude bridge name and Pi's bare one. */
 const spellings = (tool: Tool) =>
   [
-    [visibleToolName(GMAIL_TOOL_NAMES[tool], "claude"), "claude"],
-    [visibleToolName(GMAIL_TOOL_NAMES[tool], "pi"), "pi"],
+    [visibleToolName(GMAIL_TOOL_NAMES[tool], "mcp__brain-ui__"), "claude"],
+    [visibleToolName(GMAIL_TOOL_NAMES[tool], ""), "pi"],
   ] as const;
 /** The pre-rename prefix: older than the Gmail tools, and refused by the detail route. */
 const legacy = (tool: Tool) => `mcp__brain_ui__${GMAIL_TOOL_NAMES[tool]}`;
@@ -177,7 +179,10 @@ function call(name: string, output: unknown, over: Partial<ToolCallView> = {}): 
 
 function renderer(tool: Tool, backend: "claude" | "pi" = "pi") {
   registerBuiltinRenderers();
-  const name = visibleToolName(GMAIL_TOOL_NAMES[tool], backend);
+  const name = visibleToolName(
+    GMAIL_TOOL_NAMES[tool],
+    backend === "claude" ? "mcp__brain-ui__" : "",
+  );
   return { name, renderer: resolveToolRenderer(call(name, undefined), backend)! };
 }
 
@@ -261,7 +266,7 @@ function Transcript() {
 function transcript(
   output: string,
   call: { name: string; input: Record<string, unknown> } = {
-    name: visibleToolName(GMAIL_TOOL_NAMES.read, "claude"),
+    name: visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__"),
     input: { target: "thread", id: THREAD, view: "content" },
   },
   setup?: (root: BrainUiRoot) => void,
@@ -287,10 +292,9 @@ function transcript(
       <Transcript />
     </Provided>,
   );
-  const entry = () => view.container.querySelector<HTMLElement>(`[data-tool-call='${STORED}']`);
   // History mounts collapsed: the run's summary row opens it, then the call's own row.
   fireEvent.click(view.getByRole("button", { name: "1 step" }));
-  fireEvent.click(entry()!.querySelector("button")!);
+  openTimelineRow(view.container, STORED, /.+/);
   return { view, root };
 }
 
@@ -340,10 +344,13 @@ describe("binding", () => {
         isError: false,
       },
     ];
-    const { view } = render(<ToolCallTimeline live toolCalls={tools} onApproval={() => {}} />);
-    const row = view.container.querySelector("[data-tool-call='l1'] button")!;
-    expect(row.textContent).not.toContain("read · ");
-    fireEvent.click(row);
+    const { view } = render(<ToolMessage live toolCalls={tools} onApproval={() => {}} />);
+    const { row, header } = timelineHeader(view.container, "l1", /^brain_google_gmail_read/);
+    expect(header.textContent).not.toContain("read · ");
+    fireEvent.click(header);
+    // A no-op click would also leave the Gmail card absent.
+    const raw = within(row).getByText((text) => text.includes(`"message_id":"${RAFT}"`));
+    expect(isInaccessible(raw), "VISIBLE_GENERIC_OUTPUT").toBe(false);
     expect(
       html(view.container.querySelector("[data-gmail-message], [data-gmail-detail]")),
     ).toBeNull();
@@ -841,7 +848,7 @@ describe("the transcript's Copy output", () => {
   }
 
   const SEARCH_CALL = {
-    name: visibleToolName(GMAIL_TOOL_NAMES.search, "claude"),
+    name: visibleToolName(GMAIL_TOOL_NAMES.search, "mcp__brain-ui__"),
     input: SEARCH_INPUT,
   };
   const kinds: {
@@ -897,7 +904,7 @@ describe("the transcript's Copy output", () => {
     (over: Partial<ToolRenderer> = {}) =>
     (root: BrainUiRoot) => {
       registerBuiltinRenderers(root.renderers);
-      const name = visibleToolName(GMAIL_TOOL_NAMES.read, "claude");
+      const name = visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__");
       const original = root.renderers.resolve(call(name, "{}"), "claude")!;
       root.renderers.register({
         renderers: [
@@ -986,7 +993,7 @@ describe("the tool row: effect class and view", () => {
     const tools: ToolCall[] = [
       {
         id: "s1",
-        name: visibleToolName(GMAIL_TOOL_NAMES.search, "claude"),
+        name: visibleToolName(GMAIL_TOOL_NAMES.search, "mcp__brain-ui__"),
         input: SEARCH_INPUT,
         inputJson: JSON.stringify(SEARCH_INPUT),
         output: JSON.stringify(searchPage("content")),
@@ -995,7 +1002,7 @@ describe("the tool row: effect class and view", () => {
       },
       {
         id: "r1",
-        name: visibleToolName(GMAIL_TOOL_NAMES.read, "claude"),
+        name: visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__"),
         input: { target: "thread", id: "19a1c0de0f2b4a01", view: "structured" },
         inputJson: "{}",
         output: JSON.stringify(threadRead("structured")),
@@ -1003,9 +1010,15 @@ describe("the tool row: effect class and view", () => {
         isError: false,
       },
     ];
-    const { view } = render(<ToolCallTimeline live toolCalls={tools} onApproval={() => {}} />);
-    const rows = [...view.container.querySelectorAll("[data-tool-call]")].map(
-      (row) => row.querySelector("button")?.textContent,
+    const { view } = render(<ToolMessage live toolCalls={tools} onApproval={() => {}} />);
+    const rows = [...view.container.querySelectorAll<HTMLElement>("[data-tool-call]")].map(
+      (row) => {
+        const name =
+          row.dataset.toolCall === "s1"
+            ? /^Gmail search “from:calypso raft” read · content view$/
+            : /^Gmail thread · 3 messages read · structured view$/;
+        return timelineHeader(view.container, row.dataset.toolCall!, name).header.textContent;
+      },
     );
     expect(rows).toEqual([
       "Gmail search“from:calypso raft”read · content view",

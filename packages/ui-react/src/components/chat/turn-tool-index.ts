@@ -23,8 +23,8 @@ function timelineSteps(message: ChatMessage): ToolCall[] {
   return message.parts.flatMap((part) => {
     const tool = part.kind === "tool" ? message.toolCalls[part.toolIndex] : undefined;
     return tool &&
-      !isAskExchangeTool(tool.name) &&
-      !(isShowBlockTool(tool.name) && cachedShowBlockPayload(tool))
+      !isAskExchangeTool(tool) &&
+      !(isShowBlockTool(tool) && cachedShowBlockPayload(tool))
       ? [tool]
       : [];
   });

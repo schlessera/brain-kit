@@ -5,22 +5,18 @@
  */
 import { createHash } from "node:crypto";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
-import {
-  NativeFileVersions,
-  nativeFileVersion,
-} from "@schlessera/brain-host-runtime/internal/worker-runtime";
+import { NativeFileVersions, nativeFileVersion } from "@schlessera/brain-host-runtime/worker";
 
 import type { BrainAccess } from "./brain-access.js";
 import type { BrainToolDeps, ToolLock } from "./tools.js";
-import type { TurnContext } from "./turn-context.js";
+import { toolLockAdmission, type TurnContext } from "./turn-context.js";
 
 export const MAX_READ_BYTES = 100_000;
 export const MAX_OUTPUT_BYTES = 30_000;
 
 /**
- * Name of the document update tool. Auto-allowed by DEFAULT_PI_ALLOWED_TOOLS, and gated on one
- * input shape (`status: "archived"`) by the permission gate — the two must
- * agree, so they read the same constant.
+ * The ordinary confirmation policy names the same update tool as the roster.
+ * Routed applications get their exact decision from the server instead.
  */
 export const PI_BRAIN_UPDATE_TOOL_NAME = "brain_update";
 
@@ -57,13 +53,7 @@ export function createBrainToolKit(deps: BrainToolDeps): BrainToolKit {
   const lock: ToolLock = {
     withKey: (key, body) => {
       const pending = turn.pendingMutations;
-      const work = deps.lock.withKey(key, body, {
-        signal: turn.signal ?? undefined,
-        priority: turn.autonomous ? "autonomous" : "interactive",
-        onYield: turn.autonomous?.onYield,
-        yieldAfterMs: turn.autonomous?.yieldAfterMs,
-        timeoutMs: 30_000,
-      });
+      const work = deps.lock.withKey(key, body, toolLockAdmission(turn));
       pending?.add(work);
       void work.then(
         () => pending?.delete(work),

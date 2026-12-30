@@ -38,7 +38,7 @@ import {
   startInferenceRelay,
   WORKER_EGRESS_DIR,
   type InferenceRelay,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 import type { BillingMode } from "@schlessera/brain-ui-sdk/protocol";
 import { operatorAdmittedEnvNames, readEnvVar } from "./config/env.js";

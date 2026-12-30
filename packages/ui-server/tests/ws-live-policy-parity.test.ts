@@ -17,7 +17,7 @@ import { WsHost } from "../src/ws/host.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
 import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testPrincipal } from "./helpers/principal.js";
 import { until } from "../../../tests/helpers/until";
 
@@ -87,14 +87,7 @@ for (const backendId of ["claude", "pi"] as const) {
               expectedBaseHash: null,
             });
             req.bridge.emit({ type: "text_delta", text: applied.message });
-            req.bridge.emit({
-              type: "result",
-              sessionId: "ithaca-policy",
-              outcome: "success",
-              durationMs: 1,
-              numTurns: 1,
-              isError: false,
-            });
+            req.bridge.emit(resultFrame("ithaca-policy", { costUsd: undefined }));
           },
         });
         backend.brainApplicationPolicy = production.brainApplicationPolicy;

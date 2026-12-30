@@ -7,6 +7,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { hostedCleanup } from "@schlessera/brain-common/internal/compute-cleanup";
 
 import type { ResolvedComputeInstance } from "../registry.js";
 import type {
@@ -769,8 +770,19 @@ export class JobDriver {
       return cleanup.state !== "release_failed";
     }
     if (job.reservation.settled) return false;
+    if (!job.reservation.settlementPending && (await this.needsAnotherUsageRead())) return false;
+    await settleReservation(job, this.deps.budget, this.deps.clock, this.deps.store);
+    return false;
+  }
+
+  /** A partial price can need another visit, but a published ledger intent is final. */
+  private async needsAnotherUsageRead(): Promise<boolean> {
+    const job = this.job;
     const sandbox = job.allocation.sandbox;
-    if (sandbox && this.caps.usage === "actual" && this.provider.usage) {
+    // An owner accepting uncertainty cannot certify spend (#3347). Apply this
+    // on every settlement attempt, even after restart or a delayed release.
+    const hostedAbandon = job.caller.kind === "hosted" && job.terminal?.state === "abandoned";
+    if (!hostedAbandon && sandbox && this.caps.usage === "actual" && this.provider.usage) {
       const reads = job.receipts.filter((r) => r.step === "usage" && r.phase === "intent").length;
       if (reads < MAX_USAGE_READS) {
         const usage = await this.effect("usage", this.cleanupDeadline(), (ctx) =>
@@ -788,32 +800,53 @@ export class JobDriver {
           job.cleanup.state !== "released" &&
           reads + 1 < MAX_USAGE_READS
         )
-          return false;
+          return true;
       }
     } else {
       job.cost.actual = { usd: null, coverage: "unknown", source: "none" };
     }
-    if (this.deps.budget) {
-      try {
-        // The ledger takes one amount: a partial lower bound settled as the
-        // actual cost would release the rest of the reservation, so anything
-        // short of complete settles as unknown.
-        await this.deps.budget.settle(
-          job.id,
-          job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
-        );
-        this.note({ step: "settle", phase: "outcome", outcome: "settled" });
-      } catch (error) {
-        this.note({
-          step: "settle",
-          phase: "outcome",
-          outcome: "failed",
-          detail: (error as Error).message,
-        });
-        return false;
-      }
-    }
-    job.reservation.settled = true;
     return false;
   }
+}
+
+/** Settle under the job lock. The caller persists the outcome, including failed attempts. */
+export async function settleReservation(
+  job: ComputeJobRecord,
+  budget: ComputeBudget | undefined,
+  clock: ComputeClock,
+  store: ComputeJobStore,
+): Promise<void> {
+  if (budget) {
+    if (job.caller.kind === "hosted" && hostedCleanup(job) !== "final")
+      throw new Error("Cannot settle without verified hosted compute cleanup");
+    // The ledger and job record cannot commit together. Publish the exact
+    // price (including unknown) before the first call, under the owner lock.
+    if (!job.reservation.settlementPending) {
+      job.reservation.settlementPending = true;
+      job.updatedAt = clock.now();
+      receipt(job, job.updatedAt, { step: "settle", phase: "intent" });
+      store.write(job);
+    }
+    try {
+      // The ledger takes one amount: a partial lower bound settled as the
+      // actual cost would release the rest of the reservation, so anything
+      // short of complete settles as unknown.
+      await budget.settle(
+        job.id,
+        job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
+        job.reservation.usd,
+      );
+      receipt(job, clock.now(), { step: "settle", phase: "outcome", outcome: "settled" });
+    } catch (error) {
+      receipt(job, clock.now(), {
+        step: "settle",
+        phase: "outcome",
+        outcome: "failed",
+        detail: (error as Error).message,
+      });
+      return;
+    }
+  }
+  delete job.reservation.settlementPending;
+  job.reservation.settled = true;
 }

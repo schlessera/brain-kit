@@ -1,5 +1,7 @@
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { shrinkForReplication } from "./shrink.js";
+import { legacyBudget } from "../brain/budget-coverage.js";
+import { BUDGET_COMPUTE_CAPABILITY, type ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { deltaFragment, DeltaLane, type DeltaFragment } from "./delta-lane.js";
+import { MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 /**
  * Minimal structural view of a live socket — all we need to write to it.
@@ -7,7 +9,7 @@ import { shrinkForReplication } from "./shrink.js";
  * the context; its `send` RETURNS a status instead of throwing.
  */
 export type WSContext = {
-  send: (data: string) => void;
+  send: (data: string, options?: { compress: boolean }) => void;
   close?: (code?: number, reason?: string) => void;
   raw?: unknown;
 };
@@ -20,13 +22,80 @@ interface AttachedClient {
   capabilities?: Readonly<Record<string, boolean>>;
 }
 
-function canSendRaw(raw: unknown): raw is { send: (data: string) => unknown } {
+function canSendRaw(raw: unknown): raw is { send: (data: string, compress: boolean) => unknown } {
   return typeof raw === "object" && raw !== null && "send" in raw && typeof raw.send === "function";
+}
+
+/** Only these live frames carry budget receipts. History is projected before chunking. */
+function legacyBudgetFrame(msg: ServerMessage): ServerMessage {
+  if (msg.type === "usage" && msg.budget) {
+    const budget = legacyBudget(msg.budget);
+    if (budget !== msg.budget) return { ...msg, budget };
+  }
+  if (msg.type === "turn_journal" && msg.journal.budget) {
+    const budget = legacyBudget(msg.journal.budget);
+    if (budget !== msg.journal.budget) return { ...msg, journal: { ...msg.journal, budget } };
+  }
+  return msg;
+}
+
+// Hono forwards options.compress to Bun. One-argument structural sockets
+// ignore the options. Small frames skip stateless codec work and overhead.
+const MIN_DEFLATE_BYTES = 256;
+function checkedCompression(bytes: number) {
+  // A protocol identifier cannot be shortened safely. Surface the same
+  // per-send failure as an adapter refusal, including on the raw Bun path.
+  if (bytes > MAX_WS_MESSAGE_BYTES) throw new RangeError("WebSocket frame exceeds byte limit");
+  return bytes >= MIN_DEFLATE_BYTES;
+}
+/**
+ * The outbound order of each attached socket, by its raw identity. Every write
+ * goes through `sendSerialized` or `deliverSerialized`, which send the text a
+ * lane holds first, so a direct send, a history chunk or another stream's frame
+ * never overtakes it (#6279).
+ */
+const lanes = new WeakMap<object, DeltaLane>();
+const laneOf = (ws: { raw?: unknown }) => lanes.get((ws.raw ?? ws) as object);
+
+export function sendSerialized(
+  ws: { send(data: string, options?: { compress: boolean }): void; raw?: unknown },
+  { json, bytes }: { json: string; bytes: number },
+) {
+  laneOf(ws)?.flush();
+  ws.send(json, { compress: checkedCompression(bytes) });
+}
+
+/** A session's history was replaced on this socket: its next journal frame goes out whatever it says. */
+export function forgetJournal(ws: WSContext, sessionId: string): void {
+  laneOf(ws)?.forgetJournal(sessionId);
+}
+
+/**
+ * Send a serialized frame and learn whether Bun took it. Bun's ServerWebSocket
+ * reports a dropped write by RETURNING 0 (closed connection or a full queue)
+ * rather than throwing, and hono's WSContext.send discards that status, so
+ * write through the raw socket where one exists. -1 is backpressure: the frame
+ * is queued, not lost, and counts as delivered.
+ */
+export function deliverSerialized(
+  ws: WSContext,
+  payload: { json: string; bytes: number },
+): boolean {
+  laneOf(ws)?.flush();
+  return write(ws, payload);
+}
+
+function write(ws: WSContext, payload: { json: string; bytes: number }): boolean {
+  if (canSendRaw(ws.raw)) return ws.raw.send(payload.json, checkedCompression(payload.bytes)) !== 0;
+  ws.send(payload.json, { compress: checkedCompression(payload.bytes) });
+  return true;
 }
 
 /** Serialize + size-bound a frame, then send it to one specific socket. */
 export function sendTo(ws: WSContext, msg: ServerMessage): void {
-  ws.send(JSON.stringify(shrinkForReplication(msg)));
+  const payload = shrinkAndSerialize(msg);
+  sendSerialized(ws, payload);
+  laneOf(ws)?.sent(msg, payload.json);
 }
 
 /**
@@ -67,7 +136,9 @@ export class ClientSet {
   add(ws: WSContext, principalId: string, options?: { onRemove?: () => void }): boolean {
     const identity = ws.raw ?? ws;
     if (!this.clients.has(identity) && this.clients.size >= this.maxConnections) return false;
+    this.release(identity);
     this.clients.set(identity, { ws, principalId, ...options });
+    lanes.set(identity as object, new DeltaLane((payload) => write(ws, payload)));
     return true;
   }
 
@@ -75,7 +146,14 @@ export class ClientSet {
     const identity = ws.raw ?? ws;
     const client = this.clients.get(identity);
     this.clients.delete(identity);
+    this.release(identity);
     client?.onRemove?.();
+  }
+
+  /** Text still held for a socket that leaves is not written, and its timer ends. */
+  private release(identity: unknown): void {
+    lanes.get(identity as object)?.cancel();
+    lanes.delete(identity as object);
   }
 
   /**
@@ -139,6 +217,7 @@ export class ClientSet {
     for (const [identity, client] of this.clients) {
       if (client.principalId !== principalId) continue;
       this.clients.delete(identity);
+      this.release(identity);
       client.onRemove?.();
       closing.push(client);
     }
@@ -162,6 +241,7 @@ export class ClientSet {
     // the coordinator while socket-owned references still keep every pending
     // dispatch discoverable; the loop below remains transport cleanup only.
     this.invalidateAuthorizations(new Set(clients.map((client) => client.principalId)));
+    for (const identity of this.clients.keys()) this.release(identity);
     this.clients.clear();
     for (const client of clients) client.onRemove?.();
     for (const { ws } of clients) {
@@ -174,8 +254,13 @@ export class ClientSet {
     }
   }
 
+  send(ws: WSContext, msg: ServerMessage): void {
+    sendTo(ws, this.declares(ws, BUDGET_COMPUTE_CAPABILITY) ? msg : legacyBudgetFrame(msg));
+  }
+
   /**
-   * Send a frame to every attached client `audience` admits. Serializes once.
+   * Send a frame to every attached client `audience` admits. Serializes once per variant.
+   * A streamed fragment may wait up to 25 ms for more of the same text (`DeltaLane`).
    * A failing socket is skipped (its `onClose` will prune it) so one dead peer
    * can't block delivery to the others; `onSendError` lets the owner count the
    * skip.
@@ -191,7 +276,11 @@ export class ClientSet {
   ): void {
     if (this.clients.size === 0) return;
     const { onSendError, requiredCapability } = options;
-    const payload = JSON.stringify(shrinkForReplication(msg));
+    let legacy: ServerMessage | undefined;
+    let current: ReturnType<typeof shrinkAndSerialize<ServerMessage>> | undefined;
+    let fallback: ReturnType<typeof shrinkAndSerialize<ServerMessage>> | undefined;
+    // One fragment for every socket: a delta has no legacy variant.
+    let fragment: DeltaFragment | null | undefined;
     for (const { ws, capabilities, principalId } of this.clients.values()) {
       if (!admits(audience, principalId)) continue;
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
@@ -201,18 +290,24 @@ export class ClientSet {
         msg.records.some((r) => r.evidence.kind === "tool")
       )
         continue;
+      const variant =
+        capabilities?.[BUDGET_COMPUTE_CAPABILITY] === true
+          ? msg
+          : (legacy ??= legacyBudgetFrame(msg));
+      const payload =
+        variant === msg
+          ? (current ??= shrinkAndSerialize(msg))
+          : (fallback ??= shrinkAndSerialize(variant));
+      const lane = laneOf(ws);
+      if (lane?.repeats(msg, payload.json)) continue;
+      // One cut to size is a text of its own, never part of another.
+      fragment ??= payload.value === msg ? deltaFragment(payload) : null;
+      if (fragment && lane?.hold(fragment, onSendError)) continue;
       try {
-        // Bun's ServerWebSocket reports a dropped write by RETURNING 0 (closed
-        // connection) rather than throwing, and hono's WSContext.send discards
-        // that status — so write through the raw socket where one exists. -1
-        // is backpressure: the frame is queued, not lost.
-        if (canSendRaw(ws.raw)) {
-          if (ws.raw.send(payload) === 0) {
-            onSendError?.(new Error("send dropped: connection closed"));
-          }
-        } else {
-          ws.send(payload);
-        }
+        // A fragment that opens a window has sent what waited before it.
+        if (!(fragment ? write : deliverSerialized)(ws, payload)) {
+          onSendError?.(new Error("send dropped: connection closed"));
+        } else lane?.sent(msg, payload.json);
       } catch (err) {
         // Drop; the socket's onClose handler removes it from the set.
         onSendError?.(err);

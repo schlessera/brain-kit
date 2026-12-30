@@ -1193,9 +1193,11 @@ Rules a consumer may rely on:
 - **Payload schemas are additive and parsed loosely.** Unknown keys survive, so
   a newer server may add fields; a consumer that cannot parse a payload falls
   back to the generic tool view rather than failing the message.
-- **The name the model sees is adapter-derived**, not a second constant:
-  `visibleToolName(name, "claude")` prefixes `mcp__brain-ui__`, `"pi"` uses the
-  bare name. `bridgeContractForToolName()` resolves either spelling.
+- **The name the model sees is the backend's declared prefix and the canonical
+  name**, not a second constant: `visibleToolName(name, prefix)` with
+  `AgentBackend.bridgeToolPrefix`, which is `mcp__brain-ui__` on Claude and
+  empty on pi. `bridgeContractForToolName(name, prefix)` is the exact reverse
+  ([bridge tool naming](package-api.md#bridge-tool-naming)).
 - **`BRAIN_UI_SYSTEM_PROMPT_APPEND`'s tool paragraph is generated** from the
   contract list: every contract carries its own `brief`, so a tool cannot be
   schema'd without being described to the model.
@@ -1655,10 +1657,12 @@ the same, without a card. Hosted runs accept only built-in providers and
 credentials the operator bound on the host; a provider value or an unbound
 `apiKeyEnv` is `provider_unavailable`. A `.env*` file, a Tier A protected
 path, and a source or `cwd` hidden by the turn's provider masks are
-`source_refused`. A job outlives a turn that ends normally; a cancelled,
-timed-out, budget-stopped or revoked turn cancels its jobs, including one it
-was still starting, before anything is allocated. The rules and
-their reasons are in [the compute decision](../decisions/external-compute.md#settled-by-3108).
+`source_refused`. A bound credential name that would reach a worker refuses
+health, plan and run with `compute_disabled`. Status, cancel and collect
+refuse only for a job admitted under that name (#3347). A job outlives a turn
+that ends normally; a cancelled, timed-out, budget-stopped or revoked turn
+cancels its jobs, including one it was still starting, before anything is
+allocated. The rules and their reasons are in [the compute decision](../decisions/external-compute.md#settled-by-3108).
 
 ## `read_attachment` (additive, 0.45.0, #3154)
 

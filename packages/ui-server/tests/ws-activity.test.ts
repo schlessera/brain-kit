@@ -24,9 +24,10 @@ import { WsHost, type ToolPermissions } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { readSessionRecovery } from "../src/ws/recovery";
 import { hostOwnerRule } from "./helpers/activity-viewer";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { seedOwnerLogins, testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 function fakeSocket(raw?: unknown): WSContext & { sent: string[]; frames: () => any[] } {
   const sent: string[] = [];
@@ -79,6 +80,8 @@ function setup(
     ...backendOptions,
   });
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     observability,
@@ -237,14 +240,7 @@ describe("activity stream over the ws path", () => {
         isNew: prompts.length === 1,
       });
       if (request.prompt === "first") await firstHeld;
-      request.bridge.emit({
-        type: "result",
-        sessionId: "sess-follow",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame("sess-follow", { costUsd: undefined }));
     });
     cleanup = () => {
       s.stream.close();
@@ -292,14 +288,7 @@ describe("activity stream over the ws path", () => {
       async ({ bridge }) => {
         bridge.emit({ type: "session_info", sessionId: "sess-live-follow", isNew: true });
         await held;
-        bridge.emit({
-          type: "result",
-          sessionId: "sess-live-follow",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        bridge.emit(resultFrame("sess-live-follow", { costUsd: undefined }));
       },
       {
         capabilities: { followUp: true },
@@ -609,14 +598,7 @@ describe("activity stream over the ws path", () => {
         kind: "tool",
       });
       bridge.emit({ type: "tool_result", toolUseId: "t-double", output: "ok", isError: false });
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-two-approvals",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-two-approvals", { costUsd: undefined }));
     });
     cleanup = () => {
       s.stream.close();
@@ -698,14 +680,7 @@ describe("activity stream over the ws path", () => {
           });
           bridge.emit({ type: "tool_result", toolUseId, output: "ok", isError: false });
         }
-        bridge.emit({
-          type: "result",
-          sessionId: "sess-affirmative",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        bridge.emit(resultFrame("sess-affirmative", { costUsd: undefined }));
       },
       {},
       {
@@ -797,14 +772,7 @@ describe("activity stream over the ws path", () => {
           },
         ])) as { answers: Record<string, string> }
       ).answers;
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-ask-user",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-ask-user", { costUsd: undefined }));
     });
     cleanup = () => {
       s.host.close();
@@ -1134,14 +1102,7 @@ describe("activity stream over the ws path", () => {
           await firstHeld;
           writes.hold();
         }
-        request.bridge.emit({
-          type: "result",
-          sessionId: "sess-settle",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(resultFrame("sess-settle", { costUsd: undefined }));
       },
       {},
       { writes: (store) => (writes = heldWrites(store)).view },

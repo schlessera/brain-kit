@@ -14,7 +14,7 @@ import { createBrainUiRoot } from "../src/root";
 import { createAnswerDelivery, type SubmitAnswer } from "../src/lib/answer-delivery/manager";
 import { createMemoryAnswerStorage, type AnswerStorage } from "../src/lib/answer-delivery/storage";
 import type { TabCoordinator, TabMessage } from "../src/lib/answer-delivery/tabs";
-import { createTabHub } from "../src/lib/answer-delivery/tabs";
+import { createTabHub } from "./tab-hub.js";
 import {
   MAX_QUEUED_ANSWERS,
   type AnswerPayload,
@@ -57,6 +57,7 @@ async function harness(
     tabs?: ReturnType<ReturnType<typeof createTabHub>["tab"]> | null;
     now?: { t: number };
     start?: boolean;
+    activePrincipal?: () => string | null;
   } = {},
 ) {
   const root = createBrainUiRoot({ storage: null });
@@ -78,6 +79,7 @@ async function harness(
     chat: root.stores.chat,
     storage,
     tabs: options.tabs ?? null,
+    activePrincipal: options.activePrincipal,
     transport: {
       send: (m) => {
         if (!net.ready || !net.open) return false;
@@ -204,8 +206,13 @@ describe("a host hello overtakes the stored principal read", () => {
         const read = new Promise<string | null>((resolve) => {
           finishRead = resolve;
         });
+        let reads = 0;
         const h = await harness({
-          storage: { ...storage, getPrincipalKey: () => read },
+          // Only the read begun before the hello is late. Later ones are true.
+          storage: {
+            ...storage,
+            getPrincipalKey: () => (reads++ ? storage.getPrincipalKey() : read),
+          },
           start: false,
         });
         try {
@@ -375,6 +382,42 @@ describe("submitting online", () => {
     h.connect();
     await Promise.all([h.submit(), h.submit(), h.submit()]);
     expect(h.answers()).toHaveLength(1);
+  });
+
+  test("receipt checks pause while hidden without extending the submission lifetime", async () => {
+    const h = await harness();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const now = Object.getOwnPropertyDescriptor(performance, "now");
+    const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+    Object.defineProperty(performance, "now", { configurable: true, value: () => h.clock.t });
+    try {
+      h.connect();
+      await h.submit();
+      page.visibilityState = "hidden";
+      page.dispatchEvent(new Event("visibilitychange"));
+      h.advance(2 * RECEIPT_WAIT);
+      expect(h.net.probes).toBe(0);
+      expect(h.statuses()).toHaveLength(0);
+      page.visibilityState = "visible";
+      page.dispatchEvent(new Event("visibilitychange"));
+      h.advance(0);
+      expect(h.net.probes).toBe(1);
+      expect(h.statuses()).toHaveLength(1);
+      expect(h.answers()).toHaveLength(1);
+      page.visibilityState = "hidden";
+      page.dispatchEvent(new Event("visibilitychange"));
+      h.advance(REPLAY_AGE - 2 * RECEIPT_WAIT);
+      expect(h.delivery()?.state).toBe("expired");
+      expect(h.statuses()).toHaveLength(1);
+    } finally {
+      h.queue.dispose();
+      h.root.dispose();
+      if (previous) Object.defineProperty(globalThis, "document", previous);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (now) Object.defineProperty(performance, "now", now);
+      else Reflect.deleteProperty(performance, "now");
+    }
   });
 
   test("no receipt in 5 s: probe the socket and ask again, same submission", async () => {
@@ -1179,6 +1222,506 @@ describe("principals and peers", () => {
     expect(h.delivery()?.state).toBe("update");
     expect(h.sent).toEqual([]);
   });
+});
+
+describe("verified queue admission", () => {
+  test("an offline answer without a known login is not saved, and Try again admits it later", async () => {
+    let login: string | null = null;
+    const h = await harness({ activePrincipal: () => login });
+    try {
+      expect(await h.submit()).toBe("refused");
+      expect(h.delivery()).toMatchObject({ state: "notSaved", payload: PAYLOADS.ask_user });
+      expect(h.queue.held()).toEqual([]);
+      expect((await h.storage!.load()).length).toBe(0);
+      // Still unknown: the card says so again instead of going quiet.
+      await h.queue.retry("req-1");
+      expect(h.delivery()?.state).toBe("notSaved");
+      login = "principal-odysseus";
+      await h.queue.retry("req-1");
+      expect(h.delivery()?.state).toBe("queued");
+      expect(h.queue.held()).toMatchObject([{ principalKey: login, requestId: "req-1" }]);
+    } finally {
+      h.queue.dispose();
+      h.root.dispose();
+    }
+  });
+
+  for (const timing of ["restore", "submit", "failed deletion"] as const)
+    test(`reclaims expired foreign answers without exposing them at ${timing}`, async () => {
+      const storage = createMemoryAnswerStorage();
+      const clock = { t: T0 };
+      for (let i = 0; i < 16; i++)
+        await storage.put({
+          v: 1,
+          submissionId: `voyage-${i}`,
+          principalKey: "principal-penelope",
+          sessionId: "s1",
+          turnId: "turn-1",
+          payload: PAYLOADS.ask_user,
+          submittedAt: i === 15 ? T0 + 1 : T0,
+          sent: false,
+          requestId: `other-${i}`,
+        });
+      if (timing !== "submit") clock.t += REPLAY_AGE;
+      let refused = timing === "failed deletion";
+      const hub = createTabHub();
+      const events: TabMessage[] = [];
+      const observer = hub.tab();
+      const tabs = hub.tab();
+      observer.subscribe((message) => events.push(message));
+      const h = await harness({
+        tabs,
+        now: clock,
+        activePrincipal: () => "principal-odysseus",
+        storage: {
+          ...storage,
+          async remove(id) {
+            if (refused) throw new Error("storage unavailable");
+            return storage.remove(id);
+          },
+        },
+      });
+      try {
+        expect(h.queue.held()).toEqual([]);
+        expect(h.root.stores.chat.getState().deliveries).toEqual({});
+        expect(events).toEqual([]);
+        expect(storage.records.size).toBe(timing === "restore" ? 1 : 16);
+        if (timing !== "restore") {
+          expect(await h.submit()).toBe("refused");
+          expect(h.delivery()).toMatchObject({ state: "full", full: "count" });
+          expect(storage.records.size).toBe(16);
+          clock.t = T0 + REPLAY_AGE;
+          refused = false;
+        }
+        expect(await h.submit()).toBe("admitted");
+        expect(storage.records.size).toBe(2);
+        expect(storage.records.has("voyage-15")).toBe(true);
+        expect(h.sent).toEqual([]);
+        expect(h.queue.held().map((entry) => entry.requestId)).toEqual(["req-1"]);
+        expect(JSON.stringify(events)).not.toContain("principal-penelope");
+      } finally {
+        h.queue.dispose();
+        h.root.dispose();
+        tabs.dispose();
+        observer.dispose();
+      }
+    });
+
+  const PENELOPE = "principal-penelope";
+  const ODYSSEUS = "principal-odysseus";
+  const saved = (principalKey: string, id: string, submittedAt = T0): QueuedAnswer => ({
+    v: 1,
+    submissionId: id,
+    principalKey,
+    sessionId: "s1",
+    turnId: "turn-1",
+    payload: PAYLOADS.ask_user,
+    submittedAt,
+    sent: false,
+    requestId: `request-${id}`,
+  });
+  const owners = (storage: ReturnType<typeof createMemoryAnswerStorage>) =>
+    [...storage.records.values()].map((item) => (item as QueuedAnswer).principalKey);
+  const settled = async (h: Awaited<ReturnType<typeof harness>>) => {
+    await flush();
+    await h.queue.start();
+    await flush();
+  };
+  /** Two tabs of one browser, each on its own login. */
+  async function twoLogins(
+    storage = createMemoryAnswerStorage(),
+    old: AnswerStorage = storage,
+    fresh: AnswerStorage = storage,
+  ) {
+    const hub = createTabHub();
+    const tabs = [hub.tab(), hub.tab(), hub.tab()] as const;
+    const events: TabMessage[] = [];
+    tabs[2].subscribe((message) => events.push(message));
+    const a = await harness({ storage: old, tabs: tabs[0], activePrincipal: () => PENELOPE });
+    const b = await harness({ storage: fresh, tabs: tabs[1], activePrincipal: () => ODYSSEUS });
+    a.net.principal = PENELOPE;
+    b.net.principal = ODYSSEUS;
+    return {
+      storage,
+      hub,
+      events,
+      a,
+      b,
+      [Symbol.dispose]() {
+        for (const h of [a, b]) {
+          h.queue.dispose();
+          h.root.dispose();
+        }
+        for (const tab of tabs) tab.dispose();
+      },
+    };
+  }
+
+  for (const offline of [false, true])
+    test(`a new login clears 16 unexpired answers of the old one, ${offline ? "even when its socket drops at once" : "online"}`, async () => {
+      using t = await twoLogins();
+      for (let i = 0; i < 16; i++) await t.storage.put(saved(PENELOPE, `voyage-${i}`));
+      expect(await t.b.submit(), "no hello has proved this login yet").toBe("refused");
+      expect(t.storage.records.size).toBe(16);
+      t.b.root.stores.chat.getState().setDelivery("req-1", null);
+      t.b.connect();
+      if (offline) t.b.disconnect();
+      expect(await t.b.submit()).toBe("admitted");
+      expect(owners(t.storage)).toEqual([ODYSSEUS]);
+      expect(t.b.queue.held().map((item) => item.requestId)).toEqual(["req-1"]);
+      expect(JSON.stringify([t.b.sent, t.events])).not.toContain("voyage-");
+    });
+
+  test("a tab still on the old login cannot delete or displace the new login's answers", async () => {
+    using t = await twoLogins();
+    t.a.connect();
+    await settled(t.a);
+    t.b.connect();
+    await settled(t.b);
+    for (let i = 0; i < 15; i++) await t.storage.put(saved(ODYSSEUS, `new-${i}`));
+
+    // Its socket still serves the old login: the answer may go, nothing else changes.
+    expect(await t.a.submit()).toBe("admitted");
+    await flush();
+    expect(owners(t.storage).filter((key) => key === ODYSSEUS)).toHaveLength(15);
+    expect(t.a.answers()).toHaveLength(1);
+    // The new login does not lose its last place to it.
+    expect(await t.b.submit()).toBe("admitted");
+    expect(owners(t.storage)).toEqual(Array(16).fill(ODYSSEUS));
+
+    // Offline it can only return as the new login, so nothing more is kept.
+    t.a.disconnect();
+    t.a.root.stores.chat.getState().setDelivery("req-2", null);
+    expect(await t.a.submit("ask_user", { requestId: "req-2" })).toBe("refused");
+    expect(t.a.delivery("req-2")?.state).toBe("notSaved");
+    expect(owners(t.storage)).toEqual(Array(16).fill(ODYSSEUS));
+  });
+
+  test("the last hello wins, in the order the hellos arrived", async () => {
+    using t = await twoLogins();
+    await t.storage.put(saved(PENELOPE, "old"));
+    await t.storage.put(saved(ODYSSEUS, "new"));
+    // Both claims wait behind a write another tab is making.
+    const lock = Promise.withResolvers<void>();
+    const other = t.hub.tab();
+    void other.exclusive("admission", () => lock.promise);
+    t.a.connect();
+    t.b.connect();
+    lock.resolve();
+    await settled(t.b);
+    expect(await t.storage.getPrincipalKey()).toBe(ODYSSEUS);
+    expect(owners(t.storage)).not.toContain(PENELOPE);
+
+    // Signing in as the first login again gives the device back to it, although
+    // that tab has known the login all along.
+    await t.b.submit();
+    t.a.disconnect();
+    t.a.connect();
+    await settled(t.a);
+    expect(await t.storage.getPrincipalKey()).toBe(PENELOPE);
+    expect(owners(t.storage)).toEqual([]);
+    expect(await t.a.submit()).toBe("admitted");
+    expect(owners(t.storage)).toEqual([PENELOPE]);
+    other.dispose();
+  });
+
+  for (const ending of ["lock", "logout", "dispose"] as const)
+    test(`a claim still waiting when the login ends by ${ending} clears nothing`, async () => {
+      const storage = createMemoryAnswerStorage();
+      const hub = createTabHub();
+      const tab = hub.tab();
+      const other = hub.tab();
+      let active: string | null = ODYSSEUS;
+      const h = await harness({ storage, tabs: tab, activePrincipal: () => active });
+      await storage.setPrincipalKey(PENELOPE);
+      await storage.put(saved(PENELOPE, "kept"));
+      const lock = Promise.withResolvers<void>();
+      void other.exclusive("admission", () => lock.promise);
+      h.connect();
+      if (ending === "lock") active = null;
+      const ended = ending === "logout" ? h.queue.logout(false) : undefined;
+      if (ending === "dispose") h.queue.dispose();
+      lock.resolve();
+      if (ending !== "logout") {
+        await flush();
+        expect(owners(storage)).toEqual([PENELOPE]);
+        expect(await storage.getPrincipalKey()).toBe(PENELOPE);
+      } else {
+        // Another tab's login is the recorded one. Only this tab's answers go.
+        await ended;
+        expect(owners(storage)).toEqual([PENELOPE]);
+        expect(await storage.getPrincipalKey()).toBe(PENELOPE);
+      }
+      h.queue.dispose();
+      h.root.dispose();
+      tab.dispose();
+      other.dispose();
+    });
+
+  for (const lost of [
+    "another tab's sign-out",
+    "a login record that could not be written",
+  ] as const)
+    test(`ending this tab's login after ${lost} spares a newer login, also when repeated`, async () => {
+      const storage = createMemoryAnswerStorage();
+      using t = await twoLogins(storage, {
+        ...storage,
+        async setPrincipalKey(key) {
+          if (lost.startsWith("a login")) throw new Error("storage unavailable");
+          return storage.setPrincipalKey(key);
+        },
+      });
+      t.a.connect();
+      await settled(t.a);
+      t.b.connect();
+      await settled(t.b);
+      if (lost.startsWith("another")) await t.b.queue.logout(false);
+      t.b.connect();
+      await settled(t.b);
+      expect(await t.b.submit()).toBe("admitted");
+      await storage.put(saved(PENELOPE, "own"));
+      for (let i = 0; i < 2; i++) {
+        await t.a.queue.logout(false);
+        expect(owners(storage)).toEqual([ODYSSEUS]);
+        expect(t.b.queue.held()).toHaveLength(1);
+      }
+    });
+
+  test("a tab that never proved a login clears the device when it signs out", async () => {
+    const storage = createMemoryAnswerStorage();
+    await storage.put(saved(PENELOPE, "old"));
+    const h = await harness({ storage });
+    await h.queue.logout(false);
+    expect(owners(storage)).toEqual([]);
+    h.queue.dispose();
+    h.root.dispose();
+  });
+
+  /** Skips the login the harness itself records, so only a hello records one. */
+  function onlyHellos(storage: AnswerStorage): AnswerStorage {
+    let harnessWrote = false;
+    return {
+      ...storage,
+      async setPrincipalKey(key) {
+        if (harnessWrote) return storage.setPrincipalKey(key);
+        harnessWrote = true;
+      },
+    };
+  }
+
+  for (const ending of [
+    "revoked its device",
+    "signed out",
+    "signed out of the same login",
+    "signed in again",
+  ] as const)
+    test(`a stale tab keeps no offline answer after another tab ${ending}, until its next hello`, async () => {
+      using t = await twoLogins();
+      t.a.connect();
+      await settled(t.a);
+      if (ending === "signed out of the same login") {
+        // Nothing newer is recorded: only the broadcast says that it ended.
+        const same = await harness({
+          storage: t.storage,
+          tabs: t.hub.tab(),
+          activePrincipal: () => PENELOPE,
+        });
+        same.net.principal = PENELOPE;
+        same.connect();
+        await settled(same);
+        await same.queue.logout();
+        expect(await t.storage.getPrincipalKey()).toBe(PENELOPE);
+        same.queue.dispose();
+        same.root.dispose();
+      } else {
+        t.b.connect();
+        await settled(t.b);
+        await t.b.queue.logout(ending === "signed out");
+      }
+      if (ending === "signed in again") {
+        t.b.disconnect();
+        t.b.connect();
+        await settled(t.b);
+        expect(await t.b.submit()).toBe("admitted");
+      }
+      const before = owners(t.storage);
+      t.a.disconnect();
+      for (let i = 0; i < 2; i++) {
+        expect(await t.a.submit()).toBe("refused");
+        expect(t.a.delivery()).toMatchObject({
+          state: "notSaved",
+          payload: PAYLOADS.ask_user,
+        });
+        expect(t.a.queue.held()).toEqual([]);
+        expect(owners(t.storage)).toEqual(before);
+      }
+      // A hello proves the login again, so the kept input may wait.
+      t.a.connect();
+      await settled(t.a);
+      t.a.disconnect();
+      await t.a.queue.retry("req-1");
+      expect(t.a.delivery()?.state).toBe("queued");
+      expect(owners(t.storage)).toEqual([PENELOPE]);
+    });
+
+  test("a stale tab whose login could not be recorded keeps no offline answer after a newer login", async () => {
+    const storage = createMemoryAnswerStorage();
+    await storage.setPrincipalKey("principal-telemachus");
+    const unrecorded: AnswerStorage = {
+      ...storage,
+      async setPrincipalKey() {
+        throw new Error("storage unavailable");
+      },
+    };
+    using t = await twoLogins(storage, unrecorded, onlyHellos(storage));
+    t.a.connect();
+    await settled(t.a);
+    t.a.disconnect();
+    // Nobody signed in since: the answer waits, although the record failed.
+    expect(await t.a.submit()).toBe("admitted");
+    t.b.connect();
+    await settled(t.b);
+    t.a.root.stores.chat.getState().setDelivery("req-2", null);
+    expect(await t.a.submit("ask_user", { requestId: "req-2" })).toBe("refused");
+    expect(t.a.delivery("req-2")?.state).toBe("notSaved");
+    expect(owners(storage)).toEqual([]);
+  });
+
+  for (const known of [true, false])
+    test(`a tab with no hello and ${known ? "a login from the page check" : "no known login"} spares a newer login when it ends its own`, async () => {
+      const storage = createMemoryAnswerStorage();
+      await storage.setPrincipalKey(PENELOPE);
+      using t = await twoLogins(storage, onlyHellos(storage), onlyHellos(storage));
+      await settled(t.a);
+      t.b.connect();
+      await settled(t.b);
+      expect(await t.b.submit()).toBe("admitted");
+      await storage.put(saved(PENELOPE, "own"));
+      t.events.length = 0;
+      await t.a.queue.logout(false, known ? PENELOPE : undefined);
+      expect(owners(storage)).toEqual([ODYSSEUS]);
+      expect(t.b.queue.held()).toHaveLength(1);
+      expect(t.events.some((event) => event.type === "cleared")).toBe(false);
+    });
+
+  test("a tab with no hello clears the device when another tab recorded the same login", async () => {
+    const storage = createMemoryAnswerStorage();
+    await storage.setPrincipalKey(PENELOPE);
+    using t = await twoLogins(storage, onlyHellos(storage), onlyHellos(storage));
+    await settled(t.a);
+    t.b.connect();
+    await settled(t.b);
+    expect(await t.b.submit()).toBe("admitted");
+    // Opened before that login was recorded, but verified as the same login.
+    await t.a.queue.logout(false, ODYSSEUS);
+    expect(owners(t.storage)).toEqual([]);
+    expect(t.b.queue.held()).toEqual([]);
+  });
+
+  for (const failure of ["the login record", "one deletion"] as const)
+    test(`a failure to write ${failure} keeps the old answers until it can be repeated`, async () => {
+      const storage = createMemoryAnswerStorage();
+      let broken = true;
+      const failing: AnswerStorage = {
+        ...storage,
+        async setPrincipalKey(key) {
+          if (broken && failure === "the login record") throw new Error("storage unavailable");
+          return storage.setPrincipalKey(key);
+        },
+        async remove(id) {
+          if (broken && id === "voyage-3") throw new Error("storage unavailable");
+          return storage.remove(id);
+        },
+      };
+      using t = await twoLogins(storage, storage, failing);
+      await storage.setPrincipalKey(PENELOPE);
+      for (let i = 0; i < 16; i++) await storage.put(saved(PENELOPE, `voyage-${i}`));
+      t.b.connect();
+      await settled(t.b);
+      expect(storage.records.size).toBe(failure === "the login record" ? 16 : 1);
+      broken = false;
+      if (failure === "the login record") {
+        t.b.disconnect();
+        t.b.connect();
+      }
+      expect(await t.b.submit()).toBe("admitted");
+      expect(owners(storage)).toEqual([ODYSSEUS]);
+    });
+
+  for (const newer of [false, true])
+    test(`ending only this tab's login ${newer ? "spares a newer login" : "clears the device when it is the newest"}`, async () => {
+      using t = await twoLogins();
+      t.a.connect();
+      await settled(t.a);
+      if (newer) {
+        t.b.connect();
+        await settled(t.b);
+        await t.b.submit();
+        t.b.disconnect();
+      }
+      await t.a.submit();
+      t.events.length = 0;
+      await t.a.queue.logout(false);
+      expect(owners(t.storage)).toEqual(newer ? [ODYSSEUS] : []);
+      expect(t.events.some((event) => event.type === "cleared")).toBe(!newer);
+      if (newer) expect(t.b.queue.held()).toHaveLength(1);
+      // Signing out of the browser still clears everything.
+      await t.a.queue.logout();
+      expect(owners(t.storage)).toEqual([]);
+      expect(t.b.queue.held()).toEqual([]);
+    });
+
+  for (const outcome of ["same", "other", "new submission", "cleared"] as const)
+    test(`delayed cancellation after takeover updates only the matching verified mirror, ${outcome}`, async () => {
+      const storage = createMemoryAnswerStorage();
+      const hub = createTabHub();
+      const owner = hub.tab(),
+        mirror = hub.tab();
+      let delayed!: Extract<TabMessage, { type: "removed" }>;
+      let login = "principal-odysseus";
+      const a = await harness({
+        storage,
+        activePrincipal: () => "principal-odysseus",
+        tabs: {
+          ...owner,
+          post(message) {
+            if (message.type === "removed") delayed = message;
+            else owner.post(message);
+          },
+        },
+      });
+      const b = await harness({ storage, tabs: mirror, activePrincipal: () => login });
+      try {
+        await a.submit();
+        await flush();
+        expect(b.delivery()).toMatchObject({ state: "queued", mirror: true });
+        await a.queue.cancel("req-1");
+        await flush();
+        expect(b.queue.held()).toEqual([]);
+        expect(a.delivery()?.state).toBe("cancelled");
+        if (outcome === "other") login = "principal-penelope";
+        if (outcome === "new submission") {
+          expect(await a.submit()).toBe("admitted");
+          await flush();
+        }
+        if (outcome === "cleared") owner.post({ type: "cleared" });
+        const before = b.delivery();
+        owner.post({ ...delayed, requestId: "foreign" });
+        expect(b.delivery("foreign")).toBeUndefined();
+        owner.post(delayed);
+        if (outcome === "same")
+          expect(b.delivery()).toMatchObject({ state: "cancelled", mirror: true });
+        else expect(b.delivery()).toBe(before);
+        expect(b.sent).toEqual([]);
+      } finally {
+        a.queue.dispose();
+        b.queue.dispose();
+        a.root.dispose();
+        b.root.dispose();
+        owner.dispose();
+        mirror.dispose();
+      }
+    });
 });
 
 describe("two tabs", () => {

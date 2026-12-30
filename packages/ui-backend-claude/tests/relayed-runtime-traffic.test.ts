@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
+import { offlineClaudeSandbox } from "../../../tests/helpers/provider-history.ts";
 
 const root = resolve(import.meta.dir, "../../..");
 async function probe(scenario: "plain" | "webfetch") {
@@ -14,21 +15,13 @@ async function probe(scenario: "plain" | "webfetch") {
     // whole process tree runs with no external route.
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
+        ...offlineClaudeSandbox(scratch),
         "--die-with-parent",
-        "--bind",
-        "/",
-        "/",
         "--tmpfs",
         "/run",
         "--bind",
         join(scratch, "egress"),
         WORKER_EGRESS_DIR,
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
         process.execPath,
         "--preload",
         join(root, "scripts/test-network-child-preload.ts"),

@@ -9,11 +9,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { query } from "@anthropic-ai/claude-agent-sdk";
 import * as internal from "@schlessera/brain-host-runtime/internal";
-import {
-  prepareWorkerSandbox,
-  workerHostBoundary,
-  WorkerHostError,
-} from "@schlessera/brain-host-runtime/internal";
+import { WorkerHostError } from "@schlessera/brain-host-runtime";
+import { prepareWorkerSandbox, workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
 import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createFixtureMaintenanceHost } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { createClaudeBackend } from "../src/backend";

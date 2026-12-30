@@ -11,6 +11,7 @@ import {
   type DraftSnapshot,
   type DraftSnapshotState,
   type DraftSnapshotWrite,
+  type PhotoSetResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { PendingAttachment } from "../lib/image-attachments.js";
 import { attachmentFromDraft, mintDraftId } from "../lib/drafts.js";
@@ -111,8 +112,14 @@ export interface ComposerSnapshot {
   message?: Extract<ClientMessage, { type: "chat_message" }>;
   /** Local: Send again replaces this snapshot, which is returned and deleted first. */
   replaces?: string;
-  /** Local: replaced by Send again; returned, then left out of the list. Never drawn. */
+  /** Local: replaced by Send again; returned if the host holds it, then left out of the list. Never drawn. */
   retiring?: boolean;
+  /**
+   * Local: the draft it was stored under, which the host no longer has, so the
+   * host may have accepted it (#6771). It is kept for the reader to decide on,
+   * and no save names it again.
+   */
+  gone?: string;
 }
 
 /** A snapshot as a save names it. */
@@ -132,6 +139,10 @@ const NO_SNAPSHOTS: readonly ComposerSnapshot[] = [];
 export const draftSnapshots = (
   d: Pick<ComposerDraft, "snapshots"> | undefined,
 ): readonly ComposerSnapshot[] => d?.snapshots ?? NO_SNAPSHOTS;
+/** The ones a save writes: all but those whose draft is gone from the host. */
+export const savedSnapshots = (
+  d: Pick<ComposerDraft, "snapshots"> | undefined,
+): readonly ComposerSnapshot[] => draftSnapshots(d).filter((s) => s.gone === undefined);
 /** The draft holds snapshots, here or on the host: it is never deleted as empty. */
 export const holdsSnapshots = (d: Pick<ComposerDraft, "snapshots" | "host">): boolean =>
   draftSnapshots(d).length > 0 || (d.host?.snapshots?.length ?? 0) > 0;
@@ -149,7 +160,7 @@ export function snapshotSaveList(d: Pick<ComposerDraft, "snapshots" | "host">): 
   const host = new Map((d.host?.snapshots ?? []).map((s) => [s.snapshotId, s]));
   const writes: DraftSnapshotWrite[] = [];
   let complete = true;
-  for (const s of draftSnapshots(d)) {
+  for (const s of savedSnapshots(d)) {
     if (s.retiring) {
       const stored = host.get(s.snapshotId);
       if (!stored || stored.state === "returned") continue;
@@ -216,7 +227,7 @@ function mergeSnapshots(
   host: readonly DraftSnapshot[] | undefined,
 ): ComposerSnapshot[] {
   const known = new Map((local ?? []).map((s) => [s.snapshotId, s]));
-  return (host ?? []).map((h) => {
+  const merged = (host ?? []).map((h): ComposerSnapshot => {
     const mine = known.get(h.snapshotId);
     const files = snapshotFiles(h, mine);
     if (!mine)
@@ -245,6 +256,8 @@ function mergeSnapshots(
       ...(replaces ? { replaces } : {}),
     };
   });
+  // The host does not know these any more: only this page can keep them.
+  return [...(local ?? []).filter((s) => s.gone !== undefined), ...merged];
 }
 
 /** What the host acknowledged for a draft: its revision, and the local edit it holds. */
@@ -477,7 +490,7 @@ export interface DraftStoreState {
   accepted(requestId: string, sessionId: string | undefined): void;
   /** The host refused it: nothing was consumed, so the content goes back. `reason` replaces the generic copy. */
   refused(requestId: string, reason?: string): void;
-  unconfirmed(reason: "disconnected" | "uncorrelated"): string[];
+  unconfirmed(reason: "disconnected" | "uncorrelated", only?: string): string[];
   /** Edit (the review block): the text and images go back into the draft. */
   editSend(requestId: string): void;
   /** Send again under a new request id; returns the message to send, or null. */
@@ -584,6 +597,16 @@ export interface DraftStoreState {
   deleting(draftId: string, on: boolean): void;
   /** The host no longer stores these originals for this draft (#4566): they read as needing to be chosen again. */
   filesGone(draftId: string, fileIds: readonly string[]): void;
+  /**
+   * @internal The host answered for the draft's photo set (#6585): its record changed, not the
+   * reader's content, so nothing is owed. `moved`: the call moved the draft one revision on.
+   */
+  photoSetAnswered(
+    draftId: string,
+    sessionId: string | null,
+    answer: Pick<PhotoSetResponse, "file" | "draft">,
+    moved: boolean,
+  ): void;
   /** The host deleted the draft (DELETE acknowledged): it is gone here too. */
   removed(draftId: string): void;
   /**
@@ -901,6 +924,20 @@ export function createDraftStore(
       });
     }
 
+    /** The host holds a tombstone of this id: a new chat that has it gets another one, as a session does. */
+    function renew(draftId: string) {
+      if (get().fresh !== draftId) return;
+      const fresh = mintDraftId();
+      set(({ links: l }) => ({
+        fresh,
+        links: { ...l, successors: plus(l.successors, draftId, fresh) },
+      }));
+    }
+    function dropGone(draftId: string) {
+      drop(draftId);
+      renew(draftId);
+    }
+
     /** Forget a draft that holds nothing, unless the host or a send still needs it. */
     function settle(draftId: string) {
       const d = get().drafts[draftId];
@@ -922,6 +959,8 @@ export function createDraftStore(
     /** The content under a new id (attachments upload again), the old id left to delete. */
     /** `snapshots`: carry the draft's snapshots too (ones the old id's host copy never held). */
     function rotate(d: ComposerDraft, sessionId: string | null, snapshots = false): string {
+      // A gone one belongs to no host draft: it always goes along.
+      const carried = draftSnapshots(d).filter((s) => snapshots || s.gone !== undefined);
       // Originals keep their lineage: the new id cannot bind them, so they read as needing to be chosen again.
       const next: ComposerDraft = {
         ...blank(mintDraftId(), sessionId, now()),
@@ -932,7 +971,7 @@ export function createDraftStore(
         edit: 1,
         deviceOnly: d.deviceOnly,
         deviceConflict: d.deviceConflict,
-        ...(snapshots && d.snapshots?.length ? { snapshots: d.snapshots } : {}),
+        ...(carried.length ? { snapshots: carried } : {}),
       };
       set((state) => {
         const drafts = { ...state.drafts, [next.draftId]: next };
@@ -968,6 +1007,35 @@ export function createDraftStore(
         };
       });
       return next.draftId;
+    }
+
+    /**
+     * A draft whose host copy is gone, without the snapshots that only that id
+     * could send: their originals were minted for it (#4567). Each comes back to
+     * the composer unsent, its files to be chosen again. Null when there is none.
+     */
+    function withoutUnsentFiles(d: ComposerDraft): ComposerDraft | null {
+      const unsent = savedSnapshots(d).filter(
+        (x) => x.files.length > 0 || (x.uploads?.length ?? 0) > 0,
+      );
+      if (unsent.length === 0) return null;
+      let text = d.text;
+      for (const r of [...unsent].reverse())
+        text = text ? (r.text ? `${r.text}\n${text}` : text) : r.text;
+      const back = unsent.flatMap((r) =>
+        r.files.flatMap((f) => (f.file ? [{ file: f.file, lineage: d.draftId }] : [])),
+      );
+      return {
+        ...d,
+        text,
+        files: [
+          ...back,
+          ...draftFiles(d).filter((f) => !back.some((b) => b.file.fileId === f.file.fileId)),
+        ],
+        snapshots: draftSnapshots(d).filter((x) => !unsent.includes(x)),
+        edit: d.edit + 1,
+        editedAt: now(),
+      };
     }
 
     /** Settled sends beyond those kept go, with their editable targets. */
@@ -1638,7 +1706,12 @@ export function createDraftStore(
           return;
         }
         if (wasConsumed) {
-          if (!hasContent(d) && !held(d.draftId) && !d.deviceConflict) {
+          if (
+            !hasContent(d) &&
+            !held(d.draftId) &&
+            !d.deviceConflict &&
+            draftSnapshots(d).length === 0
+          ) {
             drop(d.draftId, session);
             return;
           }
@@ -1652,12 +1725,13 @@ export function createDraftStore(
           return;
         }
         if (d.host && d.host.sessionId !== session && session !== null) {
-          if (!hasContent(d)) {
+          // Its other messages go to that chat too, so the host has to know the draft there (#6269).
+          if (!hasContent(d) && draftSnapshots(d).length === 0) {
             put({ ...d, sessionId: session });
             return;
           }
-          // Only a message that named this draft is the host's proof to bind it.
-          if (send.draftRef) {
+          // Only a message that named this draft is the host's proof to bind it. A snapshot's always did.
+          if (send.draftRef || send.snapshotId) {
             put({ ...d, sessionId: session, bind: { sessionId: session, requestId } });
             return;
           }
@@ -1698,8 +1772,10 @@ export function createDraftStore(
         }));
       },
 
-      unconfirmed(reason) {
-        const pending = Object.values(get().sends).filter((s) => s.state === "pending");
+      unconfirmed(reason, only) {
+        const pending = Object.values(get().sends).filter(
+          (s) => s.state === "pending" && (only === undefined || s.requestId === only),
+        );
         if (pending.length === 0) return [];
         set((s) => ({
           sends: {
@@ -1945,33 +2021,47 @@ export function createDraftStore(
         });
       },
 
+      photoSetAnswered(requested, requestedSession, { file, draft }, moved) {
+        const bound = draft?.draftId ?? requested;
+        const { draftId, sessionId } = resolveTarget(bound, requestedSession);
+        const d = get().drafts[draftId] ?? blank(draftId, sessionId, now());
+        const files = draftFiles(d);
+        const known = files.some((f) => f.file.fileId === file.fileId);
+        if (!known && !draft) return;
+        let { host } = d;
+        // Exactly the next revision is this call's own. Any other holds another device's change too: the
+        // next save finds that out.
+        if (moved && draft && draftId === bound && draft.revision === (host?.revision ?? 0) + 1) {
+          const fileIds = [...new Set([...(host?.fileIds ?? []), file.fileId])];
+          host = host
+            ? { ...host, revision: draft.revision, fileIds, updatedAt: now() }
+            : {
+                revision: draft.revision,
+                // The host made the draft for the set alone: what is typed here is still to be saved.
+                edit: hasContent(d) || holdsSnapshots(d) ? -1 : d.edit,
+                sessionId,
+                attachmentIds: [],
+                fileIds,
+                updatedAt: now(),
+              };
+        }
+        put({
+          ...d,
+          host,
+          files: known
+            ? files.map((f) => (f.file.fileId === file.fileId ? { ...f, file } : f))
+            : // A message has one set: the one it had went out with another message.
+              [...files.filter((f) => !f.file.photoSet), { file, lineage: bound }],
+          ...(known ? {} : { editedAt: now() }),
+        });
+      },
+
       removed(draftId) {
         const d = get().drafts[draftId];
         if (!d) return;
-        // A Send made while the delete was out holds a snapshot the host never saw (#4567): it goes with the
-        // content. One with originals cannot: they were minted for the deleted id, so it comes back to the
-        // composer unsent, its files to be chosen again.
-        const unsent = draftSnapshots(d).filter(
-          (x) => x.files.length > 0 || (x.uploads?.length ?? 0) > 0,
-        );
-        if (unsent.length > 0) {
-          let text = d.text;
-          for (const r of [...unsent].reverse())
-            text = text ? (r.text ? `${r.text}\n${text}` : text) : r.text;
-          const back = unsent.flatMap((r) =>
-            r.files.flatMap((f) => (f.file ? [{ file: f.file, lineage: draftId }] : [])),
-          );
-          put({
-            ...d,
-            text,
-            files: [
-              ...back,
-              ...draftFiles(d).filter((f) => !back.some((b) => b.file.fileId === f.file.fileId)),
-            ],
-            snapshots: draftSnapshots(d).filter((x) => !unsent.includes(x)),
-            edit: d.edit + 1,
-            editedAt: now(),
-          });
+        const back = withoutUnsentFiles(d);
+        if (back) {
+          put(back);
           return get().removed(draftId);
         }
         const carried = draftSnapshots(d).length > 0;
@@ -1990,12 +2080,34 @@ export function createDraftStore(
 
       hostGone(draftId) {
         const d = get().drafts[draftId];
-        if (!d) return;
+        // Its text was cleared here before, and its id stayed with the new chat.
+        if (!d) return renew(draftId);
+        // A message is out without an answer: the host may have taken the draft with it (#6771).
+        // It stays for the reader to decide on, and the rest goes on under an id the host will take.
+        const unanswered = (x: ComposerSnapshot) =>
+          x.gone !== undefined ||
+          (x.state === "dispatched" &&
+            !x.retiring &&
+            ["pending", "unconfirmed"].includes(get().sends[x.requestId]?.state ?? ""));
+        // Nor does one the host never stored go with the draft it was made in.
+        const unstored = (x: ComposerSnapshot) =>
+          !x.retiring && !d.host?.snapshots?.some((h) => h.snapshotId === x.snapshotId);
+        if (draftSnapshots(d).some((x) => unanswered(x) || unstored(x))) {
+          const kept = {
+            ...d,
+            snapshots: draftSnapshots(d)
+              .filter((x) => !x.retiring)
+              .map((x) => (unanswered(x) ? { ...x, gone: x.gone ?? draftId } : x)),
+          };
+          link((l) => ({ consumed: plus(l.consumed, draftId, true as const) }));
+          rotate(withoutUnsentFiles(kept) ?? kept, d.sessionId, true);
+          return;
+        }
         if (!hasContent(d)) {
           if (held(draftId)) put({ ...d, host: null, uploads: new Map() });
           else if (d.deviceConflict)
             rotate({ ...d, host: null, uploads: new Map(), savingSince: null }, d.sessionId);
-          else drop(draftId);
+          else dropGone(draftId);
           return;
         }
         if (d.host && isClean(d) && !held(draftId)) {
@@ -2006,7 +2118,7 @@ export function createDraftStore(
               { ...d, text: "", attachments: [], files: [], host: null, uploads: new Map() },
               d.sessionId,
             );
-          else drop(draftId);
+          else dropGone(draftId);
           return;
         }
         // Dirty content is never lost. The host's tombstone stops this id
@@ -2283,7 +2395,8 @@ export function createDraftStore(
         if (!d || !s || s.state !== "returned") return false;
         // Never merged: Edit opens only into an empty composer.
         if (d.text.length > 0 || d.attachments.length > 0 || draftFiles(d).length > 0) return false;
-        const files = s.files.flatMap((f) => (f.file ? [{ file: f.file, lineage: draftId }] : []));
+        const lineage = s.gone ?? draftId;
+        const files = s.files.flatMap((f) => (f.file ? [{ file: f.file, lineage }] : []));
         put({
           ...d,
           text: s.text,
@@ -2310,6 +2423,18 @@ export function createDraftStore(
           );
           if (i < 0) return null;
           const old = list[i]!;
+          // Its originals were its own draft's, which is gone: they have to be chosen again.
+          if (old.gone !== undefined && old.files.length > 0)
+            return list.map((x) =>
+              x === old
+                ? {
+                    ...old,
+                    state: "returned" as const,
+                    dispatch: undefined,
+                    why: { kind: "failed" as const, reason: "Its files have to be chosen again." },
+                  }
+                : x,
+            );
           const fresh: ComposerSnapshot = {
             snapshotId: next.snapshotId,
             requestId: next.requestId,
@@ -2319,7 +2444,7 @@ export function createDraftStore(
             createdAt: null,
             dispatch: "due",
             message: next.message,
-            replaces: old.snapshotId,
+            ...(old.gone === undefined ? { replaces: old.snapshotId } : {}),
           };
           // Its successor takes its place in the order; the old one retires.
           return [
