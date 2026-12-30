@@ -29,17 +29,13 @@ describe.skipIf(!executablePath)(
     let rules: string;
     let hits: Array<{ path: string; origin: string; at: number; ua: string }>;
     const sessions: BrowserSession[] = [];
+    let restoreObservation: (() => void) | undefined;
+    let restorePacing: (() => void) | undefined;
     let observeArrival: ((href: string) => void) | undefined;
     const body = () => document.body.textContent;
     const url = (path: string) => `${first.url.origin}${path}`;
 
-    beforeAll(async () => {
-      chrome = await launchTestPuppeteer(puppeteer, {
-        executablePath,
-        headless: true,
-        args: ["--no-sandbox", "--disable-dev-shm-usage"],
-      });
-      browserUrl = `http://127.0.0.1:${new URL(chrome.wsEndpoint()).port}`;
+    beforeAll(() => {
       function serve(req: Request): Response {
         const parsed = new URL(req.url);
         hits.push({
@@ -78,17 +74,43 @@ describe.skipIf(!executablePath)(
       first = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serve });
       second = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serve });
     });
-    beforeEach(() => {
+    beforeEach(async () => {
+      // Bun can kill the shared Chrome when a case times out. Start a new
+      // one for the next case only, never replay the failed load (#6868).
+      if (!chrome?.connected) {
+        await chrome?.close();
+        chrome = await launchTestPuppeteer(puppeteer, {
+          executablePath,
+          headless: true,
+          args: ["--no-sandbox", "--disable-dev-shm-usage"],
+        });
+        browserUrl = `http://127.0.0.1:${new URL(chrome.wsEndpoint()).port}`;
+      }
       hits = [];
       rules = "User-agent: *\nDisallow: /denied\n";
     });
     afterEach(async () => {
+      // A test stopped by Bun need not reach its own finally block.
+      try {
+        restoreObservation?.();
+      } finally {
+        restoreObservation = undefined;
+        restorePacing?.();
+        restorePacing = undefined;
+      }
       await Promise.all(sessions.splice(0).map((session) => session.close()));
       // The observation connection receives TargetDestroyed after the session's
       // Page.close response; allow that CDP notification to arrive.
       const deadline = Date.now() + watchdogMs(1_000);
       while ((await chrome.pages()).length > 1 && Date.now() < deadline) await Bun.sleep(10);
-      expect((await chrome.pages()).length).toBe(1);
+      const count = (await chrome.pages()).length;
+      try {
+        expect(count, "CHROME_PAGE_COUNT_AFTER_CASE").toBe(1);
+        // Puppeteer can still list its cached targets after disconnection.
+        expect(chrome.connected, "CHROME_DISCONNECTED_DURING_CASE").toBe(true);
+      } finally {
+        if (count !== 1) await chrome.close();
+      }
     });
     afterAll(async () => {
       await chrome?.close();
@@ -105,22 +127,38 @@ describe.skipIf(!executablePath)(
 
     /** Observe this original policy load, without replacing native operation promises. */
     function observePolicyLoad(robots: RobotsCache, watchedUrl: string) {
-      const deferred = () => {
-        let resolve!: () => void;
-        const promise = new Promise<void>((done) => {
-          resolve = done;
-        });
-        return { promise, resolve };
+      const start = performance.now();
+      const phases: string[] = [];
+      const record = (name: string) => {
+        phases.push(`${name} +${Math.round(performance.now() - start)}ms`);
       };
-      const policy = deferred();
-      const handler = deferred();
-      const destroyed = deferred();
-      const escaped = deferred();
-      const failed = deferred();
+      const missing = new Set<string>();
+      const required = (name: string) => {
+        missing.add(name);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        return {
+          promise,
+          get pending() {
+            return missing.has(name);
+          },
+          resolve() {
+            if (missing.delete(name)) record(name);
+            resolve();
+          },
+        };
+      };
+      const policy = required("policy settled");
+      const handler = required("handler settled");
+      const destroyed = required("watched target destroyed");
+      const escaped = Promise.withResolvers<void>();
+      const failed = Promise.withResolvers<void>();
+      let policyStarted = false;
+      let pageNumber = 0;
       let observerError: unknown;
       let hasObserverError = false;
       let disposed = false;
       const fail = (error: unknown) => {
+        if (hasObserverError) return;
         observerError = error;
         hasObserverError = true;
         failed.resolve();
@@ -134,13 +172,9 @@ describe.skipIf(!executablePath)(
         value: function (this: RobotsCache, ...args: Parameters<RobotsCache["forUrl"]>) {
           const pending = Reflect.apply(forUrl, this, args) as ReturnType<RobotsCache["forUrl"]>;
           if (args[0] === watchedUrl) {
-            const settled = () => {
-              policy.resolve();
-            };
-            void pending.then(settled, (error) => {
-              settled();
-              fail(error);
-            });
+            policyStarted = true;
+            record("policy started");
+            void pending.then(policy.resolve, fail);
           }
           return pending;
         },
@@ -157,24 +191,35 @@ describe.skipIf(!executablePath)(
       });
       let watchedTarget: Target | undefined;
       const launch = () => {
+        record("connecting");
         const connection = puppeteer.connect({ browserURL: browserUrl });
         void connection
           .then((browser) => {
             if (disposed) return;
+            record("connected");
             const descriptor = Object.getOwnPropertyDescriptor(browser, "newPage");
             const newPage = browser.newPage;
             Object.defineProperty(browser, "newPage", {
               configurable: true,
               writable: true,
               value: function (this: Browser, ...args: Parameters<Browser["newPage"]>) {
+                const number = ++pageNumber;
+                record(`opening page ${number}`);
                 const pending = Reflect.apply(newPage, this, args) as Promise<Page>;
                 void pending
                   .then((page) => {
                     if (disposed) return;
                     const target = page.target();
+                    record(`opened page ${number}`);
+                    const onClose = () => record(`closed page ${number}`);
+                    page.on("close", onClose);
+                    restore.push(() => {
+                      page.off("close", onClose);
+                    });
                     let targetDestroyed = false;
                     const onDestroyed = (closed: Target) => {
                       if (closed !== target) return;
+                      record(`destroyed target ${number}`);
                       targetDestroyed = true;
                       if (watchedTarget === target) destroyed.resolve();
                     };
@@ -191,7 +236,7 @@ describe.skipIf(!executablePath)(
                         if (args[0] !== "request") return Reflect.apply(on, this, args);
                         const listener = args[1] as (...events: unknown[]) => unknown;
                         const wrapped = function (this: unknown, ...events: unknown[]) {
-                          const result = Reflect.apply(listener, this, events);
+                          let watched = false;
                           try {
                             const request = events[0] as HTTPRequest;
                             if (
@@ -199,19 +244,16 @@ describe.skipIf(!executablePath)(
                               request.isNavigationRequest() &&
                               request.frame() === page.mainFrame()
                             ) {
+                              record(`intercepted on page ${number}`);
+                              watched = true;
                               watchedTarget = target;
                               if (targetDestroyed) destroyed.resolve();
-                              const settled = () => {
-                                handler.resolve();
-                              };
-                              void Promise.resolve(result).then(settled, (error) => {
-                                settled();
-                                fail(error);
-                              });
                             }
                           } catch (error) {
                             fail(error);
                           }
+                          const result = Reflect.apply(listener, this, events);
+                          if (watched) void Promise.resolve(result).then(handler.resolve, fail);
                           return result;
                         };
                         return Reflect.apply(on, this, [args[0], wrapped, ...args.slice(2)]);
@@ -236,14 +278,39 @@ describe.skipIf(!executablePath)(
       };
       return {
         launch,
-        complete: (additional: Promise<unknown>[] = []) =>
-          Promise.race([
-            Promise.all([policy.promise, handler.promise, destroyed.promise, ...additional]),
-            escaped.promise,
-            failed.promise,
-          ]).then(() => {
+        async complete(pacing?: Promise<void>) {
+          if (hasObserverError) throw observerError;
+          record("page budget expired");
+          // The budget includes connect and page setup. Without an intercepted
+          // request and a lookup at expiry, this was never a policy wait.
+          if (!watchedTarget || !policyStarted)
+            throw new Error(
+              `POLICY_WAIT_NOT_STARTED: missing ${watchedTarget ? "policy start" : "request interception"} for ${watchedUrl}. ${phases.join(", ")}`,
+            );
+          // A pacing wait uses cached rules. The slow robots fetch in the
+          // policy case must still be outstanding when that load times out.
+          if (!pacing && !policy.pending)
+            throw new Error(`POLICY_WAIT_NOT_PENDING for ${watchedUrl}. ${phases.join(", ")}`);
+          const waits = [policy.promise, handler.promise, destroyed.promise];
+          if (pacing) {
+            const settled = required("pacing settled");
+            waits.push(pacing.then(settled.resolve));
+          }
+          // A lost notification must fail here, before Bun kills Chrome.
+          const timer = setTimeout(() => {
+            fail(
+              new Error(
+                `POLICY_OBSERVATION_INCOMPLETE: missing ${[...missing].join(", ")} for ${watchedUrl}. ${phases.join(", ")}`,
+              ),
+            );
+          }, watchdogMs(10_000));
+          try {
+            await Promise.race([Promise.all(waits), escaped.promise, failed.promise]);
             if (hasObserverError) throw observerError;
-          }),
+          } finally {
+            clearTimeout(timer);
+          }
+        },
         restore: () => {
           disposed = true;
           for (const undo of restore.reverse()) undo();
@@ -523,59 +590,50 @@ describe.skipIf(!executablePath)(
         },
       });
       const observation = observePolicyLoad(robots, url("/late"));
-      try {
-        const s = session({
-          robots,
-          pageBudgetMs: 250,
-          concurrency: 1,
-          launch: observation.launch,
-        });
-        const error = await s.load({ url: url("/late"), extract: body }).catch((err) => err);
-        expect(requested("/late")).toHaveLength(0);
-        expect(error.message).toContain("budget");
-        await observation.complete();
-        expect(requested("/late")).toHaveLength(0);
-        expect(await s.load({ url: url("/next"), extract: body })).toBe("fixture");
-      } finally {
-        observation.restore();
-      }
+      restoreObservation = observation.restore;
+      const s = session({
+        robots,
+        pageBudgetMs: 250,
+        concurrency: 1,
+        launch: observation.launch,
+      });
+      const error = await s.load({ url: url("/late"), extract: body }).catch((err) => err);
+      expect(requested("/late")).toHaveLength(0);
+      expect(error.message).toContain("budget");
+      await observation.complete();
+      expect(requested("/late")).toHaveLength(0);
+      expect(await s.load({ url: url("/next"), extract: body })).toBe("fixture");
     });
 
     test("a timed-out pacing wait sends no late request and releases page capacity", async () => {
       const pacing = observeNativePacing(1200);
+      restorePacing = pacing.restore;
       const robots = new RobotsCache();
       const observation = observePolicyLoad(robots, url("/late-paced"));
-      try {
-        const s = session({
-          robots,
-          rateLimiter: new RateLimiter({ defaultDelayMs: 1200, clock: pacing.clock }),
-          pageBudgetMs: 300,
-          concurrency: 1,
-          launch: observation.launch,
-        });
-        expect(await s.load({ url: url("/first"), extract: body })).toBe("fixture");
-        const error = await s.load({ url: url("/late-paced"), extract: body }).catch((err) => err);
-        expect(requested("/late-paced")).toHaveLength(0);
-        expect(error.message).toContain("budget");
-        expect(pacing.records).toHaveLength(1);
-        await observation.complete([pacing.sleepSettled]);
-        expect(requested("/late-paced")).toHaveLength(0);
-        const wait = pacing.records[0]!;
-        expect(wait.registeredMs).toBe(wait.requestedMs);
-        expect(wait.requestedMs + wait.clockReadMs - wait.grantMs).toBe(1200);
-        expect(wait.clearCalls).toBe(1);
-        expect(wait.callbackCalls).toBe(0);
-        expect(wait.outcome).toBe("rejected");
-        pacing.advanceEligibility();
-        expect(await s.load({ url: url("/next"), extract: body })).toBe("fixture");
-        expect(pacing.records).toHaveLength(1);
-      } finally {
-        try {
-          observation.restore();
-        } finally {
-          pacing.restore();
-        }
-      }
+      restoreObservation = observation.restore;
+      const s = session({
+        robots,
+        rateLimiter: new RateLimiter({ defaultDelayMs: 1200, clock: pacing.clock }),
+        pageBudgetMs: 300,
+        concurrency: 1,
+        launch: observation.launch,
+      });
+      expect(await s.load({ url: url("/first"), extract: body })).toBe("fixture");
+      const error = await s.load({ url: url("/late-paced"), extract: body }).catch((err) => err);
+      expect(requested("/late-paced")).toHaveLength(0);
+      expect(error.message).toContain("budget");
+      expect(pacing.records, "NATIVE_PACING_WAIT_AT_EXPIRY").toHaveLength(1);
+      await observation.complete(pacing.sleepSettled);
+      expect(requested("/late-paced")).toHaveLength(0);
+      const wait = pacing.records[0]!;
+      expect(wait.registeredMs).toBe(wait.requestedMs);
+      expect(wait.requestedMs + wait.clockReadMs - wait.grantMs).toBe(1200);
+      expect(wait.clearCalls).toBe(1);
+      expect(wait.callbackCalls).toBe(0);
+      expect(wait.outcome).toBe("rejected");
+      pacing.advanceEligibility();
+      expect(await s.load({ url: url("/next"), extract: body })).toBe("fixture");
+      expect(pacing.records).toHaveLength(1);
     });
 
     test("invalid URLs and selector timeouts release capacity for the next load", async () => {
