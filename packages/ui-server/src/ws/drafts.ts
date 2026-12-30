@@ -1,6 +1,5 @@
-import type { DraftRef } from "@schlessera/brain-ui-sdk/protocol";
-
 import type { MessageAttachment } from "../attachments/context.js";
+import type { SentDraftRef } from "../drafts/store.js";
 import type { WsHost } from "./host.js";
 import type { QueuedFollowUp } from "./turns.js";
 
@@ -62,7 +61,7 @@ export async function requireUnchangedPhotoSets(
 export function acceptDraft(
   host: WsHost,
   input: {
-    draftRef?: DraftRef;
+    draftRef?: SentDraftRef;
     sourceSessionId?: string;
     sessionId: string;
     resumed: boolean;

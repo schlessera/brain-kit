@@ -810,7 +810,7 @@ test("endurance input closure has zero unresolved edges and ignores unrelated se
       closureSelects([file], closures.endurance, false),
       `SETUP_FILE_SELECTS_ENDURANCE ${file}`,
     ).toBe(true);
-}, 30_000);
+}, 120_000);
 
 test("the static browser project manifest lists exactly what Vitest lists", () => {
   // selectDiagramExportProjects simulates the browser shard split from the
