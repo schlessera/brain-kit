@@ -96,11 +96,11 @@ export function hygieneReviewRank(
   return [REVIEW_SEVERITY[level], REVIEW_URGENCY[reviewUrgency(urgency)]];
 }
 
-/** One public-address robots checker and cache per host. */
+/** One public-address robots checker and cache per host. Core's internal test option never reaches it. */
 export const createApifySitePermission: () => (
   url: string,
   signal?: AbortSignal,
-) => Promise<boolean> = createPermission;
+) => Promise<boolean> = () => createPermission();
 
 export type { ComputeBudget, ComputeCaller, ComputePlan } from "./lib/compute/index.js";
 export type { ComputeJobOutput } from "./lib/ops/compute.js";

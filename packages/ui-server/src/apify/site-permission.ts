@@ -19,16 +19,12 @@ import {
 
 /** What this module reads from `@schlessera/brain/host`, stated structurally so no type names the optional peer. */
 interface CoreApify {
-  createApifySitePermission(options?: {
-    addressPolicy?: "any" | "public-only";
-  }): ApifySitePermission;
+  createApifySitePermission(): ApifySitePermission;
 }
 
 interface CoreSitePermissionOptions {
   /** @internal Test seam: how core is loaded. Default: the optional peer. */
   load?: () => Promise<CoreApify>;
-  /** @internal Test seam: passed to core's checker so an offline test can reach its loopback robots.txt server. */
-  addressPolicy?: "any" | "public-only";
 }
 
 /**
@@ -43,10 +39,7 @@ export function coreSitePermission(options: CoreSitePermissionOptions = {}): Api
   let checker: Promise<ApifySitePermission> | undefined;
   return async (url, signal) => {
     checker ??= load().then(
-      (core) =>
-        core.createApifySitePermission(
-          options.addressPolicy ? { addressPolicy: options.addressPolicy } : {},
-        ),
+      (core) => core.createApifySitePermission(),
       (error) => {
         throw new ApifySitePermissionUnavailable(
           `This host cannot check robots.txt: ${coreFailureText("host", error)}.`,
