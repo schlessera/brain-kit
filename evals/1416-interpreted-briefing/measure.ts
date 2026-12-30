@@ -127,7 +127,7 @@ await Bun.write(
 );
 await Bun.write(
   join(bin, "brain"),
-  `#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = briefing ] || exit 2\nexec bun '${join(bin, "brief.ts").replaceAll("'", "'\\''")}'\n`,
+  `#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = briefing ] || exit 2\nexec bun --no-install '${join(bin, "brief.ts").replaceAll("'", "'\\''")}'\n`,
 );
 chmodSync(join(bin, "brain"), 0o755);
 // CLI read-only shell auto-approval is broader than allowedTools. This exact

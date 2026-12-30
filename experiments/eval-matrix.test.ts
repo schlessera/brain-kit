@@ -19,6 +19,7 @@ import {
   type Dispatch,
 } from "../evals/matrix";
 import { probe } from "../evals/wire";
+import { subscriptionStub } from "./eval-fixtures";
 import { JEV_ENDPOINT, type FetchLike } from "../packages/core/src/lib/jev";
 
 const plan: Plan = {
@@ -467,41 +468,14 @@ test("every subscription harness plans one isolated current repetition with pinn
 
 function fakeSubscription() {
   const { dir, ledger } = setup();
-  const issue = 843;
-  appendFileSync(
-    ledger,
-    JSON.stringify({ issue, model: "review", usd: 1, subscriptionCalls: 5 }) + "\n",
-  );
-  const env = {
-    PATH: dir + ":/usr/bin:/bin",
-    CLAUDE_CODE_OAUTH_TOKEN: "offline-fixture",
-    ANTHROPIC_API_KEY: "must-not-reach-child",
-    EVAL_AUTHORIZED_ISSUE: String(issue),
-    EVAL_AUTHORIZED_MODELS: subscriptionTarget.model,
-    EVAL_SUBSCRIPTION_STATUS: "available-no-overage",
-    EVAL_SUBSCRIPTION_LIMIT: "37",
-    EVAL_USAGE_FILE: ledger,
-  };
+  const { env, stub } = subscriptionStub(dir, ledger, subscriptionTarget.model);
   const input: Plan = {
     ...plan,
-    issue,
+    issue: 843,
     targets: [subscriptionTarget],
     repetitions: 1,
     efforts: ["high"],
   };
-  function stub(result: unknown) {
-    writeFileSync(
-      join(dir, "claude"),
-      [
-        "#!/bin/sh",
-        'test "$1" = "--effort" && test "$2" = high || exit 4',
-        'test -z "$ANTHROPIC_API_KEY" && test -z "$TYPESAFE_API_KEY" && test -z "$EVAL_USAGE_FILE" || exit 5',
-        'test "$CLAUDE_CODE_OAUTH_TOKEN" = offline-fixture || exit 6',
-        "echo " + "'" + JSON.stringify(result) + "'",
-      ].join("\n") + "\n",
-      { mode: 0o755 },
-    );
-  }
   return { input, dir, ledger, env, stub };
 }
 test("a stub subscription exercises the actual conflict harness and reuses controls even on a fresh repetition", async () => {
@@ -696,6 +670,27 @@ test("a substituted propagation responder stops both product paths with the actu
     });
     expect(report.rows[0].scores).toBeUndefined();
   }
+});
+
+test("a padded responder name keeps every attempt, its usage and earlier answers", async () => {
+  const { env, dir } = setup();
+  const input = { ...plan, targets: [plan.targets[0]], concurrency: 1, repetitions: 1 };
+  let count = 0;
+  const { report } = await matrix(input, dir, "wire", (c, _, s) =>
+    probe(c, s, env, async (url, init) => {
+      const row = await (await fake(url, init)).json();
+      return Response.json(++count === 3 ? { ...row, model: ` ${row.model} ` } : row);
+    }),
+  );
+  expect(count).toBe(3);
+  expect(report.rows[0]).toMatchObject({ status: "partial", physicalRequests: 3, inputTokens: 30 });
+  expect(report.rows[0].samples.map((s) => s.outcome)).toEqual([
+    "answered",
+    "answered",
+    "bad_response",
+  ]);
+  expect(report.rows[0].samples[2]).toMatchObject({ answers: null, answeredModel: "jev-1.13.0" });
+  expect(report.rows[0].reason).toBe("malformed_model");
 });
 
 test("server shape failures keep all earlier evidence and end the cell at the invalid answer", async () => {

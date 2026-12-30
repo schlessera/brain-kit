@@ -3,13 +3,16 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { repo, sha256, verifiedBytes, type Scenario } from "./catalog";
+import { confine, confined } from "./isolation";
 import { pendingSummaries, singleSummary } from "./receipt";
 export { singleSummary } from "./receipt";
 import { canonical, importResult } from "./results";
@@ -70,13 +73,37 @@ function runtime(issue: number, env: Env, dir: string) {
   if (!external(runtime) || !existsSync(cli) || !external(cli))
     return "Invalid external product runtime";
   if (issue === 845) {
+    // The disposable brains resolve this configured module by package name. Supply the
+    // fingerprinted runtime's own copy. Bun must never fetch or reuse a cached package.
+    const name = "@schlessera/brain-module-jobs";
+    const source = join(runtime, "packages/module-jobs");
+    const within = (path: string) => !relative(runtime, realpathSync(path)).startsWith("..");
+    const scope = join(runtime, "node_modules/@schlessera");
+    if (
+      !existsSync(join(source, "package.json")) ||
+      !within(source) ||
+      !existsSync(scope) ||
+      !readdirSync(scope).every((name) => within(join(scope, name)))
+    )
+      return "Invalid external product runtime";
+    const link = join(dir, "node_modules", name);
+    mkdirSync(dirname(link), { recursive: true });
+    if (!existsSync(link)) symlinkSync(realpathSync(source), link);
+    let entry: string | null = null;
+    try {
+      entry = realpathSync(Bun.resolveSync(name + "/module", dir));
+    } catch {
+      // An unresolved module is refused below.
+    }
+    if (!entry || relative(realpathSync(source), entry).startsWith(".."))
+      return "Invalid external product runtime";
     // Use the independently installed product. The skill may invoke only the four fixture commands.
     writeFileSync(
       join(dir, "bin/brain"),
       [
         "#!/bin/sh",
         'case "$*" in "config check --json"|"config get modules.@schlessera/brain-module-jobs"|"jobs pipeline"|"jobs pipeline --json") ;; *) exit 2 ;; esac',
-        'exec bun "$EVAL_RUNTIME/packages/core/src/cli/brain.ts" "$@"',
+        'exec bun --no-install "$EVAL_RUNTIME/packages/core/src/cli/brain.ts" "$@"',
       ].join("\n") + "\n",
       { mode: 0o755 },
     );
@@ -104,7 +131,14 @@ function dependencies(issue: number, env: Env) {
       .sort();
     for (const file of files) product.push([file, sha256(readFileSync(join(runtime, file)))]);
   }
-  return sha256(canonical({ claude: binary("claude"), bun: binary("bun"), product }));
+  return sha256(
+    canonical({
+      claude: binary("claude"),
+      bun: binary("bun"),
+      ...(confined.includes(issue) ? { bwrap: binary("bwrap") } : {}),
+      product,
+    }),
+  );
 }
 export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch {
   const set = home.sets[0];
@@ -147,6 +181,23 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
     for (const folder of ["bin", "home", "tmp"]) mkdirSync(join(dir, folder), { recursive: true });
     const unavailable = env && runtime(cell.issue, env, dir);
     if (unavailable) return fail(unavailable, "unavailable");
+    let bwrap: string | null = null;
+    if (env && confined.includes(cell.issue)) {
+      // Prove the namespace works before taking the lock or reserving any allowance.
+      bwrap = Bun.which("bwrap", { PATH: env.PATH });
+      const probe = join(dir, "isolation");
+      mkdirSync(probe, { recursive: true });
+      try {
+        const executables = [cli!, Bun.which("bun", { PATH: env.PATH })!];
+        const check = Bun.spawnSync(
+          [...confine({ bwrap: bwrap!, dir, cwd: probe, executables }), "/bin/sh", "-c", "exit 0"],
+          { env: { PATH: env.PATH }, stdin: "ignore", timeout: 30_000 },
+        );
+        if (check.exitCode !== 0) throw Error("Namespace unavailable");
+      } catch {
+        return fail("Filesystem isolation unavailable", "unavailable");
+      }
+    }
     const ledger = env ? realpathSync(env.EVAL_USAGE_FILE!) : null;
     if (ledger && !relative(repo, ledger).startsWith("../"))
       return fail("Use a shared external ledger", "unavailable");
@@ -159,7 +210,7 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
       }
     }
     try {
-      writeFileSync(metadata(dir), canonical({ cell, plan: !env, cli, cases, ledger }), {
+      writeFileSync(metadata(dir), canonical({ cell, plan: !env, cli, bwrap, cases, ledger }), {
         flag: "wx",
       });
       const childEnv: Env = {
@@ -188,6 +239,7 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
         [
           process.execPath,
           "--no-env-file",
+          "--no-install",
           set.harness,
           ...args(cell.issue, dir),
           "--matrix-current",
@@ -274,12 +326,30 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
   return dispatch;
 }
 
+const exhausted =
+  /usage limit|hit your limit|out of extra usage|insufficient credit|overage|rate.limit|too many requests/i;
+/** The session may keep requesting after any of these events. Never wait for its result. */
+function usageStop(event: any) {
+  const info = event?.rate_limit_info;
+  return (
+    info?.isUsingOverage === true ||
+    info?.overageInUse === true ||
+    info?.rateLimitType === "overage" ||
+    info?.status === "rejected" ||
+    ["rate_limit", "billing_error"].includes(event?.error) ||
+    (event?.type === "result" &&
+      exhausted.test(
+        (event.is_error ? String(event.result ?? "") : "") + JSON.stringify(event.errors ?? []),
+      ))
+  );
+}
 // A single CLI invocation, including a retry, must reserve before starting.
 // Store counts outside the transcript and never pass provider API billing settings.
 async function invoke(dir: string, argv: string[]) {
-  const { cell, cli, ledger, plan } = (await Bun.file(metadata(dir)).json()) as {
+  const { cell, cli, bwrap, ledger, plan } = (await Bun.file(metadata(dir)).json()) as {
     cell: Cell;
     cli: string;
+    bwrap: string | null;
     ledger: string;
     plan: boolean;
   };
@@ -295,6 +365,22 @@ async function invoke(dir: string, argv: string[]) {
     argv.includes("--effort")
   )
     throw Error("Subscription invocation refused");
+  // Read usage while the session runs, then give the harness the format it asked for.
+  const format = argv.indexOf("--output-format") + 1;
+  const requested = argv[format];
+  if (!format || !["json", "stream-json"].includes(requested))
+    throw Error("Unsupported subscription output");
+  const verbose = argv.includes("--verbose");
+  const command = argv.with(format, "stream-json");
+  if (!verbose) command.push("--verbose");
+  const isolation = confined.includes(cell.issue)
+    ? confine({
+        bwrap: bwrap!,
+        dir,
+        cwd: process.cwd(),
+        executables: [cli, Bun.which("bun", { PATH: env.PATH })!],
+      })
+    : [];
   reserve(
     ledger,
     cell.issue,
@@ -304,7 +390,12 @@ async function invoke(dir: string, argv: string[]) {
   );
   const start = performance.now();
   const proc = Bun.spawn(
-    [cli, ...(cell.effort === "default" ? [] : ["--effort", cell.effort]), ...argv],
+    [
+      ...isolation,
+      cli,
+      ...(cell.effort === "default" ? [] : ["--effort", cell.effort]),
+      ...command,
+    ],
     {
       env: {
         PATH: env.PATH,
@@ -320,49 +411,56 @@ async function invoke(dir: string, argv: string[]) {
       stderr: "pipe",
     },
   );
-  const timer = setTimeout(() => {
-    stop(dir, "timeout");
+  const readers = [proc.stdout.getReader(), proc.stderr.getReader()];
+  // A tool process can outlive the CLI and hold its pipes open. Release them on every stop.
+  const interrupt = (reason: string) => {
+    stop(dir, reason);
     proc.kill("SIGKILL");
-  }, cell.timeoutMs);
-  const [out, err, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  clearTimeout(timer);
-  let events: any[] = [];
-  try {
-    const value =
-      argv[argv.indexOf("--output-format") + 1] === "stream-json"
-        ? out
-            .trimEnd()
-            .split("\n")
-            .map((s) => JSON.parse(s))
-        : JSON.parse(out);
-    events = Array.isArray(value) ? value : [value];
-  } catch {
-    stop(dir, "Invalid subscription response");
+    for (const reader of readers) reader.cancel().catch(() => {});
+  };
+  const timer = setTimeout(() => interrupt("timeout"), cell.timeoutMs);
+  const events: any[] = [];
+  const receive = (line: string) => {
+    if (!line.trim() || existsSync(stopped(dir))) return;
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      return interrupt("Invalid subscription response");
+    }
+    if (usageStop(events.at(-1))) interrupt("Subscription limit or active overage");
+  };
+  async function read(index: number, line?: (text: string) => void) {
+    const decoder = new TextDecoder();
+    let text = "";
+    let from = 0;
+    for (;;) {
+      const { done, value } = await readers[index].read();
+      text += value ? decoder.decode(value, { stream: true }) : decoder.decode();
+      if (line)
+        for (let end; (end = text.indexOf("\n", from)) !== -1; from = end + 1)
+          line(text.slice(from, end));
+      if (done) {
+        line?.(text.slice(from));
+        return text;
+      }
+    }
   }
-  const result = events.findLast((e) => e.type === "result");
-  if (
-    events.some(
-      (e) => e.rate_limit_info?.isUsingOverage || e.rate_limit_info?.status === "rejected",
-    ) ||
-    /usage limit|hit your limit|out of extra usage|insufficient credit|overage|rate.limit|too many requests/i.test(
-      (result?.is_error ? result.result : "") + JSON.stringify(result?.errors ?? []) + err,
-    )
-  )
-    stop(dir, "Subscription limit or active overage");
+  const [out, err, code] = await Promise.all([read(0, receive), read(1), proc.exited]);
+  clearTimeout(timer);
+  const result = events.findLast((e) => e?.type === "result");
+  if (exhausted.test(err)) stop(dir, "Subscription limit or active overage");
   else if (code || !result || result.is_error) stop(dir, "Invalid subscription response");
-  const models = [
+  const reported = [
     ...new Set([
       ...Object.keys(result?.modelUsage ?? {}),
       ...events.flatMap((e) =>
-        e.type === "assistant" && typeof e.message?.model === "string" ? [e.message.model] : [],
+        e?.type === "assistant" && typeof e.message?.model === "string" ? [e.message.model] : [],
       ),
     ]),
   ].filter((v): v is string => typeof v === "string" && !!v.trim());
-  if (models.length && !models.includes(cell.target.model)) stop(dir, "wrong_model");
+  // Compare the exact names, then keep trimmed ones so malformed evidence survives.
+  if (reported.length && !reported.includes(cell.target.model)) stop(dir, "wrong_model");
+  const models = [...new Set(reported.map((name) => name.trim()))];
   appendFileSync(
     log(dir),
     JSON.stringify({
@@ -374,7 +472,9 @@ async function invoke(dir: string, argv: string[]) {
     }) + "\n",
   );
   if (existsSync(stopped(dir))) throw Error("Subscription stopped");
-  process.stdout.write(out);
+  process.stdout.write(
+    requested === "stream-json" ? out : JSON.stringify(verbose ? events : result) + "\n",
+  );
   process.stderr.write(err);
 }
 if (import.meta.main) {

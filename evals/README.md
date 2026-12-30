@@ -222,6 +222,23 @@ and revision for any change of source, installed product, CLI or protocol.
 The implementation digest binds Bun's revision, product sources (including
 the briefing generator), skills, package metadata and lockfile, plus the
 external runtime sources, lockfile and resolved executable bytes when used.
+For #845 the runner links the configured jobs module to that installed copy
+and refuses a tree whose own workspace links point elsewhere. No shim or
+harness may install a package automatically.
+
+#843, #844, #846 and #847 give the CLI open file or shell tools. Each of
+their sessions runs in a [Bubblewrap](https://github.com/containers/bubblewrap)
+namespace with one brain at a neutral path, read-only product sources and
+installed packages, the system directories and the CLI and Bun executables.
+The home and temporary directories are empty for every invocation. Case
+files, goldens, results, the ledger, harness state and other runs have no
+path inside. This needs `bwrap` on `PATH`, permission for unprivileged
+namespaces and a CLI installed as one self-contained executable. Without
+them the run is unavailable and reserves nothing. The provider still needs
+network access, so this does not stop a tool from fetching public files.
+The other subscription harnesses use the CLI's restricted mode, its own
+sandbox or an exact permission list, which cannot nest inside a namespace.
+
 The runner rechecks external inputs between repetitions. Use a fixed,
 independently installed tree and immutable CLI throughout the run.
 
@@ -243,8 +260,10 @@ is available with overage disabled before setting
 `subscriptionCalls` for the issue in the ledger. Supply the cumulative
 authorized invocation ceiling across the subscription in
 `EVAL_SUBSCRIPTION_LIMIT`, including earlier usage. Each invocation reserves
-one call and its conservative `maxAttemptUsd` bound. An overage, limit,
-invalid reply or failed reservation stops dispatch. Inspect any unresolved
+one call and its conservative `maxAttemptUsd` bound. The runner reads
+session events as they arrive and kills a session on the first overage or
+rejected limit, before its next agent turn. An overage, limit, invalid
+reply or failed reservation also stops all later dispatch. Inspect any unresolved
 reservation or abandoned lock against the provider account before retrying.
 Never clear charges to allow a rerun. No API billing fallback is available.
 

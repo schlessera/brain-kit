@@ -22,6 +22,7 @@ export function currentRun(issue: number) {
     cli: [
       process.execPath,
       "--no-env-file",
+      "--no-install",
       join(import.meta.dir, "subscription.ts"),
       "--invoke",
       dir,

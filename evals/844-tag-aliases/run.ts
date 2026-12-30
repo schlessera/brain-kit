@@ -199,7 +199,7 @@ async function main() {
   // Product CLI, not the compiled node_modules bin. No provider selected in case configs.
   writeFileSync(
     join(bin, "brain"),
-    `#!/bin/sh\nexec bun "${repo}/packages/core/src/cli/brain.ts" "$@"\n`,
+    `#!/bin/sh\nexec bun --no-install "${repo}/packages/core/src/cli/brain.ts" "$@"\n`,
     { mode: 0o755 },
   );
   async function brain(c: Case | null, name: string) {
@@ -218,7 +218,14 @@ async function main() {
     });
     if (c && !(await Bun.file(join(cwd, "brain.db")).exists())) {
       const index = Bun.spawnSync(
-        ["bun", join(repo, "packages/core/src/cli/brain.ts"), "index", "--force", "--json"],
+        [
+          "bun",
+          "--no-install",
+          join(repo, "packages/core/src/cli/brain.ts"),
+          "index",
+          "--force",
+          "--json",
+        ],
         { cwd, env: localEnv },
       );
       if (index.exitCode !== 0) throw new Error(`Fixture index failed: ${index.stderr.toString()}`);

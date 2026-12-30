@@ -453,7 +453,7 @@ async function main() {
   mkdirSync(join(scratch, "bin"), { recursive: true });
   writeFileSync(
     join(scratch, "bin/brain"),
-    `#!/bin/sh\nexec bun '${join(repo, "packages/core/src/cli/brain.ts")}' "$@"\n`,
+    `#!/bin/sh\nexec bun --no-install '${join(repo, "packages/core/src/cli/brain.ts")}' "$@"\n`,
     { mode: 0o755 },
   );
   if (process.argv.includes("--labels")) {

@@ -180,7 +180,9 @@ async function main() {
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   await Bun.write(
     join(bin, "brain"),
-    "#!/bin/sh\nexec bun " + quote(join(root, "packages/core/src/cli/brain.ts")) + ' "$@"\n',
+    "#!/bin/sh\nexec bun --no-install " +
+      quote(join(root, "packages/core/src/cli/brain.ts")) +
+      ' "$@"\n',
   );
   chmodSync(join(bin, "brain"), 0o755);
   env.PATH = bin + ":" + env.PATH;

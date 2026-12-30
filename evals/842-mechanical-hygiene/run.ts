@@ -584,7 +584,7 @@ async function main() {
     const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
     writeFileSync(
       join(scratch, "bin/brain"),
-      `#!/bin/bash\nexec ${quote(process.execPath)} --preload ${quote(clock)} ${quote(join(product, "packages/core/src/cli/brain.ts"))} "$@"\n`,
+      `#!/bin/bash\nexec ${quote(process.execPath)} --no-install --preload ${quote(clock)} ${quote(join(product, "packages/core/src/cli/brain.ts"))} "$@"\n`,
       { mode: 0o755 },
     );
     const pending = cases

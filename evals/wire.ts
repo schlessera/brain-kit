@@ -129,12 +129,14 @@ export async function measure(
         .clone()
         .json()
         .catch(() => null);
-      attempt.answeredModel =
-        typeof json?.model === "string" && json.model.trim() ? json.model : null;
+      const responder = typeof json?.model === "string" ? json.model : "";
+      // Receipts hold trimmed names. A padded name is malformed, never the exact target.
+      attempt.answeredModel = responder.trim() || null;
       attempt.inputTokens = tokens(json?.usage?.input_tokens);
       attempt.outputTokens = tokens(json?.usage?.output_tokens);
       if (response.ok && !dry && attempt.answeredModel && attempt.answeredModel !== target.model)
         reason = "wrong_model";
+      if (response.ok && responder !== responder.trim()) reason ??= "malformed_model";
       if (settle && price) {
         if (attempt.inputTokens === null && (issue === 4090 || price.inputPerMillion > 0)) {
           reason ??= "Billed input usage unknown";

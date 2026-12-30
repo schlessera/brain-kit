@@ -290,7 +290,7 @@ async function main() {
   await mkdir(`${scratch}/bin`, { recursive: true });
   await Bun.write(
     `${scratch}/bin/brain`,
-    `#!/bin/sh\nexport BRAIN_ROOT="$PWD"\nexec bun '${repo}/packages/core/src/cli/brain.ts' "$@"\n`,
+    `#!/bin/sh\nexport BRAIN_ROOT="$PWD"\nexec bun --no-install '${repo}/packages/core/src/cli/brain.ts' "$@"\n`,
   );
   await Bun.$`chmod +x ${scratch}/bin/brain`.quiet();
   const currentOnly = override || process.argv.includes("--current-only"),

@@ -123,6 +123,7 @@ export function expand(input: Plan, external: string | null = null) {
           cwd: repo,
         }),
       ).sort(),
+      "evals/isolation.ts",
       "evals/subscription.ts",
       ...Array.from(new Bun.Glob("evals/" + home.id + "/*.ts").scanSync({ cwd: repo })).sort(),
       ...Array.from(

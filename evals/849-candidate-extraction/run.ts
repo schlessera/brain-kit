@@ -533,7 +533,7 @@ async function main() {
   await mkdir(join(scratch, "bin"), { recursive: true });
   await Bun.write(
     join(scratch, "bin/brain"),
-    `#!/bin/sh\nexec bun '${join(runtime, "packages/core/src/cli/brain.ts")}' "$@"\n`,
+    `#!/bin/sh\nexec bun --no-install '${join(runtime, "packages/core/src/cli/brain.ts")}' "$@"\n`,
   );
   await Bun.spawn(["chmod", "+x", join(scratch, "bin/brain")]).exited;
   // Native acceptEdits permits some shell commands implicitly; allowedTools alone is not a whitelist.
