@@ -43,7 +43,6 @@ import {
 } from "./reference-worktrees.js";
 import type { ReferenceAcquisitionContext } from "./reference-acquisition.js";
 import type { ReferenceReads } from "./reference-read.js";
-import { CapabilityUnavailableError, type RequireCapability } from "../capabilities/resolver.js";
 
 /** Distinct sources one turn keeps protected from capacity eviction while it reads them. */
 const TURN_LEASES = 32;
@@ -92,8 +91,6 @@ export function createReferenceTools(options: {
   sources: Pick<ReferenceSources, "request" | "bindable">;
   worktrees?: Pick<ReferenceWorktrees, "allocate" | "access" | "renew" | "release" | "list">;
   reads?: ReferenceReads;
-  /** Refuses unless managed storage answers on fresh evidence (#3135); asked before anything is fetched or allocated. */
-  requireCapability?: RequireCapability;
   log?: Logger;
 }) {
   const turns = new Map<string, TurnAccess>();
@@ -111,8 +108,6 @@ export function createReferenceTools(options: {
         code: error.code as ReferenceToolRefusalCode,
         message: scrub(error.message, error.code as ReferenceToolRefusalCode),
       };
-    if (error instanceof CapabilityUnavailableError)
-      return { ok: false, code: "unavailable", message: error.message };
     // Nothing ran: busy host maintenance is a retry, never an outage (#4079).
     if (error instanceof MaintenanceTempBusyError) {
       options.log?.emit({
@@ -314,7 +309,6 @@ export function createReferenceTools(options: {
               code: "unavailable",
               message: "Immutable reference reads are unavailable on this host.",
             };
-          await options.requireCapability?.("managed_sources", signal);
           const result = await options.reads.read({
             turnId,
             principalId,
@@ -334,7 +328,6 @@ export function createReferenceTools(options: {
               code: "unavailable",
               message: "Shared reference source cannot be bound into this turn's workers.",
             };
-          await options.requireCapability?.("managed_sources", signal);
           const lease = await options.sources.request({
             principalId: access.principalId,
             repository: input.repository,
@@ -420,7 +413,6 @@ export function createReferenceTools(options: {
             message:
               "This turn's workers hold no worktree generation, so no worktree can be made available to them; its change journal may not be recording.",
           };
-        await options.requireCapability?.("managed_worktrees", signal);
         if (input.action === "access") {
           const item = await worktrees.access({
             worktreeId: input.worktreeId!,

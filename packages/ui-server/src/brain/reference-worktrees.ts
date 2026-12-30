@@ -31,6 +31,7 @@ import {
   type NativePoolCheckpoint,
   type NativePoolRecord,
 } from "@schlessera/brain-host-runtime/internal";
+import { CapabilityUnavailableError, type RequireCapability } from "../capabilities/resolver.js";
 import { processAlive, processLiveness, SELF } from "./process-identity.js";
 import { ReferenceSourceError, type ReferenceSources } from "./reference-source.js";
 import { ReferenceTransportError } from "./reference-transport.js";
@@ -253,6 +254,11 @@ export function createReferenceWorktrees(options: {
   db: Database;
   pool: ReferenceWorktreePool;
   sources: Pick<ReferenceSources, "request" | "covers">;
+  /**
+   * Refuses unless managed storage can take a new worktree, on fresh evidence
+   * (#3135). Asked before one is allocated, never for one that exists.
+   */
+  requireCapability?: RequireCapability;
   /**
    * Journal coverage for a worktree a worker generation is about to reach.
    * Absent: access refuses, so no write path exists without the journal.
@@ -810,6 +816,11 @@ export function createReferenceWorktrees(options: {
     acquisition?: ReferenceAcquisitionContext;
   }): Promise<ReferenceWorktree> {
     if (closed) throw new ReferenceWorktreeError("unavailable", "Managed worktrees are closed.");
+    await options.requireCapability?.("managed_worktrees", input.signal).catch((error: unknown) => {
+      throw error instanceof CapabilityUnavailableError
+        ? new ReferenceWorktreeError("unavailable", error.message)
+        : error;
+    });
     let lease;
     try {
       lease = await options.sources.request({

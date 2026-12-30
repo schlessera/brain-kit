@@ -1134,6 +1134,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       credentials: referenceCredentials,
       transport: referenceTransport,
     });
+    // Called only by turns and requests, so never before the resolver below exists.
+    const requireCapability: RequireCapability = (id, signal) => capabilities.require(id, signal);
     const referenceSources = referencePoolConfigured
       ? createReferenceSources({
           db,
@@ -1142,6 +1144,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           credentials: referenceCredentials,
           transport: referenceTransport,
           github: githubReferenceAccess,
+          requireCapability,
           ...(config.referenceSource ? { limits: config.referenceSource } : {}),
           log: brainLog,
           // Managed worktrees (#2430) keep the source roots they were snapshotted from.
@@ -1154,6 +1157,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           db,
           pool: nativeManager,
           sources: referenceSources,
+          requireCapability,
           log: brainLog,
           // Every grant is covered by the turn journal first; the journal exists once a turn can run.
           coverage: (input, signal) =>
@@ -1172,8 +1176,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           body: `Reference source recovery retained ${recovered.retained.length} unresolved pool root(s).`,
         });
     }
-    // Called only by turns and requests, so never before the resolver below exists.
-    const requireCapability: RequireCapability = (id, signal) => capabilities.require(id, signal);
     // The agent tools (#2432) reach both services only through the turn's own access.
     const referenceTools = referenceSources
       ? createReferenceTools({
@@ -1188,7 +1190,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             pool: nativeManager,
             transport: referenceTransport,
           }),
-          requireCapability,
           log: brainLog,
         })
       : undefined;

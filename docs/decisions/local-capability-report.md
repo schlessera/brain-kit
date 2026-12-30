@@ -32,7 +32,8 @@ The current capabilities, reason codes, wording and freshness windows are in
   Existing live security checks stay live and come first; the capability is
   asked for after them, from the same resolver as the report. A cached pass never
   admits work that hosted mode checks live, and a cached refusal never blocks a
-  host whose live check passes again: each live check renews what it decides.
+  host that has recovered: each live check renews what it decides, and an
+  operation is refused only on a check that began after it asked.
 - **Check again refreshes evidence only.** It cannot select a mode, grant trust,
   relax a policy or start work.
 - **The server computes LIMITED.** `limited.active` is true when any `can_do`

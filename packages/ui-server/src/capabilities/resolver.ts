@@ -5,7 +5,9 @@
  * Display reads the cache and never waits for a probe. An operation calls
  * `require`, which refreshes the evidence it needs and refuses unless that
  * evidence is fresh. It is asked after the operation's own live checks, never
- * instead of one. The cache belongs to one application, brain and
+ * instead of one. It is refused only on an answer asked for by that operation:
+ * a cached refusal says what was true, and never keeps out one that would now
+ * pass. The cache belongs to one application, brain and
  * configuration generation: a change in any of them drops it, and a probe that
  * started before the change cannot write to what follows. A live check that
  * finds something newer renews the entries it decides (`renew`).
@@ -144,6 +146,12 @@ export const CAPABILITIES: Readonly<Record<CapabilityId, CapabilityDefinition>> 
   },
 };
 const IDS = Object.keys(CAPABILITIES) as CapabilityId[];
+/** What the managed storage's status decides: when an operation finds one changed, the others are asked again. */
+const STORAGE_EVIDENCE: readonly CapabilityId[] = [
+  "managed_sources",
+  "managed_worktrees",
+  "storage_limits",
+];
 
 /** An operation was refused before any effect, for a reason the report also gives. */
 export class CapabilityUnavailableError extends Error {
@@ -243,7 +251,7 @@ export interface CapabilityResolver {
   refresh(options?: { force?: boolean; signal?: AbortSignal }): Promise<void>;
   /** The entry for an operation, its evidence refreshed first when it is not fresh. */
   check(id: CapabilityId, signal?: AbortSignal): Promise<CapabilityEntry>;
-  /** `check`, refusing unless the capability is available on fresh evidence. */
+  /** `check`, refusing unless the capability is available on fresh evidence. A refusal is never a cached one. */
   require(id: CapabilityId, signal?: AbortSignal): Promise<CapabilityEntry>;
   /** Newer facts exist for these: drop their evidence, abandon their running probes and ask again at once. */
   renew(ids: readonly CapabilityId[]): void;
@@ -270,6 +278,8 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
     CapabilityId,
     { settled: Promise<void>; answered: Promise<void>; abandon: () => void }
   >();
+  /** How many probes each capability has started, so an operation can tell an older answer from its own. */
+  const started = new Map<CapabilityId, number>();
 
   /** Forget what is known or being asked about one capability. A running probe can no longer write. */
   const drop = (id: CapabilityId) => {
@@ -327,6 +337,7 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
   function probe(id: CapabilityId): Promise<void> {
     const active = running.get(id);
     if (active) return active.answered;
+    started.set(id, (started.get(id) ?? 0) + 1);
     const owner = new AbortController(),
       controller = new AbortController(),
       cancel = () => controller.abort(owner.signal.reason);
@@ -408,9 +419,10 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
     }
   };
 
-  const check = async (id: CapabilityId, signal?: AbortSignal) => {
+  const check = async (id: CapabilityId, signal?: AbortSignal, again = false) => {
     current();
-    while (!closed && freshness(id, cache.get(id)) !== "fresh") {
+    while (!closed && (again || freshness(id, cache.get(id)) !== "fresh")) {
+      again = false;
       const work = probe(id);
       await waitFor(work, signal);
       // The brain or its configuration may have changed while the probe ran.
@@ -420,6 +432,17 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
       if (!active || active.answered === work) break;
     }
     return entryOf(id);
+  };
+
+  const admits = ({ availability, evidence }: CapabilityEntry) =>
+    availability === "available" && evidence.freshness === "fresh";
+  const renew = (ids: readonly CapabilityId[]) => {
+    if (closed) return;
+    current();
+    for (const id of ids) {
+      drop(id);
+      void probe(id);
+    }
   };
 
   return {
@@ -461,21 +484,21 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
         () => {},
       );
     },
-    check,
+    check: (id, signal) => check(id, signal),
     async require(id, signal) {
-      const entry = await check(id, signal);
-      if (entry.availability === "available" && entry.evidence.freshness === "fresh") return entry;
+      current();
+      const before = entryOf(id).availability,
+        probes = started.get(id);
+      let entry = await check(id, signal);
+      // What refused was cached, or asked before this operation: ask now.
+      if (!admits(entry) && started.get(id) === probes) entry = await check(id, signal, true);
+      if (entry.availability !== before && STORAGE_EVIDENCE.includes(id))
+        renew(STORAGE_EVIDENCE.filter((other) => other !== id));
+      if (admits(entry)) return entry;
       const unconfirmed = cache.get(id)?.unconfirmed;
       throw new CapabilityUnavailableError(id, unconfirmed ?? entry.reason ?? "probe_failed");
     },
-    renew(ids) {
-      if (closed) return;
-      current();
-      for (const id of ids) {
-        drop(id);
-        void probe(id);
-      }
-    },
+    renew,
     invalidate: reset,
     async close() {
       closed = true;

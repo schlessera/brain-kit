@@ -130,9 +130,17 @@ Two checks must both pass. First come the live ones: the mode, trust, the
 directory's identity, the policy and, for a turn, a new worker check. Then the
 operation asks for its [capability](#capabilities), which is renewed when its
 evidence is older than its window and refuses when it is unavailable, unknown
-or timed out. That holds for agent turns, voice tasks, handoff summaries, Undo,
-managed sources and worktrees, queued work, and local requests that need the
-repository's code. The second check never replaces the first. In hosted mode the
+or timed out. It refuses only on a check that began after the operation asked:
+an older refusal is checked once more first, so a recovery needs no wait and no
+**Check again**. That holds for agent turns, voice tasks, handoff summaries,
+Undo, new managed sources and worktrees, queued work, and local requests that
+need the repository's code. The second check never replaces the first.
+
+A managed source or worktree that already exists needs only its own live checks.
+A full pool does not make managed storage unavailable: a new source first
+removes the least recently used one that nothing holds, and only when that is
+not enough is the request refused. While the pool's configuration is being read
+again, the capability is `unknown`, not `unavailable`. In hosted mode the
 server's own code is routed by its live boundary, and reading a file by the safe
 path check.
 

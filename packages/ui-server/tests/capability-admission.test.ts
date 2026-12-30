@@ -16,6 +16,8 @@ import { createActivityStore } from "../src/activity/store";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createApp } from "../src/app";
 import type { CodeChangeHistory } from "../src/brain/code-change-history";
+import * as referenceSource from "../src/brain/reference-source";
+import * as referenceWorktrees from "../src/brain/reference-worktrees";
 import type { TurnJournal } from "../src/brain/turn-journal";
 import type { TurnReverts } from "../src/brain/turn-revert";
 import { hostedCapabilityProbes, WORKER_EVIDENCE } from "../src/capabilities/hosted";
@@ -30,7 +32,11 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
+import { replaceNativeStartupAcquisitionForFixture } from "./helpers/fixture-native-startup";
+import { createAppAttachmentRoot } from "./helpers/native-app-fixture";
+import { createNativeJournalFixture } from "./helpers/native-journal-fixture";
 import { testAuthorization } from "./helpers/principal";
+import { referencePoolDouble } from "./helpers/reference-pool-double";
 import { createTestApp } from "./helpers/test-app";
 import { testServerConfig } from "./helpers/test-config";
 
@@ -366,4 +372,55 @@ test("the server hands its resolver to each operation, and a local request asks 
   refused.clear();
   expect((await get("/api/brain/search?q=sails")).status).toBe(200);
   expect(await Bun.file(ran).text()).toContain("search");
+});
+
+test("with a reference pool, the server hands its resolver to managed sources and worktrees", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-pool-"))),
+    brain = join(root, "ithaca");
+  restore.push(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(brain);
+  const native = createNativeJournalFixture(brain, root),
+    pool = referencePoolDouble(join(root, "pool"));
+  native.client.poolStatus = () => pool.poolStatus();
+  const broker = native.serve();
+  restore.push(() => broker.close(), replaceNativeStartupAcquisitionForFixture());
+  createAppAttachmentRoot(brain);
+
+  const asked: string[] = [],
+    ask: Record<string, resolver.RequireCapability | undefined> = {};
+  const createResolver = resolver.createCapabilityResolver,
+    createSources = referenceSource.createReferenceSources,
+    createWorktrees = referenceWorktrees.createReferenceWorktrees;
+  const spies = [
+    spyOn(resolver, "createCapabilityResolver").mockImplementation((options) => ({
+      ...createResolver(options),
+      require: async (id) => refuse((asked.push(id), id)),
+    })),
+    spyOn(referenceSource, "createReferenceSources").mockImplementation((options) => {
+      ask.sources = options.requireCapability;
+      return createSources(options);
+    }),
+    spyOn(referenceWorktrees, "createReferenceWorktrees").mockImplementation((options) => {
+      ask.worktrees = options.requireCapability;
+      return createWorktrees(options);
+    }),
+  ];
+  restore.push(() => spies.forEach((spy) => spy.mockRestore()));
+  const app = await createApp({
+    config: testServerConfig(
+      { brain, db: join(root, "ui.db") },
+      { BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath },
+    ),
+  });
+  restore.push(() => app.close());
+  for (const [service, id] of [
+    ["sources", "managed_sources"],
+    ["worktrees", "managed_worktrees"],
+  ] as const) {
+    expect(ask[service], `${service.toUpperCase()}_ASK_THE_RESOLVER`).toBeFunction();
+    await expect(ask[service]!(id).then(() => "admitted")).rejects.toBeInstanceOf(
+      resolver.CapabilityUnavailableError,
+    );
+  }
+  expect(asked).toEqual(["managed_sources", "managed_worktrees"]);
 });

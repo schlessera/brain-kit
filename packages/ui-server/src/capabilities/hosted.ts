@@ -13,6 +13,7 @@ import type {
   WorkerLimitsStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
 
+import type { NativePoolStatus } from "@schlessera/brain-host-runtime/internal";
 import type { CapabilityObservation, CapabilityProbe } from "./resolver.js";
 
 /** What the recorded worker-host status decides, so each new record renews it. */
@@ -100,12 +101,30 @@ function isolationObservation(check: WorkerHostStatus["ordinary"]): CapabilityOb
       };
 }
 
+type ReferencePoolFacts = Pick<NativePoolStatus, "qualified" | "refusal" | "accounting">;
+
+/**
+ * What the pool's status establishes. A full pool still works: its copies stay
+ * readable, its quotas hold, and a request for a new copy makes room by
+ * eviction (`createReferenceSources`), which the pool itself admits or
+ * refuses. A pool that changed while it was read establishes nothing, in
+ * either direction, because that answer can hide any other.
+ */
+function poolWorks({ qualified, refusal, accounting }: ReferencePoolFacts) {
+  if (refusal?.code === "changing") throw new Error("The managed storage was changing.");
+  return {
+    works: qualified || refusal?.code === "capacity",
+    // Only a measured pool has shown that its quotas hold.
+    measured: qualified || accounting !== null,
+  };
+}
+
 interface HostedCapabilitySources {
   workerHost: () => WorkerHostStatus | undefined;
   /** Resolves when the native manager answers for this brain. */
   nativeReady: (signal: AbortSignal) => Promise<unknown>;
   /** Null when this host has no reference pool configured. */
-  referencePool: ((signal: AbortSignal) => Promise<{ qualified: boolean }>) | null;
+  referencePool: ((signal: AbortSignal) => Promise<ReferencePoolFacts>) | null;
   worktrees: boolean;
   /** Read at each probe: the dispatcher is wired after this is. */
   unattended: () => boolean;
@@ -127,8 +146,9 @@ export function hostedCapabilityProbes(
     const base = { source: "native storage", scope: "managed copies" };
     if (!sources.referencePool || !enabled)
       return { ...base, availability: "disabled", strength: "none", reason: "turned_off" };
-    return (await sources.referencePool(signal)).qualified
-      ? { ...base, availability: "available", strength: "kernel" }
+    const { works, measured } = poolWorks(await sources.referencePool(signal));
+    return works
+      ? { ...base, availability: "available", strength: measured ? "kernel" : "unknown" }
       : { ...base, availability: "unavailable", strength: "none", reason };
   };
   const relayed =
@@ -206,7 +226,9 @@ export function hostedCapabilityProbes(
           strength: "none",
           reason: "quota_unavailable",
         };
-      return (await sources.referencePool(signal)).qualified
+      const { works, measured } = poolWorks(await sources.referencePool(signal));
+      if (works && !measured) return { ...base, availability: "unknown", strength: "unknown" };
+      return works
         ? { ...base, availability: "available", strength: "kernel" }
         : {
             ...base,

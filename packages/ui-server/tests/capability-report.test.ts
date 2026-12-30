@@ -313,6 +313,52 @@ describe("evidence", () => {
     expect(state.calls).toEqual({ agent_turns: 3, undo: 1 });
   });
 
+  test("a refusal is only ever the operation's own answer, never a cached or an older one", async () => {
+    let answer: CapabilityObservation = {
+      ...good,
+      availability: "unavailable",
+      reason: "quota_unavailable",
+    };
+    let slow: ((observation: CapabilityObservation) => void) | undefined;
+    const { state, resolver, entry } = harness({
+      undo: () => answer,
+      managed_sources: () => answer,
+      managed_worktrees: () => answer,
+      storage_limits: () => answer,
+      browse: () =>
+        slow ? answer : new Promise<CapabilityObservation>((resolve) => (slow = resolve)),
+    });
+    await Promise.all(
+      (["undo", "managed_sources", "managed_worktrees", "storage_limits"] as const).map((id) =>
+        resolver.check(id),
+      ),
+    );
+    // Joined while it ran: asked before the operation, and refused before the recovery.
+    const older = resolver.check("browse"),
+      joined = resolver.require("browse");
+    slow!(answer);
+    answer = good;
+    await older;
+    expect((await joined).availability, "OLDER_REFUSAL_IS_ASKED_AGAIN").toBe("available");
+    expect((await resolver.require("undo")).availability, "CACHED_REFUSAL_IS_ASKED_AGAIN").toBe(
+      "available",
+    );
+    expect(state.calls.undo).toBe(2);
+    await resolver.require("managed_worktrees");
+    await Bun.sleep(1);
+    expect(
+      [entry("managed_sources").availability, entry("storage_limits").availability],
+      "SHARED_EVIDENCE_IS_ASKED_AGAIN",
+    ).toEqual(["available", "available"]);
+    expect(state.calls).toMatchObject({ managed_sources: 2, storage_limits: 2 });
+    // A real refusal still refuses, after one fresh answer.
+    answer = { ...good, availability: "unavailable", reason: "quota_unavailable" };
+    state.now += CAPABILITIES.undo.freshMs;
+    expect((await refusal(resolver.require("undo"))).reason).toBe("quota_unavailable");
+    expect((await refusal(resolver.require("undo"))).reason).toBe("quota_unavailable");
+    expect(state.calls.undo).toBe(4);
+  });
+
   test("two applications share neither evidence nor identity", async () => {
     const one = harness(),
       two = harness();
