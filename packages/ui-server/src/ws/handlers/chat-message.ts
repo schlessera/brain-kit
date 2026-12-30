@@ -3,6 +3,7 @@ import {
   SHARE_MAX_TOTAL_BYTES,
   type SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { SentDraftRef } from "../../drafts/store.js";
 import { resolveChatFiles } from "../../tracks/read.js";
 import { type MessageAttachment } from "../../attachments/context.js";
 import { envelopeBytes } from "../../attachments/photo-sets.js";
@@ -105,15 +106,23 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
     }
   }
   // Read before anything of this login can end: the turn names its session later (#6813).
-  const copy =
-    msg.draftRef && msg.requestId
-      ? host.drafts?.sentCopy(connection.authorization.principalId, {
-          draftRef: msg.draftRef,
-          requestId: msg.requestId,
-          text: msg.text,
-          fileIds: (msg.attachmentRefs ?? []).map((ref) => ref.fileId),
-        })
-      : undefined;
+  let copy: SentDraftRef["copy"];
+  const { drafts } = host;
+  if (drafts && msg.draftRef && msg.requestId) {
+    const sent = {
+      draftRef: msg.draftRef,
+      requestId: msg.requestId,
+      text: msg.text,
+      fileIds: (msg.attachmentRefs ?? []).map((ref) => ref.fileId),
+    };
+    let read = drafts.sentCopy(connection.authorization.principalId, sent);
+    if (read === "ahead") {
+      await drafts.settled?.();
+      if (!connection.authorization.valid) return;
+      read = drafts.sentCopy(connection.authorization.principalId, sent);
+    }
+    if (read !== "ahead") copy = read ?? undefined;
+  }
   await handleChatMessage(host, ws, {
     authorization: connection.authorization,
     text: msg.text,

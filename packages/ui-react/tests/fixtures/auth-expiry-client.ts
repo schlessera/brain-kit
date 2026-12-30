@@ -159,6 +159,8 @@ Object.assign(window, {
     newChat: () => { root.stores.chat.getState().clearMessages(); root.stores.chat.getState().setActiveSession(null); },
     /** Every message this page has sent and not seen settled, as text and state. */
     sends: () => Object.values(root.stores.drafts.getState().sends).map((s) => [s.text, s.state]),
+    /** Files this page still uploads for messages that wait for them. */
+    uploading: () => Object.values(root.stores.drafts.getState().drafts).flatMap((d) => d.snapshots ?? []).flatMap((s) => s.uploads ?? []).length,
     /** The host's revision of a draft this page has taken in from the host's list. */
     hostRevision: (draftId: string) => root.stores.drafts.getState().drafts[draftId]?.host?.revision ?? 0,
     // Legacy inline images by their frame; image originals (#3155) by the stored record that names their bytes.

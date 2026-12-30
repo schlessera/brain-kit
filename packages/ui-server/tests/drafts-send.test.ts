@@ -147,10 +147,10 @@ async function harness() {
       body: JSON.stringify({ sessionId, requestId }),
     });
 
-  const connect = async () => {
+  const connect = async (as = cookie) => {
     const frames: ServerMessage[] = [];
     const ws = new HeaderWebSocket(`ws://127.0.0.1:${server.port}/ws`, {
-      headers: { cookie, origin: `http://127.0.0.1:${server.port}` },
+      headers: { cookie: as, origin: `http://127.0.0.1:${server.port}` },
     });
     cleanups.push(() => ws.close());
     await new Promise<void>((resolve, reject) => {
@@ -1209,6 +1209,248 @@ test("a message sent after its own save is settled the same way when its login e
     snapshots: [],
   });
 });
+
+/**
+ * Two messages written in a new chat and saved before either was sent. The
+ * first started the chat, and the draft then followed it there. The second is
+ * still to be sent, from a revision no save made.
+ */
+async function secondWaiting(h: Harness, hold?: () => void) {
+  const list = [
+    ["r-first", "Mentor rigs the ship"],
+    ["request-ithaca", "Sail for Ithaca"],
+  ].map(([requestId, text]) => ({
+    snapshotId: `s-${requestId}`,
+    requestId,
+    text,
+    fileIds: [],
+    state: "dispatched",
+  }));
+  for (const n of [1, 2]) {
+    const save = saveAs(
+      { sessionId: null, text: "", attachmentIds: [], snapshots: list.slice(0, n) },
+      n - 1,
+      `s-${n}`,
+    );
+    expect((await h.call("/api/drafts/draft-ithaca", save)).status).toBe(200);
+  }
+  await unnamed(h, {
+    type: "chat_message",
+    text: "Mentor rigs the ship",
+    requestId: "r-first",
+    draftRef: { draftId: "draft-ithaca", revision: 2 },
+  });
+  let moved = 0;
+  if (hold) {
+    hold();
+    h.held.release();
+    await h.until(() => h.held.ends.length === 1, "the first turn to end");
+  } else {
+    await named(h);
+    await settled(h);
+    expect(rowOf(h, "draft-ithaca")!.revision).toBe(3);
+    const bound = await h.bind("draft-ithaca", "voyage-1", "r-first");
+    expect(bound.status).toBe(200);
+    moved = ((await bound.json()) as { revision: number }).revision;
+    expect(moved).toBe(4);
+  }
+  return (at: "acceptance" | "move") => ({
+    ...combined({ sessionId: "voyage-1" }).message,
+    draftRef: { draftId: "draft-ithaca", revision: at === "move" ? moved : 3 },
+  });
+}
+
+for (const at of ["acceptance", "move"] as const)
+  test(`the second of two messages saved together, sent at the revision the first one's ${at} made: its copy leaves when its login ends`, async () => {
+    const h = await harness();
+    const message = await secondWaiting(h);
+    await unnamed(h, message(at));
+    expect(rowOf(h, "draft-ithaca")!.snapshots).toEqual([
+      ["request-ithaca", "dispatched", "Sail for Ithaca"],
+    ]);
+    loginEnds.revoked(h);
+    await named(h);
+    expect(rowOf(h, "draft-ithaca"), "SENT_COPY_SETTLED").toMatchObject({ snapshots: [] });
+    expect(h.held.ends, "TURN_NOT_REFUSED").not.toContain("refused");
+  });
+
+test("the second of two messages, sent at the revision of an acceptance the host has yet to write, is still recognised", async () => {
+  const h = await harness();
+  const drafts = wsHost(h).drafts!;
+  const { accept, sentCopy } = drafts;
+  const other = writableTestConnection(h.t.app.db);
+  let reads = 0;
+  const copies: unknown[] = [];
+  drafts.sentCopy = (...args) => {
+    reads++;
+    return sentCopy(...args);
+  };
+  try {
+    const message = await secondWaiting(h, () => {
+      // The first acceptance waits for the write lock; the page counts it already.
+      drafts.accept = (input) => {
+        if (input.requestId === "r-first") other.exec("BEGIN IMMEDIATE");
+        else copies.push(input.draftRef.copy);
+        return accept(input);
+      };
+    });
+    expect(rowOf(h, "draft-ithaca")!.revision).toBe(2);
+    const before = reads;
+    h.send(message("acceptance"));
+    await h.until(() => reads === before + 1, "the message to reach the host");
+    other.exec("COMMIT");
+    await h.until(() => h.held.starts.length === 2, "its turn to start");
+    h.held.release();
+    await h.until(() => copies.length > 0, "its acceptance");
+    expect(copies[0], "COPY_RECOGNISED").toEqual({
+      principalId: h.principalId,
+      snapshotId: "s-request-ithaca",
+      createdAt: expect.any(Number),
+    });
+  } finally {
+    Object.assign(drafts, { accept, sentCopy });
+    other.close();
+  }
+});
+
+test("a login that ends while its message waits for an acceptance to be written: nothing of the message is taken", async () => {
+  const h = await harness();
+  const drafts = wsHost(h).drafts!;
+  const { accept, sentCopy } = drafts;
+  const { catalog } = wsHost(h);
+  const record = catalog.recordLocalExchange;
+  const other = writableTestConnection(h.t.app.db);
+  let reads = 0;
+  const recorded: string[] = [];
+  drafts.sentCopy = (...args) => {
+    reads++;
+    return sentCopy(...args);
+  };
+  catalog.recordLocalExchange = async (_session, { id }) => {
+    recorded.push(id);
+    return true;
+  };
+  try {
+    const message = await secondWaiting(h, () => {
+      drafts.accept = (input) => {
+        other.exec("BEGIN IMMEDIATE");
+        return accept(input);
+      };
+    });
+    drafts.accept = accept;
+    const before = reads;
+    h.send({
+      ...message("acceptance"),
+      localExchanges: [
+        { id: "x-1", command: "stats", prompt: "Stats", answer: {}, context: "Ten ships", at: 1 },
+      ],
+    });
+    await h.until(() => reads === before + 1, "the message to reach the host");
+    revokePrincipal(other, h.principalId, Date.now());
+    void wsHost(h).revokePrincipals([h.principalId], 1008, "Principal revoked");
+    other.exec("COMMIT");
+    await everyDraftWrite(h);
+    const next = seedServingDb(h.t.app.db, (db) =>
+      createPrincipal(db, { authMethod: "password", label: "Odysseus phone", ttlSeconds: 3600 }),
+    );
+    // A later message goes the whole way, so this one would have come first.
+    await settled(
+      h,
+      await h.connect(
+        (await generateSignedCookie("brain_ui_session", next.id, SECRET)).split(";")[0]!,
+      ),
+    );
+    expect(recorded, "NOTHING_TAKEN").toEqual([]);
+    expect(h.held.starts).toHaveLength(1);
+  } finally {
+    Object.assign(drafts, { accept, sentCopy });
+    catalog.recordLocalExchange = record;
+    other.close();
+  }
+});
+
+test("the second of two messages saved together, queued as its login ends: its copy leaves too", async () => {
+  const h = await harness();
+  const message = await secondWaiting(h);
+  await unnamed(h, {
+    type: "chat_message",
+    sessionId: "voyage-1",
+    text: "Keep rowing",
+    requestId: "r-row",
+  });
+  const drafts = wsHost(h).drafts!;
+  const accept = drafts.accept;
+  const other = writableTestConnection(h.t.app.db);
+  try {
+    let accepted = 0;
+    // The write lock is taken before the acceptance is submitted, so the revocation commits first.
+    drafts.accept = (input) => {
+      other.exec("BEGIN IMMEDIATE");
+      accepted++;
+      return accept(input);
+    };
+    h.send(message("move"));
+    await h.until(() => accepted === 1, "the acceptance");
+    revokePrincipal(other, h.principalId, Date.now());
+    other.exec("COMMIT");
+    drafts.accept = accept;
+    await everyDraftWrite(h);
+    expect(rowOf(h, "draft-ithaca"), "SENT_COPY_SETTLED").toMatchObject({ snapshots: [] });
+  } finally {
+    drafts.accept = accept;
+    other.close();
+  }
+});
+
+for (const chat of ["a new", "an existing"] as const)
+  for (const how of ["with its save", "after its save"] as const)
+    test(`a message sent to ${chat} chat ${how}, whose login the host's store has ended before it is read: no turn starts, and its copy stays to be asked about`, async () => {
+      const h = await harness();
+      const into = chat === "an existing" ? { sessionId: "voyage-1" } : {};
+      if (chat === "an existing") {
+        await unnamed(h, { type: "chat_message", text: "Mentor rigs the ship", requestId: "r-1" });
+        await named(h);
+        await settled(h); // or the next message would queue behind the turn that is ending
+      }
+      const started = h.held.starts.length;
+      const { save, message } = combined(into);
+      const drafts = wsHost(h).drafts!;
+      const saveForSend = drafts.saveForSend;
+      // Ended in the store only: the socket is not told, as in the moment before it is.
+      const end = () =>
+        seedServingDb(h.t.app.db, (db) => revokePrincipal(db, h.principalId, Date.now()));
+      const sentCopy = drafts.sentCopy;
+      let read = 0;
+      drafts.sentCopy = (...args) => {
+        read++;
+        return sentCopy(...args);
+      };
+      if (how === "with its save") {
+        drafts.saveForSend = async (...args) => {
+          const saved = await saveForSend(...args);
+          end();
+          return saved;
+        };
+        h.send(combined(into));
+      } else {
+        expect((await h.call("/api/drafts/draft-ithaca", saveAs(save, 0, "s-1"))).status).toBe(200);
+        end();
+        h.send({ ...message, draftRef: { draftId: "draft-ithaca", revision: 1 } });
+      }
+      await h.until(() => read === 1, "the message to reach the host");
+      await h.until(
+        () =>
+          h.held.starts.length > started ||
+          h.frames.some((f) => f.type === "error" && f.requestId === "request-ithaca"),
+        "the message to be started or refused",
+      );
+      expect(h.held.starts, "NO_TURN_STARTED").toHaveLength(started);
+      expect(rowOf(h, "draft-ithaca")).toMatchObject({
+        revision: 1,
+        deleted: false,
+        snapshots: [["request-ithaca", "dispatched", "Sail for Ithaca"]],
+      });
+    });
 
 test("an ended login settles its sent copy and its file only: other text, messages and files stay, in no chat", async () => {
   const h = await harness();

@@ -10,6 +10,7 @@ import {
   DraftError,
   draftPreview,
   hasImageSignature,
+  type DraftStore,
 } from "../src/drafts/store";
 import { createDraftWrites } from "../src/drafts/writes";
 import type { SqliteWriter } from "../src/db/write-worker";
@@ -399,6 +400,12 @@ test("a revoked sender's acceptance consumes nothing", () => {
   });
 });
 
+function copyOf(...[store, ...message]: [DraftStore, ...Parameters<DraftStore["sentCopy"]>]) {
+  const copy = store.sentCopy(...message);
+  if (!copy || copy === "ahead") throw new Error(`expected a copy, got ${copy}`);
+  return copy;
+}
+
 /** `draft-a`, holding one sent message in a revision its login saved, as the host read it back (#6813). */
 function sentMessage(sessionId: string | null = null) {
   const t = setup();
@@ -430,7 +437,7 @@ function sentMessage(sessionId: string | null = null) {
       snapshots: [{ ...snapshot, state }, ...others],
     });
   save(0, "");
-  const copy = t.store.sentCopy(t.owner, message)!;
+  const copy = copyOf(t.store, t.owner, message);
   const input = {
     draftRef: { ...message.draftRef, copy },
     sessionId: "voyage-1",
@@ -462,13 +469,165 @@ test("only the exact message a login saved is recognised as its sent copy", () =
     text: { ...message, text: "Troy" },
     request: { ...message, requestId: "guessed" },
     file: { ...message, fileIds: ["a-file-it-never-named"] },
-    revision: { ...message, draftRef: { draftId: "draft-a", revision: 2 } },
     draft: { ...message, draftRef: { draftId: "draft-b", revision: 1 } },
   };
   for (const [what, claimed] of Object.entries(otherMessages))
     expect(store.sentCopy(owner, claimed), what).toBeNull();
+  // No copy either: the host asks again once its writes are done.
+  const ahead = { ...message, draftRef: { draftId: "draft-a", revision: 2 } };
+  expect(store.sentCopy(owner, ahead)).toBe("ahead");
   end();
   expect(store.sentCopy(owner, message), "LOGIN_ENDED").toBeNull();
+});
+
+const penelope = (db: Database) =>
+  createPrincipal(db, { authMethod: "password", label: "Penelope tablet", ttlSeconds: 3600 }).id;
+
+/** `draft-a` with two messages one login saved, `r` at revision 1 and `r-2` at 2. `r` was accepted since. */
+function secondMessage() {
+  const t = sentMessage();
+  const snapshot = {
+    snapshotId: "s-2",
+    requestId: "r-2",
+    text: "Count the crew",
+    fileIds: [],
+    state: "dispatched" as const,
+  };
+  t.advance(5);
+  t.save(1, "", "dispatched", [snapshot]);
+  t.advance(5);
+  expect(t.store.accept(t.input)).toBe("kept");
+  return {
+    ...t,
+    snapshot,
+    at: (revision: number) => ({
+      draftRef: { draftId: "draft-a", revision },
+      requestId: "r-2",
+      text: "Count the crew",
+      fileIds: [],
+    }),
+    revision: () => t.store.get(t.owner, "draft-a").revision,
+  };
+}
+
+test("a message is recognised at every revision the host gave its draft since its login saved it, and at no other", () => {
+  const { store, owner, db, at, revision } = secondMessage();
+  const other = penelope(db);
+  expect(revision()).toBe(3); // the acceptance of the first message
+  store.bind(owner, "draft-a", { sessionId: "voyage-1", requestId: "r" });
+  expect(revision()).toBe(4);
+  const { set } = store.createPhotoSet(owner, "draft-a", { sessionId: "voyage-1" });
+  const photo = { number: 1, idempotencyKey: "photo", bytes: 100 };
+  const { reservationId } = store.reservePhoto(owner, set.file.fileId, {
+    ...photo,
+    instanceId: "test",
+  }) as { reservationId: string };
+  store.commitPhoto(owner, set.file.fileId, {
+    ...photo,
+    reservationId,
+    sha256: "1".repeat(64),
+    width: 1200,
+    height: 1600,
+    capturedAt: null,
+  });
+  expect(revision()).toBe(5);
+  const copy = { principalId: owner, snapshotId: "s-2", createdAt: 1_000_005 };
+  for (const [named, known] of [
+    [1, null], // before the message was in the draft
+    [2, copy],
+    [3, copy],
+    [4, copy],
+    [5, copy],
+    [6, "ahead"], // not reached yet
+  ] as const) {
+    expect(store.sentCopy(owner, at(named)), `revision ${named}`).toEqual(known);
+    if (known !== "ahead")
+      expect(store.sentCopy(other, at(named)), `another login, revision ${named}`).toBeNull();
+  }
+  for (const [what, claimed] of Object.entries({
+    text: { ...at(4), text: "Troy" },
+    request: { ...at(4), requestId: "guessed" },
+    file: { ...at(4), fileIds: ["a-file-it-never-named"] },
+    "the message accepted before": { ...at(4), requestId: "r", text: "Ithaca" },
+  }))
+    expect(store.sentCopy(owner, claimed), what).toBeNull();
+});
+
+test("a login that only moved a draft on, or saved it before the message was there, has not saved the message", () => {
+  for (const later of [5, 0]) {
+    const { snapshot, at } = secondMessage();
+    const { store, db, save, advance, input, owner } = sentMessage();
+    const other = penelope(db);
+    // `other` writes text, then `owner` adds the second message, perhaps in the same millisecond.
+    store.save(other, "draft-a", {
+      ifMatch: 1,
+      idempotencyKey: "typed",
+      sessionId: null,
+      text: "Oars",
+      attachmentIds: [],
+    });
+    advance(later);
+    save(2, "Oars", "dispatched", [snapshot]);
+    // Revision 4 is made by the other login's acceptance.
+    expect(store.accept({ ...input, principalId: other })).toBe("kept");
+    for (const revision of [2, 3, 4])
+      expect(store.sentCopy(other, at(revision)), `${later} ms, revision ${revision}`).toBeNull();
+    expect(store.sentCopy(owner, at(4))).toMatchObject({ principalId: owner, snapshotId: "s-2" });
+  }
+});
+
+test("a save too old for the host to have its receipt proves nothing", () => {
+  const { store, owner, db, advance, at, revision } = secondMessage();
+  const other = penelope(db);
+  const type = () => {
+    advance(1);
+    store.save(other, "draft-a", {
+      ifMatch: revision(),
+      idempotencyKey: `typed-${revision()}`,
+      sessionId: null,
+      text: `Oar ${revision()}`,
+      attachmentIds: [],
+    });
+  };
+  for (let i = 0; i < 31; i++) type();
+  expect(store.sentCopy(owner, at(revision()))).not.toBeNull();
+  type();
+  expect(store.sentCopy(owner, at(revision()))).toBeNull();
+});
+
+test("an ended login's message at a revision the host made leaves alone, and edits made since stay", () => {
+  for (const typed of [false, true]) {
+    const { store, db, owner, advance, end, at, revision } = secondMessage();
+    store.bind(owner, "draft-a", { sessionId: "voyage-1", requestId: "r" });
+    const copy = copyOf(store, owner, at(4));
+    advance(5);
+    if (typed)
+      store.save(owner, "draft-a", {
+        ifMatch: revision(),
+        idempotencyKey: "typed",
+        sessionId: "voyage-1",
+        text: "And the departure note.",
+        attachmentIds: [],
+      });
+    end();
+    const accept = (requestId: string) =>
+      store.accept({
+        draftRef: { draftId: "draft-a", revision: 4, copy },
+        sessionId: "voyage-1",
+        resumed: true,
+        requestId,
+        principalId: owner,
+      });
+    expect(accept("r")).toBe("unauthorized");
+    expect(accept("r-2")).toBe(typed ? "kept" : "consumed");
+    expect(
+      db.query("SELECT session_id, text, outgoing_snapshots FROM session_drafts").get(),
+    ).toEqual({
+      session_id: "voyage-1",
+      text: typed ? "And the departure note." : "",
+      outgoing_snapshots: "[]",
+    });
+  }
 });
 
 test("an ended login settles nothing but the very copy the host read for it", () => {

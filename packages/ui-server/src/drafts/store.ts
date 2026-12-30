@@ -243,11 +243,15 @@ export interface DraftStore extends PhotoSetStore {
    */
   accept(input: AcceptDraftInput): DraftAcceptOutcome;
   /**
-   * Read side: the `dispatched` snapshot that holds exactly this message, in a
-   * revision this login saved (#6813). Null for any other message, and for a
-   * login that has ended.
+   * Read side: the `dispatched` snapshot that holds exactly this message, saved
+   * by this login (#6813). The message may name any revision the draft has had
+   * since that save: an acceptance, a bind or a photo set makes one too, and the
+   * next message leaves from it. Null for any other message, and for a login that
+   * has ended. `ahead` when the draft has not reached the named revision: a page
+   * counts an acceptance it was told of before that is written, so the caller
+   * settles its writes and asks again.
    */
-  sentCopy(principalId: string, message: SentMessage): SentCopy | null;
+  sentCopy(principalId: string, message: SentMessage): SentCopy | "ahead" | null;
   /**
    * Read side: whether every photo set a message names has the content it was checked at and can't change (#6581).
    * The snapshot of the message's own request holds it, or its session has the message already.
@@ -1397,10 +1401,17 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
         own.fileIds.some((id, i) => id !== fileIds[i])
       )
         return null;
-      // The receipt the host keeps of each save, not the client's word for the revision.
+      if (revision > row.revision) return "ahead";
+      // The host's receipts say who saved the snapshot, and since when it is there; revisions only grow,
+      // so it was in every one from that save to the current one. Another login's save in the snapshot's own
+      // millisecond may be the one that brought it: a save before that one is no proof.
       const saved = db
         .query(
-          "SELECT 1 FROM session_draft_receipts WHERE draft_id = ? AND operation = 'save' AND principal_id = ? AND created_at >= ? AND json_extract(response_json, '$.revision') = ?",
+          `WITH saves AS (
+             SELECT principal_id AS login, created_at AS at, json_extract(response_json, '$.revision') AS revision
+             FROM session_draft_receipts WHERE draft_id = ?1 AND operation = 'save' AND created_at >= ?3)
+           SELECT 1 FROM saves WHERE login = ?2 AND revision <= ?4
+             AND revision > (SELECT COALESCE(MAX(revision), 0) FROM saves WHERE login != ?2 AND at = ?3)`,
         )
         .get(draftId, principalId, own.createdAt, revision);
       return saved ? { principalId, snapshotId: own.snapshotId, createdAt: own.createdAt } : null;
