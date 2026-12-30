@@ -16,6 +16,7 @@ import { createAnswerDelivery, type SubmitAnswer } from "../src/lib/answer-deliv
 import { createMemoryAnswerStorage, type AnswerStorage } from "../src/lib/answer-delivery/storage";
 import type { TabCoordinator, TabMessage } from "../src/lib/answer-delivery/tabs";
 import { createTabHub } from "./tab-hub.js";
+import { until } from "../../../tests/helpers/until.js";
 import {
   MAX_QUEUED_ANSWERS,
   type AnswerPayload,
@@ -229,6 +230,78 @@ test("#1051 malformed JavaScript answers are refused without throwing, saving or
   }
   expect(await h.submit()).toBe("admitted");
   expect(h.answers()).toHaveLength(1);
+});
+
+for (const kind of Object.keys(PAYLOADS) as AnswerPayload["kind"][]) {
+  test(`#1051 a caller cannot change a validated ${kind} answer while it is saved, sent or retried`, async () => {
+    const memory = createMemoryAnswerStorage();
+    let gate = Promise.withResolvers<void>();
+    let fail = true;
+    const h = await harness({
+      storage: {
+        ...memory,
+        put: async (item) => {
+          await gate.promise;
+          if (fail) throw new Error("No room in the hold");
+          await memory.put(item);
+        },
+      },
+    });
+    h.connect();
+    const expected = structuredClone(PAYLOADS[kind]);
+    const payload = structuredClone(PAYLOADS[kind]);
+    const scribble = () => {
+      const target = payload as unknown as Record<string, unknown>;
+      for (const key of Object.keys(target)) {
+        const value = target[key];
+        if (Array.isArray(value)) value.splice(0, value.length, "x".repeat(20_001));
+        else if (value && typeof value === "object")
+          for (const inner of Object.keys(value))
+            (value as Record<string, unknown>)[inner] = "x".repeat(20_001);
+      }
+    };
+    const first = h.submit(kind, { payload });
+    scribble();
+    gate.resolve();
+    expect(await first).toBe("refused");
+    expect(h.delivery()?.state).toBe("notSaved");
+    expect(h.delivery()?.payload, "KEPT_SNAPSHOT").toEqual(expected);
+    // Try again resubmits what was validated, not what the caller holds now.
+    fail = false;
+    gate = Promise.withResolvers<void>();
+    const retry = h.queue.retry("req-1");
+    scribble();
+    gate.resolve();
+    await retry;
+    expect(
+      (await memory.load()).map((item) => (item as QueuedAnswer).payload),
+      "QUEUED_SNAPSHOT",
+    ).toEqual([expected]);
+    const { submissionId } = h.delivery()!;
+    h.receipt({ requestId: "req-1", submissionId, state: "pending" });
+    await until(() => h.answers().length > 0);
+    for (const frame of h.answers())
+      expect(frame, "SENT_SNAPSHOT").toMatchObject(
+        expected.kind === "ask_user_rank"
+          ? { order: expected.order }
+          : { answers: expected.answers },
+      );
+    // What the card reads back is the same record, and nobody can edit it.
+    const shown = h.delivery()!.payload as { answers?: object; order?: string[] };
+    expect(Object.isFrozen(shown.answers ?? shown.order), "FROZEN_SNAPSHOT").toBe(true);
+  });
+}
+
+test("#1051 an answer that cannot be copied is refused before it is queued", async () => {
+  const h = await harness();
+  const payload = {
+    kind: "ask_user",
+    answers: { "Which harbour first?": "Ithaca" },
+    annotations: { "Which harbour first?": { notes: "Hold the oar", extra: () => "rope" } },
+  } as unknown as AnswerPayload;
+  expect(await h.submit("ask_user", { payload })).toBe("refused");
+  expect(h.delivery()?.state, "UNCOPYABLE_REFUSED").toBe("invalid");
+  expect(h.answers()).toEqual([]);
 });
 
 test("every ask kind checks its frame before minting an ID, even offline (#1051)", async () => {

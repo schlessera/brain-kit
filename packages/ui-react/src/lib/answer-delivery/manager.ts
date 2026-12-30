@@ -70,6 +70,24 @@ export interface SubmitAnswer {
   focus?: boolean;
 }
 
+/** A private, frozen copy of an answer: what is checked is what is kept, stored
+ * and sent, whatever the caller does with its own object meanwhile. Undefined
+ * for a payload that cannot be copied, which could not be stored either. */
+function frozenPayload(payload: AnswerPayload): AnswerPayload | undefined {
+  const freeze = <T>(value: T): T => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      Object.values(value).forEach(freeze);
+    }
+    return value;
+  };
+  try {
+    return freeze(structuredClone(payload));
+  } catch {
+    return undefined;
+  }
+}
+
 interface AnswerDeliveryOptions {
   chat: StoreApi<ChatState>;
   /** null: this page cannot store answers, so it cannot queue them either. */
@@ -628,6 +646,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    */
   async function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored"> {
     if (disposed) return "ignored";
+    const copied = frozenPayload(input.payload);
+    const copyable = !input.payload || !!copied;
+    input = { ...input, payload: copied ?? input.payload };
     // With no socket and no known login there is nothing to restore first. The
     // answer goes on to be refused in view, and is never stored or sent.
     const unknown = options.activePrincipal?.() === null && !transport.ready();
@@ -669,6 +690,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       });
       return "refused" as const;
     };
+    if (!copyable) return view("invalid");
     // A parse error has no correlated receipt. Retrying such a frame
     // while the request is pending could never deliver the answer.
     const valid = validAnswerFrame(input);
