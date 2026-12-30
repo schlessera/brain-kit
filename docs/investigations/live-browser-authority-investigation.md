@@ -9,9 +9,11 @@ Inspected main: `8611cd4b3f3140633533a8772c457ae73d2378bc`.
 The maintainer's network, profile and input policies can be enforced. The host's
 existing network proxy is the part that makes the network rules hold.
 
-Two policies can be enforced only in part. Holding writes catches many
-consequential actions but not all of them. Withholding typed secrets fails when
-a page transforms the secret. The
+The [2026-12-30 rulings](https://github.com/schlessera/brain-kit/issues/3123#issuecomment-8207930594)
+on writes, WebSockets and networking between turns also worked in prototypes.
+Three gaps remain. A GET request can have an effect that nobody approved. A page
+can hide what a control does. Withholding typed secrets fails when a page
+transforms the secret. The
 [decision record](../decisions/live-browser-authority.md) lists what an
 implementation must do.
 
@@ -38,7 +40,7 @@ A page tried to reach a denied host through 24 channels and WebRTC.
 - The proxy belongs to one turn. Once it stopped, an open page could load
   nothing.
 
-## Consequential actions
+## What can be held
 
 Every request except GET and HEAD was held in every target.
 
@@ -57,6 +59,82 @@ Every request except GET and HEAD was held in every target.
   person is asked twice for one action.
 - Page statistics are held too. Asking about each would train people to press
   Allow.
+
+## The rulings in practice
+
+`policy.ts` applies the rulings and `policy-check.ts` tests them in Chromium,
+through the product's proxy. This is measured behaviour of a prototype, not a
+product feature. Each action ran twice: approved, then declined.
+
+### Writes
+
+A write counts as the agent's during its action and for 500 ms after it. That
+length is a choice for the prototype, not a measured best value.
+
+| Write | Result |
+| --- | --- |
+| Form, worker or service worker POST after a click | one question; sent only if approved |
+| Two identical POSTs from one click | two questions |
+| POST two seconds after the click | refused without a question, though the click caused it |
+| Background POST with no action | refused without a question |
+| Background POST every 100 ms, around one click | four questions; the two earlier writes refused quietly |
+
+Timing cannot tell a background write from the agent's own write inside the
+window. The error is an extra question, not a silent send. The product should
+join the questions of one action into one card.
+
+### Labels
+
+The label came from Chromium's accessibility tree, just before the click or
+Enter. A short English word list decided whether to ask.
+
+| Control | Asked |
+| --- | --- |
+| Local-only "Accept all", "Delete record" link, "Buy now" in nested elements | yes |
+| Icon named "Delete" for screen readers; Enter in a form with a "Send" button | yes |
+| Icon with no name, canvas, or another site's frame | yes, because the label could not be read |
+| "Continue" link that deletes with GET | **no: the effect happened** |
+| "Kaufen" (German for buy) | **no: the effect happened** |
+| "Next" on a button that does more | **no: the effect happened** |
+
+More languages would shrink the second gap. Nothing closes the first and third:
+the page decides what its words mean. A label that changes between the check and
+the click has the same effect as a misleading one; that case was not run.
+
+### WebSockets
+
+| Control | Page, worker, blob worker or service worker opens one | A click opens one and sends |
+| --- | --- | --- |
+| Notice `Network.webSocketCreated` | seen; the message had arrived | seen; the message had arrived |
+| `Network.setBlockedURLs` for `ws://*` and `wss://*` | **not blocked** | **not blocked** |
+| Added `connect-src http: https: data: blob:` policy | blocked and reported | blocked and reported |
+
+- An ordinary `fetch` still worked under the added policy.
+- Chromium ignored the policy when it was added to a document's response and the
+  response was continued. The document had to be answered in full
+  (`Fetch.fulfillRequest`). A new Chromium version needs this test again.
+- The policy covers only pages loaded while it was in force. The test used
+  `ws:`, not `wss:`, and did not cover WebTransport.
+
+### Turns and takeover
+
+Chromium kept one proxy address. The host switched what was behind it.
+
+| Phase | Allowed host | Denied host | Page's own POST |
+| --- | --- | --- | --- |
+| Agent's turn | loads | blocked | refused |
+| Between turns | blocked, navigation too | blocked | blocked |
+| Person in control | loads | blocked | delivered |
+| After hand-back, no turn | blocked | blocked | blocked |
+| Next agent's turn | loads | blocked | refused |
+
+- A response still arriving when the turn ended failed at once.
+- Page scripts keep running between turns. Only the network stops. So a
+  script could save up data and send it with a GET in the next permitted turn.
+  That was not run.
+- The takeover's proxy recorded its own refusals, with the same rules.
+- Chromium itself tried to reach Google's hosts, during turns and takeover. The
+  test proxy refused them. An implementation should turn those calls off.
 
 ### Inventory
 
@@ -108,6 +186,10 @@ The same gap covers text drawn as a picture or changed in any other way. The
 server the person logs in to controls the page, so this check cannot be
 complete. The person's explicit hand-back is the main protection.
 
+This is the measured limit of secret withholding. The proposed control is to
+withhold the view when the check finds the text or cannot run. The product must
+not promise that a typed secret can never reach the model.
+
 ## Access setting and input lock
 
 Tests cover Always, Never and Ask: a missing, failed or late answer is not a
@@ -115,29 +197,8 @@ yes, and a yes covers one owner and one chat until the setting changes. The
 input lock's results are in
 [the live view report](live-browser-view-investigation.md#input-lock).
 
-## Questions for the maintainer
-
-**Q1. Which unclear actions need approval?**
-
-- **Option A (recommended): ask when an agent action causes it.** Hold writes
-  that follow an agent click or key press. Refuse background writes quietly.
-  Refuse WebSocket pages for the agent at first. The agent must ask before it
-  presses anything labelled as consent, purchase, send or delete. GET effects
-  remain a known gap. Some pages will break.
-- **Option B: ask before every click and key press.** Complete for direct
-  actions, and very slow to use.
-- **Option C: ask for every held write.** Simple, but page statistics cause many
-  needless questions, and it has the same gaps as A.
-
-**Q2. What may an open page load between turns?**
-
-- **Option A (recommended): nothing, except while a person has control.** Takeover
-  gets its own proxy with the same rules. Pages freeze between turns.
-- **Option B: a proxy for the whole browser session.** Pages keep working. The
-  page can then send data when no turn is running, and usage needs a new owner.
-
 ## Limits
 
-One Chromium version on one computer. The denied host was local. No real site,
+Prototypes, on one Chromium version and one computer. The denied host was local. No real site,
 login or payment page was used. The tests show how these controls behave; they
 are not a complete security review.

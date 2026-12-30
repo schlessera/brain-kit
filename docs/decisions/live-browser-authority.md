@@ -2,8 +2,11 @@
 
 On 2026-11-02 the maintainer chose the policies for an agent-driven browser in
 [#3123](https://github.com/schlessera/brain-kit/issues/3123) and
-[#3125](https://github.com/schlessera/brain-kit/issues/3125). This record keeps
-those choices in one place, with the enforcement that
+[#3125](https://github.com/schlessera/brain-kit/issues/3125). On 2026-12-30 the
+maintainer
+[settled the last two](https://github.com/schlessera/brain-kit/issues/3123#issuecomment-8207930594):
+which actions need approval, and networking between turns. This record keeps all
+of them in one place, with the enforcement that
 [offline measurements](../investigations/live-browser-authority-investigation.md)
 showed they need. Nothing is implemented yet.
 
@@ -22,7 +25,18 @@ showed they need. Nothing is implemented yet.
   model input, provider history, logs and diagnostics.
 - **Network.** Existing network rules apply. There is no extra domain list per
   task. If a rule cannot hold, the operation is refused.
-- **Consequential actions.** Each needs its own approval.
+- **Consequential actions.** Each needs its own approval:
+  - Ask before a write that an agent action causes.
+  - Refuse a background write without asking.
+  - At first, refuse agent operation on a page that uses WebSockets.
+  - Ask before a visible consent, purchase, send or delete action, even if no
+    write is detected.
+- **Between turns.** Pages have no network, except while a person has control.
+  Takeover gets its own proxy with the same destination and governance rules.
+  When it ends, the network closes again until a permitted turn.
+
+The ruling notes that some sites may break and that a GET request can still have
+side effects. It does not permit live browsing or a paid experiment.
 
 ## What enforcement must do
 
@@ -38,15 +52,29 @@ are not further maintainer rulings.
    renamed switch must not open the network.
 3. **Let the navigation command open only `http` and `https`.** Web pages could
    not open `file:` or `chrome:` addresses, but the command could.
-4. **Hold requests in every target, including workers.** This catches writes
-   sent with POST and DELETE. It does not catch every consequential action, so
-   it cannot be the only approval check.
-5. **Check for typed secrets before the agent's first look, and withhold the
-   view when unsure.** This is a second line of defence. It cannot recognise a
-   secret that the page has transformed.
-6. **Delete the profile on disposal, and clear leftovers at startup.** A killed
-   browser leaves its folder behind. Cleanup removes only folders it owns and
-   never a file the owner kept.
+4. **Hold writes in every target, including workers.** A write counts as the
+   agent's from the start of its action until shortly after it. Any later write
+   is refused, even if the action caused it. One request that pauses twice gets
+   one question. A takeover or the end of the turn cancels a pending approval.
+5. **Stop WebSockets before they connect.** Noticing one is too late: a click
+   can open it and send at once. Add a `connect-src` policy without `ws:` and
+   `wss:` to every response the browser loads, and refuse agent operation when a
+   page tries anyway. If the policy cannot be added, refuse the page.
+6. **Read the label before a click or an activating key.** Ask when it names a
+   consequential action, and when the control's label cannot be read. This is a
+   hint that a page can defeat, so it never replaces the write check.
+7. **Give Chromium one fixed proxy address and switch what is behind it.** It
+   leads to the turn's proxy, the takeover's proxy or nothing. Each switch cuts
+   every open connection. Close it when the person in control disconnects.
+8. **Let a person's own writes through during takeover.** Approval covers what
+   the agent does, and a login is itself a write. The network rules still apply.
+9. **Check for typed secrets before the agent's first look, and withhold the
+   view when the check finds one or cannot run.** This is a second line of
+   defence. It cannot recognise a secret that the page has transformed, so no
+   text may promise that a secret can never reach the model.
+10. **Delete the profile on disposal, and clear leftovers at startup.** A killed
+    browser leaves its folder behind. Cleanup removes only folders it owns and
+    never a file the owner kept.
 
 ## Alternatives that fall short
 
@@ -57,16 +85,10 @@ are not further maintainer rulings.
   chat. A separate browser is recommended; the maintainer has not ruled on it.
 - **Trusting the model to declare a consequential action.** Page text can steer
   the model. Its declaration may add an approval but can never remove one.
+- **Asking before every click and key.** Declined. It is complete for direct
+  actions, but too slow to use.
+- **Asking for every write, including background traffic.** Declined. Page
+  statistics would cause needless questions.
+- **A network for the whole browser session.** Declined. A page could send data
+  when no turn is running.
 - **Persistent profiles and a credential broker.** The maintainer declined both.
-
-## Still open
-
-These need a maintainer ruling before #3125 is built. The report gives the
-options.
-
-- Which unclear actions need approval, such as GET links with effects,
-  WebSocket messages and consent buttons.
-- What an open page may load between turns, when no turn's proxy exists.
-
-This record settles neither one. Until they are settled, the affected operation
-is refused.
