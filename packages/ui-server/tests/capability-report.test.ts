@@ -4,6 +4,11 @@
  * operation (#3135).
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import type {
   CapabilityEntry,
   CapabilityId,
@@ -11,7 +16,7 @@ import type {
   SystemStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
 
-import { workerLimitObservation } from "../src/capabilities/hosted";
+import { hostedCapabilityProbes, workerLimitObservation } from "../src/capabilities/hosted";
 import {
   CAPABILITIES,
   CapabilityUnavailableError,
@@ -22,6 +27,8 @@ import {
   type CapabilityResolver,
 } from "../src/capabilities/resolver";
 import { CAPTURED, reportedFacts } from "../../ui-react/tests/fixtures/capability-reports";
+import { until } from "../../../tests/helpers/until";
+import { watchdogMs } from "../../../scripts/test-deadlines";
 import { createTestApp } from "./helpers/test-app";
 
 const IDS = Object.keys(CAPABILITIES) as CapabilityId[];
@@ -36,7 +43,10 @@ afterEach(async () => {
   for (const resolver of open.splice(0)) await resolver.close();
 });
 
-function harness(overrides: Partial<Record<CapabilityId, CapabilityProbe>> = {}) {
+function harness(
+  overrides: Partial<Record<CapabilityId, CapabilityProbe>> = {},
+  probeTimeoutMs = 20,
+) {
   const state = {
     now: Date.parse("2026-07-12T09:00:00Z"),
     brain: "ithaca",
@@ -57,7 +67,7 @@ function harness(overrides: Partial<Record<CapabilityId, CapabilityProbe>> = {})
     generation: () => ({ brain: state.brain, configuration: state.configuration }),
     probes,
     now: () => state.now,
-    probeTimeoutMs: 20,
+    probeTimeoutMs,
   });
   open.push(resolver);
   const entry = (id: CapabilityId) =>
@@ -232,9 +242,10 @@ describe("evidence", () => {
       availability: "available",
       evidence: { freshness: "stale" },
     });
-    // A probe that ignores its signal is not joined by another.
-    await refusal(resolver.require("agent_turns"));
-    expect(state.calls.agent_turns).toBe(2);
+    // A probe that ignores its signal is joined by one more, and never by a third.
+    for (let round = 0; round < 3; round++)
+      expect((await refusal(resolver.require("agent_turns"))).reason).toBe("probe_timeout");
+    expect(state.calls.agent_turns).toBe(3);
   });
 
   test("a failed Check again makes a recent pass stale instead of keeping it", async () => {
@@ -357,6 +368,218 @@ describe("evidence", () => {
     expect((await refusal(resolver.require("undo"))).reason).toBe("quota_unavailable");
     expect((await refusal(resolver.require("undo"))).reason).toBe("quota_unavailable");
     expect(state.calls.undo).toBe(4);
+  });
+
+  /** A check that ends only when the test says so, whatever its signal does: `held[n]` is the n-th. */
+  function heldUndo(probeTimeoutMs?: number) {
+    const held: PromiseWithResolvers<CapabilityObservation>[] = [];
+    const signals: AbortSignal[] = [];
+    const at = { hang: true, answer: good };
+    const made = harness(
+      {
+        undo: (signal) => {
+          if (!at.hang) return at.answer;
+          signals.push(signal);
+          held.push(Promise.withResolvers<CapabilityObservation>());
+          return held.at(-1)!.promise;
+        },
+      },
+      probeTimeoutMs,
+    );
+    return { ...made, at, held, signals };
+  }
+  const refusing: CapabilityObservation = {
+    ...good,
+    availability: "unavailable",
+    reason: "snapshot_unavailable",
+  };
+
+  test("an operation that joined a check which timed out asks again, and so does the next one", async () => {
+    const { resolver, at, held, signals, state, entry } = heldUndo();
+    const older = resolver.check("undo"),
+      joined = [resolver.require("undo"), resolver.require("undo")];
+    at.hang = false;
+    // The timed-out check has been told to stop, but has not returned.
+    for (const work of joined)
+      expect((await work).availability, "JOINED_TIMEOUT_IS_ASKED_AGAIN").toBe("available");
+    await older;
+    expect(signals[0]!.aborted).toBe(true);
+    expect(state.calls.undo, "JOINED_OPERATIONS_SHARE_ONE_CHECK").toBe(2);
+    held[0]!.resolve(refusing);
+    await Bun.sleep(1);
+    expect(entry("undo"), "LATE_ANSWER_WRITES_NOTHING").toMatchObject({
+      availability: "available",
+      evidence: { freshness: "fresh" },
+    });
+
+    state.now += CAPABILITIES.undo.freshMs;
+    at.hang = true;
+    expect((await resolver.check("undo")).evidence.freshness).toBe("stale");
+    at.hang = false;
+    expect(
+      (await resolver.require("undo")).availability,
+      "TIMEOUT_JUST_BEFORE_IS_ASKED_AGAIN",
+    ).toBe("available");
+    held[1]!.reject(new Error("aborted"));
+    await Bun.sleep(1);
+    expect(entry("undo").evidence.freshness, "LATE_FAILURE_WRITES_NOTHING").toBe("fresh");
+    expect(state.calls.undo).toBe(4);
+  });
+
+  test("Check again after a timed-out check asks anew", async () => {
+    const { resolver, at, entry } = heldUndo();
+    await resolver.refresh();
+    expect(entry("undo").reason).toBe("probe_timeout");
+    at.hang = false;
+    await resolver.refresh({ force: true });
+    expect(entry("undo").availability).toBe("available");
+  });
+
+  test("every operation waiting on one older refusal gets a newer answer", async () => {
+    const { resolver, at, held, state } = heldUndo();
+    const joined = [1, 2, 3].map(() => resolver.require("undo"));
+    // The older check began before these: the first of them started it for all.
+    const later = resolver.require("undo");
+    at.hang = false;
+    held[0]!.resolve(refusing);
+    const settled = await Promise.allSettled([...joined, later]);
+    expect(
+      settled.slice(1).map((result) => result.status),
+      "NO_WAITER_KEEPS_THE_OLDER_REFUSAL",
+    ).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+    // The one that started it asked first, so its refusal is its own.
+    expect(settled[0]!.status).toBe("rejected");
+    expect(state.calls.undo).toBe(2);
+  });
+
+  test("a cached refusal is not replaced by the refusal of an older Check again", async () => {
+    const { resolver, at, held, state } = heldUndo();
+    at.hang = false;
+    at.answer = refusing;
+    await resolver.check("undo");
+    at.hang = true;
+    const again = resolver.refresh({ force: true }),
+      work = resolver.require("undo");
+    at.hang = false;
+    at.answer = good;
+    held[0]!.resolve(refusing);
+    expect((await work).availability, "OLDER_CHECK_AGAIN_IS_NOT_THE_ANSWER").toBe("available");
+    await again;
+    expect(state.calls.undo).toBe(3);
+  });
+
+  test("checks that never return hold at most two places, and one returning frees the next", async () => {
+    const { resolver, at, held, state } = heldUndo();
+    for (let round = 0; round < 4; round++)
+      expect((await refusal(resolver.require("undo"))).reason).toBe("probe_timeout");
+    resolver.renew(["undo"]);
+    state.configuration = "two";
+    await resolver.check("undo");
+    expect(state.calls.undo, "UNRETURNED_CHECKS_ARE_BOUNDED").toBe(2);
+    // An operation can stop waiting for a place.
+    const controller = new AbortController(),
+      stopped = resolver.require("undo", controller.signal);
+    controller.abort(new Error("cancelled"));
+    await expect(stopped.then(() => "admitted")).rejects.toThrow("cancelled");
+    // The host works again; the next operation needs only a place.
+    at.hang = false;
+    const waiting = resolver.require("undo"),
+      alongside = resolver.require("undo");
+    held[0]!.resolve(refusing);
+    expect((await waiting).availability, "A_FREED_PLACE_IS_USED").toBe("available");
+    expect((await alongside).availability).toBe("available");
+    expect(state.calls.undo).toBe(3);
+  });
+
+  test("a burst of renewals ends with an answer asked for after the last of them", async () => {
+    const { resolver, at, held, state, entry } = heldUndo();
+    at.hang = false;
+    at.answer = refusing;
+    const work = resolver.require("undo");
+    for (let round = 0; round < 5; round++) resolver.renew(["undo"]);
+    at.answer = good;
+    expect((await work).availability).toBe("available");
+    expect(entry("undo").availability, "THE_LAST_RENEWAL_IS_ANSWERED").toBe("available");
+    expect(held).toHaveLength(0);
+    expect(state.calls.undo).toBeLessThan(6);
+    // Also when nobody waits for it.
+    at.answer = refusing;
+    for (let round = 0; round < 5; round++) resolver.renew(["undo"]);
+    await Bun.sleep(1);
+    expect(entry("undo").availability, "A_RENEWAL_NEEDS_NO_WAITER").toBe("unavailable");
+  });
+
+  test("closing ends the wait for a place and starts nothing", async () => {
+    // With a limit longer than this test may take, only closing can end the wait.
+    const { resolver, at, held, state } = heldUndo(600_000);
+    // The third finds both places taken.
+    for (let round = 0; round < 3; round++) resolver.renew(["undo"]);
+    expect(state.calls.undo).toBe(2);
+    const waiting = refusal(resolver.require("undo"));
+    let closed = false;
+    const closing = resolver.close().then(() => (closed = true));
+    at.hang = false;
+    await waiting;
+    expect(closed, "CLOSE_WAITS_FOR_EVERY_UNRETURNED_CHECK").toBe(false);
+    for (const one of held) one.resolve(good);
+    await closing;
+    await refusal(resolver.require("undo"));
+    expect(state.calls.undo).toBe(2);
+  });
+
+  test("a native manager that recovers is used by the operation that met its hang", async () => {
+    const root = mkdtempSync(join(tmpdir(), "odysseus-manager-")),
+      requests: string[] = [];
+    let hang = true;
+    const server = Bun.serve({
+      unix: join(root, "manager.sock"),
+      async fetch(request) {
+        requests.push(((await request.json()) as { operation: string }).operation);
+        if (hang) await new Promise(() => {});
+        return Response.json({ qualified: true, refusal: null, accounting: null });
+      },
+    });
+    try {
+      const client = createNativeBrainManagerClient({ socketPath: join(root, "manager.sock") });
+      const probes = hostedCapabilityProbes({
+        workerHost: () => undefined,
+        nativeReady: async () => {},
+        referencePool: (signal) => client.poolStatus(signal),
+        worktrees: true,
+        unattended: () => false,
+      });
+      // The production limit: nothing here depends on how long two seconds are.
+      const make = () => {
+        const resolver = createCapabilityResolver({
+          mode: () => ({ mode: "hosted", reason: "fixture" }),
+          generation: () => ({ brain: "ithaca", configuration: "one" }),
+          probes,
+        });
+        open.push(resolver);
+        return resolver;
+      };
+      const before = make(),
+        after = make();
+      const older = before.check("managed_sources"),
+        joined = before.require("managed_sources"),
+        timedOut = after.check("managed_worktrees");
+      await until(
+        () => requests.length === 2,
+        () => `both checks to reach the manager: ${requests}`,
+        watchdogMs(10_000),
+      );
+      hang = false;
+      expect((await timedOut).reason).toBe("probe_timeout");
+      expect((await after.require("managed_worktrees")).availability, "ASKED_JUST_AFTER").toBe(
+        "available",
+      );
+      expect((await joined).availability, "JOINED_BEFORE").toBe("available");
+      await older;
+      expect(new Set(requests)).toEqual(new Set(["poolStatus"]));
+    } finally {
+      await server.stop(true);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("two applications share neither evidence nor identity", async () => {

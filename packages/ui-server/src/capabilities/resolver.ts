@@ -5,9 +5,10 @@
  * Display reads the cache and never waits for a probe. An operation calls
  * `require`, which refreshes the evidence it needs and refuses unless that
  * evidence is fresh. It is asked after the operation's own live checks, never
- * instead of one. It is refused only on an answer asked for by that operation:
- * a cached refusal says what was true, and never keeps out one that would now
- * pass. The cache belongs to one application, brain and
+ * instead of one. It is refused only on a check that began after it asked, or
+ * when none could begin within the limit: a cached refusal, or the end of an
+ * older check, says what was true and never keeps out an operation that would
+ * now pass. The cache belongs to one application, brain and
  * configuration generation: a change in any of them drops it, and a probe that
  * started before the change cannot write to what follows. A live check that
  * finds something newer renews the entries it decides (`renew`).
@@ -177,10 +178,15 @@ export class CapabilityUnavailableError extends Error {
   }
 }
 
+/** A timed-out probe may ignore its signal. One such keeps no operation waiting; more are not piled up. */
+const MAX_UNRETURNED = 2;
+
 interface Cached {
   observation: CapabilityObservation;
   observedAt: number;
   attemptedAt: number;
+  /** The number of the check that said this last, a failed attempt included. */
+  by: number;
   /** A later attempt to confirm this observation did not succeed. */
   unconfirmed?: "probe_timeout" | "probe_failed";
 }
@@ -273,13 +279,17 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
     generation = 0,
     lastFacts = "";
   let closed = false;
-  // At most one probe per capability counts, a timed-out one that has not returned included.
+  // The one probe per capability whose answer counts, and how many are behind it.
   const running = new Map<
     CapabilityId,
-    { settled: Promise<void>; answered: Promise<void>; abandon: () => void }
+    { answered: Promise<void>; abandon: () => void; over: boolean }
   >();
-  /** How many probes each capability has started, so an operation can tell an older answer from its own. */
-  const started = new Map<CapabilityId, number>();
+  /** Probes that have not returned, the timed-out and abandoned ones included. */
+  const unreturned = new Map<CapabilityId, Set<Promise<void>>>();
+  /** The one check per capability that waits for a place among those. */
+  const queued = new Map<CapabilityId, { answered: Promise<void>; abandon: () => void }>();
+  /** Numbers the checks in the order they were asked for, so an operation can tell an older answer from its own. */
+  let asked = 0;
 
   /** Forget what is known or being asked about one capability. A running probe can no longer write. */
   const drop = (id: CapabilityId) => {
@@ -287,6 +297,9 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
     const active = running.get(id);
     running.delete(id);
     active?.abandon();
+    const waiting = queued.get(id);
+    queued.delete(id);
+    waiting?.abandon();
   };
   const reset = () => IDS.forEach(drop);
   const current = () => {
@@ -334,57 +347,75 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
     };
   };
 
+  const failed = (id: CapabilityId, by: number, reason: "probe_timeout" | "probe_failed") => {
+    const previous = cache.get(id),
+      at = now();
+    if (previous && previous.observation.availability !== "unknown") {
+      previous.unconfirmed = reason;
+      previous.attemptedAt = at;
+      previous.by = by;
+      return;
+    }
+    cache.set(id, {
+      observedAt: at,
+      attemptedAt: at,
+      by,
+      unconfirmed: reason,
+      observation: {
+        availability: "unknown",
+        strength: "unknown",
+        scope: "",
+        source: "check",
+        reason,
+      },
+    });
+  };
+
+  /** Join the running probe, or start one. One that timed out is over: it is not joined, even while it unwinds. */
   function probe(id: CapabilityId): Promise<void> {
     const active = running.get(id);
-    if (active) return active.answered;
-    started.set(id, (started.get(id) ?? 0) + 1);
-    const owner = new AbortController(),
+    if (active && !active.over) return active.answered;
+    const places = unreturned.get(id) ?? new Set();
+    unreturned.set(id, places);
+    if (places.size >= MAX_UNRETURNED) return queue(id, places);
+    const by = ++asked,
+      owner = new AbortController(),
       controller = new AbortController(),
       cancel = () => controller.abort(owner.signal.reason);
     owner.signal.addEventListener("abort", cancel, { once: true });
-    const failed = (reason: "probe_timeout" | "probe_failed") => {
-      if (owner.signal.aborted) return;
-      const previous = cache.get(id);
-      if (previous && previous.observation.availability !== "unknown") {
-        previous.unconfirmed = reason;
-        previous.attemptedAt = now();
-        return;
-      }
-      cache.set(id, {
-        observedAt: now(),
-        attemptedAt: now(),
-        unconfirmed: reason,
-        observation: {
-          availability: "unknown",
-          strength: "unknown",
-          scope: "",
-          source: "check",
-          reason,
-        },
-      });
+    const own = {
+      answered: Promise.resolve(),
+      abandon: () => owner.abort(new Error("The capability evidence was dropped.")),
+      over: false,
     };
-    let late = false;
+    const counts = () => !own.over && !owner.signal.aborted;
     const settled = (async () => {
       try {
         const observation = await options.probes[id](controller.signal);
-        if (late || owner.signal.aborted) return;
+        if (!counts()) return;
         const at = now();
-        cache.set(id, { observation, observedAt: observation.observedAt ?? at, attemptedAt: at });
+        cache.set(id, {
+          observation,
+          observedAt: observation.observedAt ?? at,
+          attemptedAt: at,
+          by,
+        });
       } catch {
-        if (!late) failed("probe_failed");
+        if (counts()) failed(id, by, "probe_failed");
       } finally {
         owner.signal.removeEventListener("abort", cancel);
       }
     })();
-    const answered = new Promise<void>((resolve) => {
+    own.answered = new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
-        late = true;
-        failed("probe_timeout");
+        failed(id, by, "probe_timeout");
+        own.over = true;
         controller.abort(new Error("The capability check timed out."));
         resolve();
       }, timeoutMs);
       const done = () => {
         clearTimeout(timer);
+        own.over = true;
         resolve();
       };
       owner.signal.addEventListener("abort", done, { once: true });
@@ -393,15 +424,39 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
         done();
       });
     });
-    running.set(id, {
-      settled,
-      answered,
-      abandon: () => owner.abort(new Error("The capability evidence was dropped.")),
+    running.set(id, own);
+    const returned = settled.then(() => {
+      places.delete(returned);
+      if (running.get(id) === own) running.delete(id);
     });
-    void settled.then(() => {
-      if (running.get(id)?.settled === settled) running.delete(id);
+    places.add(returned);
+    return own.answered;
+  }
+
+  /** Every place is held by a probe that has not returned: wait one limit for one to do so, then probe. */
+  function queue(id: CapabilityId, places: ReadonlySet<Promise<void>>): Promise<void> {
+    const waiting = queued.get(id);
+    if (waiting) return waiting.answered;
+    const by = ++asked;
+    let abandon!: () => void, timer: ReturnType<typeof setTimeout> | undefined;
+    const stopped = new Promise<false>((resolve) => {
+      abandon = () => resolve(false);
+      timer = setTimeout(abandon, timeoutMs);
     });
-    return answered;
+    const own = {
+      abandon,
+      answered: Promise.race([stopped, ...[...places].map((one) => one.then(() => true))]).then(
+        (free) => {
+          clearTimeout(timer);
+          if (queued.get(id) !== own) return;
+          queued.delete(id);
+          if (free) return probe(id);
+          failed(id, by, "probe_timeout");
+        },
+      ),
+    };
+    queued.set(id, own);
+    return own.answered;
   }
 
   const waitFor = async (work: Promise<unknown>, signal?: AbortSignal) => {
@@ -427,9 +482,8 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
       await waitFor(work, signal);
       // The brain or its configuration may have changed while the probe ran.
       current();
-      // A renewed probe replaced this one: only its answer counts.
-      const active = running.get(id);
-      if (!active || active.answered === work) break;
+      // A newer probe replaced this one: only its answer counts.
+      if (!queued.has(id) && running.get(id)?.over !== false) break;
     }
     return entryOf(id);
   };
@@ -488,10 +542,14 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
     async require(id, signal) {
       current();
       const before = entryOf(id).availability,
-        probes = started.get(id);
+        since = asked;
       let entry = await check(id, signal);
-      // What refused was cached, or asked before this operation: ask now.
-      if (!admits(entry) && started.get(id) === probes) entry = await check(id, signal, true);
+      // What refused was cached, or asked before this operation: ask now. The first
+      // round can join another check that began before it; the second cannot.
+      for (let round = 0; round < 2 && !admits(entry); round++) {
+        if ((cache.get(id)?.by ?? 0) > since) break;
+        entry = await check(id, signal, true);
+      }
       if (entry.availability !== before && STORAGE_EVIDENCE.includes(id))
         renew(STORAGE_EVIDENCE.filter((other) => other !== id));
       if (admits(entry)) return entry;
@@ -502,7 +560,7 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
     invalidate: reset,
     async close() {
       closed = true;
-      const pending = [...running.values()].map(({ settled }) => settled);
+      const pending = [...unreturned.values()].flatMap((places) => [...places]);
       reset();
       // A probe that ignores its signal is not waited for without bound.
       let timer: ReturnType<typeof setTimeout> | undefined;

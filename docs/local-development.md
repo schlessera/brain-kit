@@ -224,7 +224,10 @@ server decides whether to show LIMITED.
 
 A probe has two seconds. One that takes longer is `unknown` with the reason
 `probe_timeout`; it is not retried until the next read after its window, a
-**Check again** or an operation that needs it. Every worker check, one for a turn
+**Check again** or an operation that needs it. Those start a new check even if
+the timed-out one has not returned yet. At most two checks of one capability can
+be unreturned; an operation then waits up to two seconds for one to return and
+is refused with `probe_timeout` if none does. Every worker check, one for a turn
 included, renews the entries it decides at once, so a refusal or a recovery
 shows without waiting for a window. An observation dated in the future is `unknown`. Trust, policy
 and brain identity have no window: each operation reads them.
