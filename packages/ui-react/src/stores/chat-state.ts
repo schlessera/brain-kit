@@ -157,6 +157,8 @@ export interface ChatMessage {
   unsureTurn?: string;
   /** @internal This page had sent the same words without a receipt when that turn ran (#577). */
   unsureSent?: true;
+  /** @internal A failed answer kept below the host's shorter one, which can be another turn's (#577). */
+  belowHost?: true;
   /**
    * How the turn stopped, when the runtime or the host says so and no
    * failure does (#3356): a status for the turn, drawn after its content,

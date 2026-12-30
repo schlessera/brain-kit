@@ -606,6 +606,13 @@ row.
 The same holds when a message's receipt was lost and the page cannot tell
 whether an identical message in the history is older: it keeps both.
 
+The host's answer to a message in the same words can also be shorter than the
+failed one, or say something else. Unless the turn's name, a tool or the
+message's place in the history shows that it is the same turn, the page keeps
+the host's answer whole and draws the failed one, whole and with its failure,
+right below it. When the host's answer holds all of the failed text, only the
+host's is drawn, and it carries the failure.
+
 ## Hygiene review in Actions
 
 The `needs you` lens and the palette's Run group offer **Start hygiene review**.

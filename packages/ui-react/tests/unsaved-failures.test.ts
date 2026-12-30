@@ -704,8 +704,16 @@ describe("the same words under another turn's name", () => {
   test("a failure without a name is not put on an answer the host names", () => {
     replay([news()]);
     fail(ASK, "");
-    replay([[...news(), you(ASK), it(NEAR, other())]]);
-    expect(drawn().at(-1)).toBe(NEAR);
+    for (let n = 0; n < 2; n++)
+      check([[...news(), you(ASK), it(NEAR, other())]], [...NEWS, ASK, "!", ASK, NEAR]);
+  });
+
+  test("a failure without a name stays below an answer the host names, under a stored message", () => {
+    replay([news()]);
+    fail(ASK, "");
+    replay([[...news(), you(ASK)]]);
+    for (let n = 0; n < 2; n++)
+      check([[...news(), you(ASK), it(NEAR, other())]], [...NEWS, ASK, NEAR, "!"]);
   });
 
   test("of two failures the message the host has is the one that got an answer", () => {
@@ -1055,6 +1063,17 @@ test("only a row of nothing but cards, and of the same turn, belongs to the fail
   expect(aside({ content: "Aye." })).toEqual([1]);
 });
 
+test("a live answer below a stored one is apart only when the host has both", () => {
+  const drawn = [you(ASK), it("Aye."), it("More.", { turnId: "one" })];
+  const rows = (saved: ChatMessage[]) => turnsIn(drawn, turnsIn(saved))[0]!.rows.length;
+  expect(rows([you(ASK), it("Aye."), you("Row!"), it("More.", { turnId: "one" })])).toBe(1);
+  expect(rows([you(ASK), it("Aye."), you("Row!"), it("More.")])).toBe(1);
+  // A shared beginning, or the same words below another message, does not say so.
+  expect(rows([you(ASK), it("Aye."), you("Row!"), it("More. Heave.")])).toBe(2);
+  expect(rows([you("Row!"), it("Aye."), you(ASK), it("Aye. More.", { turnId: "one" })])).toBe(2);
+  expect(rows([you(ASK), it("Aye.", { turnId: "one" })])).toBe(2);
+});
+
 describe("the pairs of drawn turns and the host's", () => {
   const pairs = (drawn: ChatMessage[], saved: ChatMessage[]) =>
     [...pairTurns(turnsIn(drawn), turnsIn(saved))].map(([at, turn]) => [at, turn.at]);
@@ -1063,6 +1082,16 @@ describe("the pairs of drawn turns and the host's", () => {
     const aye = (turnId: string) => [you(ASK), it("Aye.", { turnId })];
     expect(pairs(aye("scylla-turn"), aye("their-turn"))).toEqual([]);
     expect(pairs(aye("scylla-turn"), aye("scylla-turn"))).toEqual([[0, 0]]);
+  });
+
+  test("a shared tool makes one of a named answer and a failure without a name or words", () => {
+    const calls = (id: string) => [{ id, name: "Read", args: {}, status: "completed" as const }];
+    const failed = (id: string) =>
+      it("", { toolCalls: calls(id), failure: NO_CREW, failureReceived: true, fromHistory: false });
+    const saved = [you(ASK), it("Aye.", { turnId: "one", toolCalls: calls("wind") })];
+    const asked = you(ASK, { fromHistory: false });
+    expect(pairs([asked, failed("wind")], saved)).toEqual([[0, 0]]);
+    expect(pairs([asked, failed("oars")], saved)).toEqual([]);
   });
 
   test("never cross, also when the host has the turns in another order", () => {

@@ -57,10 +57,12 @@ export interface Turn {
   waits?: number;
 }
 
-export function turnsIn(rows: ChatMessage[]): Turn[] {
+/** The turns in `rows`. The host's `saved` ones can tell a live answer from the one above it. */
+export function turnsIn(rows: ChatMessage[], saved: Turn[] = []): Turn[] {
   const starts = rows.flatMap((row, at) => (row.role === "user" ? [at] : []));
   return starts.map((at, n) => {
-    const answer = ownRows(rows.slice(at + 1, starts[n + 1] ?? rows.length));
+    const below = ownRows(rows.slice(at + 1, starts[n + 1] ?? rows.length));
+    const answer = saved.length ? storedAlone(rows[at]!, below, saved) : below;
     return {
       prompt: rows[at]!,
       words: shown(rows[at]!.content),
@@ -69,7 +71,7 @@ export function turnsIn(rows: ChatMessage[]): Turn[] {
       end: at + 1 + answer.length,
       rows: answer,
       turn: answer.map(turnOf).find(Boolean),
-      text: answerText(answer),
+      text: answerText(ownText(answer)),
       tools: toolsOf(answer),
     };
   });
@@ -125,12 +127,44 @@ function ownRows(answer: ChatMessage[]): ChatMessage[] {
   return other < 0 ? answer : answer.slice(0, other);
 }
 
+/**
+ * The stored rows of `answer`, when what came live below them is not more of
+ * them. A turn that goes on after a reconnect is drawn below its own stored
+ * steps, and another turn's answer is drawn just so until its message comes.
+ */
+function storedAlone(prompt: ChatMessage, answer: ChatMessage[], saved: Turn[]): ChatMessage[] {
+  const live = answer.findIndex((row) => turnOf(row));
+  const above = answerText(answer.slice(0, Math.max(live, 0)));
+  if (!above) return answer;
+  const below = answer.slice(live);
+  const text = answerText(below);
+  const [asked] = turnsIn([prompt]);
+  const stored = saved.find((one) => one.text === above && samePrompt(one, asked!));
+  if (!stored) return answer;
+  // A failed one that says what an unnamed answer does can still be neither's.
+  const whole = !!text && !below.some(failedHere);
+  const other = saved.some(
+    (one) =>
+      one !== stored && (one.turn ? one.turn === turnOf(below[0]!) : whole && one.text === text),
+  );
+  return other ? answer.slice(0, live) : answer;
+}
+
 /** Without white space: the host separates an answer's steps its own way. */
 const answerText = (rows: ChatMessage[]) =>
   rows
     .map((row) => shown(row.content).head)
     .join("")
     .replace(/\s+/g, "");
+
+/** A failed answer that is kept below the host's shorter one repeats it, and does not continue it. */
+const ownText = (answer: ChatMessage[]) =>
+  answer.slice(
+    Math.max(
+      answer.findIndex(({ belowHost }) => belowHost),
+      0,
+    ),
+  );
 
 const toolsOf = (rows: ChatMessage[]) =>
   rows.flatMap(({ toolCalls }) => toolCalls.map(({ id }) => id));
@@ -158,6 +192,17 @@ const wholeAnswer = (saved: Turn, drawn: Turn) =>
   !!saved.text &&
   saved.text === drawn.text &&
   (!saved.tools.length || !drawn.tools.length || sameTools(saved, drawn));
+
+/** Whether the drawn answer goes on where the host's ends, and the host has not shortened its own. */
+const outgrows = (drawn: Turn, saved: Turn) =>
+  !!saved.text &&
+  drawn.text.length > saved.text.length &&
+  drawn.text.startsWith(saved.text) &&
+  !saved.rows.some(({ content }) => shown(content).cut);
+
+/** Whether the host names a turn that answered, and the drawn one has neither a name nor words. */
+const silent = (saved: Turn, drawn: Turn) =>
+  !!saved.turn && !drawn.turn && !drawn.text && !sameTools(saved, drawn);
 
 // How much a pair says, each step outweighing any number of the next. The turn's
 // own id comes first, then a message that came from the host's history or an
@@ -278,6 +323,11 @@ function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
   if (otherTurn(saved, drawn) || (!named && !samePrompt(saved, drawn))) return 0;
   if (answersOther(saved, drawn, newest.alone)) return 0;
   const failed = drawn.rows.some(failedHere);
+  // The host has the whole of an answer that ended well. A shorter one is another turn's.
+  if (!named && !failed && outgrows(drawn, saved) && !drawn.rows.some((row) => row.isStreaming))
+    return 0;
+  // A failure with no name and no words has nothing of the turn that the host names.
+  if (failed && silent(saved, drawn) && !drawn.prompt.fromHistory) return 0;
   // The host names a turn's answer once it ends. Until then only its status
   // says that the newest one is not the turn that failed here.
   const older =
@@ -360,6 +410,8 @@ export function pairTurns(
   const repeats = (one: Turn, other: Turn | undefined) =>
     !!other &&
     !!one.prompt.fromHistory &&
+    // The host can have the turn of a failed answer kept below another one by now.
+    !one.rows.some(({ belowHost }) => belowHost) &&
     samePrompt(other, one) &&
     sameAnswer(other, one) &&
     // The answer of one that failed here can only start as the host's does. Below
@@ -455,7 +507,8 @@ export function withoutUnsaved(
   if (!rows.some(failedHere)) return { rest: rows, unsaved: [], pairs: new Map() };
   const rest: ChatMessage[] = [];
   const unsaved: Unsaved[] = [];
-  const [drawn, saved] = [turnsIn(rows), turnsIn(history)];
+  const saved = turnsIn(history);
+  const drawn = turnsIn(rows, saved);
   const alone = answersAlone(rows, drawn);
   // An answer drawn without its message can be of what was sent.
   const waiting = !alone.length ? waitingTurns(rows, running?.sent) : [];
@@ -528,6 +581,23 @@ export function withoutUnsaved(
   };
   /** The host's row is of a turn that is drawn already. */
   const taken = (row: ChatMessage) => [...pairs.values()].some((turn) => turn.rows.includes(row));
+  /**
+   * The host's `pair` for the message at `i` does not have all that its failed
+   * answer says, and nothing proves that they are one turn: the host's can be
+   * one in the same words that this page never saw. A message that the host has
+   * had in this place all along is the turn's own, and so is an answer to it
+   * that only ends sooner.
+   */
+  const saysMore = (i: number, answer: ChatMessage, pair: Turn) => {
+    const one = drawn.find(({ at }) => at === i)!;
+    if (silent(pair, one)) return true;
+    const text = answerText([answer]);
+    if (!text || pair.text.startsWith(text)) return false;
+    if (sameTurn(pair, one) || sameTools(pair, one)) return false;
+    if (!text.startsWith(pair.text)) return true;
+    const stored = drawn.filter(({ at, prompt }) => at <= i && prompt.fromHistory);
+    return outgrows(one, pair) && saved.indexOf(pair) !== stored.length - 1;
+  };
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     // Cards drawn for a turn before its first word are a row above that word.
@@ -539,7 +609,8 @@ export function withoutUnsaved(
     if (settled(i)) continue;
     if (!failedHere(failed)) {
       if (pair) reached = pair.at + 1;
-      rest.push(row);
+      // The cards go where the failed answer right below them goes.
+      if (!cardsOf(row, rows[i + 1]).length) rest.push(row);
       continue;
     }
     const turn = turnOf(failed!);
@@ -552,9 +623,13 @@ export function withoutUnsaved(
       // Or it is a later step of an answer the history does hold.
       const own = pairs.get(asked);
       const step = own?.text.startsWith(answerText(answerRows(rows, asked, i)));
-      const seen = step || history.some((one) => continues(one, row) && !taken(one));
-      if (named || (row.content && seen)) rest.push(row);
-      else setAside(end === history.length - 1 && !owned ? end + 1 : end, row);
+      // `keepUnsaved` finds the newest row's place, and no older one's.
+      const newest = i === rows.length - 1;
+      const seen = step || (newest && history.some((one) => continues(one, row) && !taken(one)));
+      const answer = [...cardsOf(rows[i - 1], row), row];
+      if (named || (row.content && seen)) rest.push(...answer);
+      else
+        setAside(end === history.length - 1 && !row.belowHost && !owned ? end + 1 : end, ...answer);
       continue;
     }
     i += 1 + cards.length;
@@ -562,7 +637,9 @@ export function withoutUnsaved(
     if (pair) {
       reached = pair.at + 1;
       rest.push(row);
-      if (named || pair.rows.length) rest.push(...answer);
+      if (saysMore(asked, failed!, pair))
+        setAside(pair.end, ...cards, { ...failed!, belowHost: true });
+      else if (named || pair.rows.length) rest.push(...answer);
       else setAside(reached, ...answer);
     } else if (row.fromHistory && !row.requestId && others(asked)) {
       rest.push(row);
@@ -576,9 +653,9 @@ export function withoutUnsaved(
 
 /** The answer up to `i` of the drawn turn at `asked`, which is its prompt or its first row. */
 const answerRows = (rows: ChatMessage[], asked: number, i: number) =>
-  rows
-    .slice(rows[asked]?.role === "user" ? asked + 1 : Math.max(asked, 0), i + 1)
-    .filter((row) => !onlyCards(row));
+  ownText(rows.slice(rows[asked]?.role === "user" ? asked + 1 : Math.max(asked, 0), i + 1)).filter(
+    (row) => !onlyCards(row),
+  );
 
 /** The row, when it only holds cards of the turn that failed right below it. */
 const cardsOf = (row: ChatMessage | undefined, below: ChatMessage | undefined): ChatMessage[] =>
@@ -640,7 +717,7 @@ export function keepUnsaved(
       };
     });
   for (const [i, failed] of rows.entries()) {
-    if (!failedHere(failed) || moved.has(failed)) continue;
+    if (!failedHere(failed) || movedIds.has(failed.id)) continue;
     const turn = turnOf(failed);
     let at = turn ? kept.findLastIndex((row) => row.turnId === turn) : -1;
     if (at < 0) {
@@ -659,7 +736,6 @@ export function keepUnsaved(
         const last = kept.at(-1);
         if (last && (last.id === failed.id || continues(last, failed))) at = kept.length - 1;
       }
-      if (kept[at]?.turnId) at = -1;
     }
     const answer = kept[at];
     // The host's own account of how it stopped wins.

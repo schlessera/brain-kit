@@ -49,7 +49,15 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
           if (index === -1) index = unownedReplyIndex(msgs, turnId, (m) => m.turnId);
           // A finished answer of the host's that has no name can be an earlier turn's.
           const reply = msgs[index];
-          if (reply?.fromHistory && !reply.isStreaming && turnOf(reply) !== turnId) index = -1;
+          const owner = reply && turnOf(reply);
+          if (
+            reply &&
+            !reply.isStreaming &&
+            owner !== turnId &&
+            // And one that failed under another turn's name keeps its own failure.
+            (reply.fromHistory || (reply.failure && owner))
+          )
+            index = -1;
           if (index === -1) {
             msgs.push({
               id: nextId(),
