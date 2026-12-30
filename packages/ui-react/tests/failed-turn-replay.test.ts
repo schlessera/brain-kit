@@ -3974,6 +3974,153 @@ describe("a failed message when the next one waits for an approval", () => {
       });
   });
 
+  // Until the host has the running turn's message, its words go to the host's last answer.
+  describe("whose message comes after its first replay", () => {
+    const ROW = "Row!";
+    const again = { retryOfTurnId: "two", retrySentAt: 7 };
+    const stops = {
+      "a result": { ...ends["a result"], ...again },
+      "an error": { ...ends["an error"], requestId: undefined },
+    };
+    const both = ["At ", "dawn."];
+    const split = (texts: string[]) => texts.map((text) => row("assistant", text));
+    const yes = (is: boolean, text: string) => (is ? [text] : []);
+    for (const earlier of [false, true])
+      for (const receipt of [false, true])
+        for (const approval of [true, false])
+          for (const texts of [["With the ", "ebb."], both, ["With the ebb."]])
+            for (const held of ["all", "its message", "its first words", "nothing"])
+              for (const end of Object.keys(stops) as (keyof typeof stops)[]) {
+                const how = [
+                  texts.join("|"),
+                  `${held} held`,
+                  end,
+                  ...yes(approval, "an approval"),
+                  ...yes(earlier, "an earlier failure"),
+                  ...yes(receipt, "a receipt above"),
+                ];
+                test(`fails below its own message (${how.join(", ")})`, async () => {
+                  const log = [...LOG, row("user", ASK), ...split(both)];
+                  const page = await sending(false, log);
+                  if (earlier) page.turn("Hoist!", "zero", {});
+                  page.send(ROW, "first");
+                  if (receipt) page.starts("one", "first");
+                  page.says("one", "At dawn.");
+                  Socket.last.deliver(
+                    { ...success, sessionId: VOYAGE, turnId: "one" },
+                    { ...idle, turnId: "one" },
+                  );
+                  page.send(TIDE, "second");
+                  page.starts("two", "second");
+                  const above = [...log, row("user", ROW), ...split(both)];
+                  await returns(page, above, approval ? [card("row")] : []);
+                  expect(pending(page).map(([id]) => id)).toEqual(approval ? ["row"] : []);
+                  if (approval)
+                    Socket.last.deliver({
+                      type: "tool_resolution",
+                      toolUseId: "row",
+                      outcome: "granted",
+                      sessionId: VOYAGE,
+                      turnId: "two",
+                    });
+                  page.says("two", texts.join(""));
+                  const host = [...above, row("user", TIDE), ...split(texts)];
+                  const more = { all: host.length, "its message": 1, "its first words": 2 };
+                  const count = held === "nothing" ? 0 : more[held as keyof typeof more];
+                  await returns(page, host.slice(0, above.length + count), []);
+                  // A replay with all that was drawn leaves no running row.
+                  const running = page.chat().buffers[VOYAGE]!.isStreaming;
+                  Socket.last.deliver(
+                    { ...stops[end], sessionId: VOYAGE, turnId: "two" },
+                    { ...idle, turnId: "two" },
+                  );
+                  const stopped = () =>
+                    messages(page).filter((m) => m.failure?.message === "No wind");
+                  const place = () => {
+                    const rows = messages(page);
+                    const at = rows.indexOf(stopped()[0]!);
+                    return rows.slice(0, at).findLast((m) => m.role === "user")?.content;
+                  };
+                  // The connection alone reports an error that has no such row.
+                  if (!running && end === "an error") return expect(stopped()).toEqual([]);
+                  expect(stopped()).toHaveLength(1);
+                  if (count) expect(place()).toBe(TIDE);
+                  // Its message is not here yet: the failure is below all that the host has.
+                  else expect(messages(page).at(-1)).toBe(stopped()[0]);
+                  const retry = end === "a result" ? "two" : undefined;
+                  for (let n = 0; n < 3; n++) {
+                    if (n) expect(stopped()[0]!.retryOfTurnId).toBe(retry);
+                    respond(await page.reconnect(), host);
+                    const drawn = shown(host);
+                    // Without that row the failure can have a line of its own below the answer.
+                    const alone = !running && !words(page).at(-1)![0];
+                    if (alone) drawn.push(["", "failed"]);
+                    else drawn[drawn.length - 1]![1] = "failed";
+                    if (earlier) drawn.splice(log.length, 0, said("Hoist!"), ["", "failed"]);
+                    expect(words(page), `replay ${n + 1}`).toEqual(drawn);
+                    expect(place()).toBe(TIDE);
+                    expect(messages(page).filter((m) => m.retryOfTurnId)).toHaveLength(
+                      retry ? 1 : 0,
+                    );
+                  }
+                });
+              }
+
+    for (const texts of [["With the ", "ebb."], both, ["With the ebb."]])
+      for (const waiting of [true, false])
+        test(`fails below another client's message (${texts.join("|")}${waiting ? ", an approval" : ""})`, async () => {
+          const log = [...LOG, row("user", ROW), ...split(both)];
+          const page = await sending(false, log);
+          await returns(page, log, waiting ? [card("row")] : []);
+          page.says("two", texts.join(""));
+          Socket.last.deliver(
+            { ...stops["a result"], sessionId: VOYAGE, turnId: "two" },
+            { ...idle, turnId: "two" },
+          );
+          expect(words(page)).toEqual([...shown(log), [texts.join(""), "failed"]]);
+          const host = [...log, row("user", TIDE), ...split(texts)];
+          const drawn = shown(host);
+          drawn[drawn.length - 1]![1] = "failed";
+          for (let n = 0; n < 3; n++) {
+            respond(await page.reconnect(), host);
+            expect(words(page), `replay ${n + 1}`).toEqual(drawn);
+          }
+          // Another answer than the failed one's is not taken for it.
+          const other = await sending(false, log);
+          await returns(other, log, []);
+          other.says("two", "Aye.");
+          Socket.last.deliver({ ...stops["a result"], sessionId: VOYAGE, turnId: "two" });
+          for (let n = 0; n < 3; n++) {
+            respond(await other.reconnect(), host);
+            expect(words(other).filter(([text]) => text === "Aye.")).toEqual([["Aye.", "failed"]]);
+            expect(words(other).filter(([, failure]) => !failure)).toEqual(shown(host));
+          }
+        });
+
+    test("keeps the failure and the host's row when the two messages are the same words", async () => {
+      const log = [...LOG, row("user", ASK), ...split(both)];
+      const page = await sending(false, log);
+      page.send(ROW, "first");
+      page.says("one", "At dawn.");
+      Socket.last.deliver(
+        { ...success, sessionId: VOYAGE, turnId: "one" },
+        { ...idle, turnId: "one" },
+      );
+      page.send(ROW, "second");
+      page.starts("two", "second");
+      const above = [...log, row("user", ROW), ...split(both)];
+      await returns(page, above, []);
+      page.says("two", "With the ebb.");
+      await returns(page, above, []);
+      Socket.last.deliver({ ...stops["a result"], sessionId: VOYAGE, turnId: "two" });
+      for (let n = 0; n < 3; n++) {
+        respond(await page.reconnect(), above);
+        expect(words(page).slice(0, above.length)).toEqual(shown(above));
+        expect(words(page)).toContainEqual(["With the ebb.", "failed"]);
+      }
+    });
+  });
+
   // An approval says no more about the messages than the status that follows it.
   const waits: Record<string, (page: Page) => void> = {
     "only a failed one": (page) => page.turn(ASK, "first", {}),

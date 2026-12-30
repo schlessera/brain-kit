@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import {
   afterPublishedSteps,
   splitAnswer,
+  takeBack,
   withPublishedSteps,
 } from "../src/stores/chat-slices/published-steps.js";
 import type { ChatMessage } from "../src/stores/chat-state.js";
@@ -132,4 +133,47 @@ describe("an answer split at the steps the host keeps above it", () => {
       );
       expect(split?.row.content).toBe(left as string);
     });
+});
+
+describe("the words of a running turn that went to another turn's answer", () => {
+  const live = (text: string, hostRow?: ChatMessage) =>
+    it(`dawn.${text}`, {
+      parts: [
+        { kind: "text", text: "dawn." },
+        { kind: "tool", toolIndex: 0 },
+        ...(text ? [{ kind: "text" as const, text }] : []),
+      ],
+      toolCalls: [tool("oars")],
+      hostRow,
+    });
+
+  test("are taken back, with its tools, and the host's row is as it was", () => {
+    const host = it("dawn.", { fromHistory: true });
+    const row = live("Heave.", host);
+    const { restored, own } = takeBack(row, [])!;
+    expect(restored).toEqual({ ...host, id: row.id });
+    expect(own).toMatchObject({ content: "Heave.", toolCalls: [{ id: "oars" }] });
+    expect(own.hostRow).toBeUndefined();
+  });
+
+  for (const [name, answer, left] of [
+    ["all", ["Heave.\n", "Row."], ""],
+    ["more than all", ["Heave.", "Row. Rest."], ""],
+    ["the start", ["Heave."], "Row."],
+    ["other words", ["Aye."], "Heave.Row."],
+  ] as const)
+    test(`lack what the host has of them by now (${name})`, () => {
+      const row = live("Heave.Row.", it("dawn."));
+      expect(
+        takeBack(
+          row,
+          answer.map((text) => it(text)),
+        )!.own.content,
+      ).toBe(left);
+    });
+
+  test("stay when nothing says what the host had there", () => {
+    expect(takeBack(live("Heave."), [])).toBeUndefined();
+    expect(takeBack(live("Heave.", it("Set sail.")), [])).toBeUndefined();
+  });
 });
