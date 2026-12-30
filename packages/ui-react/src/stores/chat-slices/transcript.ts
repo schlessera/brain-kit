@@ -18,9 +18,14 @@ import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffe
 import { sameAskKind } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
 import {
+  afterPublishedSteps,
+  drawnText,
+  includesDrawnText,
+  withPublishedSteps,
+} from "./published-steps.js";
+import {
   beforeReplay,
   failedHere,
-  includesDrawnText,
   keepUnsaved,
   replaced,
   type Running,
@@ -107,23 +112,6 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
   return slot;
 }
 
-/**
- * A history replay of a transcript already on screen (a reconnect's resume or
- * snapshot, #1013) keeps what it repeats: a message at the same place with the
- * same role and text keeps its id and time, so React keeps its node and the
- * reader's place. The streaming answer counts as repeated when one text
- * continues the other, and it stays streaming: the host's status after the
- * history says whether the turn is still running, and only that ends it.
- */
-function drawnText(message: ChatMessage): string {
-  return (
-    message.parts
-      .filter((part) => part.kind === "text")
-      .map((part) => part.text)
-      .join("") || message.content
-  );
-}
-
 /** Shared tools keep their chronological IDs even when either copy missed a call. */
 function compatibleToolOrder(a: ToolCall[], b: ToolCall[]): boolean {
   const aIds = new Set(a.map((t) => t.id)),
@@ -204,6 +192,13 @@ function retainOmittedMessage(m: ChatMessage): ChatMessage {
 }
 
 /**
+ * A history replay of a transcript already on screen (a reconnect's resume or
+ * snapshot, #1013) keeps what it repeats: a message at the same place with the
+ * same role and text keeps its id and time, so React keeps its node and the
+ * reader's place. The streaming answer counts as repeated when one text
+ * continues the other, and it stays streaming: the host's status after the
+ * history says whether the turn is still running, and only that ends it.
+ *
  * `kept` are the leading messages an earlier chunk of the same replay
  * already reconciled (#4747): they are taken as they are, and only the
  * messages after them are reconciled. The rules below that look at the whole
@@ -606,40 +601,6 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
   };
 }
 
-/** Some backends publish an answer in steps, with the turn ID only on
- * the last one. Remove the already published steps from the single live
- * row before merging its still-growing tail. */
-function afterPublishedSteps(live: ChatMessage, steps: ChatMessage[]): ChatMessage {
-  if (!steps.length) return live;
-  const text = steps.map(drawnText).join("");
-  const thinking = steps.map((m) => m.thinking ?? "").join("");
-  const skip = {
-    text: drawnText(live).startsWith(text) ? text.length : 0,
-    thinking: live.thinking?.startsWith(thinking) ? thinking.length : 0,
-  };
-  const ids = new Set(steps.flatMap((m) => m.toolCalls.map((t) => t.id)));
-  const toolCalls = live.toolCalls.filter((t) => !ids.has(t.id));
-  const parts: MessagePart[] = [];
-  for (const part of live.parts) {
-    if (part.kind === "tool") {
-      const index = toolCalls.indexOf(live.toolCalls[part.toolIndex]!);
-      if (index >= 0) parts.push({ kind: "tool", toolIndex: index });
-    } else {
-      const remaining = part.text.slice(skip[part.kind]);
-      skip[part.kind] -= part.text.length - remaining.length;
-      if (remaining) parts.push({ ...part, text: remaining });
-    }
-  }
-  return {
-    ...live,
-    parts,
-    content: parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join(""),
-    thinking: parts.flatMap((p) => (p.kind === "thinking" ? [p.text] : [])).join(""),
-    toolCalls,
-    askUserExchanges: live.askUserExchanges?.filter((e) => !ids.has(e.requestId)),
-  };
-}
-
 /** History carries counts, never the local image bytes. Keep the host's
  * message, including any file metadata, when restoring a matching prompt. */
 function keepPagePrompt(saved: ChatMessage, local: ChatMessage): ChatMessage {
@@ -1023,7 +984,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ...networkState,
                 ...drawn,
                 historyPage,
-                replay: { base, received: messages },
+                replay: { base, received: messages, published: split!.published },
                 historyConfirmed: true as const,
               }
             : {
@@ -1052,7 +1013,9 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           // kept back as still being written is not drawn twice. The answer
           // as it stands now (deltas since) is the live one.
           const { base, received } = existing.replay;
-          const now = existing.messages.at(-1);
+          const newest = existing.messages.at(-1);
+          const now =
+            newest && withPublishedSteps(newest, existing.replay.published?.get(newest.id));
           const live = base.messages.at(-1);
           const current =
             now &&
@@ -1075,7 +1038,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             boundary >= 0 &&
             base.isStreaming &&
             (before[boundary]?.isStreaming === true || boundary === before.length);
-          const { rest, unsaved, pairs } = withoutUnsaved(current.messages, all, false);
+          const { rest, unsaved, pairs, published } = withoutUnsaved(current.messages, all, false);
           // This chunk can show that an earlier message is another turn's than
           // it seemed: a chunk can end between a message and its answer.
           const kept = existing.messages.slice(
@@ -1095,7 +1058,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
               [key]: {
                 ...existing,
                 ...drawn,
-                replay: { base: current, received: all },
+                replay: { base: current, received: all, published },
                 lastTouched: Date.now(),
               },
             },

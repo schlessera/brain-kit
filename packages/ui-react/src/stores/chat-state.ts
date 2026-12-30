@@ -51,6 +51,7 @@ import { createStreamingSlice } from "./chat-slices/streaming.js";
 import { createTranscriptSlice } from "./chat-slices/transcript.js";
 import type { AnswerDelivery } from "../lib/answer-delivery/types.js";
 import type { RestoredApprovalClosure } from "../lib/restored-approvals.js";
+import type { PublishedSteps } from "./chat-slices/published-steps.js";
 
 export type { MessagePart };
 export { isSettledExchange } from "./chat-slices/ask-user.js";
@@ -575,8 +576,13 @@ export interface SessionChat {
    * @internal The latest history replay (#1013): what was on screen before
    * it, and every message its chunks have brought so far, so each appended
    * chunk is reconciled against the same transcript the first one was.
+   * `published` has what a drawn row lacks for as long: the host keeps it above.
    */
-  replay?: { base: Pick<SessionChat, "messages" | "isStreaming">; received: ChatMessage[] };
+  replay?: {
+    base: Pick<SessionChat, "messages" | "isStreaming">;
+    received: ChatMessage[];
+    published?: ReadonlyMap<string, PublishedSteps>;
+  };
   /**
    * @internal This client holds the session's initial transcript (#1328): the host's
    * history for it arrived (an empty one counts), or the buffer is the one
