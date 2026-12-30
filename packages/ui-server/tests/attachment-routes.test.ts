@@ -374,6 +374,38 @@ test("the pool refuses honestly at capacity and the read-back route verifies the
   expect(JSON.parse(body)).toMatchObject({ error: "ATTACHMENT_CHANGED" });
 });
 
+// What the page offers to open in a tab (`SentImage` in ui-react) follows this (#3988).
+test("an image with no reader is a download, and one with a reader is shown inline", async () => {
+  const { call, upload, save } = await boot();
+  const heic = Buffer.concat([
+    Buffer.from([0, 0, 0, 24]),
+    Buffer.from("ftypheic"),
+    Buffer.alloc(16),
+  ]);
+  const heicFile = (await (
+    await upload("draft-raft", "raft", heic, "raft.heic", "image/heic")
+  ).json()) as AttachmentFile;
+  const png = (await (
+    await upload("draft-raft", "deck", PNG, "deck.png")
+  ).json()) as AttachmentFile;
+  expect([heicFile, png].map(({ kind, reader }) => [kind, reader])).toEqual([
+    ["image", "none"],
+    ["image", "image"],
+  ]);
+  await save("draft-raft", 0, "bind", {
+    sessionId: null,
+    text: "The raft",
+    attachmentIds: [],
+    fileIds: [heicFile.fileId, png.fileId],
+  });
+  const shown = async (id: string) =>
+    (await call(`/api/attachments/${id}`)).headers.get("content-disposition")!.split(";")[0];
+  expect([await shown(heicFile.fileId), await shown(png.fileId)], "SHOWN_INLINE").toEqual([
+    "attachment",
+    "inline",
+  ]);
+});
+
 test("an SVG is served as a download, and its picture by the preview route alone (#3986)", async () => {
   const { t, call, upload, save } = await boot();
   const mast =

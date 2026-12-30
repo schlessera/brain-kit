@@ -377,7 +377,13 @@ for (const width of [320, 1280])
  */
 describe("a sent image and its original", () => {
   const id = (n: number) => `00000000-0000-4000-8000-0000000001${n.toString().padStart(2, "0")}`;
-  const image = (n: number, name: string, bytes: number, mediaType = "image/jpeg") => ({
+  const image = (
+    n: number,
+    name: string,
+    bytes: number,
+    mediaType = "image/jpeg",
+    reader: "image" | "none" = "image",
+  ) => ({
     fileId: id(n),
     name,
     path: `.brain-ui/attachments/${id(n)}/${name}`,
@@ -385,11 +391,11 @@ describe("a sent image and its original", () => {
     mediaType,
     bytes,
     kind: "image" as const,
-    reader: "image" as const,
+    reader,
   });
   const RAFT = image(1, "raft-at-ithaca.jpg", 2_516_582);
   const TWIN = image(2, "raft-at-ithaca.jpg", 1_153_434);
-  const SKETCH = image(3, "sail-sketch.heic", 3_145_728, "image/heic");
+  const SKETCH = image(3, "sail-sketch.heic", 3_145_728, "image/heic", "none");
   const MAST = image(4, "mast.svg", 2_048, "image/svg+xml");
   const NOTES = { ...ORIGINALS[0], fileId: id(5), name: "ithaca-harbour-notes.pdf" };
   const SESSION = "odysseus-raft";
@@ -706,6 +712,58 @@ describe("a sent image and its original", () => {
       await expect
         .poll(() => dialog()?.textContent, { message: "SVG_READ_IN_VIEWER" })
         .toContain("read stopped at 1 KB");
+    });
+
+  // The host shows an image in a tab only when it has a reader for it and it carries no script.
+  for (const [name, mediaType, reader, opens] of [
+    ["raft.jpg", "image/jpeg", "image", true],
+    ["raft.png", "image/png", "image", true],
+    ["raft.gif", "image/gif", "image", true],
+    ["raft.webp", "image/webp", "image", true],
+    ["raft.bmp", "image/bmp", "image", true],
+    ["packed-raft.bmp", "image/bmp", "none", false],
+    ["raft.heic", "image/heic", "none", false],
+    ["raft.heif", "image/heif", "none", false],
+    ["raft.svg", "image/svg+xml", "image", false],
+  ] as const)
+    test(`${name} (reader ${reader}) ${opens ? "opens in a tab" : "is only downloaded"}, from its row and from the viewer`, async () => {
+      const file = image(21, name, 2_048, mediaType, reader);
+      const answer = () => new Response("raft");
+      const tab = { opener: null, location: { replace: vi.fn() }, close: vi.fn() };
+      const opened = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+      const saved: string[] = [];
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        saved.push(this.download);
+      });
+      try {
+        await scene({ files: [file] }, { answer });
+        const does = opens ? "Open original" : "Download original";
+        expect(rows()[0]!.getAttribute("aria-label"), "ROW_SAYS_WHAT_THE_HOST_ALLOWS").toMatch(
+          new RegExp(`\\. ${does}\\.$`),
+        );
+        rows()[0]!.focus();
+        await userEvent.keyboard("{Enter}");
+        await expect.poll(() => tab.location.replace.mock.calls.length + saved.length).toBe(1);
+        expect(opened.mock.calls.length, "NO_EMPTY_TAB").toBe(opens ? 1 : 0);
+        expect(saved).toEqual(opens ? [] : [name]);
+
+        flushSync(() => renderer!.unmount());
+        root!.dispose();
+        host!.remove();
+        await scene({ attachments: [frame("#2a6f97", file.fileId)], files: [file] }, { answer });
+        rows()[0]!.click();
+        await expect
+          .poll(acts, { message: "VIEWER_OFFERS_WHAT_THE_HOST_ALLOWS" })
+          .toEqual(opens ? ["Open original", "Download original"] : ["Download original"]);
+        act("Download original").click();
+        await expect.poll(() => saved.length).toBe(opens ? 1 : 2);
+        expect(opened).toHaveBeenCalledTimes(opens ? 1 : 0);
+      } finally {
+        opened.mockRestore();
+        click.mockRestore();
+      }
     });
 
   test("a saved message keeps the pairs of this page; after a reload the originals stand alone and claim no failure", async () => {

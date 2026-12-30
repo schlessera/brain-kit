@@ -1047,7 +1047,9 @@ between its toolbar and its stage.
 
 Drawing the row or opening its preview makes no request. "Open original" and
 "Download original" ask `GET /api/attachments/:fileId` at the press, so the
-host decides each time; no route or wire field changes. This ships in a minor.
+host decides each time; no route or wire field changes. An SVG, and an image
+whose `reader` is `none`, such as HEIC, has only "Download original": the host
+never shows one in a tab. This ships in a minor.
 
 ## UI-kit GitHub components and untrusted text (additive, 0.45.0, #3800)
 

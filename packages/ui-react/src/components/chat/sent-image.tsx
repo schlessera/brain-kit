@@ -39,7 +39,7 @@ function useOriginal(file: AttachmentFile) {
  * One image original of the user's message, as one row
  * (`docs/decisions/sent-image-display.md`). With its preview the row opens the
  * viewer, and the ways to the original are in there. Without one the row opens
- * the original itself. Neither tells anything about what the agent read; an
+ * the original itself, or downloads one that no tab can show. Neither tells anything about what the agent read; an
  * SVG's row says what the host recorded of its source.
  */
 export function SentImage({
@@ -62,8 +62,9 @@ export function SentImage({
   const root = useBrainUiRoot();
   const [viewing, setViewing] = useState(false);
   const { failure, get } = useOriginal(file);
-  // The host gives an SVG only as a download, because it can carry script.
-  const opens = !isSvg(file);
+  // What the host shows in a tab. It gives every other image only as a download: an SVG, because it can carry
+  // script, and one it has no reader for, such as a HEIC. A tab for one of those would stay empty.
+  const opens = file.reader === "image" && !isSvg(file);
   const lost = failure?.final === true;
   const open = opens && !lost ? () => void get(openOriginal) : undefined;
   const download = lost ? undefined : () => void get(downloadOriginal);
