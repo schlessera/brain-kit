@@ -3494,7 +3494,8 @@ D52's tab-only track path.
   (`.brain-ui/attachments/<fileId>/<name>`), `kind`, `bytes` and `sha256` for
   each original, and `inline` for images. It says the contents have not been
   read; since 0.46.0 (#5702) a new message's guidance also names Word
-  documents and what of them is not read, while a message recorded earlier
+  documents and what of them is not read, and since 0.47.0 (#3986) that the
+  source of an SVG image can be read as text. A message recorded earlier
   keeps its own wording. Contents are never injected. A validated track is also listed in the
   track block, at its attachment path. The block is recorded with the
   message's source and is part of the turn's prompt, so it never changes

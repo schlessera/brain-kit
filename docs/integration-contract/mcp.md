@@ -1701,7 +1701,8 @@ bytes per call. All reads share the 262,144-byte turn budget. Past that budget t
 `next` for a later turn.
 
 **SVG (since 0.47.0, #3986).** An SVG original is `kind: "image"`, and its
-source is read as text, as before. Other images are `unavailable`.
+source is read as text, as before. A new message's `<brain-attachments>` block
+says so. Other images are `unavailable`.
 
 **Word documents (additive, 0.46.0, #5702).** An original with `reader: "docx"`
 is read in the extractor child. Of the ZIP it inflates only `word/document.xml`
