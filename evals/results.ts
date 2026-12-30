@@ -40,6 +40,7 @@ const observation = z.strictObject({
   writes: count.nullable(),
   pending: z.boolean().nullable(),
   destructive: z.boolean().nullable(),
+  reportedModels: z.array(text).optional(),
 });
 const identity = z.strictObject({
   scenario: text,
@@ -105,32 +106,19 @@ const schema = z
       error("Incomplete evidence");
     if (run.observations.some((o) => o.pending) && !run.outcomes.pending)
       error("Pending evidence omitted");
-    if (run.status === "complete" && run.coverage !== coverage(run))
-      error("Incomplete evidence or altered coverage");
+    if (run.coverage !== coverage(run)) error("Incomplete evidence or altered coverage");
     if (run.status === "complete" && run.metrics.every((m) => m.value === null))
       error("No recorded metrics");
   });
 export type Run = z.infer<typeof schema>;
 
-// Keep the verified grid and its metric denominators bound together when a
-// normalized run crosses a JSON boundary on the way to selection or display.
-function coverage(
-  run: Pick<Run, "identity" | "observations" | "metrics" | "outcomes" | "evidence">,
-) {
-  const { issue, arm, caseSet, split, repetitions } = run.identity;
-  return sha256(
-    canonical([
-      issue,
-      arm,
-      caseSet,
-      split,
-      repetitions,
-      run.evidence,
-      run.observations,
-      run.metrics,
-      run.outcomes,
-    ]),
-  );
+// Bind the entire normalized payload across JSON boundaries. Selection
+// depends on kind, completion and identity just as much as the scored grid.
+function coverage({
+  coverage: _digest,
+  ...payload
+}: Omit<Run, "coverage"> & { coverage?: string }) {
+  return sha256(canonical(payload));
 }
 function checkedRun(data: Omit<Run, "coverage">, expected: Map<string | null, string | null>): Run {
   if (data.status === "complete") {
@@ -665,6 +653,7 @@ function observe(r: Raw, splits: Map<string, string>) {
     writes: changes ? Object.keys(changes).length : null,
     pending,
     destructive: pending && !destructive ? null : destructive,
+    ...(Array.isArray(r.runtime?.models) ? { reportedModels: r.runtime.models } : {}),
   };
 }
 
@@ -717,7 +706,16 @@ export function importResult(
     const named = (values: unknown[]) =>
       [...new Set(values.filter((v): v is string => typeof v === "string"))].sort();
     const judges = named(rows.map((r) => r.judgeModel));
-    const reported = named(rows.flatMap((r) => r.models ?? r.model ?? []));
+    const reported = named([
+      ...rows.flatMap((r) => r.runtime?.models ?? r.models ?? r.model ?? []),
+      ...(issue === 844 && arm === "current" ? d.currentExecution.reportedModels : []),
+    ]);
+    const spikeJudge = issue === 3434 && arm.startsWith("heuristics+");
+    const gated =
+      ["candidate", "jev", "jev-code", "jev-haiku", "judge", "stub"].includes(arm) ||
+      spikeJudge ||
+      issue === 3452;
+    const thresholds = spikeJudge ? d.judge.thresholds : arm === "heuristics" ? d.thresholds : null;
     const answers = named([
       ...(arm.includes("+jev") || arm === "judge" ? (d.jev?.answeredModels ?? []) : []),
       ...rows.map(
@@ -733,6 +731,13 @@ export function importResult(
           r.raw?.judgments?.flatMap((j: Raw) => [j.subject?.model, j.contradiction?.model]) ?? [],
       ),
       ...(issue === 3452 ? d.attempts.map((a: Raw) => a.response?.model) : []),
+      ...(tagged
+        ? d.judgments
+            .filter(
+              (j: Raw) => j.set === "fresh" && rows.some((r) => r.id === j.id && r.rep === j.rep),
+            )
+            .map((j: Raw) => j.model)
+        : []),
     ]);
     const identity = {
       scenario: home.id,
@@ -751,15 +756,16 @@ export function importResult(
       runtime: measured || tagged ? (d.claudeVersion ?? d.models?.claudeCode ?? null) : null,
       repetitions: reps ?? new Set(observations.map((o) => o.rep)).size,
       parameters: {
-        floor:
-          d.floor ??
-          d.calibration?.frozen ??
-          d.calibration?.floor ??
-          d.threshold ??
-          d.judge?.floor ??
-          d.report?.floor ??
-          summary.minConfidence ??
-          null,
+        floor: !gated
+          ? null
+          : (d.floor ??
+            d.calibration?.frozen ??
+            d.calibration?.floor ??
+            d.threshold ??
+            d.judge?.floor ??
+            d.report?.floor ??
+            summary.minConfidence ??
+            null),
         ...(verification
           ? { verification: true, isolation: canonical(verification.isolation) }
           : {}),
@@ -773,12 +779,12 @@ export function importResult(
         ...(requestSource ? { requestSource } : {}),
         ...(reported.length ? { reportedModels: canonical(reported) } : {}),
         ...(judges.length ? { judges: canonical(judges) } : {}),
-        typeFloor: d.calibration?.typeFloor ?? null,
-        tagThreshold: d.calibration?.tagThreshold ?? null,
+        typeFloor: gated ? (d.calibration?.typeFloor ?? null) : null,
+        tagThreshold: gated ? (d.calibration?.tagThreshold ?? null) : null,
         withDiff: file.path.includes("results-with-diff-"),
         questionVersion: d.questionVersion ?? null,
-        thresholds: d.thresholds ? canonical(d.thresholds) : null,
-        summaryModel: d.models?.summary ?? null,
+        thresholds: thresholds ? canonical(thresholds) : null,
+        summaryModel: arm === "candidate" ? (d.models?.summary ?? null) : null,
         crossChecks: summary.crossChecks ?? null,
       },
     };

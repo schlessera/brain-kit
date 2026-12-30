@@ -1,3 +1,4 @@
+import { fixtureRun } from "./eval-fixtures";
 import { expect, test } from "bun:test";
 import { discover, verifiedBytes } from "../evals/catalog";
 import { canonical, current, groupKey, results, validate, type Run } from "../evals/results";
@@ -77,7 +78,7 @@ test("held-out headline counts and denominators stay scenario specific", () => {
       const score = conflicts(d.rows.filter(held));
       expect(value).toBe(score.precision);
       expect(r.outcomes.vetoes).toBe(score.vetoes);
-      expect(r.identity.parameters.floor).toBe(0.8);
+      expect(r.identity.parameters.floor).toBe(arm === "candidate" ? 0.8 : null);
     }
     if (issue === 3445) expect(value).toBe(triage(d.raw.filter(held)).correct);
     if (issue === 849) expect(value).toBe(extraction(d.rows)[arm].correct);
@@ -96,7 +97,7 @@ test("held-out headline counts and denominators stay scenario specific", () => {
 });
 function known(id: string): Run {
   const r = structuredClone(runs[0]);
-  return {
+  return fixtureRun({
     ...r,
     id,
     identity: {
@@ -112,23 +113,24 @@ function known(id: string): Run {
       parameters: { floor: 0.6 },
     },
     completedAt: "2026-07-12T12:00:00Z",
-  };
+  });
 }
 test("select by validated completion instant then ID, retaining unknown and incompatible groups", () => {
   const a = known("a"),
     b = known("b");
   expect(groupKey(a)).toBe(groupKey(b));
-  const c = { ...known("c"), completedAt: "2026-07-12T11:00:00Z" };
+  const c = fixtureRun({ ...known("c"), completedAt: "2026-07-12T11:00:00Z" });
   expect(current([a, c, b, a])).toEqual([b]);
   expect(current([b, a, c])).toEqual([b]);
-  for (const status of ["partial", "invalid"]) expect(current([a, { ...b, status }])).toEqual([a]);
-  expect(current([a, { ...b, kind: "reused" }])).toEqual([a]);
+  for (const status of ["partial", "invalid"] as const)
+    expect(current([a, fixtureRun({ ...b, status })])).toEqual([a]);
+  expect(current([a, fixtureRun({ ...b, kind: "reused" })])).toEqual([a]);
   for (const key of Object.keys(b.identity)) {
     const identity = { ...b.identity, [key]: "changed" };
     expect(groupKey({ ...b, identity })).not.toBe(groupKey(a));
   }
   expect(groupKey(runs[0])).not.toBe(groupKey({ ...runs[0], id: "other" }));
-  expect(() => current([a, { ...a, status: "partial" }])).toThrow("Conflicting");
+  expect(() => current([a, fixtureRun({ ...a, status: "partial" })])).toThrow("Conflicting");
   expect(() => validate({ ...a, stop: "limit" })).toThrow("Incomplete");
   expect(() => validate({ ...a, metrics: [{ ...a.metrics[0], value: 58 }] })).toThrow("bounds");
 });
@@ -262,5 +264,60 @@ test("selection requires every scored case, repetition and matching denominator"
     const altered = structuredClone(valid);
     change(altered);
     expect(() => current([altered])).toThrow(/coverage|evidence|denominator/i);
+  }
+});
+
+test("every selection and grouping field is bound across JSON import", () => {
+  const reused = forIssue(839).find((r) => r.kind === "reused")!;
+  for (const change of [
+    { kind: "comparison", completedAt: "2026-07-12T12:00:00Z" },
+    { id: "other" },
+    { mode: "offline" },
+    { status: "partial" },
+    { date: null },
+    { dateSource: "unknown" },
+    { identity: { ...reused.identity, protocol: "changed" } },
+    {
+      identity: { ...reused.identity, parameters: { ...reused.identity.parameters, floor: 0.42 } },
+    },
+  ]) {
+    const altered = JSON.parse(JSON.stringify({ ...reused, ...change }));
+    expect(() => current([altered])).toThrow("coverage");
+  }
+});
+test("thresholds and floors apply only to the configurations that scored them", () => {
+  for (const r of forIssue(3434)) {
+    const { arm, parameters: p } = r.identity;
+    const judge = arm.startsWith("heuristics+");
+    expect(p.floor).toBe(judge ? (r.mode === "offline" ? 1.01 : 0.9) : null);
+    expect(p.thresholds).toBe(
+      judge ? '{"allow":0.2,"ask":0.35}' : arm === "heuristics" ? '{"allow":0.2,"ask":9}' : null,
+    );
+  }
+  for (const r of forIssue(4090))
+    expect(r.identity.parameters.floor).toBe(r.identity.arm === "heuristics" ? null : 0.9);
+});
+test("routing responders and scoped model lists keep their recorded provenance", () => {
+  for (const r of forIssue(1593).filter((r) => r.identity.arm === "candidate"))
+    expect(r.identity.answeredModel).toBe("jev-1.13.0");
+  for (const issue of [844, 846]) {
+    for (const r of forIssue(issue)) {
+      const { parameters: p, arm } = r.identity;
+      if (arm === "current") {
+        const models = r.evidence.path.includes("haiku")
+          ? ["claude-haiku-5-5"]
+          : issue === 844
+            ? ["claude-sonnet-5-5"]
+            : ["claude-haiku-5-5", "claude-sonnet-5-5"];
+        expect(p.reportedModels).toBe(canonical(models));
+        if (issue === 846)
+          expect(
+            r.observations.every(
+              (o) => canonical(o.reportedModels?.toSorted()) === canonical(models),
+            ),
+          ).toBe(true);
+        expect(r.identity.answeredModel).toBeNull();
+      } else expect(p.reportedModels ?? "").not.toContain("claude");
+    }
   }
 });

@@ -1,3 +1,4 @@
+import { fixtureRun } from "./eval-fixtures";
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -43,16 +44,19 @@ test("byte-stable internal pages carry the decision, unknown groups, safety and 
   expect(html).not.toContain(catalog[0].sets[0].requirements!);
   const runs = results(missing);
   for (const r of runs) r.status = "invalid";
-  expect(pageModel(missing, runs)).toMatchObject({ status: "No valid run", latest: null });
+  expect(pageModel(missing, runs.map(fixtureRun))).toMatchObject({
+    status: "No valid run",
+    latest: null,
+  });
   runs[0].status = "complete";
   runs[0].completedAt = "2026-07-12T12:00:00Z";
-  const dated = pageModel(missing, runs);
+  const dated = pageModel(missing, runs.map(fixtureRun));
   expect(dated.groups[0].current).toBe(runs[0].id);
   expect((await renderPages([dated])).get(missing.id + "/index.html")).toContain(
     "Current " + runs[0].id,
   );
   runs[0].status = "partial";
-  const invalid = await renderPages([pageModel(missing, runs)]);
+  const invalid = await renderPages([pageModel(missing, runs.map(fixtureRun))]);
   expect(invalid.get("index.html")).toContain("No valid run");
   expect(JSON.parse(invalid.get(missing.id + ".json")!).latest).toBeNull();
 });
@@ -137,7 +141,6 @@ test("safety survives index, page and plotted evidence with independent verifica
 });
 test("a truncated run with an old full score cannot enter the plot", () => {
   const r = results(catalog[0])[0];
-  r.completedAt = "2026-07-12T12:00:00Z";
   r.observations = [r.observations.find((o) => o.split === "tuning")!];
   expect(() => pageModel(catalog[0], [r])).toThrow(/coverage|evidence/i);
 });

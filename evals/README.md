@@ -80,7 +80,8 @@ unknown. An invalid answer inside a scored run stays in its denominator.
 A whole invalid or partial run cannot be plotted or selected. Selection
 checks the case and split inventory against the pinned control for every
 repetition, including separate handling for field and aggregate counts.
-The coverage digest binds those observations, metrics and safety outcomes
+The coverage digest binds the complete normalized run, including identity,
+kind, status, timestamps, observations, metrics and safety outcomes
 to their evidence. Selection rejects conflicting IDs and compares completion instants
 then lexical IDs within the full identity. Legacy records without completion
 times remain inspectable without a fabricated current pointer.
