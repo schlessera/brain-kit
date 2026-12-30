@@ -272,7 +272,8 @@ beforeAll(async () => {
       staticRoot: assets,
       registry: createStaticBackendRegistry([backend], backend.id),
       observability: createRecordingObservability(),
-      turnTimeoutMs: 20_000,
+      // A turn waits here for a second page to act, so the limit only stops a hang.
+      turnTimeoutMs: 120_000,
     }),
   );
   server = Bun.serve({
