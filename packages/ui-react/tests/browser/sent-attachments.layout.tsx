@@ -652,6 +652,7 @@ describe("a sent image and its original", () => {
     expect(pictures()).toEqual([own.previewUrl, null]);
     expect(loose()).toHaveLength(0);
 
+    // What a reconnect delivers to a page that is still open.
     history();
     show();
     expect(pictures(), "HISTORY_KEEPS_THE_PAIR").toEqual([own.previewUrl, null]);
