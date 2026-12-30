@@ -42,17 +42,24 @@ argument is missing or wrong, and 1 when the server refuses to start.
 
 ### Who owns which files
 
-| Where                          | Owner                | Clean-up                                                                                                    |
-| ------------------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--state`                      | This command         | Kept between runs. Delete the directory to start over. It must be new or empty, or one the command made.    |
-| `--state`/`sample-brain`       | This command         | A Git repository copied once from the fixture corpus. Agent changes stay in it.                             |
-| `--brain`                      | You                  | Never cleaned up. Before trust nothing is written there. After trust an agent, or an edit you make, may be. |
-| Temporary files of a turn      | The server           | Removed when the turn ends and when the server closes. A killed server can leave some in the temp folder.   |
-| Agent sessions and logins      | The agent's own tool | In its own folders, such as `~/.claude` and `~/.pi/agent`. This command never deletes them.                 |
-| Built packages in the checkout | The repository build | `bun run clean`                                                                                             |
+| Where                          | Owner                | Clean-up                                                                                                       |
+| ------------------------------ | -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--state`                      | This command         | Kept between runs. Delete the directory to start over. It must be new or empty, or one the command made.       |
+| `--state`/`sample-brain`       | This command         | A Git repository copied once from the fixture corpus. Agent changes stay in it.                                |
+| `--brain`                      | You                  | Never cleaned up. Before trust nothing is written there. After trust an agent, or an edit you make, may be.    |
+| Temporary files of a turn      | The server           | In `TMPDIR`, or `/tmp`. Removed when the turn ends and when the server closes. A killed server can leave some. |
+| Agent sessions and logins      | The agent's own tool | In its own folders, such as `~/.claude` and `~/.pi/agent`. This command never deletes them.                    |
+| Built packages in the checkout | The repository build | `bun run clean`                                                                                                |
 
 The state directory and the brain may not contain each other. A failed start
 closes what it opened and leaves both in place, so you can run it again.
+
+**Keep the temporary folder on a Linux filesystem.** Every agent, isolated or
+not, talks to the server through pipes made there. A Windows folder mounted in
+WSL2 cannot hold them. The server then refuses chat turns and voice tasks, and
+says to restart it with another `TMPDIR`. Files, search, sessions and Settings
+keep working. It never picks another folder by itself. The brain and the state
+are separate choices: neither moves the temporary folder.
 
 ### Sign-in
 
@@ -109,21 +116,21 @@ to its path: replace it and the server stops running its code until a restart.
 "Live" means the server decides by checking the machine, not by its name. An
 entry is evidence only where [Observed platforms](#observed-platforms) says so.
 
-| Capability                       | Linux, ext4          | Linux without namespaces | WSL2, Linux filesystem | WSL2, Windows-mounted | Hosted, native                         |
-| -------------------------------- | -------------------- | ------------------------ | ---------------------- | --------------------- | -------------------------------------- |
-| Sign-in, Settings, status        | Yes                  | Yes                      | Yes                    | Yes                   | Yes                                    |
-| Browse files as data             | Yes                  | Yes                      | Yes                    | Yes, unproven         | Yes                                    |
-| Recorded sessions                | Yes                  | Yes                      | Yes                    | Yes, unproven         | Yes                                    |
-| Search, graph, modules, briefing | Trusted              | Trusted                  | Trusted                | Trusted, unproven     | Yes                                    |
-| Chat turns                       | Trusted              | Trusted, no isolation    | Trusted, live          | Trusted, unproven     | Yes                                    |
-| Voice host tasks                 | Trusted              | Trusted, no isolation    | Trusted, live          | Trusted, unproven     | Yes                                    |
-| Turn journal and Undo            | No                   | No                       | No                     | No                    | Yes                                    |
-| Managed sources, worktrees       | No                   | No                       | No                     | No                    | Yes                                    |
-| Schedules, queue, cron           | No                   | No                       | No                     | No                    | By policy                              |
-| Worker isolation                 | Live                 | None                     | Live                   | Live                  | Kernel                                 |
-| Network control                  | Live, with isolation | None                     | Live                   | Live                  | Application proxy in a kernel boundary |
-| Memory, CPU and process limits   | Live                 | Live                     | Live                   | Live                  | Kernel                                 |
-| Storage limits                   | None                 | None                     | None                   | None                  | Kernel, by quota                       |
+| Capability                       | Linux, ext4          | Linux without namespaces | WSL2, Linux filesystem | WSL2, Windows-mounted brain                      | Hosted, native                         |
+| -------------------------------- | -------------------- | ------------------------ | ---------------------- | ------------------------------------------------ | -------------------------------------- |
+| Sign-in, Settings, status        | Yes                  | Yes                      | Yes                    | Yes                                              | Yes                                    |
+| Browse files as data             | Yes                  | Yes                      | Yes                    | Yes                                              | Yes                                    |
+| Recorded sessions                | Yes                  | Yes                      | Yes, unproven          | Yes, unproven                                    | Yes                                    |
+| Search, graph, modules, briefing | Trusted              | Trusted                  | Trusted                | Trusted, unproven                                | Yes                                    |
+| Chat turns                       | Trusted              | Trusted, no isolation    | Trusted                | Trusted, unproven, and never with `TMPDIR` there | Yes                                    |
+| Voice host tasks                 | Trusted              | Trusted, no isolation    | Trusted, unproven      | Trusted, unproven, and never with `TMPDIR` there | Yes                                    |
+| Turn journal and Undo            | No                   | No                       | No                     | No                                               | Yes                                    |
+| Managed sources, worktrees       | No                   | No                       | No                     | No                                               | Yes                                    |
+| Schedules, queue, cron           | No                   | No                       | No                     | No                                               | By policy                              |
+| Worker isolation                 | Live                 | None                     | Live                   | Live                                             | Kernel                                 |
+| Network control                  | Live, with isolation | None                     | Live                   | Live                                             | Application proxy in a kernel boundary |
+| Memory, CPU and process limits   | Live                 | Live                     | Live                   | Live                                             | Kernel                                 |
+| Storage limits                   | None                 | None                     | None                   | None                                             | Kernel, by quota                       |
 
 ## Operations and what each requires
 
@@ -256,29 +263,30 @@ the server's checks; it does not trust a repository or change the mode
 
 ### Reasons and remedies
 
-| Reason                            | What it means                                                                              | Remedy                                                        |
-| --------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| `snapshot_unavailable`            | This filesystem cannot take the checkpoints that Undo needs.                               | `use_git_history`: Use the repository's own Git history.      |
-| `reference_pool_unavailable`      | Managed sources need native storage.                                                       | `use_selected_repository`: Work in the repository you opened. |
-| `worktree_allocation_unavailable` | Managed worktrees need native storage.                                                     | `use_selected_repository`                                     |
-| `namespaces_unavailable`          | This machine does not let the server isolate an agent.                                     | `see_isolation_guide`: Read how to enable it.                 |
-| `cgroups_unavailable`             | The server cannot set memory, CPU and process limits for a whole task.                     | `see_isolation_guide`                                         |
-| `rlimits_partial`                 | Some limits on each process do not apply.                                                  | `see_isolation_guide`                                         |
-| `temporary_storage_unlimited`     | Nothing limits how much temporary space a turn can use.                                    | `watch_disk_space`                                            |
-| `quota_unavailable`               | Nothing limits how much disk a turn can use.                                               | `watch_disk_space`: Keep enough free space.                   |
-| `egress_control_unavailable`      | Agents can reach any address without being recorded.                                       | `see_isolation_guide`                                         |
-| `stronger_policy`                 | This repository's policy asks for a protection this machine does not have.                 | `use_hosted`: Run this repository on a hosted server.         |
-| `protection_unverified`           | This repository's protected files could not be checked, so an isolated agent cannot start. | The refusal names the file.                                   |
-| `pre_trust`                       | The server was not told to trust this repository, so its code does not run.                | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`.    |
-| `identity_changed`                | The brain directory was replaced after the server started.                                 | `restart_with_trust`                                          |
-| `credentials_not_configured`      | No agent account is set up.                                                                | `configure_profile`: Set up an account in Settings.           |
-| `native_credentials`              | An agent can read its account's credentials.                                               | `see_isolation_guide`                                         |
-| `disabled_in_local_mode`          | Local mode does not run work without you.                                                  | —                                                             |
-| `turned_off`                      | Turned off in the server's settings.                                                       | —                                                             |
-| `estimated`                       | Spending is estimated from reported usage, so a limit can be passed.                       | —                                                             |
-| `mode_unsupported`                | This action is not available in local mode.                                                | —                                                             |
-| `probe_timeout`                   | The check did not finish in time.                                                          | `check_again`: Check again.                                   |
-| `probe_failed`                    | The check could not be completed.                                                          | `check_again`                                                 |
+| Reason                            | What it means                                                                              | Remedy                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `snapshot_unavailable`            | This filesystem cannot take the checkpoints that Undo needs.                               | `use_git_history`: Use the repository's own Git history.                                         |
+| `reference_pool_unavailable`      | Managed sources need native storage.                                                       | `use_selected_repository`: Work in the repository you opened.                                    |
+| `worktree_allocation_unavailable` | Managed worktrees need native storage.                                                     | `use_selected_repository`                                                                        |
+| `namespaces_unavailable`          | This machine does not let the server isolate an agent.                                     | `see_isolation_guide`: Read how to enable it.                                                    |
+| `cgroups_unavailable`             | The server cannot set memory, CPU and process limits for a whole task.                     | `see_isolation_guide`                                                                            |
+| `rlimits_partial`                 | Some limits on each process do not apply.                                                  | `see_isolation_guide`                                                                            |
+| `temporary_storage_unlimited`     | Nothing limits how much temporary space a turn can use.                                    | `watch_disk_space`                                                                               |
+| `temporary_folder_unsupported`    | The server's temporary folder is on a filesystem that cannot hold an agent's pipes.        | `move_temporary_folder`: Restart the server with `TMPDIR` set to a folder on a Linux filesystem. |
+| `quota_unavailable`               | Nothing limits how much disk a turn can use.                                               | `watch_disk_space`: Keep enough free space.                                                      |
+| `egress_control_unavailable`      | Agents can reach any address without being recorded.                                       | `see_isolation_guide`                                                                            |
+| `stronger_policy`                 | This repository's policy asks for a protection this machine does not have.                 | `use_hosted`: Run this repository on a hosted server.                                            |
+| `protection_unverified`           | This repository's protected files could not be checked, so an isolated agent cannot start. | The refusal names the file.                                                                      |
+| `pre_trust`                       | The server was not told to trust this repository, so its code does not run.                | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`.                                       |
+| `identity_changed`                | The brain directory was replaced after the server started.                                 | `restart_with_trust`                                                                             |
+| `credentials_not_configured`      | No agent account is set up.                                                                | `configure_profile`: Set up an account in Settings.                                              |
+| `native_credentials`              | An agent can read its account's credentials.                                               | `see_isolation_guide`                                                                            |
+| `disabled_in_local_mode`          | Local mode does not run work without you.                                                  | —                                                                                                |
+| `turned_off`                      | Turned off in the server's settings.                                                       | —                                                                                                |
+| `estimated`                       | Spending is estimated from reported usage, so a limit can be passed.                       | —                                                                                                |
+| `mode_unsupported`                | This action is not available in local mode.                                                | —                                                                                                |
+| `probe_timeout`                   | The check did not finish in time.                                                          | `check_again`: Check again.                                                                      |
+| `probe_failed`                    | The check could not be completed.                                                          | `check_again`                                                                                    |
 
 A refused HTTP operation answers `503` with `error: "capability_unavailable"`,
 `capabilityId`, `reason`, `message` and, when there is one, `remedy`. Nothing has
@@ -290,11 +298,13 @@ whose code is `CAPABILITY_UNAVAILABLE`.
 Only a dated observation is evidence. Everything else above is the intended
 behaviour, still to be proven on that platform.
 
-| Date       | System                                                                                       | Brain filesystem | Namespaces                                      | Resource limits                                 | What was observed                                          |
-| ---------- | -------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
-| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1                                            | ext4             | User and process namespaces work unprivileged   | cgroup v2 with cpu, memory and pids controllers | Host features only                                         |
-| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.2, bubblewrap 0.13.1, in a rootless container without a network | ext4             | Present                                         | No delegated cgroup, no quota                   | The [local development test](#prove-a-platform), all cases |
-| 2026-12-30 | The same                                                                                     | ext4             | Absent: a `bwrap` that refuses, first on `PATH` | The same                                        | The same test's reduced case                               |
+| Date       | System                                                                                       | Brain filesystem                                                        | Namespaces                                      | Resource limits                                 | What was observed                                                                               |
+| ---------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1                                            | ext4                                                                    | User and process namespaces work unprivileged   | cgroup v2 with cpu, memory and pids controllers | Host features only                                                                              |
+| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.2, bubblewrap 0.13.1, in a rootless container without a network | ext4                                                                    | Present                                         | No delegated cgroup, no quota                   | The [local development test](#prove-a-platform), all cases                                      |
+| 2026-12-30 | The same                                                                                     | ext4                                                                    | Absent: a `bwrap` that refuses, first on `PATH` | The same                                        | The same test's reduced case                                                                    |
+| 2026-12-30 | WSL2, kernel 6.18.58.1, x86-64, Bun 1.4.2, bubblewrap 0.9.0                                  | ext4, the Linux home folder. `TMPDIR` there too                         | Work unprivileged                               | No delegated cgroup, no quota                   | The same test, all 7 cases of commit `95c412f1fe`, the reduced one included                     |
+| 2026-12-30 | The same                                                                                     | 9p, a folder under `/mnt/c` mounted with `metadata`. `TMPDIR` there too | Work, but no worker could start                 | The same                                        | **Failed**, 5 of 7 cases of the same commit. Both trusted cases failed before any model request |
 
 The test covers the built interface, Settings > System, file browsing, refusals
 before trust, a restart, and a chat turn by the real Claude Code CLI against a
@@ -302,14 +312,26 @@ model on loopback. Voice tasks and pi turns ran on the same ext4 through the
 server's own tests, without a browser. No run had a delegated cgroup, so task
 limits in local mode are unobserved.
 
-**WSL2 is unverified**, on its Linux filesystem and on Windows-mounted folders.
-Its columns above say what the design intends. Native Windows and WSL1 are not
-supported.
+**WSL2 on its Linux filesystem works** for what the test covers.
+
+**A Windows-mounted folder in WSL2 is partly supported.** What is known about
+the one mount above (9p with `metadata`), and what is not:
+
+| Brain and state  | `TMPDIR`         | Result                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows mount    | Windows mount    | Argument checks, the index, file browsing and refusals before trust passed. Agent work cannot start: this mount loses an open pipe once its name is removed. Commit `95c412f1fe` reported that as missing isolation and a cancelled turn. Later ones refuse the turn as `temporary_folder_unsupported`; that refusal is proven with a simulated fault on Linux and still needs its run on WSL2. |
+| Windows mount    | Linux filesystem | Unproven. A separate offline check passed the worker check and a turn reached the loopback model, which answered with a deliberate error. No complete turn, file change, search after it, handoff or restart was observed.                                                                                                                                                                      |
+| Linux filesystem | Windows mount    | The same failure as in the first row, from the same offline check.                                                                                                                                                                                                                                                                                                                              |
+
+Not observed on WSL2: voice tasks, pi turns, a delegated cgroup, quotas, other
+kernels, virtiofs mounts and mounts without `metadata`. Native Windows and WSL1
+are not supported.
 
 ### Prove a platform
 
-`TMPDIR` chooses the filesystem under test. The test keeps the brain, the state
-and the agent's files there:
+`TMPDIR` chooses the filesystem of the server's temporary folder and of the
+agent's own files. The test keeps the brain and the state there too, unless
+`BRAIN_LOCAL_PROOF_DIR` names another existing folder for those:
 
 ```sh
 mkdir -p /path/on/that/filesystem/proof
@@ -320,12 +342,31 @@ TMPDIR=/path/on/that/filesystem/proof BRAIN_REQUIRE_CHROME=1 \
 It needs Chrome or Chromium, `bwrap` and a Linux that allows user namespaces,
 and uses no account and no network. Record the commit, the command, the exit
 code and each `observed:` line, which holds the kernel, runtime, architecture,
-filesystem and the server's capability report.
+both filesystems and the server's capability report.
 
-For WSL2, run it once with `TMPDIR` in the Linux home folder and once with a
-folder under `/mnt/c`. A failure on `/mnt/c` is a finding about that feature: it
-must be refused there, not the whole server. Add one row per run to the table
-above.
+For WSL2, run it three times, each with new empty folders, and add one row per
+run to the table above:
+
+```sh
+linux="$(mktemp -d "$HOME/local-proof-XXXXXX")"
+windows="$(mktemp -d /mnt/c/path/you/own/local-proof-XXXXXX)"
+proof=packages/ui-react/tests/local-development-runtime.test.ts
+
+# 1. Everything on the Linux filesystem.
+TMPDIR="$linux" BRAIN_REQUIRE_CHROME=1 bun run test "$proof"
+# 2. The brain and the state on the Windows mount, the temporary folder on Linux.
+TMPDIR="$linux" BRAIN_LOCAL_PROOF_DIR="$windows" BRAIN_REQUIRE_CHROME=1 bun run test "$proof"
+# 3. Everything on the Windows mount.
+TMPDIR="$windows" BRAIN_REQUIRE_CHROME=1 bun run test "$proof"
+```
+
+Where the temporary folder cannot hold pipes, as expected in run 3, the two
+"trusted sample" cases fail and the command exits with 1. That failure stays
+visible on purpose. The case "a temporary folder that cannot hold worker pipes"
+must pass there: it shows that only agent work is refused. Its `observed:` line
+says `real` there, and `simulated` where the test had to imitate the fault. A
+`simulated` line is no evidence about a Windows mount. Any other failure is a
+finding about that feature, which must be refused alone, not the whole server.
 
 ### Why Linux came first
 
@@ -333,5 +374,5 @@ The maintainer ruled on 2026-11-02
 ([#3140](https://github.com/schlessera/brain-kit/issues/3140)) that a verified
 Linux delivery may land before WSL is verified. Waiting for every platform was
 rejected: it would hold back a working command without improving its proof. Only
-the order changed. WSL2 stays open work until it has its own rows, and no Linux
-result counts for it.
+the order changed. No Linux result counts for WSL2, and WSL2 stays open work
+while a row above says unproven.

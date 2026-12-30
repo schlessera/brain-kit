@@ -4,15 +4,21 @@
  * native manager. The model is a loopback stand-in; the agent is the real
  * Claude Code CLI, so the file runs only inside the offline isolation.
  *
- * TMPDIR chooses the filesystem under test. Each run prints the machine it
- * observed, which is what docs/local-development.md records as evidence.
+ * TMPDIR chooses the filesystem of the server's temporary folder, and of the
+ * brain and state too unless BRAIN_LOCAL_PROOF_DIR names another folder for
+ * those. Each run prints the machine it observed, both filesystems included,
+ * which is what docs/local-development.md records as evidence.
  */
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -47,6 +53,9 @@ const executablePath = chromePath("local-development-runtime.test.ts");
 const repo = resolve(import.meta.dir, "../../..");
 const NO_NAMESPACES = join(repo, "packages/ui-server/tests/fixtures/no-namespaces");
 const PRE_TRUST = "The server was not told to trust this repository, so its code does not run.";
+const FOLDER_REASON =
+  "The server's temporary folder is on a filesystem that cannot hold an agent's pipes.";
+const FOLDER_REMEDY = "Restart the server with TMPDIR set to a folder on a Linux filesystem.";
 const NO_SUMMARY = "No summary: This action is not available in local mode.";
 /** A second backend, so that a chat can be handed off; no test starts a turn on it. */
 const SECOND_BACKEND = {
@@ -57,7 +66,8 @@ const SECOND_BACKEND = {
 };
 const LOGIN = `sk-ant-oat01-${"o".repeat(95)}AA`;
 
-let scratch: string, browser: Browser, model: ReturnType<typeof Bun.serve>;
+/** The test's own files, and where its brains and state are: the same folder unless one was named. */
+let scratch: string, ground: string, browser: Browser, model: ReturnType<typeof Bun.serve>;
 const commands: ReturnType<typeof run>[] = [];
 /** The shell commands the model asks for next; it answers "Done." when there is none. */
 let script: string[] = [];
@@ -129,7 +139,7 @@ function start(args: string[], env?: Record<string, string>) {
 
 /** A brain that records, outside itself, that any of its code ran. */
 function hostileBrain(): { brain: string; ran: string; state: string } {
-  const root = mkdtempSync(join(scratch, "voyage-")),
+  const root = mkdtempSync(join(ground, "voyage-")),
     brain = join(root, "ithaca"),
     ran = join(root, "ran");
   const write = (path: string, text: string, mode = 0o644) => {
@@ -230,16 +240,33 @@ async function report(url: string) {
 }
 const entry = (from: any, id: string) => from.capabilities.find((each: any) => each.id === id);
 
+/** Whether an open pipe in the temporary folder survives the loss of its name, measured here. */
+function folderHoldsPipes(): boolean {
+  const path = join(scratch, "pipe");
+  if (Bun.spawnSync(["mkfifo", path]).exitCode !== 0) return false;
+  const fd = openSync(path, constants.O_RDWR);
+  try {
+    rmSync(path);
+    return fstatSync(fd).isFIFO();
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** What this run observed, for the platform table in docs/local-development.md. */
 function observed(profile: string, brain: string, from: any): void {
   const said = (...command: string[]) => Bun.spawnSync(command).stdout.toString().trim();
+  const filesystem = (path: string) => said("df", "--output=fstype", path).split("\n").at(-1);
   console.log(
     `observed: ${JSON.stringify({
       profile,
       kernel: release(),
       arch: process.arch,
       bun: `${Bun.version}+${Bun.revision.slice(0, 9)}`,
-      filesystem: said("df", "--output=fstype", brain).split("\n").at(-1),
+      filesystem: filesystem(brain),
+      temporaryFilesystem: filesystem(tmpdir()),
       bubblewrap: said("bwrap", "--version"),
       mode: from.mode,
       capabilities: Object.fromEntries(
@@ -258,6 +285,11 @@ beforeAll(async () => {
   // Built once here, so that each command below finds its own build up to date.
   await runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook);
   scratch = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-local-development-")));
+  ground = process.env.BRAIN_LOCAL_PROOF_DIR
+    ? realpathSync(
+        mkdtempSync(join(process.env.BRAIN_LOCAL_PROOF_DIR, "odysseus-local-development-")),
+      )
+    : scratch;
   mkdirSync(join(scratch, "claude"));
   mkdirSync(join(scratch, "pi"));
   writeFileSync(
@@ -308,13 +340,14 @@ afterAll(async () => {
   await browser?.close();
   model.stop(true);
   rmSync(scratch, { recursive: true, force: true });
+  rmSync(ground, { recursive: true, force: true });
 });
 
 describe("what it refuses to guess", () => {
   test("no repository, no state directory, or one that is not its own", async () => {
     const { brain, ran, state } = hostileBrain(),
-      own = mkdtempSync(join(scratch, "own-")),
-      alias = join(scratch, "alias");
+      own = mkdtempSync(join(ground, "own-")),
+      alias = join(ground, "alias");
     writeFileSync(join(own, "ledger.md"), "Penelope's ledger.\n");
     symlinkSync(brain, alias);
     const before = treeOf(brain);
@@ -363,7 +396,7 @@ describe("what it refuses to guess", () => {
 
 describe("the developer's own Git settings", () => {
   test("sign, hook or redirect nothing the sample is made with, and are left as they were", async () => {
-    const root = mkdtempSync(join(scratch, "git-")),
+    const root = mkdtempSync(join(ground, "git-")),
       home = join(root, "home"),
       config = join(home, ".gitconfig"),
       hooks = join(home, "hooks"),
@@ -451,7 +484,7 @@ describe("the developer's own Git settings", () => {
 
 describe("the sample's index", () => {
   test("an interrupted or failed first index is made again in full, and a finished one is not", async () => {
-    const root = mkdtempSync(join(scratch, "index-")),
+    const root = mkdtempSync(join(ground, "index-")),
       state = join(root, "state"),
       brain = join(state, "sample-brain"),
       index = join(brain, ".brain-index/brain.db"),
@@ -690,4 +723,55 @@ describe("the sample's index", () => {
     },
     600_000,
   );
+
+  test("a temporary folder that cannot hold worker pipes refuses agent work, and nothing else", async () => {
+    // Real where this folder cannot, as on a Windows mount. Elsewhere the server is given that one answer.
+    const real = !folderHoldsPipes(),
+      preload = join(scratch, "fifo-fault.cjs");
+    writeFileSync(
+      preload,
+      `require("node:fs").fstatSync = require(${JSON.stringify(
+        join(repo, "tests/helpers/unlinked-fifo-fault.cjs"),
+      )}).fstatWithoutUnlinkedFifos;\n`,
+    );
+    const state = join(mkdtempSync(join(ground, "voyage-")), "state");
+    const command = start(
+      ["--sample", "--state", state, "--trust"],
+      real ? {} : { BUN_OPTIONS: `--preload=${preload}` },
+    );
+    const url = await command.url(),
+      brain = join(state, "sample-brain");
+    const page = await open(url);
+    await openFile(page, "me", "identity.md", "None of the crew survived Thrinacia.");
+    await page
+      .getByRole("textbox", { name: "Ask your brain anything..." })
+      .fill("Record who mends the sails");
+    await page.keyboard.press("Enter");
+    await page
+      .getByRole("main")
+      .getByText(FOLDER_REASON)
+      .first()
+      .waitFor()
+      .catch(async () =>
+        expect.unreachable(`FOLDER_REFUSAL_SAYS_WHY: ${await page.locator("main").innerText()}`),
+      );
+    expect(asked, "FOLDER_REFUSAL_ASKS_NO_MODEL").toEqual([]);
+    const search = await fetch(new URL("/api/brain/search?q=raft", url));
+    expect(await search.text(), "SEARCH_STAYS").toContain("projects/active");
+
+    const from = await report(url);
+    for (const id of ["agent_turns", "voice_tasks", "worker_isolation"])
+      expect(entry(from, id), id).toMatchObject({
+        availability: "unavailable",
+        reason: "temporary_folder_unsupported",
+      });
+    expect(entry(from, "repository_code")).toMatchObject({ availability: "available" });
+    const system = await openSystem(page);
+    await system.getByText(FOLDER_REASON).first().waitFor();
+    await system.getByText(FOLDER_REMEDY).first().waitFor();
+    observed(`temporary folder without worker pipes, ${real ? "real" : "simulated"}`, brain, from);
+    command.child.kill("SIGTERM");
+    expect(await command.exit(), command.output()).toBe(0);
+    await page.close();
+  }, 400_000);
 });
