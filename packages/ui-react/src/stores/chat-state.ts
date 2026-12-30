@@ -506,7 +506,8 @@ export interface GoogleReadGrantsView {
 export interface MessageClaim {
   requestId: string;
   text: string;
-  sentAt: number;
+  /** What the chat had drawn when it was sent. Absent when the page did not know. */
+  below?: readonly ChatMessage[];
   /** The turn the receipt names. */
   turnId?: string;
   /** The receipt is the turn's error. */
@@ -1065,7 +1066,7 @@ export interface ChatState {
     key: ChatKey,
     keepRunning?: boolean,
     turnId?: string,
-    sent?: readonly { text: string; sentAt: number }[],
+    sent?: readonly { text: string; below?: readonly ChatMessage[] }[],
   ) => void;
 
   // Session lifecycle

@@ -6,6 +6,8 @@ import type {
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { StartedFollowUp } from "../stores/follow-up-state.js";
 import type { BrainUiServices } from "../root.js";
+import { sentBelow } from "../lib/send-order.js";
+import type { ChatMessage } from "../stores/chat-state.js";
 import type { DraftClient } from "../lib/draft-client.js";
 import { createFollowUpEdits } from "./follow-up-edits.js";
 import type { ReconnectHealing } from "./reconnect.js";
@@ -33,7 +35,7 @@ export function createFollowUpPlacement(
    * A session this client holds no buffer for heals from history when opened;
    * a message already drawn (by a history replay) is not drawn again.
    */
-  function place(started: StartedFollowUp, failed = false): void {
+  function place(started: StartedFollowUp, below?: readonly ChatMessage[], failed = false): void {
     const chat = root.stores.chat.getState();
     const buffer = chat.buffers[started.sessionId];
     if (!buffer) return;
@@ -47,11 +49,11 @@ export function createFollowUpPlacement(
     // Or by one that could not tell whose it was.
     if (
       started.requestId &&
-      started.queuedAt !== undefined &&
+      started.mine &&
       chat.claimUserMessage(started.sessionId, {
         requestId: started.requestId,
         text: started.text,
-        sentAt: started.queuedAt,
+        below,
         turnId: started.turnId,
         failed,
         shown: started.attachments?.length ? { attachments: started.attachments } : {},
@@ -131,9 +133,11 @@ export function createFollowUpPlacement(
     // Requests the host holds were accepted, a held send among them (#951).
     deps.drafts().queued(msg);
     adoptQueued(msg);
+    const asked = msg.started?.requestId;
+    const below = asked ? sentBelow(root.stores, asked) : undefined;
     const started = root.stores.followUp.getState().applyReport(msg);
     edits.reported(msg.sessionId);
-    if (started) place(started);
+    if (started) place(started, below);
     // The queue emptied with no turn running, as when its last entry is
     // dropped: a history refresh deferred until now has no turn end to wait for.
     else if (

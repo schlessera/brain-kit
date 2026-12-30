@@ -24,6 +24,7 @@ import {
   type DraftSend,
   type DraftStoreState,
 } from "../stores/draft-state.js";
+import { followSends, sentBelow } from "./send-order.js";
 import { detectClientEnvironment } from "./client-environment.js";
 import { restorationOf, type MessageAttachment, type MessageClaim } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
@@ -151,7 +152,7 @@ const gates = new WeakMap<object, DraftGate>();
 export const draftGate = (root: BrainUiServices): DraftGate => gates.get(root.stores)!;
 
 /** What a receipt says of the turn it is for. */
-type ReceiptTurn = Pick<MessageClaim, "turnId" | "failed">;
+type ReceiptTurn = Pick<MessageClaim, "turnId" | "failed" | "below">;
 
 export function createDraftClient(root: BrainUiServices, options: DraftClientOptions) {
   const drafts = root.stores.drafts;
@@ -1457,9 +1458,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   /**
    * A send's rows in its transcript, as the composer drew them when it was sent.
-   * A replay since can have brought the message already: that row is taken then.
+   * A replay since can have brought the message already: with its receipt, `turn`,
+   * that row is taken then.
    */
-  function restoreRows(send: DraftSend, key: string | null, turn: ReceiptTurn = {}) {
+  function restoreRows(send: DraftSend, key: string | null, turn?: ReceiptTurn) {
     const c = chat.getState();
     const buffer = key === null ? c.draft : c.buffers[key];
     if (buffer?.messages.some((m) => m.role === "user" && m.requestId === send.requestId)) return;
@@ -1475,18 +1477,18 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       })),
       ...framed,
     ];
-    const { requestId, text, sentAt } = send;
+    const { requestId, text } = send;
     const thinking =
       send.message.thinkingLevel !== undefined
         ? { thinkingLevel: send.message.thinkingLevel }
         : undefined;
     const files = send.attachmentFiles?.map((f) => f.file);
     if (
+      turn &&
       c.claimUserMessage(key, {
         ...turn,
         requestId,
         text,
-        sentAt,
         later: sentAfter(send),
         shown: {
           ...thinking,
@@ -1626,6 +1628,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
   }
 
+  const unfollowSends = followSends(root.stores);
   // Silence from the host about a send: the socket closed.
   const unsubscribeConnection = root.stores.connection.subscribe((state, prev) => {
     if (prev.wsStatus === "connected" && state.wsStatus !== "connected") {
@@ -1855,6 +1858,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       const send = drafts.getState().sends[requestId];
       if (!send) return false;
       if (state === "accepted") {
+        const below = sentBelow(root.stores, requestId);
         // What the host holds for that draft changed: a read begun before this is stale.
         bumpHost(send.draftId);
         drafts.getState().accepted(requestId, sessionId);
@@ -1862,7 +1866,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         // Consuming a saved draft frees a place on the host.
         if (send.draftRef) retryFull();
         // Accepted after all: its rows come back before the turn's frames do.
-        if (send.state === "unconfirmed") restoreRows(send, sessionId ?? send.sessionId, turn);
+        if (send.state === "unconfirmed")
+          restoreRows(send, sessionId ?? send.sessionId, { ...turn, below });
       } else {
         drafts.getState().refused(requestId, reason);
         // Its bubble says it was not sent: the transcript does not say it twice.
@@ -2097,6 +2102,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (refreshRetry) clearTimeout(refreshRetry.timer);
       orphanRetries.clear();
       unsubscribeDrafts();
+      unfollowSends();
       unsubscribeFrames();
       unsubscribeConnection();
       unsubscribeView();

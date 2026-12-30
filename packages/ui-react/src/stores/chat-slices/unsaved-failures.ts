@@ -118,7 +118,8 @@ interface Newest {
 /** A message of this page that the host has given no receipt for yet. */
 interface Unreceipted {
   text: string;
-  sentAt: number;
+  /** What the chat had drawn when it was sent, if that is known. */
+  below?: readonly ChatMessage[];
 }
 
 /** The host's running turn, when one runs, and this page's messages without a receipt. */
@@ -234,7 +235,7 @@ function certain(drawn: Turn[], saved: Turn[]): [number, number][] {
  * have the most evidence. A prompt that is only on this page has no pair, and
  * says nothing about the host. Equal evidence goes to the earlier prompt.
  */
-function pairTurns(drawn: Turn[], saved: Turn[], running?: Running): Map<number, Turn> {
+export function pairTurns(drawn: Turn[], saved: Turn[], running?: Running): Map<number, Turn> {
   const pairs = new Map<number, Turn>();
   // What an earlier replay brought and this one repeats needs no comparing.
   const repeats = (one: Turn, other: Turn | undefined) =>
@@ -340,14 +341,15 @@ export function withoutUnsaved(
     if (reached === 0) {
       // No prompt before it is in both. It goes above the next one that is, or
       // above one this page sent later and draws apart from the transcript.
-      const next = [...pairs].find(([at]) => at > i)?.[1] ?? sentLater(rows[i]!.timestamp);
+      const next = [...pairs].find(([at]) => at > i)?.[1] ?? sentLater(rows[i]!);
       return next ? next.at : history.length;
     }
     const next = history.findIndex((row, at) => at >= reached && row.role === "user");
     return next < 0 ? history.length : next;
   };
-  const sentLater = (time: number) => {
-    const later = sentTurns({ sent: running?.sent?.filter(({ sentAt }) => sentAt >= time) });
+  const sentLater = ({ id }: ChatMessage) => {
+    const above = (row: ChatMessage) => row.id === id;
+    const later = sentTurns({ sent: running?.sent?.filter(({ below }) => below?.some(above)) });
     return later.length
       ? saved.find((turn) => later.some((one) => samePrompt(turn, one)))
       : undefined;

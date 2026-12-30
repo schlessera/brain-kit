@@ -1,23 +1,47 @@
 import type { ChatMessage, MessageClaim } from "../chat-state.js";
-import { samePrompt, type Turn, turnsIn } from "./unsaved-failures.js";
+import { pairTurns, samePrompt, type Turn, turnsIn } from "./unsaved-failures.js";
+
+/**
+ * Where the first of the `turns` is that can be a message sent below the rows
+ * `below`. Undefined when none of the host's rows then is known now.
+ */
+function earlier(turns: Turn[], below: readonly ChatMessage[]): number | undefined {
+  const before = turnsIn([...below]);
+  const answered = before.filter(({ text }) => text);
+  const pairs = new Set(pairTurns(answered, turns).values());
+  // A row can keep its id at another turn in the same words, so both have to be above.
+  const [had, has] = [below, turns.map(({ prompt }) => prompt)].map(
+    (rows) => new Set(rows.map(({ id }) => id)),
+  );
+  let start = turns.findLastIndex((turn) => pairs.has(turn) || had!.has(turn.prompt.id)) + 1;
+  // Any other without an answer says no more than its words: it is the first that has them.
+  const last = before.findLastIndex(({ text, prompt }) => text || has!.has(prompt.id));
+  for (const turn of before.slice(last + 1)) {
+    const at = turns.findIndex((other, n) => n >= start && samePrompt(other, turn));
+    if (at >= 0) start = at + 1;
+  }
+  if (!start && below.some((row) => row.fromHistory)) return undefined;
+  return turns[start]?.at ?? Infinity;
+}
 
 /** The host's turn that is this page's message, whose receipt came only after a replay, if one is. */
 function claimed(rows: ChatMessage[], claim: MessageClaim): Turn | undefined {
   const [own] = turnsIn([{ role: "user", content: claim.text } as ChatMessage]);
   const turns = turnsIn(rows);
-  let found = turns.filter(
-    (turn) =>
-      turn.prompt.fromHistory &&
-      !turn.prompt.requestId &&
-      // Both are this page's clock. A row drawn before the message was sent is another one's.
-      turn.prompt.timestamp > claim.sentAt &&
-      samePrompt(turn, own!),
+  const free = turns.filter(
+    (turn) => turn.prompt.fromHistory && !turn.prompt.requestId && samePrompt(turn, own!),
   );
-  const named = claim.turnId ? found.find(({ turn }) => turn === claim.turnId) : undefined;
+  const named = claim.turnId ? free.find(({ turn }) => turn === claim.turnId) : undefined;
   if (named) return named;
+  const start = claim.below && earlier(turns, claim.below);
   // Its turn is the newest, so nothing of another turn comes after it.
   const other = turns.findLast(({ turn }) => turn && turn !== claim.turnId);
-  if (other) found = found.filter(({ at }) => at > other.at);
+  const found = free.filter(
+    (one) =>
+      (!other || one.at > other.at) &&
+      // Without an order, one that has an answer can just as well be an older one.
+      (start === undefined ? one === turns.at(-1) && !one.rows.length : one.at >= start),
+  );
   return found.at(-1 - (claim.later ?? 0)) ?? found[0];
 }
 

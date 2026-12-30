@@ -4,6 +4,7 @@ import {
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
+import { sentBelow } from "../../lib/send-order.js";
 import { ownImageCount } from "../../lib/photo-set.js";
 import { unfoldPrompts } from "../../stores/chat-slices/folded-prompts.js";
 import { beforeReplay } from "../../stores/chat-slices/unsaved-failures.js";
@@ -466,7 +467,7 @@ const unreceipted = (context: DispatchContext) =>
         send.sessionId === context.key &&
         (send.state === "pending" || send.state === "unconfirmed"),
     )
-    .map(({ text, sentAt }) => ({ text, sentAt }));
+    .map(({ text, requestId }) => ({ text, below: sentBelow(context.stores, requestId) }));
 
 export const chatFrameHandlers = {
   google_calendar_answered: (msg, context) => {

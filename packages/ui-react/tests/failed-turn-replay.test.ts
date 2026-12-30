@@ -13,6 +13,7 @@ import {
   type SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { sentBelow } from "../src/lib/send-order.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import type { MessageAttachment } from "../src/stores/chat-state.js";
 import type { DraftSend } from "../src/stores/draft-state.js";
@@ -57,12 +58,14 @@ const roots: BrainUiRoot[] = [];
 let older = false;
 let paging = false;
 let digests: PageDigests;
+/** How far the page clock goes between two reads. No order of rows may depend on it. */
+let step = 0;
 let clock: ReturnType<typeof spyOn<DateConstructor, "now">>;
 beforeEach(() => {
   paging = false;
-  // What was sent before a replay is older than what the replay brings.
   let time = Date.parse("2026-07-12T08:00:00Z");
-  clock = spyOn(Date, "now").mockImplementation(() => ++time);
+  step = 0;
+  clock = spyOn(Date, "now").mockImplementation(() => (time += step));
   digests = followDigests();
 });
 afterEach(async () => {
@@ -583,7 +586,7 @@ async function sending(incremental: boolean, log = LOG) {
   const page = await sailing(incremental, log);
   const chat = page.root.stores.chat.getState;
   const drafts = page.root.stores.drafts.getState;
-  const begin = (text: string, requestId: string, sessionId = VOYAGE, more = {}) =>
+  const begin = (text: string, requestId: string, sessionId: string | null = VOYAGE, more = {}) =>
     drafts().beginSend(
       {
         requestId,
@@ -591,7 +594,13 @@ async function sending(incremental: boolean, log = LOG) {
         sessionId,
         text,
         attachments: [],
-        message: { type: "chat_message", text, sessionId, requestId, ...more },
+        message: {
+          type: "chat_message",
+          text,
+          ...(sessionId === null ? {} : { sessionId }),
+          requestId,
+          ...more,
+        },
       },
       text,
     );
@@ -897,14 +906,23 @@ describe("a failed message that the host keeps as one with the next (Claude)", (
       await page.replays([...LOG, ...fold([ASK, TIDE], "tide"), ...again], all);
     });
 
-    test("stays one when the host never had the failed one, and another client sent it", async () => {
-      const page = await sending(false);
-      page.turn(ASK, "first", { partial: "The oars" });
-      await page.replays(
-        [...LOG, ...fold([ASK, TIDE], "theirs")],
-        [...shown(LOG), ...failed("The oars"), said(compound), said("It turns.")],
-      );
-    });
+    // Nothing here tells another client's one long message from its shorter one that the
+    // host joined to the failed one. So both stay whole, also when the words are then twice.
+    for (const partial of ["", "The oars"])
+      for (const turnId of ["theirs", undefined])
+        for (const answer of ["It turns.", ""])
+          test(`stays whole below the failed one that this page never read from the host (${partial || "no partial answer"}, ${turnId ?? "no name"}, ${answer || "no answer yet"})`, async () => {
+            const page = await sending(false);
+            page.turn(ASK, "first", { partial });
+            const theirRow = row("user", compound);
+            const rows = [...LOG, theirRow, ...(answer ? [row("assistant", answer, turnId)] : [])];
+            const all = [...shown(LOG), ...failed(partial), ...shown(rows.slice(LOG.length))];
+            await page.replays(rows, all, 2);
+            await page.replays([...rows, ...LATER], [...all, ...shown(LATER)]);
+            const { messages } = page.chat().buffers[VOYAGE]!;
+            expect(messages.filter(({ content }) => content === compound)).toHaveLength(1);
+            expect(page.requests()).toEqual(["first"]);
+          });
 
     for (const between of [[], LONG])
       test(`stays one beside the failed one the host still has${between.length ? ", in another chunk" : ""}`, async () => {
@@ -995,189 +1013,450 @@ describe("the running turn's own message, in words that were sent before", () =>
     });
 });
 
-describe("a message whose receipt comes after the history that has it", () => {
-  const unnamed = row("user", ASK);
-  /** Sent, its receipt lost with the socket, and read back from the host's history. */
-  async function late(rows: SessionHistoryMessage[], status: object = idle, incremental = false) {
-    const page = await sending(incremental);
-    page.begin(ASK, "lost", VOYAGE, { thinkingLevel: "high" });
-    const next = await page.reconnect();
-    expect(page.drafts().sends.lost?.state).toBe("unconfirmed");
-    respond(next, rows, status);
-    return { ...page, next };
-  }
-
-  for (const incremental of [true, false])
-    for (const partial of ["", "The oars"])
-      for (const status of [idle, thinking("mine")]) {
-        const how = `${partial || "no answer"}, ${status === idle ? "ended" : "runs"}, ${incremental ? "only what is missing" : "whole"}`;
-        const rows = [...LOG, unnamed, ...(partial ? [row("assistant", partial)] : [])];
-
-        test(`is drawn once when that is its turn's error (${how})`, async () => {
-          const page = await late(rows, status, incremental);
-          page.next.deliver(page.error("mine", "lost"));
-          expect(page.drawn()).toEqual([...shown(LOG), ...failed(partial)]);
-          expect(page.requests()).toEqual(["lost"]);
-          await page.replays(rows, [...shown(LOG), ...failed(partial)]);
-          expect(page.next.sent.join(), "nothing is sent again").not.toContain("Scylla");
-        });
-
-        test(`is drawn once when that is its turn's start (${how})`, async () => {
-          const page = await late(rows, status, incremental);
-          page.starts("mine", "lost");
-          page.says("mine", " bite.");
-          page.next.deliver({
-            type: "result",
-            sessionId: VOYAGE,
-            turnId: "mine",
-            outcome: "success",
-          });
-          const all = [...shown(LOG), said(ASK), said(`${partial} bite.`)];
-          expect(page.drawn()).toEqual(all);
-          await page.replays([...LOG, unnamed, row("assistant", `${partial} bite.`, "mine")], all);
-        });
-      }
-
-  test("shows the failure on the answer its history names", async () => {
-    const rows = [...LOG, unnamed, row("assistant", "The oars", "mine")];
-    const page = await late(rows);
-    page.next.deliver(page.error("mine", "lost"));
-    await page.replays(rows, [...shown(LOG), ...failed("The oars")]);
-  });
-
-  test("is drawn once above a follow-up its turn took", async () => {
-    const rows = [...LOG, unnamed, row("assistant", "The oars"), row("user", "Row!")];
-    const page = await late(rows, thinking("mine"));
-    page.next.deliver(page.error("mine", "lost"));
-    const all = [...shown(LOG), ...failed("The oars"), said("Row!")];
-    expect(page.drawn().filter(([text]) => text)).toEqual(all);
-    await page.replays(rows, all);
-  });
-
-  for (const answer of ["error", "start"])
-    for (const after of [[], theirs("Not yet.")])
-      test(`is the one of the turn that its ${answer} names${after.length ? ", also above another one's" : ""}`, async () => {
-        const page = await late([...LOG, unnamed, row("assistant", "The oars", "mine"), ...after]);
-        if (answer === "error") page.next.deliver(page.error("mine", "lost"));
-        else page.starts("mine", "lost");
-        expect(page.drawn()).toEqual([
-          ...shown(LOG),
-          said(ASK),
-          ["The oars", answer === "error" ? "No crew" : undefined],
-          ...shown(after),
-        ]);
-        const { messages } = page.chat().buffers[VOYAGE]!;
-        expect(messages.find(({ requestId }) => requestId)?.thinkingLevel).toBe("high");
-        if (answer === "start") expect(messages.some((m) => m.isStreaming)).toBe(false);
-      });
-
-  test("is the newest of several that can be it", async () => {
-    const other = [unnamed, row("assistant", "She is near.")];
-    const page = await sending(false);
-    page.begin(ASK, "lost");
-    // These went out later, but none of them can be this message's own row.
-    page.begin("Row!", "words");
-    page.begin(ASK, "chat", "odysseus-harbour");
-    page.begin(ASK, "over");
-    page.drafts().refused("over");
-    respond(await page.reconnect(), [...LOG, ...other, unnamed]);
-    Socket.last.deliver(page.error("mine", "lost"));
-    expect(page.drawn()).toEqual([...shown([...LOG, ...other]), ...failed()]);
-  });
-
-  test("goes on below the follow-up that its turn took", async () => {
-    const rows = [...LOG, unnamed, row("assistant", "The oars"), row("user", "Row!")];
-    const page = await late(rows, thinking("mine"));
-    page.starts("mine", "lost");
-    page.says("mine", "Aye.");
-    expect(page.drawn()).toEqual([...shown(rows), said("Aye.")]);
-    expect(page.requests()).toEqual(["lost"]);
-  });
-
-  test("does not take a row that this page drew itself", async () => {
-    const page = await late(LOG);
-    page.chat().addUserMessage(VOYAGE, ASK);
-    page.next.deliver(page.error("mine", "lost"));
-    expect(page.drawn()).toEqual([...shown(LOG), said(ASK), ...failed()]);
-  });
-
-  test("is a second one when the history has only an earlier one, or another client's", async () => {
-    for (const [log, held] of [
-      [
-        [...LOG, ...theirs()],
-        [...LOG, ...theirs()],
-      ],
-      [LOG, [...LOG, ...theirs()]],
-      [[...LOG, unnamed, row("assistant", "She is near.")], undefined],
-    ] as const) {
-      const page = await sending(false, [...log]);
-      page.send(ASK, "lost");
-      const rows = [...(held ?? log)];
-      respond(await page.reconnect(), rows);
-      Socket.last.deliver(page.error("mine", "lost"));
-      await page.replays(rows, [...shown(rows), ...failed()]);
+for (const [clockName, by] of [
+  ["stands still", 0],
+  ["goes back", -1],
+  ["goes on", 1],
+] as const)
+  describe(`a message whose receipt comes after the history that has it (the clock ${clockName})`, () => {
+    beforeEach(() => void (step = by));
+    const unnamed = row("user", ASK);
+    /** Sent, its receipt lost with the socket, and read back from the host's history. */
+    async function late(rows: SessionHistoryMessage[], status: object = idle, incremental = false) {
+      const page = await sending(incremental);
+      page.begin(ASK, "lost", VOYAGE, { thinkingLevel: "high" });
+      const next = await page.reconnect();
+      expect(page.drafts().sends.lost?.state).toBe("unconfirmed");
+      respond(next, rows, status);
+      return { ...page, next };
     }
-  });
 
-  test("each of two in the same words takes its own", async () => {
-    const page = await sending(false);
-    page.send(ASK, "one");
-    page.send(ASK, "two");
-    const rows = [...LOG, unnamed, row("assistant", "Aye."), unnamed];
-    respond(await page.reconnect(), rows);
-    Socket.last.deliver(page.error("first", "one"));
-    expect(page.requests()).toEqual(["one"]);
-    expect(page.drawn()).toEqual([...shown(LOG), said(ASK), ["Aye.", "No crew"], said(ASK)]);
-    Socket.last.deliver(page.error("second", "two"));
-    expect(page.requests()).toEqual(["one", "two"]);
-    await page.replays(rows, [...shown(LOG), said(ASK), ["Aye.", "No crew"], ...failed()]);
-  });
+    for (const incremental of [true, false])
+      for (const partial of ["", "The oars"])
+        for (const status of [idle, thinking("mine")]) {
+          const how = `${partial || "no answer"}, ${status === idle ? "ended" : "runs"}, ${incremental ? "only what is missing" : "whole"}`;
+          const rows = [...LOG, unnamed, ...(partial ? [row("assistant", partial)] : [])];
 
-  test("the second of two in the same words is added when the history has one", async () => {
-    const page = await sending(false);
-    page.begin(ASK, "one");
-    page.begin(ASK, "two");
-    respond(await page.reconnect(), [...LOG, unnamed], thinking("first"));
-    page.starts("first", "one");
-    page.starts("second", "two");
-    expect(page.requests()).toEqual(["one", "two"]);
-  });
+          test(`is drawn once when that is its turn's error (${how})`, async () => {
+            const page = await late(rows, status, incremental);
+            page.next.deliver(page.error("mine", "lost"));
+            expect(page.drawn()).toEqual([...shown(LOG), ...failed(partial)]);
+            expect(page.requests()).toEqual(["lost"]);
+            await page.replays(rows, [...shown(LOG), ...failed(partial)]);
+            expect(page.next.sent.join(), "nothing is sent again").not.toContain("Scylla");
+          });
 
-  for (const partial of ["", "The oars"])
-    test(`a queued one that started meanwhile is drawn once, with its picture (${partial || "no answer"})`, async () => {
-      const page = await sending(false);
-      page.turn("Row!", "row", { answer: "Aye." });
-      const attachments = [{ previewUrl: "data:image/png;base64,1", mediaType: "image/png" }];
-      page.root.stores.followUp.getState().addLocal(VOYAGE, {
-        requestId: "queued",
-        text: ASK,
-        source: "typed",
-        attachments,
-        queuedAt: Date.now(),
-      });
-      const rows = [
-        ...LOG,
-        row("user", "Row!"),
-        row("assistant", "Aye.", "row"),
-        { ...unnamed, attachmentCount: 1 },
-        ...(partial ? [row("assistant", partial, "mine")] : []),
-      ];
-      // The same connection: a read of the history overtakes the report that the turn started.
-      respond(Socket.last, rows, partial ? idle : thinking("mine"));
-      Socket.last.deliver(page.error("mine", "queued"));
-      const all = [...shown(rows.slice(0, LOG.length + 2)), ...failed(partial)];
-      expect(page.drawn()).toEqual(all);
-      const own = page.chat().buffers[VOYAGE]!.messages.find((m) => m.requestId === "queued");
-      expect(own?.attachments).toEqual(attachments);
+          test(`is drawn once when that is its turn's start (${how})`, async () => {
+            const page = await late(rows, status, incremental);
+            page.starts("mine", "lost");
+            page.says("mine", " bite.");
+            page.next.deliver({
+              type: "result",
+              sessionId: VOYAGE,
+              turnId: "mine",
+              outcome: "success",
+            });
+            const all = [...shown(LOG), said(ASK), said(`${partial} bite.`)];
+            expect(page.drawn()).toEqual(all);
+            await page.replays(
+              [...LOG, unnamed, row("assistant", `${partial} bite.`, "mine")],
+              all,
+            );
+          });
+        }
+
+    test("shows the failure on the answer its history names", async () => {
+      const rows = [...LOG, unnamed, row("assistant", "The oars", "mine")];
+      const page = await late(rows);
+      page.next.deliver(page.error("mine", "lost"));
+      await page.replays(rows, [...shown(LOG), ...failed("The oars")]);
+    });
+
+    test("is drawn once above a follow-up its turn took", async () => {
+      const rows = [...LOG, unnamed, row("assistant", "The oars"), row("user", "Row!")];
+      const page = await late(rows, thinking("mine"));
+      page.next.deliver(page.error("mine", "lost"));
+      const all = [...shown(LOG), ...failed("The oars"), said("Row!")];
+      expect(page.drawn().filter(([text]) => text)).toEqual(all);
       await page.replays(rows, all);
     });
 
-  test("sent again on purpose is a message of its own", async () => {
-    const page = await late([...LOG, unnamed]);
-    expect(page.root.connection.drafts.resend("lost")).toBe(true);
-    expect(page.drawn()).toEqual([...shown(LOG), said(ASK), said(ASK), said("")]);
+    for (const answer of ["error", "start"])
+      for (const after of [[], theirs("Not yet.")])
+        test(`is the one of the turn that its ${answer} names${after.length ? ", also above another one's" : ""}`, async () => {
+          const page = await late([
+            ...LOG,
+            unnamed,
+            row("assistant", "The oars", "mine"),
+            ...after,
+          ]);
+          if (answer === "error") page.next.deliver(page.error("mine", "lost"));
+          else page.starts("mine", "lost");
+          expect(page.drawn()).toEqual([
+            ...shown(LOG),
+            said(ASK),
+            ["The oars", answer === "error" ? "No crew" : undefined],
+            ...shown(after),
+          ]);
+          const { messages } = page.chat().buffers[VOYAGE]!;
+          expect(messages.find(({ requestId }) => requestId)?.thinkingLevel).toBe("high");
+          if (answer === "start") expect(messages.some((m) => m.isStreaming)).toBe(false);
+        });
+
+    test("is the newest of several that can be it", async () => {
+      const other = [unnamed, row("assistant", "She is near.")];
+      const page = await sending(false);
+      page.begin(ASK, "lost");
+      // These went out later, but none of them can be this message's own row.
+      page.begin("Row!", "words");
+      page.begin(ASK, "chat", "odysseus-harbour");
+      page.begin(ASK, "over");
+      page.drafts().refused("over");
+      respond(await page.reconnect(), [...LOG, ...other, unnamed]);
+      Socket.last.deliver(page.error("mine", "lost"));
+      expect(page.drawn()).toEqual([...shown([...LOG, ...other]), ...failed()]);
+    });
+
+    test("goes on below the follow-up that its turn took", async () => {
+      const rows = [...LOG, unnamed, row("assistant", "The oars"), row("user", "Row!")];
+      const page = await late(rows, thinking("mine"));
+      page.starts("mine", "lost");
+      page.says("mine", "Aye.");
+      expect(page.drawn()).toEqual([...shown(rows), said("Aye.")]);
+      expect(page.requests()).toEqual(["lost"]);
+    });
+
+    test("does not take a row that this page drew itself", async () => {
+      const page = await late(LOG);
+      page.chat().addUserMessage(VOYAGE, ASK);
+      page.next.deliver(page.error("mine", "lost"));
+      expect(page.drawn()).toEqual([...shown(LOG), said(ASK), ...failed()]);
+    });
+
+    test("is a second one when the history has only an earlier one, or another client's", async () => {
+      for (const [log, held] of [
+        [
+          [...LOG, ...theirs()],
+          [...LOG, ...theirs()],
+        ],
+        [LOG, [...LOG, ...theirs()]],
+        [[...LOG, unnamed, row("assistant", "She is near.")], undefined],
+      ] as const) {
+        const page = await sending(false, [...log]);
+        page.send(ASK, "lost");
+        const rows = [...(held ?? log)];
+        respond(await page.reconnect(), rows);
+        Socket.last.deliver(page.error("mine", "lost"));
+        await page.replays(rows, [...shown(rows), ...failed()]);
+      }
+    });
+
+    test("each of two in the same words takes its own", async () => {
+      const page = await sending(false);
+      page.send(ASK, "one");
+      page.send(ASK, "two");
+      const rows = [...LOG, unnamed, row("assistant", "Aye."), unnamed];
+      respond(await page.reconnect(), rows);
+      Socket.last.deliver(page.error("first", "one"));
+      expect(page.requests()).toEqual(["one"]);
+      expect(page.drawn()).toEqual([...shown(LOG), said(ASK), ["Aye.", "No crew"], said(ASK)]);
+      Socket.last.deliver(page.error("second", "two"));
+      expect(page.requests()).toEqual(["one", "two"]);
+      await page.replays(rows, [...shown(LOG), said(ASK), ["Aye.", "No crew"], ...failed()]);
+    });
+
+    test("the second of two in the same words is added when the history has one", async () => {
+      const page = await sending(false);
+      page.begin(ASK, "one");
+      page.begin(ASK, "two");
+      respond(await page.reconnect(), [...LOG, unnamed], thinking("first"));
+      page.starts("first", "one");
+      page.starts("second", "two");
+      expect(page.requests()).toEqual(["one", "two"]);
+    });
+
+    for (const partial of ["", "The oars"])
+      test(`a queued one that started meanwhile is drawn once, with its picture (${partial || "no answer"})`, async () => {
+        const page = await sending(false);
+        page.turn("Row!", "row", { answer: "Aye." });
+        const attachments = [{ previewUrl: "data:image/png;base64,1", mediaType: "image/png" }];
+        page.root.stores.followUp.getState().addLocal(VOYAGE, {
+          requestId: "queued",
+          text: ASK,
+          source: "typed",
+          attachments,
+          queuedAt: Date.now(),
+        });
+        const rows = [
+          ...LOG,
+          row("user", "Row!"),
+          row("assistant", "Aye.", "row"),
+          { ...unnamed, attachmentCount: 1 },
+          ...(partial ? [row("assistant", partial, "mine")] : []),
+        ];
+        // The same connection: a read of the history overtakes the report that the turn started.
+        respond(Socket.last, rows, partial ? idle : thinking("mine"));
+        Socket.last.deliver(page.error("mine", "queued"));
+        const all = [...shown(rows.slice(0, LOG.length + 2)), ...failed(partial)];
+        expect(page.drawn()).toEqual(all);
+        const own = page.chat().buffers[VOYAGE]!.messages.find((m) => m.requestId === "queued");
+        expect(own?.attachments).toEqual(attachments);
+        await page.replays(rows, all);
+      });
+
+    test("sent again on purpose is a message of its own", async () => {
+      const page = await late([...LOG, unnamed]);
+      expect(page.root.connection.drafts.resend("lost")).toBe(true);
+      expect(page.drawn()).toEqual([...shown(LOG), said(ASK), said(ASK), said("")]);
+    });
+
+    const aye = row("assistant", "Aye.");
+    for (const incremental of [true, false])
+      for (const stored of [[], [unnamed], [unnamed, row("assistant", "The oars")]])
+        for (const partial of ["error", "start"])
+          test(`is told from an older one that the replay draws anew, by its ${partial} (${stored.length} rows stored, ${incremental ? "only what is missing" : "whole"})`, async () => {
+            const page = await sending(incremental);
+            page.turn(ASK, "older", { answer: "Aye." });
+            page.begin(ASK, "lost");
+            // The page never saw the turn above it, so the older one is at another place now.
+            const above = [row("user", "And the tide?"), row("assistant", "It turns.")];
+            const rows = [...LOG, ...above, unnamed, aye, ...stored];
+            respond(await page.reconnect(), rows);
+            const old = shown([...LOG, ...above, unnamed, aye]);
+            if (partial === "start") {
+              page.starts("mine", "lost");
+              const all = page.drawn();
+              expect(all.slice(0, old.length)).toEqual(old);
+              expect(all.slice(old.length).filter(([text]) => text === ASK)).toHaveLength(1);
+              return;
+            }
+            Socket.last.deliver(page.error("mine", "lost"));
+            const all = [...old, ...failed(stored[1]?.content)];
+            expect(page.drawn()).toEqual(all);
+            await page.replays(rows, all);
+          });
+
+    for (const stored of [false, true])
+      test(`is told from an older one that the page did not have yet (${stored ? "stored" : "not stored"})`, async () => {
+        paging = true;
+        const log = Array.from({ length: 150 }, (_, i) => [
+          row("user", i === 50 ? ASK : `Watch ${i}`),
+          row("assistant", `All is well ${i}`),
+        ]).flat();
+        const page = await sending(false, log);
+        expect(page.drawn()).toEqual(shown(log.slice(200)));
+        page.begin(ASK, "lost");
+        // A page that reconnects asks for all of it.
+        const rows = stored ? [...log, unnamed] : log;
+        respond(await page.reconnect(), rows);
+        expect(page.drawn()).toEqual(shown(rows));
+        Socket.last.deliver(page.error("mine", "lost"));
+        expect(page.drawn()).toEqual([...shown(log), ...failed()]);
+        expect(page.requests()).toEqual(["lost"]);
+      });
+
+    for (const stored of [false, true])
+      test(`is told from the same words sent all along, also those the page did not have (${stored ? "stored" : "not stored"})`, async () => {
+        paging = true;
+        const log = Array.from({ length: 150 }, () => [unnamed, aye]).flat();
+        const page = await sending(false, log);
+        expect(page.drawn()).toHaveLength(100);
+        page.begin(ASK, "lost");
+        respond(await page.reconnect(), stored ? [...log, unnamed] : log);
+        Socket.last.deliver(page.error("mine", "lost"));
+        expect(page.drawn()).toEqual([...shown(log), ...failed()]);
+      });
+
+    for (const stored of [[], [unnamed], [unnamed, row("assistant", "The oars")]])
+      test(`is told from an older one below another client's in the same words (${stored.length} rows stored)`, async () => {
+        const page = await sending(false);
+        page.turn(ASK, "older", { answer: "Aye." });
+        page.begin(ASK, "lost");
+        const held = [...LOG, unnamed, row("assistant", "Not yet."), unnamed, aye];
+        respond(await page.reconnect(), [...held, ...stored]);
+        Socket.last.deliver(page.error("mine", "lost"));
+        expect(page.drawn()).toEqual([...shown(held), ...failed(stored[1]?.content)]);
+      });
+
+    for (const [name, stored, once] of [
+      ["one without an answer", [unnamed], true],
+      ["an answered one", [unnamed, aye], false],
+      ["one above another", [unnamed, ...LATER], false],
+      ["one above another without a name", [unnamed, row("user", "Row!")], false],
+    ] as const)
+      test(`sent before the chat was read, it is ${once ? "" : "not "}${name}`, async () => {
+        const page = await sending(false);
+        page.chat().setActiveSession("odysseus-harbour");
+        page.root.stores.chat.setState({ buffers: {} });
+        page.chat().setActiveSession(VOYAGE);
+        page.begin(ASK, "lost");
+        const rows = [...LOG, ...stored];
+        respond(await page.reconnect(), rows);
+        Socket.last.deliver(page.error("mine", "lost"));
+        // Nothing says which came first, so an answered one keeps its answer.
+        await page.replays(
+          rows,
+          once ? [...shown(LOG), ...failed()] : [...shown(rows), ...failed()],
+        );
+      });
+
+    for (const cut of [false, true])
+      test(`sent while the chat is still being read, it is not one of the rows to come (${cut ? "a second read" : "the first"})`, async () => {
+        const page = await sending(false);
+        page.root.stores.chat.setState({ buffers: {} });
+        const rows = [...LOG, ...LONG, unnamed, aye];
+        const [first, ...others] = reply(await page.reconnect(), rows);
+        Socket.last.deliver(info);
+        Socket.last.raw(first!);
+        if (cut) {
+          await page.reconnect();
+          Socket.last.deliver(info);
+          Socket.last.raw(first!);
+        }
+        page.begin(ASK, "lost");
+        for (const data of others) Socket.last.raw(data);
+        Socket.last.deliver(idle);
+        respond(await page.reconnect(), rows);
+        Socket.last.deliver(page.error("mine", "lost"));
+        expect(page.drawn()).toEqual([...shown(rows), ...failed()]);
+        await page.replays(rows, [...shown(rows), ...failed()]);
+      });
+
+    for (const answered of [true, false])
+      test(`sent by an earlier page, it is ${answered ? "not taken for an answered one" : "the last one without an answer"}`, async () => {
+        const rows = [...LOG, unnamed, ...(answered ? [aye] : [])];
+        const page = await sending(false, rows);
+        page.begin(ASK, "now");
+        const { state: _state, sentAt: _sentAt, ...send } = page.drafts().sends.now!;
+        page.drafts().refused("now");
+        page.drafts().beginSnapshotSend({
+          ...send,
+          requestId: "lost",
+          snapshotId: "snapshot",
+          unconfirmedAs: "disconnected",
+        });
+        Socket.last.deliver(page.error("mine", "lost"));
+        expect(page.drawn()).toEqual([...shown(answered ? rows : LOG), ...failed()]);
+      });
+
+    for (const answer of [[], [row("assistant", "Not yet.")]])
+      for (const stored of [[], [unnamed], [unnamed, aye]])
+        for (const above of [[], [row("user", "And the tide?"), row("assistant", "It turns.")]])
+          for (const older of [[], [unnamed, aye]])
+            test(`is told from another client's that had no answer yet (${older.length} older rows, ${answer.length} answers since, ${stored.length} rows stored, ${above.length} new ones above)`, async () => {
+              const page = await sending(false, [...LOG, ...older, unnamed]);
+              page.begin(ASK, "lost");
+              const held = [...LOG, ...older, ...above, unnamed, ...answer];
+              respond(await page.reconnect(), [...held, ...stored]);
+              Socket.last.deliver(page.error("mine", "lost"));
+              expect(page.drawn()).toEqual([...shown(held), ...failed(stored[1]?.content)]);
+            });
+
+    test("is not an answered one when nothing of the chat then is known any more", async () => {
+      const page = await sending(false);
+      page.begin(ASK, "lost");
+      const rows = [row("user", "And the tide?"), row("assistant", "It turns."), unnamed, aye];
+      respond(await page.reconnect(), rows);
+      Socket.last.deliver(page.error("mine", "lost"));
+      expect(page.drawn()).toEqual([...shown(rows), ...failed()]);
+    });
+
+    test("is the one of the turn that its error names, whatever was drawn before", async () => {
+      const rows = [...LOG, unnamed, row("assistant", "The oars", "mine")];
+      const page = await sending(false, rows);
+      page.begin(ASK, "lost");
+      respond(await page.reconnect(), rows);
+      Socket.last.deliver(page.error("mine", "lost"));
+      expect(page.drawn()).toEqual([...shown(LOG), ...failed("The oars")]);
+    });
+
+    test("is the answered one of the session that a new chat became", async () => {
+      const page = await sending(false);
+      page.chat().clearMessages();
+      page.begin(ASK, "lost", null);
+      page.chat().setActiveSession(VOYAGE);
+      const rows = [unnamed, row("assistant", "The oars")];
+      respond(await page.reconnect(), rows);
+      Socket.last.deliver(page.error("mine", "lost"));
+      expect(page.drawn()).toEqual(failed("The oars"));
+    });
+
+    for (const how of ["error", "start", "report"])
+      for (const stored of [[], [unnamed], [unnamed, row("assistant", "The oars")]])
+        test(`a queued one is told from an older one in its words, by its ${how} (${stored.length} rows stored)`, async () => {
+          const page = await sending(false);
+          page.turn(ASK, "older", { answer: "Aye." });
+          page.root.stores.followUp.getState().addLocal(VOYAGE, {
+            requestId: "queued",
+            text: ASK,
+            source: "typed",
+            queuedAt: Date.now(),
+          });
+          const above = [row("user", "And the tide?"), row("assistant", "It turns.")];
+          const held = shown([...LOG, ...above, unnamed, aye]);
+          const rows = [...LOG, ...above, unnamed, aye, ...stored];
+          respond(Socket.last, rows, thinking("mine"));
+          if (how === "error") Socket.last.deliver(page.error("mine", "queued"));
+          else if (how === "start") page.starts("mine", "queued");
+          else
+            Socket.last.deliver({
+              type: "session_queue",
+              sessionId: VOYAGE,
+              followUps: [],
+              started: { id: "q", turnId: "mine", requestId: "queued", text: ASK, queuedAt: 0 },
+            });
+          const partial = stored[1]?.content ?? "";
+          if (how === "error") {
+            expect(page.drawn()).toEqual([...held, ...failed(partial)]);
+            await page.replays(rows, [...held, ...failed(partial)]);
+          } else {
+            expect(page.drawn().slice(0, held.length + 1)).toEqual([...held, said(ASK)]);
+            expect(page.drawn().filter(([text]) => text === ASK)).toHaveLength(2);
+          }
+          expect(page.requests().filter((requestId) => requestId === "queued")).toHaveLength(1);
+        });
+
+    for (const named of ["with a request", "without a request"])
+      test(`stays below one that failed before it, which the host does not have (${named})`, async () => {
+        const page = await sending(false, []);
+        if (named === "without a request") {
+          page.chat().addUserMessage(VOYAGE, "Row!");
+          page.chat().startAssistantMessage(VOYAGE);
+          page.fail("one");
+        } else page.send("Row!", "one");
+        if (named === "with a request") Socket.last.deliver(page.error("one", "one"));
+        page.begin(ASK, "lost");
+        const rows = [unnamed, row("assistant", "The oars")];
+        respond(await page.reconnect(), rows);
+        const all = [said("Row!"), ["", "No crew"], ...shown(rows)] as Shown[];
+        expect(page.drawn()).toEqual(all);
+      });
+
+    test("what was drawn when it was sent is forgotten once it is settled", async () => {
+      const page = await sending(false);
+      const { stores } = page.root;
+      page.begin(ASK, "sent");
+      page.begin(ASK, "gone");
+      stores.followUp.getState().addLocal(VOYAGE, {
+        requestId: "queued",
+        text: ASK,
+        source: "typed",
+        queuedAt: 0,
+      });
+      const known = () =>
+        ["sent", "gone", "queued"].filter((requestId) => sentBelow(stores, requestId));
+      expect(known()).toEqual(["sent", "gone", "queued"]);
+      page.starts("mine", "sent");
+      expect(known()).toEqual(["gone", "queued"]);
+      page.drafts().refused("gone");
+      stores.followUp.getState().dropLocal("queued");
+      expect(known()).toEqual([]);
+      page.begin(ASK, "last");
+      page.root.dispose();
+      roots.length = 0;
+      expect(sentBelow(stores, "last")).toBeUndefined();
+    });
   });
-});
 
 describe("a first message that was refused in a new chat", () => {
   /** The first is refused, the second makes the session, and its turn takes a follow-up. */

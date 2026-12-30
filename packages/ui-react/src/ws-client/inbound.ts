@@ -9,6 +9,7 @@ import {
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { sentBelow } from "../lib/send-order.js";
 import type { BrainUiServices } from "../root.js";
 import { restorationOf, type ChatState, type ChatKey } from "../stores/chat-state.js";
 import type { SessionChat } from "../stores/chat-store.js";
@@ -370,13 +371,9 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       // A follow-up sent as the session went idle runs at once, never queued:
       // its turn is starting now, so it is the agent's (#1002).
       if (msg.type === "session_info") {
+        const below = sentBelow(root.stores, msg.requestId);
         const started = root.stores.followUp.getState().takeLocal(msg.requestId);
-        if (started)
-          deps.followUps.place({
-            ...started,
-            sessionId: msg.sessionId,
-            ...turn,
-          });
+        if (started) deps.followUps.place({ ...started, sessionId: msg.sessionId, ...turn }, below);
       }
     } else if (msg.type === "error" && !msg.requestId) {
       deps.services.drafts.error(msg);
@@ -401,12 +398,17 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       // A turn-scoped error is not a refusal: the follow-up's turn started
       // and failed before it named itself, so the message is the agent's and
       // belongs above that failure.
+      const below = sentBelow(root.stores, msg.requestId);
       const ran =
         msg.turnId && msg.sessionId
           ? root.stores.followUp.getState().takeLocal(msg.requestId)
           : null;
       if (ran)
-        deps.followUps.place({ ...ran, sessionId: msg.sessionId!, turnId: msg.turnId! }, true);
+        deps.followUps.place(
+          { ...ran, sessionId: msg.sessionId!, turnId: msg.turnId! },
+          below,
+          true,
+        );
       else root.stores.followUp.getState().dropLocal(msg.requestId);
     }
   }

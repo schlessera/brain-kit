@@ -588,6 +588,24 @@ policy-write receipt for a refused send. Reconnect restores the host's pending
 request after history; it never replays the refused decision. Review the card
 and choose again explicitly once connected.
 
+### Messages that failed
+
+A message whose turn failed before the host stored it stays in this page, with
+its failure and any partial answer. Reconnecting does not remove it and never
+sends it again. If the host has it after all, it is drawn once.
+
+A host can store a failed message and the next one as a single row. The page
+splits that row only with evidence: it drew or sent both messages itself, or it
+had read the failed one from the host as a row of its own. Without evidence, the
+row can just as well be one longer message from another device. The page then
+keeps the failure and the complete row, so some text can appear twice. For
+example, "Set sail" fails here, and the history then has "Set sail" and "And the
+tide?" in one row: the page shows the failed "Set sail" and, below it, the whole
+row.
+
+The same holds when a message's receipt was lost and the page cannot tell
+whether an identical message in the history is older: it keeps both.
+
 ## Hygiene review in Actions
 
 The `needs you` lens and the palette's Run group offer **Start hygiene review**.
