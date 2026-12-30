@@ -29,6 +29,7 @@ import { afterEach, expect, test } from "vitest";
 import { commands, page } from "vitest/browser";
 
 import * as dictation from "../../stories/voice/Dictation.stories.js";
+import * as previews from "../../stories/voice/Preview.stories.js";
 import * as start from "../../stories/voice/Start.stories.js";
 import * as live from "../../stories/voice/Live.stories.js";
 import * as marks from "../../stories/voice/ChatMarks.stories.js";
@@ -129,6 +130,21 @@ for (const theme of ["dark", "light"] as const) {
     test(`${name}, ${theme}`, async () => {
       await render(story, theme, 900, 1000);
       await expect(document.body).toMatchScreenshot(`${name}-${theme}`, TOLERANCE);
+    });
+  }
+}
+
+for (const theme of ["dark", "light"] as const) {
+  for (const [width, size] of WIDTHS) {
+    test(`Persona previews, reduced motion, ${size}, ${theme}`, async () => {
+      await render(width === 320 ? previews.AllStates : previews.Desktop, theme, width);
+      expect(getComputedStyle(document.querySelector(".bk-preview-playing")!).display).toBe("none");
+      expect(document.body.innerText).toContain("Playing preview");
+      await page.viewport(width, document.body.scrollHeight);
+      await page.screenshot({
+        element: document.body,
+        path: `../../.vitest-attachments/voice-preview/${theme}-${size}.png`,
+      });
     });
   }
 }

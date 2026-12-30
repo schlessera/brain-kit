@@ -678,6 +678,12 @@ export "." (./src/index.ts)
   VoiceNotice
   type VoiceNoticeAction
   type VoiceNoticeProps
+  VoicePreviewButton
+  type VoicePreviewButtonProps
+  VoicePreviewPanel
+  type VoicePreviewPanelProps
+  type VoicePreviewService
+  type VoicePreviewState
   type VoiceSkin
   VoiceStateLabel
   type VoiceStateLabelProps
@@ -5554,6 +5560,58 @@ signatures (every public export and the types it is made of)
         live?: "polite" | "assertive";
         motion?: VoiceMotion;
     }
+  VoicePreviewButton (packages/ui-kit/src/voice/VoicePreview.tsx)
+    export function VoicePreviewButton(p: VoicePreviewButtonProps): import("react").JSX.Element;
+  VoicePreviewButtonProps (packages/ui-kit/src/voice/VoicePreview.tsx)
+    export interface VoicePreviewButtonProps {
+        disclosureId: string;
+        service: VoicePreviewService | null;
+        name: string;
+        voice?: string;
+        instructionBytes: number;
+        unavailable?: string;
+        state?: VoicePreviewState;
+        onPreview: () => void;
+        onStop: () => void;
+        draft?: {
+            phrase: string;
+            defaultPhrase: string;
+            onChange: (value: string) => void;
+        };
+    }
+  VoicePreviewPanel (packages/ui-kit/src/voice/VoicePreview.tsx)
+    export function VoicePreviewPanel(p: VoicePreviewPanelProps): import("react").JSX.Element;
+  VoicePreviewPanelProps (packages/ui-kit/src/voice/VoicePreview.tsx)
+    export interface VoicePreviewPanelProps {
+        services: readonly VoicePreviewService[];
+        selected: string | null;
+        disclosureId: string;
+        onChoose: (id: string) => void;
+    }
+  VoicePreviewService (packages/ui-kit/src/voice/VoicePreview.tsx)
+    export interface VoicePreviewService {
+        id: string;
+        name: string;
+        defaultVoice: string;
+        voices: readonly {
+            id: string;
+        }[];
+        personaInstructionBytes: number;
+    }
+  VoicePreviewState (packages/ui-kit/src/voice/VoicePreview.tsx)
+    export type VoicePreviewState = {
+        kind: "idle" | "loading" | "stopped" | "ended" | "truncated";
+    } | {
+        kind: "playing";
+        seconds: number;
+        level?: number;
+    } | {
+        kind: "error";
+        text: string;
+    } | {
+        kind: "rate-limited";
+        retrySeconds: number;
+    };
   VoiceSkin (packages/ui-kit/src/voice/tone.ts)
     export interface VoiceSkin {
         ink: string;

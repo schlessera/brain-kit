@@ -3937,6 +3937,19 @@ from a hello without losing the frame. `@schlessera/brain-ui-kit` exports the
 presentational `LiveServiceSettings` group (`LiveServiceOption`,
 `LiveServiceSettingsProps`, `LiveServiceStatus`), which opens nothing itself.
 
+### Persona preview controls (#3981)
+
+`@schlessera/brain-ui-kit` exports `VoicePreviewPanel` and `VoicePreviewButton`
+with `VoicePreviewPanelProps`, `VoicePreviewButtonProps`, `VoicePreviewService`
+and `VoicePreviewState`. The caller supplies registered services, the saved
+or explicitly chosen preview service and a shared disclosure ID. An absent
+choice leaves the controls disabled. The panel reports changes through
+`onChoose`. Each list button receives the saved voice and instruction size.
+The editor supplies `draft` for controlled phrase edits and reset through
+`onChange`. The button checks trimmed UTF-8 bytes, voice membership and the
+service's instruction limit. The caller supplies playback and refusal state
+and handles `onPreview` and `onStop`. Neither control opens a service or saves.
+
 <a id="dictation-speech-integration-and-conformance"></a>
 
 ### Dictation speech integration and conformance

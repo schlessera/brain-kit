@@ -901,3 +901,11 @@ export {
   type GoogleCalendarApprovalCardProps,
   type CalendarApprovalFields,
 } from "./google/GoogleCalendarApprovalCard.js";
+export {
+  VoicePreviewPanel,
+  VoicePreviewButton,
+  type VoicePreviewPanelProps,
+  type VoicePreviewButtonProps,
+  type VoicePreviewState,
+  type VoicePreviewService,
+} from "./voice/VoicePreview.js";
