@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { deadlineFactor, watchdogMs } from "../test-deadlines";
 import { testCapMs } from "../test-determinism";
+import { OUTER_SANDBOX, procMounts } from "../../tests/helpers/outer-sandbox";
 
 test("replaced-environment runtime fixtures work with an unwritable passwd home", async () => {
   const repo = resolve(import.meta.dir, "../.."),
@@ -27,8 +28,12 @@ test("replaced-environment runtime fixtures work with an unwritable passwd home"
     `
 import {readFileSync} from "node:fs";
 import {spawnSync} from "bun";
+import {procMounts} from ${JSON.stringify(join(repo, "tests/helpers/outer-sandbox.ts"))};
 const home=${JSON.stringify(home)};
 if(!readFileSync("/etc/passwd","utf8").includes(":"+home+":"))throw Error("PASSWD_HOME_NOT_INSTALLED");
+// The cases launch real workers, which are refused their own /proc below a covered one (#6817).
+const procView=JSON.stringify(procMounts(readFileSync("/proc/self/mountinfo","utf8")));
+if(procView!==${JSON.stringify(JSON.stringify(procMounts(readFileSync("/proc/self/mountinfo", "utf8"))))})throw Error("FIXTURE_HOME_OUTER_SANDBOX_COVERS_NO_PROC_PATH "+procView);
 const control=spawnSync(["/usr/bin/python3","-I","-S","-c",'import os,pwd; p=pwd.getpwuid(os.getuid()).pw_dir; assert p=='+JSON.stringify(home)+'; os.mkdir(p+"/must-refuse")'],{env:{PATH:"/usr/bin:/bin"},stdout:"pipe",stderr:"pipe"});
 if(control.exitCode===0||!control.stderr.toString().includes("Read-only file system"))throw Error("PASSWD_HOME_MUST_BE_UNWRITABLE "+control.stderr);
 const cases=[
@@ -48,21 +53,13 @@ console.log("PRIVATE_FIXTURE_HOMES_WITH_READONLY_PASSWD_HOME");
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
+        ...OUTER_SANDBOX,
         "--ro-bind",
         passwd,
         "/etc/passwd",
         "--ro-bind",
         home,
         home,
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
         process.execPath,
         "--preload",
         join(repo, "scripts/test-network-child-preload.ts"),

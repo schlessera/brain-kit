@@ -17,6 +17,7 @@ import {
   type Route,
 } from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import {
   createRecordingObservability,
   createStaticBackendRegistry,
@@ -762,7 +763,7 @@ async function prepareDraftImage(page: Page, session: string, text: string) {
     await page.waitForFunction(
       (id) => (window as unknown as { __continuity: Probe }).__continuity.queueConfirmed(id),
       session,
-      { timeout: SCENE_WAIT_MS },
+      { timeout: watchdogMs(SCENE_WAIT_MS) },
     );
     phase = "draft text";
     await composer(page).fill(text);

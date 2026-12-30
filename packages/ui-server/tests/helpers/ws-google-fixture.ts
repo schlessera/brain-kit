@@ -9,6 +9,7 @@
 import { prompt, type Step } from "../../../common/tests/support/google-mcp.js";
 import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { testPasswordHash } from "../../../../tests/helpers/test-password";
+import { createAppAttachmentRoot } from "./native-app-fixture.js";
 import { createNativeJournalFixture } from "./native-journal-fixture.js";
 import { withCachedOrdinaryHostProbe } from "./boot-probe-cache.js";
 import { seedTestUiDb } from "./seed-ui-db.js";
@@ -264,7 +265,8 @@ export async function hostedTurn(
       BRAIN_UI_GOOGLE_TOKEN_KEY: GOOGLE_TEST_KEY,
     };
     await seedGoogleToken(googleHomeDir.home, options.calendarScopes, options.connectedEmail);
-    let finished = false,
+    let started = false,
+      finished = false,
       scriptError: unknown,
       sequence = 0;
     const backend = makeFakeBackend({
@@ -274,6 +276,7 @@ export async function hostedTurn(
         // As a first-party backend's relay does once it has started: the training gate's recipient origin and billing (#5550).
         inferenceRelayOrigin?.(RECIPIENTS[backendId].origin, RECIPIENTS[backendId].billing);
         bridge.emit({ type: "session_info", sessionId: SESSION, isNew: true });
+        started = true;
         try {
           const calendar = options.calendarScopes
             ? await registeredCalendarCalls(backendId, brain, bridge, localCleanups)
@@ -320,6 +323,8 @@ export async function hostedTurn(
     });
     // The origin the backend names for its turns: the training gate's recipient (#5127).
     backend.inferenceOrigin = async () => RECIPIENTS[backendId].origin;
+    // Boot reconciliation must not create a directory during the first turn's copy (#6680).
+    createAppAttachmentRoot(brain);
     native = createNativeJournalFixture(brain, root);
     broker = native.serve();
     const dbPath = resolve(root, "ui.db");
@@ -395,11 +400,17 @@ export async function hostedTurn(
             }),
           )
         : owner;
+    const requestId = "gmail-request";
+    let refusal: Error | undefined;
     const handlers = createWsHandlers(app.wsHost, principal),
       ws = {
         send: (text: string) => {
           sent.push(text);
-          const answer = options.answer?.(JSON.parse(text) as ServerMessage, () =>
+          const frame = JSON.parse(text) as ServerMessage;
+          // A refused startup never enters the backend's finally block.
+          if (!started && frame.type === "error" && frame.requestId === requestId)
+            refusal ??= new Error(`${frame.code}: ${frame.message}`);
+          const answer = options.answer?.(frame, () =>
             resendPendingInteractive(app!.wsHost, ws, principal.id),
           );
           if (answer)
@@ -427,17 +438,18 @@ export async function hostedTurn(
         data: JSON.stringify({
           type: "chat_message",
           text: "Find what Penelope wrote about the suitors",
-          requestId: "gmail-request",
+          requestId,
         }),
       } as MessageEvent,
       ws,
     );
     await until(
-      () => finished && !app!.isTurnActive(),
+      () => (finished || refusal !== undefined) && !app!.isTurnActive(),
       () => sent,
       45_000,
     );
     if (scriptError) throw scriptError;
+    if (refusal) throw refusal;
     await options.inspect?.(
       app,
       async () => {
