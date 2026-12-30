@@ -15,7 +15,7 @@ import { heavyFeedbackDispatch, type CheckPlan } from "../ci-plan";
 import { runCommands, type Command, type Settled } from "../ci-runner";
 
 /** The one draft that may collect this. Inert until its number is known; activation changes only this line. */
-const EVIDENCE_PR: number | null = null;
+const EVIDENCE_PR: number | null = 6815;
 
 const REPOSITORY = "schlessera/brain-kit";
 /** All that the draft changes against its base, so the plan shows it was planned against that base. */
