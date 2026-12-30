@@ -131,3 +131,73 @@ test("candidate labels identify the import summary generator in tables and expor
     expect(figure(s, false, true)).toContain(text);
   }
 });
+
+test("excluded rows keep their own values and denominators in the table and CSV", () => {
+  const data = pageModel(homeByIssue(843));
+  const s = select(data, new URLSearchParams("view=individual"), "paper");
+  const table = rows(s);
+  const haiku = table.find((r) => r[1].startsWith("current · claude-haiku-5-5"))!;
+  expect(haiku[3]).toBe("1");
+  expect(haiku[4]).toMatch(/^0\.6585365853658537 · .*denominator 41$/);
+  expect(haiku.at(-1)).toContain("denominator 41 ≠ 36");
+  expect(csv(s)).toContain(haiku[4]);
+  // They stay outside the plot, and reused evidence shows its values too.
+  expect(s.points.flatMap((p) => p.runs.map((r) => r.id))).not.toContain(haiku[7]);
+  const reused = table.filter((r) => r.at(-1) === "Reused evidence");
+  expect(reused.length).toBeGreaterThan(0);
+  expect(reused.every((r) => r[3] !== "—" && r[4] !== "—")).toBe(true);
+  const missing = rows(chart([run("1", 40, 2), run("2", null, 18)]));
+  expect(missing.at(-1)!.slice(3, 5)).toEqual(["—", "18"]);
+});
+
+function markers(svg: string, phone: boolean) {
+  return [
+    ...svg.matchAll(/<text x="([^"]+)" y="([^"]+)" text-anchor="(\w+)"[^>]*>(\[\d+\][^<]*)</g),
+  ].map(([, x, y, anchor, text]) => {
+    const width = text.length * (phone ? 6 : 8);
+    const left = anchor === "end" ? +x - width : +x;
+    return { left, right: left + width, y: +y, text };
+  });
+}
+function overlaps(boxes: ReturnType<typeof markers>) {
+  return boxes.flatMap((a, i) =>
+    boxes
+      .slice(0, i)
+      .filter((b) => a.right > b.left && a.left < b.right && Math.abs(a.y - b.y) < 11)
+      .map((b) => b.text + a.text),
+  );
+}
+test("every real chart keeps its numbered markers apart on phone and desktop", () => {
+  for (const home of discover()) {
+    const data = pageModel(home);
+    const defaults = select(data, new URLSearchParams(), "paper");
+    const queries = [
+      "",
+      "view=individual",
+      ...defaults.choices.flatMap((y) =>
+        defaults.choices
+          .filter((x) => x !== y && x.issue === y.issue && [x, y].some((o) => o.id === "facts"))
+          .map((x) => "view=individual&x=" + x.key + "&y=" + y.key),
+      ),
+    ];
+    for (const query of queries) {
+      const s = select(data, new URLSearchParams(query), "paper");
+      for (const phone of [true, false]) {
+        const boxes = markers(figure(s, phone), phone);
+        expect([home.id, query, boxes.length]).toEqual([home.id, query, s.points.length]);
+        expect([home.id, query, overlaps(boxes)]).toEqual([home.id, query, []]);
+      }
+    }
+  }
+});
+test("thirty equal points still have thirty separate markers", () => {
+  const crowd = Array.from({ length: 30 }, (_, i) => ({
+    ...run(String(i), 40, 2),
+    group: "g" + i,
+  }));
+  for (const phone of [true, false]) {
+    const boxes = markers(figure(chart(crowd), phone), phone);
+    expect(boxes).toHaveLength(30);
+    expect(overlaps(boxes)).toEqual([]);
+  }
+});

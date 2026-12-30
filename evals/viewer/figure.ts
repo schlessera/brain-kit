@@ -31,7 +31,7 @@ export function figure(s: Selection, phone = false, exporting = false) {
     strip = !s.horizontal.metric;
   const left = phone ? 43 : strip ? 245 : 76,
     right = w - (phone ? 18 : strip ? 175 : 55),
-    top = phone ? 30 : 42;
+    top = phone ? 30 : 58;
   const bottom =
     top + (strip ? Math.max(1, s.points.length) * (phone ? 40 : 48) : phone ? 170 : 310);
   const parts: string[] = [];
@@ -87,6 +87,11 @@ export function figure(s: Selection, phone = false, exporting = false) {
   const used: { left: number; right: number; y: number }[] = [];
   const locations = X ? s.points.map((p) => ({ x: X(p.x!.median), y: Y(p.y.median) })) : [];
   // Keep the measurements fixed. Move only labels, including for equal coordinates.
+  const free = (lo: number, hi: number, at: number, points: boolean) =>
+    !used.some((c) => hi + 4 > c.left && lo - 4 < c.right && Math.abs(at - c.y) < 15) &&
+    !(
+      points && locations.some((c) => lo - 10 < c.x && hi + 10 > c.x && Math.abs(at - 4 - c.y) < 14)
+    );
   function annotate(x: number, y: number, marker: string, label: string) {
     const choices = phone || label.length > 44 ? [marker] : [label, marker];
     for (const content of choices) {
@@ -99,10 +104,7 @@ export function figure(s: Selection, phone = false, exporting = false) {
           const lo = tx - (sign === 1 ? 0 : width),
             hi = lo + width;
           if (lo < left - 10 || hi > w - 5) continue;
-          if (used.some((c) => hi + 4 > c.left && lo - 4 < c.right && Math.abs(at - c.y) < 15))
-            continue;
-          if (locations.some((c) => lo - 10 < c.x && hi + 10 > c.x && Math.abs(at - 4 - c.y) < 14))
-            continue;
+          if (!free(lo, hi, at, true)) continue;
           if (Math.abs(dy) > 23) line(x, y + Math.sign(dy) * 9, tx, at + (dy > 0 ? -12 : 3), 0.65);
           used.push({ left: lo, right: hi, y: at });
           text(tx, at, content, sign === 1 ? "start" : "end");
@@ -110,7 +112,21 @@ export function figure(s: Selection, phone = false, exporting = false) {
         }
       }
     }
-    text(x, y - 13, marker, x > (right + left) / 2 ? "end" : "start");
+    // Crowded points take the nearest free slot in the plot and keep a leader line.
+    // Covering a point is a last resort. Covering another marker hides a table key.
+    const width = marker.length * (phone ? 6 : 8);
+    const slots: { lo: number; at: number; far: number }[] = [];
+    for (let at = top - 14; at <= bottom - 4; at += 4)
+      for (let lo = left - 8; lo + width <= w - 5; lo += 4)
+        slots.push({ lo, at, far: Math.hypot(lo + width / 2 - x, at - 4 - y) });
+    slots.sort((a, b) => a.far - b.far);
+    const slot =
+      slots.find((c) => free(c.lo, c.lo + width, c.at, true)) ??
+      slots.find((c) => free(c.lo, c.lo + width, c.at, false));
+    if (!slot) throw Error("Too many points to label");
+    line(x, y, slot.lo + width / 2, slot.at + (slot.at > y ? -12 : 3), 0.65);
+    used.push({ left: slot.lo, right: slot.lo + width, y: slot.at });
+    text(slot.lo, slot.at, marker);
   }
   s.points.forEach((p, i) => {
     const x = X ? X(p.x!.median) : Y(p.y.median);

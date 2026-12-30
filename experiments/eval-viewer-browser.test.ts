@@ -66,6 +66,26 @@ async function tabTo(page: Page, selector: string) {
   }
   throw Error("Tab did not reach " + selector);
 }
+/** Pairs of numbered markers or titles whose rendered boxes intersect. */
+const collisions = (page: Page) =>
+  page.locator(".plot svg text").evaluateAll((all) => {
+    const boxes = all
+      .filter((t) => !/^[\d.]+$/.test(t.textContent!)) // Axis numbers sit outside the plot.
+      .map((t) => ({ text: t.textContent, box: (t as SVGTextElement).getBBox() }));
+    if (!boxes.length) throw Error("No markers");
+    return boxes.flatMap(({ text, box: a }, i) =>
+      boxes
+        .slice(0, i)
+        .filter(
+          ({ box: b }) =>
+            a.x < b.x + b.width - 1 &&
+            b.x < a.x + a.width - 1 &&
+            // A box includes line spacing. Glyphs touch only when baselines are closer.
+            Math.abs(a.y - b.y) < a.height * 0.7,
+        )
+        .map((other) => other.text + " and " + text),
+    );
+  });
 async function download(page: Page, format: string) {
   const [file] = await Promise.all([
     page.waitForEvent("download"),
@@ -175,10 +195,16 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
       await tabTo(page, "[data-format=svg]");
       await tabTo(page, "main nav a");
       expect(await page.locator("#safety").textContent()).toContain("contentLoss 4");
-      expect(await page.locator("#safety").textContent()).not.toContain("○ ▲ pending");
+      const pendingOf = (home: string) =>
+        pageModel(catalog.find((s) => home.endsWith("/" + s.id + "/"))!).pending!;
+      expect((await page.locator("#safety").textContent())!.includes("○ ▲ pending")).toBe(
+        pendingOf(capture) > 0,
+      );
       await page.goto(summary);
       expect(await page.locator("#safety").textContent()).toContain("○ ▲ pending 1");
-      expect(await page.locator(".decision").textContent()).toContain("1 review pending");
+      expect(await page.locator(".decision").textContent()).toMatch(
+        pendingOf(summary) === 1 ? /1 review pending/ : /\d+ reviews pending/,
+      );
       expect(await page.locator("#safety").textContent()).toContain("unsupportedSummaryRows 4");
       for (const generator of ["claude-sonnet-5-5", "claude-haiku-5-5"])
         expect(await page.locator("#safety").textContent()).toContain(
@@ -273,6 +299,36 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
           );
           await page.locator("#explore").screenshot({ path: "tmp/eval-phone.png" });
         }
+      }
+      const facts = startUrl + "?view=individual&y=facts";
+      for (const [name, width] of [
+        ["phone", 320],
+        ["desktop", 1280],
+      ] as const) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const [id, href] of [
+          ["3434", url + classifier.id + "/"],
+          ["1416", facts],
+        ]) {
+          await page.goto(href);
+          await page.locator('.plot svg[width="' + (width === 320 ? 288 : 920) + '"]').waitFor();
+          expect([id, name, await collisions(page)]).toEqual([id, name, []]);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+          await page.locator(".plot").screenshot({ path: "tmp/eval-" + id + "-" + name + ".png" });
+        }
+      }
+      for (const [id, words] of [
+        ["842-", "Author saw fixture goldens"],
+        ["1416-", "tool inputs"],
+      ]) {
+        await page.goto(url + catalog.find((s) => s.id.startsWith(id))!.id + "/");
+        await page.setViewportSize({ width: 320, height: 900 });
+        expect(await page.getByText(words).first().isVisible()).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+        await page
+          .locator("section", { hasText: id === "842-" ? "Limits and pending" : "Provenance" })
+          .last()
+          .screenshot({ path: "tmp/eval-" + id + "text.png" });
       }
       expect(errors).toEqual([]);
       expect(external).toEqual([]);

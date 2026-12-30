@@ -235,6 +235,14 @@ export function filename(s: Selection) {
 export function display(r: ReturnType<typeof range> | null) {
   return r ? String(r.median) + (r.extent ? " (" + r.extent.join("–") + ")" : "") : "—";
 }
+/** An excluded value keeps its own meaning, because the column title describes the axis. */
+function excludedValue(r: DisplayRun, o: Option | null) {
+  const m = o && r.metrics.find((m) => m.id === o.id);
+  if (!m || m.value === null) return "—";
+  if (matches(r, m, o)) return String(m.value);
+  const own = unit({ ...m, key: "", issue: r.identity.issue, rubric: r.identity.rubric });
+  return m.value + " · " + (m.definition === o.definition ? "" : m.label + " · ") + own;
+}
 export function rows(s: Selection) {
   const names = [
     "Group",
@@ -292,8 +300,8 @@ export function rows(s: Selection) {
       line(
         [run],
         run.outcomes.pending ? "○ provisional · ▲ pending" : run.status,
-        "—",
-        "—",
+        excludedValue(run, s.horizontal.metric),
+        excludedValue(run, s.vertical.metric),
         "—",
         reason,
       ),
