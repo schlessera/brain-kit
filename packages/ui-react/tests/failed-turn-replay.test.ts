@@ -3397,6 +3397,99 @@ describe("a failed message when the next one waits for an approval", () => {
     }
   });
 
+  test("keeps a running answer when its message only comes with the one of an answer above it, in the same words", async () => {
+    const page = await sending(false);
+    page.says("tide", "It");
+    await returns(page, LOG, [card("row", "tide")], "tide");
+    page.says("tide", " turns.");
+    Socket.last.deliver(
+      { ...success, sessionId: VOYAGE, turnId: "tide" },
+      { ...idle, turnId: "tide" },
+    );
+    page.turn(ASK, "one", {});
+    page.send(TIDE, "second");
+    page.says("two", "At");
+    const host = [
+      ...LOG,
+      row("user", TIDE, "tide"),
+      row("assistant", "It turns.", "tide"),
+      row("user", TIDE, "two"),
+    ];
+    const above = [...shown(host.slice(0, -1)), ...lost(ASK), said(TIDE)];
+    await returns(page, host, [], "two");
+    expect(words(page)).toEqual([...above, said("At")]);
+    page.says("two", " dusk.");
+    for (let n = 0; n < 2; n++) {
+      await returns(page, host, [], "two");
+      expect(words(page), `running ${n + 1}`).toEqual([...above, said("At dusk.")]);
+    }
+  });
+
+  test("keeps another client's running answer below its own message, not one sent here in the same words", async () => {
+    const page = await sending(false);
+    page.send(ASK, "first");
+    page.starts("one", "first");
+    const once = [...LOG, row("user", ASK)];
+    await returns(page, once, [], "one");
+    respond(await page.reconnect(), once);
+    page.send(ASK, "second");
+    Socket.last.deliver(page.error("two"), { ...idle, turnId: "two" });
+    page.says("three", "She has");
+    const host = [...once, row("user", ASK), row("user", ASK, "three")];
+    const above: Shown[] = [...shown(once), ["", "failed"], said(ASK), said(ASK)];
+    for (let n = 0; n < 2; n++) {
+      await returns(page, host, [card("row", "three")], "three");
+      expect(words(page), `running ${n + 1}`).toEqual([...above, said("She has")]);
+    }
+    page.says("three", " sailed.");
+    expect(words(page).at(-1)).toEqual(said("She has sailed."));
+  });
+
+  test("keeps the words and the failure in one row when only a card was drawn before the message came", async () => {
+    const page = await sending(false);
+    const once = [...LOG, row("user", ASK, "zero"), row("assistant", "It turns.", "zero")];
+    respond(await page.reconnect(), once);
+    page.turn(TIDE, "one", { partial: SAID });
+    page.send(ASK, "second");
+    await returns(page, once, [card("row")]);
+    page.says("two", "She");
+    const host = [...once, row("user", ASK)];
+    const above = [...shown(once), ...lost(TIDE, SAID), said(ASK)];
+    await returns(page, host, []);
+    expect(words(page)).toEqual([...above, said("She")]);
+    Socket.last.deliver(page.error("two", "second"), { ...idle, turnId: "two" });
+    for (let n = 0; n < 3; n++) {
+      respond(await page.reconnect(), host);
+      expect(words(page), `replay ${n + 1}`).toEqual([...above, ["She", "failed"]]);
+    }
+  });
+
+  test("keeps a running turn's words apart from those of one that the host never had", async () => {
+    const page = await sending(false);
+    page.turn(ASK, "one", { partial: SAID });
+    page.send(ASK, "second");
+    await returns(page, LOG, []);
+    page.says("two", "It");
+    respond(await page.reconnect(), LOG);
+    page.send(ASK, "third");
+    const host = [...LOG, row("user", ASK)];
+    await returns(page, host, [], "three");
+    page.says("three", "She has");
+    const failed: Shown = ["She has", "failed"];
+    expect(words(page).at(-1)).toEqual(said("She has"));
+    Socket.last.deliver(page.error("three", "third"), { ...idle, turnId: "three" });
+    expect(words(page).at(-1)).toEqual(failed);
+    for (let n = 0; n < 3; n++) {
+      respond(await page.reconnect(), host);
+      expect(words(page), `replay ${n + 1}`).toEqual([
+        ...shown(LOG),
+        ...lost(ASK, SAID),
+        said(ASK),
+        failed,
+      ]);
+    }
+  });
+
   test("draws two messages, not three, when the second one's answer is what the first one said", async () => {
     const page = await sending(false);
     page.send(ASK, "first");

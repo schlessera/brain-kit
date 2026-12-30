@@ -313,15 +313,15 @@ const unreceipted = (saved: Turn, sent: readonly Unreceipted[] = [], answer?: Ch
 function evidenceAlone(saved: Turn, drawn: Turn, newest: Newest): number {
   const answered = likeness(saved, drawn);
   if (otherTurn(saved, drawn) || (saved.text && drawn.text && !answered)) return 0;
-  if (!unreceipted(saved, newest.sent, drawn.prompt))
-    // The running turn is sooner that of the host's last message than no turn's.
-    return answered || (saved === newest.last && drawn.turn === newest.running ? WORDS / 2 : 0);
+  // The running turn is sooner that of the host's last message than of one above it.
+  const latest = saved === newest.last && drawn.turn === newest.running;
+  if (!unreceipted(saved, newest.sent, drawn.prompt)) return answered || (latest ? WORDS / 2 : 0);
   // More than a turn in the same words that failed before it, and less than one
   // that was sent after it.
   const after = newest.drawn.some(
     (one) => one.at > drawn.at && one.prompt.role === "user" && samePrompt(saved, one),
   );
-  return answered + WORDS + (after ? -1 : 3);
+  return answered + WORDS + (after ? -1 : 3) + (latest ? 1 : 0);
 }
 
 /**
@@ -654,8 +654,12 @@ export function withoutUnsaved(
       through = Math.max(through, held.end);
     }
     if (settled(i)) continue;
-    if (row.role === "user" || starts.has(i))
-      lineUp(pair?.at ?? (i === newest ? history.length : through));
+    if (row.role === "user") lineUp(pair?.at ?? (i === newest ? history.length : through));
+    else if (starts.has(i)) {
+      // The running turn's words go below the message that the host has for them.
+      const below = row.content && turnOf(row) === running?.turn ? 1 : 0;
+      lineUp(pair ? pair.at + below : through);
+    }
     if (pair) through = pair.end;
     if (!failedHere(failed)) {
       if (pair) reached = pair.at + 1;
