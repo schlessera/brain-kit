@@ -12,6 +12,7 @@ import {
   answersAbove,
   keepUnsaved,
   pairTurns,
+  timesAsked,
   turnsIn,
   withItsPrompt,
   withoutUnsaved,
@@ -1280,6 +1281,11 @@ describe("the answer that a failure without its message goes to", () => {
       [you(ASK, here), it("Aye.", { ...live, ...here })],
     ],
     "a question with its own again below it": [true, ASK, [you(ASK), it("Aye.", live), you(ASK)]],
+    "another question with its own and another turn's answer below it": [
+      true,
+      TIDE,
+      [you(ASK), it("Aye.", live), you(TIDE), it("It turns.", { turnId: "three" })],
+    ],
     "an unknown question with another below it": [
       false,
       undefined,
@@ -1320,15 +1326,15 @@ describe("the answer that a failure without its message goes to", () => {
         ...buffers,
         [VOYAGE]: {
           ...buffers[VOYAGE]!,
-          asked: { turn: "two", prompt: you(TIDE, { sentBelow: 1 }) },
+          asked: { turn: "two", prompt: you(TIDE, { requestId: "two", sentBelow: 1 }) },
         },
       },
     }));
     chat().failAssistantMessage(VOYAGE, NO_CREW, "two");
-    expect(drawn()).toEqual([ASK, "Aye.", "!"]);
+    expect(drawn()).toEqual([ASK, "Aye.", TIDE, "!"]);
     const rows = chat().buffers[VOYAGE]!.messages;
     expect(rows.some((m) => m.isStreaming)).toBe(false);
-    expect(rows.map((m) => !!m.fromHistory)).toEqual([true, true, false]);
+    expect(rows.map((m) => !!m.fromHistory)).toEqual([true, true, false, false]);
   });
 
   test("is told by the receipt of the message it names, not by the newest", () => {
@@ -1374,6 +1380,9 @@ describe("the message above an answer that failed", () => {
       [you(`${ASK}\n\n${TIDE}`), stopped],
     ])
       expect(after(rows, mine())).toEqual(texts(rows));
+    // It is there, though the host dropped the earlier one.
+    const own = [mine({ sentBelow: 1 }), stopped];
+    expect(after(own, mine({ sentBelow: 1 }))).toEqual(texts(own));
     const earlier = [you(TIDE), it("Aye."), stopped];
     expect(after(earlier, mine({ sentBelow: 1 }))).toEqual([TIDE, "Aye.", TIDE, "!"]);
   });
@@ -1398,6 +1407,36 @@ describe("the message above an answer that failed", () => {
       [you(TIDE), you(TIDE, { sentBelow: 0 }), stopped],
     ])
       expect(after(rows)).toEqual(texts(rows));
+  });
+
+  test("is not the host's row that has other pictures or files", () => {
+    const files = (...ids: string[]) => ({ attachmentFiles: ids.map((fileId) => ({ fileId })) });
+    const one = { attachmentCount: 1 };
+    const both = (host: object, own: object) => {
+      const rows = [you(TIDE, host), mine(own), stopped];
+      return after(rows).length === rows.length;
+    };
+    expect(both(one, one)).toBe(false);
+    expect(both({}, one)).toBe(true);
+    expect(both(one, {})).toBe(true);
+    expect(both({ ...one, ...files("a") }, { ...one, ...files("a") })).toBe(false);
+    expect(both({ ...one, ...files("b") }, { ...one, ...files("a") })).toBe(true);
+    expect(both({ ...one, ...files("a") }, one)).toBe(false);
+    expect(both(one, { ...one, ...files("a") })).toBe(false);
+  });
+
+  test("counts one that is drawn twice as one", () => {
+    const twice = [you(TIDE), mine({ requestId: "one" })];
+    expect(timesAsked(twice, TIDE)).toBe(1);
+    expect(timesAsked([...twice, it("Aye."), ...twice.slice(0, 1)], TIDE)).toBe(2);
+    // It was sent below the one that is there.
+    expect(timesAsked([you(TIDE), mine({ sentBelow: 1 })], TIDE)).toBe(2);
+    expect(timesAsked([you(TIDE), it("Aye."), mine()], TIDE)).toBe(2);
+    expect(timesAsked([mine(), mine({ sentBelow: 1 })], TIDE)).toBe(2);
+    // The next one failed, and the host has no copy of it yet or has one.
+    const next = [mine({ sentBelow: 1 }), stopped];
+    expect(after([...twice, it("Aye."), ...next])).toHaveLength(5);
+    expect(after([...twice, it("Aye."), you(TIDE), ...next])).toHaveLength(5);
   });
 
   test("knows how many were like it when it was sent, once the host's history is here", () => {
@@ -1470,6 +1509,36 @@ describe("the message above an answer that failed", () => {
     ).toEqual([]);
     expect(gone("two")).toBe(true);
   });
+
+  for (const earlier of [false, true])
+    test(`keeps its picture when the older rows take it away (${earlier ? "below a failed one" : "alone"})`, () => {
+      const newest = { startIndex: 2, totalMessages: 4 } as never;
+      chat().setMessages(VOYAGE, HOST(), newest);
+      chat().finishHistoryReplay(VOYAGE, false);
+      if (earlier) fail("Bail!", "bail-turn");
+      pictured("two");
+      chat().startAssistantMessage(VOYAGE, "two", "two");
+      // Another client's turn came in the meantime.
+      const all = [you("Who sails?"), it("Odysseus."), ...HOST(), you("Heave!"), it("Ho.")];
+      const own = () =>
+        chat().buffers[VOYAGE]!.messages.filter((m) => m.role === "user" && m.content === TIDE);
+      const lost = released(() => {
+        chat().applyOlderHistory(VOYAGE, all, true);
+        expect(own()).toEqual([]);
+        chat().failAssistantMessage(VOYAGE, NO_CREW, "two");
+        for (let n = 0; n < 3; n++) {
+          expect(own().map((m) => m.attachments?.[0]?.previewUrl)).toEqual(["blob:two"]);
+          expect(texts(chat().buffers[VOYAGE]!.messages).slice(-4)).toEqual([
+            "Heave!",
+            "Ho.",
+            TIDE,
+            "!",
+          ]);
+          replay([all]);
+        }
+      });
+      expect(lost).toEqual([]);
+    });
 
   test("lets go of its picture with the chat", () => {
     replay([HOST()]);

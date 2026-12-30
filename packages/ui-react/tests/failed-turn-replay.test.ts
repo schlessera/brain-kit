@@ -4322,6 +4322,57 @@ describe("a failed message when the next one waits for an approval", () => {
           }
         });
 
+    for (const end of stopsWith)
+      for (const name of ["one", undefined])
+        test(`is there once below an answered one that was drawn twice (${end}, ${name ?? "no name"})`, async () => {
+          const page = await sending(false, []);
+          page.send(ROW, "first");
+          page.starts("one", "first");
+          const host = [row("user", ROW, name)];
+          await returns(page, host, []);
+          page.says("one", "We row.");
+          Socket.last.deliver({ ...idle, turnId: "one" });
+          // The host's copy and the page's own are both there (#6836).
+          expect(asks(page, ROW)).toHaveLength(2);
+          host.push(row("assistant", "We row.", name));
+          page.send(ROW, "second");
+          page.starts("two", "second");
+          host.push(row("user", ROW), row("assistant", "At "));
+          await returns(page, host, []);
+          page.says("two", "dawn.");
+          stop(page, end);
+          for (let n = 0; n < 3; n++) {
+            expect(asks(page, ROW), `after ${n} replays`).toHaveLength(2);
+            expect(words(page).filter(([, why]) => why)).toHaveLength(1);
+            respond(await page.reconnect(), host);
+          }
+        });
+
+    const tide = { id: "tide", name: "tide.png", previewUrl: "blob:tide" };
+    for (const end of stopsWith)
+      for (const pictures of [1, 0, 2])
+        test(`keeps its picture beside a host's copy with ${pictures} (${end})`, async () => {
+          const revoke = spyOn(URL, "revokeObjectURL");
+          try {
+            const page = await sending(false, []);
+            page.send(ROW, "second", [tide] as never);
+            page.starts("two", "second");
+            const host = [{ ...row("user", ROW), attachmentCount: pictures }];
+            await returns(page, host, []);
+            stop(page, end);
+            for (let n = 0; n < 3; n++) {
+              const drawn = asks(page, ROW);
+              // With another number of pictures it can be another client's.
+              expect(drawn, `after ${n} replays`).toHaveLength(pictures === 1 ? 1 : 2);
+              expect(drawn.at(-1)!.attachments?.[0]?.previewUrl).toBe("blob:tide");
+              respond(await page.reconnect(), host);
+            }
+            expect(revoke).not.toHaveBeenCalled();
+          } finally {
+            revoke.mockRestore();
+          }
+        });
+
     test("comes back when a replay left no row that runs", async () => {
       const page = await sending(false);
       page.turn(ROW, "first", { answer: "At dawn." });

@@ -53,14 +53,37 @@ const asks = (prompt: ChatMessage, text: string) => {
   return samePrompt(theirs!, mine!) || theirs!.trimmed.includes(mine!.trimmed);
 };
 
-/** How many messages in `rows` can be one with these words. */
-export const timesAsked = (rows: ChatMessage[], text: string) =>
-  rows.filter((row) => row.role === "user" && asks(row, text)).length;
+/** Whether `own`, sent from this page, and the host's row right above it can be one message. */
+function isCopy(host: ChatMessage | undefined, own: ChatMessage | undefined): boolean {
+  if (own?.role !== "user" || own.fromHistory || own.sentBelow === undefined) return false;
+  if (host?.role !== "user" || !host.fromHistory) return false;
+  // History has the number of the pictures, and the ids of the files.
+  if ((host.attachmentCount ?? 0) !== (own.attachmentCount ?? 0)) return false;
+  const [theirs, mine] = [host.attachmentFiles, own.attachmentFiles];
+  if (theirs && mine && mine.some(({ fileId }, n) => fileId !== theirs[n]?.fileId)) return false;
+  const [saved, sent] = turnsIn([host, own]);
+  return samePrompt(saved!, sent!);
+}
 
-/** Whether a replay took this page's `asked` message away: the host has no more of its kind than before. */
+/** How many messages in `rows` can be one with these words. One that is drawn twice counts once. */
+export function timesAsked(rows: ChatMessage[], text: string): number {
+  let times = 0;
+  for (const [at, row] of rows.entries()) {
+    if (row.role !== "user" || !asks(row, text)) continue;
+    if (!isCopy(rows[at - 1], row) || times <= row.sentBelow!) times++;
+  }
+  return times;
+}
+
+/**
+ * Whether a replay took this page's `asked` message away: the host has no more
+ * of its kind than before. Its request alone can be on another message, whose
+ * answer took this turn's words.
+ */
 const isGone = (rows: ChatMessage[], asked: ChatMessage) =>
-  !rows.some((row) => row.role === "user" && row.requestId === asked.requestId) &&
-  timesAsked(rows, asked.content) <= (asked.sentBelow ?? 0);
+  !rows.some(
+    (row) => row.role === "user" && row.requestId === asked.requestId && asks(row, asked.content),
+  ) && timesAsked(rows, asked.content) <= (asked.sentBelow ?? 0);
 
 /** The message that a receipt gave `turn`, when a replay took it away. */
 export const lostPrompt = (chat: SessionChat | null | undefined, turn: string | undefined) =>
@@ -79,13 +102,12 @@ export function withItsPrompt(
   const first = index - cardsOf(rows[index - 1], rows[index]).length;
   if (asked && isGone(rows, asked)) return rows.toSpliced(first, 0, pageOnly(asked));
   const [host, own] = [rows[first - 2], rows[first - 1]];
-  if (own?.role !== "user" || own.fromHistory || own.sentBelow === undefined) return rows;
-  if (host?.role !== "user" || !host.fromHistory) return rows;
-  const [saved, sent] = turnsIn([host, own]);
-  if (!samePrompt(saved!, sent!)) return rows;
-  if (timesAsked(rows, own.content) <= own.sentBelow + 1) return rows;
-  const { requestId, sentBelow } = own;
-  return rows.toSpliced(first - 2, 2, { ...host, requestId, sentBelow });
+  if (!isCopy(host, own)) return rows;
+  const { requestId, sentBelow, attachments } = own!;
+  if (timesAsked(rows.slice(0, first - 1), own!.content) <= sentBelow!) return rows;
+  // History never has the pictures themselves.
+  const pictures = attachments && { attachments };
+  return rows.toSpliced(first - 2, 2, { ...host!, requestId, sentBelow, ...pictures });
 }
 
 /**
