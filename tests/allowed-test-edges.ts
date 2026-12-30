@@ -104,6 +104,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/core/tests/render.test.ts": ["tests/helpers/temp.ts"],
       "packages/core/tests/seam-contracts-nonconforming.test.ts": ["tests/helpers/until.ts"],
       "packages/core/tests/storage-inventory.test.ts": ["tests/helpers/until.ts"],
+      "packages/core/tests/sync-cache-commit.test.ts": ["tests/helpers/settled-cases.ts"],
       "packages/core/tests/validate-single-pass.test.ts": ["tests/helpers/temp.ts"],
     },
   },
@@ -390,6 +391,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/module-jobs/tests/browser-absence.test.ts": ["tests/helpers/temp.ts"],
       "packages/module-jobs/tests/browser-politeness.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
         "tests/helpers/temp.ts",
       ],
       "packages/module-jobs/tests/enrichment.test.ts": ["tests/helpers/temp.ts"],
@@ -496,7 +498,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
   "scrape -> tests": {
     direction: "shared",
     imports: {
-      "packages/scrape/tests/browser-politeness.test.ts": ["tests/helpers/browser-launch.ts"],
+      "packages/scrape/tests/browser-politeness.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
     },
   },
   "ui-backend-claude -> core": {
@@ -1480,17 +1485,11 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "scripts/test-deadlines.ts",
       ],
       "packages/ui-react/tests/api-client-sync.test.ts": ["scripts/test-deadlines.ts"],
-      "packages/ui-react/tests/approval-recovery-runtime.test.ts": [
-        "scripts/captures/core-fixture.ts",
-      ],
       "packages/ui-react/tests/artifact-recovery-runtime.test.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/association-signout-harness.ts": [
         "scripts/captures/core-fixture.ts",
       ],
-      "packages/ui-react/tests/attachment-read-runtime.test.ts": [
-        "scripts/captures/core-fixture.ts",
-        "scripts/test-deadlines.ts",
-      ],
+      "packages/ui-react/tests/attachment-read-runtime.test.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/auth-expiry-runtime.test.ts": [
         "scripts/captures/core-fixture.ts",
         "scripts/test-deadlines.ts",
@@ -1534,7 +1533,6 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/ui-react/tests/browser/storage-guidance.layout.tsx": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/browser/storage-pane.layout.tsx": ["scripts/test-deadlines.ts"],
-      "packages/ui-react/tests/chat-focus-runtime.test.ts": ["scripts/captures/core-fixture.ts"],
       "packages/ui-react/tests/connection-continuity-runtime.test.ts": [
         "scripts/captures/core-fixture.ts",
         "scripts/test-deadlines.ts",
@@ -1543,10 +1541,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "scripts/captures/core-fixture.ts",
       ],
       "packages/ui-react/tests/dictation-selection-runtime.test.ts": ["scripts/test-deadlines.ts"],
-      "packages/ui-react/tests/draft-runtime.test.ts": [
-        "scripts/captures/core-fixture.ts",
-        "scripts/test-deadlines.ts",
-      ],
+      "packages/ui-react/tests/draft-runtime.test.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/ended-question-runtime.test.ts": [
         "scripts/captures/core-fixture.ts",
       ],
@@ -1594,61 +1589,62 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "tests/helpers/until.ts",
       ],
       "packages/ui-react/tests/api-client-sync.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/approval-recovery-runtime.test.ts": [
-        "tests/helpers/browser-launch.ts",
-      ],
       "packages/ui-react/tests/association-signout-harness.ts": [
         "tests/helpers/browser-launch.ts",
         "tests/helpers/test-password.ts",
       ],
       "packages/ui-react/tests/attachment-queue.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/attachment-read-runtime.test.ts": [
-        "tests/helpers/browser-launch.ts",
-        "tests/helpers/until.ts",
-      ],
+      "packages/ui-react/tests/attachment-read-runtime.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/auth-expiry-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
         "tests/helpers/until.ts",
       ],
       "packages/ui-react/tests/browser-rejection-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
       ],
       "packages/ui-react/tests/browser/activity-report.layout.tsx": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/browser/diagram-export-command.ts": [
         "tests/helpers/browser-launch.ts",
       ],
       "packages/ui-react/tests/browser/missed-job.layout.tsx": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/chat-focus-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
       "packages/ui-react/tests/connection-bootstrap.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/connection-continuity-runtime.test.ts": [
-        "tests/helpers/browser-launch.ts",
-      ],
       "packages/ui-react/tests/deferred-question-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
       ],
       "packages/ui-react/tests/dictation-selection-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
         "tests/helpers/until.ts",
       ],
-      "packages/ui-react/tests/draft-runtime.test.ts": [
-        "tests/helpers/browser-launch.ts",
-        "tests/helpers/until.ts",
-      ],
+      "packages/ui-react/tests/draft-runtime.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/draft-snapshots.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/ended-question-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
       "packages/ui-react/tests/external-speech-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
       ],
       "packages/ui-react/tests/file-share-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
         "tests/helpers/until.ts",
       ],
       "packages/ui-react/tests/fixtures/dialogue-browser-server.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/fixtures/runtime-host.ts": ["tests/helpers/browser-launch.ts"],
-      "packages/ui-react/tests/html-preview-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
+      "packages/ui-react/tests/fixtures/runtime-host.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
+      "packages/ui-react/tests/html-preview-runtime.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
       "packages/ui-react/tests/image-frames.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/live-service-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
-      "packages/ui-react/tests/liveness-clock.test.ts": ["tests/helpers/browser-launch.ts"],
+      "packages/ui-react/tests/live-service-runtime.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
+      "packages/ui-react/tests/liveness-clock.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
       "packages/ui-react/tests/local-work-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
       "packages/ui-react/tests/parallel-sessions-approval-recovery-runtime.test.ts": [
         "tests/helpers/until.ts",
@@ -1663,10 +1659,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-react/tests/parallel-sessions-summary-runtime.test.ts": [
         "tests/helpers/until.ts",
       ],
-      "packages/ui-react/tests/passkey-login-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
       "packages/ui-react/tests/pdf-real-library.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/persona-settings-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
       ],
       "packages/ui-react/tests/photo-capture-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
@@ -1680,15 +1676,22 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-react/tests/render/request-failure.test.tsx": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/render/staged-tracks-unload.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/replay-faults-runtime.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/scratch-links-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
+      "packages/ui-react/tests/scratch-links-runtime.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
       "packages/ui-react/tests/share-draft-runtime.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-react/tests/start-card-runtime.test.ts": ["tests/helpers/browser-launch.ts"],
+      "packages/ui-react/tests/start-card-runtime.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
       "packages/ui-react/tests/track-uploads.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/tracker-runtime.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/tracker-store.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/turn-journal-runtime.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/untrusted-marks-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
       ],
     },
   },
@@ -1850,6 +1853,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
     direction: "unrelated",
     imports: {
       "packages/ui-react/tests/answer-delivery-runtime.test.ts": [
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/native-app-fixture.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
@@ -1862,7 +1866,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/ui-react/tests/api-client.test.ts": ["packages/ui-server/src/routes/health.ts"],
       "packages/ui-react/tests/approval-recovery-runtime.test.ts": [
-        "packages/ui-server/tests/helpers/native-app-fixture.ts",
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
       "packages/ui-react/tests/artifact-recovery-runtime.test.ts": [
@@ -1877,7 +1881,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
       "packages/ui-react/tests/attachment-read-runtime.test.ts": [
-        "packages/ui-server/tests/helpers/native-app-fixture.ts",
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/odysseus-pdf.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
@@ -1894,7 +1898,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/http-contract-app.ts",
       ],
       "packages/ui-react/tests/chat-focus-runtime.test.ts": [
-        "packages/ui-server/tests/helpers/native-app-fixture.ts",
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
       "packages/ui-react/tests/connection-bootstrap.test.ts": [
@@ -1905,6 +1909,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
       "packages/ui-react/tests/connection-continuity-runtime.test.ts": [
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/native-app-fixture.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
         "packages/ui-server/tests/helpers/turn-free-space.ts",
@@ -1925,10 +1930,11 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/graph-fixture.ts",
       ],
       "packages/ui-react/tests/draft-runtime.test.ts": [
-        "packages/ui-server/tests/helpers/native-app-fixture.ts",
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
       "packages/ui-react/tests/ended-question-runtime.test.ts": [
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/native-app-fixture.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
@@ -2126,6 +2132,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/turn-free-space.ts",
       ],
       "packages/ui-react/tests/passkey-login-runtime.test.ts": [
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/native-app-fixture.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
@@ -2213,6 +2220,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
       "packages/ui-react/tests/tracker-runtime.test.ts": [
+        "packages/ui-server/tests/helpers/fake-backend.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
         "packages/ui-server/tests/helpers/turn-free-space.ts",
       ],
@@ -2239,8 +2247,12 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-render-puppeteer/tests/cold-start.ts": ["tests/helpers/browser-launch.ts"],
       "packages/ui-render-puppeteer/tests/png-bounds.runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
       ],
-      "packages/ui-render-puppeteer/tests/runtime.test.ts": ["tests/helpers/browser-launch.ts"],
+      "packages/ui-render-puppeteer/tests/runtime.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+      ],
     },
   },
   "ui-sdk -> host-runtime": {
@@ -2873,6 +2885,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "scripts/test-network-guard.ts",
       ],
       "packages/ui-server/tests/fixtures/google-identity-masks.ts": ["scripts/test-deadlines.ts"],
+      "packages/ui-server/tests/fixtures/inbox-snapshot-worker.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-server/tests/fixtures/scope-tmpfs-probe.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-server/tests/fixtures/write-worker-probe.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-server/tests/github-network-card.test.ts": ["scripts/captures/core-fixture.ts"],
@@ -2918,6 +2931,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "scripts/test-deadlines.ts",
       ],
       "packages/ui-server/tests/host-stop-cause.test.ts": ["scripts/test-deadlines.ts"],
+      "packages/ui-server/tests/inbox-snapshot.test.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-server/tests/integrated-governed-turn.test.ts": [
         "scripts/captures/core-fixture.ts",
         "scripts/test-deadlines.ts",
@@ -3026,7 +3040,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/attachment-reads-delivery.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/attachment-routes.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/attachment-sweep.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-server/tests/autonomous-turn.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-server/tests/autonomous-turn.test.ts": [
+        "tests/helpers/settled-cases.ts",
+        "tests/helpers/until.ts",
+      ],
       "packages/ui-server/tests/backend-boot.test.ts": ["tests/helpers/temp.ts"],
       "packages/ui-server/tests/boot-probe-deadline.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/brain-client.test.ts": ["tests/helpers/until.ts"],
@@ -3036,7 +3053,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "tests/helpers/offline-claude-suite.ts",
       ],
       "packages/ui-server/tests/chat-lifecycle.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-server/tests/chat-session-owner.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-server/tests/chat-session-owner.test.ts": [
+        "tests/helpers/settled-cases.ts",
+        "tests/helpers/until.ts",
+      ],
       "packages/ui-server/tests/classification.test.ts": [
         "tests/helpers/temp.ts",
         "tests/helpers/until.ts",
@@ -3141,7 +3161,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "tests/helpers/local-network-fixture.ts",
         "tests/helpers/until.ts",
       ],
-      "packages/ui-server/tests/inbox-snapshot.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-server/tests/inbox-snapshot.test.ts": [
+        "tests/helpers/settled-cases.ts",
+        "tests/helpers/until.ts",
+      ],
       "packages/ui-server/tests/inbox-unwind.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/integrated-governed-turn.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/integration/inbox-dispatch-app.test.ts": ["tests/helpers/until.ts"],
@@ -3233,7 +3256,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/sync-launch-bound.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/sync-reservation.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/turn-coordinator.test.ts": ["tests/helpers/until.ts"],
-      "packages/ui-server/tests/turn-data-tree.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-server/tests/turn-data-tree.test.ts": [
+        "tests/helpers/settled-cases.ts",
+        "tests/helpers/until.ts",
+      ],
       "packages/ui-server/tests/turn-egress.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/turn-scope.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/unheld-worker-cleanup.test.ts": ["tests/helpers/until.ts"],

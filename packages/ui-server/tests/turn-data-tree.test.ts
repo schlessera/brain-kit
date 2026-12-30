@@ -9,7 +9,7 @@ import {
  * Production admission, the real bridge and the real updater worker; the
  * backend is a script that reads through the worker the turn admitted.
  */
-import { afterEach, expect, spyOn, test, type Mock } from "bun:test";
+import { afterEach, expect, spyOn, type Mock } from "bun:test";
 import {
   chmodSync,
   cpSync,
@@ -53,6 +53,7 @@ import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 import { testAuthorization } from "./helpers/principal";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
@@ -67,6 +68,7 @@ const DATA = "/tmp/brain-worker-data";
 const SENTINEL = "Zakynthosmarker";
 const NOTE = (title: string, body: string, type = "note") =>
   `---\ntype: ${type}\ntitle: "${title}"\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\n${body}\n`;
+const test = installSettledCases();
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const remove of cleanup.splice(0).reverse()) await remove();
@@ -1051,6 +1053,11 @@ test("the brain's MCP server on the read-only tree stays fresh across in-place i
     >();
     let buffer = "",
       id = 0;
+    // A server that is gone answers nothing: a pending call fails instead of holding the case (#6796).
+    const gone = worker.exited.then(() => {
+      throw new Error("the brain's MCP server ended with a call pending");
+    });
+    gone.catch(() => {});
     worker.stdout.setEncoding("utf8");
     worker.stdout.on("data", (chunk: string) => {
       buffer += chunk;
@@ -1061,10 +1068,13 @@ test("the brain's MCP server on the read-only tree stays fresh across in-place i
       }
     });
     const send = (method: string, params: unknown) =>
-      new Promise<Parameters<NonNullable<ReturnType<typeof waiting.get>>>[0]>((done) => {
-        waiting.set(++id, done);
-        worker.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-      });
+      Promise.race([
+        gone,
+        new Promise<Parameters<NonNullable<ReturnType<typeof waiting.get>>>[0]>((done) => {
+          waiting.set(++id, done);
+          worker.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+        }),
+      ]);
     try {
       await send("initialize", {
         protocolVersion: "2025-06-18",

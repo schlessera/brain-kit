@@ -13,7 +13,7 @@ import type { BackendBridge, StartTurnRequest } from "@schlessera/brain-ui-sdk/s
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 
-import { createClaudeBackend } from "../src/backend";
+import { createClaudeBackend, createClaudeBackendWithTimers } from "../src/backend";
 import { defineProfiles } from "../src/profiles";
 import { ackGraceClock } from "./helpers/ack-grace-clock";
 
@@ -35,7 +35,11 @@ interface Script {
   ): AsyncGenerator<unknown>;
 }
 
-function harness(script: Script, extra: Partial<StartTurnRequest> = {}) {
+function harness(
+  script: Script,
+  extra: Partial<StartTurnRequest> = {},
+  clock?: ReturnType<typeof ackGraceClock>,
+) {
   const frames: ServerMessage[] = [];
   const first: SDKUserMessage[] = [];
   let sessionReady!: () => void;
@@ -61,7 +65,10 @@ function harness(script: Script, extra: Partial<StartTurnRequest> = {}) {
     },
     requestPermission: async () => ({ behavior: "allow" }),
   };
-  const backend = createClaudeBackend({ brainPath: "/brain", profiles, queryFn, log: () => {} });
+  const options = { brainPath: "/brain", profiles, queryFn, log: () => {} };
+  const backend = clock
+    ? createClaudeBackendWithTimers(options, { ackGrace: clock })
+    : createClaudeBackend(options);
   const start = () =>
     backend.startTurn({
       prompt: "Plan the voyage home.",
@@ -583,7 +590,7 @@ describe("a follow-up the CLI runs after the turn's last step", () => {
     );
   });
 
-  test("a failed test body drains its turn and restores complete timer descriptors", async () => {
+  test("a failed test body drains its turn and preserves complete timer descriptors", async () => {
     const descriptors = ["setTimeout", "clearTimeout"].map((name) =>
       Object.getOwnPropertyDescriptor(globalThis, name),
     );
@@ -605,6 +612,11 @@ describe("a follow-up the CLI runs after the turn's last step", () => {
         saved = h;
         clockAfter = clock;
         await held.promise;
+        expect(
+          ["setTimeout", "clearTimeout"].map((name) =>
+            Object.getOwnPropertyDescriptor(globalThis, name),
+          ),
+        ).toEqual(descriptors);
         throw failure;
       },
     );
@@ -623,7 +635,7 @@ describe("a follow-up the CLI runs after the turn's last step", () => {
     await expect(
       saved!.backend.followUp!({ sessionId: "voyage", prompt: "After cleanup." }),
     ).rejects.toBeInstanceOf(BackendRequestError);
-    // Crossing the old deadline after restoration cannot affect a later turn.
+    // Crossing the old deadline after cleanup cannot affect a later turn.
     const later = harness(async function* () {
       yield init;
       yield result(1, 5, 0);
@@ -670,20 +682,16 @@ async function withGrace(
     turn: Promise<void>,
   ) => Promise<void>,
 ) {
-  const h = harness(script);
   const clock = ackGraceClock();
+  const h = harness(script, {}, clock);
   const turn = h.start();
   try {
     await h.ready;
     await h.backend.followUp!({ sessionId: "voyage", prompt: "Also check the harbour log." });
     await body(h, clock, turn);
   } finally {
-    try {
-      h.abort();
-      await turn;
-    } finally {
-      clock.restore();
-    }
+    h.abort();
+    await turn;
   }
 }
 

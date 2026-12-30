@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as worker from "@schlessera/brain-host-runtime/internal";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { createPiBackend, type PiSessionLike } from "../src/backend.js";
+import { createPiBackend, createPiBackendWithTimers, type PiSessionLike } from "../src/backend.js";
 import * as sessions from "../src/worker-session.js";
 import { savePiSession } from "../src/session-storage.js";
 import { prepareFixtureWorkerSandbox } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
@@ -384,17 +384,21 @@ for (const failure of ["startup failure", "initialization timeout"] as const) {
     const reached = Promise.withResolvers<void>(),
       released = Promise.withResolvers<void>();
     const deadline = Promise.withResolvers<() => void>();
-    const nativeSetTimeout = globalThis.setTimeout;
-    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
-      callback: (...args: unknown[]) => void,
-      delay?: number,
-      ...args: unknown[]
-    ) => {
-      const handle = nativeSetTimeout(callback, delay, ...args);
-      if (delay === 30_000 && new Error().stack?.includes("/src/worker-session.ts:"))
-        deadline.resolve(() => callback(...args));
-      return handle;
-    }) as typeof globalThis.setTimeout);
+    const delays: number[] = [];
+    const registrations = new Set<ReturnType<typeof setTimeout>>();
+    const backend = createPiBackendWithTimers(options, {
+      setTimeout(callback, delay) {
+        const handle = setTimeout(callback, delay);
+        registrations.add(handle);
+        delays.push(delay);
+        deadline.resolve(callback);
+        return handle;
+      },
+      clearTimeout(handle) {
+        registrations.delete(handle);
+        clearTimeout(handle);
+      },
+    });
     const real = worker.launchAgentWorkerAsync;
     const launch = spyOn(worker, "launchAgentWorkerAsync").mockImplementation(async (input) => {
       const script =
@@ -411,7 +415,7 @@ for (const failure of ["startup failure", "initialization timeout"] as const) {
       return child;
     });
     let settled = false;
-    const running = startFixtureTurn(createPiBackend(options), brain, {
+    const running = startFixtureTurn(backend, brain, {
       prompt: "Return to Ithaca",
       profileId: "fixture",
       signal: controller.signal,
@@ -437,7 +441,7 @@ for (const failure of ["startup failure", "initialization timeout"] as const) {
       released.resolve();
       await outcome;
       launch.mockRestore();
-      timers.mockRestore();
+      for (const handle of registrations) clearTimeout(handle);
     });
     const timeout = await deadline.promise;
     if (failure === "initialization timeout") timeout();
@@ -455,6 +459,8 @@ for (const failure of ["startup failure", "initialization timeout"] as const) {
         ? "Odysseus refused the voyage"
         : "Pi worker initialization timed out",
     );
+    expect(delays, "PI_INITIALIZATION_DEADLINE_IS_30000_MS").toEqual([30_000]);
+    expect(registrations.size, "PI_INITIALIZATION_DEADLINE_CLEARED").toBe(0);
     expect(frames, "PI_START_FAILURE_HAS_NO_SYNTHETIC_CANCELLED_RESULT").toEqual([]);
   });
 }
