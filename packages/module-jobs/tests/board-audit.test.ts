@@ -17,6 +17,7 @@ import {
   auditRun,
   expectedRows,
   fixture,
+  page,
   storedIdentity,
   undescribed,
 } from "./helpers/board-audit";
@@ -317,6 +318,44 @@ describe("a job page that gives no description", () => {
       expect(result.errors[0]).toContain(reason);
     },
   );
+});
+
+describe("a feed posting with no description (#6864)", () => {
+  const nomads = HTTP_BOARDS.find((entry) => entry.source === "workingnomads")!;
+  const full = JSON.parse(page(Object.values(nomads.listing)[0])) as Array<Record<string, unknown>>;
+  const bare = JSON.stringify([{ ...full[0], description: "<p>&nbsp;</p>" }, full[1]]);
+
+  test("is stored and counted, because the board has no page to follow", async () => {
+    const { result, rows } = await auditRun(nomads, answers(nomads, { listing: bare }), dbPath());
+
+    expect(storedIdentity(rows)).toEqual(expectedRows(nomads));
+    expect(result.status).toBe("ok");
+    expect(result.enrichment_failed).toBe(0);
+    expect(result.errors).toEqual([
+      "Working Nomads: 1 jobs stored without a description — the listing carried none and " +
+        "the board has no detail page to follow",
+    ]);
+  });
+
+  test("is not counted when an earlier run stored one", async () => {
+    const path = dbPath();
+    await auditRun(nomads, answers(nomads), path);
+    const { result, rows } = await auditRun(nomads, answers(nomads, { listing: bare }), path);
+
+    expect(undescribed(nomads, rows)).toEqual([]);
+    expect(result.jobs_updated).toBe(2);
+    expect(result.errors).toEqual([]);
+  });
+
+  test("is not reported by a dry run or with enrichment off", async () => {
+    const answer = answers(nomads, { listing: bare });
+    const dry = await auditRun(nomads, answer, dbPath(), { dryRun: true });
+    const off = await auditRun(nomads, answer, dbPath(), { enrichment: { maxDetailPages: 0 } });
+
+    expect(dry.result.jobs_found).toBe(2);
+    expect(off.rows[0].description_text).toBeNull();
+    expect([...dry.result.errors, ...off.result.errors]).toEqual([]);
+  });
 });
 
 test("an empty selection is a clean no-op that leaves stored jobs alone", async () => {

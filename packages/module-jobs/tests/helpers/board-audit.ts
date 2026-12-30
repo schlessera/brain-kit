@@ -335,7 +335,12 @@ export interface StoredRow {
 }
 
 /** Run one board through `runScrape` offline, and read back what it stored. */
-export async function auditRun(board: BoardAudit, answer: Answer, dbPath: string) {
+export async function auditRun(
+  board: BoardAudit,
+  answer: Answer,
+  dbPath: string,
+  options: Pick<Parameters<typeof runScrape>[0], "dryRun" | "enrichment"> = {},
+) {
   const requests: string[] = [];
   const real = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;
   const guarded = globalThis.fetch;
@@ -357,6 +362,7 @@ export async function auditRun(board: BoardAudit, answer: Answer, dbPath: string
       sources: [board.source],
       queries: [AUDIT_QUERY],
       incremental: false,
+      ...options,
       scoringConfig: describedCriteria(board),
     });
     const db = openDatabase(dbPath);

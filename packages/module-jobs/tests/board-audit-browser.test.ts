@@ -134,6 +134,18 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     },
   );
 
+  test("builtin: a card its ItemList does not describe is stored and counted (#6864)", async () => {
+    const board = BROWSER_BOARDS.find((entry) => entry.source === "builtin")!;
+    const [card] = Object.values(board.listing)[0].split("+");
+    const { result, rows } = await run(board, { listing: fixture(card) });
+
+    expect(storedIdentity(rows)).toEqual(expectedRows(board));
+    expect(rows.map((row) => row.description_text)).toEqual([null]);
+    expect(result.status).toBe("ok");
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("BuiltIn: 1 jobs stored without a description");
+  });
+
   test.each(each)("%s: a refused listing is never opened", async (_, board) => {
     const audited = await run(board, {}, "reporting/robots-refused.txt");
 

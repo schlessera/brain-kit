@@ -328,7 +328,10 @@ Nothing is dropped silently. Each board's row in the scrape report counts
 `jobs_enriched`, `enrichment_failed` (a page that failed, or carried no
 description) and `enrichment_truncated` (rows the cap left out). Failures and
 truncation also get a line in the board's `errors`. A row whose detail page fails is still stored, without a
-description.
+description. `builtin` and the four feed boards have no detail page to follow,
+so a row their listing did not describe gets no request: the board's `errors`
+say how many `jobs stored without a description`. A row described by an earlier
+run is not counted.
 
 ## Boards & sources
 
