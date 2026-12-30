@@ -583,8 +583,10 @@ Reading the report admits nothing. An operation runs its own live checks, then
 renews the evidence it needs, and can refuse with 503
 `{ error: "capability_unavailable", capabilityId, reason, message, remedy? }`
 (`CapabilityRefusal`), before any effect. On a hosted server the two revert
-requests can answer so for `undo`. A refused turn ends with the WebSocket error
-code `CAPABILITY_UNAVAILABLE`. Each new worker check renews the entries it
+requests can answer so for `undo`. On a hosted or a local server a refused turn
+ends with the WebSocket error code `CAPABILITY_UNAVAILABLE`, and a refused
+handoff summary on a hosted server with a failed `handoff_draft`
+([wire contract](wire.md#capability-refusal-additive-0470-3136)). Each new worker check renews the entries it
 decides, a turn's own check included. `POST /api/status/worker-host` also
 renews this report's evidence; its response is unchanged.
 `CAPABILITY_REASONS` and `CAPABILITY_REMEDIES` give the wording for each code.
@@ -1751,7 +1753,8 @@ a body or has an effect:
 A refused read never answers as an empty success. Accounts, settings, status,
 recorded sessions, activity and file reads need no trust. Over the WebSocket a
 refused message gets `error` with code `CAPABILITY_UNAVAILABLE`, the reason's
-`message` and the request's `requestId` and `sessionId`.
+`message` and the message's `requestId` and `sessionId` when it has them
+([wire contract](wire.md#capability-refusal-additive-0470-3136)).
 
 In a trusted repository (#3137), `agent_turns` and `voice_tasks` are `available`
 in the [capability report](#capability-report-additive-3135). `worker_isolation`,

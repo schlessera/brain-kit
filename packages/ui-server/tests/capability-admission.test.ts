@@ -9,7 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
-import type { CapabilityId, ServerMessage, SystemStatus } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  CAPABILITY_REASONS,
+  type CapabilityId,
+  type ServerMessage,
+  type SystemStatus,
+} from "@schlessera/brain-ui-sdk/protocol";
 
 import { createRuntimeStatus } from "../src/activity/runtime-status";
 import { createActivityStore } from "../src/activity/store";
@@ -137,6 +142,7 @@ function hosted(backendId = "claude") {
       runSession(host, {
         authorization: testAuthorization(principal.id),
         text: "Who mends the sails?",
+        requestId: "voyage",
         attachments: [],
         ...(posture
           ? {
@@ -161,9 +167,19 @@ describe("a hosted turn", () => {
       await f.turn(posture);
       expect(f.order, "TURN_ASKS_AFTER_ITS_LIVE_CHECK").toEqual(["live", id]);
       expect(f.state.starts).toBe(0);
-      expect(f.frames).toContainEqual(
-        expect.objectContaining({ type: "error", code: "CAPABILITY_UNAVAILABLE" }),
-      );
+      // The turn's own fields: a new chat has no session yet.
+      expect(
+        f.frames.filter((frame) => frame.type === "error"),
+        "HOSTED_TURN_REFUSAL_ON_THE_WIRE",
+      ).toEqual([
+        {
+          type: "error",
+          code: "CAPABILITY_UNAVAILABLE",
+          message: CAPABILITY_REASONS.probe_timeout.message,
+          requestId: "voyage",
+          turnId: expect.any(String),
+        },
+      ]);
     },
   );
 
@@ -175,9 +191,14 @@ describe("a hosted turn", () => {
       await f.handoff();
       expect(f.order, "HANDOFF_ASKS_AFTER_ITS_LIVE_CHECK").toEqual(["live", "agent_turns"]);
       expect(f.history).not.toHaveBeenCalled();
-      expect(f.frames).toContainEqual(
-        expect.objectContaining({ type: "handoff_draft", state: "failed" }),
-      );
+      expect(f.frames, "HOSTED_HANDOFF_REFUSAL_ON_THE_WIRE").toEqual([
+        {
+          type: "handoff_draft",
+          handoffId: "handoff",
+          state: "failed",
+          message: CAPABILITY_REASONS.probe_timeout.message,
+        },
+      ]);
     },
   );
 
@@ -187,6 +208,14 @@ describe("a hosted turn", () => {
     expect([f.state.starts, f.turns()]).toEqual([1, "available"]);
     f.state.ok = false;
     await f.turn();
+    // The live check's own refusal comes first, and keeps its own code.
+    expect(f.frames.filter((frame) => frame.type === "error")).toEqual([
+      expect.objectContaining({
+        code: "BACKEND_REQUEST_ERROR",
+        requestId: "voyage",
+        failure: expect.objectContaining({ errorClass: "worker_host_unsupported" }),
+      }),
+    ]);
     expect([f.state.starts, f.turns()], "REFUSAL_REPLACES_THE_CACHED_PASS").toEqual([
       1,
       "unavailable",

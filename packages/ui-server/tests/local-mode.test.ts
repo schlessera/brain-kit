@@ -358,6 +358,20 @@ describe("an untrusted repository", () => {
       message: refusal.message,
     });
 
+    // Only `requestId` and `sessionId` are echoed, so a message with neither is answered with neither.
+    const handoff = { handoffId: "voyage-home", sourceSessionId: SESSION, turns: 1 };
+    for (const [message, echoed] of [
+      [{ type: "chat_message", text: "Go on", sessionId: SESSION }, { sessionId: SESSION }],
+      [{ type: "handoff_prepare", ...handoff }, {}],
+      [{ type: "conversation_endpoint", conversationId: "talk", epoch: 1, utteranceId: "one" }, {}],
+    ] as const)
+      expect(await frames(message, "error"), "LOCAL_REFUSAL_ON_THE_WIRE").toEqual({
+        type: "error",
+        code: "CAPABILITY_UNAVAILABLE",
+        message: refusal.message,
+        ...echoed,
+      });
+
     expect(await capability("browse")).toMatchObject({ availability: "available" });
     expect(await capability("agent_turns")).toMatchObject({
       availability: "unavailable",
@@ -406,7 +420,18 @@ describe("a trusted repository", () => {
 
   test("runs its code with the server's access, and still nothing that needs native storage", async () => {
     const repository = hostileRepository("trusted"),
-      { get, capability } = await trusted(repository);
+      { get, capability, frames } = await trusted(repository);
+    // A summary is refused as a message here, not as a `handoff_draft`.
+    expect(
+      await frames(
+        { type: "handoff_prepare", handoffId: "voyage-home", sourceSessionId: SESSION, turns: 1 },
+        "error",
+      ),
+    ).toEqual({
+      type: "error",
+      code: "CAPABILITY_UNAVAILABLE",
+      message: "This action is not available in local mode.",
+    });
     const search = await get("/api/brain/search?q=sails");
     expect(search.status).toBe(200);
     await until(() => existsSync(repository.ran), "the brain's own CLI ran");

@@ -6473,15 +6473,36 @@ the model sees only the call's result or its refusal.
 
 ## Capability refusal (additive, 0.47.0, #3136)
 
-A server in local development mode answers a client message it cannot act on
-with `error`, code `CAPABILITY_UNAVAILABLE`, before that message has any effect.
-`message` says why; `requestId` and `sessionId` echo the refused message's own.
-The [protected status](http.md#capability-report-additive-3135) gives the reason
-code and what helps. A hosted server never sends it.
+`error` with code `CAPABILITY_UNAVAILABLE` says that the server cannot do what
+was asked now, and that no agent was started for it. Both modes send it. `message`
+says why; the frame has no `failure` and no reason code. The
+[protected status](http.md#capability-report-additive-3135) gives the reason
+code and what helps.
 
-When the repository is trusted, chat turns and voice host tasks run (#3137). A
-turn whose policy or session asks for more than the machine can enforce ends
-with the same `error` before any process starts. It then carries the turn's own
-correlation fields, and `message` also names the rule. It ends the same way, with
-the `protection_unverified` text and the file named, when an isolated turn's
-protected files cannot be checked (#3140). `handoff_prepare` is always refused.
+| Refused | Server | Sent to | Fields besides `type`, `code` and `message` |
+| --- | --- | --- | --- |
+| A client message, before it has any effect | Local only | The connection that sent it | The message's own `requestId` and `sessionId`, each only if it had one |
+| A chat turn or voice host task, before its backend starts | Hosted and local | The turn's audience | `turnId`; the request's `requestId` if it had one; `sessionId` once the chat has one |
+
+**A message (local).** While the repository is not trusted, or its directory was
+replaced, every message is refused this way except those that only read, subscribe
+or stop something. No other correlation field is echoed: `handoffId`,
+`sourceSessionId` and `conversationId` are not in the `error`, so a refused
+`handoff_prepare` is answered with neither field. When the repository is trusted,
+chat turns and voice host tasks run (#3137), and `handoff_prepare` is still
+always refused with this `error`. No `handoff_draft` follows.
+
+**A turn (hosted and local, #3135).** After the turn's own live checks the server
+asks for `agent_turns`, or `voice_tasks` for a voice host task, and ends the turn
+with this `error` when that is not available. A live check that itself fails on a
+hosted server keeps its earlier code: a machine that cannot isolate an agent is
+`BACKEND_REQUEST_ERROR` with `failure.errorClass` `worker_host_unsupported`. In
+local mode a turn also ends this way when its policy or session asks for more
+than the machine can enforce, and `message` then names the rule, or when an
+isolated turn's protected files cannot be checked, and `message` then names the
+file (#3140).
+
+**A handoff summary (hosted).** It is not a turn. When `agent_turns` is not
+available, `handoff_prepare` is answered like any other failed summary: a
+`handoff_draft` with its `handoffId`, `state: "failed"` and the reason's
+`message`, and no `error`.
