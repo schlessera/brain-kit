@@ -304,8 +304,9 @@ export function make() {
     expect(generate(files("string"))).not.toBe(baseline);
   });
 
-  // The checker prints a written `Made["outcome"]` by name, but the type it
-  // stands for is the member's, which does not lead back to `Made`.
+  // Outside the file that wrote it, the checker prints `Made["outcome"]` as an
+  // import of `Made`, a node with no source. The type it stands for is the
+  // member's, which does not lead back to `Made` either.
   test("a repo type an inferred type names only through a member lookup is recorded", () => {
     const files = (outcome: string) => ({
       "seam.ts": `import type { make } from "./make";
@@ -317,15 +318,19 @@ export interface Seam {
   outcome: ${outcome};
 }
 `,
-      "make.ts": `import type { Made } from "./made";
+      "finish.ts": `import type { Made } from "./made";
+export function finisher() {
+  return { finish: (outcome: Made["outcome"]) => void outcome };
+}
+`,
+      "make.ts": `import { finisher } from "./finish";
 export function make() {
-  const finish = (outcome: Made["outcome"]) => void outcome;
-  return { finish };
+  return finisher();
 }
 `,
     });
     const baseline = generate(files(`"completed" | "denied"`));
-    expect(baseline).toContain(`Made["outcome"]`);
+    expect(baseline).toContain(`.Made["outcome"]`);
     expect(baseline, "LOOKUP_TARGET_RECORDED").toContain("  Made (");
     expect(generate(files(`"completed"`))).not.toBe(baseline);
   });
