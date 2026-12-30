@@ -223,7 +223,8 @@ export function nativeCredential(env: Record<string, string | undefined> = proce
 }
 
 /** Public runtime credential interface, memory only; refresh writes fail closed. */
-export async function createMeasurementModelRuntime() {
+export async function createMeasurementModelRuntime(options: { allowModelNetwork: boolean }) {
+  if (options.allowModelNetwork !== false) throw new Error("Offline model discovery required.");
   const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
   const credential = nativeCredential();
   const runtime = await ModelRuntime.create({

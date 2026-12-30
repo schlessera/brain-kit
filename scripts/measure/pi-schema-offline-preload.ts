@@ -1,52 +1,11 @@
 /** Native control, always fake: no provider transport delegates to real fetch. */
-// The host loads this first; the worker inherits the marker and imports it again.
-const inWorker = process.env.BRAIN_MEASURE_PI_WORKER_OFFLINE === "1";
-process.env.BRAIN_MEASURE_PI_WORKER_OFFLINE = "1";
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { plugin } from "bun";
 import { createHash } from "node:crypto";
-// Only this offline preload substitutes app storage; the provider-enabled entry
-// retains its native-storage requirement and never imports copied fixtures.
-plugin({
-  name: "offline-pi-native-app-fixture",
-  setup(build) {
-    build.onLoad({ filter: /\/scripts\/measure\/measure-pi-schema\.ts$/ }, ({ path }) => {
-      if (path !== resolve(import.meta.dir, "measure-pi-schema.ts")) return;
-      const source = readFileSync(path, "utf8");
-      const anchor = 'import { createApp } from "../../packages/ui-server/src/app.ts";';
-      if (source.split(anchor).length !== 2)
-        throw new Error("Offline Pi app fixture import anchor drift.");
-      return {
-        contents: source.replace(
-          anchor,
-          'import { createFixtureApp as createApp } from "../../packages/ui-server/tests/helpers/native-app-fixture.ts";',
-        ),
-        loader: "ts",
-      };
-    });
-  },
-});
-if (process.env.BRAIN_MEASURE_PI_OFFLINE_MUTATION === "replay-history")
-  plugin({
-    name: "offline-replay-history-negative",
-    setup(build) {
-      build.onLoad({ filter: /\/pi-ai\/dist\/api\/openai-codex-responses\.js$/ }, ({ path }) => {
-        const source = readFileSync(path, "utf8"),
-          anchor = "            const bodyJson = JSON.stringify(body);";
-        if (source.split(anchor).length !== 2)
-          throw new Error("Offline real provider payload anchor drift.");
-        return {
-          contents: source.replace(
-            anchor,
-            '            if(body.input.some(item=>item.type==="function_call_output"))body.input=body.input.filter(item=>item.type!=="function_call"&&item.type!=="function_call_output");\n' +
-              anchor,
-          ),
-          loader: "js",
-        };
-      });
-    },
-  });
+
+// The host and worker each create their own fictional credential and transport.
+const inWorker = process.env.BRAIN_MEASURE_PI_WORKER_OFFLINE === "1";
 if (process.env.BRAIN_MEASURE_PI_OFFLINE_MUTATION === "preterminal-cancel")
   plugin({
     name: "offline-preterminal-consumer-cancel",
@@ -67,7 +26,8 @@ if (process.env.BRAIN_MEASURE_PI_OFFLINE_MUTATION === "preterminal-cancel")
     },
   });
 const { decodePiRequest } = await import("./pi-schema-capture.ts");
-const { nativeCredential } = await import("./pi-schema-measurement.ts");
+const { nativeCredential, replaceExactly, measurementForm } =
+  await import("./pi-schema-measurement.ts");
 const accountId = "fictional-odysseus-account";
 const payload = {
   exp: Math.floor(Date.now() / 1000) + 3600,
@@ -101,8 +61,8 @@ if (!inWorker) {
   );
 }
 const original = globalThis.fetch.bind(globalThis);
-let sequence = process.env.BRAIN_MEASURE_PI_REPLAY_ROOT ? 1 : 0;
-globalThis.fetch = (async (
+let sequence = 0;
+const offlineFetch = (async (
   input: Parameters<typeof fetch>[0],
   init?: Parameters<typeof fetch>[1],
 ) => {
@@ -309,3 +269,150 @@ globalThis.fetch = (async (
     { headers, status: mode === "binary-error" ? 503 : 200 },
   );
 }) as typeof fetch;
+
+measurementForm(process.env.BRAIN_MEASURE_PI_SCHEMA_FORM);
+nativeCredential();
+if (inWorker) {
+  // Always install the observer over the fictional transport above.
+  const out = join(process.env.BRAIN_WORKER_SCRATCH!, "measurement-receipts");
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  process.env.BRAIN_MEASURE_PI_RECEIPTS = out;
+  const { installPiSchemaCapture } = await import("./pi-schema-capture.ts");
+  installPiSchemaCapture(offlineFetch);
+} else {
+  globalThis.fetch = offlineFetch;
+  const OriginalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class extends OriginalWebSocket {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      const parsed = new URL(url);
+      if (
+        parsed.protocol !== "ws:" ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)
+      )
+        throw new Error("Measurement permits only its loopback server socket.");
+      super(url, protocols);
+      this.addEventListener("message", (event) => {
+        appendFileSync(
+          resolve(process.env.BRAIN_MEASURE_PI_RECEIPTS!, "server-frames.jsonl"),
+          String(event.data) + "\n",
+          { mode: 0o600 },
+        );
+      });
+    }
+  };
+}
+
+const helper = JSON.stringify(new URL("./pi-schema-measurement.ts", import.meta.url).pathname);
+const capture = JSON.stringify(new URL("./pi-schema-capture.ts", import.meta.url).pathname);
+const receipts = JSON.stringify(
+  new URL("./pi-schema-worker-receipts.ts", import.meta.url).pathname,
+);
+const workerPreload = import.meta.path;
+plugin({
+  name: "offline-pi-schema",
+  setup(build) {
+    build.onLoad(
+      {
+        filter:
+          /\/(ui-backend-pi\/src\/(bridge-tools|worker-session|worker-launch|worker-reader|native-session-runtime|worker-entry|session-resources)|ui-server\/src\/ws\/session-run\/backend-entry)\.ts$/,
+      },
+      ({ path }) => {
+        let source = readFileSync(path, "utf8");
+        if (path.endsWith("backend-entry.ts")) {
+          source = `import { measurementHostedPrompt } from ${helper};\n` + source;
+          source = replaceExactly(
+            source,
+            "\n    prompt,\n",
+            "\n    prompt: measurementHostedPrompt(prompt, host.budgets && governedHold ? host.budgets.receipt(turn.turnId) : undefined),\n",
+          );
+        } else if (path.endsWith("bridge-tools.ts")) {
+          source =
+            `import { measurementSchema } from ${helper};\nconst __measurementSchema = measurementSchema(process.env.BRAIN_MEASURE_PI_SCHEMA_FORM);\n` +
+            source;
+          source = replaceExactly(
+            source,
+            "parameters: toPiParameters(SHOW_BLOCK_INPUT_SCHEMA)",
+            "parameters: toPiParameters(__measurementSchema)",
+          );
+          source = replaceExactly(
+            source,
+            "handleShowBlock(SHOW_BLOCK_INPUT_SCHEMA.parse(input))",
+            "handleShowBlock(__measurementSchema.parse(input))",
+          );
+        } else if (path.endsWith("worker-session.ts")) {
+          source = `import { measurementPreparedPrompt } from ${helper};\n` + source;
+          source = replaceExactly(
+            source,
+            'send({ type: "prompt", text: state.ownedPrompt?.text ?? text, options })',
+            'send({ type: "prompt", text: state.ownedPrompt?.text ?? text, options, __measurementPrompt: measurementPreparedPrompt(text, preparedPrompt) })',
+          );
+        } else if (path.endsWith("worker-launch.ts")) {
+          source = `import { measurementWorkerEnv } from ${receipts};\n` + source;
+          source = replaceExactly(
+            source,
+            "command: [process.execPath,",
+            `command: [process.execPath, "--preload", ${JSON.stringify(workerPreload)},`,
+          );
+          source = replaceExactly(
+            source,
+            "env: workerEnv,",
+            "env: { ...workerEnv, ...measurementWorkerEnv() },",
+          );
+        } else if (path.endsWith("worker-reader.ts")) {
+          source = `import { acceptMeasurementFiles } from ${receipts};\n` + source;
+          source = replaceExactly(
+            source,
+            'if (msg.event.type === "tool_execution_end") {',
+            'if (acceptMeasurementFiles(msg.event)) continue;\n      if (msg.event.type === "tool_execution_end") {',
+          );
+        } else if (path.endsWith("native-session-runtime.ts")) {
+          source =
+            `import { createMeasurementModelRuntime, measurementToolSafety } from ${helper};\n` +
+            source;
+          source = replaceExactly(
+            source,
+            "await ModelRuntime.create({",
+            "await createMeasurementModelRuntime({",
+            2,
+          );
+          source = replaceExactly(
+            source,
+            "installPiToolSafety(session.agent, options.toolSafety,",
+            "installPiToolSafety(session.agent, measurementToolSafety(options.toolSafety, brainPath),",
+            2,
+          );
+        } else if (path.endsWith("worker-entry.ts")) {
+          source =
+            `import { adoptMeasurementPreparedPrompt } from ${helper};\nimport { waitPiSchemaCaptures } from ${capture};\nimport { flushMeasurementFiles } from ${receipts};\n` +
+            source;
+          const prompt = "void session!\n        .prompt(msg.text, msg.options)";
+          source = replaceExactly(
+            source,
+            prompt,
+            `adoptMeasurementPreparedPrompt(msg.__measurementPrompt);\n      ${prompt}`,
+          );
+          source = replaceExactly(
+            source,
+            "await syncAuth();",
+            "await waitPiSchemaCaptures(); flushMeasurementFiles(); await syncAuth();",
+            2,
+          );
+        } else {
+          const start = source.indexOf("    const settingsManager =");
+          const end = source.indexOf("    const subagentTool =", start);
+          if (start < 0 || end < 0) throw new Error("Measurement settings source anchor drift.");
+          source =
+            source.slice(0, start) +
+            '    const settingsManager = SettingsManager.inMemory({ transport: "sse", compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0, timeoutMs: 180000 } }, cacheWarming: "off", packages: [], extensions: [], skills: [], prompts: [], enableAnalytics: false, enableInstallTelemetry: false });\n' +
+            source.slice(end);
+          source = replaceExactly(
+            source,
+            "noExtensions: !loadExtensions,",
+            "noExtensions: true, noSkills: true, noPromptTemplates: true,",
+          );
+        }
+        return { contents: source, loader: "ts" };
+      },
+    );
+  },
+});

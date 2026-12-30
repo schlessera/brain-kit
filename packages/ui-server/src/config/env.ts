@@ -1950,18 +1950,6 @@ export function resolveGitHubToken(env: EnvRecord = process.env): string | undef
 }
 
 /**
- * The pi config directory, resolved with EXACTLY the precedence pi-web-access
- * uses for its `web-search.json` (PI_CODING_AGENT_DIR, then XDG_CONFIG_HOME/pi,
- * then ~/.pi) — the settings routes write the file the extension reads, so
- * the two resolutions must never diverge.
- */
-export function resolvePiConfigDir(env: EnvRecord = process.env): string {
-  if (env.PI_CODING_AGENT_DIR) return env.PI_CODING_AGENT_DIR;
-  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, "pi");
-  return join(env.HOME || "/root", ".pi");
-}
-
-/**
  * The environment the web-search surface reads: the variables that locate the
  * extension's `web-search.json`, plus each provider's API-key variable.
  *

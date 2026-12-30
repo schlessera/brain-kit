@@ -1219,14 +1219,8 @@ The other consumer screenshot destinations have these explicit boundaries:
   `packages/ui-react/tests/association-signout-runtime.test.ts`). Hosted
   proof sets neither variable. These are optional manual review exports;
   collectors do not search arbitrary external directories.
-- Standalone navigation/software diagnostics stay **local-only**. The manual
-  navigation probe writes `navigation-*.png` to its caller-supplied output or
-  `/tmp/brain-navigation-recovery` (`const output`,
-  `scripts/probes/navigation-recovery/harness.ts`;
-  `await p.screenshot`, `scripts/probes/navigation-recovery/navigation.ts`).
-  It is outside default test discovery and is not invoked by hosted proof.
-  The selected software-identity tests still run normally; their
-  `/tmp/brain-kit-software-*.png` exports occur only after every case assertion
+- Software-identity screenshots stay **local-only**. The selected tests export
+  `/tmp/brain-kit-software-*.png` only after every case assertion
   has passed (`expect(result.values)`, `tests/stats-answer-render.test.tsx`).
   Those successful-state review conveniences cannot diagnose an earlier failed
   assertion and are not automatic failure screenshots. Keep their local paths;

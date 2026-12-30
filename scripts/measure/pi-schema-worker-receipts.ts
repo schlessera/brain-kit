@@ -8,7 +8,6 @@ const files = [
   "physical-requests.json",
   "billing-state.json",
   "tool-admission.jsonl",
-  "replay-events.jsonl",
   ...Array.from({ length: PI_SCHEMA_REQUEST_LIMIT }, (_, i) => i + 1).flatMap((i) => [
     `physical-${i}.sse`,
     `physical-${i}.error-body`,
@@ -18,12 +17,13 @@ const files = [
 ];
 
 export function measurementWorkerEnv(): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(process.env).filter(
-      (pair): pair is [string, string] =>
-        pair[0].startsWith("BRAIN_MEASURE_") && pair[1] !== undefined,
-    ),
-  );
+  const mutation = process.env.BRAIN_MEASURE_PI_OFFLINE_MUTATION;
+  return {
+    BRAIN_MEASURE_PI_WORKER_OFFLINE: "1",
+    BRAIN_MEASURE_PI_SCHEMA_FORM: process.env.BRAIN_MEASURE_PI_SCHEMA_FORM!,
+    BRAIN_MEASURE_PI_HOST_PROMPT: process.env.BRAIN_MEASURE_PI_HOST_PROMPT!,
+    ...(mutation ? { BRAIN_MEASURE_PI_OFFLINE_MUTATION: mutation } : {}),
+  };
 }
 
 export function flushMeasurementFiles(): void {
@@ -52,11 +52,11 @@ export function acceptMeasurementFiles(event: any): boolean {
   // Paths come from this fixed inventory, never from worker-provided keys.
   for (const name of files)
     if (typeof contents[name] === "string") {
-      const target =
-        name === "billing-state.json" && process.env.BRAIN_MEASURE_PI_BILLING_STATE
-          ? process.env.BRAIN_MEASURE_PI_BILLING_STATE
-          : join(process.env.BRAIN_MEASURE_PI_RECEIPTS!, name);
-      writeFileSync(target, Buffer.from(contents[name], "base64"), { mode: 0o600 });
+      writeFileSync(
+        join(process.env.BRAIN_MEASURE_PI_RECEIPTS!, name),
+        Buffer.from(contents[name], "base64"),
+        { mode: 0o600 },
+      );
     }
   return true;
 }
