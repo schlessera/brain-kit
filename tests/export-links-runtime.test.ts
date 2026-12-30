@@ -1,3 +1,4 @@
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { trackDisplayFixture } from "../packages/ui-react/tests/track-fixtures.js";
 /** Actual Chrome PDF annotations, rather than predicates about input HTML (#558). */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -18,10 +19,7 @@ import { expectAsyncRejection } from "./fixtures/async-rejection.ts";
 const chromePath = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ].find((p) => p && existsSync(p));
 if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("Chrome required for export link policy proof");

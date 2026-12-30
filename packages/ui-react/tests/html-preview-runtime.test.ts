@@ -13,7 +13,7 @@ import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 // under the app's host. A change to either is meant to be a reviewed diff.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -31,20 +31,7 @@ import { createPrincipal } from "../../ui-server/src/db/principals.ts";
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
 import { seedServingDb } from "../../ui-server/tests/helpers/serving-seed.js";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("HTML preview isolation proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING HTML preview isolation proof: no Chrome; the sandbox is unverified locally.",
-  );
+const executablePath = chromePath("html-preview-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
 const SECRET = "html-preview-runtime-secret-0123456789";
