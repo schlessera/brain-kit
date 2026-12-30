@@ -254,7 +254,7 @@ describe("hosted partitions by reviewed weight (#4117)", () => {
     expect(DETERMINISM_PARTITIONS).toEqual({
       capacitySeconds: 300,
       max: 10,
-      stepMinutes: 40,
+      stepMinutes: 90,
       loadRatio: 6.84,
       deadlineFactor: 8,
     });
