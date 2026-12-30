@@ -502,6 +502,21 @@ export interface GoogleReadGrantsView {
   })[];
 }
 
+/** A message of this page whose receipt came late: the host's history can hold it already (#577). */
+export interface MessageClaim {
+  requestId: string;
+  text: string;
+  sentAt: number;
+  /** The turn the receipt names. */
+  turnId?: string;
+  /** The receipt is the turn's error. */
+  failed?: boolean;
+  /** How many messages with the same words were sent after it and still wait for theirs. */
+  later?: number;
+  /** What the page knows of the message and the history does not. */
+  shown?: Partial<ChatMessage>;
+}
+
 export interface SessionChat {
   /** @internal Host cursor for a contiguous suffix. Live rows never advance it. */
   historyPage?: {
@@ -770,6 +785,8 @@ export interface ChatState {
     files?: SharedFileMeta[],
     attachmentFiles?: AttachmentFile[],
   ) => void;
+  /** Take the host's row for this page's message. False when no row can be it, and it is to be added. */
+  claimUserMessage: (key: ChatKey, claim: MessageClaim) => boolean;
   startAssistantMessage: (key: ChatKey, turnId?: string, requestId?: string) => void;
   appendText: (key: ChatKey, text: string) => void;
   appendThinking: (key: ChatKey, text: string) => void;
@@ -1048,7 +1065,7 @@ export interface ChatState {
     key: ChatKey,
     keepRunning?: boolean,
     turnId?: string,
-    sent?: readonly string[],
+    sent?: readonly { text: string; sentAt: number }[],
   ) => void;
 
   // Session lifecycle

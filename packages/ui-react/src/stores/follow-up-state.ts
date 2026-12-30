@@ -101,6 +101,8 @@ export interface StartedFollowUp {
   /** `text` is the host's shortened report of a longer message; history has it whole. */
   textTruncated?: boolean;
   thinkingLevel?: ThinkingLevel;
+  /** When this page sent it, by its own clock. Absent for another client's. */
+  queuedAt?: number;
 }
 
 /** A deletion this client asked for and the host has not answered (#6568). */
@@ -559,6 +561,7 @@ export function createFollowUpStore() {
           turnId: started.turnId,
           ...(started.requestId ? { requestId: started.requestId } : {}),
           text: own ? mine.text : started.text,
+          ...(mine ? { queuedAt: mine.queuedAt } : {}),
           ...(started.source ? { source: started.source } : mine ? { source: mine.source } : {}),
           ...(mine?.attachments?.length ? { attachments: mine.attachments } : {}),
           ...(started.attachmentCount ? { attachmentCount: started.attachmentCount } : {}),
@@ -588,6 +591,7 @@ export function createFollowUpStore() {
             sessionId,
             requestId,
             text: changed ? changed.text : mine.text,
+            queuedAt: mine.queuedAt,
             ...(changed?.textTruncated ? { textTruncated: true } : {}),
             source: mine.source,
             ...(mine.attachments?.length ? { attachments: mine.attachments } : {}),

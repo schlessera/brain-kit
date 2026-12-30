@@ -934,6 +934,20 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
           await event(page, "closed", from);
           await inSync(page);
           expect(await all()).toEqual(over);
+          // A backend can keep the failed message and the answered one after it as one row.
+          const kept = transcripts.get(WIND)!;
+          const at = kept.findIndex(({ content }) => content === "Avoid Charybdis");
+          if (at > 0) {
+            const one = `Set sail for Scylla\n\n${kept[at]!.content}`;
+            transcripts.set(WIND, kept.toSpliced(at - 1, 2, { ...kept[at]!, content: one }));
+            for (let n = 0; n < 2; n++) {
+              const from = await last(page);
+              cut();
+              await event(page, "closed", from);
+              await inSync(page);
+              expect(await all()).toEqual(over);
+            }
+          }
           expect(await page.locator("[data-outgoing-snapshot]").count()).toBe(0);
           expect(gate, "the message is not sent again").toHaveBeenCalledTimes(1);
         } finally {
@@ -941,6 +955,97 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
           gate.mockRestore();
         }
       }));
+
+  test("a message whose receipt was lost is drawn once when its error follows the history that has it", () =>
+    withPage(async (page) => {
+      await openWind(page);
+      const refused = Promise.withResolvers<never>();
+      refused.promise.catch(() => {});
+      const gate = spyOn(workerHost, "requireWorkerHostRecorded").mockImplementation(
+        () => refused.promise,
+      );
+      try {
+        const composer = page.locator("textarea[data-composer]");
+        await composer.fill("Set sail for Scylla");
+        await composer.press("Enter");
+        await until(() => gate.mock.calls.length > 0, "the turn's admission", 20_000);
+        transcripts.set(WIND, [
+          ...transcripts.get(WIND)!,
+          { role: "user", content: "Set sail for Scylla", toolCalls: [] },
+        ]);
+        const ended = closings(page);
+        const failures = errors(page);
+        const from = await last(page);
+        cut();
+        await event(page, "closed", from);
+        await ended(2);
+        refused.reject(new Error("No crew for this voyage"));
+        await failures("BACKEND_ERROR");
+        const card = page.getByText("No crew for this voyage");
+        await card.waitFor();
+        await inSync(page);
+        const sent = page.locator("main").getByText("Set sail for Scylla", { exact: true });
+        for (let n = 0; n < 3; n++) {
+          expect([await sent.count(), await card.count()]).toEqual([1, 1]);
+          const from = await last(page);
+          cut();
+          await event(page, "closed", from);
+          await inSync(page);
+        }
+        expect(gate, "the message is not sent again").toHaveBeenCalledTimes(1);
+      } finally {
+        refused.reject(new Error("The test is over"));
+        gate.mockRestore();
+      }
+    }));
+
+  test("a chat's first message that failed and was not kept stays above the next one and its turn's follow-up", () =>
+    withPage(async (page) => {
+      const composer = page.locator("textarea[data-composer]");
+      fault.storm = true;
+      await composer.fill("Set sail for Scylla");
+      await composer.press("Enter");
+      await page.getByText("The wind turns.").waitFor();
+      endTurn!();
+      await page.getByText("The provider is overloaded.", { exact: true }).waitFor();
+      fault.storm = undefined;
+      transcripts.set(WIND, []);
+      await composer.fill("Which way does the wind blow?");
+      await composer.press("Enter");
+      await page.getByText("The tide turns.").waitFor();
+      // What another client asked meanwhile, which the running turn took.
+      const faster: SessionHistoryMessage = { role: "user", content: "Faster!", toolCalls: [] };
+      transcripts.set(WIND, [...transcripts.get(WIND)!, faster]);
+      const order = [
+        "Set sail for Scylla",
+        "The provider is overloaded.",
+        "Which way does the wind blow?",
+        "Faster!",
+      ];
+      const rows = page
+        .locator("main")
+        .getByText(
+          /^(Set sail for Scylla|The provider is overloaded\.|Which way does the wind blow\?|Faster!)$/,
+        );
+      const shown = async () => (await rows.allTextContents()).map((text) => text.trim());
+      const ended = closings(page);
+      const again = async () => {
+        const from = await last(page);
+        cut();
+        await event(page, "closed", from);
+      };
+      await again();
+      await ended(2);
+      await page.getByText("Faster!").waitFor();
+      expect(await shown()).toEqual(order);
+      endTurn!();
+      await inSync(page);
+      for (let n = 0; n < 2; n++) {
+        expect(await shown()).toEqual(order);
+        await again();
+        await inSync(page);
+      }
+    }));
 
   test("a refused message and another client's answered one with the same words are both drawn", () =>
     withPage(async (page) => {
@@ -1438,8 +1543,12 @@ describe.skipIf(!executablePath)("Details on the connection banner", () => {
     expect(top).toBeGreaterThanOrEqual(0);
     expect(bottom).toBeLessThanOrEqual(page.viewportSize()!.height);
     expect(await page.locator("[data-connection-row]").count()).toBe(4);
-    expect(await page.locator("[data-connection-summary]").innerText()).not.toMatch(
-      /Connected|Reconnected|in sync/,
+    // A host at its limit accepts each retry before it closes it, so the page is connected for a moment.
+    await page.waitForFunction(
+      () =>
+        !/Connected|Reconnected|in sync/.test(
+          document.querySelector<HTMLElement>("[data-connection-summary]")!.innerText,
+        ),
     );
   };
   const focused = (page: Page, selector: string) =>

@@ -26,7 +26,7 @@ function shown(text: string): { head: string; length: number; cut: boolean } {
 }
 
 /** Whether both are one prompt, by its words. The host may have trimmed its own. */
-function samePrompt(saved: Turn, drawn: Turn): boolean {
+export function samePrompt(saved: Turn, drawn: Turn): boolean {
   const [theirs, mine] = [saved.words, drawn.words];
   if (!theirs.cut && !mine.cut) return saved.trimmed === drawn.trimmed;
   const [cut, other] = theirs.cut ? [theirs, mine] : [mine, theirs];
@@ -39,7 +39,7 @@ function samePrompt(saved: Turn, drawn: Turn): boolean {
 }
 
 /** A prompt and its own answer. */
-interface Turn {
+export interface Turn {
   prompt: ChatMessage;
   /** Where the prompt is, and where its answer ends. */
   at: number;
@@ -51,7 +51,7 @@ interface Turn {
   text: string;
 }
 
-function turnsIn(rows: ChatMessage[]): Turn[] {
+export function turnsIn(rows: ChatMessage[]): Turn[] {
   const starts = rows.flatMap((row, at) => (row.role === "user" ? [at] : []));
   return starts.map((at, n) => {
     const answer = ownRows(rows.slice(at + 1, starts[n + 1] ?? rows.length));
@@ -89,12 +89,12 @@ const answerText = (rows: ChatMessage[]) =>
     .join("")
     .replace(/\s+/g, "");
 
-const sameTurn = (a: Turn, b: Turn) => !!a.turn && a.turn === b.turn;
+export const sameTurn = (a: Turn, b: Turn) => !!a.turn && a.turn === b.turn;
 /** Two names are two turns, also under the same words (#577). Without both names it is unknown. */
-const otherTurn = (a: Turn, b: Turn) => !!a.turn && !!b.turn && a.turn !== b.turn;
+export const otherTurn = (a: Turn, b: Turn) => !!a.turn && !!b.turn && a.turn !== b.turn;
 
 /** Whether both answers show the same work: their text, or a tool request. */
-function sameAnswer(saved: Turn, drawn: Turn): boolean {
+export function sameAnswer(saved: Turn, drawn: Turn): boolean {
   if (otherTurn(saved, drawn)) return false;
   if (saved.text && drawn.text)
     return saved.text.startsWith(drawn.text) || drawn.text.startsWith(saved.text);
@@ -115,29 +115,49 @@ interface Newest {
   running?: string;
 }
 
-/** The host's running turn: its name, and this page's messages without a receipt yet. */
+/** A message of this page that the host has given no receipt for yet. */
+interface Unreceipted {
+  text: string;
+  sentAt: number;
+}
+
+/** The host's running turn, when one runs, and this page's messages without a receipt. */
 export interface Running {
-  turn: string;
-  sent?: readonly string[];
+  turn?: string;
+  sent?: readonly Unreceipted[];
 }
 
 /** The turn drawn here that the host says is running. */
 const ownRunning = (drawn: Turn[], running: Running) =>
-  drawn.findLast(({ turn }) => turn === running.turn) ??
+  drawn.findLast(({ turn }) => !!turn && turn === running.turn) ??
   drawn.findLast(({ turn, rows }) => !turn && rows.some((row) => row.isStreaming));
 
 /**
- * Whether this page sent the running turn, and it is not the host's `last`
+ * Whether this page sent the running turn, and the host does not hold its
  * message. The host can name a turn before it stores what was asked: its last
- * message is an earlier turn's then (#577). After a lost connection the page
- * draws a message it has no receipt for apart from the transcript.
+ * message is an earlier turn's then (#577). It can also be a later one, which
+ * the running turn took while it worked. After a lost connection the page draws
+ * a message it has no receipt for apart from the transcript.
  */
-function runsUnstored(drawn: Turn[], last: Turn, running: Running): boolean {
+function runsUnstored(drawn: Turn[], saved: Turn[], running: Running): boolean {
+  if (!running.turn || !saved.length) return false;
   const own = ownRunning(drawn, running);
-  if (own) return !samePrompt(last, own);
-  const sent = turnsIn((running.sent ?? []).map(messageOf));
-  return sent.length > 0 && !sent.some((one) => samePrompt(last, one));
+  const sent = own ? [own] : sentTurns(running);
+  const before = own ? drawn.slice(0, drawn.indexOf(own)) : drawn;
+  return sent.length > 0 && !sent.some((one) => holds(saved, one, before));
 }
+
+/** Whether the host's `saved` turns hold the running turn's message, `own`, sent after `before`. */
+function holds(saved: Turn[], own: Turn, before: Turn[]): boolean {
+  const last = saved.at(-1)!;
+  const has = (turns: Turn[], one: Turn) => turns.some((turn) => samePrompt(turn, one));
+  if (samePrompt(last, own)) return true;
+  // The last message can be one that the running turn took. When this page has
+  // seen both in earlier turns, they can be those turns' messages just as well.
+  return has(saved, own) && !(has(before, own) && has(before, last));
+}
+
+const sentTurns = ({ sent = [] }: Running) => turnsIn(sent.map(({ text }) => messageOf(text)));
 const messageOf = (content: string) => ({ role: "user", content }) as ChatMessage;
 
 /** What says that the host's `saved` turn is the `drawn` one, or 0. */
@@ -162,7 +182,10 @@ function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
   if (drawn.prompt.unsureTurn && !named && !saved.rows.length) return 1;
   const worked = drawn.rows.some(
     (row) =>
-      row.content || row.thinking || row.toolCalls.length || (!failed && turnOf(row) !== undefined),
+      row.content ||
+      row.thinking ||
+      row.toolCalls.length ||
+      (!failed && (row.isStreaming || turnOf(row) !== undefined)),
   );
   let score = WORDS + (named ? NAMED : 0);
   if (drawn.prompt.fromHistory) score += PROVEN;
@@ -225,7 +248,7 @@ function pairTurns(drawn: Turn[], saved: Turn[], running?: Running): Map<number,
   drawn = drawn.slice(start);
   saved = saved.slice(start);
   const last = saved.at(-1);
-  const unstored = last && running && runsUnstored(drawn, last, running);
+  const unstored = !!running && runsUnstored(drawn, saved, running);
   const own = unstored && ownRunning(drawn, running);
   // What was sent after it waits for it.
   if (own) drawn = drawn.slice(0, drawn.indexOf(own));
@@ -293,8 +316,8 @@ export function withoutUnsaved(
     last &&
     !last.turn &&
     !last.rows.length &&
-    running &&
-    !runsUnstored(drawn, last, running) &&
+    running?.turn &&
+    !runsUnstored(drawn, saved, running) &&
     (!holder || holder.prompt.unsureTurn) &&
     drawn.some((one) => !pairs.has(one.at) && alike(one, last))
       ? last
@@ -315,12 +338,19 @@ export function withoutUnsaved(
   };
   const turnEnd = (i: number) => {
     if (reached === 0) {
-      // No prompt before it is in both. It goes above the next one that is.
-      const next = [...pairs].find(([at]) => at > i);
-      return next ? next[1].at : history.length;
+      // No prompt before it is in both. It goes above the next one that is, or
+      // above one this page sent later and draws apart from the transcript.
+      const next = [...pairs].find(([at]) => at > i)?.[1] ?? sentLater(rows[i]!.timestamp);
+      return next ? next.at : history.length;
     }
     const next = history.findIndex((row, at) => at >= reached && row.role === "user");
     return next < 0 ? history.length : next;
+  };
+  const sentLater = (time: number) => {
+    const later = sentTurns({ sent: running?.sent?.filter(({ sentAt }) => sentAt >= time) });
+    return later.length
+      ? saved.find((turn) => later.some((one) => samePrompt(turn, one)))
+      : undefined;
   };
   /** The host had the prompt at `i`, and has fewer of its kind now. */
   const dropped = (i: number) => {

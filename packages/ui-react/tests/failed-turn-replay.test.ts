@@ -4,8 +4,9 @@
  * ends as it does over a full replay. The host half is the real
  * `sendSessionHistory`; the socket is a double.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
+  HISTORY_PAGING_CAPABILITY,
   INCREMENTAL_HISTORY_CAPABILITY,
   PROTOCOL_REV,
   type ClientSessionResume,
@@ -13,6 +14,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import type { MessageAttachment } from "../src/stores/chat-state.js";
 import type { DraftSend } from "../src/stores/draft-state.js";
 import { connectionLogOf } from "../src/ws-client/connection-log.js";
 import { followDigests, type PageDigests } from "./fixtures/page-digests.js";
@@ -53,14 +55,21 @@ class Socket {
 const realSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
 const roots: BrainUiRoot[] = [];
 let older = false;
+let paging = false;
 let digests: PageDigests;
+let clock: ReturnType<typeof spyOn<DateConstructor, "now">>;
 beforeEach(() => {
+  paging = false;
+  // What was sent before a replay is older than what the replay brings.
+  let time = Date.parse("2026-07-12T08:00:00Z");
+  clock = spyOn(Date, "now").mockImplementation(() => ++time);
   digests = followDigests();
 });
 afterEach(async () => {
   try {
     for (const root of roots.splice(0)) root.dispose();
   } finally {
+    clock.mockRestore();
     if (realSocket) Object.defineProperty(globalThis, "WebSocket", realSocket);
     else delete (globalThis as { WebSocket?: unknown }).WebSocket;
     await digests.restore();
@@ -107,7 +116,10 @@ function opened(incremental: boolean): Socket {
   socket.deliver({
     type: "server_hello",
     protocolRev: PROTOCOL_REV,
-    capabilities: incremental ? { [INCREMENTAL_HISTORY_CAPABILITY]: true } : {},
+    capabilities: {
+      ...(incremental ? { [INCREMENTAL_HISTORY_CAPABILITY]: true } : {}),
+      ...(paging ? { [HISTORY_PAGING_CAPABILITY]: true } : {}),
+    },
     principalKey: "odysseus",
   });
   return socket;
@@ -122,7 +134,7 @@ function reply(socket: Socket, rows: SessionHistoryMessage[]): string[] {
     rows,
     undefined,
     undefined,
-    undefined,
+    paging ? asked : undefined,
     null,
     { resume: older ? undefined : asked },
   );
@@ -137,7 +149,7 @@ function respond(socket: Socket, rows: SessionHistoryMessage[], status: object =
 }
 
 /** The voyage in view on a host that sends only what is missing, or on one that cannot. */
-async function sailing(incremental: boolean) {
+async function sailing(incremental: boolean, log = LOG) {
   older = !incremental;
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
   const root = createBrainUiRoot({
@@ -149,7 +161,7 @@ async function sailing(incremental: boolean) {
   const socket = opened(incremental);
   const chat = () => root.stores.chat.getState();
   chat().setActiveSession(VOYAGE);
-  respond(socket, LOG);
+  respond(socket, log);
   /** The next connection; `proven` once the page has the proof of the rows it holds. */
   const reconnect = async (proven = true) => {
     if (proven) await digests.settled();
@@ -564,4 +576,709 @@ describe("a message sent after a failed one, while the host admits it", () => {
               }
             });
           }
+});
+
+/** A page whose messages go out as the composer sends them, each under its own request. */
+async function sending(incremental: boolean, log = LOG) {
+  const page = await sailing(incremental, log);
+  const chat = page.root.stores.chat.getState;
+  const drafts = page.root.stores.drafts.getState;
+  const begin = (text: string, requestId: string, sessionId = VOYAGE, more = {}) =>
+    drafts().beginSend(
+      {
+        requestId,
+        draftId: `draft-${requestId}`,
+        sessionId,
+        text,
+        attachments: [],
+        message: { type: "chat_message", text, sessionId, requestId, ...more },
+      },
+      text,
+    );
+  const send = (text: string, requestId: string, pictures?: MessageAttachment[]) => {
+    begin(text, requestId);
+    chat().addUserMessage(VOYAGE, text, "typed", pictures, { requestId });
+    chat().startAssistantMessage(VOYAGE, undefined, requestId);
+  };
+  const starts = (turnId: string, requestId: string) =>
+    Socket.last.deliver({ ...info, turnId, requestId });
+  const says = (turnId: string, text: string) =>
+    Socket.last.deliver({ type: "text_delta", sessionId: VOYAGE, turnId, text });
+  const error = (turnId: string, requestId?: string) => ({
+    type: "error",
+    code: "BACKEND_ERROR",
+    message: "No crew",
+    sessionId: VOYAGE,
+    turnId,
+    ...(requestId ? { requestId } : {}),
+  });
+  /** A turn from its message to its end: it fails, or `answer` is all it says. */
+  const turn = (
+    text: string,
+    name: string,
+    end: { partial?: string; answer?: string; pictures?: MessageAttachment[] },
+  ) => {
+    send(text, name, end.pictures);
+    starts(name, name);
+    const said = end.answer ?? end.partial;
+    if (said) says(name, said);
+    Socket.last.deliver(
+      ...(end.answer === undefined
+        ? [error(name, name), { ...idle, turnId: name }]
+        : [{ type: "result", sessionId: VOYAGE, turnId: name, outcome: "success" }]),
+    );
+  };
+  const requests = () =>
+    chat().buffers[VOYAGE]!.messages.flatMap(({ role, requestId }) =>
+      role === "user" && requestId ? [requestId] : [],
+    );
+  /** What is drawn after each of `times` connections that bring these rows. */
+  const replays = async (rows: SessionHistoryMessage[], expected: Shown[], times = 3) => {
+    for (let n = 0; n < times; n++) {
+      respond(await page.reconnect(), rows);
+      expect(page.drawn(), `replay ${n + 1}`).toEqual(expected);
+    }
+  };
+  return { ...page, chat, drafts, begin, send, starts, says, error, turn, requests, replays };
+}
+const said = (text: string): Shown => [text, undefined];
+
+describe("a failed message that the host keeps as one with the next (Claude)", () => {
+  const TIDE = "And the tide?";
+  const OARS = "Are the oars out?";
+  const both = (...texts: string[]) => texts.join("\n\n");
+  const fold = (texts: string[], turnId?: string) => [
+    row("user", both(...texts)),
+    row("assistant", "It turns.", turnId),
+  ];
+
+  for (const incremental of [true, false])
+    for (const partial of ["", "The oars"])
+      for (const named of [true, false]) {
+        const how = [
+          partial || "no answer",
+          named ? "named" : "not named",
+          incremental ? "only what is missing" : "whole",
+        ].join(", ");
+        const name = named ? "tide" : undefined;
+
+        test(`is drawn once, with its failure, above the next one (${how})`, async () => {
+          const page = await sending(incremental);
+          page.turn(ASK, "first", { partial });
+          page.turn(TIDE, "tide", { answer: "It turns." });
+          const all = [...shown(LOG), ...failed(partial), said(TIDE), said("It turns.")];
+          expect(page.drawn()).toEqual(all);
+          await page.replays([...LOG, ...fold([ASK, TIDE], name)], all);
+          expect(page.requests()).toEqual(["first", "tide"]);
+          await page.replays(
+            [...LOG, ...fold([ASK, TIDE], name), ...LATER],
+            [...all, ...shown(LATER)],
+          );
+        });
+
+        test(`is drawn once after the host had it on its own (${how})`, async () => {
+          const page = await sending(incremental);
+          page.turn(ASK, "first", { partial });
+          await page.replays([...LOG, row("user", ASK)], [...shown(LOG), ...failed(partial)], 1);
+          // Another client asks next, so this page never sent the second half.
+          await page.replays(
+            [...LOG, ...fold([ASK, TIDE], named ? "theirs" : undefined)],
+            [...shown(LOG), ...failed(partial), said(TIDE), said("It turns.")],
+          );
+        });
+
+        test(`is drawn once while the next one is answered (${how})`, async () => {
+          const page = await sending(incremental);
+          page.turn(ASK, "first", { partial });
+          page.send(TIDE, "tide");
+          if (named) page.starts("tide", "tide");
+          const next = await page.reconnect();
+          respond(next, [...LOG, row("user", both(ASK, TIDE))], thinking("tide"));
+          const before = [...shown(LOG), ...failed(partial), said(TIDE)];
+          expect(page.drawn().slice(0, before.length)).toEqual(before);
+          page.starts("tide", "tide");
+          page.says("tide", "It turns.");
+          next.deliver({ type: "result", sessionId: VOYAGE, turnId: "tide", outcome: "success" });
+          expect(page.drawn()).toEqual([...before, said("It turns.")]);
+          await page.replays(
+            [...LOG, ...fold([ASK, TIDE], name)],
+            [...before, said("It turns.")],
+            2,
+          );
+        });
+      }
+
+  test("is drawn once for each failure in a row, also in the same words", async () => {
+    for (const words of [
+      [ASK, OARS, TIDE],
+      [ASK, ASK, TIDE],
+      [ASK, ASK, ASK],
+    ]) {
+      const page = await sending(false);
+      page.turn(words[0]!, "one", {});
+      page.turn(words[1]!, "two", { partial: "Row" });
+      page.turn(words[2]!, "three", { answer: "It turns." });
+      const all: Shown[] = [
+        ...shown(LOG),
+        said(words[0]!),
+        ["", "No crew"],
+        said(words[1]!),
+        ["Row", "No crew"],
+        said(words[2]!),
+        said("It turns."),
+      ];
+      expect(page.drawn()).toEqual(all);
+      await page.replays([...LOG, ...fold(words, "three")], all);
+    }
+  });
+
+  test("keeps the place of a refused one that the host never had", async () => {
+    const page = await sending(false);
+    page.turn(ASK, "one", {});
+    page.turn(OARS, "two", {});
+    page.turn(TIDE, "three", { answer: "It turns." });
+    const all = page.drawn();
+    await page.replays([...LOG, ...fold([ASK, TIDE], "three")], all);
+  });
+
+  test("is found in a text the host shortened, and in a history in chunks", async () => {
+    const page = await sending(false);
+    const long = `${TIDE} ${"wave ".repeat(400)}`;
+    page.turn(ASK, "first", {});
+    page.turn(long, "tide", { answer: "It turns." });
+    const all = both(ASK, long);
+    const short = `${all.slice(0, 200)}\n…[${all.length - 200} chars elided]`;
+    const rows = [row("user", short, "tide"), row("assistant", "It turns.", "tide")];
+    await page.replays(
+      [...LOG, ...LONG, ...rows],
+      [...shown([...LOG, ...LONG]), ...failed(), said(long.slice(0, 40)), said("It turns.")],
+    );
+    const text = page.chat().buffers[VOYAGE]!.messages.at(-2)!.content;
+    expect(text).toBe(
+      `${long.slice(0, 200 - ASK.length - 2)}\n…[${all.length - 200} chars elided]`,
+    );
+  });
+
+  test("is found when the whole history replaces a page of it", async () => {
+    paging = true;
+    const log = Array.from({ length: 150 }, (_, i) => [
+      row("user", `Watch ${i}`, `watch-${i}`),
+      row("assistant", `All is well ${i}`, `watch-${i}`),
+    ]).flat();
+    const page = await sending(false, log);
+    expect(page.drawn()).toEqual(shown(log.slice(200)));
+    page.turn(ASK, "first", { partial: "The oars" });
+    page.turn(TIDE, "tide", { answer: "It turns." });
+    const asked = page.root.connection.send({
+      type: "session_resume",
+      sessionId: VOYAGE,
+      beforeIndex: 200,
+      limit: 100,
+    });
+    expect(asked).toBe(true);
+    const rows = [...log, ...fold([ASK, TIDE], "tide")];
+    for (const data of reply(page.socket, rows)) page.socket.raw(data);
+    const all = [...shown(log), ...failed("The oars"), said(TIDE), said("It turns.")];
+    expect(page.drawn()).toEqual(all);
+    await page.replays(rows, all, 2);
+  });
+
+  test("a reply that is lost and asked for again ends the same", async () => {
+    const page = await sending(true);
+    page.turn(ASK, "first", { partial: "The oars" });
+    page.turn(TIDE, "tide", { answer: "It turns." });
+    const all = page.drawn();
+    const rows = [...LOG, ...LONG, ...fold([ASK, TIDE], "tide")];
+    const next = await page.reconnect();
+    const chunks = reply(next, rows);
+    next.deliver(info);
+    for (const data of chunks.slice(0, -1)) next.raw(data);
+    const expected = [...shown([...LOG, ...LONG]), ...all.slice(LOG.length)];
+    await page.replays(rows, expected, 2);
+  });
+
+  test("gives each message its own pictures back", async () => {
+    const page = await sending(false);
+    const pictures = (count: number) =>
+      Array.from({ length: count }, (_, i): MessageAttachment => ({
+        previewUrl: `data:image/png;base64,${i}`,
+        mediaType: "image/png",
+      }));
+    page.turn(ASK, "first", { pictures: pictures(1) });
+    page.turn(TIDE, "tide", { answer: "It turns.", pictures: pictures(2) });
+    const [asked, answer] = fold([ASK, TIDE], "tide");
+    const all = page.drawn();
+    await page.replays([...LOG, { ...asked!, attachmentCount: 3 }, answer!], all);
+    const counts = page.chat().buffers[VOYAGE]!.messages.map((m) => m.attachmentCount);
+    expect(counts.filter(Boolean)).toEqual([1, 2]);
+  });
+
+  // `A+B` is one message with the words of A and B, `/` a new connection. The host keeps every
+  // message but a refused one, and none of what a failed turn (`part`) had said.
+  for (const [named, voyages] of [
+    [
+      true,
+      [
+        "other:A / part:A / fail:B refused:A+B",
+        "part:B / part:A / part:A+A / refused:A+A fail:A",
+        "refused:A+B / fail:A / refused:A+B part:A refused:B / part:B",
+        "ok:A+B / fail:A fail:A+A /",
+        "ok:A+A / part:A ok:A /",
+        "refused:A+B fail:A / part:B / ok:A+B /",
+        "refused:A+A / fail:A fail:A / other:B /",
+        "fail:A / ok:B / refused:A / fail:A+B",
+        "part:A ok:A+B / refused:A / fail:A+B /",
+        "refused:A+B / ok:A+B / fail:A+B / part:A ok:A /",
+        "fail:A+B / fail:A / refused:A+B / refused:A+B / part:B fail:A+B /",
+        "part:A+B / refused:A / part:A / refused:A+B part:B /",
+      ],
+    ],
+    [
+      false,
+      [
+        "ok:A+B / fail:A / refused:A+B / fail:B",
+        "part:A / ok:B fail:A+B / fail:C",
+        "part:A / refused:A+B / part:B ok:A+B",
+        "ok:C / part:A+B / refused:A refused:A+B fail:A ok:B",
+      ],
+    ],
+  ] as const)
+    for (const voyage of voyages)
+      test(`every message is drawn once, in its order: ${voyage} (${named ? "named" : "not named"})`, async () => {
+        const page = await sending(false);
+        const words = { A: ASK, B: TIDE, C: OARS };
+        const host = [...LOG];
+        const all = shown(LOG);
+        const keep = (text: string) => {
+          const last = host.at(-1)!;
+          if (last.role === "user") host[host.length - 1] = row("user", both(last.content, text));
+          else host.push(row("user", text));
+        };
+        const answers = (text: string, id: string) =>
+          host.push(row("assistant", text, named ? id : undefined));
+        for (const [n, step] of voyage.split(" ").entries()) {
+          if (step === "/") {
+            respond(await page.reconnect(), host);
+            continue;
+          }
+          const [kind, letters] = step.split(":") as [string, string];
+          const text = both(...letters.split("+").map((letter) => words[letter as "A"]));
+          const [id, answer] = [`turn-${n}`, `Aye, ${n}.`];
+          const partial = kind === "part" ? `Well, ${n}` : "";
+          const ok = kind === "ok" || kind === "other";
+          if (kind !== "other") page.turn(text, id, ok ? { answer } : { partial });
+          if (kind !== "refused") keep(text);
+          if (ok) answers(answer, id);
+          all.push(said(text.slice(0, 40)), ok ? said(answer) : [partial, "No crew"]);
+        }
+        await page.replays(host, all, 2);
+      });
+
+  describe("one message that has the words of both", () => {
+    const compound = both(ASK, TIDE);
+
+    test("stays one when this page sent it as one", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", { partial: "The oars" });
+      page.turn(compound, "again", { answer: "It turns." });
+      const all = page.drawn();
+      // The host never had the refused one.
+      await page.replays([...LOG, ...fold([ASK, TIDE], "again")], all);
+      expect(all).toContainEqual(said(compound));
+    });
+
+    test("is told from the two sent apart by the turn that answered it", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", {});
+      page.turn(TIDE, "tide", { answer: "It turns." });
+      page.turn(compound, "again", { answer: "It turns twice." });
+      const all = page.drawn();
+      const again = [row("user", compound), row("assistant", "It turns twice.", "again")];
+      await page.replays([...LOG, ...fold([ASK, TIDE], "tide"), ...again], all);
+    });
+
+    test("stays one when the host never had the failed one, and another client sent it", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", { partial: "The oars" });
+      await page.replays(
+        [...LOG, ...fold([ASK, TIDE], "theirs")],
+        [...shown(LOG), ...failed("The oars"), said(compound), said("It turns.")],
+      );
+    });
+
+    for (const between of [[], LONG])
+      test(`stays one beside the failed one the host still has${between.length ? ", in another chunk" : ""}`, async () => {
+        const page = await sending(false);
+        page.turn(ASK, "first", {});
+        await page.replays([...LOG, row("user", ASK)], [...shown(LOG), ...failed()], 1);
+        const held = [...LOG, row("user", ASK), row("assistant", "", "first"), ...between];
+        await page.replays(
+          [...held, ...fold([ASK, TIDE], "theirs")],
+          [...shown(LOG), ...failed(), ...shown(between), said(compound), said("It turns.")],
+        );
+      });
+
+    test("stays one when another turn than this page's next one answered it", async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", {});
+      page.turn(TIDE, "tide", { answer: "It turns." });
+      const other = [row("user", compound), row("assistant", "It never turned.", "theirs")];
+      const own = [row("user", TIDE), row("assistant", "It turns.", "tide")];
+      await page.replays(
+        [...LOG, ...other, ...own],
+        [...shown(LOG), ...failed(), ...shown([...other, ...own])],
+      );
+    });
+
+    test("stays one when it only begins with the failed one's words", async () => {
+      const page = await sending(false);
+      const long = "wave ".repeat(400).trim();
+      page.turn("Row", "first", {});
+      page.turn(long, "second", {});
+      const text = `Row: ${long}`;
+      const cut = `${text.slice(0, 200)}\n…[${text.length - 200} chars elided]`;
+      const rows = [...LOG, row("user", cut), row("assistant", "Aye.")];
+      const drawn = [
+        said("Row"),
+        ["", "No crew"],
+        said(long.slice(0, 40)),
+        ["", "No crew"],
+      ] as Shown[];
+      await page.replays(rows, [...shown(LOG), ...drawn, ...shown(rows.slice(-2))]);
+    });
+  });
+});
+
+describe("the running turn's own message, in words that were sent before", () => {
+  const TIDE = "And the tide?";
+
+  test("is not the earlier one, when the host's last message is an earlier one too", async () => {
+    const page = await sending(false);
+    page.turn(ASK, "one", { partial: "The oars" });
+    page.turn(TIDE, "two", { partial: "The sea" });
+    const rows = [...LOG, row("user", ASK), row("user", TIDE)];
+    const before = page.drawn();
+    page.send(ASK, "three");
+    page.starts("three", "three");
+    for (let n = 0; n < 2; n++) {
+      respond(await page.reconnect(), rows, thinking("three"));
+      expect(page.drawn().slice(0, before.length + 1)).toEqual([...before, said(ASK)]);
+    }
+    Socket.last.deliver(page.error("three", "three"));
+    await page.replays(rows, [...before, ...failed()], 2);
+  });
+
+  for (const partial of ["", "Heave"])
+    test(`is stored when a follow-up in earlier words comes after it (${partial || "no answer yet"})`, async () => {
+      const page = await sending(false);
+      page.turn(TIDE, "one", {});
+      page.turn(ASK, "two", { answer: "Aye." });
+      if (partial) page.turn(TIDE, "three", { answer: "It turns." });
+      const before = page.drawn();
+      page.send(ASK, "four");
+      page.starts("four", "four");
+      if (partial) page.says("four", partial);
+      const rows = [
+        ...LOG,
+        row("user", ASK),
+        row("assistant", "Aye.", "two"),
+        ...(partial ? [row("user", TIDE), row("assistant", "It turns.", "three")] : []),
+        row("user", ASK),
+        ...(partial ? [row("assistant", partial)] : []),
+        row("user", TIDE),
+      ];
+      const next = [said(ASK), ...(partial ? [said(partial)] : []), said(TIDE)];
+      for (let n = 0; n < 2; n++) {
+        respond(await page.reconnect(), rows, thinking("four"));
+        expect(page.drawn().slice(0, before.length + next.length)).toEqual([...before, ...next]);
+      }
+    });
+});
+
+describe("a message whose receipt comes after the history that has it", () => {
+  const unnamed = row("user", ASK);
+  /** Sent, its receipt lost with the socket, and read back from the host's history. */
+  async function late(rows: SessionHistoryMessage[], status: object = idle, incremental = false) {
+    const page = await sending(incremental);
+    page.begin(ASK, "lost", VOYAGE, { thinkingLevel: "high" });
+    const next = await page.reconnect();
+    expect(page.drafts().sends.lost?.state).toBe("unconfirmed");
+    respond(next, rows, status);
+    return { ...page, next };
+  }
+
+  for (const incremental of [true, false])
+    for (const partial of ["", "The oars"])
+      for (const status of [idle, thinking("mine")]) {
+        const how = `${partial || "no answer"}, ${status === idle ? "ended" : "runs"}, ${incremental ? "only what is missing" : "whole"}`;
+        const rows = [...LOG, unnamed, ...(partial ? [row("assistant", partial)] : [])];
+
+        test(`is drawn once when that is its turn's error (${how})`, async () => {
+          const page = await late(rows, status, incremental);
+          page.next.deliver(page.error("mine", "lost"));
+          expect(page.drawn()).toEqual([...shown(LOG), ...failed(partial)]);
+          expect(page.requests()).toEqual(["lost"]);
+          await page.replays(rows, [...shown(LOG), ...failed(partial)]);
+          expect(page.next.sent.join(), "nothing is sent again").not.toContain("Scylla");
+        });
+
+        test(`is drawn once when that is its turn's start (${how})`, async () => {
+          const page = await late(rows, status, incremental);
+          page.starts("mine", "lost");
+          page.says("mine", " bite.");
+          page.next.deliver({
+            type: "result",
+            sessionId: VOYAGE,
+            turnId: "mine",
+            outcome: "success",
+          });
+          const all = [...shown(LOG), said(ASK), said(`${partial} bite.`)];
+          expect(page.drawn()).toEqual(all);
+          await page.replays([...LOG, unnamed, row("assistant", `${partial} bite.`, "mine")], all);
+        });
+      }
+
+  test("shows the failure on the answer its history names", async () => {
+    const rows = [...LOG, unnamed, row("assistant", "The oars", "mine")];
+    const page = await late(rows);
+    page.next.deliver(page.error("mine", "lost"));
+    await page.replays(rows, [...shown(LOG), ...failed("The oars")]);
+  });
+
+  test("is drawn once above a follow-up its turn took", async () => {
+    const rows = [...LOG, unnamed, row("assistant", "The oars"), row("user", "Row!")];
+    const page = await late(rows, thinking("mine"));
+    page.next.deliver(page.error("mine", "lost"));
+    const all = [...shown(LOG), ...failed("The oars"), said("Row!")];
+    expect(page.drawn().filter(([text]) => text)).toEqual(all);
+    await page.replays(rows, all);
+  });
+
+  for (const answer of ["error", "start"])
+    for (const after of [[], theirs("Not yet.")])
+      test(`is the one of the turn that its ${answer} names${after.length ? ", also above another one's" : ""}`, async () => {
+        const page = await late([...LOG, unnamed, row("assistant", "The oars", "mine"), ...after]);
+        if (answer === "error") page.next.deliver(page.error("mine", "lost"));
+        else page.starts("mine", "lost");
+        expect(page.drawn()).toEqual([
+          ...shown(LOG),
+          said(ASK),
+          ["The oars", answer === "error" ? "No crew" : undefined],
+          ...shown(after),
+        ]);
+        const { messages } = page.chat().buffers[VOYAGE]!;
+        expect(messages.find(({ requestId }) => requestId)?.thinkingLevel).toBe("high");
+        if (answer === "start") expect(messages.some((m) => m.isStreaming)).toBe(false);
+      });
+
+  test("is the newest of several that can be it", async () => {
+    const other = [unnamed, row("assistant", "She is near.")];
+    const page = await sending(false);
+    page.begin(ASK, "lost");
+    // These went out later, but none of them can be this message's own row.
+    page.begin("Row!", "words");
+    page.begin(ASK, "chat", "odysseus-harbour");
+    page.begin(ASK, "over");
+    page.drafts().refused("over");
+    respond(await page.reconnect(), [...LOG, ...other, unnamed]);
+    Socket.last.deliver(page.error("mine", "lost"));
+    expect(page.drawn()).toEqual([...shown([...LOG, ...other]), ...failed()]);
+  });
+
+  test("goes on below the follow-up that its turn took", async () => {
+    const rows = [...LOG, unnamed, row("assistant", "The oars"), row("user", "Row!")];
+    const page = await late(rows, thinking("mine"));
+    page.starts("mine", "lost");
+    page.says("mine", "Aye.");
+    expect(page.drawn()).toEqual([...shown(rows), said("Aye.")]);
+    expect(page.requests()).toEqual(["lost"]);
+  });
+
+  test("does not take a row that this page drew itself", async () => {
+    const page = await late(LOG);
+    page.chat().addUserMessage(VOYAGE, ASK);
+    page.next.deliver(page.error("mine", "lost"));
+    expect(page.drawn()).toEqual([...shown(LOG), said(ASK), ...failed()]);
+  });
+
+  test("is a second one when the history has only an earlier one, or another client's", async () => {
+    for (const [log, held] of [
+      [
+        [...LOG, ...theirs()],
+        [...LOG, ...theirs()],
+      ],
+      [LOG, [...LOG, ...theirs()]],
+      [[...LOG, unnamed, row("assistant", "She is near.")], undefined],
+    ] as const) {
+      const page = await sending(false, [...log]);
+      page.send(ASK, "lost");
+      const rows = [...(held ?? log)];
+      respond(await page.reconnect(), rows);
+      Socket.last.deliver(page.error("mine", "lost"));
+      await page.replays(rows, [...shown(rows), ...failed()]);
+    }
+  });
+
+  test("each of two in the same words takes its own", async () => {
+    const page = await sending(false);
+    page.send(ASK, "one");
+    page.send(ASK, "two");
+    const rows = [...LOG, unnamed, row("assistant", "Aye."), unnamed];
+    respond(await page.reconnect(), rows);
+    Socket.last.deliver(page.error("first", "one"));
+    expect(page.requests()).toEqual(["one"]);
+    expect(page.drawn()).toEqual([...shown(LOG), said(ASK), ["Aye.", "No crew"], said(ASK)]);
+    Socket.last.deliver(page.error("second", "two"));
+    expect(page.requests()).toEqual(["one", "two"]);
+    await page.replays(rows, [...shown(LOG), said(ASK), ["Aye.", "No crew"], ...failed()]);
+  });
+
+  test("the second of two in the same words is added when the history has one", async () => {
+    const page = await sending(false);
+    page.begin(ASK, "one");
+    page.begin(ASK, "two");
+    respond(await page.reconnect(), [...LOG, unnamed], thinking("first"));
+    page.starts("first", "one");
+    page.starts("second", "two");
+    expect(page.requests()).toEqual(["one", "two"]);
+  });
+
+  for (const partial of ["", "The oars"])
+    test(`a queued one that started meanwhile is drawn once, with its picture (${partial || "no answer"})`, async () => {
+      const page = await sending(false);
+      page.turn("Row!", "row", { answer: "Aye." });
+      const attachments = [{ previewUrl: "data:image/png;base64,1", mediaType: "image/png" }];
+      page.root.stores.followUp.getState().addLocal(VOYAGE, {
+        requestId: "queued",
+        text: ASK,
+        source: "typed",
+        attachments,
+        queuedAt: Date.now(),
+      });
+      const rows = [
+        ...LOG,
+        row("user", "Row!"),
+        row("assistant", "Aye.", "row"),
+        { ...unnamed, attachmentCount: 1 },
+        ...(partial ? [row("assistant", partial, "mine")] : []),
+      ];
+      // The same connection: a read of the history overtakes the report that the turn started.
+      respond(Socket.last, rows, partial ? idle : thinking("mine"));
+      Socket.last.deliver(page.error("mine", "queued"));
+      const all = [...shown(rows.slice(0, LOG.length + 2)), ...failed(partial)];
+      expect(page.drawn()).toEqual(all);
+      const own = page.chat().buffers[VOYAGE]!.messages.find((m) => m.requestId === "queued");
+      expect(own?.attachments).toEqual(attachments);
+      await page.replays(rows, all);
+    });
+
+  test("sent again on purpose is a message of its own", async () => {
+    const page = await late([...LOG, unnamed]);
+    expect(page.root.connection.drafts.resend("lost")).toBe(true);
+    expect(page.drawn()).toEqual([...shown(LOG), said(ASK), said(ASK), said("")]);
+  });
+});
+
+describe("a first message that was refused in a new chat", () => {
+  /** The first is refused, the second makes the session, and its turn takes a follow-up. */
+  async function started(follow: string[], stored: string, first = ASK) {
+    globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+    older = true;
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: "https://ithaca-harbour.example" },
+    });
+    roots.push(root);
+    root.connection.connect();
+    const socket = opened(false);
+    const chat = root.stores.chat.getState;
+    const send = (text: string, requestId: string) => {
+      chat().addUserMessage(chat().activeSessionId, text, "typed", undefined, { requestId });
+    };
+    send(first, "first");
+    chat().startAssistantMessage(null, undefined, "first");
+    socket.deliver({
+      type: "error",
+      code: "BACKEND_ERROR",
+      message: "No crew",
+      turnId: "one",
+      requestId: "first",
+    });
+    send("Row!", "second");
+    chat().startAssistantMessage(null, undefined, "second");
+    socket.deliver({ ...info, isNew: true, turnId: "two", requestId: "second" });
+    if (stored)
+      socket.deliver({ type: "text_delta", sessionId: VOYAGE, turnId: "two", text: stored });
+    follow.forEach((text, n) => send(text, `follow-${n}`));
+    const drawn = () =>
+      chat().buffers[VOYAGE]!.messages.map((m): Shown => [m.content, m.failure?.message]);
+    const replay = (rows: SessionHistoryMessage[], status: object) => {
+      const old = Socket.last;
+      old.readyState = 3;
+      old.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+      root.connection.reconnectNow();
+      respond(opened(false), rows, status);
+    };
+    return { drawn, replay };
+  }
+
+  for (const follow of [[], ["Faster!"], ["Row!"], ["Faster!", "Faster!"], [ASK]])
+    for (const stored of ["Aye", ""])
+      test(`stays first when its successor's turn took ${follow.join(" and ") || "nothing"} (${stored || "no answer yet"})`, async () => {
+        const page = await started(follow, stored);
+        const rows = [
+          row("user", "Row!"),
+          ...(stored ? [row("assistant", stored)] : []),
+          ...follow.map((text) => row("user", text)),
+        ];
+        for (let n = 0; n < 2; n++) {
+          page.replay(rows, thinking("two"));
+          expect(page.drawn().slice(0, 3)).toEqual([...failed(), said("Row!")]);
+          if (stored) expect(page.drawn().slice(3)).toEqual(shown(rows.slice(1)));
+        }
+        const done = [
+          row("user", "Row!"),
+          row("assistant", "Aye.", "two"),
+          ...follow.flatMap((text) => [row("user", text), row("assistant", "Yes.", "two")]),
+        ];
+        for (let n = 0; n < 2; n++) {
+          page.replay(done, idle);
+          expect(page.drawn()).toEqual([...failed(), ...shown(done)]);
+        }
+      });
+
+  for (const stored of ["Aye", ""])
+    test(`stays first when its successor has its words and took a follow-up (${stored || "no answer yet"})`, async () => {
+      const page = await started(["Faster!"], stored, "Row!");
+      const rows = [
+        row("user", "Row!"),
+        ...(stored ? [row("assistant", stored)] : []),
+        row("user", "Faster!"),
+      ];
+      for (let n = 0; n < 2; n++) {
+        page.replay(rows, thinking("two"));
+        expect(page.drawn().slice(0, 3)).toEqual([said("Row!"), ["", "No crew"], said("Row!")]);
+        if (stored) expect(page.drawn().slice(3)).toEqual(shown(rows.slice(1)));
+      }
+    });
+
+  for (const status of [thinking("two"), idle])
+    test(`stays above the second one while that has no receipt (${status === idle ? "ended" : "runs"})`, async () => {
+      const page = await sending(false, []);
+      page.turn(ASK, "first", {});
+      page.begin("Row!", "second");
+      for (let n = 0; n < 2; n++) {
+        respond(await page.reconnect(), [row("user", "Row!")], status);
+        expect(page.drafts().sends.second?.state).toBe("unconfirmed");
+        expect(page.drawn().slice(0, 3)).toEqual([...failed(), said("Row!")]);
+      }
+    });
+
+  test("stays below an earlier one that has no receipt yet", async () => {
+    const page = await sending(false, []);
+    page.begin("Row!", "lost");
+    respond(await page.reconnect(), []);
+    page.turn(ASK, "refused", {});
+    await page.replays([row("user", "Row!")], [said("Row!"), ...failed()]);
+  });
 });

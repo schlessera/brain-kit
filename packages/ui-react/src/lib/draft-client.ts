@@ -25,7 +25,7 @@ import {
   type DraftStoreState,
 } from "../stores/draft-state.js";
 import { detectClientEnvironment } from "./client-environment.js";
-import { restorationOf, type MessageAttachment } from "../stores/chat-state.js";
+import { restorationOf, type MessageAttachment, type MessageClaim } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
 import { moveTracks, removeTracks, trackKey } from "./draft-tracks.js";
 import { ensureFrame, framesFor, subscribeFrames } from "./image-frames.js";
@@ -149,6 +149,9 @@ type DraftGate = (
 const gates = new WeakMap<object, DraftGate>();
 /** @internal One root's gate, for the photo sets of its drafts. */
 export const draftGate = (root: BrainUiServices): DraftGate => gates.get(root.stores)!;
+
+/** What a receipt says of the turn it is for. */
+type ReceiptTurn = Pick<MessageClaim, "turnId" | "failed">;
 
 export function createDraftClient(root: BrainUiServices, options: DraftClientOptions) {
   const drafts = root.stores.drafts;
@@ -1439,8 +1442,24 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
   }
 
-  /** A send's rows in its transcript, as the composer drew them when it was sent. */
-  function restoreRows(send: DraftSend, key: string | null) {
+  /** Unreceipted sends of the same words that went out after this one. */
+  function sentAfter(send: DraftSend) {
+    const sends = Object.values(drafts.getState().sends);
+    return sends
+      .slice(sends.findIndex(({ requestId }) => requestId === send.requestId) + 1)
+      .filter(
+        (other) =>
+          other.sessionId === send.sessionId &&
+          other.text === send.text &&
+          (other.state === "pending" || other.state === "unconfirmed"),
+      ).length;
+  }
+
+  /**
+   * A send's rows in its transcript, as the composer drew them when it was sent.
+   * A replay since can have brought the message already: that row is taken then.
+   */
+  function restoreRows(send: DraftSend, key: string | null, turn: ReceiptTurn = {}) {
     const c = chat.getState();
     const buffer = key === null ? c.draft : c.buffers[key];
     if (buffer?.messages.some((m) => m.role === "user" && m.requestId === send.requestId)) return;
@@ -1456,21 +1475,38 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       })),
       ...framed,
     ];
+    const { requestId, text, sentAt } = send;
+    const thinking =
+      send.message.thinkingLevel !== undefined
+        ? { thinkingLevel: send.message.thinkingLevel }
+        : undefined;
+    const files = send.attachmentFiles?.map((f) => f.file);
+    if (
+      c.claimUserMessage(key, {
+        ...turn,
+        requestId,
+        text,
+        sentAt,
+        later: sentAfter(send),
+        shown: {
+          ...thinking,
+          ...(previews.length ? { attachments: previews, attachmentCount: previews.length } : {}),
+          ...(send.files?.length ? { files: send.files } : {}),
+          ...(files?.length ? { attachmentFiles: files } : {}),
+        },
+      })
+    )
+      return;
     c.addUserMessage(
       key,
-      send.text,
+      text,
       send.message.source,
       previews.length ? previews : undefined,
-      {
-        requestId: send.requestId,
-        ...(send.message.thinkingLevel !== undefined
-          ? { thinkingLevel: send.message.thinkingLevel }
-          : {}),
-      },
+      { requestId, ...thinking },
       send.files?.length ? send.files : undefined,
-      send.attachmentFiles?.length ? send.attachmentFiles.map((f) => f.file) : undefined,
+      files?.length ? files : undefined,
     );
-    if (!(buffer?.isStreaming ?? false)) c.startAssistantMessage(key, undefined, send.requestId);
+    if (!(buffer?.isStreaming ?? false)) c.startAssistantMessage(key, undefined, requestId);
   }
 
   // Changes to a draft's content schedule its save. A change made while one
@@ -1813,6 +1849,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       state: "accepted" | "refused",
       sessionId: string | undefined,
       reason?: string,
+      turn: ReceiptTurn = {},
     ): boolean {
       savedBefore(requestId);
       const send = drafts.getState().sends[requestId];
@@ -1825,7 +1862,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         // Consuming a saved draft frees a place on the host.
         if (send.draftRef) retryFull();
         // Accepted after all: its rows come back before the turn's frames do.
-        if (send.state === "unconfirmed") restoreRows(send, sessionId ?? send.sessionId);
+        if (send.state === "unconfirmed") restoreRows(send, sessionId ?? send.sessionId, turn);
       } else {
         drafts.getState().refused(requestId, reason);
         // Its bubble says it was not sent: the transcript does not say it twice.

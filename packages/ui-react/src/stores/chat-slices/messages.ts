@@ -3,9 +3,10 @@
  * thinking and tool calls, and the per-message annotations a turn adds
  * while it runs.
  */
-import type { ChatState, SessionChat } from "../chat-state.js";
+import type { ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, withoutRetry } from "./buffers.js";
+import { claimPrompt } from "./claimed-prompts.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -13,6 +14,7 @@ type MessagesSliceSlice = Pick<
   | "setRetryHandle"
   | "markRetried"
   | "addUserMessage"
+  | "claimUserMessage"
   | "startAssistantMessage"
   | "appendText"
   | "setStatsAnswer"
@@ -25,8 +27,19 @@ type MessagesSliceSlice = Pick<
   | "setToolResult"
 >;
 
+const emptyReply = (id: string): ChatMessage => ({
+  id,
+  role: "assistant",
+  content: "",
+  thinking: "",
+  toolCalls: [],
+  parts: [],
+  isStreaming: true,
+  timestamp: Date.now(),
+});
+
 export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
-  const { set, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant } = ctx;
+  const { set, get, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant } = ctx;
   return {
     setMessageEffort(key, requestId, thinkingLevel, effectiveThinkingLevel) {
       mutateBuffer(key, (chat) => ({
@@ -89,19 +102,19 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         true,
       ),
 
+    claimUserMessage(key, claim) {
+      const chat = key === null ? get().draft : get().buffers[key];
+      const next = chat && claimPrompt(chat.messages, claim, () => emptyReply(nextId()));
+      if (next) mutateBuffer(key, () => next);
+      return !!next;
+    },
+
     startAssistantMessage: (key, turnId, requestId) =>
       mutateBuffer(key, (chat) => ({
         messages: [
           ...chat.messages,
           {
-            id: nextId(),
-            role: "assistant",
-            content: "",
-            thinking: "",
-            toolCalls: [],
-            parts: [],
-            isStreaming: true,
-            timestamp: Date.now(),
+            ...emptyReply(nextId()),
             ...(turnId ? { turnId } : {}),
             ...(requestId ? { requestId } : {}),
           },

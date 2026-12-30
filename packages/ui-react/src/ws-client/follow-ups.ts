@@ -33,7 +33,7 @@ export function createFollowUpPlacement(
    * A session this client holds no buffer for heals from history when opened;
    * a message already drawn (by a history replay) is not drawn again.
    */
-  function place(started: StartedFollowUp): void {
+  function place(started: StartedFollowUp, failed = false): void {
     const chat = root.stores.chat.getState();
     const buffer = chat.buffers[started.sessionId];
     if (!buffer) return;
@@ -42,6 +42,20 @@ export function createFollowUpPlacement(
       buffer.messages.some(
         (message) => message.role === "user" && message.requestId === started.requestId,
       )
+    )
+      return;
+    // Or by one that could not tell whose it was.
+    if (
+      started.requestId &&
+      started.queuedAt !== undefined &&
+      chat.claimUserMessage(started.sessionId, {
+        requestId: started.requestId,
+        text: started.text,
+        sentAt: started.queuedAt,
+        turnId: started.turnId,
+        failed,
+        shown: started.attachments?.length ? { attachments: started.attachments } : {},
+      })
     )
       return;
     if (buffer.isStreaming) chat.finishAssistantMessage(started.sessionId);

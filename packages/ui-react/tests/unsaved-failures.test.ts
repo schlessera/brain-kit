@@ -953,7 +953,12 @@ describe("a turn runs that the host has not stored yet, after a kept message wit
       root.stores.chat.setState({ buffers: {} });
       failed();
       chat().setMessages(VOYAGE, held());
-      chat().finishHistoryReplay(VOYAGE, true, "tide-turn", sent);
+      chat().finishHistoryReplay(
+        VOYAGE,
+        true,
+        "tide-turn",
+        sent!.map((text) => ({ text, sentAt: Date.now() })),
+      );
       expect(drawn(), `without a receipt: ${sent}`).toEqual([...mine, ...unsure!]);
       replay([held()]);
       expect(drawn()).toEqual(mine);

@@ -363,18 +363,19 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
             .getState()
             .associateVoice(pending.draftId, msg.sessionId, msg.requestId, pending.sessionId);
       }
-      if (deps.services.drafts.receipt(msg.requestId, "accepted", msg.sessionId))
+      const { turnId } = msg as { turnId?: string };
+      const turn = turnId ? { turnId } : {};
+      if (deps.services.drafts.receipt(msg.requestId, "accepted", msg.sessionId, undefined, turn))
         state.clearChatReceipt(msg.requestId);
       // A follow-up sent as the session went idle runs at once, never queued:
       // its turn is starting now, so it is the agent's (#1002).
       if (msg.type === "session_info") {
         const started = root.stores.followUp.getState().takeLocal(msg.requestId);
-        const turnId = (msg as { turnId?: string }).turnId;
         if (started)
           deps.followUps.place({
             ...started,
             sessionId: msg.sessionId,
-            ...(turnId ? { turnId } : {}),
+            ...turn,
           });
       }
     } else if (msg.type === "error" && !msg.requestId) {
@@ -391,6 +392,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
           msg.turnId && msg.sessionId ? "accepted" : "refused",
           msg.sessionId,
           refusalReason(msg),
+          { turnId: msg.turnId, failed: true },
         )
       )
         state.clearChatReceipt(msg.requestId);
@@ -403,7 +405,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         msg.turnId && msg.sessionId
           ? root.stores.followUp.getState().takeLocal(msg.requestId)
           : null;
-      if (ran) deps.followUps.place({ ...ran, sessionId: msg.sessionId!, turnId: msg.turnId! });
+      if (ran)
+        deps.followUps.place({ ...ran, sessionId: msg.sessionId!, turnId: msg.turnId! }, true);
       else root.stores.followUp.getState().dropLocal(msg.requestId);
     }
   }

@@ -1121,7 +1121,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
     finishHistoryReplay: (key, keepRunning, turnId, sent) =>
       mutateBuffer(key, (replaying) => {
         if (!replaying.replay) return {};
-        const running = keepRunning && turnId ? { turn: turnId, sent } : undefined;
+        const running = { turn: keepRunning ? turnId : undefined, sent };
         const existing = { ...replaying, ...settleReplay(replaying, running) };
         const { base, received } = replaying.replay;
         const before = replaced(replaying);

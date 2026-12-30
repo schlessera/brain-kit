@@ -5,6 +5,8 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
 import { ownImageCount } from "../../lib/photo-set.js";
+import { unfoldPrompts } from "../../stores/chat-slices/folded-prompts.js";
+import { beforeReplay } from "../../stores/chat-slices/unsaved-failures.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   ASK_USER_FORM_INPUT_SCHEMA,
@@ -456,7 +458,7 @@ function sentSince(
   return context.stores.drafts.getState().sends[reply.requestId]?.state === "pending";
 }
 
-/** The messages of this chat that the host has given no receipt for: one of them can be what runs. */
+/** The messages of this chat that the host has given no receipt for: they are drawn apart from the transcript. */
 const unreceipted = (context: DispatchContext) =>
   Object.values(context.stores.drafts.getState().sends)
     .filter(
@@ -464,7 +466,7 @@ const unreceipted = (context: DispatchContext) =>
         send.sessionId === context.key &&
         (send.state === "pending" || send.state === "unconfirmed"),
     )
-    .map((send) => send.text);
+    .map(({ text, sentAt }) => ({ text, sentAt }));
 
 export const chatFrameHandlers = {
   google_calendar_answered: (msg, context) => {
@@ -788,7 +790,7 @@ export const chatFrameHandlers = {
   },
   session_history: (msg, context) => {
     const buffer = context.key === null ? context.state.draft : context.state.buffers[context.key];
-    const converted = msg.messages.map(convertHistoryMessage).map((message) => {
+    const received = msg.messages.map(convertHistoryMessage).map((message) => {
       if (!message.turnId) return message;
       const old =
         buffer?.journals?.[message.turnId] ??
@@ -828,13 +830,25 @@ export const chatFrameHandlers = {
             rangeDigest: msg.rangeDigest,
           }
         : undefined;
+    const sent = unreceipted(context).map(({ text }) => text);
     if (context.key !== null && isOlderHistory(msg, buffer)) {
-      context.state.applyOlderHistory(context.key, converted, msg.mode === "replace", page);
+      const replace = msg.mode === "replace";
+      const { startIndex } = buffer!.historyPage!;
+      const older = replace
+        ? [
+            ...received.slice(0, startIndex),
+            ...unfoldPrompts(received.slice(startIndex), buffer!.messages, { sent }),
+          ]
+        : received;
+      context.state.applyOlderHistory(context.key, older, replace, page);
       context.state.joinAskAnswers(context.key);
       if (msg.stateRoom) context.state.setStateRoom(context.key, msg.stateRoom, true);
       context.state.setContextSize(context.key, msg.contextSize);
       return;
     }
+    const before = msg.append ? buffer?.replay?.received : [];
+    const drawn = buffer?.replay ? beforeReplay(buffer) : (buffer?.messages ?? []);
+    const converted = before ? unfoldPrompts(received, drawn, { before, sent }) : received;
     if (msg.append) {
       context.state.appendMessages(context.key, converted);
       context.state.joinAskAnswers(context.key);
@@ -865,7 +879,7 @@ export const chatFrameHandlers = {
         context.key,
         !ended || unheard,
         ended ? undefined : context.frameTurnId,
-        ended ? undefined : unreceipted(context),
+        unreceipted(context),
       );
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
