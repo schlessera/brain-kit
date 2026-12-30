@@ -1,5 +1,10 @@
 # Decision — governed writable workers
 
+> **2026-12-30 — Amended for local mode only by
+> [local-development-mode.md](local-development-mode.md) (#3134).**
+> Hosted turns are unchanged. An explicitly selected and trusted local mode may
+> run interactive turns with reduced isolation and without a journal, disclosed.
+
 The maintainer's [2026-10-11 statement and rulings](https://github.com/schlessera/brain-kit/issues/1636#issuecomment-6112643600)
 on [#1636](https://github.com/schlessera/brain-kit/issues/1636) restore direct
 writes for ordinary turns. Every turn stays inside the isolated worker. This

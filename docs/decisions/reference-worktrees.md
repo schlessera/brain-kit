@@ -1,5 +1,10 @@
 # Decision — shared reference source and governed worktrees
 
+> **2026-12-30 — Amended for local mode only by
+> [local-development-mode.md](local-development-mode.md) (#3134).**
+> Hosted behaviour is unchanged. Local mode works with the chosen repository
+> only and refuses managed sources and worktrees.
+
 The maintainer selected this workflow on **2026-10-18** in
 [#2390](https://github.com/schlessera/brain-kit/issues/2390). Its consolidated
 specification incorporates the corrections to the individual rulings linked

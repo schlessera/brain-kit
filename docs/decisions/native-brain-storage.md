@@ -1,5 +1,10 @@
 # Decision — native brain checkpoints and delta history
 
+> **2026-12-30 — Amended for local mode only by
+> [local-development-mode.md](local-development-mode.md) (#3134).**
+> Managed native storage stays required for hosted mode. An explicitly selected
+> local mode starts without it and refuses what depends on it.
+
 The maintainer approved this architecture and storage scope on 2026-10-14 in
 [#1790](https://github.com/schlessera/brain-kit/issues/1790#issuecomment-6157433708),
 after the [step-by-step audit](https://github.com/schlessera/brain-kit/issues/1790#issuecomment-6157241842).

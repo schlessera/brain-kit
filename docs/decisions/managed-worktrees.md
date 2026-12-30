@@ -1,5 +1,9 @@
 # Decision — managed reference worktree lifecycle
 
+> **2026-12-30 — Amended for local mode only by
+> [local-development-mode.md](local-development-mode.md) (#3134).**
+> Hosted behaviour is unchanged. Local mode refuses managed worktrees.
+
 [#2430](https://github.com/schlessera/brain-kit/issues/2430) implements the
 managed worktrees of the [reference-worktree decision](reference-worktrees.md#centrally-managed-writable-worktrees):
 a writable copy of authorized shared source with a fixed reported starting
