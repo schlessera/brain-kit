@@ -377,6 +377,8 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     sessionId?: string;
     requestId?: string;
     turnId?: string;
+    submissionId?: string;
+    state?: string;
     startIndex?: number;
     roles?: string[];
     unchanged?: boolean;
@@ -391,6 +393,24 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
   }> = [];
   let accept: ((frame: (typeof down)[number]) => boolean) | undefined;
   let drop!: () => void;
+  // The host reads the last assistant row during teardown, after result.
+  // Wait for that turn's idle before editing the saved history. A new
+  // socket can also announce deferred questions from other sessions.
+  const questions = new Map<
+    string,
+    {
+      requestId: string;
+      turnId: string;
+      idle: PromiseWithResolvers<void>;
+    }
+  >();
+  async function waitForQuestionTurn(page: Page) {
+    const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+    const question = questions.get(sessionId);
+    if (!question) throw new Error("No question for the active session");
+    await question.idle.promise;
+    return { sessionId, requestId: question.requestId, turnId: question.turnId };
+  }
   const explicitResumes: boolean[] = [];
   await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     explicitResumes.push(new URL(route.url()).searchParams.get(EXPLICIT_RESUME_PARAM) === "1");
@@ -421,11 +441,22 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       else upstream.send(message);
     });
     upstream.onMessage((message) => {
+      const frame = JSON.parse(String(message));
       const { type, sessionId, requestId, turnId, startIndex, messages, incremental, unchanged } =
-        JSON.parse(String(message));
+        frame;
+      const question = questions.get(sessionId);
+      if (type === "ask_user_request" && turnId && question?.turnId !== turnId)
+        questions.set(sessionId, { requestId, turnId, idle: Promise.withResolvers<void>() });
+      if (type === "status" && frame.status === "idle" && question && turnId === question.turnId)
+        question.idle.resolve();
       const roles =
         type === "session_history" ? messages.map((m: { role: string }) => m.role) : undefined;
-      down.push({ type, sessionId, requestId, turnId, startIndex, roles, incremental, unchanged });
+      const receipt =
+        type === "ask_answer_receipt"
+          ? { submissionId: frame.submissionId, state: frame.state }
+          : {};
+      const scope = { type, sessionId, requestId, turnId };
+      down.push({ ...scope, startIndex, roles, incremental, unchanged, ...receipt });
       if (!accept || accept(down.at(-1)!)) route.send(message);
     });
   });
@@ -433,6 +464,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     context,
     up,
     down,
+    waitForQuestionTurn,
     explicitResumes,
     drop: () => drop(),
     filter: (fn?: typeof accept) => {
@@ -528,7 +560,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       expect(await option.getAttribute("aria-checked")).toBe("true");
       expect(await page.locator("[data-ask-awaiting]").count()).toBe(0);
       await deferred.promise;
-      const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+      const { sessionId } = await wire.waitForQuestionTurn(page);
       // Saved as separate steps so the question changes bubbles.
       const rows = histories.get(sessionId)!;
       const saved = rows.pop()!;
@@ -607,12 +639,23 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         await page.getByRole("radio", { name: /Pylos/ }).press("Space");
         await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
         await page.getByText("Course recorded.", { exact: false }).first().waitFor();
-        const { sessionId, requestId, turnId } = wire.down.find(
-          (f) => f.type === "ask_user_request",
-        )!;
-        const rows = histories.get(sessionId!)!;
-        rows[1]!.turnId = turnId;
-        rows.push(
+        const { sessionId, requestId, turnId } = await wire.waitForQuestionTurn(page);
+        const delivery = page.locator(
+          `[data-answer-delivery="${received ? "answered" : "awaiting"}"]`,
+        );
+        await delivery.waitFor();
+        const submissionId = await delivery.getAttribute("data-submission");
+        expect(submissionId).toBeTruthy();
+        expect(
+          wire.down.find((f) => f.type === "ask_answer_receipt" && f.sessionId === sessionId),
+        ).toMatchObject({
+          sessionId,
+          requestId,
+          turnId,
+          submissionId,
+          state: "accepted",
+        });
+        histories.get(sessionId)!.push(
           { role: "user", content: "And the next port?", toolCalls: [] },
           {
             role: "assistant",
@@ -620,7 +663,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
             turnId: "next",
             toolCalls: [
               {
-                id: requestId!,
+                id: requestId,
                 name: TOOL,
                 input: { questions: QUESTIONS },
                 output: JSON.stringify({ answers: { [QUESTION_TEXT]: "Scheria" } }),
@@ -631,11 +674,38 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         const settled = await page.evaluate<number>("window.__answers.historySettles()");
         await page.evaluate("window.__answers.resume()");
         await page.waitForFunction(`window.__answers.historySettles() > ${settled}`);
-        await page.getByText("And the next port?", { exact: true }).first().waitFor();
+        expect(await page.evaluate<string[]>("window.__answers.activeCardRequestIds()")).toEqual([
+          requestId,
+          requestId,
+        ]);
         expect(
-          await page.getByText("Scheria", { exact: false }).count(),
+          await page.evaluate<(string | null)[]>("window.__answers.activeCardRows()"),
+          "SAVED_ANSWER_TURNS",
+        ).toEqual([turnId, "next"]);
+        // A replay can settle before the question card renders. Wait for
+        // the second record independently of which answer it displays.
+        const cards = page
+          .locator("[data-arrival-key]")
+          .filter({ has: page.getByText(QUESTION_TEXT, { exact: true }) });
+        const later = cards.nth(1);
+        const prompt = page.getByText("And the next port?", { exact: true });
+        await prompt.waitFor();
+        await later.getByText("you chose this", { exact: false }).waitFor();
+        expect(await cards.count()).toBe(2);
+        expect(await cards.first().getByText("Pylos", { exact: true }).isVisible()).toBe(true);
+        expect(
+          await cards.evaluateAll(
+            ([first, second], between) =>
+              !!(between!.compareDocumentPosition(first!) & Node.DOCUMENT_POSITION_PRECEDING) &&
+              !!(between!.compareDocumentPosition(second!) & Node.DOCUMENT_POSITION_FOLLOWING),
+            await prompt.elementHandle(),
+          ),
+        ).toBe(true);
+        expect(
+          await later.getByText("Scheria", { exact: true }).isVisible(),
           "SAVED_ANSWER_VISIBLE",
-        ).toBeGreaterThan(0);
+        ).toBe(true);
+        expect(await later.locator("[data-answer-delivery]").count(), "NO_EARLIER_RECEIPT").toBe(0);
       } finally {
         await wire.context.close();
       }
@@ -691,14 +761,14 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
   }
 
   test("#6832 selecting a late answer before its deferred tool arrives survives confirmation", async () => {
-    const { context, up } = await newContext(390);
+    const { context, up, waitForQuestionTurn } = await newContext(390);
     try {
       const page = await openPage(context, "light");
       await page.locator("textarea.bk-composer").fill("Ask me where to sail");
       await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
       await page.locator("[data-ask-awaiting]").waitFor();
       await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
-      const session = await page.evaluate<string>("window.__answers.activeSession()");
+      const { sessionId: session } = await waitForQuestionTurn(page);
       const saved = histories.get(session)!.pop()!;
       await page.reload();
       await page.waitForFunction("window.__answers?.historySettles() > 0");
@@ -1088,7 +1158,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
     }, 120_000);
   }
   test("a deferred ask on an earlier page stays one card and accepts one answer", async () => {
-    const { context, up, down } = await newContext(390);
+    const { context, up, down, waitForQuestionTurn } = await newContext(390);
     const peer = await newContext(390);
     const send = async (page: Page, text: string) => {
       const field = page.locator("textarea.bk-composer");
@@ -1100,8 +1170,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       await send(page, "Ask me where to sail");
       await page.locator("[data-ask-awaiting]").waitFor();
       await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
-      const sessionId = [...histories.keys()].at(-1)!;
-      const requestId = [...settlements.keys()].at(-1)!;
+      const { sessionId, requestId } = await waitForQuestionTurn(page);
       const [user, answer] = histories.get(sessionId)!;
       // The backend publishes separate assistant steps. The question is in
       // step 150, followed by its closing reply and a long, still-running turn.
@@ -1180,7 +1249,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
   }, 120_000);
   for (const tail of ["one unanswered prompt", "prompts alone"] as const) {
     test(`a deferred ask on an earlier page shows and takes one answer when the page in view ends on a prompt (${tail})`, async () => {
-      const { context, up, down } = await newContext(390);
+      const { context, up, down, waitForQuestionTurn } = await newContext(390);
       const peer = await newContext(390);
       const send = async (page: Page, text: string) => {
         await page.locator("textarea.bk-composer").fill(text);
@@ -1191,8 +1260,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
         await send(page, "Ask me where to sail");
         await page.locator("[data-ask-awaiting]").waitFor();
         await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
-        const sessionId = [...histories.keys()].at(-1)!;
-        const requestId = [...settlements.keys()].at(-1)!;
+        const { sessionId, requestId } = await waitForQuestionTurn(page);
         const [user, answer] = histories.get(sessionId)!;
         // The question is in step 150. The running turn has saved no step, so
         // the history ends on its prompt.
