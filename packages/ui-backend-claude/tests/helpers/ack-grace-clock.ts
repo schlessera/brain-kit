@@ -12,44 +12,24 @@ type Registration = {
 export const nativeTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 export function ackGraceClock() {
-  const descriptors = {
-    setTimeout: Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
-    clearTimeout: Object.getOwnPropertyDescriptor(globalThis, "clearTimeout")!,
-  };
-  const nativeSet = globalThis.setTimeout;
-  const nativeClear = globalThis.clearTimeout;
   const registrations: Registration[] = [];
   const handles = new Map<Handle, Registration>();
   let now = 0;
-  const schedule = ((
-    callback: (...args: unknown[]) => void,
-    delay?: number,
-    ...args: unknown[]
-  ) => {
-    // Select the importing owner, not the expected duration: a wrong interval
-    // must still be controlled and fail the boundary/registration assertions.
-    if (!new Error().stack?.split("\n")[2]?.includes("/src/turn-stream.ts:"))
-      return nativeSet(callback, delay, ...args);
-    const registration = {
-      delay: delay ?? 0,
-      due: now + (delay ?? 0),
-      fired: false,
-      cleared: false,
-      callback: () => callback(...args),
-    };
+  function setTimer(callback: () => void, delay: number): Handle {
+    const registration = { delay, due: now + delay, fired: false, cleared: false, callback };
     const handle = {} as Handle;
     registrations.push(registration);
     handles.set(handle, registration);
     return handle;
-  }) as typeof setTimeout;
-  const cancel = ((handle: Handle | undefined) => {
-    const registration = handle === undefined ? undefined : handles.get(handle);
-    if (registration) registration.cleared = true;
-    else nativeClear(handle);
-  }) as typeof clearTimeout;
-  Object.defineProperty(globalThis, "setTimeout", { ...descriptors.setTimeout, value: schedule });
-  Object.defineProperty(globalThis, "clearTimeout", { ...descriptors.clearTimeout, value: cancel });
+  }
   return {
+    setTimeout: setTimer,
+    clearTimeout(handle: Handle | undefined) {
+      if (handle === undefined) return;
+      const registration = handles.get(handle);
+      if (!registration) throw new Error("Unowned acknowledgement timer");
+      registration.cleared = true;
+    },
     registrations,
     pending: () => registrations.filter((entry) => !entry.fired && !entry.cleared).length,
     async advance(ms: number) {
@@ -67,12 +47,6 @@ export function ackGraceClock() {
       }
       now = target;
       await nativeTurn();
-    },
-    restore() {
-      Object.defineProperty(globalThis, "setTimeout", descriptors.setTimeout);
-      Object.defineProperty(globalThis, "clearTimeout", descriptors.clearTimeout);
-      // Even a missing production clear cannot leak a callback into another test.
-      handles.clear();
     },
   };
 }

@@ -8,7 +8,7 @@
  * principals learn nothing about whether the chat exists. A scripted backend
  * and synthetic Odysseus text only: no model, key or network.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -37,8 +37,10 @@ import { createChatDeletionRoutes } from "../src/routes/chat-deletions.js";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
 import { hostBrain } from "./helpers/host-brain.js";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 
 const MARKER = "Odysseus hid the oar under the olive root";
+const test = installSettledCases();
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();

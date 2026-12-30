@@ -11,6 +11,7 @@
  * none of this is the failure mode `describe.skipIf` was always going to
  * produce (#66).
  */
+import { CHROME_PATHS } from "../../../tests/helpers/chrome-path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import puppeteer from "puppeteer-core";
@@ -21,10 +22,7 @@ import { createRenderer } from "../src/renderer";
 const CHROME_CANDIDATES = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ];
 const chromePath = CHROME_CANDIDATES.find((p) => p && existsSync(p));
 const hasChrome = Boolean(chromePath);

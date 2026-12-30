@@ -1,16 +1,10 @@
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath, launchRuntimeBrowser } from "./fixtures/runtime-host";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import {
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type CDPSession,
-  type Page,
-} from "playwright";
-import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import type { Browser, BrowserContext, CDPSession, Page } from "playwright";
 import {
   createRecordingObservability,
   createStaticBackendRegistry,
@@ -28,22 +22,7 @@ import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 // screen must not spend a login-options token (10 per IP per minute) or leave
 // a challenge behind, while the explicit "Sign in with a passkey" button still
 // signs in. Beside a password field, conditional UI still starts once.
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Passkey login runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING passkey login runtime proof: no Chrome; the passkey login screen is unverified in a browser locally.",
-  );
+const executablePath = chromePath("passkey-login-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
 const PASSWORD = "the bow only Odysseus can string";
@@ -61,16 +40,7 @@ let registered: Record<string, unknown> | undefined;
 const backend: AgentBackend = {
   id: "local-scripted",
   bridgeToolPrefix: "",
-  capabilities: {
-    resume: true,
-    permissions: false,
-    thinking: false,
-    attachments: false,
-    askUser: false,
-    costReporting: false,
-    concurrentSessions: true,
-    followUp: false,
-  },
+  capabilities: fakeCapabilities(),
   listProfiles: () => [{ id: "local-scripted", label: "Local fixture" }],
   listSessions: async () => [],
   getHistory: async () => [],
@@ -139,12 +109,7 @@ beforeAll(async () => {
   );
   passwordHash = await Bun.password.hash(PASSWORD);
   host = await startHost(false);
-  browser = await launchTestBrowser(chromium, {
-    executablePath,
-    headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    timeout: 120_000,
-  });
+  browser = await launchRuntimeBrowser(executablePath);
 }, 180_000);
 
 afterAll(async () => {
