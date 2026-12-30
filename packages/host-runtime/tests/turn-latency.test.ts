@@ -12,11 +12,11 @@ import {
 } from "../src/server/namespace-qualification.js";
 import { saveNativeObservations } from "../src/server/native-observation-storage.js";
 import { readReceivedHead, readRelayRequestHead } from "../src/server/relay-response.js";
-import { prepareWorkerSandboxAsync } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandboxAsync } from "../src/server/worker-sandbox-prepare.js";
 import { mountPointsUnder, scanForOutsideLinks } from "../src/server/worker-mount-scan.js";
 import { resolveWorkerProtection } from "../src/server/worker-protection.js";
 import { isStaticNativeElf } from "../src/server/worker-rtk.js";
-import { resolveScratchMount } from "../src/server/worker-sandbox.js";
+import { resolveScratchMount } from "../src/server/worker-scratch-mount.js";
 
 const scratch: string[] = [];
 function tempDir(prefix: string): string {

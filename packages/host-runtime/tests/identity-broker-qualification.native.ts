@@ -19,11 +19,11 @@ import { once } from "node:events";
 import {
   launchAgentWorker,
   launchAgentWorkerAsync,
-  prepareWorkerSandbox,
   probeWorkerHost,
   WORKER_STATE,
   type LaunchedWorker,
 } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare.js";
 import {
   prepareRecoveredWorkerFile,
   prepareRecoveredWorkerFiles,

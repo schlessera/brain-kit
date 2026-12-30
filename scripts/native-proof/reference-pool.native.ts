@@ -1555,8 +1555,10 @@ if (RUN_EXTENDED) {
   const { createTurnJournal } = await import("../../packages/ui-server/src/brain/turn-journal.js");
   const { referenceWorktreeJournalPath } =
     await import("../../packages/ui-server/src/brain/reference-worktree-journal.js");
-  const { prepareWorkerSandbox, workerCommand } =
+  const { workerCommand } =
     await import("../../packages/host-runtime/src/server/worker-launcher.js");
+  const { prepareWorkerSandbox } =
+    await import("../../packages/host-runtime/src/server/worker-sandbox-prepare.js");
   const srv = "/native-runtime/srv",
     state = "/native-runtime/case-18";
   mkdirSync(state, { recursive: true });

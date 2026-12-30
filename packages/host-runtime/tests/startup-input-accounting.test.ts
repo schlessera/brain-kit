@@ -19,7 +19,8 @@ import {
 } from "./helpers/worker-startup-view-fixture.js";
 import { runMaintenanceWorker } from "../src/server/maintenance-worker.js";
 import { text } from "node:stream/consumers";
-import { launchAgentWorker, prepareWorkerSandbox } from "../src/server/worker-launcher.js";
+import { launchAgentWorker } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare.js";
 import { createOutputStagingStorage } from "./helpers/worker-copy-output.js";
 import { createFixtureWorkerStartupView as createWorkerStartupView } from "./helpers/worker-startup-view-fixture.js";
 

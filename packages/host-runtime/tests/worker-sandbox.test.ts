@@ -23,7 +23,6 @@ import { join, resolve } from "node:path";
 import { workerCommand } from "../src/server/worker-launcher";
 import {
   CREDENTIALS_NOTE,
-  resolveScratchMount,
   resolveWorkspacesMount,
   scanForOutsideLinks,
   WORKER_XDG_DIRS,
@@ -31,6 +30,7 @@ import {
   workerSandboxWarnings,
   type WorkerSandbox,
 } from "../src/server/worker-sandbox";
+import { resolveScratchMount } from "../src/server/worker-scratch-mount";
 
 // The historical writable-area cases exercise the explicit code-changes mode.
 const prepareCodeChangesSandbox = (

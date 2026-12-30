@@ -19,10 +19,8 @@ import {
 import { join } from "node:path";
 import { createUiDb } from "../src/db/client.js";
 import { createWriterGate, processStart, type GateHold } from "../src/brain/writer-gate.js";
-import {
-  launchAgentWorker,
-  prepareWorkerSandbox,
-} from "../../host-runtime/src/server/worker-launcher.js";
+import { launchAgentWorker } from "../../host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare.js";
 import { until } from "../../../tests/helpers/until";
 
 const OWNER = join(import.meta.dir, "helpers/host-fallback-owner.ts");

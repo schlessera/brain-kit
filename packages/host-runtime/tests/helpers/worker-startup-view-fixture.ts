@@ -24,11 +24,8 @@ import {
 import { join } from "node:path";
 import { WorkerStateError } from "../../src/server/worker-state-budget.js";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/server";
-import {
-  launchAgentWorker,
-  prepareWorkerSandbox,
-  type WorkerLaunch,
-} from "../../src/server/worker-launcher.js";
+import { launchAgentWorker, type WorkerLaunch } from "../../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../src/server/worker-sandbox-prepare.js";
 import type { MaintenanceHost } from "../../src/server/maintenance-worker.js";
 import type { PreparedWorkerOutput } from "../../src/server/worker-native-output.js";
 import { prepareWorkerOutput } from "./worker-copy-output.js";

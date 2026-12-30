@@ -1,7 +1,7 @@
 /** Explicit copied execution inputs for offline, non-storage runtime measurements. */
 import { spyOn } from "bun:test";
 import * as workerOutput from "../../packages/host-runtime/src/server/worker-native-output.js";
-import { prepareWorkerSandbox } from "../../packages/host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../packages/host-runtime/src/server/worker-sandbox-prepare.js";
 import {
   createFixtureMaintenanceHost,
   createFixtureWorkerStartupView,

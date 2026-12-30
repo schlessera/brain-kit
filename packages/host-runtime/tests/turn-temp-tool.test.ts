@@ -13,7 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { prepareWorkerSandbox, WORKER_SCRATCH, WORKER_STATE } from "../src/server/worker-launcher";
+import { WORKER_SCRATCH, WORKER_STATE } from "../src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare";
 import { WORKER_XDG_DIRS, WORKER_XDG_HOME } from "../src/server/worker-sandbox";
 import {
   createTurnTempPressure,

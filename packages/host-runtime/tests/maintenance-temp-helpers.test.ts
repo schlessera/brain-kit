@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { brainGitSync } from "../src/server/maintenance-worker";
 import { reserveMaintenanceTemp } from "../src/server/maintenance-temp-budget";
-import { prepareWorkerSandbox } from "../src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare";
 import { assertScratchMask } from "../src/server/bridge-tools/mask";
 const roots: string[] = [];
 afterEach(() => {

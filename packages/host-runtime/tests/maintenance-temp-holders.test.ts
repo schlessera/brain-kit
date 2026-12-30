@@ -17,7 +17,10 @@ import {
   reserveMaintenanceTemp,
   type MaintenanceTempReservation,
 } from "../src/server/maintenance-temp-budget";
-import { prepareWorkerSandbox, prepareWorkerSandboxAsync } from "../src/server/worker-launcher";
+import {
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+} from "../src/server/worker-sandbox-prepare";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/server";
 import { createFixtureMaintenanceHost } from "./helpers/worker-startup-view-fixture.js";
 

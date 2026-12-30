@@ -1,5 +1,6 @@
 /** Namespace-owned fixture; exercise actual operational masks without an ambient parent mask. */
-import { prepareWorkerSandbox, workerCommand } from "../../../host-runtime/src/server/worker-launcher.js";
+import { workerCommand } from "../../../host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../../host-runtime/src/server/worker-sandbox-prepare.js";
 import { operationalStateMasks } from "../../src/brain/operational-state.js";
 
 const input = JSON.parse(await Bun.stdin.text());

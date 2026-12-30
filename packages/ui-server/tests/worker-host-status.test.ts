@@ -6,7 +6,7 @@
  */
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare.js";
 import { mockQualifiedIdentityHelper } from "./helpers/qualified-identity-helper";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";

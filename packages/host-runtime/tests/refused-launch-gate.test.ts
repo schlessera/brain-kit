@@ -11,7 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launchAgentWorker, prepareWorkerSandbox } from "../src/server/worker-launcher.js";
+import { launchAgentWorker } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare.js";
 import {
   createWorkerStatusPipe,
   type WorkerStatusSupervisor,

@@ -32,8 +32,6 @@ import {
   identityWorkerExit,
   launchAgentWorker,
   launchAgentWorkerAsync,
-  prepareWorkerSandbox,
-  prepareWorkerSandboxAsync,
   probeWorkerHost,
   probeWorkerHostAsync,
   requireWorkerHostAsync,
@@ -42,6 +40,10 @@ import {
   type IdentityWorkerStatus,
   type LaunchedWorker,
 } from "../src/server/worker-launcher";
+import {
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+} from "../src/server/worker-sandbox-prepare";
 import * as launcher from "../src/server/worker-launcher";
 import * as identity from "../src/server/worker-identity";
 import {

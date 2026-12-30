@@ -32,7 +32,7 @@ import { createRuntimeStatus } from "../src/activity/runtime-status";
 import { WorkerIdentityCleanupError } from "../../host-runtime/src/server/worker-identity";
 import * as maintenanceWorker from "../../host-runtime/src/server/maintenance-worker";
 import { runMaintenanceWorker } from "../../host-runtime/src/server/maintenance-worker";
-import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare";
 import { createFixtureMaintenanceHost } from "../../host-runtime/tests/helpers/worker-startup-view-fixture";
 import { emitTurnError } from "../src/ws/bridge-capabilities/turn-error";
 import { createActivityRuntime } from "../src/activity/runtime";

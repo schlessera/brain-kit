@@ -24,7 +24,6 @@ import * as fs from "node:fs";
 import {
   launchAgentWorker as launchUnpreparedWorker,
   launchAgentWorkerAsync,
-  prepareWorkerSandbox,
   probeWorkerHost,
   restrictedReadPaths,
   workerBootstrap,
@@ -32,6 +31,7 @@ import {
   WorkerHostError,
   type WorkerLaunch,
 } from "../src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare";
 import { WORKER_INFERENCE_DIR } from "../src/server/inference-relay";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { createWorkerPipes } from "../src/server/worker-pipes";

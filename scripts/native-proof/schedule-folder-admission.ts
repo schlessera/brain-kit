@@ -10,10 +10,8 @@ import { createUiDb } from "../../packages/ui-server/src/db/client.js";
 import { createWriterGate } from "../../packages/ui-server/src/brain/writer-gate.js";
 import { createHostBoundary } from "../../packages/ui-server/src/brain/host-boundary.js";
 import { gitCheckIgnored } from "../../packages/ui-server/src/schedules/service.js";
-import {
-  prepareWorkerSandbox,
-  launchAgentWorker,
-} from "../../packages/host-runtime/src/server/worker-launcher.js";
+import { launchAgentWorker } from "../../packages/host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../packages/host-runtime/src/server/worker-sandbox-prepare.js";
 
 export async function proveScheduleFolderAdmission(artifacts: string): Promise<void> {
   const command = (argv: string[]) => {

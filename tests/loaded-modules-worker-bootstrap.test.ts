@@ -80,10 +80,10 @@ describe("worker bootstraps load no protocol, safety schema or zod", () => {
 
 describe("the legacy-workspaces helper child loads no SDK barrel (#5307)", () => {
   // The module `prepareWorkerSandboxSteps` hands its helper child, read from
-  // the launcher itself so a change of target is what this test measures.
-  const launcher = readFileSync(`${cwd}/${HOST}server/worker-launcher.ts`, "utf8");
+  // the preparing module itself so a change of target is what this test measures.
+  const prepare = readFileSync(`${cwd}/${HOST}server/worker-sandbox-prepare.ts`, "utf8");
   const targets = [
-    ...launcher.matchAll(
+    ...prepare.matchAll(
       /Bun\.resolveSync\("(\.\/[^"]+)", import\.meta\.dir\);\s*const program = `[^`]*resolveWorkspacesMount/g,
     ),
   ].map((match) => match[1]);

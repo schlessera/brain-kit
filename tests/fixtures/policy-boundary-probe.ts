@@ -230,7 +230,7 @@ export default function (pi) {
  */
 async function workerPython(): Promise<string> {
   const { launchFixtureAgentWorker } = await import("../../packages/host-runtime/tests/helpers/worker-startup-view-fixture.js");
-  const { prepareWorkerSandbox } = await import("../../packages/host-runtime/src/server/worker-launcher.js");
+  const { prepareWorkerSandbox } = await import("../../packages/host-runtime/src/server/worker-sandbox-prepare.js");
   const chosen = process.env.POLICY_PROBE_PYTHON;
   const candidates = chosen ? [chosen] : [...new Set((process.env.PATH ?? "").split(":").filter(Boolean)
     .flatMap(dir => Bun.which("python3", { PATH: dir }) ?? []))];

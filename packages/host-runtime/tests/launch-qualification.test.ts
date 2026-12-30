@@ -17,10 +17,10 @@ import { runMaintenanceWorker, runMaintenanceWorkerSync } from "../src/server/ma
 import {
   launchAgentWorker,
   launchAgentWorkerAsync,
-  prepareWorkerSandbox,
   probeWorkerHost,
   workerBootstrap,
 } from "../src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare";
 import {
   parseMountinfo,
   resolveMount,

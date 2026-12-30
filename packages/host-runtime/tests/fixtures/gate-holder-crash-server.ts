@@ -77,7 +77,8 @@ spyOn(status, "createWorkerStatusPipeSteps").mockImplementation(function* () {
   return channel;
 } as typeof create);
 
-const { launchAgentWorker, launchAgentWorkerAsync, prepareWorkerSandbox } = await import("../../src/server/worker-launcher.js");
+const { launchAgentWorker, launchAgentWorkerAsync } = await import("../../src/server/worker-launcher.js");
+const { prepareWorkerSandbox } = await import("../../src/server/worker-sandbox-prepare.js");
 mkdirSync(join(brain, "context/policies"), { recursive: true });
 writeFileSync(join(brain, "context/policies/governance.md"), "Athena sets the policy.\n");
 mkdirSync(join(brain, "group/private"), { recursive: true });

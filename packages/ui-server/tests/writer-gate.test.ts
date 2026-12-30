@@ -9,10 +9,8 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  prepareWorkerSandbox,
-  workerCommand,
-} from "../../host-runtime/src/server/worker-launcher.js";
+import { workerCommand } from "../../host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare.js";
 import { createUiDb } from "../src/db/client";
 import {
   createWriterGate,

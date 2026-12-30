@@ -25,11 +25,8 @@ import {
 import { WORKER_AREA_ROOT } from "../src/server/worker-sandbox.js";
 import { runMaintenanceWorker } from "../src/server/maintenance-worker.js";
 import { once } from "node:events";
-import {
-  workerCommand,
-  prepareWorkerSandbox,
-  launchAgentWorker,
-} from "../src/server/worker-launcher.js";
+import { workerCommand, launchAgentWorker } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare.js";
 
 test("native-style FIFO secret aliases and destinations are masked before execution", async () => {
   const brain = fixture();
