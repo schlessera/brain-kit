@@ -190,6 +190,7 @@ function Photos({
       />
       {review ? (
         <PhotoSetViewer
+          key={s.setGeneration}
           mode="review"
           open
           from={review.from}

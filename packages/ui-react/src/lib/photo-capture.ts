@@ -87,6 +87,8 @@ interface CapturedPhoto {
 export interface PhotoCaptureState {
   /** The set's id, once the draft lists it. */
   set?: string;
+  /** Changes when the next message takes over, never on a set's first upload. */
+  setGeneration: number;
   /** The capture screen is open. */
   open: boolean;
   camera: PhotoCameraState;
@@ -97,7 +99,7 @@ export interface PhotoCaptureState {
   bytes: number;
   status: PhotoSetStatus;
   failures: readonly PhotoFailure[];
-  /** Ascending, omitting photos still processing. Empty while previews are suspended. */
+  /** In ascending order. A suspended review keeps its numbers but no image sources. */
   photos: readonly CapturedPhoto[];
   last?: { number: number; src?: string };
   full: boolean;
@@ -227,6 +229,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   const ended = new AbortController();
 
   let setId = options.set?.fileId ?? null;
+  let setGeneration = 0;
   /** The draft lists the set: storing another photo leaves its revision as it is. */
   let bound = setId !== null;
   let finished = options.set?.photoSet?.state === "finished";
@@ -372,14 +375,17 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const status = statusOf(all);
     const { full, photos: roomFor } = room();
     const latest = all.at(-1);
-    // Hide every preview together. Omitting only revoked URLs would make the
-    // composer or viewer choose another photo and download it on departure.
-    const awaitingPreview = (p: Photo) => !previews || p.step === "processing";
+    // Keep an open review mounted across Back so the strip remembers its
+    // visible range and the stage its zoom. Hide all image sources together:
+    // omitting only revoked photos would select and download a neighbour.
     const src = (p: Photo) => p.url ?? photoUrl(setId!, p.number);
+    const thumbnail = (p: Photo) =>
+      previews && p.step !== "processing" ? (p.thumb ?? src(p)) : undefined;
     const settled = status.state === "stored" && !moving && !photos.some((p) => p.deleted);
     const failed = status.state === "not-uploaded" || status.state === "not-stored";
     return {
       set: bound ? setId! : undefined,
+      setGeneration,
       open: screen,
       camera: camera.state,
       torch: camera.torch,
@@ -393,15 +399,15 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         }),
         ...spoiled.map(({ number }) => ({ number, reason: "not-processed" as const })),
       ].sort((a, b) => a.number - b.number),
-      photos: all
-        .filter((p) => !awaitingPreview(p))
+      photos: (previews || reviewing ? all : [])
+        .filter((p) => p.step !== "processing")
         .map((p) => {
           const failure = failureOf(p.step);
           const waiting = p.step === "waiting" || p.step === "uploading" || p.step === "checking";
           return {
             number: p.number,
-            src: src(p),
-            thumb: p.thumb ?? src(p),
+            src: previews ? src(p) : "",
+            thumb: thumbnail(p) ?? "",
             state:
               failure ??
               (p.step === "stored"
@@ -415,7 +421,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         }),
       last: latest && {
         number: latest.number,
-        src: awaitingPreview(latest) ? undefined : (latest.thumb ?? src(latest)),
+        src: thumbnail(latest),
       },
       full,
       catchingUp: processing() >= MAX_PROCESSING,
@@ -801,6 +807,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
    */
   function moveOn() {
     draft.sent(setId!);
+    setGeneration++;
     wentWithout = false;
     strays = 0;
     setId = null;

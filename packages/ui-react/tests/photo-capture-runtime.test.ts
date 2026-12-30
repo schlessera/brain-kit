@@ -941,6 +941,15 @@ describe.skipIf(!executablePath)("taking photos", () => {
       await finish(page).click();
       const first = (await set(page))!.fileId;
 
+      // The next set will have a different photo 1. Its view must start whole.
+      await item(page).getByRole("button", { name: /^Open/ }).click();
+      const stage = page.locator(".bk-photo-stage");
+      const photo = stage.locator('img[alt="Photo 1"]');
+      await photo.evaluate(decoded);
+      const fit = await photo.evaluate((img) => img.style.transform);
+      await stage.dblclick();
+      await page.locator(".bk-photo-stage[data-zoomed]").waitFor();
+
       const { context: elsewhere, page: other } = await openPhone();
       try {
         await other.evaluate((id) => photosPage.show(id), ithaca);
@@ -951,11 +960,22 @@ describe.skipIf(!executablePath)("taking photos", () => {
         await elsewhere.close();
       }
 
+      await page.evaluate(() =>
+        dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })),
+      );
       release();
       await page.waitForFunction(
         (id) => ![undefined, id].includes(photosPage.set()?.fileId),
         first,
       );
+      await page.evaluate(() =>
+        dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+      );
+      expect(await photo.evaluate(decoded)).not.toContain(first);
+      expect(await photo.evaluate((img) => img.style.transform), "NEW_PHOTO_STARTS_FITTED").toBe(
+        fit,
+      );
+      await page.keyboard.press("Escape");
       await item(page).getByText("1 photo", { exact: true }).waitFor();
       expect(given(await send(page, "And this one?"))).toEqual([
         expect.objectContaining({ photos: 1 }),
@@ -1261,7 +1281,26 @@ async function keepDrawingHeld(thumbnail: Awaited<ReturnType<typeof holdThumbnai
   await thumbnail.dispose();
 }
 
-async function leaveAndReturn(page: Page, original: string) {
+const stagePhotos = (page: Page) =>
+  page.locator(".bk-photo-stage").evaluate(async (el) => {
+    const images = [...el.querySelectorAll("img")];
+    await Promise.all(images.map((img) => img.decode()));
+    return images.map((img) => img.alt);
+  });
+
+async function uploadElsewhere(page: Page, number: number) {
+  const { fileId } = (await set(page))!;
+  const remote = await page.request.put(
+    `${host.origin}/api/attachments/${fileId}/photos/${number}`,
+    {
+      headers: { "Content-Type": "image/jpeg", "Idempotency-Key": crypto.randomUUID() },
+      data: (await picture(page)).buffer,
+    },
+  );
+  expect(remote.status()).toBe(201);
+}
+
+async function leaveAndReturn(page: Page, original?: string) {
   await page.evaluate(() => {
     sessionStorage.removeItem("departure");
     sessionStorage.removeItem("returned");
@@ -1270,7 +1309,12 @@ async function leaveAndReturn(page: Page, original: string) {
       (e) => {
         sessionStorage.setItem(
           "departure",
-          JSON.stringify({ persisted: e.persisted, urls: photosPage.urls() }),
+          JSON.stringify({
+            persisted: e.persisted,
+            urls: photosPage.urls(),
+            reviewImages: document.querySelectorAll(".bk-photo-stage img, .bk-photo-strip img")
+              .length,
+          }),
         );
       },
       { once: true },
@@ -1285,10 +1329,12 @@ async function leaveAndReturn(page: Page, original: string) {
   const departure = await page.evaluate(
     async (url) => ({
       ...JSON.parse(sessionStorage.getItem("departure")!),
-      readable: await fetch(url).then(
-        (r) => r.ok,
-        () => false,
-      ),
+      readable:
+        url &&
+        (await fetch(url).then(
+          (r) => r.ok,
+          () => false,
+        )),
     }),
     original,
   );
@@ -1323,6 +1369,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const departure = await leaveAndReturn(page, original);
           expect(departure, "REVOKE_ON_REAL_PAGEHIDE").toEqual({
             persisted: true,
+            reviewImages: 0,
             urls: { now: 0, most: 1, revocations: [1] },
             readable: false,
           });
@@ -1380,15 +1427,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             await drawing.evaluate((t) => t.fail());
             await drawing.dispose();
           } else {
-            const { fileId } = (await set(page))!;
-            const remote = await page.request.put(
-              `${host.origin}/api/attachments/${fileId}/photos/2`,
-              {
-                headers: { "Content-Type": "image/jpeg", "Idempotency-Key": crypto.randomUUID() },
-                data: (await picture(page)).buffer,
-              },
-            );
-            expect(remote.status()).toBe(201);
+            await uploadElsewhere(page, 2);
             // The next local photo moves to 3 when the host reports 2 taken.
             await shutter(page).click();
           }
@@ -1428,6 +1467,154 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
     120_000,
   );
 
+  test.each(["failed", "remote"])(
+    "Back keeps an off-screen %s thumbnail outside the strip (#6834)",
+    async (third) => {
+      const browser = await historyBrowser();
+      try {
+        await withPhone(async (scene) => {
+          const { page } = scene;
+          await openCamera(page);
+          await take(page, 1, 2);
+          await line(page).getByText("2 photos · all stored").waitFor();
+          await page.waitForFunction(() => photosPage.thumbnails() === 2);
+          if (third === "remote") {
+            await uploadElsewhere(page, 3);
+            await shutter(page).click();
+            await line(page).getByText("4 photos · all stored").waitFor();
+          } else {
+            const drawing = await holdThumbnail(page, true);
+            await take(page, 3);
+            await page.waitForFunction((t) => t.held() === 1, drawing);
+            await take(page, 4);
+            await drawing.evaluate((t) => t.fail());
+            await drawing.dispose();
+          }
+          await take(page, 5, 12);
+          await line(page).getByText("12 photos · all stored").waitFor();
+          await page.waitForFunction(() => photosPage.thumbnails() === 11);
+          const held = await holdThumbnail(page);
+          await take(page, 13);
+          await line(page).getByText("13 photos · all stored").waitFor();
+          await keepDrawingHeld(held);
+          const last = screen(page).getByRole("button", { name: "Last: photo 13" });
+          const original = await last.locator("img").evaluate(decoded);
+          expect(original).toStartWith("blob:");
+          await last.click();
+          const stage = page.locator(".bk-photo-stage");
+          const strip = page.locator(".bk-photo-strip");
+          const shown = () =>
+            strip.evaluate(async (el) => {
+              await Promise.all([...el.querySelectorAll("img")].map((img) => img.decode()));
+              return {
+                left: el.scrollLeft,
+                numbers: [...el.querySelectorAll("button")].map((b) => Number(b.textContent)),
+                selected: el.querySelector("[aria-checked=true]")?.textContent,
+              };
+            });
+          await stage.locator('img[alt="Photo 12"]').evaluate(decoded);
+          await page.getByRole("radio", { name: "Photo 10", exact: true }).click();
+          const neighbours = ["Photo 9", "Photo 10", "Photo 11"];
+          expect(await stagePhotos(page)).toEqual(neighbours);
+          expect(readBack(scene)).not.toContain(3);
+          // First leave while drawing 13, then with the finished strip scrolled by hand.
+          for (const url of [original, undefined]) {
+            if (!url) {
+              await strip.evaluate((el) => {
+                el.scrollLeft -= 58;
+              });
+              await page
+                .getByRole("radio", { name: "Photo 4", exact: true })
+                .waitFor({ state: "attached" });
+            }
+            const before = await shown();
+            expect(before).toMatchObject({ numbers: upTo(13).slice(url ? 4 : 3), selected: "10" });
+            const start = scene.calls.length;
+            const departure = await leaveAndReturn(page, url);
+            expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, reviewImages: 0 });
+            expect(await stagePhotos(page)).toEqual(neighbours);
+            const after = await shown();
+            expect(readBack(scene, start), "NO_OFFSCREEN_DOWNLOAD_ON_BACK").toEqual([]);
+            expect(after).toEqual(before);
+            if (url) {
+              expect(departure.readable).toBe(false);
+              const restored = await last.locator("img").evaluate(decoded);
+              expect(restored).toStartWith("blob:");
+              expect(restored).not.toBe(url);
+              await page.evaluate(() => dispatchEvent(new Event("draw-thumbnail")));
+              await page.waitForFunction(() => photosPage.thumbnails() === 12);
+            }
+          }
+          expect(scene.calls.filter((call) => call.endsWith("/finish"))).toEqual([]);
+          expect(await cameras(page)).toEqual(["ended"]);
+          expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
+          expect(await page.evaluate(() => photosPage.urls())).toMatchObject({
+            now: 0,
+            revocations: Array(third === "remote" ? 13 : 14).fill(1),
+          });
+        }, browser);
+      } finally {
+        await browser.close();
+      }
+    },
+    120_000,
+  );
+
+  test("Back keeps the zoom and pan of the same photo only (#6834)", async () => {
+    const browser = await historyBrowser();
+    try {
+      await withPhone(async (scene) => {
+        const { page } = scene;
+        await openCamera(page);
+        await take(page, 1, 3);
+        await line(page).getByText("3 photos · all stored").waitFor();
+        await page.waitForFunction(() => photosPage.thumbnails() === 3);
+        const last = screen(page).getByRole("button", { name: "Last: photo 3" });
+        await last.click();
+        const stage = page.locator(".bk-photo-stage");
+        const selected = page.getByRole("radio", { checked: true });
+        const photo = stage.locator('img[alt="Photo 3"]');
+        const transform = () => photo.evaluate((img) => img.style.transform);
+        await photo.evaluate(decoded);
+        await stage.locator('img[alt="Photo 2"]').evaluate(decoded);
+        const fit = await transform();
+        await stage.dblclick();
+        await page.locator(".bk-photo-stage[data-zoomed]").waitFor();
+        const zoom = await transform();
+        const box = (await stage.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 50, y);
+        await page.mouse.up();
+        const panned = await transform();
+        expect(panned).not.toBe(zoom);
+        const start = scene.calls.length;
+        expect(await leaveAndReturn(page)).toMatchObject({ persisted: true, urls: { now: 0 } });
+        await photo.evaluate(decoded);
+        expect(await selected.getAttribute("aria-label")).toBe("Photo 3");
+        expect(await transform(), "SAME_VIEW_ON_BACK").toBe(panned);
+        await stage.dblclick();
+        expect(await transform()).toBe(fit);
+        await stage.dblclick();
+        await page.locator(".bk-photo-stage[data-zoomed]").waitFor();
+        expect(readBack(scene, start)).toEqual([]);
+        expect(await cameras(page)).toEqual(["ended"]);
+        await page.getByRole("radio", { name: "Photo 2", exact: true }).click();
+        await page.getByRole("radio", { name: "Photo 3", exact: true }).click();
+        expect(await transform()).toBe(fit);
+        await stage.dblclick();
+        await page.locator(".bk-photo-stage[data-zoomed]").waitFor();
+        await page.getByRole("button", { name: "Back to camera" }).click();
+        await last.click();
+        expect(await transform()).toBe(fit);
+      }, browser);
+    } finally {
+      await browser.close();
+    }
+  }, 120_000);
+
   test.each(["drawing", "upload"])(
     "leaving an open review with photo 3's %s held reads no other photo (#6834)",
     async (held) => {
@@ -1454,12 +1641,6 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const stage = page.locator(".bk-photo-stage");
           const pending = stage.locator('img[alt="Photo 3"]');
           const selected = page.getByRole("radio", { checked: true });
-          const shown = () =>
-            stage.evaluate(async (el) => {
-              const images = [...el.querySelectorAll("img")];
-              await Promise.all(images.map((img) => img.decode()));
-              return images.map((img) => img.alt);
-            });
           // Opening 3 mounts 2 and 3. Treating 3's temporary absence as deletion
           // would select 2 and fetch 1. Also return to an earlier selection.
           for (const number of [3, 2]) {
@@ -1467,14 +1648,14 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
               await page.getByRole("radio", { name: "Photo 2", exact: true }).click();
             const expected =
               number === 3 ? ["Photo 2", "Photo 3"] : ["Photo 1", "Photo 2", "Photo 3"];
-            expect(await shown()).toEqual(expected);
+            expect(await stagePhotos(page)).toEqual(expected);
             const original = await pending.evaluate(decoded);
             if (number === 3) expect(readBack(scene)).toEqual([2]);
             expect(original).toStartWith("blob:");
             const before = scene.calls.length;
             const departure = await leaveAndReturn(page, original);
             expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, readable: false });
-            expect(await shown()).toEqual(expected);
+            expect(await stagePhotos(page)).toEqual(expected);
             expect(await selected.getAttribute("aria-label")).toBe(`Photo ${number}`);
             const restored = await pending.evaluate(decoded);
             expect(restored).toStartWith("blob:");
