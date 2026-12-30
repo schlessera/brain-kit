@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test, vi } from "bun:test";
 import { until } from "../../../tests/helpers/until.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { createOutgoing } from "../src/lib/composer-send.js";
@@ -1458,5 +1458,252 @@ describe("photos the page closed on (#6585)", () => {
       },
     });
     expect(work.restore.getState().photos).toEqual([{ ...LOST, numbers: [15] }]);
+  });
+});
+
+describe("files the page closed on (#3155)", () => {
+  beforeEach(() => {
+    chats = ["odysseus-ithaca", "odysseus-aeaea"];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    chats = [];
+  });
+  type Notes = NonNullable<ReturnType<LocalWork["restore"]["getState"]>["uploads"]>;
+  type Page = Awaited<ReturnType<typeof harness>>;
+  const ITHACA = { draftId: "draft-harbour", sessionId: "odysseus-ithaca", names: ["permit.pdf"] };
+  const AEAEA = { draftId: "draft-pigs", sessionId: "odysseus-aeaea", names: ["herd.csv"] };
+  const RAFT = { draftId: "draft-raft", sessionId: null, names: ["raft.pdf"] };
+  const context = (sessionId: string | null, draftId: string, uploading: Notes) => ({
+    [`${SCOPE}/context`]: {
+      v: 1,
+      sessionId,
+      draftId,
+      selectionStart: null,
+      selectionEnd: null,
+      focusId: null,
+      scroll: null,
+      reviewText: "",
+      tracks: [],
+      uploading,
+    },
+  });
+  const stored = (draftId: string, text: string, more: object = {}) => ({
+    [draftKey(draftId)]: {
+      v: 1,
+      draftId,
+      sessionId: null,
+      text,
+      attachments: [],
+      editedAt: 1,
+      host: null,
+      ...more,
+    },
+  });
+  const notes = ({ work }: Page) => work.restore.getState().uploads ?? [];
+  const saved = ({ data }: Page) =>
+    (data.get(`${SCOPE}/context`) as { uploading?: Notes }).uploading ?? [];
+  const reopen = (page: Page) => harness(Object.fromEntries(page.data));
+  /** Only the page's own scheduled write, in controlled time: the test asks for none. */
+  const ownWrite = async () => {
+    vi.advanceTimersByTime(2_000);
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  /** What the composer's Dismiss does. */
+  const dismiss = ({ work }: Page, note: Notes[number]) =>
+    work.restore.setState((s) => ({
+      uploads: s.uploads!.filter((u) => u.draftId !== note.draftId),
+    }));
+
+  test("a dismissed note is written by itself, and no later page shows it; other drafts keep theirs", async () => {
+    vi.useFakeTimers();
+    let page = await harness(context("odysseus-ithaca", ITHACA.draftId, [ITHACA, AEAEA]));
+    // Restored again and again, it stays until it is dismissed, and is never doubled.
+    for (let reload = 0; reload < 3; reload++) {
+      expect(notes(page)).toEqual([ITHACA, AEAEA]);
+      await ownWrite();
+      expect(page.work.status.getState().pending).toBe(false);
+      expect(saved(page)).toEqual([ITHACA, AEAEA]);
+      page = await reopen(page);
+    }
+    await ownWrite();
+    expect(page.work.status.getState().pending, "nothing else is about to be written").toBe(false);
+    dismiss(page, ITHACA);
+    await ownWrite();
+    expect(saved(page), "DISMISSAL_IS_WRITTEN").toEqual([AEAEA]);
+    for (let reload = 0; reload < 2; reload++) {
+      page = await reopen(page);
+      expect(notes(page)).toEqual([AEAEA]);
+      await ownWrite();
+    }
+    dismiss(page, AEAEA);
+    await ownWrite();
+    expect(saved(page)).toEqual([]);
+    expect(notes(await reopen(page))).toEqual([]);
+  });
+
+  test("a note dismissed just before the login changes is written with that login's work", async () => {
+    vi.useFakeTimers();
+    const page = await harness(context("odysseus-ithaca", ITHACA.draftId, [ITHACA, AEAEA]));
+    await ownWrite();
+    dismiss(page, ITHACA);
+    page.work.loginChanged!();
+    page.r.stores.drafts.getState().switchLogin("odysseus", "penelope", { account: "odysseus" });
+    await ownWrite();
+    expect(saved(page)).toEqual([AEAEA]);
+  });
+
+  test("a note dismissed while the account is unverified is written once it is known", async () => {
+    vi.useFakeTimers();
+    const page = await harness(context("odysseus-ithaca", ITHACA.draftId, [ITHACA, AEAEA]));
+    await ownWrite();
+    const drafts = page.r.stores.drafts.getState();
+    page.work.loginChanged!();
+    drafts.switchLogin("odysseus", "penelope", { account: "odysseus" });
+    dismiss(page, ITHACA);
+    await ownWrite();
+    expect(saved(page), "nobody's yet").toEqual([ITHACA, AEAEA]);
+    drafts.accountVerified("odysseus");
+    await ownWrite();
+    expect(saved(page)).toEqual([AEAEA]);
+  });
+
+  test("two closings of one draft are one note that names every file", async () => {
+    const again = { ...ITHACA, names: ["tides.pdf", "permit.pdf"] };
+    const page = await harness(context("odysseus-ithaca", ITHACA.draftId, [again, AEAEA, ITHACA]));
+    expect(notes(page)).toEqual([again, AEAEA]);
+    const other = { ...ITHACA, names: ["wine.pdf"] };
+    const next = await harness(context("odysseus-ithaca", ITHACA.draftId, [other, ITHACA]));
+    expect(notes(next)).toEqual([{ ...ITHACA, names: ["wine.pdf", "permit.pdf"] }]);
+  });
+
+  describe("of a new chat", () => {
+    test("its note goes when its draft is sent or deleted, and is not written again", async () => {
+      const page = await harness({
+        ...stored(RAFT.draftId, "Will it float?"),
+        ...context(null, RAFT.draftId, [RAFT, AEAEA]),
+      });
+      expect(notes(page)).toEqual([RAFT, AEAEA]);
+      const drafts = page.r.stores.drafts.getState();
+      drafts.newChat();
+      expect(notes(page), "another new chat").toEqual([RAFT, AEAEA]);
+      drafts.edit(RAFT.draftId, null, { text: "" });
+      expect(page.r.stores.drafts.getState().drafts[RAFT.draftId]).toBeUndefined();
+      expect(notes(page), "ENDS_WITH_ITS_DRAFT").toEqual([AEAEA]);
+      await page.work.snapshotNow();
+      expect(saved(page)).toEqual([AEAEA]);
+    });
+
+    test("with no stored draft the new-chat view goes on as that one and shows it", async () => {
+      const page = await harness(context(null, RAFT.draftId, [RAFT]));
+      expect(page.r.stores.drafts.getState().idFor(null)).toBe(RAFT.draftId);
+      expect(notes(page)).toEqual([RAFT]);
+    });
+
+    test("a draft of the previous login keeps its note while it is out of view", async () => {
+      const page = await harness({
+        ...stored(RAFT.draftId, "Will it float?"),
+        ...context(null, RAFT.draftId, [RAFT]),
+      });
+      const drafts = page.r.stores.drafts.getState();
+      drafts.switchLogin("odysseus", "penelope", { account: "odysseus" });
+      expect(notes(page)).toEqual([RAFT]);
+      drafts.accountVerified("odysseus");
+      expect(notes(page)).toEqual([RAFT]);
+      expect(page.r.stores.drafts.getState().drafts[RAFT.draftId]).toBeDefined();
+    });
+
+    test("there and back between two logins, a note waits with its own login's draft", async () => {
+      vi.useFakeTimers();
+      const page = await harness({
+        ...stored(RAFT.draftId, "Will it float?"),
+        ...context(null, RAFT.draftId, [RAFT]),
+      });
+      const { drafts } = page.r.stores;
+      for (let turn = 0; turn < 3; turn++) {
+        page.work.loginChanged!();
+        drafts.getState().switchLogin("odysseus", "penelope", { account: "odysseus" });
+        drafts.getState().edit(drafts.getState().fresh, null, { text: "Weave the shroud." });
+        await ownWrite();
+        expect(saved(page), "WAITS_WITH_ITS_LOGIN").toEqual([RAFT]);
+        page.work.loginChanged!();
+        drafts.getState().switchLogin("penelope", "odysseus", { account: null });
+        await ownWrite();
+        expect(drafts.getState().drafts[RAFT.draftId]?.text).toBe("Will it float?");
+        expect(notes(page)).toEqual([RAFT]);
+        expect(saved(page), "WAITS_WITH_ITS_LOGIN").toEqual([RAFT]);
+      }
+      expect(notes(await reopen(page))).toEqual([RAFT]);
+    });
+
+    // Only this device knows that the chat took the draft: its bind has not reached the host.
+    for (const outcome of ["kept", "deleted"] as const)
+      test(`notes of a draft that waits for the check of its chat stay out of the new chat: ${outcome}`, async () => {
+        const list = Promise.withResolvers<Response>();
+        const r = createBrainUiRoot({ storage: null, request: async () => list.promise });
+        roots.push(r);
+        r.stores.connection.setState({ accountKey: "odysseus" });
+        const photo = { draftId: RAFT.draftId, sessionId: null, numbers: [3] };
+        const seed = context("odysseus-aeaea", AEAEA.draftId, [RAFT]);
+        const { data, partitions } = partitionsDouble({
+          ...stored(RAFT.draftId, "Will it float?", {
+            bind: { sessionId: "odysseus-ithaca", requestId: "launch" },
+          }),
+          [`${SCOPE}/context`]: { ...seed[`${SCOPE}/context`], photos: [photo] },
+        });
+        const work = createLocalWork({
+          stores: r.stores,
+          partitions,
+          scope: SCOPE,
+          tracks: () => [],
+          watchTracks: () => () => {},
+        });
+        works.push(work);
+        r.localWork = work;
+        await work.restoring();
+        expect(work.deferred!(RAFT.draftId)).toEqual(["odysseus-ithaca"]);
+        const lost = () => {
+          const { uploads, photos } = work.restore.getState();
+          return { uploads: uploads ?? [], photos: photos ?? [] };
+        };
+        const both = { uploads: [RAFT], photos: [photo] };
+        expect(r.stores.drafts.getState().fresh, "NOT_THE_NEW_CHAT").not.toBe(RAFT.draftId);
+        expect(lost(), "NOT_THE_NEW_CHAT").toEqual(both);
+        if (outcome === "deleted") {
+          r.stores.deletions.retire({ sessionId: "odysseus-ithaca", historyOwnerIds: [] });
+          expect(lost(), "ENDS_WITH_ITS_CHAT").toEqual({ uploads: [], photos: [] });
+          await work.snapshotNow();
+          expect(JSON.stringify([...data.values()])).not.toContain("raft.pdf");
+          return;
+        }
+        r.stores.deletions.hello({
+          type: "server_hello",
+          protocolRev: 5,
+          principalKey: "odysseus",
+          capabilities: { chatDeletion: true },
+        });
+        list.resolve(Response.json({ sessions: [{ id: "odysseus-ithaca" }] }));
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+        expect(r.stores.drafts.getState().drafts[RAFT.draftId]?.text).toBe("Will it float?");
+        expect(lost()).toEqual(both);
+      });
+  });
+
+  test("deleting a chat takes the notes of its unsent draft from another tab's saved view", async () => {
+    const page = await harness({
+      ...stored(RAFT.draftId, "Will it float?", {
+        bind: { sessionId: "odysseus-ithaca", requestId: "launch" },
+      }),
+      [`${SCOPE}/context/telemachus`]: {
+        ...context(null, "", [RAFT, AEAEA])[`${SCOPE}/context`],
+        photos: [{ draftId: RAFT.draftId, sessionId: null, numbers: [3] }],
+      },
+    });
+    page.r.localWork = page.work;
+    page.r.stores.deletions.retire({ sessionId: "odysseus-ithaca", historyOwnerIds: [] });
+    await until(() => !page.data.has(draftKey(RAFT.draftId)));
+    const view = page.data.get(`${SCOPE}/context/telemachus`) as { uploading: Notes };
+    expect(view.uploading, "OTHER_TAB").toEqual([AEAEA]);
+    expect(JSON.stringify(view)).not.toContain(RAFT.draftId);
   });
 });

@@ -450,8 +450,32 @@ test("case 20: a file still uploading when the page closed is not restored; the 
     "the restored draft binds nothing",
   ).toEqual([]);
 
-  await userEvent.click(notice()!.querySelector<HTMLElement>("[data-bk-button]")!);
+  // From the keyboard, on a page with nothing left to write: the dismissal is all that changes.
+  const dismiss = notice()!.querySelector<HTMLElement>("[data-bk-button]")!;
+  dismiss.focus();
+  const { status, restore } = second.root.localWork!;
+  await second.root.localWork!.snapshotNow();
+  await expect.poll(() => status.getState().pending).toBe(false);
+  expect(restore.getState().uploads, "restored, not yet read").toHaveLength(1);
+  let written = 0;
+  const stop = status.subscribe((s, prev) => {
+    if (prev.pending && !s.pending) written++;
+  });
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => notice()).toBeNull();
+  await expect
+    .poll(() => written, { message: "the dismissal is written by itself", timeout: 5_000 })
+    .toBeGreaterThan(0);
+  stop();
+  second.reload();
+
+  const third = await mount(fixture, { device: here });
+  await expect
+    .poll(() => third.field().value, { timeout: 5_000 })
+    .toBe("Bring the harbour permit to the council.");
+  await third.root.localWork!.restoring();
+  expect(third.root.localWork!.restore.getState().uploads ?? [], "read once").toEqual([]);
+  expect(third.host.querySelector("[data-upload-notice]")).toBeNull();
 });
 
 for (const width of [320, 1280])
