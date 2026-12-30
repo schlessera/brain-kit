@@ -7,13 +7,7 @@
  * built-in.
  */
 
-export type {
-  ToolAdapter,
-  ToolContract,
-  ToolComponentContract,
-  ToolInput,
-  ToolPayload,
-} from "./contract.js";
+export type { ToolContract, ToolComponentContract, ToolInput, ToolPayload } from "./contract.js";
 export {
   BRIDGE_MCP_PREFIX,
   defineToolContract,
@@ -30,11 +24,14 @@ export {
   ASK_USER_RANK_TOOL_NAME,
   ASK_USER_TOOL_NAME,
   GET_CURRENT_LOCATION_TOOL_NAME,
+  HOST_BRIDGE_TOOL_NAMES,
   QUERY_ACTIVITY_TOOL_NAME,
   REQUEST_IMAGE_MARKUP_TOOL_NAME,
   REQUEST_IMAGE_MASK_TOOL_NAME,
   SHOW_BLOCK_TOOL_NAME,
   TURN_TEMP_TOOL_NAME,
+  bridgeToolNameFor,
+  bridgeToolPrefixProblem,
 } from "./bridge-names.js";
 
 export {

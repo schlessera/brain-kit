@@ -204,6 +204,12 @@ export interface ToolCall {
   policyChange?: PolicyChangeReview;
   id: string;
   name: string;
+  /**
+   * The bridge tool the session's backend makes this call, where its declared
+   * prefix says other than the name's own spelling (`ToolCallView.bridgeTool`).
+   * The root keeps it (`restampChat`).
+   */
+  bridgeTool?: string | null;
   input: Record<string, unknown>;
   inputJson: string;
   output?: string;

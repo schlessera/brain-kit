@@ -777,7 +777,7 @@ const asked: ChatMessage = {
   toolCalls: [
     {
       id: "tool_c",
-      name: visibleToolName(ASK_USER_CONTRACT.name, "claude"),
+      name: visibleToolName(ASK_USER_CONTRACT.name, "mcp__brain-ui__"),
       inputJson: "{}",
       input: {},
       status: "complete",

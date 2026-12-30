@@ -33,7 +33,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { egressBootstrapEntry, WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
+import { WORKER_EGRESS_DIR, egressBootstrapEntry } from "@schlessera/brain-host-runtime";
 
 /** The pinned extension's published entry (`pi.extensions: ["./dist"]` in its manifest). */
 export function pinnedWebExtensionEntry(): string {

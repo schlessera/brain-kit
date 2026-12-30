@@ -166,7 +166,13 @@ export function archivesDocument(input: unknown): boolean {
   return (input as { status?: unknown }).status === "archived";
 }
 
-/** The command string a Bash tool call is about to run, if it has one. */
+/**
+ * The command string a Bash tool call is about to run, exactly as sent. Null
+ * when the input has none or it is blank: there is then nothing to classify,
+ * lock or rewrite.
+ *
+ * @experimental Backend toolkit (#1372); may change before 1.0.
+ */
 export function bashCommand(input: unknown): string | null {
   if (!input || typeof input !== "object") return null;
   const command = (input as { command?: unknown }).command;

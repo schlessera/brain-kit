@@ -5,17 +5,17 @@ import type {
   PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
 import {
+  bashCommand,
   compileConfirmPatterns,
   requestToolPermission,
   type CompiledConfirmPattern,
   type RequestToolPermissionOptions,
 } from "@schlessera/brain-ui-sdk/server";
-import { bashCommand } from "@schlessera/brain-ui-sdk/internal";
 // Declared in the SDK, whose `WorkerSandbox` names them (#5256).
 import type { WorkerCommandPolicy, WorkerCommandRule } from "@schlessera/brain-ui-sdk/internal";
 export type { WorkerCommandPolicy, WorkerCommandRule } from "@schlessera/brain-ui-sdk/internal";
 
-type CompiledRule = CompiledConfirmPattern & { readonly rule: WorkerCommandRule };
+export type CompiledRule = CompiledConfirmPattern & { readonly rule: WorkerCommandRule };
 /** @experimental Backend toolkit (#5256); may change before 1.0. */
 export interface CompiledWorkerCommandPolicy {
   readonly hash: string | null;

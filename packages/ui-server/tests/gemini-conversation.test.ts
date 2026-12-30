@@ -878,6 +878,7 @@ test.each(["text", "binary"] as const)(
       },
     });
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),

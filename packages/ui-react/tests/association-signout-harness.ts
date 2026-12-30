@@ -77,6 +77,7 @@ const transcript: SessionHistoryMessage[] = Array.from({ length: 24 }, (_, i) =>
 async function startHost(db: string): Promise<Host> {
   const backend: AgentBackend = {
     id: "local-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: false,

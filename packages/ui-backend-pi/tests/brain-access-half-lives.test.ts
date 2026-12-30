@@ -35,7 +35,7 @@ test("search passes the brain's taxonomy to the reranker", async () => {
 });
 
 test("context passes the brain's taxonomy to the reranker", async () => {
-  const text = await createBrainAccess(brain.root).context("lantern");
+  const { text } = await createBrainAccess(brain.root).context("lantern");
   expect(text.indexOf(`(${LOGBOOK})`)).toBeGreaterThanOrEqual(0);
   expect(text.indexOf(`(${LOGBOOK})`)).toBeLessThan(text.indexOf(`(${NOTE})`));
 });

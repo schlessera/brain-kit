@@ -1,9 +1,9 @@
 /** Startup identity guard for the concrete native project/managed settings readers. */
 import {
-  nativeWorkerStartupInput,
+  nativeStartupCheckpoint,
   retainWorkerStartupView,
   type WorkerStartupView,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 import { createHash } from "node:crypto";
 import {
   type BigIntStats,
@@ -113,10 +113,10 @@ export async function retainNativeRouteInputs(source: string | WorkerStartupView
   if (typeof source !== "string") {
     // Only the existing manager-acquired object carries this private attestation.
     // A path or readOnly-looking object cannot grant retained-root authority.
-    const native = nativeWorkerStartupInput(source);
+    const checkpoint = nativeStartupCheckpoint(source);
     owner = retainWorkerStartupView(source);
     try {
-      if (source.root !== native.checkpoint.path || realpathSync(source.root) !== source.root)
+      if (source.root !== checkpoint.path || realpathSync(source.root) !== source.root)
         throw failed();
       rootFd = openSync(
         source.root,
@@ -125,7 +125,7 @@ export async function retainNativeRouteInputs(source: string | WorkerStartupView
       const opened = (openedRoot = fstatSync(rootFd, { bigint: true }));
       const pinned = rootFd;
       nativeIdentity = () => {
-        nativeWorkerStartupInput(owner!);
+        nativeStartupCheckpoint(owner!);
         const current = lstatSync(lexicalRoot, { bigint: true });
         if (
           !current.isDirectory() ||
@@ -141,12 +141,12 @@ export async function retainNativeRouteInputs(source: string | WorkerStartupView
         if (
           libc.symbols.ioctl(pinned, 0x81f8943c, subvolume) < 0 ||
           libc.symbols.ioctl(pinned, 0x8400941f, filesystem) < 0 ||
-          subvolume.readBigUInt64LE(0).toString() !== native.checkpoint.rootId ||
-          subvolume.subarray(296, 312).toString("hex") !== native.checkpoint.uuid ||
-          subvolume.subarray(312, 328).toString("hex") !== native.checkpoint.sourceUuid ||
-          subvolume.readBigUInt64LE(344).toString() !== native.checkpoint.transaction ||
+          subvolume.readBigUInt64LE(0).toString() !== checkpoint.rootId ||
+          subvolume.subarray(296, 312).toString("hex") !== checkpoint.uuid ||
+          subvolume.subarray(312, 328).toString("hex") !== checkpoint.sourceUuid ||
+          subvolume.readBigUInt64LE(344).toString() !== checkpoint.transaction ||
           !(subvolume.readBigUInt64LE(288) & 1n) ||
-          filesystem.subarray(16, 32).toString("hex") !== native.checkpoint.fsid.replaceAll("-", "")
+          filesystem.subarray(16, 32).toString("hex") !== checkpoint.fsid.replaceAll("-", "")
         )
           throw failed();
       };

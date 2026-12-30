@@ -5,10 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
-import {
-  NativeFileVersions,
-  nativeFileVersion,
-} from "@schlessera/brain-host-runtime/internal/worker-runtime";
+import { NativeFileVersions, nativeFileVersion } from "@schlessera/brain-host-runtime/worker";
 
 import type { BrainAccess } from "./brain-access.js";
 import type { BrainToolDeps, ToolLock } from "./tools.js";

@@ -1,6 +1,7 @@
 /** How the Claude worker reads and reports runtime-state exhaustion (#1625); the ledger itself is tested in ui-sdk. */
 import { expect, test } from "bun:test";
-import { WorkerHostError, WorkerStateError } from "@schlessera/brain-host-runtime/internal";
+import { WorkerHostError } from "@schlessera/brain-host-runtime";
+import { WorkerStateError } from "@schlessera/brain-host-runtime/internal";
 import { exceededFailure, stateExhausted, workerStateClass } from "../src/worker-spawn.js";
 
 const MiB = 1024 * 1024;

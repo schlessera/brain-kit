@@ -47,7 +47,7 @@
  *   against and fails loudly. This is the authoritative form.
  */
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join, normalize, resolve } from "path";
 import { consumerTypecheckCommand, PACK_TABLE, run } from "../ci-pack";
 
@@ -208,6 +208,14 @@ type CandidateTags = Assert<Equal<RerankCandidate["tags"], string | null | undef
   return lines.join("\n") + "\n";
 }
 
+/** Source that must also compile for an outside consumer, by package directory. */
+const CONSUMER_SOURCES: Record<string, string> = {
+  // A whole backend, written against the SDK alone (#1345).
+  "ui-sdk": "packages/ui-sdk/tests/fixtures/outside-agent-backend.ts",
+  // A backend author's use of the shared worker toolkit (#2489).
+  "host-runtime": "packages/host-runtime/tests/fixtures/outside-backend.ts",
+};
+
 function writeProbeProject(
   name: "node-consumers" | "bun-consumers",
   members: { dir: string; manifest: Manifest }[],
@@ -216,6 +224,8 @@ function writeProbeProject(
   mkdirSync(dir, { recursive: true });
   for (const { dir: packageDir, manifest } of members) {
     writeFileSync(join(dir, `${packageDir}.probe.ts`), probeSource(packageDir, manifest));
+    const source = CONSUMER_SOURCES[packageDir];
+    if (source) copyFileSync(join(ROOT, source), join(dir, `${packageDir}.consumer.probe.ts`));
   }
   writeFileSync(
     join(dir, "tsconfig.json"),

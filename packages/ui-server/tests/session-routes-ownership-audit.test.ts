@@ -717,6 +717,7 @@ test("createApp answers another account's profile and network grants as an unkno
   const SECRET = "session-routes-ownership-audit-secret-0123456789";
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,

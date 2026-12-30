@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { estimateTokens } from "@schlessera/brain/internal";
 
-import { createBrainAccess } from "../src/brain-access";
+import { createBrainAccess, type BrainAccess } from "../src/brain-access";
 import { makeIndexedBrain, type TempBrain } from "./helpers";
 
 const doc = (title: string, body: string, summary?: string) =>
@@ -19,6 +19,7 @@ const doc = (title: string, body: string, summary?: string) =>
   `---\n\n${body}\n`;
 
 let brain: TempBrain;
+let access: BrainAccess;
 
 beforeAll(async () => {
   const docs: Record<string, string> = {
@@ -41,12 +42,16 @@ beforeAll(async () => {
     );
   }
   brain = await makeIndexedBrain(docs);
+  access = createBrainAccess(brain.root);
 });
 
-afterAll(() => brain.cleanup());
+afterAll(async () => {
+  await access.close();
+  brain.cleanup();
+});
 
-const context = (query: string, maxTokens: number) =>
-  createBrainAccess(brain.root).context(query, maxTokens);
+const context = async (query: string, maxTokens: number) =>
+  (await access.context(query, maxTokens)).text;
 
 test("carries no FTS5 highlight markers", async () => {
   const out = await context("lantern", 4000);
@@ -58,7 +63,7 @@ test("carries no FTS5 highlight markers", async () => {
 
 test("a hit too large for the budget is skipped and the next one that fits is included", async () => {
   // The premise: the huge hit ranks first, and its title alone is over budget.
-  const { results } = await createBrainAccess(brain.root).search({ query: "lantern", limit: 2 });
+  const { results } = await access.search({ query: "lantern", limit: 2 });
   expect(results.map((r) => r.path)).toEqual(["notes/huge.md", "notes/small.md"]);
   expect(estimateTokens(results[0]!.title)).toBeGreaterThan(300);
   const out = await context("lantern", 300);

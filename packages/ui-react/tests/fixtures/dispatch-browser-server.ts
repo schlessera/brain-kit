@@ -43,7 +43,7 @@ writeFileSync(join(brain, ".brain-ui/model-pricing.json"), JSON.stringify({ vers
 workerHostBoundary.probe = () => ({ ok: true });
 
 const applied: unknown[] = [];
-const backend: AgentBackend = { id: "pi", capabilities: { autonomous: true, restrictedAutonomous: true, resume: false, permissions: true,
+const backend: AgentBackend = { id: "pi", bridgeToolPrefix: "", capabilities: { autonomous: true, restrictedAutonomous: true, resume: false, permissions: true,
   thinking: false, attachments: false, askUser: false, costReporting: false, concurrentSessions: true, followUp: false },
   listProfiles: () => [{ id: "fixture", label: "Fixture" }], listSessions: async () => [], getHistory: async () => [],
   brainApplicationPolicy: () => ({ autoAllowed: [], available: [], lock: createKeyedLock() }),

@@ -40,7 +40,7 @@ import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/server";
 
 import { replayedFailureFromPiError } from "./turn-failure.js";
 import { isPiSessionId, piSessionHeader } from "./session-storage.js";
-import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
+import type { SessionRetirement } from "@schlessera/brain-host-runtime";
 
 /** List the pi sessions rooted at this brain repo, newest activity first. */
 export async function listPiSessions(

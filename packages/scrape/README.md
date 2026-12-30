@@ -267,6 +267,11 @@ For sites whose markup is genuinely declarative, `SiteSelectors` + `extractCards
 express the whole extraction as data, so a broken selector is a config edit
 rather than a release.
 
+## Small helpers
+
+`hostOf(url)` reads a URL's host for politeness and source matching, and
+`Semaphore` caps how many page visits run at once. Both are `@experimental`.
+
 ## Structured data
 
 `extractJsonLd(html)` returns every `application/ld+json` document a page

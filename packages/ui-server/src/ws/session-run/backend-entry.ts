@@ -152,6 +152,7 @@ export async function openTurnBridge(
   const bridge = await makeBridge(host, turn, {
     promptText: text,
     backendId: backend.id,
+    bridgeToolPrefix: backend.bridgeToolPrefix,
     recorder,
     // Only a new conversation waits for its name; a resumed one has it.
     onSessionNamed: resumeId
@@ -289,6 +290,7 @@ export async function openTurnBridge(
       bindingId,
       turnId: turn.turnId,
       backendId: backend.id,
+      bridgeToolPrefix: backend.bridgeToolPrefix,
       sessionId: () => turn.sessionId ?? null,
       actor: origin,
       brainPath: host.brainPath,

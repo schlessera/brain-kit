@@ -5,7 +5,6 @@
 
 import type { RendererPack, ToolRenderer, ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import { FileText } from "../../icons.js";
-import type { ToolCall } from "../../../stores/chat-store.js";
 import {
   getOutputMeta,
   EditDiffView,
@@ -17,42 +16,38 @@ import {
   splitGrepRow,
 } from "../tool-views.js";
 
-const asToolCall = (tool: ToolCallView) => tool as unknown as ToolCall;
-
 function str(v: unknown): v is string {
   return typeof v === "string" && v.length > 0;
 }
 
 /** Input rendered by input SHAPE: diff, written file, terminal command, else key/value. */
 function GenericInput({ tool }: { tool: ToolCallView }) {
-  const t = asToolCall(tool);
-  const input = t.input ?? {};
+  const input = tool.input ?? {};
   if (str(input.old_string) && str(input.new_string)) {
-    return <EditDiffView tool={t} />;
+    return <EditDiffView tool={tool} />;
   }
   if ((str(input.file_path) || str(input.path)) && str(input.content)) {
     // WriteFileView reads `file_path`; alias `path` so `{path, content}` tools render too.
     const aliased = str(input.file_path)
-      ? t
-      : ({ ...t, input: { ...input, file_path: input.path } } as ToolCall);
+      ? tool
+      : { ...tool, input: { ...input, file_path: input.path } };
     return <WriteFileView tool={aliased} />;
   }
   if (str(input.command) || str(input.cmd)) {
     const aliased = str(input.command)
-      ? t
-      : ({ ...t, input: { ...input, command: input.cmd } } as ToolCall);
+      ? tool
+      : { ...tool, input: { ...input, command: input.cmd } };
     return <BashCommandView tool={aliased} />;
   }
-  return <KeyValueView tool={t} />;
+  return <KeyValueView tool={tool} />;
 }
 
 /** Output rendered by output SHAPE: error, `path:line:` rows, else clamped text. */
 function GenericOutput({ tool }: { tool: ToolCallView }) {
-  const t = asToolCall(tool);
-  if (!t.output) return null;
-  if (t.isError) return <ClampedPre text={t.output} isError />;
-  if (looksLikeFileRows(t.output)) return <FileRowsView output={t.output} />;
-  return <ClampedPre text={t.output} />;
+  if (!tool.output) return null;
+  if (tool.isError) return <ClampedPre text={tool.output} isError />;
+  if (looksLikeFileRows(tool.output)) return <FileRowsView output={tool.output} />;
+  return <ClampedPre text={tool.output} />;
 }
 
 /** True when most non-empty lines look like ripgrep-style `path:line:content`. */
@@ -75,7 +70,7 @@ function looksLikeFileRows(output: string): boolean {
 export const GENERIC_RENDERER: ToolRenderer = {
   match: () => 0.1,
   icon: FileText,
-  meta: (tool) => getOutputMeta(asToolCall(tool)),
+  meta: (tool) => getOutputMeta(tool),
   Input: GenericInput,
   Output: GenericOutput,
 };

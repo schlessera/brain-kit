@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
   COMPACT_SHOW_BLOCK_DESCRIPTION,
@@ -47,7 +48,10 @@ export function createShowBlockTool(compact = false) {
 export { SHOW_BLOCK_DESCRIPTION, SHOW_BLOCK_INPUT_SCHEMA };
 
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
-export const SHOW_BLOCK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+export const SHOW_BLOCK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(
+  SHARED_TOOL_NAME,
+  BRIDGE_MCP_PREFIX,
+);
 
 /** The runtime variable naming the MCP tools whose result is a turn's visible output. */
 export const TERMINAL_MCP_TOOLS_ENV = "CLAUDE_CODE_TERMINAL_MCP_TOOLS";

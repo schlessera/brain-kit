@@ -5,7 +5,7 @@
  * with a host handler admits them, and the host asks on its own card.
  */
 import { expect, test } from "bun:test";
-import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import { INTERACTIVE_BRIDGE_TOOLS, type StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { toolAvailabilityRefusal } from "../src/tool-availability.js";
 
 const github = async () => ({
@@ -51,4 +51,18 @@ test("a write tool is admitted only in a typed turn with a grant surface and a h
       "mcp__brain-ui__brain_github_issue_read",
     ),
   ).toBeUndefined();
+});
+
+test("a tool added only to the shared interactive list is refused on a voice turn (#2490)", () => {
+  const shared = INTERACTIVE_BRIDGE_TOOLS as Set<string>;
+  shared.add("tune_lyre");
+  try {
+    expect(
+      toolAvailabilityRefusal(request({ posture: "voice" }), "mcp__brain-ui__tune_lyre"),
+      "SHARED_LIST_DECIDES",
+    ).toBe('Tool "tune_lyre" requires an interactive typed grant surface.');
+    expect(toolAvailabilityRefusal(request({}), "mcp__brain-ui__tune_lyre")).toBeUndefined();
+  } finally {
+    shared.delete("tune_lyre");
+  }
 });

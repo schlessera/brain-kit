@@ -18,11 +18,6 @@ import {
 } from "../src/coastline.js";
 import { GeoClient } from "../src/server/client.js";
 import { fetchCoastline } from "../src/server/coastline.js";
-import {
-  prepare as sdkPrepare,
-  prepareLand as sdkPrepareLand,
-  fetchCoastline as sdkFetch,
-} from "../../ui-sdk/src/server/coastline.js";
 import type { GeoConfigInput } from "../src/config.js";
 import type { GeoRuntimeOptions } from "../src/server/io.js";
 
@@ -63,11 +58,8 @@ async function setup(fetchImpl: GeoRuntimeOptions["fetchImpl"], extra: GeoConfig
   return { config, runtime, geo: new GeoClient(config, runtime) };
 }
 
-describe("shared coastline client and SDK compatibility", () => {
-  test("the SDK exports the actual shared implementation and every layer retains fetch/cache evidence", async () => {
-    expect(sdkPrepare).toBe(prepare);
-    expect(sdkPrepareLand).toBe(prepareLand);
-    expect(sdkFetch).toBe(fetchCoastline);
+describe("shared coastline client", () => {
+  test("every layer retains fetch/cache evidence", async () => {
     const roads: Coord[][] = [
       [
         [15.61, 38.26],
@@ -234,7 +226,7 @@ describe("shared coastline client and SDK compatibility", () => {
       return Response.json(ways());
     });
     const result = await geo.coastline({ ...request, detail: "coast" });
-    const legacy = await sdkFetch(
+    const legacy = await fetchCoastline(
       { ...request, detail: "coast" },
       {
         enabled: true,
@@ -258,7 +250,7 @@ describe("shared coastline client and SDK compatibility", () => {
     expect(legacy).toEqual(result.value!);
 
     expect(urls).toEqual([endpoint]);
-    const disabled = await sdkFetch(request, {
+    const disabled = await fetchCoastline(request, {
       enabled: false,
       url: endpoint,
       userAgent: "unused",

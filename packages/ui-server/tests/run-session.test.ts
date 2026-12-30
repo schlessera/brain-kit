@@ -92,6 +92,7 @@ function setupHost(
   };
   const observability = createRecordingObservability();
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
     brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: options.catalog ?? fakeCatalog(),

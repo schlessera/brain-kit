@@ -84,6 +84,7 @@ async function harness() {
   const bridge = await makeBridge(host, turn, {
     promptText: "Return to Ithaca",
     backendId: backend.id,
+    bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
   });
   const google = googleTurnOf(bridge)!("ithaca-search");
   const resolutions = () =>

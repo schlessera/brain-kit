@@ -276,6 +276,7 @@ test("the account rule over ownership records, unit by unit: rule A by mode and 
 /** A backend that holds the voyage and the bag, for a real `createApp`. */
 const backend: AgentBackend = {
   id: "fixture",
+  bridgeToolPrefix: "",
   capabilities: {
     resume: true,
     permissions: true,

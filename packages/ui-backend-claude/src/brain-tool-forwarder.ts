@@ -10,10 +10,9 @@ import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import {
   brainReadDefinitions,
   BRAIN_READ_DEFINITION_VERSION,
-} from "@schlessera/brain/internal/read-definitions";
+} from "@schlessera/brain/read-definitions";
 import {
   launchAgentWorkerAsync,
-  privateStateRefusalOf,
   retainWorkerStartupView,
   processStateLedger,
   workerCleanupUnconfirmed,
@@ -25,7 +24,8 @@ import {
   type WorkerStartupView,
   type WorkerLimitsPlan,
   type WorkerStateLimits,
-} from "@schlessera/brain-host-runtime/internal";
+  privateStateRefusalOf,
+} from "@schlessera/brain-host-runtime";
 import {
   safeStartupTiming,
   type ExecWrapperConfig,
@@ -294,7 +294,7 @@ export interface BrainToolWorkerInput {
   env: Record<string, string | undefined>;
   limits: WorkerLimitsPlan;
   turnTempLimits: WorkerStateLimits;
-  reservation?: () => import("@schlessera/brain-host-runtime/internal").Reservation;
+  reservation?: () => import("@schlessera/brain-host-runtime").Reservation;
   req: StartTurnRequest;
   egress?: { proxyDir: string };
   credentialEnv: readonly string[];

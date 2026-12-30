@@ -4,7 +4,7 @@ import { spawn } from "bun";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {killWrapped,wrapCommand} from "@schlessera/brain-ui-sdk/server";
-import { execWrapperSpawnOptions } from "@schlessera/brain-ui-sdk/internal";
+import { execWrapperSpawnOptions } from "@schlessera/brain-ui-sdk/server";
 import { WORKER_EGRESS_TRANSPORT_ENV } from "@schlessera/brain-host-runtime/internal";
 import {resolveEnabledWebSearchEnvNames,ambientExecConfig,subprocessEnv} from "../../src/config/env.js";
 import {clip,textResult,type BrainToolKit} from "../../src/tool-kit.js";

@@ -38,7 +38,7 @@ if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1") {
   throw new Error("BRAIN_REQUIRE_CHROME=1, but no Chrome/Chromium executable was found.");
 }
 
-const SHOW_BLOCK = visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude");
+const SHOW_BLOCK = visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__");
 const KINDS = Object.keys(BLOCKS) as AnswerBlockKind[];
 const noMermaid = {
   renderBlock: (block: import("@schlessera/brain-ui-sdk/client").Block) =>
