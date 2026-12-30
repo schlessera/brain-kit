@@ -52,7 +52,7 @@ import { attachMessageSources, recordsOtherText } from "./message-sources.js";
 import { loadLocalExchanges, type LocalExchangeRecord } from "./local-exchanges.js";
 
 import { loadConversation } from "./conversation-storage.js";
-import type { HostChatStore } from "./chat-store-cleanup.js";
+import { chatsWithDraftLeftovers, type HostChatStore } from "./chat-store-cleanup.js";
 import {
   authorizedToRetire,
   ChatRetiredError,
@@ -158,6 +158,8 @@ export interface SessionCatalog {
   ): Promise<ChatRetirementStatus>;
   /** A host store removes its copies of a retired chat and records the read-back outcome (#3230). */
   cleanChatStore?(lifecycleId: string, store: HostChatStore): Promise<ChatRetirementStatus>;
+  /** The deleted chats an earlier version left attachments or unsent text of (#6616). */
+  chatsWithDraftLeftovers?(): Promise<string[]>;
   /** Retirements some selected store has not confirmed yet, for restart reconciliation (#3230). */
   unfinishedChatRetirements?(): Promise<ReturnType<typeof unfinishedChatRetirements>>;
   /** Whether a chat identity is retired. Readers treat a retired chat as absent. */
@@ -807,6 +809,10 @@ export function createSessionCatalog(
       submit("chatCleanup", lifecycleId, store, outcome, Date.now()),
     cleanChatStore: (lifecycleId, store) =>
       submit("chatStoreCleanup", lifecycleId, store, Date.now()),
+    async chatsWithDraftLeftovers() {
+      await written.tail();
+      return chatsWithDraftLeftovers(db());
+    },
     async unfinishedChatRetirements() {
       await written.tail();
       return unfinishedChatRetirements(db());

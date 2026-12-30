@@ -2922,6 +2922,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         backends: () => registry.getBackends(),
         busy: (identities) => host.chatBusy(identities),
         retired: (principalId, retirement) => host.chatRetired(principalId, retirement),
+        failed: ({ error, lifecycleId, store }) =>
+          brainLog.emit({
+            severityText: "WARN",
+            body: "a deleted chat's cleanup did not finish; it is retried at the next start",
+            attributes: {
+              ...(lifecycleId ? { "chat.lifecycle_id": lifecycleId } : {}),
+              ...(store ? { "chat.store": store } : {}),
+              error: error instanceof Error ? error.message : String(error),
+            },
+          }),
       }));
       app.route(
         "/api",

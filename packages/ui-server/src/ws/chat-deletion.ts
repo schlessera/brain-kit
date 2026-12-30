@@ -44,6 +44,7 @@ export interface ChatDeletionDeps {
     | "recordChatCleanup"
     | "cleanChatStore"
     | "unfinishedChatRetirements"
+    | "chatsWithDraftLeftovers"
   >;
   /** The installed backends; only those advertising and implementing removal are eligible. */
   backends(): Promise<AgentBackend[]>;
@@ -51,6 +52,8 @@ export interface ChatDeletionDeps {
   busy(identities: RetiredChatIdentities): boolean;
   /** Retire live holders and tell the owner's clients. Runs on every retired outcome; idempotent. */
   retired(principalId: string, retirement: Retired): void;
+  /** Tells the host log why a cleanup could not finish. What is left is found again at the next start. */
+  failed?(cause: { error: unknown; lifecycleId?: string; store?: string }): void;
 }
 
 export type ChatDeletionResult =
@@ -89,10 +92,22 @@ export function createChatDeletion(deps: ChatDeletionDeps) {
       if (retirement.stores[store] === undefined || retirement.stores[store] === "removed")
         continue;
       // A store that cannot run stays partial: content may remain until the retry.
-      await catalog
-        .cleanChatStore(retirement.lifecycleId, store)
-        .catch(() => catalog.recordChatCleanup!(retirement.lifecycleId, store, "partial"));
+      await catalog.cleanChatStore(retirement.lifecycleId, store).catch((error) => {
+        deps.failed?.({ error, lifecycleId: retirement.lifecycleId, store });
+        return catalog.recordChatCleanup!(retirement.lifecycleId, store, "partial");
+      });
     }
+  }
+
+  /**
+   * Finish the chats an earlier version deleted without releasing their attachments and unsent text (#6616), with the
+   * cleanup a new deletion runs. One that fails stops no other, and is found again at the next start.
+   */
+  async function cleanDraftLeftovers(): Promise<void> {
+    for (const lifecycleId of (await deps.catalog.chatsWithDraftLeftovers?.()) ?? [])
+      await deps.catalog
+        .cleanChatStore?.(lifecycleId, "drafts")
+        .catch((error) => deps.failed?.({ error, lifecycleId, store: "drafts" }));
   }
 
   function complete(retirement: Retired, backends: readonly AgentBackend[]): Promise<void> {
@@ -161,12 +176,15 @@ export function createChatDeletion(deps: ChatDeletionDeps) {
      * live holders of an earlier process are gone with it.
      */
     async reconcile(): Promise<void> {
+      await cleanDraftLeftovers().catch((error) => deps.failed?.({ error, store: "drafts" }));
       const pending = (await deps.catalog.unfinishedChatRetirements?.()) ?? [];
       if (!pending.length) return;
       const backends = await deps.backends();
       for (const retirement of pending) {
         deps.retired(retirement.principalId, retirement);
-        await complete(retirement, backends).catch(() => {});
+        await complete(retirement, backends).catch((error) =>
+          deps.failed?.({ error, lifecycleId: retirement.lifecycleId }),
+        );
       }
     },
   };
