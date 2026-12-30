@@ -2042,6 +2042,32 @@ test("a used inverse shows only the reads the listing names, never an earlier re
   }
 });
 
+test("a change another tab undid drops this screen's earlier refusal, and any other row keeps it (#6840)", async () => {
+  const shown = (view: Awaited<ReturnType<typeof openJournals>>) =>
+    view.container.querySelector("[data-google-undo-refusal]")?.textContent;
+  for (const reason of ["undone", "undone_partly", "undo_outcome_unknown", null] as const) {
+    let listed = listing([future("call-1", "inv-1")]);
+    const { routes } = undoHost([listed], (inverseId) => refusedUndo(inverseId, "get_thread"));
+    routes.list = () => Response.json(listed);
+    const root = journalRoot(oneModify, routes);
+    const first = await openJournals(root, [turnId]);
+    fireEvent.click(await waitFor(() => button(first, "Undo this Gmail label change")));
+    await waitFor(() => expect(shown(first), "OWN_REFUSAL").toBe("Nothing was changed."));
+    cleanup();
+    if (reason) listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable(reason) }]);
+    const again = await openJournals(root, [turnId]);
+    await waitFor(() =>
+      expect(
+        again.container.querySelector("[data-google-undo]")?.getAttribute("data-google-undo"),
+      ).toBe(reason ?? "available"),
+    );
+    expect(shown(again), `UNDONE_DROPS_REFUSAL ${reason}`).toBe(
+      reason === "undone" ? undefined : "Nothing was changed.",
+    );
+    cleanup();
+  }
+});
+
 test("a refused undo's reads survive a listing that settled its hold first (#5968)", async () => {
   let listed = listing([future("call-1", "inv-1")]),
     answer!: (response: Response) => void;

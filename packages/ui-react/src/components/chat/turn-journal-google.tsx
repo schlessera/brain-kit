@@ -89,7 +89,8 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
       entry.compensation !== undefined
     )
       return undefined;
-    const refusal = view.refusals[entry.inverseId];
+    // A finished undo was not refused: what this screen kept is an earlier attempt's (#6840).
+    const refusal = entry.undo.reason === "undone" ? undefined : view.refusals[entry.inverseId];
     // The reads its undo answered (#5774): the listing's for a used inverse, even when it names none (#5968), else what
     // this screen's last answer named.
     const reads = USED.has(entry.undo.reason ?? "")
