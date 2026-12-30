@@ -506,7 +506,9 @@ which load the config under the wrapper with the same filtered environment a
 tool gets. The wrapper's user must therefore be able to read the installed
 packages and the Bun executable. An embedding or reranking key under a custom
 name reaches those children when an operator admits it through
-`BRAIN_UI_SUBPROCESS_ENV_EXTRA`, as it reaches the worker itself. The server
+`BRAIN_UI_SUBPROCESS_ENV_EXTRA`, as it reaches the worker itself. The launcher
+hands the worker the admitted names, never a value or the setting; a restricted
+autonomous worker gets neither. The server
 process may still evaluate the config for its own work; the wrapper does not
 bound that.
 

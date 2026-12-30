@@ -46,6 +46,8 @@ interface Init {
     "exec" | "brainPath" | "profiles" | "model" | "loadExtensions" | "systemPromptAppend"
   >;
   env: SessionEnv;
+  /** Names, never values, the operator admitted; this process's environment holds what is set of them. */
+  admittedEnv?: string[];
   sessionId: string;
   resume: boolean;
   entries?: FileEntry[];
@@ -250,6 +252,7 @@ async function initialize(init: Init): Promise<void> {
   const bindings = createWorkerToolBindings(rpc, init);
   brain = createBrainAccess(init.dataTree ? WORKER_DATA_ROOT : init.backend.brainPath, {
     exec: init.backend.exec,
+    ...(init.admittedEnv ? { admittedEnv: init.admittedEnv } : {}),
   });
   const resources = createSessionResources({
     backend: init.backend,

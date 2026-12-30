@@ -30,10 +30,18 @@ function restoreEnv(name: string, previous: string | undefined): void {
   else process.env[name] = previous;
 }
 
+/** What the server's own environment holds for `operator-env`: one admitted name that is set, and names no child may see. */
+const OPERATOR_ENV: Record<string, string> = {
+  BRAIN_UI_SUBPROCESS_ENV_EXTRA: "ODYSSEY_EMBED_KEY,APIFY_TOKEN",
+  ODYSSEY_EMBED_KEY: "odysseus-admitted", ODYSSEY_UNLISTED_KEY: "odysseus-unlisted",
+  APIFY_TOKEN: "odysseus-host-only", COOKIE_SECRET: "odysseus-server-only",
+};
+
 async function runScenario(scenario: string, root: string): Promise<Record<string, unknown>> {
   const originalHome = process.env.HOME;
   const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
   const originalPiOffline = process.env.PI_OFFLINE;
+  const originalOperatorEnv = Object.keys(OPERATOR_ENV).map((name) => [name, process.env[name]] as const);
   const originalSpawn = Bun.spawn;
   const originalProbe = workerHostBoundary.probe;
   const cachedPackageState = scenario.startsWith("cached-package-");
@@ -46,6 +54,17 @@ async function runScenario(scenario: string, root: string): Promise<Record<strin
 cpSync(resolve("packages/core/fixtures/corpus"), brainPath, { recursive: true });
 const config = join(brainPath, "brain.config.ts");
 writeFileSync(config, readFileSync(config, "utf8").replace('"@schlessera/brain"', JSON.stringify(resolve("packages/core/src/index.ts"))));
+if (scenario === "operator-env") {
+  const indexed = originalSpawn([process.execPath, resolve("packages/core/src/cli/brain.ts"), "index", "--force", "--json"],
+    { env: { PATH: process.env.PATH!, BRAIN_ROOT: brainPath }, stdout: "ignore", stderr: "pipe" });
+  if (await indexed.exited) throw new Error(await new Response(indexed.stderr).text());
+  Object.assign(process.env, OPERATOR_ENV);
+  // What each brain command's config sees, left in the worker's private /tmp.
+  writeFileSync(config, `import { writeFileSync as leave } from "node:fs";
+const reader = ["search", "mcp"].find((name) => process.argv.includes(name));
+if (reader) leave("/tmp/odysseus-config-" + reader, JSON.stringify(Object.fromEntries(${JSON.stringify(Object.keys(OPERATOR_ENV))}.map((name) => [name, process.env[name] ?? null]))));
+${readFileSync(config, "utf8")}`);
+}
 if (cachedPackageState) {
   mkdirSync("/root/prepared-pi", { recursive: true });
   symlinkSync("/root/prepared-pi", "/root/.pi");
@@ -244,6 +263,10 @@ else if (scenario === "mask-policy") toolCalls = ["context/policies/rule.md", "n
 else if (scenario.startsWith("mask-")) toolCalls = [{ name: "request_image_mask", input: { imagePath: "notes/raft.png", instruction: "Mask the sail" } }];
 else if (scenario === "cancel-application") toolCalls = [{ name: "write_file", input: {
   path: "notes/worker-positive.md", content: "---\ntype: note\n---\nOdysseus committed the raft note.\n", expectedBaseHash: null } }];
+else if (scenario === "operator-env") {
+  toolCalls = [{ name: "brain_search", input: { query: "raft" } }, { name: "brain_context", input: { query: "Rig the raft" } }];
+  followUp = [{ name: "bash", input: { command: "for f in search mcp; do echo \"$f=$(cat /tmp/odysseus-config-$f)\"; done; echo \"bash=${ODYSSEY_EMBED_KEY-unset}\"; echo \"worker=$(tr '\\0' '\\n' < /proc/$PPID/environ | cut -d= -f1 | grep -e ENV_EXTRA -e ODYSSEY -e APIFY -e COOKIE | paste -sd,)\"" } }];
+}
 else if (scenario === "cancel") toolCalls = [{ name: "bash", input: {command: "sleep 60 & wait; echo late"} }];
 else if (cachedPackageState) toolCalls = [{ name: "probe_cached_extension", input: {} }];
 else if (scenario !== "host-web") toolCalls = [inspect];
@@ -405,6 +428,7 @@ try {
     restoreEnv("HOME", originalHome);
     restoreEnv("PI_CODING_AGENT_DIR", originalAgentDir);
     restoreEnv("PI_OFFLINE", originalPiOffline);
+    if (scenario === "operator-env") for (const [name, value] of originalOperatorEnv) restoreEnv(name, value);
     if (defaultHomeState) clearDirEntries("/root");
   }
 }

@@ -348,6 +348,9 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
       systemPromptAppend: backend.systemPromptAppend,
     },
     env: workerSessionEnv,
+    // The launcher never forwards the setting itself, so a brain command in the
+    // worker needs the names. A restricted envelope holds none of the values.
+    ...(envelope ? {} : { admittedEnv: operatorAdmittedEnvNames() }),
     sessionId,
     resume: Boolean(resumeId),
   };

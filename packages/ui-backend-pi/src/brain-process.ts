@@ -80,6 +80,8 @@ export function createBrainProcess(
   root: string,
   dbPath: string,
   exec: ExecWrapperConfig = ambientExecConfig(),
+  /** Names a worker's launcher admitted for the operator; the worker itself never sees the setting. */
+  admittedEnv: readonly string[] = [],
 ): BrainProcess {
   const closing = new AbortController();
   const children = new Set<Promise<unknown>>();
@@ -100,7 +102,7 @@ export function createBrainProcess(
         // Never the brain itself: Bun reads `.env` and `bunfig.toml` from here.
         cwd: "/",
         env: {
-          ...subprocessEnv([...WORKER_EGRESS_TRANSPORT_ENV, ...WORKER_ROOT_ENV]),
+          ...subprocessEnv([...WORKER_EGRESS_TRANSPORT_ENV, ...WORKER_ROOT_ENV, ...admittedEnv]),
           BRAIN_ROOT: root,
         },
         stdin: "pipe",

@@ -270,10 +270,10 @@ function searchArguments(opts: SearchFilters, flags: Record<string, string | und
 
 export function createBrainAccess(
   brainPath: string,
-  options: { exec?: ExecWrapperConfig } = {},
+  options: { exec?: ExecWrapperConfig; admittedEnv?: readonly string[] } = {},
 ): BrainAccess {
   const dbPath = indexDbPath(brainPath);
-  const brain = createBrainProcess(brainPath, dbPath, options.exec);
+  const brain = createBrainProcess(brainPath, dbPath, options.exec, options.admittedEnv);
 
   /**
    * Refuses an index the briefing cannot read, in the words the other index

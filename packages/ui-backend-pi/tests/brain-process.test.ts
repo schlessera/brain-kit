@@ -80,10 +80,11 @@ function recorder(body = 'exec "$@"') {
 }
 
 function roster(
-  options: { root?: string; wrapper?: string; turn?: TurnContext } = {},
+  options: { root?: string; wrapper?: string; admittedEnv?: string[]; turn?: TurnContext } = {},
 ): Record<string, (params: Record<string, unknown>, signal?: AbortSignal) => Promise<string>> {
   const access = createBrainAccess(options.root ?? brain.root, {
     exec: options.wrapper ? { wrapper: options.wrapper } : {},
+    admittedEnv: options.admittedEnv,
   });
   opened.push(access);
   const tools = createBrainTools({
@@ -180,6 +181,23 @@ describe("what each read starts", () => {
     // A strict turn's data tree finds its frozen configuration through this one.
     expect(seen.env()).toContain("BRAIN_WORKER_CONFIG_ROOT=/nonexistent/config\n");
     expect(seen.env(), "UNLISTED_NAMES_STAY_HERE").not.toContain("POLYPHEMUS");
+  });
+
+  test("a child gets the names its worker's launcher admitted, except a host-only one", async () => {
+    const seen = recorder();
+    process.env.ODYSSEY_EMBED_KEY = "moly";
+    process.env.APIFY_TOKEN = "host-only";
+    try {
+      const tools = roster({ ...seen, admittedEnv: ["ODYSSEY_EMBED_KEY", "APIFY_TOKEN"] });
+      await tools.brain_search!({ query: "Calypso" });
+      expect(seen.env(), "ADMITTED_NAME_REACHES_COMMAND").toContain("ODYSSEY_EMBED_KEY=moly\n");
+      expect(seen.env(), "HOST_ONLY_NAME_IS_NOT_ADMISSIBLE").not.toContain("APIFY_TOKEN");
+      await tools.brain_context!({ query: "Calypso" });
+      expect(seen.env(), "ADMITTED_NAME_REACHES_SERVER").toContain("ODYSSEY_EMBED_KEY=moly\n");
+    } finally {
+      delete process.env.ODYSSEY_EMBED_KEY;
+      delete process.env.APIFY_TOKEN;
+    }
   });
 
   test("the brain's own configuration runs in the child, never in this process", async () => {
