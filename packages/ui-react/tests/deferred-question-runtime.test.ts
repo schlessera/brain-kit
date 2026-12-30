@@ -66,6 +66,7 @@ const QUESTIONS = [
     ],
   },
 ];
+const REUSE = "Ask for the same harbour again.";
 const PAIR = "Ask about the harbour and the crew.";
 const UNSAVED = "Set sail.";
 const WITH_APPROVAL = "Check the wax and set sail.";
@@ -186,6 +187,35 @@ beforeAll(async () => {
         return;
       }
       const n = ++sequence;
+      if (prompt.includes(REUSE)) {
+        const sessionId = resumed ?? `odysseus-harbour-${n}`;
+        const id = "toolu_harbour_again";
+        const rows = histories.get(sessionId) ?? [];
+        rows.push({ role: "user", content: REUSE, toolCalls: [] });
+        histories.set(sessionId, rows);
+        bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
+        const pending = bridge.askUser!(id, QUESTIONS);
+        bridge.emit({ type: "text_delta", sessionId, text: "Checking the course. " });
+        const result = await pending;
+        settlements.set(id, [...(settlements.get(id) ?? []), result]);
+        rows.push({
+          role: "assistant",
+          content: "Checking the course. Course recorded.",
+          toolCalls: [
+            { id, name: TOOL, input: { questions: QUESTIONS }, output: JSON.stringify(result) },
+          ],
+        });
+        bridge.emit({ type: "text_delta", sessionId, text: "Course recorded." });
+        bridge.emit({
+          type: "result",
+          sessionId,
+          outcome: "success",
+          durationMs: 0,
+          numTurns: 1,
+          isError: false,
+        });
+        return;
+      }
       const sessionId = `odysseus-deferred-${n}`;
       const requestId = `toolu_harbour_${n}`;
       const input = { questions: QUESTIONS };
@@ -414,7 +444,85 @@ async function openPage(context: BrowserContext, theme: "dark" | "light"): Promi
   return page;
 }
 
+/** Wait for the host's post-history status, after all pending requests. */
+async function resumeQuestion(page: Page) {
+  const count = await page.evaluate<number>("window.__answers.historySettles()");
+  await page.evaluate("window.__answers.resume()");
+  await page.waitForFunction((n) => {
+    const { __answers } = window as unknown as {
+      __answers: { historySettles(): number; activeAsk(): string | undefined };
+    };
+    return __answers.historySettles() > n && !!__answers.activeAsk();
+  }, count);
+}
+
 describe.skipIf(!executablePath)("a pending question after a full reload (#6786)", () => {
+  test("#6832 two real turns can answer the same request ID after the first receipt", async () => {
+    const { context, up, down } = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      for (const [i, choice] of ["Pylos", "Ithaca"].entries()) {
+        await page.locator("textarea.bk-composer").fill(REUSE);
+        await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+        // A settled card may still be on screen. Wait for the backend
+        // to open the next question before requesting either replay.
+        await page.getByText("Checking the course.", { exact: false }).nth(i).waitFor();
+        for (let j = 0; j < 2; j++) await resumeQuestion(page);
+        const option = page.getByRole("radio", { name: new RegExp(choice) });
+        expect(await option.count(), "REUSED_ID_EDITABLE").toBe(1);
+        await option.press("Space");
+        await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+        await page.getByText("Course recorded.", { exact: false }).nth(i).waitFor();
+        expect(settlements.get("toolu_harbour_again")?.[i]).toEqual({
+          answers: { [QUESTION_TEXT]: choice },
+        });
+      }
+      const answers = up.filter((f) => f.type === "ask_user_response");
+      expect(answers.map((f) => f.requestId)).toEqual([
+        "toolu_harbour_again",
+        "toolu_harbour_again",
+      ]);
+      expect(new Set(answers.map((f) => f.turnId)).size).toBe(2);
+      expect(down.filter((f) => f.type === "ask_answer_receipt")).toHaveLength(2);
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+
+  test("#6832 selecting a late answer before its deferred tool arrives survives confirmation", async () => {
+    const { context, up } = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      await page.locator("textarea.bk-composer").fill("Ask me where to sail");
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      await page.locator("[data-ask-awaiting]").waitFor();
+      await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
+      const session = await page.evaluate<string>("window.__answers.activeSession()");
+      const saved = histories.get(session)!.pop()!;
+      await page.reload();
+      await page.waitForFunction("window.__answers?.historySettles() > 0");
+      const option = page.getByRole("radio", { name: /Pylos/ });
+      await page.locator("[data-ask-awaiting]").waitFor();
+      await option.press("Space");
+      expect(await option.getAttribute("aria-checked")).toBe("true");
+      histories.get(session)!.push(saved);
+      for (let i = 0; i < 2; i++) {
+        await resumeQuestion(page);
+        await page.waitForFunction("window.__answers.activeAskOnTool()");
+        await page.locator("[data-ask-awaiting]").waitFor();
+        expect(await option.getAttribute("aria-checked"), "LATE_DRAFT_PICK").toBe("true");
+      }
+      await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("Ithaca it is.", { exact: false }).first().waitFor();
+      expect(up.filter((f) => f.type === "ask_user_response")).toHaveLength(1);
+      expect(
+        parseAskAnswerMessage(prompts.at(-1)!.slice(prompts.at(-1)!.indexOf("Answer to")))?.body,
+      ).toEqual({ kind: "ask_user", answers: { q1: "Pylos" } });
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+
   test("#6832 both questions on one turn survive two prompt-only resumes and answer once", async () => {
     const { context, up, down } = await newContext(390);
     try {
@@ -482,6 +590,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
     [PROMPT_ONLY, "incremental"],
     [UNSAVED, "before prompt"],
     [WITH_APPROVAL, "approval before question"],
+    [WITH_APPROVAL, "split reply"],
   ] as const) {
     test(
       publish ? `The tool appears after a choice and keeps the selection (${publish})` : prompt,
@@ -563,6 +672,20 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           expect(await option.count()).toBe(1);
           await option.click();
           if (publish) {
+            const expectBelowPrompt = async () => {
+              const promptRow = page.getByText(prompt, { exact: true }).first();
+              await promptRow.waitFor();
+              const promptNode = await promptRow.elementHandle();
+              expect(
+                await option.evaluate(
+                  (el, prompt) =>
+                    !!(prompt!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
+                  promptNode,
+                ),
+                "RENDERED_BELOW_PROMPT",
+              ).toBe(true);
+            };
+
             if (unsaved) {
               expect(
                 await page.evaluate<(string | null)[]>("window.__answers.activeCardRows()"),
@@ -584,19 +707,37 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
                     .map((f) => f.type),
                   "APPROVAL_FIRST",
                 ).toEqual(["tool_approval_request", "ask_user_request"]);
+              await expectBelowPrompt();
               expect(await option.getAttribute("aria-checked"), "KEEP_PICK_ON_PROMPT").toBe("true");
             }
+            const tools = [{ id: requestId, name: TOOL, input: { questions: QUESTIONS } }];
+            const split = publish === "split reply";
+            if (split)
+              histories
+                .get(sessionId)!
+                .push({ role: "assistant", content: "Check the wax.", toolCalls: [] });
             histories.get(sessionId)!.push({
               role: "assistant",
               content: "Before we sail: ",
-              toolCalls: [{ id: requestId, name: TOOL, input: { questions: QUESTIONS } }],
+              toolCalls: split
+                ? [
+                    ...tools,
+                    {
+                      id: "wax-" + requestId.split("_").at(-1),
+                      name: "Bash",
+                      input: { command: "seal --ears crew" },
+                    },
+                  ]
+                : tools,
             });
             const before = up.length;
             if (incremental) drop();
             else await page.evaluate("window.__answers.resume()");
             await page.waitForFunction("window.__answers.activeAskOnTool()");
             const reply = history().at(-1)!;
-            expect(reply.roles).toEqual(["user", "assistant"]);
+            expect(reply.roles).toEqual(
+              split ? ["user", "assistant", "assistant"] : ["user", "assistant"],
+            );
             if (incremental) {
               const reconnected = up.slice(before);
               expect(
@@ -617,7 +758,19 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
               expect(reply.startIndex).toBe(0);
               expect(reply.incremental || reply.unchanged).toBeFalsy();
             }
+            if (split) {
+              await resume();
+              await resume();
+              expect(
+                [
+                  await option.count(),
+                  await page.getByRole("button", { name: "Deny", exact: true }).count(),
+                ],
+                "ONE_RENDERED_PAIR",
+              ).toEqual([1, 1]);
+            }
             expect(await cardIds(), "ONE_QUESTION_AFTER_TOOL").toEqual([requestId]);
+            if (unsaved) await expectBelowPrompt();
             expect(await option.getAttribute("aria-checked"), "KEEP_DRAFT_PICK").toBe("true");
           }
           if (prompt === WITH_APPROVAL)

@@ -121,6 +121,21 @@ export interface AnswerDelivery {
   sentAsMessage?: boolean;
 }
 
+/** Internal card binding, from the submission already held by the queue.
+ * A later turn can reuse a settled request id. Older cards can still
+ * learn their turn from the host after submitting. */
+export type BoundDelivery = AnswerDelivery & { turnId?: string | null };
+
+export function deliveryFor(
+  delivery: BoundDelivery | undefined,
+  sessionId: string | null,
+  turnId?: string | null,
+): BoundDelivery | undefined {
+  if (delivery?.sessionId !== sessionId) return undefined;
+  if (delivery.turnId && turnId && delivery.turnId !== turnId) return undefined;
+  return delivery;
+}
+
 /** States in which the card keeps its editable form, because nothing was admitted. */
 export function isRefusedAdmission(state: DeliveryState): boolean {
   return state === "tooLong" || state === "invalid" || state === "full" || state === "notSaved";

@@ -49,7 +49,7 @@ import { createSessionSlice } from "./chat-slices/session.js";
 import { createStatusSlice } from "./chat-slices/status.js";
 import { createStreamingSlice } from "./chat-slices/streaming.js";
 import { createTranscriptSlice } from "./chat-slices/transcript.js";
-import type { AnswerDelivery } from "../lib/answer-delivery/types.js";
+import type { AnswerDelivery, BoundDelivery } from "../lib/answer-delivery/types.js";
 import type { RestoredApprovalClosure } from "../lib/restored-approvals.js";
 
 export type { MessagePart };
@@ -881,12 +881,14 @@ export interface ChatState {
     isError: boolean,
     policyChange?: PolicyChangeReview,
     hostStop?: HostStopCause,
+    turnId?: string,
   ) => void;
   setAskUserRequest: (
     key: ChatKey,
     requestId: string,
     questions: AskUserQuestion[],
     turnId?: string,
+    awaiting?: boolean,
   ) => void;
   /** An `ask_user_list` request: the same exchange slot, holding a list. */
   setAskUserListRequest: (
@@ -894,18 +896,21 @@ export interface ChatState {
     requestId: string,
     list: AskUserListSpec,
     turnId?: string,
+    awaiting?: boolean,
   ) => void;
   setAskUserRankRequest: (
     key: ChatKey,
     requestId: string,
     rank: AskUserRankSpec,
     turnId?: string,
+    awaiting?: boolean,
   ) => void;
   setAskUserFormRequest: (
     key: ChatKey,
     requestId: string,
     form: AskUserFormSpec,
     turnId?: string,
+    awaiting?: boolean,
   ) => void;
   submitAskUserFormAnswers: (
     key: ChatKey,
@@ -946,14 +951,18 @@ export interface ChatState {
    * `endedBy` records the host's stated reason on them, including on
    * questions an earlier terminal frame of the same turn already ended.
    */
-  endTurnQuestions: (key: ChatKey, turnId?: string, endedBy?: "timeout" | "host_stop") => void;
+  endTurnQuestions: (
+    key: ChatKey,
+    turnId?: string | ReadonlySet<string>,
+    endedBy?: "timeout" | "host_stop",
+  ) => void;
   /**
    * The ask's tool result was the deferred result (#5691), or the host re-sent
    * the request as awaiting (`fromHost`): the card awaits its answer. A card
    * whose late answer the host accepted from here takes an answer again: that
    * answer was lost before its turn (#6497).
    */
-  deferAskExchange: (key: ChatKey, requestId: string, fromHost?: boolean) => void;
+  deferAskExchange: (key: ChatKey, requestId: string, fromHost?: boolean, turnId?: string) => void;
   /**
    * End every awaiting question of the chat except those `keepTurnId`
    * deferred (#5691): a later turn ended, so they offer Send as message.
@@ -966,7 +975,7 @@ export interface ChatState {
    * no longer awaiting, and the answer's message, which starts the next turn,
    * joins the transcript.
    */
-  answeredAwaiting: (key: ChatKey, requestId: string) => void;
+  answeredAwaiting: (key: ChatKey, requestId: string, turnId?: string) => void;
   /**
    * The host closed a late answer it had accepted (#6497): the answer was lost
    * before its turn and the question had ended meanwhile. The card offers Send
@@ -981,6 +990,7 @@ export interface ChatState {
     requestId: string,
     submissionId: string,
     reason: NonNullable<AnswerDelivery["reason"]>,
+    turnId?: string,
   ) => void;
   /**
    * Record how a turn stopped (#3356) on its assistant message, as
@@ -993,8 +1003,8 @@ export interface ChatState {
    * outside the transcript buffers: an answer queued in one session must
    * keep its state while another is in view, and survive a history replace.
    */
-  deliveries: Record<string, AnswerDelivery>;
-  setDelivery: (requestId: string, delivery: AnswerDelivery | null) => void;
+  deliveries: Record<string, BoundDelivery>;
+  setDelivery: (requestId: string, delivery: BoundDelivery | null) => void;
   finishAssistantMessage: (key: ChatKey) => void;
   /**
    * End a turn on `failure` (#575): the turn's assistant message — the one

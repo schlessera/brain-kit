@@ -275,19 +275,7 @@ export const chatFrameHandlers = {
     // The host resends pending approvals after all history chunks (#1259).
     // Finish that replay before restoring its card, so the later running
     // status cannot replace it with history that has no tool entry yet.
-    const buf = context.buffer();
-    const closed = Boolean(
-      buf?.messages.some((message) =>
-        message.toolCalls.some(
-          (tool) => tool.id === msg.toolUseId && tool.readOnly && tool.readOnly !== "unlisted",
-        ),
-      ) ||
-      buf?.networkApprovals?.some(
-        (item) => item.toolUseId === msg.toolUseId && item.readOnly && item.readOnly !== "unlisted",
-      ),
-    );
-    // Keep the store's rejection of answered/ended/revoked cards intact.
-    if (!closed) context.state.finishHistoryReplay(context.key, "requests");
+    context.state.finishHistoryReplay(context.key, "requests");
     context.state.requestToolApproval(
       context.key,
       msg.toolUseId,
@@ -322,20 +310,20 @@ export const chatFrameHandlers = {
       msg.isError,
       msg.policyChange,
       msg.hostStop,
+      context.frameTurnId,
     );
     // A subagent's step that caused a session-grant card: the grant list reads again (#5215).
     context.state.noteGoogleGrantCallResult(context.key, msg.toolUseId);
     // A question whose grace window passed: its card awaits the answer (#5691).
     if (!msg.isError && isAskDeferredOutput(msg.output))
-      context.state.deferAskExchange(context.key, msg.toolUseId);
+      context.state.deferAskExchange(context.key, msg.toolUseId, false, context.frameTurnId);
     // Once the agent receives the ask_user tool result, the exchange is
     // complete — drop any leftover ask_user UI state.
-    const chat = context.buffer();
+    const ask = context.buffer()?.askUser;
     if (
-      chat?.askUser?.answers ||
-      chat?.askUser?.order ||
-      chat?.askUser?.formAnswers ||
-      chat?.askUser?.cancelled
+      ask?.requestId === msg.toolUseId &&
+      (!context.frameTurnId || !ask.turnId || ask.turnId === context.frameTurnId) &&
+      (ask.answers || ask.order || ask.formAnswers || ask.cancelled)
     ) {
       context.state.clearAskUser(context.key);
     }
@@ -343,8 +331,15 @@ export const chatFrameHandlers = {
   // The request frame's turn is the binding the answer must carry (#910).
   ask_user_request: (msg, context) => {
     context.state.finishHistoryReplay(context.key, "requests");
-    context.state.setAskUserRequest(context.key, msg.requestId, msg.questions, context.frameTurnId);
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    context.state.setAskUserRequest(
+      context.key,
+      msg.requestId,
+      msg.questions,
+      context.frameTurnId,
+      msg.awaiting,
+    );
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_list_request: (msg, context) => {
     context.state.finishHistoryReplay(context.key, "requests");
@@ -360,8 +355,10 @@ export const chatFrameHandlers = {
         notes,
       },
       context.frameTurnId,
+      msg.awaiting,
     );
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_rank_request: (msg, context) => {
     context.state.finishHistoryReplay(context.key, "requests");
@@ -371,8 +368,10 @@ export const chatFrameHandlers = {
       msg.requestId,
       { prompt, items, ...(cutoff !== undefined ? { cutoff } : {}) },
       context.frameTurnId,
+      msg.awaiting,
     );
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_form_request: (msg, context) => {
     context.state.finishHistoryReplay(context.key, "requests");
@@ -381,8 +380,10 @@ export const chatFrameHandlers = {
       msg.requestId,
       formSpecFromInput({ prompt: msg.prompt, nodes: msg.nodes }),
       context.frameTurnId,
+      msg.awaiting,
     );
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   result: (msg, context) => {
     if (context.key !== null && msg.stateRoom && stateRoomEligible(msg.failure))
@@ -443,6 +444,7 @@ export const chatFrameHandlers = {
             true,
             undefined,
             hostStop,
+            context.frameTurnId,
           );
       }
     }

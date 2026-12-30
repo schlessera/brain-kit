@@ -12,7 +12,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
-import { insertRequestShell } from "./turn-reply.js";
+import { insertRequestShell, replyTurnAt } from "./turn-reply.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
@@ -45,12 +45,10 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
 
   const lastPrompt = rows.findLastIndex((m) => m.role === "user");
   const temporary = new Map<AskUserExchange, number>();
-  let turn: string | undefined;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
-    // A split answer can carry the turn only on its final step.
-    turn = row.role === "assistant" ? (row.turnId ?? row.streamTurnId ?? turn) : undefined;
     if (!row.askUserExchanges) continue;
+    const turn = replyTurnAt(rows, i);
     const exchanges = row.askUserExchanges.map((saved) => {
       const live = known.get(saved.requestId);
       if (!live || !sameAskKind(live, saved)) return saved;
@@ -64,21 +62,23 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
       // An earlier answer must not take the new request's turn. A deferred
       // question can still be waiting on an older page, past later prompts.
       const repeated = owner?.id === row.id;
-      if (!binding && !repeated && i < lastPrompt && isSettledExchange(saved)) return saved;
+      if (
+        !binding &&
+        !repeated &&
+        i < lastPrompt &&
+        (isSettledExchange(saved) || (saved.deferred && !live.deferred))
+      )
+        return saved;
       known.delete(saved.requestId);
       const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
       // Older reads never re-announce requests. Keep a confirmed late
       // answer or receipt, but a saved deferral ends a stale direct ask.
       // A direct question keeps its draft or dismissal when it moves
-      // onto its tool or the same turn repeats it. The host must confirm
-      // an awaiting card again.
+      // onto its tool, even if a longer step has a new row id. The host
+      // must confirm an awaiting card again.
       const moving = page
         ? !saved.terminal || (saved.deferred && live.deferred) || isSettledExchange(live)
-        : (repeated ||
-            binding === live.turnId ||
-            !owner?.toolCalls.some((t) => t.id === live.requestId)) &&
-          !live.deferred &&
-          !saved.terminal;
+        : !live.deferred && !saved.terminal;
       const card = moving && !isSettledExchange(saved) ? live : bound;
       if (slot?.requestId === live.requestId && slot.turnId === live.turnId) slot = card;
       return card;
@@ -236,7 +236,9 @@ function keepDrawnMessages(
     ...next.slice(kept.length).map((received, at) => {
       const i = kept.length + at;
       const old = previous.messages[i];
-      if (!old || old.role !== received.role) return received;
+      // A request shell stands for the entire reply. Its cards can belong
+      // to any saved step, so never merge it into the first by position.
+      if (!old || old.turnShell || old.role !== received.role) return received;
       const toolsElided = received.content.match(/\n…\[(\d+) tool calls elided\]$/);
       const boundedTools = toolsElided && compatibleToolOrder(received.toolCalls, old.toolCalls);
       const content = boundedTools

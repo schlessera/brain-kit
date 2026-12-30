@@ -26,13 +26,30 @@ export function unownedReplyIndex(
     : -1;
 }
 
+/** The host can name a saved reply only on its final step. A prompt
+ * or a temporary shell starts a different reply. */
+export function replyTurnAt(rows: readonly ChatMessage[], index: number): string | undefined {
+  for (let i = index; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.role !== "assistant" || (i !== index && !row.fromHistory)) break;
+    const turn = row.turnId ?? row.streamTurnId;
+    if (turn || !row.fromHistory) return turn;
+  }
+  return undefined;
+}
+
 /** Resent questions and approvals can precede their turn's first saved row.
  * Only a streaming reply can belong to that turn without naming it yet. */
-export function requestReplyIndex(rows: readonly ChatMessage[], turnId: string): number {
+export function requestReplyIndex(
+  rows: readonly ChatMessage[],
+  turnId: string,
+  awaiting = false,
+): number {
   const named = rows.findLastIndex(
     (m) => m.role === "assistant" && (m.turnId ?? m.streamTurnId) === turnId,
   );
-  if (named !== -1) return named;
+  // Only a direct request can belong to a live, as yet unnamed stream.
+  if (named !== -1 || awaiting) return named;
   return rows.findLastIndex(
     (m) => m.role === "assistant" && m.isStreaming && !m.turnId && !m.streamTurnId,
   );

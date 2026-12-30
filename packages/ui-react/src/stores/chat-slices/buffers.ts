@@ -3,6 +3,7 @@
  * constructor, the shared mutators, the buffer bound and the attachment
  * preview URLs a dropped message releases.
  */
+import { replyTurnAt } from "./turn-reply.js";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatKey, ChatMessage, ChatState, MessagePart, SessionChat } from "../chat-state.js";
 
@@ -20,7 +21,12 @@ export interface ChatSliceContext {
     fn: (chat: SessionChat) => Partial<SessionChat>,
     createIfMissing?: boolean,
   ): void;
-  mutateToolHolder(key: ChatKey, toolUseId: string, fn: (msg: ChatMessage) => ChatMessage): void;
+  mutateToolHolder(
+    key: ChatKey,
+    toolUseId: string,
+    fn: (msg: ChatMessage) => ChatMessage,
+    turnId?: string,
+  ): void;
   mutateLastAssistant(
     key: ChatKey,
     fn: (msg: ChatMessage) => ChatMessage,
@@ -166,11 +172,25 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
     key: ChatKey,
     toolUseId: string,
     fn: (msg: ChatMessage) => ChatMessage,
+    turnId?: string,
   ): void {
     mutateBuffer(key, (chat) => {
       let index = chat.messages.findLastIndex(
         (m) => m.role === "assistant" && m.toolCalls.some((t) => t.id === toolUseId),
       );
+      // A new shell can receive a result before its saved tool arrives.
+      // A matching id in a finished reply does not make it the holder.
+      if (turnId && index !== -1) {
+        const row = chat.messages[index]!;
+        const tool = row.toolCalls.findLast((t) => t.id === toolUseId)!;
+        const owner = tool.approvalTurnId ?? replyTurnAt(chat.messages, index);
+        if (
+          owner
+            ? owner !== turnId
+            : row.fromHistory && (tool.output !== undefined || tool.outputCut || tool.isError)
+        )
+          return {};
+      }
       if (index === -1) index = chat.messages.findLastIndex((m) => m.role === "assistant");
       if (index === -1) return {};
       const message = fn(chat.messages[index]!);

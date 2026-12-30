@@ -26,11 +26,14 @@ import type { StoreApi } from "zustand/vanilla";
 import type { ChatState } from "../../stores/chat-state.js";
 import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
 import { parseQueuedAnswer, validAnswerFrame } from "./parse.js";
+import { currentAsk } from "../ask-exchanges.js";
 import { visibleTimeout } from "../visible-timeout.js";
 import type { AnswerStorage } from "./storage.js";
 import type { TabCoordinator, TabMessage } from "./tabs.js";
 import {
   answerFrame,
+  deliveryFor,
+  type BoundDelivery,
   isRefusedAdmission,
   MAX_QUEUED_ANSWERS,
   MAX_QUEUED_BYTES,
@@ -168,13 +171,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       tabs?.post({ type: "delivery", delivery: { ...delivery, focus: false, mirror: false } });
   }
 
-  function viewOf(entry: Entry, patch: Partial<AnswerDelivery> = {}): AnswerDelivery {
+  function viewOf(entry: Entry, patch: Partial<AnswerDelivery> = {}): BoundDelivery {
     const { item } = entry;
     const current = chat.getState().deliveries[item.requestId];
     return {
       requestId: item.requestId,
       submissionId: item.submissionId,
       sessionId: item.sessionId,
+      turnId: item.turnId,
       state: item.sent ? "awaiting" : "queued",
       payload: item.payload,
       submittedAt: item.submittedAt,
@@ -189,6 +193,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (disposed) return;
     const state = chat.getState();
     const key = item.sessionId;
+    const buffer = key === null ? state.draft : state.buffers[key];
+    const turn = buffer && currentAsk(buffer, item.requestId).exchange?.turnId;
+    if (item.turnId && turn && item.turnId !== turn) return;
     const p = item.payload;
     switch (p.kind) {
       case "ask_user":
@@ -625,7 +632,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (disposed) return "ignored";
     const { requestId } = input;
     if (saving.has(requestId)) return "ignored";
-    const existing = chat.getState().deliveries[requestId];
+    const existing = deliveryFor(
+      chat.getState().deliveries[requestId],
+      input.sessionId,
+      input.turnId,
+    );
     // One submission per request while one may still arrive. A refused
     // admission is not a submission, so it may be tried again.
     if (
@@ -650,6 +661,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         requestId,
         submissionId: "",
         sessionId: input.sessionId,
+        turnId: input.turnId,
         state,
         payload: input.payload,
         submittedAt: now(),
@@ -691,6 +703,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       requestId,
       submissionId: "",
       sessionId: input.sessionId,
+      turnId: input.turnId,
       state: "saving",
       payload: input.payload,
       submittedAt: now(),
@@ -743,6 +756,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
           requestId,
           submissionId: saved.submissionId,
           sessionId: saved.sessionId,
+          turnId: saved.turnId,
           state: "signedOut",
           payload: saved.payload,
           submittedAt: saved.submittedAt,
@@ -755,6 +769,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       requestId,
       submissionId: saved.submissionId,
       sessionId: saved.sessionId,
+      turnId: saved.turnId,
       state: "saving",
       payload: saved.payload,
       submittedAt: saved.submittedAt,

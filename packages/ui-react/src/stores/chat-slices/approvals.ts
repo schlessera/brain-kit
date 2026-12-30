@@ -24,7 +24,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
-import { insertRequestShell, requestReplyIndex } from "./turn-reply.js";
+import { insertRequestShell, replyTurnAt, requestReplyIndex } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 
 type ApprovalsSliceSlice = Pick<
@@ -616,39 +616,53 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         }
 
         const msgs = [...chat.messages];
-        const request = (previous: ToolCall | undefined, restored: boolean): ToolCall => ({
-          id: toolUseId,
-          name: toolName,
-          input,
-          inputJson: JSON.stringify(input, null, 2),
-          status: "pending_approval",
-          ...(kind ? { approvalKind: kind } : {}),
-          ...(kind === "policy" && POLICY_CHANGE_REVIEW_SCHEMA.safeParse(input.policyReview).success
-            ? { policyChange: POLICY_CHANGE_REVIEW_SCHEMA.parse(input.policyReview) }
-            : {}),
-          ...(rememberable === false ? { approvalRememberable: false } : {}),
-          ...(description ? { approvalDescription: description } : {}),
-          ...(display ? { approvalDisplay: display } : {}),
-          ...(meta?.sourceToolUseId ? { approvalSourceToolUseId: meta.sourceToolUseId } : {}),
-          ...(meta?.revision ? { approvalRevision: meta.revision } : {}),
-          ...(meta?.origin ? { approvalOrigin: meta.origin } : {}),
-          ...(meta?.network ? { approvalNetwork: meta.network } : {}),
-          ...((previous?.status === "pending_approval" ? previous.restored : restored)
-            ? { restored: true as const, ...(turnId ? { approvalTurnId: turnId } : {}) }
-            : {}),
-        });
+        // The first request settles provisional rows. Even when that drops
+        // a shell, a stale re-announcement must keep its recorded closure.
+        const closed = chat.replay?.base.messages
+          .flatMap((m) => m.toolCalls)
+          .findLast(
+            (t) =>
+              t.id === toolUseId &&
+              t.readOnly &&
+              t.readOnly !== "unlisted" &&
+              (!turnId || !t.approvalTurnId || t.approvalTurnId === turnId),
+          );
+        const request = (previous: ToolCall | undefined, restored: boolean): ToolCall =>
+          closed ?? {
+            id: toolUseId,
+            name: toolName,
+            input,
+            inputJson: JSON.stringify(input, null, 2),
+            status: "pending_approval",
+            ...(kind ? { approvalKind: kind } : {}),
+            ...(kind === "policy" &&
+            POLICY_CHANGE_REVIEW_SCHEMA.safeParse(input.policyReview).success
+              ? { policyChange: POLICY_CHANGE_REVIEW_SCHEMA.parse(input.policyReview) }
+              : {}),
+            ...(rememberable === false ? { approvalRememberable: false } : {}),
+            ...(description ? { approvalDescription: description } : {}),
+            ...(display ? { approvalDisplay: display } : {}),
+            ...(meta?.sourceToolUseId ? { approvalSourceToolUseId: meta.sourceToolUseId } : {}),
+            ...(meta?.revision ? { approvalRevision: meta.revision } : {}),
+            ...(meta?.origin ? { approvalOrigin: meta.origin } : {}),
+            ...(meta?.network ? { approvalNetwork: meta.network } : {}),
+            ...((previous?.status === "pending_approval" ? previous.restored : restored)
+              ? { restored: true as const, ...(turnId ? { approvalTurnId: turnId } : {}) }
+              : {}),
+          };
         const lastPrompt = msgs.findLastIndex((m) => m.role === "user");
         const holder = msgs.findLastIndex((m, i) => {
           if (m.role !== "assistant") return false;
-          const owner = m.turnId ?? m.streamTurnId;
-          // A saved call on a different turn can have used the same id.
-          // Keep the existing guard for a live or closed approval.
-          const other = turnId && (owner ? turnId !== owner : i < lastPrompt);
-          return m.toolCalls.some(
-            (t) =>
-              t.id === toolUseId &&
-              !(other && m.fromHistory && t.status === "complete" && !t.readOnly),
-          );
+          return m.toolCalls.some((t) => {
+            if (t.id !== toolUseId) return false;
+            if (!turnId || !m.fromHistory || t.status !== "complete" || t.readOnly) return true;
+            const owner = replyTurnAt(msgs, i);
+            // An unnamed completed result is already accounted for, even
+            // when the next user prompt has not been saved yet.
+            return owner
+              ? owner === turnId
+              : i > lastPrompt && t.output === undefined && !t.outputCut && !t.isError;
+          });
         });
         if (holder !== -1) {
           const target = msgs[holder]!;

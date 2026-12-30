@@ -202,26 +202,31 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         return { ...last, toolCalls };
       }),
 
-    setToolResult: (key, toolUseId, output, isError, policyChange, hostStop) =>
-      mutateToolHolder(key, toolUseId, (last) => {
-        const index = last.toolCalls.findLastIndex((t) => t.id === toolUseId);
-        if (index < 0) return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
-        return {
-          ...last,
-          toolCalls: last.toolCalls.map((t, i) =>
-            i === index
-              ? {
-                  ...t,
-                  output,
-                  isError,
-                  ...(policyChange ? { policyChange } : {}),
-                  ...(hostStop ? { hostStop } : {}),
-                  status: "complete" as const,
-                  endedAt: Date.now(),
-                }
-              : t,
-          ),
-        };
-      }),
+    setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) =>
+      mutateToolHolder(
+        key,
+        toolUseId,
+        (last) => {
+          const index = last.toolCalls.findLastIndex((t) => t.id === toolUseId);
+          if (index < 0) return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
+          return {
+            ...last,
+            toolCalls: last.toolCalls.map((t, i) =>
+              i === index
+                ? {
+                    ...t,
+                    output,
+                    isError,
+                    ...(policyChange ? { policyChange } : {}),
+                    ...(hostStop ? { hostStop } : {}),
+                    status: "complete" as const,
+                    endedAt: Date.now(),
+                  }
+                : t,
+            ),
+          };
+        },
+        turnId,
+      ),
   };
 }

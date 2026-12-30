@@ -18,6 +18,9 @@ import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
 import { replyToToolApproval } from "../src/lib/tool-approval.js";
+import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { transcriptTimelineFor } from "../src/lib/transcript-timeline.js";
+import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed.js";
 
 interface Resume {
   type: string;
@@ -1004,3 +1007,327 @@ for (const status of ["idle", "cancelled", "result"]) {
     expect(cards()).toMatchObject([{ id: "wax", approvalTurnId: "t3" }]);
   });
 }
+
+/** One real client with the host's history sender and its resume ordering.
+ * The same page may request history more than once on one connection. */
+function replayingCards() {
+  const { root, socket } = page();
+  const chat = root.stores.chat.getState;
+  const sessionId = "s1";
+  socket.deliver(hello({ capabilities: { askReceipts: true } }));
+  chat().setActiveSession(sessionId);
+  const buffer = () => chat().buffers.s1!;
+  const cards = () => buffer().messages.flatMap((m) => m.askUserExchanges ?? []);
+  const approvals = () =>
+    buffer().messages.flatMap((m) => m.toolCalls.filter((t) => t.status === "pending_approval"));
+  const history = (rows: SessionHistoryMessage[]) => {
+    for (const data of replyTo(socket.resumes().at(-1)!, rows)) socket.raw(data);
+  };
+  const status = (turnId: string, status = "thinking") =>
+    socket.deliver({ type: "status", sessionId, turnId, status });
+  const resume = (rows: SessionHistoryMessage[], ...requests: object[]) => {
+    history(rows);
+    for (const request of requests) {
+      socket.deliver(request);
+      socket.deliver(request);
+    }
+    status("two");
+  };
+  const submit = (turnId = "two") =>
+    root.answers.submit({ sessionId, requestId: "sail", turnId, payload: selections.ask_user });
+  const answers = () =>
+    socket.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.type === "ask_user_response");
+  return {
+    root,
+    socket,
+    chat,
+    sessionId,
+    buffer,
+    cards,
+    approvals,
+    history,
+    status,
+    resume,
+    submit,
+    answers,
+  };
+}
+const sailTool = { id: "sail", name: TOOL.ask_user, input: INPUT.ask_user };
+const deferredSail = { ...sailTool, output: JSON.stringify(ASK_DEFERRED_PAYLOAD) };
+const sailRequest = requestFrame("ask_user", "sail", "two");
+const sailPrompt = user("Set sail");
+const splitStep = {
+  ...answer("Check the wax"),
+  toolCalls: [sailTool, { id: "wax", name: "Write", input: { file_path: "wax.md" } }],
+};
+
+test("#6832 both requests move from a shell to the saved step of a split reply", async () => {
+  const { root, sessionId, resume, buffer, cards, approvals, submit, answers } = replayingCards();
+  const requests = [waxApproval("two"), sailRequest];
+  resume([sailPrompt], ...requests);
+  const draft = buffer().askUser!;
+  expect(draft.requestId).toBe("sail");
+  for (let i = 0; i < 2; i++) {
+    resume(
+      [sailPrompt, answer("Before we sail"), splitStep, answer("Waiting", "two")],
+      ...requests,
+    );
+    expect([cards().length, approvals().length], "ONE_SAVED_STEP").toEqual([1, 1]);
+    expect(buffer().messages[2]!.askUserExchanges![0]).toBe(draft);
+    expect(buffer().messages[2]!.toolCalls[1]).toBe(approvals()[0]!);
+    expect(buffer().messages[1]!.toolCalls).toEqual([]);
+  }
+  expect(
+    replyToToolApproval(root, sessionId, (f) => root.connection.send(f), approvals()[0]!, false),
+  ).toBe(true);
+  expect(await submit()).toBe("admitted");
+  expect(answers()).toMatchObject([{ requestId: "sail", turnId: "two" }]);
+});
+
+test("#6832 publishing a prompt before its tool keeps the timeline in transcript order", () => {
+  const { root, resume, buffer } = replayingCards();
+  // An earlier ask makes the shared timeline order split messages even
+  // before the running turn publishes its own tool.
+  const prior = [
+    user("Where?"),
+    { ...completed, turnId: "one", toolCalls: [{ ...completed.toolCalls[0]!, id: "first" }] },
+  ];
+  const timeline = transcriptTimelineFor(root.stores.chat).state;
+  const rows = [...prior, sailPrompt];
+  for (const history of [
+    prior,
+    rows,
+    [...rows, { ...answer("Before we sail"), toolCalls: [sailTool] }],
+  ]) {
+    for (let i = 0; i < 2; i++) {
+      resume(history, sailRequest);
+      const indices = timeline
+        .getState()
+        .entries.flatMap((e) => (e.kind === "message" && e.sessionId === "s1" ? [e.index] : []));
+      expect(indices, "PROMPT_BEFORE_CARD").toEqual([...indices].sort((a, b) => a - b));
+    }
+  }
+  expect(buffer().messages.map((m) => m.content)).toEqual(
+    [...prior, sailPrompt, answer("Before we sail")].map((m) => m.content),
+  );
+});
+
+for (const kind of KINDS) {
+  const request = requestFrame(kind, "sail", "two");
+  const tool = { id: "sail", name: TOOL[kind], input: INPUT[kind] };
+  test(`#6832 a dismissed ${kind} stays dismissed over repeated prompt-only resumes`, () => {
+    const { resume, chat, sessionId, buffer, cards } = replayingCards();
+    resume([sailPrompt], request);
+    chat().cancelAskUser(sessionId, "sail");
+    for (let i = 0; i < 3; i++) resume([sailPrompt], request);
+    expect(buffer().askUser, "NO_REOPEN_ON_SECOND_RESUME").toBeNull();
+    expect(cards()).toMatchObject([{ requestId: "sail", cancelled: true }]);
+  });
+  test(`#6832 a growing unnamed tool keeps the draft and dismissal of ${kind}`, () => {
+    const { resume, chat, sessionId, buffer, cards } = replayingCards();
+    const saved = (text: string, extra = false) => [
+      sailPrompt,
+      {
+        ...answer(text),
+        toolCalls: extra ? [tool, { id: "rope", name: "Read", input: {} }] : [tool],
+      },
+    ];
+    resume(saved("Before"), request);
+    const draft = buffer().askUser!;
+    expect(draft.requestId).toBe("sail");
+    resume(saved("Before we sail"), request);
+    expect(buffer().askUser, "EXTENDED_STEP_DRAFT").toBe(draft);
+    chat().cancelAskUser(sessionId, "sail");
+    resume(saved("Before we sail", true), request);
+    expect(buffer().askUser, "EXTENDED_STEP_DISMISSAL").toBeNull();
+    expect(cards()).toMatchObject([{ cancelled: true }]);
+  });
+  test(`#6832 a matching deferred tool needs fresh confirmation and then keeps the ${kind} draft`, () => {
+    const { resume, history, socket, status, cards, buffer } = replayingCards();
+    const awaiting = { ...request, awaiting: true };
+    resume([sailPrompt], awaiting);
+    const live = buffer().askUser!;
+    expect(live.awaiting).toBe(true);
+    for (let i = 0; i < 2; i++) {
+      history([
+        sailPrompt,
+        { ...answer("Before we sail"), toolCalls: [{ ...tool, output: deferredSail.output }] },
+      ]);
+      expect(cards()[0]?.awaiting).toBeFalsy();
+      expect(buffer().askUser).toBeNull();
+      socket.deliver(awaiting);
+      status("two", "idle");
+      expect(cards(), "ONE_DEFERRED_CARD").toHaveLength(1);
+      expect(cards()[0], "CONFIRMED_DRAFT").toBe(live);
+      expect(buffer().askUser).toBe(live);
+    }
+  });
+  test(`#6832 ended history never reopens ${kind} even if an old request arrives`, () => {
+    const { status, history, socket, cards, buffer } = replayingCards();
+    status("two", "idle");
+    history([sailPrompt, { ...answer("Before we sail", "two"), toolCalls: [tool] }]);
+    expect(cards(), "HISTORY_STAYS_ENDED").toMatchObject([{ terminal: true, cancelled: true }]);
+    socket.deliver(request);
+    status("two", "idle");
+    expect(cards(), "HISTORY_STAYS_ENDED").toMatchObject([{ terminal: true, cancelled: true }]);
+    expect(buffer().askUser).toBeNull();
+  });
+}
+
+test("#6832 a finished unnamed result cannot take a reused approval before its prompt", () => {
+  const { root, sessionId, resume, buffer, approvals } = replayingCards();
+  for (let i = 0; i < 2; i++) {
+    resume([user("Where?"), completed], waxApproval("two"));
+    expect(buffer().messages[1]!.toolCalls[1], "ORIGINAL_WAX_RESULT").toMatchObject({
+      status: "complete",
+      output: "Written",
+    });
+    expect(approvals()).toHaveLength(1);
+    expect(buffer().messages[2]).toMatchObject({
+      turnId: "two",
+      toolCalls: [{ approvalTurnId: "two" }],
+    });
+  }
+  expect(
+    replyToToolApproval(root, sessionId, (f) => root.connection.send(f), approvals()[0]!, false),
+  ).toBe(true);
+});
+
+for (const [label, rows] of [
+  ["split answer", [user("Where?"), completed, answer("Home.", "one")]],
+  [
+    "terminal deferral",
+    [user("Where?"), { ...answer("Wait."), toolCalls: [deferredSail] }, sailPrompt],
+  ],
+] satisfies [string, SessionHistoryMessage[]][]) {
+  test(`#6832 a new direct question can reuse the ID of an earlier ${label}`, async () => {
+    const { resume, buffer, submit, answers, cards } = replayingCards();
+    for (let i = 0; i < 2; i++) {
+      resume([...rows], sailRequest);
+      expect(buffer().askUser, "NEW_DIRECT_QUESTION").toMatchObject({
+        requestId: "sail",
+        turnId: "two",
+      });
+      expect(buffer().askUser!.terminal, "DIRECT_NOT_DEFERRED").toBeUndefined();
+      expect(cards()).toHaveLength(2);
+      expect(buffer().messages.at(-1)?.askUserExchanges?.[0]).toBe(buffer().askUser!);
+    }
+    expect(await submit()).toBe("admitted");
+    expect(answers()).toMatchObject([{ requestId: "sail", turnId: "two" }]);
+  });
+}
+
+test("#6832 an accepted receipt belongs only to its original request and turn", async () => {
+  const { history, status, sessionId, resume, socket, buffer, chat, submit, answers } =
+    replayingCards();
+  const first = requestFrame("ask_user", "sail", "one");
+  history([user("Where?")]);
+  socket.deliver(first);
+  status("one");
+  expect(await submit("one")).toBe("admitted");
+  const { submissionId } = answers()[0]!;
+  socket.deliver({
+    type: "ask_answer_receipt",
+    sessionId,
+    turnId: "one",
+    requestId: "sail",
+    submissionId,
+    state: "accepted",
+  });
+  expect(chat().deliveries.sail?.state).toBe("answered");
+  expect(await submit("one")).toBe("ignored");
+  for (let i = 0; i < 2; i++)
+    resume([user("Where?"), { ...completed, turnId: "one" }, sailPrompt], sailRequest);
+  expect(buffer().askUser).toMatchObject({ turnId: "two", requestId: "sail" });
+  expect(
+    takeComposerTextAsAnswer(chat(), sessionId, "Ithaca", () => {}),
+    "NEW_TYPED_ANSWER",
+  ).toBe(true);
+  expect(await submit(), "NEW_ANSWER_ADMITTED").toBe("admitted");
+  expect(answers().map((f) => f.turnId)).toEqual(["one", "two"]);
+  expect(answers()[1].submissionId).not.toBe(submissionId);
+  expect(chat().deliveries.sail?.state).toBe("awaiting");
+});
+
+test("#6832 a result for a shell cannot overwrite the earlier use of the tool ID", () => {
+  const { resume, socket, buffer } = replayingCards();
+  resume([user("Where?"), completed, sailPrompt], sailRequest);
+  const earlier = buffer().messages[1]!.toolCalls[0]!;
+  socket.deliver({
+    type: "tool_result",
+    sessionId: "s1",
+    turnId: "two",
+    toolUseId: "sail",
+    output: JSON.stringify({ answers: { "Which harbour first?": "Ithaca" } }),
+    isError: false,
+  });
+  expect(buffer().messages[1]!.toolCalls[0], "EARLIER_TOOL_RESULT").toBe(earlier);
+});
+
+test("#6832 a previous awaiting question cannot take an unnamed stream with a newer running status", () => {
+  const { socket, status, buffer, root } = replayingCards();
+  socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+  status("two");
+  expect(buffer().messages.at(-1)?.isStreaming).toBe(true);
+  socket.deliver({ ...requestFrame("ask_user", "sail", "one"), awaiting: true });
+  socket.deliver({ type: "text_delta", sessionId: "s1", turnId: "two", text: "Before we sail" });
+  root.connection.flushChatDeltas();
+  expect(buffer().messages.at(-1)?.askUserExchanges, "AWAITING_NOT_ON_LIVE_STREAM").toBeUndefined();
+  expect(buffer().messages.at(-1)).toMatchObject({ turnId: "two", content: "Before we sail" });
+  expect(buffer().messages[0]).toMatchObject({
+    turnId: "one",
+    askUserExchanges: [{ awaiting: true }],
+  });
+});
+
+for (const closure of ["answered", "ended", "revoked"] as const) {
+  test(`#6832 a restored approval closed as ${closure} survives repeated prompt-only history`, () => {
+    const { resume, chat, sessionId, approvals, root } = replayingCards();
+    resume([sailPrompt], waxApproval("two"));
+    chat().closeRestoredApprovals(sessionId, [{ toolUseId: "wax", closure }]);
+    const drawn = approvals()[0]!;
+    expect(drawn.readOnly).toBe(closure);
+    for (let i = 0; i < 3; i++) resume([sailPrompt], waxApproval("two"));
+    expect(
+      approvals().filter((t) => !t.readOnly),
+      "NO_CLOSED_APPROVAL_REOPENED",
+    ).toEqual([]);
+    expect(approvals()).toMatchObject([{ readOnly: closure }]);
+    expect(replyToToolApproval(root, sessionId, (f) => root.connection.send(f), drawn, false)).toBe(
+      false,
+    );
+  });
+}
+
+test("#6832 an earlier accepted receipt cannot close a new late answer", () => {
+  const { socket, resume, buffer, sessionId } = replayingCards();
+  resume([sailPrompt], { ...sailRequest, awaiting: true });
+  const pending = buffer().askUser!;
+  expect(pending.awaiting).toBe(true);
+  socket.deliver({
+    type: "ask_answer_receipt",
+    sessionId,
+    turnId: "one",
+    requestId: "sail",
+    submissionId: "earlier-submission",
+    state: "accepted",
+  });
+  expect(buffer().askUser, "OLD_RECEIPT_IGNORED").toBe(pending);
+  expect(buffer().messages.at(-1)?.source).not.toBe("ask_answer");
+});
+
+test("#6832 a late deferred tool result cannot defer the next request", () => {
+  const { socket, resume, buffer, sessionId } = replayingCards();
+  resume([user("Where?"), completed, sailPrompt], sailRequest);
+  const pending = buffer().askUser!;
+  expect(pending.turnId).toBe("two");
+  socket.deliver({
+    type: "tool_result",
+    sessionId,
+    turnId: "one",
+    toolUseId: "sail",
+    output: deferredSail.output,
+    isError: false,
+  });
+  expect(buffer().askUser, "OLD_DEFERRAL_IGNORED").toBe(pending);
+});

@@ -4,7 +4,11 @@ import { AskDraftOwner } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot } from "../../root-context.js";
 import { currentAsk } from "../../lib/ask-exchanges.js";
 import { activeChat, useChatStore, type AskUserExchange } from "../../stores/chat-store.js";
-import { isRefusedAdmission, type AnswerPayload } from "../../lib/answer-delivery/types.js";
+import {
+  deliveryFor,
+  isRefusedAdmission,
+  type AnswerPayload,
+} from "../../lib/answer-delivery/types.js";
 import type { AskUserCard } from "./ask-user-card.js";
 import type { AskUserRankExchangeCard } from "./ask-user-rank-card.js";
 import type { AskUserListExchangeCard } from "./ask-user-list-card.js";
@@ -55,8 +59,12 @@ export function DeliveredExchangeShell({
   const root = useBrainUiRoot();
   const sessionId = useChatStore((s) => s.activeSessionId);
   const delivery = useChatStore((s) => {
-    const receipt = s.deliveries[exchange.requestId];
-    if (!receipt || receipt.sessionId !== s.activeSessionId) return undefined;
+    const receipt = deliveryFor(
+      s.deliveries[exchange.requestId],
+      s.activeSessionId,
+      exchange.turnId,
+    );
+    if (!receipt) return undefined;
     return currentAsk(activeChat(s), exchange.requestId).exchange === exchange
       ? receipt
       : undefined;
@@ -78,6 +86,7 @@ export function DeliveredExchangeShell({
       requestId: exchange.requestId,
       submissionId: "",
       sessionId,
+      turnId: exchange.turnId,
       state: "closed",
       reason: "ended",
       payload,
@@ -201,7 +210,12 @@ export function DeliveredExchangeShell({
       data-ask-ended={ended ? "" : undefined}
       data-ask-awaiting={awaiting ? "" : undefined}
     >
-      <AskDraftOwner.Provider value={waiting && exchange.turnId && !ended ? exchange : null}>
+      {/* A saved deferral can mount as ended before the host re-confirms it.
+          Mount its editor again to read the confirmed draft. */}
+      <AskDraftOwner.Provider
+        key={ended && exchange.deferred ? "ended" : "active"}
+        value={waiting && exchange.turnId && !ended ? exchange : null}
+      >
         {card}
       </AskDraftOwner.Provider>
       {delivery ? (

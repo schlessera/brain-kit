@@ -161,7 +161,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         // An answer to a question whose turn ended starts the next turn in
         // its chat (#5691): the receipt names that chat, whichever is open.
         if (msg.state === "accepted" && msg.sessionId)
-          root.stores.chat.getState().answeredAwaiting(msg.sessionId, msg.requestId);
+          root.stores.chat.getState().answeredAwaiting(msg.sessionId, msg.requestId, msg.turnId);
         // Closed after it was accepted: lost before its turn, the question
         // ended meanwhile (#6497).
         else if (msg.state === "closed" && msg.sessionId)
@@ -172,6 +172,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
               msg.requestId,
               msg.submissionId,
               msg.reason ?? "not_recognized",
+              msg.turnId,
             );
         deps.services.answers.receipt(msg);
       },
@@ -333,6 +334,12 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     if (deps.services.safety.frame(msg)) return;
     if (!prefilter(msg)) return;
     handleFrame(msg);
+    // A lagging snapshot can also reconstruct an open tool without a
+    // request frame. Apply the same terminal evidence to its saved reply.
+    if (msg.type === "session_history" && msg.sessionId) {
+      const ended = endedTurns.get(msg.sessionId);
+      if (ended?.size) root.stores.chat.getState().endTurnQuestions(msg.sessionId, ended);
+    }
     // After the demux, so a draft that just became this session is already
     // the session in view and is not mistaken for unwatched work.
     if (msg.type === "server_hello") {
