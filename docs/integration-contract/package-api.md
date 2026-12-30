@@ -3822,6 +3822,11 @@ on demand. A feature requires a matching package name, a version in range,
 a resolved entry inside that installation and every function it calls.
 Storage readers exclude installations inside the brain. Missing or
 incompatible features retain their own unavailable or degraded behavior.
+A `./host` refusal names the entry, range, failed check and installed version,
+without paths. A release that lacks the entry reports `not_installed` with
+its version. Features that retry read the manifest again each time. Bun can
+keep a failed lookup for the life of the process, so restart the server after
+installing core or upgrading to a release that adds an entry.
 The peer stays optional for installation and for typechecking the server.
 
 | Entry and operations | Manifest range |

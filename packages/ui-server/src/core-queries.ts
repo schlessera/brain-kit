@@ -92,7 +92,9 @@ export interface CoreQueryAccess {
 
 function feature<T>(resolved: Resolved, names: readonly (keyof T & string)[]): CoreCapability<T> {
   const result = operations<T>(resolved, names);
-  return result.ok ? { ok: true, queries: result.value } : result;
+  return result.ok
+    ? { ok: true, queries: result.value }
+    : { ok: false, reason: result.reason };
 }
 
 /**

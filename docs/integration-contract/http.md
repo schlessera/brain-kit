@@ -1560,7 +1560,9 @@ perform this operation.
 Authenticated `GET /api/status` gains `runtime.compute` (additive, #3108):
 `{ enabled, reason, core, stateDir, stateMasked, bindings, instances,
 openJobs }`. `reason` says why hosted compute refuses every run, or is `null`.
-`core` is `present`, `missing` or `unknown`. Each binding is `{ provider,
+`core` is `present`, `missing` or `unknown`. `missing` covers every unusable
+core. `reason` then names the required entry and range, the failed check and
+any installed version. Each binding is `{ provider,
 package, remoteExpiry, defaultKeyEnv, credentials }`, with each credential `{
 name, implicit, present, leakedToWorkers }` (names only, never a value).
 `instances` is the last configuration a turn read, each `{ id, provider,

@@ -8,7 +8,9 @@
  * into one queue. Only the worktree service removes a worktree, after
  * revalidating the reviewed premise immediately before the effect.
  */
+import type { Logger } from "@opentelemetry/api-logs";
 import type { Database } from "bun:sqlite";
+import { coreRefusalText, operations, resolveCore } from "../core-peer.js";
 import { referenceWrites } from "./reference-writes.js";
 import { createHash } from "node:crypto";
 import type {
@@ -89,6 +91,20 @@ export interface ReferenceWorktreeHygieneCore {
   hygieneReviewRank(severity: string | null, urgency: string | null): [number, number];
 }
 type Core = ReferenceWorktreeHygieneCore;
+/** Core's review rules, or undefined and one warning when the optional peer cannot supply them. */
+export function resolveWorktreeHygieneCore(log: Logger): Core | undefined {
+  const core = operations<Core>(resolveCore("host"), [
+    "canonicalFindings",
+    "selectHygieneNext",
+    "hygieneReviewRank",
+  ]);
+  if (core.ok) return core.value;
+  log.emit({
+    severityText: "WARN",
+    body: `managed worktree review unavailable: ${coreRefusalText("host", core)}`,
+  });
+  return undefined;
+}
 /** The CLI's `next` projection, as the review reads it. */
 type NextFinding = Record<string, unknown> & {
   id: string;

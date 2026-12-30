@@ -11,7 +11,7 @@
  * at boot, and a host without core cannot check robots.txt: every such run
  * refuses before anything is started, as it did before this checker existed.
  */
-import { requireCore } from "../core-peer.js";
+import { coreFailureText, requireCore } from "../core-peer.js";
 import {
   ApifySitePermissionUnavailable,
   type ApifySitePermission,
@@ -47,9 +47,9 @@ export function coreSitePermission(options: CoreSitePermissionOptions = {}): Api
         core.createApifySitePermission(
           options.addressPolicy ? { addressPolicy: options.addressPolicy } : {},
         ),
-      () => {
+      (error) => {
         throw new ApifySitePermissionUnavailable(
-          "This host cannot check robots.txt: @schlessera/brain is not installed.",
+          `This host cannot check robots.txt: ${coreFailureText("host", error)}.`,
         );
       },
     );

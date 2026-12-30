@@ -2,8 +2,12 @@ import { requireCore } from "../src/core-peer";
 import { coreMetadata, storageReferences } from "../src/storage/process";
 import { tempDirs } from "../../../tests/helpers/temp";
 import { inProcessPlanner } from "../src/brain/application";
+import { resolveWorktreeHygieneCore } from "../src/brain/reference-worktree-hygiene";
+import { coreSitePermission } from "../src/apify/site-permission";
+import { computeFixture } from "./helpers/compute-host-fixture";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { symlinkSync } from "node:fs";
 import { createRequire } from "module";
 import { join } from "path";
 import { createRecordingObservability } from "../src/observability";
@@ -333,6 +337,126 @@ test("older graph support never grants scratch protection or storage access", ()
     expect(calls.includes("load @schlessera/brain/storage")).toBe(storage);
     expect(calls.includes("load @schlessera/brain/module")).toBe(scratch);
   }
+});
+
+describe("an unusable host entry names its cause and requirement", () => {
+  const required = "@schlessera/brain/host >=0.46.0 <1.0.0 unavailable";
+  const unusable: [string, Staged, string][] = [
+    ["an absent package", {}, `${required} (not_installed)`],
+    [
+      // Published 0.46.0 is in range and has no ./host.
+      "an installed release without the entry",
+      {
+        manifest: { ...HOST_MANIFEST, version: "0.46.0" },
+        entryPath: new Error("/opt/odysseus is not exported"),
+      },
+      `${required} (not_installed: 0.46.0 does not provide this entry)`,
+    ],
+    [
+      "an installed release outside the range",
+      { manifest: { ...HOST_MANIFEST, version: "0.45.1" } },
+      `${required} (version_unsupported: 0.45.1 is installed)`,
+    ],
+    [
+      "a manifest whose version is not a version",
+      { manifest: { ...HOST_MANIFEST, version: "/opt/odysseus/secret" } },
+      `${required} (version_unsupported)`,
+    ],
+    [
+      "an entry without the operations",
+      { manifest: HOST_MANIFEST, entry: {} },
+      `${required} (operation_missing: 0.47.0 is installed)`,
+    ],
+    [
+      "an entry that throws while loading",
+      { manifest: HOST_MANIFEST, entry: new Error("SyntaxError at /opt/odysseus") },
+      `${required} (load_failed: 0.47.0 is installed)`,
+    ],
+  ];
+  for (const [name, stage, reason] of unusable) {
+    test(`hosted compute and site permission report ${name}`, async () => {
+      access(stage);
+      const f = computeFixture({ host: { core: undefined } });
+      try {
+        await f.host.recover();
+        expect(f.host.status()).toMatchObject({ enabled: false, core: "missing", reason });
+        const refused = await f.host.forTurn(f.turn("t-1"))({
+          tool: "brain_compute_health",
+          input: {},
+        });
+        expect(refused).toEqual({
+          ok: false,
+          error: { code: "compute_disabled", message: `Hosted external compute is off: ${reason}.` },
+        });
+        await expect(coreSitePermission()("https://ithaca.example/charts")).rejects.toThrow(
+          `This host cannot check robots.txt: ${reason}.`,
+        );
+        // A later compatible installation is picked up without a restart.
+        access({ manifest: HOST_MANIFEST, entry: real("@schlessera/brain/host") as never });
+        await f.host.recover();
+        expect(f.host.status()).toMatchObject({ enabled: true, core: "present", reason: null });
+      } finally {
+        await f.close();
+      }
+    });
+  }
+
+  test("a loader failure of another kind keeps its text private", async () => {
+    const f = computeFixture({
+      host: { core: () => Promise.reject(new Error("EACCES /opt/odysseus")) },
+    });
+    try {
+      await f.host.recover();
+      expect(f.host.status().reason).toBe(`${required} (load_failed)`);
+    } finally {
+      await f.close();
+    }
+    await expect(
+      coreSitePermission({ load: () => Promise.reject(new Error("EACCES /opt/odysseus")) })(
+        "https://ithaca.example/charts",
+      ),
+    ).rejects.toThrow(`This host cannot check robots.txt: ${required} (load_failed).`);
+  });
+
+  test("the worktree review reports why it is off, and is silent when it is on", () => {
+    const { observability } = access({ manifest: { ...HOST_MANIFEST, version: "0.45.1" } });
+    expect(resolveWorktreeHygieneCore(observability.logger("brain"))).toBeUndefined();
+    const warnings = observability.logs.find({ severity: "WARN" });
+    expect(warnings.map((warning) => warning.body)).toEqual([
+      `managed worktree review unavailable: ${required} (version_unsupported: 0.45.1 is installed)`,
+    ]);
+    setCoreModuleLoaderForTesting(null);
+    const usable = createRecordingObservability();
+    expect(resolveWorktreeHygieneCore(usable.logger("brain"))).toBeDefined();
+    expect(usable.logs.find({ severity: "WARN" })).toEqual([]);
+  });
+});
+
+test("an operation refused for its version recovers when that installation is upgraded in place", async () => {
+  const dir = tempDir("ithaca-upgrade-");
+  const scope = join(dir, "node_modules/@schlessera");
+  const install = async (version: string) => {
+    await Bun.write(
+      join(scope, "brain/package.json"),
+      JSON.stringify({
+        name: "@schlessera/brain",
+        version,
+        exports: { "./package.json": "./package.json", "./module": "./module.cjs" },
+      }),
+    );
+    await Bun.write(join(scope, "brain/module.cjs"), "exports.pruneScratch = () => 'pruned';");
+  };
+  await install("0.41.0");
+  symlinkSync(join(import.meta.dir, "../../common"), join(scope, "brain-common"));
+  // The resolver looks beside its own file, so a copy of it finds this installation.
+  const copy = join(dir, "core-peer.ts");
+  await Bun.write(copy, Bun.file(join(import.meta.dir, "../src/core-peer.ts")));
+  const peer = (await import(copy)) as typeof import("../src/core-peer");
+  const prune = () =>
+    peer.requireCore<{ pruneScratch(): string }>("scratch", ["pruneScratch"]).pruneScratch();
+  expect(prune).toThrow("version_unsupported: 0.41.0 is installed");
+  await install("0.42.0");
+  expect(prune()).toBe("pruned");
 });
 
 test("storage rejects a peer inside content before loading even its manifest", async () => {

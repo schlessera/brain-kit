@@ -1,6 +1,6 @@
 /** One lazy resolution boundary for every supported operation of the optional core peer. */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, sep } from "node:path";
 
@@ -34,7 +34,11 @@ function defaultLoader(): CoreModuleLoader {
   const require = createRequire(import.meta.url);
   return {
     resolve: (specifier) => realpathSync(require.resolve(specifier)),
-    load: (_, resolved) => require(resolved),
+    // `require` keeps a manifest for the life of the process, which would hide an upgrade in place.
+    load: (specifier, resolved) =>
+      specifier.endsWith("/package.json")
+        ? JSON.parse(readFileSync(resolved, "utf8"))
+        : require(resolved),
   };
 }
 
@@ -56,7 +60,45 @@ export function inside(dir: string, file: string): boolean {
 
 export type Resolved =
   | { ok: true; entry: Record<string, unknown>; version: string }
-  | { ok: false; reason: CoreRefusal; version?: string };
+  | Refusal;
+
+interface Manifest {
+  name?: unknown;
+  version?: unknown;
+}
+
+/** The version, or "" when it is not one. It reaches logs and status, so nothing else may pass. */
+function manifestVersion(manifest: Manifest): string {
+  const { version } = manifest;
+  return typeof version === "string" && /^\d{1,9}(\.\d{1,9}){2}([-+][\w.+-]{1,64})?$/.test(version)
+    ? version
+    : "";
+}
+
+type Refusal = { ok: false; reason: CoreRefusal; version?: string };
+
+/** The required entry and range, the failed check and the installed version. No paths or native text. */
+export function coreRefusalText(
+  feature: Feature,
+  { reason, version }: Omit<Refusal, "ok">,
+): string {
+  const found = !version
+    ? ""
+    : reason === "not_installed"
+      ? `: ${version} does not provide this entry`
+      : `: ${version} is installed`;
+  return `${CORE_PACKAGE}/${features[feature][0]} ${coreRange(feature)} unavailable (${reason}${found})`;
+}
+
+/** Its message is {@link coreRefusalText}, safe to show an operator. */
+class CoreUnavailableError extends Error {}
+
+/** What to tell an operator when loading `feature` failed. Any other error keeps its text private. */
+export function coreFailureText(feature: Feature, error: unknown): string {
+  return error instanceof CoreUnavailableError
+    ? error.message
+    : coreRefusalText(feature, { reason: "load_failed" });
+}
 
 /** For storage, exclude redirects into the brain even before reading the manifest. */
 export function resolveCore(feature: Feature, brainPath?: string): Resolved {
@@ -68,25 +110,39 @@ export function resolveCore(feature: Feature, brainPath?: string): Resolved {
   let entryPath: string;
   try {
     manifestPath = loader.resolve(manifestName);
-    entryPath = loader.resolve(specifier);
   } catch {
     return { ok: false, reason: "not_installed" };
   }
+  try {
+    entryPath = loader.resolve(specifier);
+  } catch {
+    // Name the release that lacks the entry. Never read a manifest inside content.
+    let version = "";
+    try {
+      if (brainPath === undefined || !inside(realpathSync(brainPath), manifestPath)) {
+        const manifest = loader.load(manifestName, manifestPath) as Manifest;
+        if (manifest?.name === CORE_PACKAGE) version = manifestVersion(manifest);
+      }
+    } catch {
+      // The entry is missing either way.
+    }
+    return { ok: false, reason: "not_installed", ...(version ? { version } : {}) };
+  }
   if (!inside(dirname(manifestPath), entryPath)) return { ok: false, reason: "identity_mismatch" };
-  let manifest: { name?: unknown; version?: unknown };
+  let manifest: Manifest;
   try {
     if (brainPath !== undefined) {
       const root = realpathSync(brainPath);
       if (inside(root, manifestPath) || inside(root, entryPath))
         return { ok: false, reason: "identity_mismatch" };
     }
-    manifest = loader.load(manifestName, manifestPath) as typeof manifest;
+    manifest = loader.load(manifestName, manifestPath) as Manifest;
   } catch {
     return { ok: false, reason: "load_failed" };
   }
   if (!manifest || manifest.name !== CORE_PACKAGE)
     return { ok: false, reason: "identity_mismatch" };
-  const version = typeof manifest.version === "string" ? manifest.version : "";
+  const version = manifestVersion(manifest);
   if (!version || !Bun.semver.satisfies(version, range))
     return { ok: false, reason: "version_unsupported", ...(version ? { version } : {}) };
   try {
@@ -103,12 +159,13 @@ export function resolveCore(feature: Feature, brainPath?: string): Resolved {
 export function operations<T>(
   resolved: Resolved,
   names: readonly (keyof T & string)[],
-): { ok: true; value: T } | { ok: false; reason: CoreRefusal } {
-  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+): { ok: true; value: T } | Refusal {
+  if (!resolved.ok) return resolved;
   const selected: Record<string, unknown> = {};
   for (const name of names) {
     const fn = resolved.entry[name];
-    if (typeof fn !== "function") return { ok: false, reason: "operation_missing" };
+    if (typeof fn !== "function")
+      return { ok: false, reason: "operation_missing", version: resolved.version };
     selected[name] = fn;
   }
   return { ok: true, value: selected as T };
@@ -121,9 +178,6 @@ export function requireCore<T>(
   brainPath?: string,
 ): T {
   const result = operations<T>(resolveCore(feature, brainPath), names);
-  if (!result.ok)
-    throw new Error(
-      `${CORE_PACKAGE}/${features[feature][0]} ${coreRange(feature)} unavailable (${result.reason})`,
-    );
+  if (!result.ok) throw new CoreUnavailableError(coreRefusalText(feature, result));
   return result.value;
 }

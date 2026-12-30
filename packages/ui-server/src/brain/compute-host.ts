@@ -39,7 +39,7 @@
  * docs/decisions/external-compute.md ("Settled by #3108").
  */
 import { hostedCleanup } from "@schlessera/brain-common/internal/compute-cleanup";
-import { requireCore } from "../core-peer.js";
+import { coreFailureText, requireCore } from "../core-peer.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import type { Database } from "bun:sqlite";
 import { lstatSync, readFileSync } from "node:fs";
@@ -325,6 +325,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     (async () => requireCore<CoreHost>("host", ["computeBuiltinInfo", "createHostedComputeOps"]));
   const turnConfigs = new Map<string, Promise<ComputeConfigRead>>();
   let core: CoreHost | null | undefined;
+  /** Why the last load failed. Meaningful only while `core` is null. */
+  let coreProblem = coreFailureText("host", undefined);
   let lastInstances: (InstanceBinding & { id: string })[] | null = null;
   const builtins = new Map<
     string,
@@ -349,7 +351,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     if (core) return core;
     try {
       core = await loadCore();
-    } catch {
+    } catch (error) {
+      coreProblem = coreFailureText("host", error);
       core ??= null;
     }
     return core;
@@ -436,7 +439,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         ? "no compute credential is bound (BRAIN_UI_COMPUTE_KEYS)"
         : "the host compute state directory is not masked from workers";
     }
-    if (core === null) return "@schlessera/brain is not installed on this host";
+    if (core === null) return coreProblem;
     return null;
   }
 
@@ -1903,7 +1906,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           }
           const ops = await opsFor(who, { [id]: instance }, credentialEnvFor(instance));
           if (!ops)
-            return refusal("compute_disabled", "@schlessera/brain is not installed on this host.");
+            return refusal("compute_disabled", `Hosted external compute is off: ${coreProblem}.`);
           const report = await ops.health({ provider: id });
           if (!report.ok) return redact(report);
           instances.push(...report.instances);
@@ -2001,7 +2004,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         { sourcePolicy: ctx.policy, approve, recheck },
       );
       if (!ops)
-        return refusal("compute_disabled", "@schlessera/brain is not installed on this host.");
+        return refusal("compute_disabled", `Hosted external compute is off: ${coreProblem}.`);
       try {
         if (!run) return redact(await ops.plan(input));
         const result = await ops.run(input, {
