@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
-import { createClaudeBackend } from "../src/backend";
+import { createClaudeBackend, createClaudeBackendWithTimers } from "../src/backend";
 import type { ClaudeBackendOptions } from "../src/options";
 import { defineProfiles } from "../src/profiles";
 import { probeClaudeRuntime } from "../src/runtime-probe";
@@ -316,28 +316,32 @@ test("failed SDK handshake refuses API input rather than treating init as verifi
 test("a stuck SDK handshake has a bounded pre-prompt refusal", async () => {
   // The gate's own deadline is registered at its production 5 s and fired at
   // once; every other timer keeps real time.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
-    native = globalThis.setTimeout;
   const deadlines: number[] = [];
-  Object.defineProperty(globalThis, "setTimeout", {
-    ...descriptor,
-    value: (callback: () => void, delay?: number, ...args: unknown[]) => {
-      if (!/turn-prompt-gate\.ts/.test(new Error().stack ?? ""))
-        return native(callback, delay, ...args);
-      deadlines.push(delay ?? 0);
-      return native(callback, 0, ...args);
-    },
-  });
+  const registrations = new Set<ReturnType<typeof setTimeout>>();
   try {
     const f = fixture();
     const h = harness(() => new Promise(() => {}));
     const started = Date.now();
-    await createClaudeBackend(options(f, h)).startTurn({
+    await createClaudeBackendWithTimers(options(f, h), {
+      startup: {
+        setTimeout(callback, delay) {
+          deadlines.push(delay);
+          const handle = setTimeout(callback, 0);
+          registrations.add(handle);
+          return handle;
+        },
+        clearTimeout(handle) {
+          if (handle !== undefined) registrations.delete(handle);
+          clearTimeout(handle);
+        },
+      },
+    }).startTurn({
       prompt: "nonempty user work",
       signal: new AbortController().signal,
       bridge: h.bridge,
     });
     expect(deadlines, "SDK_STARTUP_DEADLINE_IS_5000_MS").toEqual([5000]);
+    expect(registrations.size, "SDK_STARTUP_DEADLINE_CLEARED").toBe(0);
     expect(h.calls).toHaveLength(1);
     expect(h.released).toHaveLength(0);
     expect(h.frames.at(-1)).toMatchObject({
@@ -346,7 +350,7 @@ test("a stuck SDK handshake has a bounded pre-prompt refusal", async () => {
     });
     expect(Date.now() - started).toBeLessThan(7000);
   } finally {
-    Object.defineProperty(globalThis, "setTimeout", descriptor);
+    for (const handle of registrations) clearTimeout(handle);
   }
 });
 test("host cancellation during handshake withholds input and preserves cancelled terminal", async () => {
