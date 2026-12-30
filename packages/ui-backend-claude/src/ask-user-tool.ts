@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { z } from "zod";
 import { createPolicyProposalTool } from "./policy-tool.js";
 import { registerInboxTools } from "./inbox-tools.js";
@@ -308,4 +309,7 @@ export function createBrainUiMcpServer(handlers: {
 }
 
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
-export const ASK_USER_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+export const ASK_USER_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(
+  SHARED_TOOL_NAME,
+  BRIDGE_MCP_PREFIX,
+);

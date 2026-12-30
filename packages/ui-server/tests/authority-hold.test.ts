@@ -1,6 +1,7 @@
 // #2853: a hold that begins right before a route's final pre-commit check is
 // waited out, bounded and outside the lock, then the route commits. Nothing
 // commits while it holds; real revocation and cancellation still refuse.
+import { claudeMaskFilename } from "@schlessera/brain-backend-claude";
 import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
 import { afterEach, beforeEach, describe, expect, setSystemTime, test, vi } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -738,6 +739,7 @@ describe("mask application", () => {
       records: BrainApplicationResult[] = [];
     let commits = 0;
     const apply = createMaskApplication({
+      maskFilename: claudeMaskFilename,
       root,
       principalId: "odysseus",
       turnId: "raft-turn",
@@ -756,7 +758,7 @@ describe("mask application", () => {
       apply({
         principalId: "odysseus",
         turnId: "raft-turn",
-        base: readMaskBase(root, imagePath),
+        base: readMaskBase(root, imagePath, claudeMaskFilename),
         input: { imagePath, maskPath, png },
       }).then((value) => (result = value)),
     );
@@ -772,6 +774,7 @@ describe("mask application", () => {
   test("a principal revoked during a hold refuses authority_revoked", async () => {
     const f = owner.hold();
     const apply = createMaskApplication({
+      maskFilename: claudeMaskFilename,
       root,
       principalId: "odysseus",
       turnId: "raft-turn",
@@ -790,7 +793,7 @@ describe("mask application", () => {
       apply({
         principalId: "odysseus",
         turnId: "raft-turn",
-        base: readMaskBase(root, imagePath),
+        base: readMaskBase(root, imagePath, claudeMaskFilename),
         input: { imagePath, maskPath, png },
       }),
     );

@@ -3,7 +3,7 @@ import { until } from "../../../tests/helpers/until";
 import { existsSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/internal";
+import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/server";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { resolveClaudeHostOAuth } from "../../ui-backend-claude/src/host-oauth.js";
 import {

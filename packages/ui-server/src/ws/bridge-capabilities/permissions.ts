@@ -158,11 +158,7 @@ export function createPermissions(
       });
     }
     const revalidate = (): string | null => {
-      if (
-        ctx.signal.aborted ||
-        ((safety || ctx.backendId === "claude" || ctx.backendId === "pi") && !ctx.current())
-      )
-        return STALE_SAFETY_ADMISSION;
+      if (!ctx.current()) return STALE_SAFETY_ADMISSION;
       // A Calendar card whose event changed since it was raised needs a fresh decision.
       if (!calendarCardCurrent(req, turn.sessionId))
         return SAFETY_ADMISSION_REFUSALS.evidence_changed;
@@ -191,10 +187,8 @@ export function createPermissions(
     // Its handler later reads the SAME request receipt, without another write.
     if (
       req.kind !== "policy" &&
-      [
-        PROPOSE_POLICY_CHANGE_TOOL_NAME,
-        `mcp__brain-ui__${PROPOSE_POLICY_CHANGE_TOOL_NAME}`,
-      ].includes(req.toolName)
+      ctx.bridgeToolPrefix !== null &&
+      req.toolName === ctx.toolName(PROPOSE_POLICY_CHANGE_TOOL_NAME)
     ) {
       const bridge = self();
       if (!bridge.proposePolicyChange)

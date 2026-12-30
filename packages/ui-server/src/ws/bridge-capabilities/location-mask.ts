@@ -1,3 +1,4 @@
+import { loadMaskFilename, type MaskBackend, type MaskFilename } from "../../agent/mask-names.js";
 import type { BrainApplicationPolicy, LocationFix } from "@schlessera/brain-ui-sdk/server";
 import {
   createMaskApplication,
@@ -110,14 +111,15 @@ export function createMaskApplicationSlice(
     principalIsAuthorized,
   } = ctx;
   const { protectedPaths, turnData } = options;
-  // Composed only for a Claude or pi turn.
-  const backend = backendId as "claude" | "pi";
+  // Composed only for a Claude or pi turn. Its package names the mask (#2772), read when the
+  // editor is first asked for; no mask is pending before that, so none is applied without it.
+  let maskFilename: MaskFilename | undefined;
   const pendingMasks = new Map<string, { base: MaskBase; png: Uint8Array }>();
   // The scratch prune that follows a mask never removes a masked folder's files.
   const applyMask = createMaskApplication({
     maintenance: host.maintenance,
     root,
-    backend,
+    maskFilename: (submitted, canonical) => maskFilename!(submitted, canonical),
     principalId,
     turnId,
     signal,
@@ -132,9 +134,10 @@ export function createMaskApplicationSlice(
   });
   return {
     requestMask: async (imagePath, instruction) => {
+      maskFilename ??= await loadMaskFilename(backendId as MaskBackend);
       assertAuthority();
       maskGuard?.assert(toolName("request_image_mask"), [imagePath]);
-      const base = readMaskBase(root, imagePath, backend);
+      const base = readMaskBase(root, imagePath, maskFilename);
       const png = await requestMask(imagePath, instruction);
       await afterHolds(() => {
         assertAuthority();

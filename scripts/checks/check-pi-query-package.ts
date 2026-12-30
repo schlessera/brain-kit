@@ -1,5 +1,5 @@
 /** Execute registered pi reads against a CLI index from installed tarballs. */
-import { mkdtempSync, mkdirSync, rmSync } from "fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { cleanTestEnvironment } from "../offline-command";
@@ -60,11 +60,15 @@ import * as internal from "@schlessera/brain/internal";
 for (const name of ["archiveDocument", "assembleContext", "hybridSearch", "indexAll", "ingest", "loadVecSupport", "openDatabase"]) {
   if (typeof internal[name] !== "function") throw new Error("Packed native helper missing: " + name);
 }
-const registered = createBrainTools({ brain: createBrainAccess(${JSON.stringify(brainPath)}), turn: createTurnContext(), lock: { withKey: async (_key, fn) => fn() } });
-async function call(name, args) {
+const access = createBrainAccess(${JSON.stringify(brainPath)});
+const registered = createBrainTools({ brain: access, turn: createTurnContext(), lock: { withKey: async (_key, fn) => fn() } });
+async function read(name, args) {
   const result = await registered.find(t => t.name === name).execute("packed", args, undefined, undefined, {});
-  const value = JSON.parse(result.content.filter(p => p.type === "text").map(p => p.text).join(""));
-  return { value, details: result.details };
+  return { text: result.content.filter(p => p.type === "text").map(p => p.text).join(""), details: result.details };
+}
+async function call(name, args) {
+  const { text, details } = await read(name, args);
+  return { value: JSON.parse(text), details };
 }
 const listed = await call("brain_list", { tag: "Ithaca" });
 if (listed.value.documents.length !== 2 || listed.details.count !== 2 || !listed.value.documents.every(d => d.tags === "Ithaca" && d.status === "active")) throw new Error("Packed pi listing mapping failed");
@@ -73,6 +77,21 @@ if (graph.value.nodes.length !== 2 || graph.value.edges.length !== 3 || graph.de
 const absent = await call("brain_graph", { path: "notes/absent.md" });
 if (absent.value.nodes.length || absent.value.edges.length) throw new Error("Packed pi absent path mapping failed");
 console.log("packed pi graph/list: populated registered tools pass");
+// These run core's packed command and MCP server as children of the installed package.
+const children = [];
+const spawn = Bun.spawn;
+Bun.spawn = (command, options) => { children.push(command); return spawn(command, options); };
+const found = await read("brain_search", { query: "Unknown", mode: "grep" });
+if (!found.text.includes("notes/odysseus.md:")) throw new Error("Packed pi search failed: " + found.text);
+const many = await call("brain_read_many", { requests: [{ path: "notes/ithaca.md" }] });
+if (!many.value.items[0].content.includes("[[odysseus]]")) throw new Error("Packed pi read-many failed");
+const context = await read("brain_context", { query: "Harbour" });
+if (!context.text.includes("(notes/odysseus.md)")) throw new Error("Packed pi context failed: " + context.text);
+await access.close();
+const cli = ${JSON.stringify(`${realpathSync(join(consumer, "node_modules/@schlessera/brain"))}/`)};
+if (children.map(c => c[2]).join() !== "search,read-many,mcp" || !children.every(c => c[1].startsWith(cli)))
+  throw new Error("Packed pi children did not run the installed CLI: " + JSON.stringify(children));
+console.log("packed pi search/read-many/context: installed CLI and MCP children pass");
 `,
   );
   await run([probe]);

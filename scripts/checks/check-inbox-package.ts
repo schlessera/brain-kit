@@ -11,13 +11,19 @@ try {
   await Bun.write(
     script,
     `
-import { createUiDb } from "@schlessera/brain-ui-server/internal";
+import { Database } from "bun:sqlite";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 const root = import.meta.dir, source = join(root, "source"), target = join(root, "target");
 mkdirSync(source); mkdirSync(target);
 const path = join(source, "ui.sqlite"), backup = join(root, "backup.json");
-const db = createUiDb(path);
+// The packed digest command opens the UI database, which creates it and applies
+// the bundled migrations; the restored file is then read as any SQLite file.
+const digest = Bun.spawnSync([${JSON.stringify(join(consumer, "node_modules/.bin/brain-ui-cron"))}, "digest"],
+  { env: { ...process.env, DB_PATH: path }, stdout: "pipe", stderr: "pipe" });
+if (digest.exitCode !== 0 || !digest.stdout.toString().startsWith("[brain-digest] generated: 0 runs"))
+  throw new Error("Packed digest command failed: " + digest.stdout + digest.stderr);
+const db = new Database(path);
 db.query("INSERT INTO inbox_scheduler_heartbeats VALUES ('Odysseus', ?, 7)").run(Date.UTC(2026, 6, 12));
 async function run(command, dbPath, brainRoot, code = 0, releaseLock) {
   const child = Bun.spawn([${JSON.stringify(join(consumer, "node_modules/.bin/brain-ui-inbox"))}, command,
@@ -45,7 +51,7 @@ if (image.format !== "brain-ui-operational-backup" || image.checksum !== exporte
 const restoredPath = join(target, "ui.sqlite"), restored = await run("restore", restoredPath, target);
 if (JSON.stringify(restored) !== JSON.stringify({ schema_version: 1, ok: true, command: "restore", recovered: 0, resumed: false }))
   throw new Error("Packed restore contract mismatch");
-const opened = createUiDb(restoredPath);
+const opened = new Database(restoredPath);
 if (JSON.stringify(opened.query("SELECT * FROM inbox_scheduler_heartbeats").all()) !==
     JSON.stringify([{ name: "Odysseus", tick_at: Date.UTC(2026, 6, 12), change_cursor: 7 }]) ||
     opened.query("SELECT status FROM inbox_recovery_state").get().status !== "ready")

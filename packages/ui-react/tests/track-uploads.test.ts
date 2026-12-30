@@ -3,7 +3,7 @@ import { withQueuedCallbacks } from "./queued-callbacks.js";
 import { until } from "../../../tests/helpers/until.js";
 import { createTrackUploads, TRACK_MAX_BYTES } from "../src/lib/track-uploads.js";
 import { trackView } from "./track-fixtures.js";
-import { MAX_ROUTE_BYTES } from "@schlessera/brain-geo/internal";
+import { MAX_ROUTE_BYTES } from "@schlessera/brain-geo";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

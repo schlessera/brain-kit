@@ -23,7 +23,7 @@ import type { TurnTempAccess } from "@schlessera/brain-ui-sdk/server";
 export interface TurnContext {
   configurationRoot?: string;
   /** Host-selected maintenance admission, kept out of worker initialization. */
-  maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+  maintenance?: import("@schlessera/brain-host-runtime").MaintenanceHost;
   posture?: "voice";
   commandPolicy?: import("@schlessera/brain-host-runtime").WorkerCommandPolicy;
   bridge: BackendBridge | null;

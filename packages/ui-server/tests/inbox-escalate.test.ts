@@ -116,6 +116,7 @@ test("real backend escalation commits checkpoint, Action and block before abort 
   let starts = 0;
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
@@ -246,6 +247,7 @@ test("a backend question commits its choices and checkpoint before unwinding wit
   let starts = 0;
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities({ askUser: true }),
     listProfiles: () => [],
     listSessions: async () => [],

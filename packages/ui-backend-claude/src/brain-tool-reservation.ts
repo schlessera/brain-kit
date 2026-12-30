@@ -3,8 +3,8 @@ import {
   processStateLedger,
   type Reservation,
   type StateLedger,
-} from "@schlessera/brain-host-runtime/internal";
-import type { WorkerStateLimits } from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
+import type { WorkerStateLimits } from "@schlessera/brain-host-runtime";
 
 const PAGE = 4096;
 export function createBridgedTurnReservation(

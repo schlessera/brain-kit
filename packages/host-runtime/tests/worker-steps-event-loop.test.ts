@@ -6,6 +6,7 @@
  * counts its ticks while the real check runs, and compares the answer with
  * the synchronous form's.
  */
+import { claudeMaskFilename, claudeReportedMaskPath } from "@schlessera/brain-backend-claude";
 import {
   createFixtureMaintenanceHost,
   createFixtureWorkerStartupView,
@@ -48,11 +49,7 @@ import {
   launchMaintenanceWorkerAsync,
   runMaintenanceWorker,
 } from "../src/server/maintenance-worker";
-import {
-  claudeMaskFilename,
-  claudeReportedMaskPath,
-  handleRequestImageMask,
-} from "../src/server/bridge-tools/mask";
+import { handleRequestImageMask } from "../src/server/bridge-tools/mask";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import {
   runWorkerStepsAsync,

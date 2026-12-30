@@ -31,14 +31,14 @@ try {
   )
     throw new Error("Measurement requires the complete always-loaded roster");
   const definitions = listed.map((tool) => ({
-    name: visibleToolName(tool.name, "claude"),
+    name: visibleToolName(tool.name, "mcp__brain-ui__"),
     description: tool.description,
     input_schema: tool.inputSchema,
   }));
   const chars = (value: unknown) => JSON.stringify(value).length;
   const allChars = chars(definitions);
   const briefs = toolBriefLines(BRIDGE_TOOL_CONTRACTS, (contract) =>
-    visibleToolName(contract.name, "claude"),
+    visibleToolName(contract.name, "mcp__brain-ui__"),
   ).join("\n");
   console.log(
     JSON.stringify(

@@ -75,7 +75,7 @@ export { setNativeMessageIdentity } from "./native-message-identity.js";
 export { autonomousYieldLatch, isSessionUuid, usageTokenCount } from "./turn-rules.js";
 export { killWrapped } from "./exec-wrapper.js";
 
-export { probeVersionCommand } from "./version-probe.js";
+export { probeVersionCommand, VERSION_PROBE_TIMEOUT_MS } from "./version-probe.js";
 export type { VersionProbeOptions, VersionProbeResult } from "./version-probe.js";
 
 export type { WriteLock } from "./write-lock.js";
@@ -83,31 +83,6 @@ export { createWriteLock } from "./write-lock.js";
 
 export type { KeyedLock, KeyedLockAcquireOptions } from "./keyed-lock.js";
 export { createKeyedLock, LockBusyError } from "./keyed-lock.js";
-
-export {
-  OSM_ATTRIBUTION,
-  clipLine,
-  closeAgainstViewport,
-  closedRings,
-  detailFor,
-  fetchCoastline,
-  prepare,
-  prepareLand,
-  signedArea,
-  simplify,
-  stitch,
-  toleranceMetres,
-} from "./coastline.js";
-export type {
-  BBox,
-  Coord,
-  CoastlineConfig,
-  CoastlineRequest,
-  CoastlineResult,
-  FetchLike,
-  LandOptions,
-  MapDetail,
-} from "./coastline.js";
 
 export type { SpeechProvider, SpeechSession, SavedAudioTranscription } from "./speech.js";
 export { defineSpeechProvider, SpeechTranscriptionError } from "./speech.js";
@@ -200,23 +175,32 @@ export type {
 export type { TurnTempAccess } from "./turn-temp-access.js";
 export { BRIDGE_TOOL_POSTURE } from "../tool-contracts/bridge.js";
 export {
+  BRIDGE_TOOL_HANDLERS,
+  bridgeToolAvailabilityRefusal,
+  bridgeToolOutsideCapabilities,
+  INTERACTIVE_BRIDGE_TOOLS,
+  VISUAL_BRIDGE_TOOLS,
+} from "./bridge-tool-availability.js";
+export type { BridgeToolAvailabilityOptions, BridgeToolTurn } from "./bridge-tool-availability.js";
+export {
   EXEC_KILLER_ENV,
   EXEC_WRAPPER_ENV,
+  execWrapperSpawnOptions,
   validateExecWrapper,
   wrapCommand,
 } from "./exec-wrapper.js";
 export type { SubprocessEnvAudience } from "./subprocess-env.js";
 export { filterSubprocessEnv, parseSubprocessEnvExtra } from "./subprocess-env.js";
 export { BRAIN_LOCK_KEY, bashLockKey } from "./lock-keys.js";
-export { DEFAULT_CONFIRM_BASH_PATTERNS } from "./confirm-patterns.js";
+export { bashCommand, DEFAULT_CONFIRM_BASH_PATTERNS } from "./confirm-patterns.js";
 export { describeRetry, resolveThinkingLevel } from "../protocol-helpers.js";
 export { assertLoadedSdk } from "./loaded-sdk.js";
 export { rtkRewriteCommand } from "./rtk.js";
 
 export type { ReverseGeocodeConfig, ReverseGeocodeResult } from "./reverse-geocode.js";
+export { REVERSE_GEOCODE_ENV_VARS, resolveReverseGeocodeConfig } from "./reverse-geocode-env.js";
+export type { ReverseGeocodeEnvVar } from "./reverse-geocode-env.js";
 export { reverseGeocode } from "./reverse-geocode.js";
-export { geoConfigSchema } from "@schlessera/brain-geo";
-export type { GeoConfig, GeoConfigInput } from "@schlessera/brain-geo";
 
 // The declarative half of the same tools — names, descriptions, input and
 // payload schemas, prompt briefs. Server-side importers get both halves from
@@ -255,7 +239,11 @@ export type {
   BrainApplicationResult,
   BrainApplicationPolicy,
 } from "./brain-application.js";
-export { BRAIN_APPLICATION_TOOLS, BRAIN_APPLICATION_DESCRIPTIONS } from "./brain-application.js";
+export {
+  BRAIN_APPLICATION_TOOLS,
+  BRAIN_APPLICATION_DESCRIPTIONS,
+  brainApplicationPolicyFor,
+} from "./brain-application.js";
 export {
   brainReadBaseInput,
   brainReadBaseResult,
@@ -301,6 +289,7 @@ export {
 export { sessionReplay, sessionReplayLocation } from "./session-replay.js";
 export { projectConversationGuidance } from "./interaction-guidance.js";
 export {
+  outwardAdmissionRefusal,
   readAdmissionSafety,
   reportSafetyRefusal,
   SAFETY_ADMISSION_REFUSALS,
@@ -312,4 +301,22 @@ export {
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
 } from "./admission-safety.js";
-export { AGENT_INFERENCE_CREDENTIAL_ENV } from "./subprocess-env.js";
+export {
+  AGENT_INFERENCE_CREDENTIAL_ENV,
+  WORKER_PROVIDER_CREDENTIAL_ENV,
+} from "./subprocess-env.js";
+
+// What the SDK or the host shares with one backend (#6814). @experimental.
+export { canonicalModelId, isMcpTimingServerName } from "../protocol-helpers.js";
+export {
+  acquireHostCredentialExclusion,
+  HostCredentialExclusionError,
+  type HostCredentialDomain,
+} from "./credential-exclusion.js";
+export { turnTempSpace, type TurnTempSpace } from "./turn-temp-access.js";
+export {
+  classifyOutwardCall,
+  type OutwardActionKind,
+  type OutwardClassification,
+  type VisibleOutwardAction,
+} from "./outward-actions.js";

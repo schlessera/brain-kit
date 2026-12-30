@@ -43,7 +43,7 @@ import type { WorkerLimitHit, WorkerResourceLimits } from "./worker-limits.js";
 
 const CGROUP2_MAGIC = 0x63677270;
 const CONTROLLERS = ["memory", "pids", "cpu"] as const;
-type Controller = (typeof CONTROLLERS)[number];
+export type Controller = (typeof CONTROLLERS)[number];
 const CPU_PERIOD = 100_000;
 
 export type WorkerCgroupHost =

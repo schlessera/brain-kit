@@ -126,6 +126,7 @@ function askingBackend(kind: Kind, history: SessionHistoryMessage[] = []) {
   const failures: Error[] = [];
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge }) {
