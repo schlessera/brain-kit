@@ -11,8 +11,9 @@ import * as protocol from "@schlessera/brain-ui-sdk/protocol";
 import * as toolContracts from "@schlessera/brain-ui-sdk/tool-contracts";
 // The one exception (#5256, maintainer ruling option A): `request_image_mask`
 // can run the Linux worker runtime, so its handler is public on the host
-// runtime's ordinary entry instead of `/server`.
-import { handleRequestImageMask } from "@schlessera/brain-host-runtime";
+// runtime's ordinary entry instead of `/server`. The host runtime depends on
+// this package, so the entry is imported by path, not as a dependency.
+import { handleRequestImageMask } from "../../host-runtime/src/index";
 
 import { assertTurnPosture, BackendRequestError, type AgentBackend } from "../src/server/backend";
 import { defineBackendModule, type BackendModule } from "../src/server/backend-module";

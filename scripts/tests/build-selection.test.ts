@@ -16,18 +16,18 @@ function dryRun(...args: string[]) {
   return { code: child.exitCode, out: child.stdout.toString(), error: child.stderr.toString() };
 }
 
-test("--for ui-react prints exactly its forward closure in unchanged publish order", () => {
-  const result = dryRun("--for", "ui-react");
+test("--for ui-kit prints exactly its forward closure in unchanged publish order", () => {
+  const result = dryRun("--for", "ui-kit");
   expect(result.code, result.error).toBe(0);
   expect(result.out.trim().split("\n")).toEqual(
-    ["common", "apify", "geo", "render-template", "ui-kit", "ui-sdk", "ui-react"].map(
+    ["common", "apify", "geo", "render-template", "ui-kit", "ui-sdk"].map(
       (dir) => `Would build packages/${dir}`,
     ),
   );
   expect(dryRun().out.trim().split("\n")).toEqual(
     listPublishablePackages(repo).map((pkg) => `Would build packages/${pkg.dir}`),
   );
-  expect(dryRun("--jobs=2", "--for", "ui-react").out).toBe(result.out);
+  expect(dryRun("--jobs=2", "--for", "ui-kit").out).toBe(result.out);
   expect(dryRun("--jobs=1").out).toBe(dryRun().out);
   expect(
     selectBuildPackages(repo, ["ui-react", "ui-server", "core"]).map((pkg) => pkg.dir),

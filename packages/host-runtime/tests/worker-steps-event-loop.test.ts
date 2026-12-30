@@ -6,7 +6,7 @@
  * counts its ticks while the real check runs, and compares the answer with
  * the synchronous form's.
  */
-import { claudeMaskFilename, claudeReportedMaskPath } from "@schlessera/brain-backend-claude";
+import { claudeMaskFilename, claudeReportedMaskPath } from "../../ui-backend-claude/src/index";
 import {
   createFixtureMaintenanceHost,
   createFixtureWorkerStartupView,

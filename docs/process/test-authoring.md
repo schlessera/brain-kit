@@ -128,6 +128,15 @@ test("the date field shows the parsed date and refuses an unparseable one", asyn
   `double-too-high`, `asserts-the-double`, `over-mocked` and
   `implementation-coupled`.
 
+Import another package in a test, fixture or story through its public entry, and
+declare it in the importing package's `devDependencies`. A relative import that
+leaves the package bypasses that package's `exports`, so it is accepted only
+when `ALLOWED_TEST_EDGES` (`tests/allowed-test-edges.ts`) lists the importing
+file and its target. `tests/dependency-edges.test.ts` fails on a new pair and on
+an entry nothing imports any more. A package cannot declare one that depends on
+it, because that closes a manifest cycle; such an import uses a relative path
+and sits in a pair marked `against`, which is there to be burned down.
+
 ## Determinism
 
 - **D1. Wait for the thing, not for a while.** Await the acknowledgement, the

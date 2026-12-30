@@ -12,8 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
-import { claudeMaskFilename, claudeReportedMaskPath } from "@schlessera/brain-backend-claude";
-import { piMaskFilename, piReportedMaskPath } from "@schlessera/brain-backend-pi";
+import { claudeMaskFilename, claudeReportedMaskPath } from "../../ui-backend-claude/src/index";
+import { piMaskFilename, piReportedMaskPath } from "../../ui-backend-pi/src/index";
 import { handleRequestImageMask } from "../src/server/bridge-tools/mask.js";
 
 const maskBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);

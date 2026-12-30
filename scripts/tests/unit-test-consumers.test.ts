@@ -43,9 +43,9 @@ afterAll(() => {
 
 test.each([
   [
-    "packages/ui-server/src/brain/application.ts",
-    "packages/ui-react/tests/share-draft-runtime.test.ts",
-    "packages/ui-react/tests/overlay-sites.test.ts",
+    "packages/ui-react/src/stores/safety-state.ts",
+    "packages/ui-server/tests/safety-history-loss.test.ts",
+    "packages/ui-server/tests/no-console.test.ts",
   ],
   [
     "packages/module-jobs/src/types.ts",
@@ -598,13 +598,8 @@ test("the whole cross-workspace source class retains every independently discove
     "ui-backend-claude -> ui-server",
     "ui-backend-pi -> ui-backend-claude",
     "ui-kit -> ui-react",
-    "ui-react -> common",
-    "ui-react -> core",
-    "ui-react -> geo",
     "ui-react -> module-diagrams",
-    "ui-react -> render-template",
     "ui-react -> ui-backend-claude",
-    "ui-react -> ui-server",
     "ui-sdk -> ui-backend-claude",
     "ui-sdk -> ui-backend-pi",
     "host-runtime -> ui-server",
