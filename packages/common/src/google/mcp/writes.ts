@@ -1871,8 +1871,9 @@ export async function prepareGmailUndo(
  * answer does not show them. Google documents `labelIds` as the labels attached to the message and does not
  * say what a message with none answers; ProtoJSON leaves an empty repeated field out, so an answer without
  * the field reads as no labels, but only here. The untrash just succeeded, the answer names the same message
- * and the thread the undo's first read named, and a label is still to be put back, so nothing is confirmed by the absence itself:
- * Google's answer to that label write must show every label. A target's pre-read keeps refusing the absence.
+ * and, by a valid id, the thread the undo's first read named (two reads that name none prove nothing), and a
+ * label is still to be put back, so nothing is confirmed by the absence itself: Google's answer to that label
+ * write must show every label. A target's pre-read keeps refusing the absence.
  */
 function labelsAfterUntrash(
   after: McpMessage,
@@ -1880,7 +1881,8 @@ function labelsAfterUntrash(
   threadId: string | null,
 ): readonly string[] | null {
   if (after.labelIds !== undefined) return after.labelIds;
-  return (after.threadId ?? null) === threadId && change.label_ids.length > 0 ? [] : null;
+  const sameThread = isGmailThreadId(after.threadId) && after.threadId === threadId;
+  return sameThread && change.label_ids.length > 0 ? [] : null;
 }
 
 /** A trash's undo ({@link prepareGmailUndo}): `readTarget` turns a target's failed read into the undo's refusal. */

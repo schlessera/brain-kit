@@ -2051,6 +2051,57 @@ test.each([
   },
 );
 
+test.each([
+  ["neither read names", undefined, undefined],
+  ["both reads name as empty", "", ""],
+  ["both reads name as the same malformed text", "the loom", "the loom"],
+  ["only the re-read names", undefined, HALL],
+  ["only the first read names", HALL, undefined],
+  ["the re-read names as empty", HALL, ""],
+  ["the two reads name differently", LOOM, HALL],
+] as const)(
+  "undo of a trash whose re-read omits labelIds, with a thread %s, writes no label and stays unknown (#6003)",
+  async (_name, before, after) => {
+    const f = fixture();
+    const id = await trashed(f, { [HALL]: ["INBOX"] });
+    const naming = (threadId: string | undefined) => (threadId === undefined ? {} : { threadId });
+    f.mailbox.script(
+      `get_message ${HALL}`,
+      { data: { id: HALL, labelIds: ["TRASH"], ...naming(before) } },
+      { data: { id: HALL, ...naming(after) } },
+    );
+    const from = f.writes().length;
+    const outcome = await f.run(id);
+    expect(wrote(f, from), "UNDO_TRASH_THREAD_UNPROVEN_WRITES_NO_LABEL").toEqual([
+      ["untrash_message", { messageId: HALL }],
+    ]);
+    expect(outcome, "UNDO_TRASH_THREAD_UNPROVEN_UNKNOWN").toMatchObject({
+      ok: false,
+      error: { code: "outcome_unknown" },
+      mayHaveChanged: { cause: "undo", operation: "gmail.trash", messageIds: [HALL] },
+    });
+    expect(
+      [inverses(f.db)[0]!.state, f.list().inverses[0]!.undo.available],
+      "UNDO_TRASH_THREAD_UNPROVEN_STORED",
+    ).toEqual(["unknown", false]);
+  },
+);
+
+test("undo of a trash whose reads name no thread still restores it when the re-read lists its labels (#6003)", async () => {
+  const f = fixture();
+  const id = await trashed(f, { [HALL]: ["INBOX", "UNREAD"] });
+  f.mailbox.script(
+    `get_message ${HALL}`,
+    { data: { id: HALL, labelIds: ["TRASH", "UNREAD"] } },
+    { data: { id: HALL, labelIds: ["UNREAD"] } },
+  );
+  expect(await f.run(id), "UNDO_TRASH_LISTED_NEEDS_NO_THREAD").toMatchObject({
+    ok: true,
+    restored: [HALL],
+  });
+  expect(labelsOf(f, HALL)).toEqual(["INBOX", "UNREAD"]);
+});
+
 test("undo of a trash never takes an omitted labelIds as the confirmation itself (#6003)", async () => {
   const whole = (labels: string[]) => ({ ...unlabelled, labelIds: labels });
   for (const [name, held, answer, writes] of [
