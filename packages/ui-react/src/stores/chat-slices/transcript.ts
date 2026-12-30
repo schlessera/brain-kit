@@ -17,11 +17,11 @@ import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
 import { sameAskKind } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
-import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
+import { drawAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
 
 /**
  * A request re-sent after a cold resume can precede its tool's page. Until
- * then addExchange draws it on the last answer, or in a shell. Older reads
+ * then addExchange draws it on its turn, or in a shell. Older reads
  * have no following request replay, so move that card (including any
  * intervening receipt or dismissal) onto the tool. A reconnect can also bring
  * the tool of a question drawn on a prompt's shell or a running turn's
@@ -62,11 +62,12 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
       const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
       // Older reads never re-announce requests. Keep a confirmed late
       // answer or receipt, but a saved deferral ends a stale direct ask.
-      // On reconnect only a direct question moving onto its tool keeps
-      // its draft. The host must confirm an awaiting card again.
+      // A direct question keeps its draft or dismissal when it moves
+      // onto its tool or the same turn repeats it. The host must confirm
+      // an awaiting card again.
       const moving = page
         ? !saved.terminal || (saved.deferred && live.deferred) || isSettledExchange(live)
-        : loose.has(live) && !live.deferred && !saved.terminal;
+        : (loose.has(live) || binding === live.turnId) && !live.deferred && !saved.terminal;
       const card = moving && !isSettledExchange(saved) ? live : bound;
       if (slot?.requestId === live.requestId && slot.turnId === live.turnId) slot = card;
       return card;
@@ -94,7 +95,7 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
   if (page) {
     for (const live of known.values()) {
       if (temporary.has(live) || isSettledExchange(live) || live.terminal) continue;
-      drawPagedAsk(rows, live);
+      drawAsk(rows, live);
     }
   }
   return slot;
@@ -1047,19 +1048,22 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const { base, received } = existing.replay;
         const now = existing.messages.at(-1);
         const live = base.messages.at(-1);
+        // setMessages clears the slot. Only a question confirmed since the
+        // replay began can outlive an omitted suffix. Its new shell does not
+        // make earlier, unconfirmed rows part of the host's transcript.
+        const ask = existing.askUser;
+        const addedShell =
+          now?.turnShell &&
+          ask &&
+          now.askUserExchanges?.includes(ask) &&
+          existing.messages.at(-2)?.id === live?.id;
         // A full replay is already reconciled. Progress that opened another
         // message afterward is live, not an unreceived history suffix. A
         // lagging backend can also omit just the answer that was live before
         // the replay; retain that answer even if this status ends its turn.
         if (
           received.length >= base.messages.length ||
-          now?.id !== live?.id ||
-          // A resume can re-announce the question before its closing status.
-          // Its shell is now confirmed even if history still ends on the prompt.
-          (now?.turnShell &&
-            received.length === base.messages.length - 1 &&
-            existing.askUser &&
-            now.askUserExchanges?.includes(existing.askUser)) ||
+          (now?.id !== live?.id && !addedShell) ||
           (base.isStreaming &&
             live?.isStreaming &&
             received.length === base.messages.length - 1 &&
@@ -1071,6 +1075,17 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         }
         const drawn = keepDrawnMessages(received, existing, false);
         reconcileAsks(drawn.messages, existing.messages);
+        if (
+          ask?.turnId &&
+          !isSettledExchange(ask) &&
+          !drawn.messages.some((m) =>
+            m.askUserExchanges?.some(
+              (e) =>
+                e.requestId === ask.requestId && e.turnId === ask.turnId && sameAskKind(e, ask),
+            ),
+          )
+        )
+          drawAsk(drawn.messages, ask);
         revokeAttachmentUrls(existing.messages, drawn.messages);
         return { ...drawn, replay: undefined };
       }),

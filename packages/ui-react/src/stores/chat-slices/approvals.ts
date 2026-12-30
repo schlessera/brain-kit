@@ -24,6 +24,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
+import { requestReplyIndex } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 
 type ApprovalsSliceSlice = Pick<
@@ -636,11 +637,22 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             ? { restored: true as const, ...(turnId ? { approvalTurnId: turnId } : {}) }
             : {}),
         });
-        const holder = msgs.findLastIndex(
-          (m) => m.role === "assistant" && m.toolCalls.some((t) => t.id === toolUseId),
-        );
+        const holder = msgs.findLastIndex((m) => {
+          if (m.role !== "assistant") return false;
+          const owner = m.turnId ?? m.streamTurnId;
+          // A saved call on a different turn can have used the same id.
+          // Keep the existing guard for a live or closed approval.
+          const other = turnId && owner && turnId !== owner;
+          return m.toolCalls.some(
+            (t) =>
+              t.id === toolUseId &&
+              !(other && m.fromHistory && t.status === "complete" && !t.readOnly),
+          );
+        });
         if (holder !== -1) {
           const target = msgs[holder]!;
+          const owner = target.turnId ?? target.streamTurnId;
+          if (turnId && owner && turnId !== owner) return {};
           msgs[holder] = {
             ...target,
             toolCalls: target.toolCalls.map((t) =>
@@ -651,20 +663,11 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           };
           return { messages: msgs };
         }
-        let index = turnId
-          ? msgs.findLastIndex((m) => m.role === "assistant" && m.turnId === turnId)
-          : -1;
-        if (index === -1) {
+        let index = turnId ? requestReplyIndex(msgs, turnId) : -1;
+        if (!turnId) {
           const last = msgs.findLastIndex((m) => m.role === "assistant");
-          const lastUser = msgs.findLastIndex((m) => m.role === "user");
-          const candidate = last === -1 ? undefined : msgs[last]!;
-          if (
-            candidate &&
-            (candidate.isStreaming || last > lastUser) &&
-            (!candidate.turnId || !turnId || candidate.turnId === turnId)
-          ) {
+          if (msgs[last]?.isStreaming || last > msgs.findLastIndex((m) => m.role === "user"))
             index = last;
-          }
         }
         if (index === -1) {
           msgs.push({

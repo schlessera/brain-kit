@@ -66,6 +66,7 @@ const QUESTIONS = [
     ],
   },
 ];
+const UNSAVED = "Set sail.";
 const PROMPT_ONLY = "Ask before saving the sailing plan.";
 const WITH_TOOL = "Save the sailing plan and ask.";
 /** A message whose turn keeps working until it is stopped. */
@@ -201,11 +202,15 @@ beforeAll(async () => {
       // A backend can publish a prompt before it saves the tool that is
       // still waiting for an answer. Keep this request live across reload.
       const saved = prompt.includes(WITH_TOOL);
-      const pending = saved || prompt.includes(PROMPT_ONLY);
+      const unsaved = prompt.includes(UNSAVED);
+      const pending = saved || unsaved || prompt.includes(PROMPT_ONLY);
       if (pending) {
-        const history: SessionHistoryMessage[] = [
-          { role: "user", content: saved ? WITH_TOOL : PROMPT_ONLY, toolCalls: [] },
-        ];
+        const history: SessionHistoryMessage[] = unsaved
+          ? [
+              { role: "user", content: "Where are we bound?", toolCalls: [], turnId: "t1" },
+              { role: "assistant", content: "Ithaca.", toolCalls: [], turnId: "t1" },
+            ]
+          : [{ role: "user", content: saved ? WITH_TOOL : PROMPT_ONLY, toolCalls: [] }];
         if (saved)
           history.push({
             role: "assistant",
@@ -377,6 +382,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
     [WITH_TOOL, false],
     [PROMPT_ONLY, "full"],
     [PROMPT_ONLY, "incremental"],
+    [UNSAVED, "before prompt"],
   ] as const) {
     test(
       publish ? `The tool appears after a choice and keeps the selection (${publish})` : prompt,
@@ -385,7 +391,8 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         const incremental = publish === "incremental";
         // With two running sessions there is no connect snapshot to open
         // an empty reply. A prompt alone must then grow its own card.
-        const peer = publish === "full" ? await newContext(390) : undefined;
+        const unsaved = prompt === UNSAVED;
+        const peer = publish === "full" || unsaved ? await newContext(390) : undefined;
         try {
           const page = await openPage(context, "light");
           const other = peer && (await openPage(peer.context, "light"));
@@ -429,10 +436,16 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           expect(cold.roles).toEqual([
             ...(incremental ? ["user", "assistant"] : []),
             "user",
-            ...(prompt === WITH_TOOL ? ["assistant"] : []),
+            ...(prompt === WITH_TOOL || unsaved ? ["assistant"] : []),
           ]);
-          // With no earlier rows the running turn has to replay in full.
-          if (!incremental) {
+          if (unsaved) {
+            await page.getByText("Ithaca.", { exact: true }).first().waitFor();
+            expect(
+              await page.evaluate<(string | null)[]>("window.__answers.activeCardRows()"),
+              "R1_CARD_ROW",
+            ).toEqual([turnId]);
+          }
+          const resume = async () => {
             const previous = await page.evaluate<number>("window.__answers.resume()");
             await page.waitForFunction((before) => {
               const { __answers } = window as unknown as {
@@ -440,6 +453,9 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
               };
               return __answers.historyLoads() > before && !!__answers.activeAsk();
             }, previous);
+          };
+          if (!incremental) {
+            await resume();
             expect(history().at(-1)).toMatchObject({ startIndex: 0, roles: cold.roles });
           }
           expect(settlements.get(requestId)).toEqual([]);
@@ -448,6 +464,16 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           expect(await option.count()).toBe(1);
           await option.click();
           if (publish) {
+            if (unsaved) {
+              expect(
+                await page.evaluate<(string | null)[]>("window.__answers.activeCardRows()"),
+              ).toEqual([turnId]);
+              histories.get(sessionId)!.push({ role: "user", content: prompt, toolCalls: [] });
+              await resume();
+              expect(history().at(-1)?.roles).toEqual(["user", "assistant", "user"]);
+              expect(await cardIds()).toEqual([requestId]);
+              expect(await option.getAttribute("aria-checked"), "KEEP_PICK_ON_PROMPT").toBe("true");
+            }
             histories.get(sessionId)!.push({
               role: "assistant",
               content: "Before we sail: ",
@@ -470,8 +496,11 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
                   .filter((f) => f.type === "session_resume")
                   .map((f) => [f.sessionId, f.inHello]),
               ).toEqual([[sessionId, true]]);
-              expect(reply).toMatchObject({ incremental: true, startIndex: 2 });
               await page.getByText("The strait is clear.", { exact: false }).first().waitFor();
+            }
+            // Publishing the prompt makes the earlier pair a stable prefix.
+            if (incremental || unsaved) {
+              expect(reply).toMatchObject({ incremental: true, startIndex: 2 });
             } else {
               expect(reply.startIndex).toBe(0);
               expect(reply.incremental || reply.unchanged).toBeFalsy();

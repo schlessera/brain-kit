@@ -506,11 +506,16 @@ describe("ask-user slice", () => {
     store.getState().setAskUserRequest("ithaca", "q1", question, "t1");
     store.getState().setAskUserRequest("ithaca", "q2", question, "t2");
     store.getState().endTurnQuestions("ithaca", "t1");
+    const rows = store.getState().buffers.ithaca!.messages;
+    expect(rows[0]!.askUserExchanges).toBeUndefined();
     expect(
-      store
-        .getState()
-        .buffers.ithaca!.messages[0]!.askUserExchanges!.map((e) => e.terminal ?? false),
-    ).toEqual([true, false]);
+      rows.flatMap((m) =>
+        (m.askUserExchanges ?? []).map((e) => [m.turnId, e.requestId, e.terminal ?? false]),
+      ),
+    ).toEqual([
+      ["t1", "q1", true],
+      ["t2", "q2", false],
+    ]);
   });
 
   test("deliveries are held per request outside the buffers", () => {

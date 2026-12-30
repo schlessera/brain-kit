@@ -25,3 +25,15 @@ export function unownedReplyIndex(
     ? last
     : -1;
 }
+
+/** Resent questions and approvals can precede their turn's first saved row.
+ * Only a streaming reply can belong to that turn without naming it yet. */
+export function requestReplyIndex(rows: readonly ChatMessage[], turnId: string): number {
+  const named = rows.findLastIndex(
+    (m) => m.role === "assistant" && (m.turnId ?? m.streamTurnId) === turnId,
+  );
+  if (named !== -1) return named;
+  return rows.findLastIndex(
+    (m) => m.role === "assistant" && m.isStreaming && !m.turnId && !m.streamTurnId,
+  );
+}

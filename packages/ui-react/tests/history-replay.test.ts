@@ -15,6 +15,9 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
+import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
+import { replyToToolApproval } from "../src/lib/tool-approval.js";
 
 interface Resume {
   type: string;
@@ -529,4 +532,252 @@ test("a page that opens a chat with every row is offered once whole, never part 
   await hashed();
   const fourth = reconnect(root, paging);
   expect(fourth.resumes("s2").at(-1)).toEqual({ type: "session_resume", sessionId: "s2" });
+});
+
+/** Resent requests arrive after history but before the running status (#6832).
+ * The last send lost its receipt, so the page does not yet know it started. */
+async function beforeReceipt({ failed = false, named = true, equal = false } = {}) {
+  const prior = [LOG[0]!, answer("Ithaca.", named ? "t1" : undefined)];
+  const { root, socket } = await reading(prior);
+  const chat = root.stores.chat.getState;
+  const buffer = () => chat().buffers.s1!;
+  const sessionId = "s1";
+  const send = (text: string, requestId: string) => {
+    root.stores.drafts.getState().beginSend(
+      {
+        requestId,
+        sessionId,
+        text,
+        draftId: "draft-" + requestId,
+        attachments: [],
+        message: { type: "chat_message", text, sessionId, requestId },
+      },
+      text,
+    );
+    chat().addUserMessage(sessionId, text, "typed", undefined, { requestId });
+    chat().startAssistantMessage(sessionId, undefined, requestId);
+  };
+  const turnId = failed ? "two" : "one";
+  const prompt = failed && !equal ? "And the tide?" : "Set sail";
+  if (failed) {
+    send("Set sail", "one");
+    const scope = { sessionId, turnId: "one", requestId: "one" };
+    socket.deliver({ type: "session_info", isNew: false, ...scope });
+    socket.deliver({ type: "error", code: "BACKEND_ERROR", message: "No crew", ...scope });
+    socket.deliver({ type: "status", status: "idle", sessionId, turnId: "one" });
+    expect(buffer().messages.at(-1)?.failure?.message).toBe("No crew");
+  }
+  send(prompt, turnId);
+  const replay = (rows: SessionHistoryMessage[], request: object, check: () => void) => {
+    const next = reconnect(root, hello({ capabilities: { askReceipts: true } }));
+    next.deliver({ type: "session_info", isNew: false, sessionId });
+    for (const data of replyTo(next.resumes().at(-1)!, rows)) next.raw(data);
+    next.deliver(request);
+    check();
+    next.deliver(request);
+    check();
+    next.deliver({ type: "status", status: "thinking", sessionId, turnId });
+    check();
+    return next;
+  };
+  return { root, buffer, prior, prompt, turnId, sessionId, replay };
+}
+
+const selections: Record<Kind, AnswerPayload> = {
+  ask_user: { kind: "ask_user", answers: { "Which harbour first?": "Pylos" } },
+  ask_user_list: { kind: "ask_user_list", answers: { oars: "Aboard", wine: "Missing" } },
+  ask_user_rank: { kind: "ask_user_rank", order: ["scheria", "aeolia"], unchanged: false },
+  ask_user_form: {
+    kind: "ask_user_form",
+    answers: { course: { value: "Coast" } },
+    visibleNodes: ["course"],
+  },
+};
+
+for (const kind of KINDS) {
+  for (const named of [false, true]) {
+    test(`#6832 ${kind} stays on its ${named ? "named" : "unnamed"} stream and closes with it`, async () => {
+      const { root, socket } = await reading();
+      const sessionId = "s1";
+      const turnId = "crossing";
+      const chat = root.stores.chat.getState;
+      const buffer = () => chat().buffers.s1!;
+      chat().startAssistantMessage(sessionId, named ? turnId : undefined);
+      chat().appendText(sessionId, "Before we sail");
+      const stream = buffer().messages.at(-1)!;
+      const request = requestFrame(kind, "sail", turnId);
+      socket.deliver(request);
+      expect(buffer().messages.at(-1)?.id).toBe(stream.id);
+      expect(buffer().messages.at(-1)?.askUserExchanges).toEqual([buffer().askUser!]);
+      socket.deliver({ type: "status", status: "idle", sessionId, turnId });
+      socket.deliver(request);
+      expect(buffer().messages.flatMap((m) => m.askUserExchanges ?? [])).toMatchObject([
+        { requestId: "sail", turnId, cancelled: true, terminal: true },
+      ]);
+    });
+  }
+
+  test(`#6832 a dismissed ${kind} stays closed when its saved tool is replayed`, async () => {
+    const { root, buffer, prior, prompt, turnId, sessionId, replay } = await beforeReceipt();
+    const requestId = "sail";
+    const request = requestFrame(kind, requestId, turnId);
+    const tool = { id: requestId, name: TOOL[kind], input: INPUT[kind] };
+    const saved = [
+      ...prior,
+      user(prompt),
+      { ...answer("Before we sail", turnId), toolCalls: [tool] },
+    ];
+    replay(saved, request, () => expect(buffer().askUser?.requestId).toBe(requestId));
+    root.stores.chat.getState().cancelAskUser(sessionId, requestId);
+    replay(saved, request, () => {
+      expect(
+        buffer().messages.flatMap((m) => m.askUserExchanges ?? []),
+        "STILL_DISMISSED",
+      ).toMatchObject([{ requestId, turnId, cancelled: true }]);
+      expect(buffer().askUser).toBeNull();
+    });
+  });
+
+  for (const scenario of ["R1", "R2", "R3", "R3 equal prompts"] as const) {
+    test(`#6832 ${scenario} keeps one ${kind} on its turn until the tool takes the draft`, async () => {
+      const { root, buffer, prior, prompt, turnId, sessionId, replay } = await beforeReceipt({
+        failed: scenario !== "R1",
+        equal: scenario === "R3 equal prompts",
+      });
+      const requestId = "sail";
+      const request = requestFrame(kind, requestId, turnId);
+      const saved = [...prior, user(prompt, turnId)];
+      const history = scenario.startsWith("R3") ? saved : prior;
+      const check = () => {
+        const owners = buffer().messages.flatMap((m) => (m.askUserExchanges ?? []).map(() => m));
+        expect(
+          owners.map((m) => m.turnId ?? m.streamTurnId),
+          "QUESTION_ROW",
+        ).toEqual([turnId]);
+        expect(owners[0]!.askUserExchanges![0]).toBe(buffer().askUser!);
+        if (history === saved) {
+          const at = buffer().messages.findLastIndex(
+            (m) => m.role === "user" && m.content === prompt,
+          );
+          expect(at).toBeGreaterThanOrEqual(0);
+          expect(buffer().messages.indexOf(owners[0]!)).toBeGreaterThan(at);
+        }
+      };
+      replay(history, request, check);
+      const live = buffer().askUser!;
+      expect(live).toMatchObject({ requestId, turnId });
+      replay(history, request, check);
+      expect(buffer().askUser).toBe(live);
+      // The next history can publish just the prompt, replacing the shell.
+      if (history === prior) {
+        replay(saved, request, check);
+        expect(buffer().askUser, "PROMPT_KEEPS_DRAFT").toBe(live);
+      }
+      const tool = { id: requestId, name: TOOL[kind], input: INPUT[kind] };
+      const next = replay(
+        [...saved, { ...answer("Before we sail", turnId), toolCalls: [tool] }],
+        request,
+        check,
+      );
+      const owner = buffer().messages.find((m) => m.toolCalls.some((t) => t.id === requestId));
+      expect(owner?.askUserExchanges?.[0], "KEEP_SELECTION").toBe(live);
+      expect(
+        await root.answers.submit({
+          requestId: live.requestId,
+          turnId: live.turnId,
+          sessionId,
+          payload: selections[kind],
+        }),
+      ).toBe("admitted");
+      next.deliver(request);
+      expect(buffer().askUser?.answeredAt).toBeNumber();
+      const replies = next.sent
+        .map((raw) => JSON.parse(raw))
+        .filter((f) => f.type.endsWith("_response"));
+      expect(replies).toHaveLength(1);
+      expect(replies[0]).toMatchObject({ type: kind + "_response", requestId, turnId, sessionId });
+    });
+  }
+}
+
+for (const named of [false, true]) {
+  test(`#6832 ${named ? "control" : "R4"} approval leaves the previous answer alone`, async () => {
+    const { root, buffer, prior, prompt, turnId, sessionId, replay } = await beforeReceipt({
+      named,
+    });
+    const tool = { id: "wax", name: "Write", input: { file_path: "wax.md" } };
+    const request = {
+      type: "tool_approval_request",
+      sessionId,
+      turnId,
+      toolUseId: tool.id,
+      toolName: tool.name,
+      input: tool.input,
+    };
+    const check = () => {
+      const owners = buffer().messages.flatMap((m) =>
+        m.toolCalls.filter((t) => t.id === tool.id).map(() => m),
+      );
+      expect(
+        owners.map((m) => m.turnId ?? m.streamTurnId),
+        "APPROVAL_ROW",
+      ).toEqual([turnId]);
+      expect(owners[0]!.toolCalls[0]!.status).toBe("pending_approval");
+    };
+    replay(prior, request, check);
+    replay(prior, request, check);
+    const next = replay(
+      [...prior, user(prompt, turnId), { ...answer("Before we sail", turnId), toolCalls: [tool] }],
+      request,
+      check,
+    );
+    const owner = buffer().messages.find((m) => m.content === "Before we sail")!;
+    expect(
+      replyToToolApproval(
+        root,
+        sessionId,
+        (f) => root.connection.send(f),
+        owner.toolCalls[0]!,
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      next.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "tool_approval"),
+    ).toEqual([{ type: "tool_approval", toolUseId: tool.id, turnId, channel: "card" }]);
+  });
+}
+
+test("#6832 an earlier saved tool id does not move new requests onto the finished turn", async () => {
+  const { root, socket } = await reading([
+    LOG[0]!,
+    {
+      ...LOG[1]!,
+      toolCalls: [
+        {
+          id: "sail",
+          name: TOOL.ask_user,
+          input: INPUT.ask_user,
+          output: JSON.stringify({ answers: { "Which harbour first?": "Pylos" } }),
+        },
+        { id: "wax", name: "Write", input: { file_path: "wax.md" }, output: "Written" },
+      ],
+    },
+  ]);
+  const messages = () => root.stores.chat.getState().buffers.s1!.messages;
+  const earlier = messages()[1]!;
+  socket.deliver(requestFrame("ask_user", "sail", "two"));
+  socket.deliver({
+    type: "tool_approval_request",
+    turnId: "two",
+    sessionId: "s1",
+    toolUseId: "wax",
+    toolName: "Write",
+    input: { file_path: "wax.md" },
+  });
+  expect(messages()[1], "EARLIER_TOOL_UNTOUCHED").toBe(earlier);
+  expect(messages().at(-1)).toMatchObject({
+    turnId: "two",
+    askUserExchanges: [{ requestId: "sail", turnId: "two" }],
+    toolCalls: [{ id: "wax", status: "pending_approval" }],
+  });
 });

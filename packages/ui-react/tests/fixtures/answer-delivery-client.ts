@@ -101,6 +101,13 @@ Object.assign(window, {
       const buffer = state.activeSessionId ? state.buffers[state.activeSessionId] : state.draft;
       return (buffer?.messages ?? []).flatMap((m) => m.askUserExchanges ?? []).map((e) => e.requestId);
     },
+    // Check the row independently of the turn echoed by the card itself.
+    activeCardRows: () => {
+      const { activeSessionId, buffers } = root.stores.chat.getState();
+      const rows = activeSessionId ? buffers[activeSessionId]?.messages : undefined;
+      return (rows ?? []).flatMap((m) =>
+        (m.askUserExchanges ?? []).map(() => m.turnId ?? m.streamTurnId ?? null));
+    },
     // The turn each of those cards answers to, null while the host has not raised it.
     activeCardTurns: () => {
       const state = root.stores.chat.getState();

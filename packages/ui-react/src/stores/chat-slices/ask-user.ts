@@ -3,6 +3,7 @@
  * answers, dismissal and reopening, and the delivery state of each answer.
  */
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
+import { requestReplyIndex } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { currentAsk, sameAskKind } from "../../lib/ask-exchanges.js";
@@ -13,14 +14,12 @@ export function isSettledExchange(exchange: AskUserExchange): boolean {
   return !!(exchange.answers || exchange.order || exchange.formAnswers || exchange.cancelled);
 }
 
-/**
- * Draw a question whose tool is on a history page not loaded yet, on the last
- * answer that is. The page can end on a prompt whose turn has saved no step,
- * or hold prompts alone: then a shell carries the card, as one does for a
- * restored approval. Loading the tool's page moves the card and drops the shell.
- */
-export function drawPagedAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
-  const at = rows.findLastIndex((m) => m.role === "assistant");
+/** Show a question whose tool has not arrived yet, including across page
+ * boundaries. A shell keeps it separate from an earlier turn's answer. */
+export function drawAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
+  const at = exchange.turnId
+    ? requestReplyIndex(rows, exchange.turnId)
+    : rows.findLastIndex((m) => m.role === "assistant");
   const row = rows[at];
   if (row) rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), exchange] };
   else drawAskShell(rows, exchange);
@@ -75,6 +74,10 @@ function addExchange(
       ) ?? -1;
     if (index === -1) continue;
     const existing = message.askUserExchanges![index]!;
+    // A previous use of the tool id in history is a different occurrence.
+    // A live card that already learned its turn still rejects contradictions.
+    const owner = message.turnId ?? message.streamTurnId;
+    if (!existing.turnId && owner && exchange.turnId && owner !== exchange.turnId) continue;
     if (isSettledExchange(existing)) return {};
     if (existing.turnId && exchange.turnId && existing.turnId !== exchange.turnId) return {};
     const merged: AskUserExchange =
@@ -88,17 +91,27 @@ function addExchange(
       !slot || slot.requestId === merged.requestId || isSettledExchange(slot) ? merged : slot;
     return { messages: msgs, askUser };
   }
+  // Publishing just the prompt can replace the temporary answer at the
+  // same index. Only the matching re-announcement can recover its draft.
+  if (chat.replay && exchange.turnId) {
+    for (const row of chat.replay.base.messages) {
+      const prior = row.askUserExchanges?.find(
+        (e) =>
+          e.requestId === exchange.requestId &&
+          e.turnId === exchange.turnId &&
+          sameAskKind(e, exchange),
+      );
+      if (!prior) continue;
+      if (isSettledExchange(prior)) return {};
+      if (!prior.deferred) exchange = prior;
+      break;
+    }
+  }
   // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
   const msgs = chat.messages.map((m) => endAwaiting(m, exchange.turnId));
-  const lastIdx = msgs.length - 1;
-  const last = msgs[lastIdx];
-  if (last?.role === "assistant") {
-    msgs[lastIdx] = {
-      ...last,
-      askUserExchanges: [...(last.askUserExchanges ?? []), exchange],
-    };
-  } else if (chat.historyPage) drawPagedAsk(msgs, exchange);
-  else if (chat.historyConfirmed && last?.role === "user") drawAskShell(msgs, exchange);
+  if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
+    drawAsk(msgs, exchange);
+  else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
   return { messages: msgs, askUser: exchange };
 }
 
