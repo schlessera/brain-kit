@@ -149,8 +149,8 @@ for (const configured of [true, false]) {
       let labels: Mark | undefined;
       let drawing: Mark | undefined;
       let applying = false;
-      // The scene effect reads the previous graph before gathering survivor
-      // seeds. React can run that effect in a task separate from its commit.
+      // The scene reads the previous graph before gathering survivor
+      // seeds. The whole task after the preparation yield is in scope.
       // Use the original method for the test's own reads below.
       const getGraph = Sigma.prototype.getGraph;
       const reads = vi.spyOn(Sigma.prototype, "getGraph").mockImplementation(function (
@@ -351,6 +351,8 @@ for (const configured of [true, false]) {
           if (kind === "measured") expect(marks[index]!.elapsed, name).toBeDefined();
           next = index + 1;
         };
+        const start = marks.findIndex((m) => m.phase === "prepare scene");
+        expect(marks[start - 1]?.phase).toBe("continuation");
         requireStep("prepare scene", "measured");
         requireStep("build matrices", "instant");
         if (configured) {
@@ -388,10 +390,10 @@ for (const configured of [true, false]) {
         if (configured) {
           expect(reply).toBeInstanceOf(Float32Array);
           expect(reply).toHaveLength(500 * 10);
-          expect(beforeAssign).toHaveLength(1);
+          expect(beforeAssign).toHaveLength(2);
           expect(beforeAssign.at(-1)).toBeLessThan(post.mock.invocationCallOrder[0]!);
         } else {
-          expect(beforeAssign.length).toBeGreaterThanOrEqual(16);
+          expect(beforeAssign.length).toBeGreaterThanOrEqual(17);
         }
         expect(yields.filter((order) => order > assigned).length).toBeGreaterThanOrEqual(3);
 
@@ -426,6 +428,28 @@ for (const configured of [true, false]) {
     },
   );
 }
+
+test("force preparation yields before reading survivors and cancels at that boundary", async (ctx) => {
+  const { scene, show } = await mountGraph(ctx);
+  const resume = window.scheduler.yield.bind(window.scheduler);
+  const gate = Promise.withResolvers<void>();
+  const pause = vi.spyOn(window.scheduler, "yield").mockImplementationOnce(() => gate.promise);
+  const reads = vi.spyOn(scene, "getGraph");
+  ctx.onTestFinished(() => {
+    gate.resolve();
+    reads.mockRestore();
+    pause.mockRestore();
+  });
+  show(true);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect.soft(reads).not.toHaveBeenCalled();
+  show(false);
+  reads.mockClear();
+  gate.resolve();
+  await resume();
+  expect(reads).not.toHaveBeenCalled();
+  expect(pause).toHaveBeenCalledTimes(1);
+});
 
 test("a superseded force scene cannot publish after its last yield", async (ctx) => {
   const { scene, show } = await mountGraph(ctx);

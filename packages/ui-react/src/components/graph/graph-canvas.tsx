@@ -451,7 +451,8 @@ export default function GraphCanvas({
   const radialRoot = useRef<string | null>(null);
   const ringCanvasRef = useRef<HTMLCanvasElement>(null);
   const sigmaRef = useRef<Sigma | null>(null);
-  const [ready, setReady] = useState(layout !== "force" || data.nodes.length <= 2);
+  const needsForceLayout = layout === "force" && data.nodes.length > 2;
+  const [ready, setReady] = useState(!needsForceLayout);
   const [mount, setMount] = useState(ready);
   const theme = useGraphTheme();
   const { graphLayoutWorkerUrl = "" } = useBrainConfig();
@@ -701,13 +702,42 @@ export default function GraphCanvas({
       return;
     }
     lastBuiltStyleRef.current = null;
+    if (!needsForceLayout) return prepareScene(renderer).buildImmediately();
+
+    // React may run this effect in the same task as the page update. Leave
+    // that task before reading survivor positions or preparing nodes and edges.
+    pendingForce.current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void yieldTask()
+      .then(() => {
+        if (!signal.aborted) return prepareScene(renderer).buildForceScene(signal);
+      })
+      .catch((error) => {
+        if (signal.aborted) return;
+        pendingForce.current = false;
+        // Report asynchronous failures through the canvas error boundary,
+        // just as for renderer setup and the synchronous layouts.
+        setForceRevision(() => {
+          throw error;
+        });
+      });
+    return () => {
+      controller.abort();
+      pendingForce.current = false;
+    };
+    // Styling props (nodeColor/edgeColor/sizeBy) are deliberately NOT deps:
+    // the restyle effect below reapplies them in place, so a display-only
+    // change never re-runs layout or resets the camera. The transition belongs
+    // to this data update; clearing a notice/loading state does not rebuild it.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- restyle effect applies display-only props in place without re-running layout or resetting the camera.
+  }, [ready, data, layout, sceneKey, graphLayoutWorkerUrl]);
+
+  function prepareScene(renderer: Sigma) {
     const current = renderer.getGraph();
     // Inserting every force-layout node and edge into the live graph would
     // schedule a Sigma refresh per item. Publish the detached scene once.
-    const graph =
-      layout === "force" && data.nodes.length > 2
-        ? new Graph({ type: "directed", multi: false })
-        : current;
+    const graph = needsForceLayout ? new Graph({ type: "directed", multi: false }) : current;
     const identity = JSON.stringify([sceneKey ?? null, discoveryRootIdentity(data.nodes)]);
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const animate =
@@ -725,7 +755,6 @@ export default function GraphCanvas({
     );
     // Keep the published graph intact until its replacement is complete.
     // A superseding update must seed from the same visible survivors.
-    pendingForce.current = graph !== current;
     if (graph === current) current.clear();
 
     const radial = layout === "radial" ? radialLayout(data.nodes, 1, data.edges) : null;
@@ -814,36 +843,23 @@ export default function GraphCanvas({
     }
 
     let frame: number | undefined;
-    if (layout === "force" && nodeCount > 2) {
-      const controller = new AbortController();
-      void buildForceScene(controller.signal).catch((error) => {
-        if (controller.signal.aborted) return;
-        pendingForce.current = false;
-        // Report asynchronous failures through the canvas error boundary,
-        // just as for renderer setup and the synchronous layouts.
-        setForceRevision(() => {
-          throw error;
-        });
-      });
+    return { buildImmediately, buildForceScene };
+
+    function buildImmediately() {
+      buildGraph(
+        layout === "radial"
+          ? preparedNodes
+          : separateNodes(preparedNodes, containerWidth, containerHeight, 0.5, preparedEdges),
+      );
+      publish();
       return () => {
-        controller.abort();
-        pendingForce.current = false;
+        if (frame !== undefined) cancelAnimationFrame(frame);
       };
     }
 
-    buildGraph(
-      layout === "radial"
-        ? preparedNodes
-        : separateNodes(preparedNodes, containerWidth, containerHeight, 0.5, preparedEdges),
-    );
-    publish();
-    return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-
     async function buildForceScene(signal: AbortSignal) {
-      // Keep matrix construction out of the React commit. All subsequent
-      // work is detached until the last cancellation check before setGraph.
+      // Give matrix construction its own task after scene preparation.
+      // Keep all work detached until the last cancellation check before setGraph.
       await yieldTask();
       if (signal.aborted) return;
       const layoutGraph = new Graph({ type: "directed", multi: false });
@@ -921,7 +937,6 @@ export default function GraphCanvas({
     }
 
     function publish() {
-      if (!renderer) return;
       pendingForce.current = false;
       appliedSizes.current = sizes;
       lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
@@ -965,12 +980,7 @@ export default function GraphCanvas({
         frame = requestAnimationFrame(tick);
       }
     }
-    // Styling props (nodeColor/edgeColor/sizeBy) are deliberately NOT deps:
-    // the restyle effect below reapplies them in place, so a display-only
-    // change never re-runs layout or resets the camera. The transition belongs
-    // to this data update; clearing a notice/loading state does not rebuild it.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- restyle effect applies display-only props in place without re-running layout or resetting the camera.
-  }, [ready, data, layout, sceneKey, graphLayoutWorkerUrl]);
+  }
 
   // Restyle in place when a display-only prop changes (color-by, size-by).
   // Runs after every rebuild too, which is idempotent and keeps one source of
@@ -992,9 +1002,9 @@ export default function GraphCanvas({
       return;
     }
     lastBuiltStyleRef.current = null;
-    const graph = renderer.getGraph();
     // A detached force scene applies the latest styles after publication.
     if (pendingForce.current) return;
+    const graph = renderer.getGraph();
     const sizesChanged = appliedSizes.current !== sizes;
     const { width, height } = renderer.getDimensions();
     for (const node of data.nodes) {
