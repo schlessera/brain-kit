@@ -23,6 +23,7 @@ import {
   type SpecPair,
 } from "../browser-determinism-plan";
 import {
+  CONFIG,
   CONFIG_ROOT,
   REPORT_KIND,
   judge,
@@ -748,6 +749,7 @@ describe("further passes in one Vitest process", () => {
       kind: RESULT_KIND,
       version: 1,
       root: "packages/ui-kit",
+      config: "packages/ui-react/vitest.browser.config.ts",
       result: "tmp/browser-determinism/passes.json",
       pairs: [harbour],
       repetitions: 2,
@@ -757,6 +759,7 @@ describe("further passes in one Vitest process", () => {
     };
     expect(readPassPlan(plan)).toEqual({
       root: "packages/ui-kit",
+      config: "packages/ui-react/vitest.browser.config.ts",
       result: "tmp/browser-determinism/passes.json",
       pairs: [harbour],
       repetitions: 2,
@@ -778,6 +781,7 @@ describe("further passes in one Vitest process", () => {
         "at least one project/file pair",
       ],
       ["ESCAPING_ROOT", { root: "../elsewhere" }, "repository paths"],
+      ["ESCAPING_CONFIG", { config: "../elsewhere.ts" }, "Vitest config"],
       ["RESULT_OUTSIDE_TMP", { result: "packages/passes.json" }, "repository paths"],
       ["BAD_FACTOR", { deadlineFactor: 0 }, "whole number from 1 to 100"],
       ["MISSING_FACTOR", { deadlineFactor: undefined }, "whole number from 1 to 100"],
@@ -919,6 +923,7 @@ describe("the command", () => {
       kind: RESULT_KIND,
       version: 1,
       root: "tests/fixtures/browser-determinism",
+      config: null,
       result: "tmp/browser-determinism/passes.json",
       pairs: selection,
       repetitions: 5,
@@ -950,6 +955,7 @@ describe("the command", () => {
     ).toContain("no reviewed weight: costed at the 10s default");
     expect(passPlan(report), "THE_GATES_OWN_CONFIGURATION_BY_DEFAULT").toMatchObject({
       root: CONFIG_ROOT,
+      config: CONFIG,
       deadlineFactor: 3,
       burners: null,
       cpuList: null,

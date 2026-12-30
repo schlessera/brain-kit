@@ -307,8 +307,9 @@ test("one runaway entry is refused as unbounded however small the total (#6464)"
 test("a failed listing waits for its endurance sibling before it rejects (#6414)", async () => {
   const root = mkdtempSync(join(tmpdir(), "inventory-process-"));
   mkdirSync(join(root, "packages/ui-kit"), { recursive: true });
+  mkdirSync(join(root, "packages/ui-react"), { recursive: true });
   mkdirSync(join(root, "scripts"));
-  writeFileSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"), "export default {};\n");
+  writeFileSync(join(root, "packages/ui-react/vitest.endurance.config.ts"), "export default {};\n");
   writeFileSync(join(root, "scripts/visual.mjs"), 'const projects = ["visual"];\n');
   const original = Bun.spawn;
   const children: ReturnType<typeof Bun.spawn>[] = [];
@@ -318,7 +319,7 @@ test("a failed listing waits for its endurance sibling before it rejects (#6414)
     options: Parameters<typeof Bun.spawn>[1],
   ) => {
     const output = argv.find((arg) => arg.startsWith("--json="))!.slice(7);
-    const script = argv.includes("--config=vitest.endurance.config.ts")
+    const script = argv.includes("--config=../ui-react/vitest.endurance.config.ts")
       ? 'setTimeout(() => { require("node:fs").writeFileSync(process.argv[1], "[]"); }, 800);'
       : "process.exitCode = 1;";
     const child = original(["node", "-e", script, output], options);

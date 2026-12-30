@@ -45,6 +45,7 @@ async function repeatInContainer(
       kind: RESULT_KIND,
       version: 1,
       root: configRoot,
+      config: null,
       result: `${run}/passes.json`,
       pairs,
       repetitions,

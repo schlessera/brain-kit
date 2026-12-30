@@ -1029,6 +1029,8 @@ describe("one view of the tree per plan (#4669)", () => {
     f.write("scripts/captures/run.ts", "export const run = 1;\n");
     f.write("docs/process/feature-captures.md", "# Captures\n");
     for (const cfg of [
+      "packages/ui-react/vitest.browser.config.ts",
+      "packages/ui-react/vitest.config.ts",
       "packages/ui-kit/vitest.config.ts",
       "packages/ui-kit/vite.config.ts",
       "packages/ui-kit/.storybook/main.ts",
@@ -1129,6 +1131,8 @@ describe("one view of the tree per plan (#4669)", () => {
     f.write("scripts/captures/run.ts", "export {};\n");
     f.write("docs/process/feature-captures.md", "# Captures\n");
     for (const cfg of [
+      "packages/ui-react/vitest.browser.config.ts",
+      "packages/ui-react/vitest.config.ts",
       "packages/ui-kit/vitest.config.ts",
       "packages/ui-kit/vite.config.ts",
       "packages/ui-kit/.storybook/main.ts",

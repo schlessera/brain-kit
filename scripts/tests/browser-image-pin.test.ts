@@ -16,6 +16,17 @@ test("actual shared runner resolves the immutable execution image and installed 
   expect(await resolveBrowserPin(root)).toEqual({ image, playwright: "1.63.0" });
   expect(parseBrowserPin(runner, producer)).toEqual({ image, playwright: "1.63.0" });
 });
+test("both packages that own browser projects declare the pinned Playwright and one Vitest", async () => {
+  const { playwright } = await resolveBrowserPin(root);
+  const [kit, react] = ["ui-kit", "ui-react"].map(
+    (name) =>
+      JSON.parse(readFileSync(join(root, "packages", name, "package.json"), "utf8"))
+        .devDependencies as Record<string, string>,
+  );
+  expect(react.playwright).toBe(playwright);
+  for (const name of ["playwright", "vitest", "@vitest/browser", "@vitest/browser-playwright"])
+    expect(react[name], name).toBe(kit[name]);
+});
 test("historical literal source remains explicit and comment/string pin lookalikes never execute", () => {
   const tag = "mcr.microsoft.com/playwright:v1.63.0-noble";
   expect(

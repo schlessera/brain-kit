@@ -416,7 +416,10 @@ describe("vitest browser project isolation configuration (#5169)", () => {
     const seen: string[] = [];
     try {
       // Endurance declares its own project in its own config (#6414); both count.
-      for (const configFile of ["vitest.config.ts", "vitest.endurance.config.ts"]) {
+      for (const configFile of [
+        "../ui-react/vitest.browser.config.ts",
+        "../ui-react/vitest.endurance.config.ts",
+      ]) {
         const vitest = await createVitest("test", {
           config: path.join(uiKitRoot, configFile),
           root: uiKitRoot,

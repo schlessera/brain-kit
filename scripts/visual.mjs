@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Runs `packages/ui-kit`'s browser test projects inside the pinned Playwright
- * image — both story themes, curated visual/subject baselines, and the isolated
+ * Runs the browser test projects of `packages/ui-kit` and `packages/ui-react`
+ * inside the pinned Playwright image — both story themes, curated visual/subject baselines, and the isolated
  * ranking-footer and module-settings comparisons.
  *
  * ## Why the container, and why it is not optional
@@ -60,10 +60,12 @@ import {
   selectDiagramExportProjects,
   prepareDiagramNativeArtifacts,
   diagramProducerImageIdentity,
+  BROWSER_CONFIG,
+  ENDURANCE_CONFIG,
 } from "./diagram-export-producer.mjs";
 
-/** The pin. Must equal the `playwright` devDependency in `packages/ui-kit`, the
- * pinned offline browser image used by local proof, and D10. */
+/** The pin. Must equal the `playwright` devDependency in `packages/ui-kit` and
+ * `packages/ui-react`, the  * pinned offline browser image used by local proof, and D10. */
 const IMAGE = diagramProducerImageIdentity;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -146,8 +148,8 @@ const projects = projectArgs.length
       "diagrams-chromium",
       "diagrams-webkit",
     ];
-// Endurance has its own config (vitest.endurance.config.ts); the main config no
-// longer declares it, so a run mixing it with other projects would skip it
+// Endurance has its own config (packages/ui-react/vitest.endurance.config.ts);
+// the combined config does not declare it, so a run mixing it with other projects would skip it
 // silently and still pass.
 if (projects.includes("ui-react-endurance") && projects.length > 1) {
   console.error("--project=ui-react-endurance runs alone; run other projects separately");
@@ -189,7 +191,7 @@ if (inside) {
   const enduranceOnly = projects.length === 1 && projects[0] === "ui-react-endurance";
   const args = [
     "run",
-    ...(enduranceOnly ? ["--config=vitest.endurance.config.ts"] : []),
+    `--config=${enduranceOnly ? ENDURANCE_CONFIG : BROWSER_CONFIG}`,
     ...projects.map((project) => `--project=${project}`),
     schedulingArg,
   ];

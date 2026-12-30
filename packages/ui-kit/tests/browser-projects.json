@@ -1,41 +1,6 @@
 {
   "version": 1,
   "projects": {
-    "diagrams-chromium": {
-      "include": ["../ui-react/tests/browser/diagrams-*.layout.tsx"]
-    },
-    "diagrams-webkit": {
-      "include": ["../ui-react/tests/browser/diagrams-*.layout.tsx"]
-    },
-    "ui-react-layout-a": {
-      "include": [
-        "../ui-react/tests/browser/**/[a-g]*.layout.tsx",
-        "../ui-react/tests/browser/**/[a-g]*.offline.tsx",
-        "../ui-react/tests/browser/dictation-notice.pointer.tsx",
-        "../ui-react/tests/browser/close-requests.pointer.tsx"
-      ],
-      "exclude": ["../ui-react/tests/browser/diagrams-*.layout.tsx"]
-    },
-    "ui-react-layout-b": {
-      "include": [
-        "../ui-react/tests/browser/**/*.layout.tsx",
-        "../ui-react/tests/browser/**/*.offline.tsx",
-        "../ui-react/tests/browser/dictation-notice.pointer.tsx",
-        "../ui-react/tests/browser/close-requests.pointer.tsx",
-        "../ui-react/tests/browser/session-profile.pointer.tsx",
-        "../ui-react/tests/browser/turn-budget.pointer.tsx"
-      ],
-      "exclude": [
-        "../ui-react/tests/browser/diagrams-*.layout.tsx",
-        "../ui-react/tests/browser/**/[a-g]*.layout.tsx",
-        "../ui-react/tests/browser/**/[a-g]*.offline.tsx",
-        "../ui-react/tests/browser/dictation-notice.pointer.tsx",
-        "../ui-react/tests/browser/close-requests.pointer.tsx"
-      ]
-    },
-    "ui-react-endurance": {
-      "include": ["../ui-react/tests/browser/**/*.endurance.tsx"]
-    },
     "storybook": {
       "include": ["stories/**/*.stories.ts", "stories/**/*.stories.tsx"]
     },

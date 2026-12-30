@@ -11,7 +11,7 @@ test("the actual browser config gives the complete dictation file exactly one is
       process.execPath,
       "-e",
       `
-    import config from "./packages/ui-kit/vitest.config.ts";
+    import config from "./packages/ui-react/vitest.browser.config.ts";
     const projects = config.test.projects;
     const visual = projects.find(project => project.test.name === "visual");
     console.log(JSON.stringify(projects.map(project => ({
@@ -87,6 +87,7 @@ test("the default browser wrapper includes isolated dictation in each sharded in
     const argv = await wrapper(`--shard=${shard}`, "--update");
     expect(argv, "the default matrix cannot silently omit the dictation states").toEqual([
       "run",
+      "--config=../ui-react/vitest.browser.config.ts",
       "--project=storybook",
       "--project=storybook-light",
       "--project=visual",
@@ -110,6 +111,7 @@ test("the default browser wrapper includes isolated dictation in each sharded in
 test("a scoped dictation wrapper invocation retains its project and shard", async () => {
   expect(await wrapper("--project=dictation", "--shard=2/2")).toEqual([
     "run",
+    "--config=../ui-react/vitest.browser.config.ts",
     "--project=dictation",
     "--browser.fileParallelism=false",
     "--shard=2/2",

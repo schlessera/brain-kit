@@ -109,6 +109,17 @@ async function invoke(
   }
   if (options.projectManifest && options.projectManifest !== "missing") {
     const manifestPath = resolve(root, "packages/ui-kit/tests/browser-projects.json");
+    await mkdir(resolve(root, "packages/ui-react/tests"), { recursive: true });
+    await writeFile(
+      resolve(root, "packages/ui-react/tests/browser-projects.json"),
+      JSON.stringify({
+        version: 1,
+        projects: {
+          "diagrams-chromium": { include: ["tests/browser/diagrams-*.layout.tsx"] },
+          "diagrams-webkit": { include: ["tests/browser/diagrams-*.layout.tsx"] },
+        },
+      }),
+    );
     if (options.projectManifest === "malformed") {
       await writeFile(manifestPath, "{bad");
     } else if (options.projectManifest === "empty-project") {
@@ -118,8 +129,6 @@ async function invoke(
           version: 1,
           projects: {
             visual: { include: ["tests/visual/does-not-exist.visual.tsx"] },
-            "diagrams-chromium": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
-            "diagrams-webkit": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
           },
         }),
       );
@@ -363,6 +372,7 @@ test("inside default serializes browser files in every configured project", asyn
   expect(result.calls[0]!.command).toBe("vitest");
   expect(result.calls[0]!.args).toEqual([
     "run",
+    "--config=../ui-react/vitest.browser.config.ts",
     ...projects.map((project) => `--project=${project}`),
     "--browser.fileParallelism=false",
   ]);
@@ -455,7 +465,7 @@ test("BRAIN_ENDURANCE_FULL reaches the endurance config through every link to th
   );
   expect(source).toContain('const ENDURANCE_FULL = inject("enduranceFull") === true;');
   const config = await readFile(
-    resolve(import.meta.dir, "../../packages/ui-kit/vitest.endurance.config.ts"),
+    resolve(import.meta.dir, "../../packages/ui-react/vitest.endurance.config.ts"),
     "utf8",
   );
   expect(config).toContain('enduranceFull: process.env.BRAIN_ENDURANCE_FULL === "1",');
@@ -479,7 +489,7 @@ test("hosted proof adds project-aware case receipts while retaining human output
   expect(result.code, result.stderr).toBe(7);
   expect(result.calls[0]!.args).toEqual([
     "run",
-    "--config=vitest.endurance.config.ts",
+    "--config=../ui-react/vitest.endurance.config.ts",
     "--project=ui-react-endurance",
     "--browser.fileParallelism=false",
     "--reporter=default",
@@ -495,6 +505,7 @@ test("local container path reaches the same default and preserves project, shard
   expect(result.calls[1]!.args).toContain("--inside");
   expect(result.calls[2]!.args).toEqual([
     "run",
+    "--config=../ui-react/vitest.browser.config.ts",
     "--project=visual",
     "--browser.fileParallelism=false",
     "--update",
@@ -513,6 +524,7 @@ for (const inside of [true, false]) {
     expect(call.command).toBe("vitest");
     expect(call.args).toEqual([
       "run",
+      "--config=../ui-react/vitest.browser.config.ts",
       ...projects.map((project) => `--project=${project}`),
       "--browser.fileParallelism=true",
       "--shard=2/2",
@@ -558,6 +570,7 @@ for (const inside of [true, false]) {
     expect(result.code, result.stderr).toBe(7);
     expect(result.calls.at(-1)!.args).toEqual([
       "run",
+      "--config=../ui-react/vitest.browser.config.ts",
       "--project=storybook",
       "--project=storybook-light",
       "--browser.fileParallelism=false",
@@ -672,8 +685,6 @@ test("shard co-location and repeat-plan/filter selection skip the producer when 
   ];
   const projectManifest = {
     visual: { include: ["tests/visual/a.visual.tsx"] },
-    "diagrams-chromium": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
-    "diagrams-webkit": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
   };
   // Co-location places heavy visual spec on shard 1/3, BOTH diagram-export specs
   // together on shard 2/3, and the non-export diagram spec on shard 3/3.

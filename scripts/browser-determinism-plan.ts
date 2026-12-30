@@ -38,8 +38,8 @@ const comparePairs = (a: SpecPair, b: SpecPair) =>
   pairKey(a) < pairKey(b) ? -1 : pairKey(a) > pairKey(b) ? 1 : 0;
 
 /**
- * The specs the Vitest projects in `packages/ui-kit/vitest.config.ts` include,
- * without the one endurance spec: real-time media proof has its own job. A
+ * The specs the Vitest projects in `packages/ui-react/vitest.browser.config.ts`
+ * include, without the one endurance spec: real-time media proof has its own job. A
  * helper beside a spec matches none of these and selects nothing.
  */
 const SPEC_PATTERNS: readonly RegExp[] = [
@@ -64,7 +64,7 @@ export function expandSpecs(files: readonly string[], listing: readonly SpecPair
     const listed = listing.filter((spec) => spec.file === file);
     if (!listed.length)
       throw new Error(
-        `${file} is a changed spec that no Vitest project lists, so nothing runs it: add it to a project's include in packages/ui-kit/vitest.config.ts`,
+        `${file} is a changed spec that no Vitest project lists, so nothing runs it: add it to a project's include in its package's tests/browser-projects.json`,
       );
     pairs.push(...listed.map((spec) => ({ project: spec.project, file: spec.file })));
   }

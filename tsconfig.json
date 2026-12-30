@@ -30,6 +30,7 @@
     "packages/core/fixtures/corpus/*.ts",
     "packages/ui-kit/.storybook/*.ts",
     "packages/ui-kit/*.config.ts",
+    "packages/ui-react/*.config.ts",
     "packages/ui-kit/vitest.shims.d.ts",
     "scripts/**/*.ts",
     "scripts/**/*.tsx",

@@ -7,6 +7,7 @@ import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 import { git } from "./lib/git";
 import { parse } from "./lib/source";
+import { BROWSER_CONFIG, ENDURANCE_CONFIG } from "./diagram-export-producer.mjs";
 import { LAYOUT_PROJECTS } from "./proof-shards";
 
 export interface Spec {
@@ -139,7 +140,7 @@ function inventoryPublication(output: string) {
 async function listVitestConfig(
   root: string,
   deadlineMs: number,
-  configFile?: string,
+  configFile: string,
   suffix = "",
 ): Promise<unknown[]> {
   const output = join(root, "tmp", `proof-browser-inventory-${process.pid}${suffix}.json`);
@@ -153,7 +154,7 @@ async function listVitestConfig(
       "../../node_modules/vitest/vitest.mjs",
       "list",
       "--filesOnly",
-      ...(configFile ? [`--config=${configFile}`] : []),
+      `--config=${configFile}`,
       `--json=${output}`,
     ],
     {
@@ -263,13 +264,13 @@ async function listVitestConfig(
 }
 
 export async function browserInventory(root: string, deadlineMs = 30000): Promise<Spec[]> {
-  const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"));
+  const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit", ENDURANCE_CONFIG));
   // Each listing is bounded and removes its own files. Wait for both, so a
   // failure never returns while a detached sibling is still running.
   const settled = await Promise.allSettled([
-    listVitestConfig(root, deadlineMs),
+    listVitestConfig(root, deadlineMs, BROWSER_CONFIG),
     ...(hasEnduranceConfig
-      ? [listVitestConfig(root, deadlineMs, "vitest.endurance.config.ts", "-endurance")]
+      ? [listVitestConfig(root, deadlineMs, ENDURANCE_CONFIG, "-endurance")]
       : []),
   ]);
   const failed = settled.find((result) => result.status === "rejected");

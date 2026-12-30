@@ -14,8 +14,8 @@ test("every Chromium browser instance draws text without LCD antialiasing", () =
       process.execPath,
       "-e",
       `
-    import config from "./packages/ui-kit/vitest.config.ts";
-    import enduranceConfig from "./packages/ui-kit/vitest.endurance.config.ts";
+    import config from "./packages/ui-react/vitest.browser.config.ts";
+    import enduranceConfig from "./packages/ui-react/vitest.endurance.config.ts";
     const projects = [...config.test.projects, ...enduranceConfig.test.projects];
     console.log(JSON.stringify(projects.flatMap(project => (project.test.browser?.instances ?? []).map(instance => ({
       project: project.test.name,

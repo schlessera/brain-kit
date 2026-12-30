@@ -17,7 +17,7 @@
  *   same context: the next launch, with whatever storage committed.
  *
  * Chromium only (CDP), as are the projects this is registered on
- * (`ui-react-layout-a` and `-b` in `packages/ui-kit/vitest.config.ts`). The browser-side
+ * (`ui-react-layout-a` and `-b` in `packages/ui-react/vitest.config.ts`). The browser-side
  * wrapper is `scene.ts`.
  */
 /// <reference types="@vitest/browser-playwright" />

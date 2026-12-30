@@ -195,7 +195,10 @@ function finalizeAuditRecords(
   const { tests, records, owners } = scanned;
   const runners = [
     ...browserEntrypoints,
-    "packages/ui-kit/vitest.config.ts",
+    "packages/ui-react/vitest.browser.config.ts",
+    "packages/ui-react/vitest.endurance.config.ts",
+    // The kit's Vitest config names this setup file as a string, so no import reaches it.
+    "packages/ui-kit/tests/visual/consumer-chunks-setup.ts",
     "scripts/prove-worker-identity.ts",
     "scripts/prove-native-host.ts",
     // Explicit manual/compile entrypoints, not automated unit coverage.

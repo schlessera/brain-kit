@@ -321,7 +321,7 @@ in `packages/ui-kit/vite.config.ts`.
 
 Keep this bounded native regression recipe when changing browser optimizer
 inputs. Use an isolated checkout with its own frozen dependencies, completed
-build and no generated `packages/ui-kit/node_modules/.vite/**` cache. Run from
+build and no generated `packages/ui-react/node_modules/.vite/**` cache. Run from
 the repository root, using the pinned offline runner and its locked fonts:
 
 The permanent shared-button owners are the three native rail projects. For
@@ -336,9 +336,9 @@ remainingButtonCases(() => "fine");
 Remove that temporary leaf after the diagnostic, including on failure. It is
 not part of ordinary layout discovery or the proof inventory.
 
-1. Save `packages/ui-kit/tests/browser-projects.json` outside the tree.
+1. Save `packages/ui-react/tests/browser-projects.json` outside the tree.
    Temporarily replace only the `ui-react-layout-b` project's `include` array
-   with `["../ui-react/tests/browser/graph-labels.layout.tsx"]` and its `exclude`
+   with `["tests/browser/graph-labels.layout.tsx"]` and its `exclude`
    array with `[]`. The seed and the target must share one project's optimizer
    cache, and `remaining-buttons-pdf-probe.layout` belongs to `ui-react-layout-b`.
 2. Seed the partial cache (all four cases must pass):

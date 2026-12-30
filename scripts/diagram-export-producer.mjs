@@ -25,6 +25,9 @@ import {
   diagramRuntimePackages,
 } from "./diagram-export-installation.mjs";
 export const DIAGRAM_EXPORT_SPEC = "packages/ui-react/tests/browser/diagrams-export.layout.tsx";
+/** The two browser configs, relative to `packages/ui-kit`, the directory every browser run starts in. */
+export const BROWSER_CONFIG = "../ui-react/vitest.browser.config.ts";
+export const ENDURANCE_CONFIG = "../ui-react/vitest.endurance.config.ts";
 export const diagramProducerImage = "mcr.microsoft.com/playwright:v1.63.0-noble";
 // Qualified Linux x64 manifest reference: Docker launches this exact content.
 export const diagramProducerImageIdentity =
@@ -152,7 +155,8 @@ function fillPrivateVolume(directory, volume, image, archive) {
 }
 
 /**
- * Statically expand browser project specs from `packages/ui-kit/tests/browser-projects.json`,
+ * Statically expand browser project specs from the `tests/browser-projects.json` of the two
+ * packages that own browser projects, each with globs relative to its package,
  * avoiding a multi-second `vitest list` cold boot on every browser shard.
  * Returns `null` on any missing/malformed manifest, unknown project, empty
  * project, or escaping path so callers fail closed.
@@ -161,30 +165,37 @@ function fillPrivateVolume(directory, volume, image, archive) {
  * @returns {{ project: string; file: string; key: string }[] | null}
  */
 export function discoverBrowserSpecsStatic(repo, projects) {
-  const manifestPath = resolve(repo, "packages/ui-kit/tests/browser-projects.json");
-  const kitRoot = resolve(repo, "packages/ui-kit");
-  /** @type {{ version?: unknown; projects?: Record<string, { include?: unknown; exclude?: unknown }> }} */
-  let manifest;
-  try {
-    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  } catch {
-    return null;
+  /** @type {Map<string, { root: string; include?: unknown; exclude?: unknown }>} */
+  const entries = new Map();
+  for (const owner of ["packages/ui-kit", "packages/ui-react"]) {
+    const root = resolve(repo, owner);
+    /** @type {{ version?: unknown; projects?: Record<string, { include?: unknown; exclude?: unknown }> }} */
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(resolve(root, "tests/browser-projects.json"), "utf8"));
+    } catch {
+      return null;
+    }
+    if (
+      !manifest ||
+      manifest.version !== 1 ||
+      !manifest.projects ||
+      typeof manifest.projects !== "object"
+    ) {
+      return null;
+    }
+    for (const [name, entry] of Object.entries(manifest.projects)) {
+      if (entries.has(name)) return null;
+      entries.set(name, { ...entry, root });
+    }
   }
-  if (
-    !manifest ||
-    manifest.version !== 1 ||
-    !manifest.projects ||
-    typeof manifest.projects !== "object"
-  ) {
-    return null;
-  }
-  /** @type {(patterns: readonly string[]) => Set<string>} */
-  const expandFiles = (patterns) => {
+  /** @type {(root: string, patterns: readonly string[]) => Set<string>} */
+  const expandFiles = (root, patterns) => {
     /** @type {Set<string>} */
     const out = new Set();
     for (const pattern of patterns) {
-      for (const match of globSync(pattern, { cwd: kitRoot })) {
-        const absolute = resolve(kitRoot, match);
+      for (const match of globSync(pattern, { cwd: root })) {
+        const absolute = resolve(root, match);
         if (!statSync(absolute).isFile()) continue;
         out.add(absolute);
       }
@@ -194,7 +205,7 @@ export function discoverBrowserSpecsStatic(repo, projects) {
   /** @type {{ project: string; file: string; key: string }[]} */
   const specs = [];
   for (const project of projects) {
-    const entry = manifest.projects[project];
+    const entry = entries.get(project);
     if (
       !entry ||
       !Array.isArray(entry.include) ||
@@ -210,8 +221,8 @@ export function discoverBrowserSpecsStatic(repo, projects) {
     ) {
       return null;
     }
-    const included = expandFiles(entry.include);
-    const excluded = entry.exclude?.length ? expandFiles(entry.exclude) : new Set();
+    const included = expandFiles(entry.root, entry.include);
+    const excluded = entry.exclude?.length ? expandFiles(entry.root, entry.exclude) : new Set();
     /** @type {string[]} */
     const files = [];
     for (const absolute of included) {
