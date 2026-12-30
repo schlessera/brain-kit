@@ -54,8 +54,8 @@ export const fakeMicrophoneArgs = (file: string) => [
 
 /**
  * One inline project rooted at its owning package. The root is explicit
- * because `scripts/vitest.browser.config.ts` runs both packages' projects in
- * one process. Settings are shared in memory instead of through
+ * because `packages/ui-react/vitest.browser.config.ts` runs both packages'
+ * projects in one process. Settings are shared in memory instead of through
  * `extends: true`, which caused Vitest 4 to re-bundle and re-execute the
  * config file once per inline project (#4159).
  */

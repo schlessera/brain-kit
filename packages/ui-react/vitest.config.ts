@@ -2,7 +2,7 @@
  * ui-react's browser projects: the consumer layout and offline suites and the
  * diagram suites in Chromium and WebKit. Endurance has its own config
  * (`vitest.endurance.config.ts`). `scripts/visual.mjs` runs these together with
- * ui-kit's projects through `scripts/vitest.browser.config.ts`.
+ * ui-kit's projects through `packages/ui-react/vitest.browser.config.ts`.
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
