@@ -28,6 +28,10 @@ manager and no model key. `--port` picks another port.
 - **Nothing in the repository runs until you add `--trust`.** Without it you can
   browse files and past sessions. Trust lasts for that run only, and applies to
   the sample too. The command ignores `BRAIN_UI_LOCAL_TRUST`.
+- **Making the sample ignores your Git settings.** It is committed as Odysseus,
+  unsigned and without hooks, and nothing in your settings or in another
+  repository changes. After that the sample is an ordinary repository: Git run
+  in it later, by you, the server or an agent, reads your settings as usual.
 - **Search and the graph** need the brain's own index and `brain` command. The
   trusted sample gets both. It is indexed once: a start that was interrupted
   while indexing leaves that to the next trusted start. In your own brain,

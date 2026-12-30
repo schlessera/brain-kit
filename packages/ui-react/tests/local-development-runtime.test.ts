@@ -323,6 +323,103 @@ describe("what it refuses to guess", () => {
   }, 300_000);
 });
 
+describe("the developer's own Git settings", () => {
+  test("sign, hook or redirect nothing the sample is made with, and are left as they were", async () => {
+    const root = mkdtempSync(join(scratch, "git-")),
+      home = join(root, "home"),
+      config = join(home, ".gitconfig"),
+      hooks = join(home, "hooks"),
+      ran = join(root, "ran"),
+      state = join(root, "state"),
+      sample = join(state, "sample-brain"),
+      own = join(root, "own");
+    const refuses = (path: string) =>
+      writeFileSync(path, `#!/bin/sh\necho "$0" >> '${ran}'\nexit 1\n`, { mode: 0o755 });
+    mkdirSync(join(home, ".config/git"), { recursive: true });
+    mkdirSync(join(home, "template/hooks"), { recursive: true });
+    mkdirSync(hooks);
+    for (const hook of ["pre-commit", "commit-msg", "post-commit", "reference-transaction"])
+      refuses(join(hooks, hook));
+    refuses(join(home, "template/hooks/pre-commit"));
+    refuses(join(home, "sign"));
+    writeFileSync(join(home, ".config/git/ignore"), "*.md\n");
+    writeFileSync(
+      config,
+      `[user]\n\tname = Telemachus\n\temail = telemachus@ithaca.invalid\n\tsigningKey = no-such-key\n` +
+        `[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = ${join(home, "sign")}\n` +
+        `[core]\n\thooksPath = ${hooks}\n[init]\n\ttemplateDir = ${join(home, "template")}\n`,
+    );
+    const settings = readFileSync(config, "utf8");
+    /** Git as the developer runs it, and Git with no settings but a repository's own. */
+    const theirs = { PATH: process.env.PATH!, HOME: home, GIT_CONFIG_GLOBAL: config };
+    const plain = {
+      PATH: process.env.PATH!,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    const git = (env: Record<string, string>, directory: string, ...args: string[]) => {
+      const { exitCode, stdout } = Bun.spawnSync(["git", "-C", directory, ...args], { env });
+      return { exitCode, text: stdout.toString().trim() };
+    };
+    mkdirSync(own);
+    git(plain, own, "init", "-q");
+    writeFileSync(join(own, "ledger.md"), "Penelope's ledger.\n");
+    git(plain, own, "add", ".");
+    // The fixture does stop a commit, once by its hook and once by its signature.
+    const attempt = ["-c", "core.hooksPath=/dev/null", "commit", "-qm", "Counted"];
+    expect(git(theirs, own, "commit", "-qm", "Counted").exitCode).not.toBe(0);
+    expect(git(theirs, own, ...attempt).exitCode).not.toBe(0);
+    expect(readFileSync(ran, "utf8").trim().split("\n")).toEqual([
+      join(hooks, "pre-commit"),
+      join(home, "sign"),
+    ]);
+    const identity = ["-c", "user.name=Penelope", "-c", "user.email=penelope@ithaca.invalid"];
+    expect(git(plain, own, ...identity, "commit", "-qm", "Counted").exitCode).toBe(0);
+    rmSync(ran);
+    const ownBefore = treeOf(own);
+
+    const visit = async (args: string[], env: Record<string, string> = {}) => {
+      const command = start(args, { ...theirs, ...env });
+      await command.url();
+      command.child.kill("SIGTERM");
+      expect(await command.exit(), command.output()).toBe(0);
+    };
+    const commits = () =>
+      git(plain, sample, "log", "--all", "--format=%H %an <%ae> %cn %G? %s").text.split("\n");
+    // As from a Git hook or `rebase --exec` in another repository, too.
+    await visit(["--sample", "--state", state], {
+      GIT_DIR: join(own, ".git"),
+      GIT_WORK_TREE: own,
+      GIT_INDEX_FILE: join(own, ".git/index"),
+      GIT_AUTHOR_NAME: "Telemachus",
+    });
+    expect(existsSync(ran), "SAMPLE_RUNS_NO_HOOK_OR_SIGNER").toBe(false);
+    expect(treeOf(own), "SAMPLE_TOUCHES_NO_OTHER_REPOSITORY").toEqual(ownBefore);
+    const made = commits();
+    expect(made).toEqual([
+      expect.stringMatching(
+        /^[0-9a-f]{40} Odysseus <odysseus@ithaca\.invalid> Odysseus N The voyage so far$/u,
+      ),
+    ]);
+    expect(
+      git(plain, sample, "ls-files", "*.md").text.split("\n").length,
+      "SAMPLE_COMMITS_WHAT_IT_WAS_MADE_OF",
+    ).toBeGreaterThan(20);
+    expect(git(plain, sample, "status", "--porcelain", "-uall").text).toBe("");
+    expect(existsSync(join(sample, ".git/hooks/pre-commit"))).toBe(false);
+
+    // Later starts, before trust and with it, make nothing again.
+    await visit(["--sample", "--state", state]);
+    await visit(["--sample", "--state", state, "--trust"]);
+    expect(commits()).toEqual(made);
+    // A repository of one's own is opened as it is, its Git data and settings included.
+    await visit(["--brain", own, "--state", join(root, "own-state")]);
+    expect(treeOf(own), "OWN_REPOSITORY_IS_LEFT_AS_IT_WAS").toEqual(ownBefore);
+    expect(existsSync(ran)).toBe(false);
+    expect(readFileSync(config, "utf8")).toBe(settings);
+  }, 600_000);
+});
+
 describe("the sample's index", () => {
   test("an interrupted or failed first index is made again in full, and a finished one is not", async () => {
     const root = mkdtempSync(join(scratch, "index-")),

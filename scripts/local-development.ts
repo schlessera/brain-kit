@@ -107,8 +107,22 @@ function claimState(state: string): void {
   writeFileSync(marker, "Files of `bun run dev:local`. Delete this directory to start over.\n");
 }
 
+/**
+ * Git for making the sample. It reads no settings but the sample's own: the
+ * developer's could sign its commit, run a hook on it or ignore its files, and
+ * an inherited `GIT_DIR` would name another repository.
+ */
 function git(directory: string, ...args: string[]): void {
-  const child = Bun.spawnSync(["git", "-C", directory, ...args], { stderr: "pipe" });
+  const child = Bun.spawnSync(["git", "-C", directory, ...args], {
+    env: {
+      PATH: process.env.PATH,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ATTR_NOSYSTEM: "1",
+    },
+    stdin: "ignore",
+    stderr: "pipe",
+  });
   if (child.exitCode !== 0)
     throw new Error(`git ${args[0]} failed in the sample brain: ${child.stderr.toString().trim()}`);
 }
@@ -132,7 +146,7 @@ function createSample(brain: string): void {
     join(draft, ".gitignore"),
     "/node_modules\n/.brain-index/\n/.brain/\n/.brain-ui/\n/.brain-cache/\n",
   );
-  git(draft, "init", "-q");
+  git(draft, "init", "-q", "--template=", "-b", "main");
   git(draft, "config", "user.name", "Odysseus");
   git(draft, "config", "user.email", "odysseus@ithaca.invalid");
   git(draft, "add", ".");
