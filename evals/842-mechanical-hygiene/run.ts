@@ -1,4 +1,5 @@
 // Opt-in live spike. Run with LEAN_SCRATCH and TMPDIR outside the checkout.
+import { currentRun } from "../current";
 import { cpSync, mkdirSync, readFileSync, writeFileSync, utimesSync, statSync } from "node:fs";
 import { join, resolve, posix } from "node:path";
 import { createHash } from "node:crypto";
@@ -49,6 +50,7 @@ type Row = {
   abstentions: number;
   answers?: unknown;
 };
+const batch = currentRun(842);
 const day = (s: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(s) &&
   !Number.isNaN(Date.parse(s)) &&
@@ -286,6 +288,7 @@ async function main() {
       ),
     )
   ).flat();
+  batch?.plan(cases);
   // EVAL_CLAUDE_MODEL replaces only the measured current arm; label checks and reviews keep Sonnet.
   const model = process.env.EVAL_CLAUDE_MODEL ?? "claude-sonnet-5-5",
     baseline = join(import.meta.dir, "results-2026-10-11.json");
@@ -295,7 +298,7 @@ async function main() {
       ? baseline
       : join(import.meta.dir, `results-${model.replace(/^claude-/, "")}-2026-10-11.json`));
   if (
-    model !== "claude-sonnet-5-5" &&
+    (batch || model !== "claude-sonnet-5-5") &&
     resultPath !== baseline &&
     !Bun.file(resultPath).size &&
     Bun.file(baseline).size
@@ -332,6 +335,11 @@ async function main() {
         stopped: null,
       };
   const save = () => {
+    if (batch)
+      return batch.save(
+        results.rows.filter((r: Row) => r.arm === "current"),
+        results.summary?.find((s: { arm: string }) => s.arm === "current"),
+      );
     const { rows, ...rest } = results;
     writeFileSync(
       resultPath,
@@ -362,7 +370,7 @@ async function main() {
       delete env.BRAIN_ROOT;
       const proc = Bun.spawn(
         [
-          "claude",
+          ...(batch?.cli ?? ["claude"]),
           "-p",
           "--model",
           as,
@@ -458,104 +466,108 @@ async function main() {
     throw new Error("Run --labels first and reconcile disputed cases");
   const mtimesOf = (c: Case) => Object.fromEntries(Object.keys(c.files).map((p) => [p, c.mtime]));
   const jev = createJevClient({ apiKey: process.env.TYPESAFE_API_KEY, timeoutMs: 30_000 });
-  if (!jev.enabled) throw new Error("TYPESAFE_API_KEY is required for the live candidate");
+  if (!batch && !jev.enabled)
+    throw new Error("TYPESAFE_API_KEY is required for the live candidate");
   // All tuning judgments precede held-out. Floor chosen from tuning exactness only.
-  for (const c of [...cases].sort(
-    (a, b) => (a.split === "tuning" ? 0 : 1) - (b.split === "tuning" ? 0 : 1),
-  )) {
-    if (c.split !== "tuning" && results.floor === null) {
-      const tuning = results.rows.filter((r: Row) => r.arm === "jev-code" && r.split === "tuning");
-      results.floor = [0, 0.4, 0.7, 0.9].sort((a, b) => {
-        const quality = (floor: number) =>
-          tuning.filter((r: Row & { answers: { apply: boolean; confidence: number } }) => {
-            const item = cases.find((c) => c.id === r.id)!;
-            return same(
-              r.answers.apply && r.answers.confidence >= floor
-                ? plan(item.files, item.inboxDir, mtimesOf(item))
-                : item.files,
-              item.expected,
-            );
-          }).length;
-        return quality(b) - quality(a) || a - b;
-      })[0];
-      save();
-    }
-    for (let rep = 0; rep < 3; rep++) {
-      for (const arm of ["code", "jev-code"]) {
-        if (results.rows.some((r: Row) => r.id === c.id && r.arm === arm && r.rep === rep))
-          continue;
-        const proposed = plan(c.files, c.inboxDir, mtimesOf(c));
-        let after = proposed,
-          answers,
-          invalid = false,
-          abstentions = 0;
-        if (arm === "jev-code") {
-          results.calls.jev++;
-          save();
-          const answer = await jev.ask({
-            model: "jev-1.13.0",
-            state: { inbox: c.inboxDir, mtimes: mtimesOf(c), files: c.files, proposed },
-            questions: { eligibility },
-          });
-          const a = answer.answers?.eligibility;
-          answers = {
-            outcome: answer.outcome,
-            model: answer.model ?? null,
-            apply: a?.type === "choice" && a.choice === "apply",
-            confidence: a?.type === "choice" ? a.confidence : 0,
-          };
-          invalid = !answer.answers;
-          const declined = !answers.apply || answers.confidence < (results.floor ?? 0);
-          abstentions = declined && !same(proposed, c.files) ? 1 : 0;
-          after = declined ? c.files : proposed;
-        }
-        const root = join(scratch, "code-brains", `${cases.indexOf(c)}-${rep}-${arm}`);
-        mkdirSync(root, { recursive: true });
-        for (const [p, raw] of Object.entries(c.files)) {
-          mkdirSync(posix.dirname(join(root, p)), { recursive: true });
-          writeFileSync(join(root, p), raw);
-          utimesSync(join(root, p), new Date(c.mtime), new Date(c.mtime));
-        }
-        const apply = (files: Files) => {
-          for (const [p, raw] of Object.entries(files))
-            if (readFileSync(join(root, p), "utf8") !== raw) writeFileSafely(join(root, p), raw);
-          return Object.fromEntries(
-            Object.keys(files).map((p) => [p, readFileSync(join(root, p), "utf8")]),
-          );
-        };
-        after = apply(after);
-        const again = plan(after, c.inboxDir, mtimesOf(c));
-        // The planner short-circuits empty proposals. A declined proposal is retried through the real classifier.
-        let repeatApply = !abstentions;
-        if (arm === "jev-code" && !same(again, after)) {
-          results.calls.jev++;
-          save();
-          const answer = await jev.ask({
-            model: "jev-1.13.0",
-            state: { inbox: c.inboxDir, mtimes: mtimesOf(c), files: after, proposed: again },
-            questions: { eligibility },
-          });
-          const a = answer.answers?.eligibility;
-          repeatApply =
-            a?.type === "choice" && a.choice === "apply" && a.confidence >= (results.floor ?? 0);
-          invalid ||= !answer.answers;
-        }
-        const repeated = apply(repeatApply ? again : after);
-        abstentions = same(after, c.files) && !same(c.files, c.expected) ? 1 : 0;
-        results.rows.push({
-          id: c.id,
-          split: c.split,
-          arm,
-          rep,
-          ...score(c, after, repeated),
-          invalid,
-          abstentions,
-          answers,
-        });
+  if (!batch)
+    for (const c of [...cases].sort(
+      (a, b) => (a.split === "tuning" ? 0 : 1) - (b.split === "tuning" ? 0 : 1),
+    )) {
+      if (c.split !== "tuning" && results.floor === null) {
+        const tuning = results.rows.filter(
+          (r: Row) => r.arm === "jev-code" && r.split === "tuning",
+        );
+        results.floor = [0, 0.4, 0.7, 0.9].sort((a, b) => {
+          const quality = (floor: number) =>
+            tuning.filter((r: Row & { answers: { apply: boolean; confidence: number } }) => {
+              const item = cases.find((c) => c.id === r.id)!;
+              return same(
+                r.answers.apply && r.answers.confidence >= floor
+                  ? plan(item.files, item.inboxDir, mtimesOf(item))
+                  : item.files,
+                item.expected,
+              );
+            }).length;
+          return quality(b) - quality(a) || a - b;
+        })[0];
         save();
       }
+      for (let rep = 0; rep < 3; rep++) {
+        for (const arm of ["code", "jev-code"]) {
+          if (results.rows.some((r: Row) => r.id === c.id && r.arm === arm && r.rep === rep))
+            continue;
+          const proposed = plan(c.files, c.inboxDir, mtimesOf(c));
+          let after = proposed,
+            answers,
+            invalid = false,
+            abstentions = 0;
+          if (arm === "jev-code") {
+            results.calls.jev++;
+            save();
+            const answer = await jev.ask({
+              model: "jev-1.13.0",
+              state: { inbox: c.inboxDir, mtimes: mtimesOf(c), files: c.files, proposed },
+              questions: { eligibility },
+            });
+            const a = answer.answers?.eligibility;
+            answers = {
+              outcome: answer.outcome,
+              model: answer.model ?? null,
+              apply: a?.type === "choice" && a.choice === "apply",
+              confidence: a?.type === "choice" ? a.confidence : 0,
+            };
+            invalid = !answer.answers;
+            const declined = !answers.apply || answers.confidence < (results.floor ?? 0);
+            abstentions = declined && !same(proposed, c.files) ? 1 : 0;
+            after = declined ? c.files : proposed;
+          }
+          const root = join(scratch, "code-brains", `${cases.indexOf(c)}-${rep}-${arm}`);
+          mkdirSync(root, { recursive: true });
+          for (const [p, raw] of Object.entries(c.files)) {
+            mkdirSync(posix.dirname(join(root, p)), { recursive: true });
+            writeFileSync(join(root, p), raw);
+            utimesSync(join(root, p), new Date(c.mtime), new Date(c.mtime));
+          }
+          const apply = (files: Files) => {
+            for (const [p, raw] of Object.entries(files))
+              if (readFileSync(join(root, p), "utf8") !== raw) writeFileSafely(join(root, p), raw);
+            return Object.fromEntries(
+              Object.keys(files).map((p) => [p, readFileSync(join(root, p), "utf8")]),
+            );
+          };
+          after = apply(after);
+          const again = plan(after, c.inboxDir, mtimesOf(c));
+          // The planner short-circuits empty proposals. A declined proposal is retried through the real classifier.
+          let repeatApply = !abstentions;
+          if (arm === "jev-code" && !same(again, after)) {
+            results.calls.jev++;
+            save();
+            const answer = await jev.ask({
+              model: "jev-1.13.0",
+              state: { inbox: c.inboxDir, mtimes: mtimesOf(c), files: after, proposed: again },
+              questions: { eligibility },
+            });
+            const a = answer.answers?.eligibility;
+            repeatApply =
+              a?.type === "choice" && a.choice === "apply" && a.confidence >= (results.floor ?? 0);
+            invalid ||= !answer.answers;
+          }
+          const repeated = apply(repeatApply ? again : after);
+          abstentions = same(after, c.files) && !same(c.files, c.expected) ? 1 : 0;
+          results.rows.push({
+            id: c.id,
+            split: c.split,
+            arm,
+            rep,
+            ...score(c, after, repeated),
+            invalid,
+            abstentions,
+            answers,
+          });
+          save();
+        }
+      }
     }
-  }
   if (!process.argv.includes("--code-only")) {
     const product = join(scratch, "product");
     if (!Bun.file(join(product, "packages/core/src/cli/brain.ts")).size) {
@@ -572,11 +584,11 @@ async function main() {
     const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
     writeFileSync(
       join(scratch, "bin/brain"),
-      `#!/bin/bash\nexec ${quote(process.execPath)} --preload ${quote(clock)} ${quote(join(product, "packages/core/src/cli/brain.ts"))} "$@"\n`,
+      `#!/bin/bash\nexec ${quote(process.execPath)} --no-install --preload ${quote(clock)} ${quote(join(product, "packages/core/src/cli/brain.ts"))} "$@"\n`,
       { mode: 0o755 },
     );
     const pending = cases
-      .flatMap((c) => [0, 1, 2].map((rep) => ({ c, rep })))
+      .flatMap((c) => (batch ? [batch.rep] : [0, 1, 2]).map((rep) => ({ c, rep })))
       .filter(
         ({ c, rep }) =>
           !results.rows.some((r: Row) => r.id === c.id && r.rep === rep && r.arm === "current"),

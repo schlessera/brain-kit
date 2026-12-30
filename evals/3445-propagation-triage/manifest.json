@@ -1,0 +1,39 @@
+{
+  "id": "3445-propagation-triage",
+  "title": "Propagation triage",
+  "purpose": "Forwarding stale or uncertain derivatives for review.",
+  "decision": "docs/decisions/propagation-triage.md",
+  "adoption": "Conditional go for a scoped binary forwarding integration; no adoption of\nunattended date changes or a three-class semantic verdict.",
+  "limits": "No unattended date changes. Explicit diffs change the input.",
+  "sets": [
+    {
+      "issue": 3445,
+      "harness": "evals/3445-propagation-triage/run.ts",
+      "cases": [
+        {
+          "path": "evals/3445-propagation-triage/cases.json",
+          "sha256": "74377acb4dc8f69d7230379be568edabb1497f0ac666890c151c216b7f1fb66e"
+        },
+        {
+          "path": "evals/3445-propagation-triage/label-review.json",
+          "sha256": "06560f038eb4e0cac5e107243713c9a513745b306f52e2401fa7cb83701fe00f"
+        }
+      ],
+      "tests": ["experiments/3445-propagation-triage.test.ts"],
+      "records": [
+        {
+          "path": "evals/3445-propagation-triage/results-2026-11-03.json",
+          "sha256": "92d6d05146f01b851d16125d18d523b9f6623ecefe89f9f10dee049aab3fa911",
+          "commit": "3624e5cb1918c0e39f8e910f9d1c89e93a602757"
+        },
+        {
+          "path": "evals/3445-propagation-triage/results-with-diff-2026-11-03.json",
+          "sha256": "f3082706988c00676a79df50b2c9db4251971f2d111e6cc152241461fcab6ec2",
+          "commit": "3624e5cb1918c0e39f8e910f9d1c89e93a602757"
+        }
+      ],
+      "invocation": "bun evals/3445-propagation-triage/run.ts --run --max-usd 15",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage."
+    }
+  ]
+}

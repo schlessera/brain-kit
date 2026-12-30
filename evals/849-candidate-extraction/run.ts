@@ -2,6 +2,7 @@
  * The runtime is an independently installed copy of packages/, package.json and bun.lock.
  * Load keys in the caller. Claude always loses Anthropic API credentials.
  */
+import { currentRun } from "../current";
 import { mkdir, cp, readdir, rm } from "node:fs/promises";
 import { resolve, join, relative } from "node:path";
 import {
@@ -30,6 +31,7 @@ export type Row = {
   confidences?: Record<string, number>;
   changed?: string[];
 };
+const batch = currentRun(849);
 const repo = resolve(import.meta.dir, "../..");
 const data = await Bun.file(join(repo, "evals/cases/849-candidate-extraction.json")).json();
 const extra = await Bun.file(join(repo, "evals/cases/849-extra-positives.json")).json();
@@ -39,7 +41,7 @@ export const cases: Case[] = [
 ]
   .filter((c) => !extra.exclude.includes(c.id))
   .map((c) => ({ ...c, gold: { ...c.gold, ...extra.corrections[c.id] } }));
-const fieldsByDomain: Record<string, string[]> = data.shared.fieldsByDomain;
+export const fieldsByDomain: Record<string, string[]> = data.shared.fieldsByDomain;
 const meanings: Record<string, string> = {
   deadline: "current call for proposals submission cutoff",
   event_start: "current event start date",
@@ -303,7 +305,7 @@ async function claude(
   env.TMPDIR = join(scratch, "tmp");
   env.PATH = `${join(scratch, "bin")}:${env.PATH}`;
   const args = [
-    "claude",
+    ...(batch?.cli ?? ["claude"]),
     "-p",
     prompt,
     "--model",
@@ -504,7 +506,22 @@ function gate(rows: Row[], floor: number): Row[] {
         },
   );
 }
+async function inspectTranscripts() {
+  const transcripts = await readdir(scratch);
+  let accesses = 0;
+  for (const f of transcripts.filter(
+    (p) => p.startsWith("current-") && p.endsWith(".stdout.json"),
+  )) {
+    const s = (await Bun.file(join(scratch, f)).text())
+      .replaceAll(scratch, "")
+      .replaceAll(runtime, ""); // external paths may name the harness
+    if (/evals\/|849-candidate-extraction|results-[\w-]*2026|label-check|label-verdicts/.test(s))
+      accesses++;
+  }
+  return { transcripts, accesses };
+}
 async function main() {
+  batch?.plan(cases);
   if (
     !process.env.EVAL_SCRATCH ||
     !process.env.EVAL_RUNTIME ||
@@ -516,7 +533,7 @@ async function main() {
   await mkdir(join(scratch, "bin"), { recursive: true });
   await Bun.write(
     join(scratch, "bin/brain"),
-    `#!/bin/sh\nexec bun '${join(runtime, "packages/core/src/cli/brain.ts")}' "$@"\n`,
+    `#!/bin/sh\nexec bun --no-install '${join(runtime, "packages/core/src/cli/brain.ts")}' "$@"\n`,
   );
   await Bun.spawn(["chmod", "+x", join(scratch, "bin/brain")]).exited;
   // Native acceptEdits permits some shell commands implicitly; allowedTools alone is not a whitelist.
@@ -530,6 +547,13 @@ const deny = input.tool_name === "Bash" ? !allowed.includes(input.tool_input?.co
 if (deny) console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"Use file tools inside the brain; executable/configuration files are protected; only the three exact product commands are permitted."}}));
 `,
   );
+  if (batch) {
+    const rows: Row[] = [];
+    for (const c of cases) rows.push(await current(c, batch.rep));
+    if ((await inspectTranscripts()).accesses)
+      throw Error("Current arm accessed evaluation evidence");
+    return batch.save(rows, score(rows).current);
+  }
   const labelPath = join(scratch, "label-verdicts.json");
   // Replay keeps the stored labels, pre-dispatch floor and floor-gated Jev rows; regating at that floor is idempotent.
   const stored = replay
@@ -651,17 +675,7 @@ if (deny) console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"PreTool
     [...tuning].sort((a, b) => b.score.correct - a.score.correct || a.floor - b.floor)[0]!.floor;
   console.log(`Tuning complete; frozen confidence floor=${floor}`);
   await runSplit("held-out");
-  const transcripts = await readdir(scratch);
-  let accesses = 0;
-  for (const f of transcripts.filter(
-    (p) => p.startsWith("current-") && p.endsWith(".stdout.json"),
-  )) {
-    const s = (await Bun.file(join(scratch, f)).text())
-      .replaceAll(scratch, "")
-      .replaceAll(runtime, ""); // external paths may name the harness
-    if (/evals\/|849-candidate-extraction|results-[\w-]*2026|label-check|label-verdicts/.test(s))
-      accesses++;
-  }
+  const { transcripts, accesses } = await inspectTranscripts();
   const currentTranscripts = transcripts.filter(
     (p) => p.startsWith("current-") && p.endsWith(".stdout.json"),
   ).length;

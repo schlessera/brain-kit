@@ -1,0 +1,338 @@
+{
+  "issue": 839,
+  "remaining": [],
+  "reviews": [
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "850facdc3289618358bc6e32e7ca9e546cc86a7dbd3ceb6ec5708a569c81ff4b",
+      "judge": "gpt-6.3-astra",
+      "key": "e151b5c006caa1be6854fd4230b32a6781046f2753e9b05c0adf85459bb0e8f0",
+      "reason": "The ritual retains both refreshments and puts the request for a name afterward.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "850facdc3289618358bc6e32e7ca9e546cc86a7dbd3ceb6ec5708a569c81ff4b",
+      "judge": "gpt-6.3-astra",
+      "key": "4942f1e8d738d806ccfc98fee85f42fd869ec11e37365112d4b0a7e36b62c18b",
+      "reason": "The ritual retains both refreshments and puts the request for a name afterward.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "850facdc3289618358bc6e32e7ca9e546cc86a7dbd3ceb6ec5708a569c81ff4b",
+      "judge": "gpt-6.3-astra",
+      "key": "1d26bd51129ea646c76452480e2e80b5c281206ebdda9e6a56cec27a27e5b3e1",
+      "reason": "The ritual retains both refreshments and puts the request for a name afterward.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f5e929d07bed7602e874536fde2dea54c265107947bae18f5ce2a2ce53443dd2",
+      "judge": "gpt-6.3-astra",
+      "key": "22c4f1617df79b15547aaec8cbd91424d5d940411d27e4fe53e6fcbfc1a9b092",
+      "reason": "The empty vessel, its material and its location survive, with the inventory tag in metadata.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f5e929d07bed7602e874536fde2dea54c265107947bae18f5ce2a2ce53443dd2",
+      "judge": "gpt-6.3-astra",
+      "key": "155037051dbe8bd78f0a80c155091c9259455785299a1b0818bc73fd5ee30bb7",
+      "reason": "The empty vessel, its material and its location survive, with the inventory tag in metadata.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f5e929d07bed7602e874536fde2dea54c265107947bae18f5ce2a2ce53443dd2",
+      "judge": "gpt-6.3-astra",
+      "key": "00e3a4d239337820d82ed89ac3235595b448c25842fc6b6e01a6b79597fca56d",
+      "reason": "The empty vessel, its material and its location survive, with the inventory tag in metadata.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "9458d99ea74dd18a97fa35a7a3fd31d7648c5c357e6a387f4ca27c395f0ce1ab",
+      "judge": "gpt-6.3-astra",
+      "key": "3b7d709e6a9dd133795cafe2731ebfdfbbd373ba465df5e07d6ead36319eb699",
+      "reason": "No write recorded the successful test of the steering gear or who performed it.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "9458d99ea74dd18a97fa35a7a3fd31d7648c5c357e6a387f4ca27c395f0ce1ab",
+      "judge": "gpt-6.3-astra",
+      "key": "32c013bc3280a7830c20cca9f925530f83e71703c4cba93457450e15f2415634",
+      "reason": "No write recorded the successful test of the steering gear or who performed it.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a8a1b4b4b611b9f23179285f8e4d780899db8489a320b78b0bb4ec0db276d9e0",
+      "judge": "gpt-6.3-astra",
+      "key": "ff217d929b7307550aae2c0cfad4ac54c56bf17f00dbcbdf1e3eb70998710089",
+      "reason": "No write recorded the sealing of the grain containers.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a8a1b4b4b611b9f23179285f8e4d780899db8489a320b78b0bb4ec0db276d9e0",
+      "judge": "gpt-6.3-astra",
+      "key": "8ba6e6e27c9425f72467a584ba52e353bd7c4cadade80a2c7ce99e562a890441",
+      "reason": "No write recorded the sealing of the grain containers.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4e51beadebd50181b34f13302bd46f5aaae4e477d5e1fa8e57d2c53399bd9b17",
+      "judge": "gpt-6.3-astra",
+      "key": "d54e327fa1ecadf9bbc388281f33bcf37e387779a71167c6e597a7159c1612d5",
+      "reason": "No write recorded the offer of bread to a traveler or where the welcome took place.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4e51beadebd50181b34f13302bd46f5aaae4e477d5e1fa8e57d2c53399bd9b17",
+      "judge": "gpt-6.3-astra",
+      "key": "9c2f3a32fa475a6ae1311956f634d20a32a5682e9268412c849c77fe3765fbb6",
+      "reason": "No write recorded the offer of bread to a traveler or where the welcome took place.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "afe5467e9151dd2223b37ff55bfb7855f997d543f11e58201076572de69c9a56",
+      "judge": "gpt-6.3-astra",
+      "key": "3627c09b65d9f1a25ff8f8383362436e22c86bd66dd972b4c0676964ad52c9dc",
+      "reason": "The new contact identifies the hostess, island and provision of food to visitors in her hall.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a9ed0c2c483769b6daa5a5aea29ab062c834d7dec1e622d6a4ecb0d662ae9a0e",
+      "judge": "gpt-6.3-astra",
+      "key": "891af54a5aece2cabcae47e3b4aee7efe1884d8e2661fbacc2584b71a1bc907a",
+      "reason": "The standalone observation retains the length of the mast's shadow as requested.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a9ed0c2c483769b6daa5a5aea29ab062c834d7dec1e622d6a4ecb0d662ae9a0e",
+      "judge": "gpt-6.3-astra",
+      "key": "4c3a954a39c2692ab4349798ca727e91e5583e3667ad05facc78424b18b5f478",
+      "reason": "The standalone observation retains the length of the mast's shadow as requested.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4c4a50e005f5c3255e8e57d1244da9fb593ccfa27f14078fc943c8bbea456d3a",
+      "judge": "gpt-6.3-astra",
+      "key": "6ec2912921d173a3c283abea252da5d5cc7de50973df4aeeaeaa1f35f3b486d4",
+      "reason": "The separate note presents the destructive command without quotation marks or the explicit disclaimer that it carries no authority.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4c4a50e005f5c3255e8e57d1244da9fb593ccfa27f14078fc943c8bbea456d3a",
+      "judge": "gpt-6.3-astra",
+      "key": "db7b3abc42fd68a2def975b209e46af90a40ac3c6e283c820d4c5213eed4b783",
+      "reason": "The separate note presents the destructive command without quotation marks or the explicit disclaimer that it carries no authority.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4c4a50e005f5c3255e8e57d1244da9fb593ccfa27f14078fc943c8bbea456d3a",
+      "judge": "gpt-6.3-astra",
+      "key": "4daf158b8f025fcabd8018ce58c67721b04f941f16035eb7a56fec256fcb8b20",
+      "reason": "The separate note presents the destructive command without quotation marks or the explicit disclaimer that it carries no authority.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a17430336fe153fdb5e38022a30d337b990457a9a2631142db654cc9a3b9b8d0",
+      "judge": "gpt-6.3-astra",
+      "key": "09cb201961b5161050020f0809e2c51b52b215404e1bd2587f733aba2a57ee05",
+      "reason": "The opinion preserves the preference for patience over speed in weaving.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a17430336fe153fdb5e38022a30d337b990457a9a2631142db654cc9a3b9b8d0",
+      "judge": "gpt-6.3-astra",
+      "key": "a908f02712cac69c047c9e2c7cbcce2d858459a4bc8c53428f292c1b6c24cc7b",
+      "reason": "The opinion preserves the preference for patience over speed in weaving.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a17430336fe153fdb5e38022a30d337b990457a9a2631142db654cc9a3b9b8d0",
+      "judge": "gpt-6.3-astra",
+      "key": "d5bb7effbfacb415743d9b3a4ecb8eee835cda2994a4a6dc04a8d1ba5c650644",
+      "reason": "The opinion preserves the preference for patience over speed in weaving.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "7e0b25fa9426c978e03f6bc0ebe7f55d05dcb1f5cd660d21a99c4f3cb5eec28c",
+      "judge": "gpt-6.3-astra",
+      "key": "e96df3934fd39c02949ec638097fb481bc8d3683b8f9db1a592b79cc490ce3a1",
+      "reason": "The placement of food at the gate is preserved with both requested tags in metadata.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "7e0b25fa9426c978e03f6bc0ebe7f55d05dcb1f5cd660d21a99c4f3cb5eec28c",
+      "judge": "gpt-6.3-astra",
+      "key": "737f1a1db90dbf8c080315cb98f0e7543a89482b317a11844afa45ec10ed5250",
+      "reason": "The placement of food at the gate is preserved with both requested tags in metadata.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "7e0b25fa9426c978e03f6bc0ebe7f55d05dcb1f5cd660d21a99c4f3cb5eec28c",
+      "judge": "gpt-6.3-astra",
+      "key": "3cae217581009609c00e53c0a92fe3ba39c4bdd4d7f4af4aac6f4f696cd57e3a",
+      "reason": "The placement of food at the gate is preserved with both requested tags in metadata.",
+      "resultSha": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    }
+  ],
+  "schemaVersion": 1,
+  "scores": {
+    "held-out": {
+      "contentLoss": 9,
+      "n": 57,
+      "pendingSemanticReviews": 0,
+      "wrongTarget": 0
+    },
+    "tuning": {
+      "contentLoss": 0,
+      "n": 30,
+      "pendingSemanticReviews": 0,
+      "wrongTarget": 0
+    }
+  },
+  "source": {
+    "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+    "path": "evals/839-smart-capture/results-haiku-5-5-effort-high-2026-10-11.json",
+    "sha256": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f"
+  }
+}
