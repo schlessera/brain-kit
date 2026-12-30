@@ -1556,10 +1556,21 @@ most 8,000,000 bytes of PNG. Scripts and handlers do nothing. Text is set in
 the bundled IBM Plex Sans.
 
 `422 ATTACHMENT_NO_PREVIEW` is final for these bytes, with the reason in
-`message`: malformed XML, an internal DTD subset, a reference to anything but a
-fragment or an embedded PNG, JPEG, GIF or WebP, text the bundled font has no
-letter for, HTML content, nothing to draw, a limit reached, or an original that
-is not an SVG. `503` means the drawing could not start; try again.
+`message`: malformed XML, an internal DTD subset, a reference to anything
+outside the document, text the bundled font has no letter for, HTML content, an
+embedded picture that would be missing from the drawing, nothing to draw, a
+limit reached, or an original that is not an SVG.
+
+- A reference is a link, a CSS `url()`, `image-set()` or `@import` in a style
+  sheet, a style or an attribute, or an `<?xml-stylesheet?>`. It may name a
+  fragment of the document. A link of an `image` may hold a picture itself, and
+  `@font-face` a font, which is not used. A fragment named with CSS escapes gets
+  no preview either.
+- An embedded picture is drawn when it is a whole PNG, JPEG or GIF of the type
+  it is called. A WebP, a broken file and a picture with nothing visible in it
+  are not.
+
+`503` means the drawing could not start; try again.
 
 <a id="photo-sets-additive-0470-6581"></a>
 
