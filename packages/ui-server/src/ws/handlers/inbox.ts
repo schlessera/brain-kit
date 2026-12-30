@@ -1,3 +1,4 @@
+import { INBOX_CATCH_UP_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import type { ClientMessageHandler } from "./context.js";
 
 export const handleInboxDecision: ClientMessageHandler<"inbox_resolve" | "inbox_snooze"> = (
@@ -29,7 +30,12 @@ export const handleInboxSubscribe: ClientMessageHandler<"inbox_subscribe"> = (
     });
     return;
   }
-  host.inbox.handleSubscribe(ws, msg, connection.authorization);
+  host.inbox.handleSubscribe(
+    ws,
+    msg,
+    connection.authorization,
+    connection.capabilities?.[INBOX_CATCH_UP_CAPABILITY] === true,
+  );
 };
 
 export const handleInboxUnsubscribe: ClientMessageHandler<"inbox_unsubscribe"> = (

@@ -70,8 +70,10 @@ on, links to or describes them.
   implementation is plausible within a year. The not-pluggable list in
   `docs/extending/README.md` is final.
 - **Markdown is the source of truth; `brain.db` is disposable.** `brain index
-  --force` regenerates everything. Never design anything that writes `brain.db`
-  as authoritative state.
+  --force` regenerates all indexed content. The [only exception](docs/decisions/mechanical-edit-checkpoints.md)
+  is silent-edit acknowledgement state. Erasing the database can lose accepts,
+  revocations and causal metadata since the last committed sync checkpoint.
+  Never make the database authoritative for anything else.
 - **Provider history is append-only.** Within a session, the tools, the system
   prompt and every earlier message sent to a model provider stay byte-identical
   from turn to turn; brain-kit only adds new content at the end. Budgets,

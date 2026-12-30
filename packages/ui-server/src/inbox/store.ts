@@ -33,6 +33,11 @@ export type InboxStoreSnapshot = Pick<
   InboxSnapshot,
   "threads" | "items" | "highWaterSeq" | "cursor"
 >;
+export interface InboxStoreCatchUp {
+  changes: InboxChange[];
+  highWaterSeq: Record<string, number>;
+  cursor: number;
+}
 /** Retained prompt facts are audit data, never an authority source. */
 export interface InboxCheckpointFacts {
   decisions: string[];
@@ -958,6 +963,23 @@ export class InboxStore {
         seq: row.seq,
       }),
     );
+  }
+  /**
+   * Every change after `cursor`, with the sequence each changed thread ends
+   * at and the cursor they reach. Null when more than `limit` changes follow,
+   * or when `cursor` is past the log.
+   */
+  catchUp(cursor: number, limit: number): InboxStoreCatchUp | null {
+    return readSnapshot(this.db, () => {
+      const changes = this.changesSince(cursor, limit + 1);
+      const last = this.db
+        .query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes")
+        .get() as { cursor: number };
+      if (changes.length > limit || last.cursor < cursor) return null;
+      const highWaterSeq: Record<string, number> = Object.create(null);
+      for (const change of changes) highWaterSeq[change.threadId] = change.seq;
+      return { changes, highWaterSeq, cursor: last.cursor };
+    });
   }
   orderedItems(): Array<{ item: InboxItem; priority: number }> {
     const snapshot = this.snapshot(),

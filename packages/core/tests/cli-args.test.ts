@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { acceptMtimeCommand } from "../src/cli/commands/accept-mtime";
 import { googleCommand } from "../src/cli/commands/google";
 import {
   BOOLEAN_FLAGS,
@@ -14,8 +15,14 @@ describe("parseArgs flag consumption", () => {
   // cli-flags checks the declarations. Exercise what the parser actually consumes.
   test("every boolean leaves the following positional alone", () => {
     expect(BOOLEAN_FLAGS.has("json")).toBe(true);
+    // Ignored elsewhere, `--revoke` would let a command record the opposite.
+    expect(acceptMtimeCommand.flags.boolean).toEqual(["revoke"]);
     for (const key of BOOLEAN_FLAGS) {
-      expect(parseArgs([`--${key}`, "Ithaca"]), key).toEqual({
+      const argv = [`--${key}`, "Ithaca"];
+      const local = key === "revoke";
+      if (local) expect(() => parseArgs(argv), key).toThrow(`Unknown flag: --${key}`);
+      const parsed = local ? parseArgs(argv, true, [], ["revoke"]) : parseArgs(argv);
+      expect(parsed, key).toEqual({
         flags: { [key]: true },
         args: ["Ithaca"],
       });

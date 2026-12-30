@@ -6,6 +6,7 @@ import { handleAskAnswerFrame, handleAskAnswerStatusFrame, handleAskUserCancel }
 import { handleCancel } from "./cancel.js";
 import { handleChatMessageFrame } from "./chat-message.js";
 import { handleClientHello } from "./client-hello.js";
+import { handleDraftSaveAndSend } from "./draft-send.js";
 import {
   handleConversationAudio,
   handleConversationCommit,
@@ -54,6 +55,7 @@ export const CLIENT_MESSAGE_HANDLERS: ClientMessageHandlers = {
   client_hello: handleClientHello,
   client_turn_receipt: handleClientTurnReceipt,
   chat_message: handleChatMessageFrame,
+  draft_save_and_send: handleDraftSaveAndSend,
   handoff_status: handleHandoffStatus,
   handoff_prepare: handleHandoffPrepare,
   handoff_prepare_cancel: handleHandoffPrepareCancel,

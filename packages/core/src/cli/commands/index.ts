@@ -67,7 +67,7 @@ export const CORE_COMMANDS: Record<string, CoreCommandEntry> = {
     load: async () => (await import("./archive.js")).archiveCommand,
   },
   "accept-mtime": {
-    summary: "Baseline current file mtimes so silent-edit checks stop flagging them",
+    summary: "Acknowledge indexed mechanical edits so silent-edit checks stop flagging them",
     load: async () => (await import("./accept-mtime.js")).acceptMtimeCommand,
   },
   maintain: {

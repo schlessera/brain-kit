@@ -141,11 +141,13 @@ Prefer the CLI/MCP. If reading directly:
 
 - The database is `<brain>/.brain-index/brain.db` (breaking in 0.44.0, #1668;
   it was `<brain>/brain.db` before). Its SQLite sidecars sit beside it in the
-  same directory, which holds nothing authoritative: `brain index --force`
-  regenerates all of it. A root-level `brain.db` is a stale copy from an
+  same directory. `brain index --force` regenerates the entire derived index.
+  Only [mechanical-edit acknowledgements](cli.md#mechanical-edit-checkpoints)
+  can lose operations since the last committed checkpoint if that directory
+  is erased. A root-level `brain.db` is a stale copy from an
   earlier release that nothing updates.
 
-- Check `index_metadata` first: `schema_version` (currently **17**),
+- Check `index_metadata` first: `schema_version` (currently **18**),
   `embedding_model`, `embedding_dimensions`, `vec_schema`, and `fts_tokenizer`
   (additive in 0.38.0): the FTS5 tokenizer `documents_fts` was built with,
   `porter unicode61` for `search.language: english` (the default) or
@@ -201,6 +203,12 @@ Prefer the CLI/MCP. If reading directly:
   reads 17 unchanged. The chunker version that records them is new, so the
   next index run re-chunks every markdown document; a chunk whose heading and
   text are unchanged keeps its row and vector, with its lines updated.
+  Schema 18 adds `mtime_operations` (id, path, hash, kind, observed) and
+  an index on path, hash, kind and id. A reader that accepts 17 reads 18
+  unchanged. Existing mtime-only baselines stay local. The migration does
+  not infer an accepted hash from a date. `documents.content_hash` of a
+  markdown document is the SHA-256 of the file's bytes. It is unchanged for
+  valid UTF-8. A file with invalid bytes is indexed again once.
 - Semi-stable tables: `documents` (path, title, type, status, relevance,
   content, deadline, next_review, …), `chunks`, `tags`/`document_tags`,
   `links`, and the derived graph tables `graph_metrics` (document_id,
@@ -284,6 +292,9 @@ exported from `@schlessera/brain` — and that test fails when this document, th
   `relevance: primary`.
 - The configured inbox dir (default `notes/`) with `status: active` =
   unprocessed inbox (capture targets this).
+- `.brain-cache/mtime-acknowledgements.json` is the
+  [mechanical-edit checkpoint](cli.md#mechanical-edit-checkpoints), not a
+  cache. Only sync writes it.
 - Committed sidecars `.brain-cache/contexts.jsonl` /
   `.brain-cache/assets.jsonl` (breaking in 0.44.0, #2725; before it, the
   root-level `.context-cache.jsonl` / `.asset-cache.jsonl`):

@@ -428,12 +428,13 @@ test("an answer on the policy card that lands after the host raised another prop
   act(() => {
     fireEvent.click(approve());
   });
+  // The tool's start drew this card in the running reply (#6269), so it is a live one: the SDK's
+  // client adds the turn that raised the request, as it does for every live card.
   expect(frames, "POLICY_REDRAWN_CARD_ANSWERS_NEW_PROPOSAL").toEqual([
     {
       type: "tool_approval",
       toolUseId: REQUEST,
       revision: "policy-rev-2",
-      turnId: "turn-ithaca",
       channel: "card",
     },
   ]);

@@ -70,10 +70,10 @@ describe("recorded chunk lines in the index", () => {
 
     const reopened = openDatabase(ctx.dbPath);
     try {
-      expect(SCHEMA_VERSION).toBe(17);
+      expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(17);
       expect(
         reopened.prepare("SELECT value FROM index_metadata WHERE key = 'schema_version'").get(),
-      ).toEqual({ value: "17" });
+      ).toEqual({ value: String(SCHEMA_VERSION) });
       expect(rows(reopened)).toEqual([{ heading: "Tides", start_line: null, end_line: null }]);
       await indexAll(reopened, { root, taxonomy: ctx.taxonomy, quiet: true });
       // The chunk is the folded Signal and Tides: Signal's heading to Tides' last line.
