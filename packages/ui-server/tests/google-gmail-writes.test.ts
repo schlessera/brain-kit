@@ -3597,6 +3597,256 @@ test("host trash whose second call may have run stops there and reports what it 
   ).toEqual([["confirmed", held(HALL)]]);
 });
 
+/**
+ * One thread's two messages as Google answers each one's own read: `get_thread` lists both under HALL, and
+ * `get_message` names the thread given here, or none (`undefined`), every time it is read.
+ */
+const threadOfTwo = (
+  f: ReturnType<typeof fixture>,
+  first: string | undefined,
+  second: string | undefined,
+) => {
+  f.mailbox.messages.get(SWINE)!.threadId = HALL;
+  const respond = f.mailbox.respond;
+  f.mailbox.respond = (name, args) => {
+    const step = respond(name, args);
+    if (name !== "get_message" || !step || !("data" in step)) return step;
+    const { threadId: _own, ...rest } = step.data as Record<string, unknown>;
+    const named = args.messageId === HALL ? first : second;
+    return { data: { ...rest, ...(named === undefined ? {} : { threadId: named }) } };
+  };
+};
+const TRASH_THREAD: GoogleToolCall = {
+  tool: "brain_google_gmail_trash",
+  input: { thread_ids: [HALL] },
+};
+/** A trash stands on what each message's own read names: one that does not prove its thread makes it irreversible. */
+const THREAD_READS = [
+  ["both messages name it", HALL, HALL, "reversible"],
+  ["neither message names one", undefined, undefined, "irreversible"],
+  ["only the second message names it", undefined, HALL, "irreversible"],
+  ["only the first message names it", HALL, undefined, "irreversible"],
+  ["a message names an empty one", HALL, "", "irreversible"],
+  ["a message names malformed text", HALL, "the loom", "irreversible"],
+  ["a message names a thread not asked for", HALL, LOOM, "irreversible"],
+  ["both messages name a thread not asked for", LOOM, LOOM, "irreversible"],
+] as const;
+
+test.each(THREAD_READS)(
+  "host trash of a thread where %s: its card, its record, its inverse and every move agree (#6003)",
+  async (_name, first, second, effect) => {
+    const undoable = effect === "reversible";
+    for (const [name, policy, cards] of [
+      ["asks", trashPolicy({}, null), 1],
+      ["reversible allowed", trashPolicy({ reversible: "allow" }, null), 1],
+      ["trash allowed", trashPolicy({}, "allow"), undoable ? 0 : 1],
+    ] as const) {
+      const atCall: unknown[] = [];
+      const f = fixture("ask", {
+        policy,
+        onCall: (tool) => {
+          if (tool === "trash_message")
+            atCall.push(inverses(f.db).map((row) => row.inverse.changed_message_ids ?? []));
+        },
+      });
+      threadOfTwo(f, first, second);
+      expect(await f.call(TRASH_THREAD), `THREAD_TRASH_RESULT ${name}`).toEqual({
+        ok: true,
+        tool: "brain_google_gmail_trash",
+        operation: "gmail.trash",
+        effect,
+        admission: cards ? "card" : "policy",
+        result: { message_ids: [HALL, SWINE] },
+      });
+      expect(
+        f.cards.map((card) => card.input),
+        `THREAD_TRASH_CARD ${name}`,
+      ).toEqual(
+        Array.from({ length: cards }, () =>
+          expect.objectContaining({
+            effect,
+            offers: { allow_always: false, allow_for_session: false },
+            payload: { message_ids: [HALL, SWINE] },
+          }),
+        ),
+      );
+      expect(
+        f.writes().map((request) => request.params.arguments),
+        `THREAD_TRASH_MOVES_BOTH ${name}`,
+      ).toEqual([{ messageId: HALL }, { messageId: SWINE }]);
+      // Each move is recorded before the next only in an inverse; without one, nothing asks for a record.
+      expect(atCall, `THREAD_TRASH_RECORDS ${name}`).toEqual(
+        undoable ? [[[]], [[HALL]]] : [[], []],
+      );
+      expect(
+        inverses(f.db).map((row) => [row.state, row.inverse]),
+        `THREAD_TRASH_INVERSE ${name}`,
+      ).toEqual(
+        undoable ? [["confirmed", { kind: "gmail.trash", changes: held(HALL, SWINE) }]] : [],
+      );
+      expect(decisions(f.db), `THREAD_TRASH_RECORD ${name}`).toEqual([
+        [undoable ? "google_reversible_action" : "outward_action", cards ? "approved" : "allowed"],
+      ]);
+    }
+    // A policy that denies irreversible changes keeps denying it, and `gmail.trash: allow` moves only what an undo restores.
+    for (const [name, trash, moves] of [
+      ["denied", null, false],
+      ["denied but for restorable mail", "allow", undoable],
+    ] as const) {
+      const f = fixture("ask", { policy: trashPolicy({ irreversible: "deny" }, trash) });
+      threadOfTwo(f, first, second);
+      expect(await f.call(TRASH_THREAD), `THREAD_TRASH_POLICY ${name}`).toMatchObject(
+        moves
+          ? { ok: true, effect: "reversible", admission: "policy" }
+          : { ok: false, error: { code: "policy_denied", reason: "class_denied" } },
+      );
+      expect(
+        [f.cards.length, f.writes().length, inverses(f.db).length],
+        `THREAD_TRASH_POLICY_MOVES ${name}`,
+      ).toEqual(moves ? [0, 2, 1] : [0, 0, 0]);
+    }
+  },
+);
+
+test.each(THREAD_READS)(
+  "host trash of a thread where %s: a second call that fails keeps an inverse only of what it can undo (#6003)",
+  async (_name, first, second, effect) => {
+    const undoable = effect === "reversible";
+    for (const [status, code, unchanged, unknown, state] of [
+      [503, "outcome_unknown", [], [SWINE], "unknown"],
+      [403, "forbidden", [SWINE], [], "confirmed"],
+    ] as const) {
+      const f = fixture("ask");
+      threadOfTwo(f, first, second);
+      f.mailbox.script(`trash_message ${SWINE}`, { status });
+      expect(await f.call(TRASH_THREAD), `THREAD_TRASH_STOPPED ${status}`).toEqual({
+        ok: false,
+        tool: "brain_google_gmail_trash",
+        error: expect.objectContaining({ code }),
+        partial: {
+          changed_message_ids: [HALL],
+          unchanged_message_ids: [...unchanged],
+          unknown_message_ids: [...unknown],
+        },
+      });
+      expect(f.writes().length, `THREAD_TRASH_STOPPED_CALLS ${status}`).toBe(2);
+      expect(
+        f.cards.map((card) => (card.input as { effect: string }).effect),
+        `THREAD_TRASH_STOPPED_CARD ${status}`,
+      ).toEqual([effect]);
+      expect(
+        inverses(f.db).map((row) => [row.state, row.inverse.changes]),
+        `THREAD_TRASH_STOPPED_INVERSE ${status}`,
+      ).toEqual(undoable ? [[state, held(HALL)]] : []);
+    }
+  },
+);
+
+test("host trash of a thread whose messages change what they name while the card waits moves nothing (#6003)", async () => {
+  for (const [name, shown, afterwards] of [
+    ["named, then not", HALL, undefined],
+    ["not named, then named", undefined, HALL],
+  ] as const) {
+    const f = fixture("ask");
+    let named: string | undefined = shown;
+    f.mailbox.messages.get(SWINE)!.threadId = HALL;
+    const respond = f.mailbox.respond;
+    f.mailbox.respond = (tool, args) => {
+      const step = respond(tool, args);
+      if (tool !== "get_message" || !step || !("data" in step)) return step;
+      const { threadId: _own, ...rest } = step.data as Record<string, unknown>;
+      return { data: { ...rest, ...(named === undefined ? {} : { threadId: named }) } };
+    };
+    f.answer(async () => {
+      named = afterwards;
+      return { behavior: "allow" };
+    });
+    expect(await f.call(TRASH_THREAD), `THREAD_TRASH_DRIFTED ${name}`).toMatchObject({
+      ok: false,
+    });
+    expect(
+      [f.cards.length, f.writes().length, inverses(f.db).length],
+      `THREAD_TRASH_DRIFTED_MOVES_NOTHING ${name}`,
+    ).toEqual([1, 0, 0]);
+  }
+});
+
+test("host trash of a thread whose first move cannot be recorded stops with its inverse when it has one, and asks for no record when it has none (#6003)", async () => {
+  for (const [named, records] of [
+    [HALL, 1],
+    [undefined, 0],
+  ] as const) {
+    let asked = 0;
+    const f = fixture("ask", {
+      state: (state) => ({
+        ...state,
+        recordInverseChange: async () => {
+          asked++;
+          throw new Error("The loom is unravelled");
+        },
+      }),
+    });
+    threadOfTwo(f, named, named);
+    const result = await f.call(TRASH_THREAD);
+    expect(asked, `THREAD_TRASH_UNRECORDED_ASKED ${named}`).toBe(records);
+    if (named) {
+      expect(result, "THREAD_TRASH_UNRECORDED_STOPS").toMatchObject({
+        ok: false,
+        error: { code: "unavailable", reason: "state_unavailable" },
+        partial: { changed_message_ids: [HALL], unchanged_message_ids: [SWINE] },
+      });
+      expect(
+        inverses(f.db).map((row) => [row.state, row.inverse.changes]),
+        "THREAD_TRASH_UNRECORDED_KEEPS_INVERSE",
+      ).toEqual([["confirmed", held(HALL)]]);
+    } else {
+      expect(result, "THREAD_TRASH_NO_RECORD_MOVES_BOTH").toMatchObject({
+        ok: true,
+        effect: "irreversible",
+        result: { message_ids: [HALL, SWINE] },
+      });
+      expect(inverses(f.db), "THREAD_TRASH_NO_RECORD_NO_INVERSE").toEqual([]);
+    }
+  }
+});
+
+test("host trash of two threads is reversible only when each is named by a message, and by id needs no thread (#6003)", async () => {
+  // HALL and SWINE share a thread, LOOM has its own; LOOM's own read names HALL's, so nothing names LOOM's.
+  const cases: Array<
+    [
+      string,
+      { message_ids?: string[]; thread_ids?: string[] },
+      string | undefined,
+      "reversible" | "irreversible",
+    ]
+  > = [
+    ["both named", { thread_ids: [HALL, LOOM] }, LOOM, "reversible"],
+    ["one never named", { thread_ids: [HALL, LOOM] }, HALL, "irreversible"],
+    ["by id", { message_ids: [HALL, LOOM, SWINE] }, undefined, "reversible"],
+  ];
+  for (const [name, input, loom, effect] of cases) {
+    const f = fixture("ask");
+    threadOfTwo(f, HALL, HALL);
+    const respond = f.mailbox.respond;
+    f.mailbox.respond = (tool, args) => {
+      const step = respond(tool, args);
+      if (tool !== "get_message" || !step || !("data" in step)) return step;
+      const { threadId, ...rest } = step.data as Record<string, unknown>;
+      const named = input.message_ids ? undefined : args.messageId === LOOM ? loom : threadId;
+      return { data: { ...rest, ...(named === undefined ? {} : { threadId: named }) } };
+    };
+    expect(
+      await f.call({ tool: "brain_google_gmail_trash", input }),
+      `THREADS_TRASH_RESULT ${name}`,
+    ).toMatchObject({ ok: true, effect, result: { message_ids: [HALL, LOOM, SWINE].sort() } });
+    expect(f.writes().length, `THREADS_TRASH_MOVES_ALL ${name}`).toBe(3);
+    expect(
+      inverses(f.db).map((row) => [row.state, row.inverse.changes.length]),
+      `THREADS_TRASH_INVERSE ${name}`,
+    ).toEqual(effect === "reversible" ? [["confirmed", 3]] : []);
+  }
+});
+
 // ------------------------------------------------------------------ #5519: what no pre-read can change refuses before the first Google request
 
 const REPLY_HALL: GoogleToolCall = {

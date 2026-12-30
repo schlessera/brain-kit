@@ -2153,6 +2153,38 @@ test("a trash and its undo still refuse a message their pre-read answers without
   expect(wrote(f, before), "TRASH_PREREAD_WRITES_NOTHING").toEqual([]);
 });
 
+test("undo of a thread's trash is offered, and restores both messages, only when each message's own read named the thread (#6003)", async () => {
+  for (const named of [true, false]) {
+    const f = fixture();
+    f.mailbox.messages.get(SWINE)!.threadId = HALL;
+    const respond = f.mailbox.respond;
+    f.mailbox.respond = (name, args) => {
+      const step = respond(name, args);
+      if (named || name !== "get_message" || !step || !("data" in step)) return step;
+      const { threadId: _own, ...rest } = step.data as Record<string, unknown>;
+      return { data: rest };
+    };
+    const held = [labelsOf(f, HALL), labelsOf(f, SWINE)];
+    expect(
+      await f.call({ tool: "brain_google_gmail_trash", input: { thread_ids: [HALL] } }),
+      `UNDO_THREAD_TRASHED ${named}`,
+    ).toMatchObject({ ok: true, effect: named ? "reversible" : "irreversible" });
+    for (const id of [HALL, SWINE]) expect(labelsOf(f, id)).toContain("TRASH");
+    expect(
+      f.list().inverses.map((item) => item.undo.available),
+      `UNDO_THREAD_OFFERED ${named}`,
+    ).toEqual(named ? [true] : []);
+    // An irreversible trash that finished left nothing in doubt either.
+    expect(f.list().unknown.changes, `UNDO_THREAD_NOTHING_UNKNOWN ${named}`).toEqual([]);
+    if (!named) continue;
+    expect(await f.run(latest(f.db)), "UNDO_THREAD_RESTORED").toMatchObject({
+      ok: true,
+      restored: [HALL, SWINE],
+    });
+    expect([labelsOf(f, HALL), labelsOf(f, SWINE)], "UNDO_THREAD_LABELS").toEqual(held);
+  }
+});
+
 test("a trash whose outcome is unknown is listed with what may have moved and never undone (#6003)", async () => {
   const f = fixture();
   f.mailbox.script(`trash_message ${SWINE}`, { status: 503 });

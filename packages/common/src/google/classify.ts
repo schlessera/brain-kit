@@ -130,7 +130,8 @@ function draftSaveEscalation(input: GmailDraftInput, facts: GoogleCallFacts): Go
  * A trash is reversible only when the host read the labels of every message
  * it moves, and an undo can restore each message's exact labels (#6003,
  * `gmailLabelsRestorableFromTrash`). A target without facts, or facts for a
- * message the input does not name, escalate.
+ * message the input does not name, escalate; so does a thread trash where a
+ * message's own read names no thread, or one the input does not name.
  */
 function trashEscalation(input: GmailTrashInput, facts: GoogleCallFacts): GoogleEffectClass {
   const messages = facts.gmail?.trash;

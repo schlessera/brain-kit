@@ -20,6 +20,7 @@ import {
   type McpDraft,
 } from "@schlessera/brain-common/internal/google-mcp";
 import {
+  classifyGoogleCall,
   decideGoogleCall,
   GMAIL_LIMITS,
   type GoogleDecisionFacts,
@@ -738,6 +739,48 @@ test("a trash holding a label no undo can put back has no inverse, records no ch
     HALL,
   );
   expect(ten.prepared.inverse, "TRASH_TEN_AND_SENT_RESTORABLE").not.toBeNull();
+});
+
+test("a thread trash's inverse and the changes it records follow its class, and it still trashes every message (#6003)", async () => {
+  const input = { thread_ids: [HALL] };
+  for (const [name, first, second, effect] of [
+    ["named", HALL, HALL, "reversible"],
+    ["not named", undefined, undefined, "irreversible"],
+    ["not named by the first", undefined, HALL, "irreversible"],
+    ["not named by the last", HALL, undefined, "irreversible"],
+    ["named otherwise", HALL, LOOM, "irreversible"],
+  ] as const) {
+    const s = setup();
+    s.mailbox.messages.get(SWINE)!.threadId = HALL;
+    for (const [id, threadId] of [
+      [HALL, first],
+      [SWINE, second],
+    ] as const) {
+      const { threadId: _own, ...rest } = structuredClone(s.mailbox.messages.get(id)!);
+      s.mailbox.script(`get_message ${id}`, {
+        data: { ...rest, ...(threadId === undefined ? {} : { threadId }) },
+      });
+    }
+    const prepared = await prepareGmailTrash(s.ctx, input);
+    expect(
+      classifyGoogleCall("gmail.trash", input, prepared.classificationFacts),
+      `THREAD_TRASH_CLASS ${name}`,
+    ).toBe(effect);
+    expect(prepared.inverse !== null, `THREAD_TRASH_INVERSE ${name}`).toBe(effect === "reversible");
+    // A caller with no inverse to record a change in fails every record.
+    const h = hooks({
+      changed: async () => {
+        if (!prepared.inverse) throw new Error("no inverse");
+      },
+    });
+    expect(await prepared.execute(h.value), `THREAD_TRASH_RUNS ${name}`).toEqual({
+      ok: true,
+      result: { message_ids: [HALL, SWINE] },
+    });
+    expect(h.seen.changed, `THREAD_TRASH_CHANGES ${name}`).toEqual(
+      effect === "reversible" ? [HALL, SWINE] : [],
+    );
+  }
 });
 
 test("a trash whose moved message could not be recorded stops before its next call, with the inverse of what moved (#6003)", async () => {

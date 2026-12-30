@@ -30,7 +30,7 @@ import {
   type GmailTrashInput,
   type GoogleError,
 } from "../catalog.js";
-import type { GmailTrashFacts, GoogleCallFacts } from "../classify.js";
+import { classifyGoogleCall, type GmailTrashFacts, type GoogleCallFacts } from "../classify.js";
 import { GOOGLE_NOT_FOUND_MESSAGE, gmailItemsPerCallError } from "../decision.js";
 import {
   GMAIL_REVERSIBLE_SYSTEM_LABELS,
@@ -1223,11 +1223,11 @@ export async function prepareGmailSend(
  * A trash (plan §4, #4214): the message ids (a thread resolved to its
  * messages, at most 25 and the policy's `items_per_call`, #6053), each
  * pre-read like a modify's, with the same hidden-label and hidden-thread
- * refusals, and one `trash_message` call per message. While an undo can
- * restore every message's labels as this pre-read saw them
- * (`gmailLabelsRestorableFromTrash`, #6003), it is reversible and its inverse
- * names those labels, message by message; otherwise `inverse` is null and the
- * trash is irreversible. A failed call stops the rest: the messages already
+ * refusals, and one `trash_message` call per message. The call's class, from
+ * the facts of this pre-read, decides its undo too (`classifyGoogleCall`,
+ * #6003): a reversible trash has an inverse that names each message's labels
+ * as this pre-read saw them; for an irreversible one `inverse` is null and no
+ * change is recorded. A failed call stops the rest: the messages already
  * trashed are reported changed and keep their inverses, and the rest
  * unchanged, or unknown when the failed call may have run. Each message a
  * reversible trash moved is recorded (`hooks.changed`) before the next call.
@@ -1288,9 +1288,10 @@ export async function prepareGmailTrash(
     message_id,
     label_ids: [...label_ids],
   }));
-  const reversible = before.every(({ label_ids }) =>
-    gmailLabelsRestorableFromTrash(label_ids, GMAIL_LIMITS.labelChangesPerCall),
-  );
+  const classificationFacts: GoogleCallFacts = { gmail: { trash: messages } };
+  // The class the caller decides, shows and records: a caller keeps no inverse of an irreversible trash, so it could
+  // record no change either, and a verdict of its own here would stop that trash after its first message.
+  const reversible = classifyGoogleCall("gmail.trash", input, classificationFacts) === "reversible";
   /** The inverse of exactly the messages moved so far, with the one a failed call may have moved. */
   const earned = (trashed: readonly string[], unknown: readonly string[]) =>
     reversible
@@ -1304,7 +1305,7 @@ export async function prepareGmailTrash(
       : {};
   return {
     payload,
-    classificationFacts: { gmail: { trash: messages } },
+    classificationFacts,
     dispatches: ids.length,
     facts: { items: ids.length, target_label_ids: sorted(targetLabels) },
     inverse: reversible

@@ -4134,7 +4134,11 @@ exists; inputs and results follow Google's public reference.
   `update_message_labels` can add back or `SENT`, which an untrash keeps, at
   most as many as one call adds. A message in Spam, an unrecognised system
   label or a missing read makes the whole call `irreversible`, with its card
-  and no inverse. Being reversible makes undo possible and authorizes nothing:
+  and no inverse. So does a trash by `thread_ids` where a message's own read
+  names no thread or one not asked for, or a thread no message names. The same
+  class decides the card, the inverse and whether each move is recorded
+  (`prepareGmailTrash`): an approved irreversible trash still moves every
+  message. Being reversible makes undo possible and authorizes nothing:
   `modes.irreversible` governs a trash of either class (`mode_class`,
   `packages/common/src/google/catalog.ts`), never `modes.reversible`, and an
   `ask` or `deny` override replaces it for either, so every policy accepted

@@ -7,7 +7,7 @@
 "@schlessera/brain-ui-react": minor
 ---
 
-A Gmail trash can be undone (#6003). On a host, a trash is `reversible` when every label its messages held before it can be put back: the journal offers **Undo** for seven days, which takes each message out of Trash and adds back the labels Gmail did not restore, `INBOX` included. A message in Spam, or with a label Gmail's tools cannot add, keeps the trash `irreversible`, on a card, with no undo.
+A Gmail trash can be undone (#6003). On a host, a trash is `reversible` when every label its messages held before it can be put back: the journal offers **Undo** for seven days, which takes each message out of Trash and adds back the labels Gmail did not restore, `INBOX` included. A message in Spam, or with a label Gmail's tools cannot add, keeps the trash `irreversible`, on a card, with no undo. So does a trash of whole threads when Gmail does not name the thread of each message it reads.
 
 **Your policy asks and denies as before.** A trash still follows `google.modes.irreversible`, even when it can be undone: it asks by default, `irreversible: deny` stops it, `reversible: allow` never skips its card, and `google.operations["gmail.trash"]: ask` or `deny` still takes precedence. To let restorable mail go to Trash without a card, set `google.operations["gmail.trash"]: allow`, which the policy now accepts. That holds only in a session that has read no untrusted content and within the policy's limits; mail an undo cannot restore still asks, or is denied. A trash is never remembered or allowed for a session, and `brain google gmail trash` still refuses from a terminal.
 
