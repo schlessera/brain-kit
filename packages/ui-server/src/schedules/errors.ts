@@ -1,14 +1,7 @@
-export type ScheduleErrorCode =
-  | "invalid_request"
-  | "invalid_cursor"
-  | "unauthorized"
-  | "not_found"
-  | "key_conflict"
-  | "approval_required"
-  | "approval_expired"
-  | "definition_conflict"
-  | "server_unavailable"
-  | "unsupported_capability";
+import type { ScheduleToolErrorCode } from "@schlessera/brain-ui-sdk/tool-contracts";
+
+/** Every consumer refuses with the same codes: the tools' contract lists them (#916). */
+export type ScheduleErrorCode = ScheduleToolErrorCode;
 const STATUS: Record<ScheduleErrorCode, number> = {
   invalid_request: 400,
   invalid_cursor: 400,
