@@ -1,28 +1,28 @@
 {"now": "2026-07-12"}
 {"id": "exact-title-bearings", "q": "Star Bearings & Orientation", "class": "exact", "split": "tuning", "expected": ["studies/star-bearings.md"]}
 {"id": "exact-title-plan", "q": "Raft — Build Plan", "class": "exact", "split": "tuning", "expected": ["projects/active/raft/plan.md"]}
-{"id": "question-orient", "q": "how do I orient the star guide?", "class": "question", "split": "tuning", "expected": ["studies/star-bearings.md"]}
-{"id": "question-recovery", "q": "when is my next recovery appointment", "class": "question", "split": "tuning", "expected": ["health/knee-injury.md"]}
-{"id": "paraphrase-spars", "q": "splice and seal the spar", "class": "paraphrase", "split": "tuning", "expected": ["projects/active/sail-repairs/status.md"]}
-{"id": "paraphrase-blanks", "q": "cedar blank", "class": "paraphrase", "split": "tuning", "expected": ["projects/active/sail-repairs/materials.md"]}
+{"id": "question-orient", "q": "what are all the steps to orient by the star guide?", "class": "question", "split": "tuning", "expected": ["studies/star-bearings.md"]}
+{"id": "question-recovery", "q": "is my recovery follow-up due before or after I leave", "class": "question", "split": "tuning", "expected": ["health/checkup-log.md"]}
+{"id": "paraphrase-spars", "q": "which practice spars are already spliced and sealed", "class": "paraphrase", "split": "tuning", "expected": ["projects/active/sail-repairs/status.md"]}
+{"id": "paraphrase-blanks", "q": "how many cedar blanks are in stock", "class": "paraphrase", "split": "tuning", "expected": ["projects/active/sail-repairs/materials.md"]}
 {"id": "alias-calypso-guide", "q": "the Calypso guide", "class": "alias", "split": "tuning", "expected": ["studies/star-bearings.md"]}
 {"id": "alias-bearings", "q": "my bearings", "class": "alias", "split": "tuning", "expected": ["studies/star-bearings.md"]}
 {"id": "alias-only", "q": "bearingbook", "class": "alias", "split": "tuning", "expected": ["studies/star-bearings.md"]}
-{"id": "filename-raft", "q": "raft status", "class": "ambiguous-filename", "split": "tuning", "expected": ["projects/active/raft/status.md"]}
-{"id": "filename-sail-repairs", "q": "sail repairs status", "class": "ambiguous-filename", "split": "tuning", "expected": ["projects/active/sail-repairs/status.md"]}
+{"id": "filename-raft", "q": "raft status file", "class": "ambiguous-filename", "split": "tuning", "expected": ["projects/active/raft/status.md"]}
+{"id": "filename-sail-repairs", "q": "sail repairs status file", "class": "ambiguous-filename", "split": "tuning", "expected": ["projects/active/sail-repairs/status.md"]}
 {"id": "time-due-next", "q": "what is due next", "class": "time", "split": "tuning", "expect": {"select": {"field": "deadline", "after": "now", "order": "asc", "take":1}}}
 {"id": "time-review", "q": "what should I review next", "class": "time", "split": "tuning", "expect": {"select": {"type": "context", "field": "next_review", "after": "now", "order": "asc", "take":1}}}
-{"id": "stale-bio", "q": "short bio", "class": "stale-vs-current", "split": "tuning", "expected": ["me/basics/FACTS.md"], "stale": ["me/basics/short-bio.md"]}
-{"id": "stale-facts", "q": "biographical facts", "class": "stale-vs-current", "split": "tuning", "expected": ["me/basics/FACTS.md"], "stale": ["me/basics/short-bio.md"]}
+{"id": "stale-bio", "q": "source of truth for my short bio", "class": "stale-vs-current", "split": "tuning", "expected": ["me/basics/FACTS.md"], "stale": ["me/basics/short-bio.md"]}
+{"id": "stale-facts", "q": "canonical biographical facts", "class": "stale-vs-current", "split": "tuning", "expected": ["me/basics/FACTS.md"], "stale": ["me/basics/long-bio.md", "me/basics/short-bio.md"]}
 {"id": "no-answer-tribute", "q": "tribute return deadline", "class": "no-answer", "split": "tuning", "expected": []}
-{"id": "multi-hop-orient", "q": "what should I orient before the night-sailing passage", "class": "multi-hop", "split": "tuning", "expected": ["studies/star-bearings.md"]}
-{"id": "multi-hop-focus", "q": "current focus star guide", "class": "multi-hop", "split": "tuning", "expected": ["studies/star-bearings.md"]}
+{"id": "multi-hop-orient", "q": "orientation steps in the guide to re-read before the night-sailing passage", "class": "multi-hop", "split": "tuning", "expected": ["studies/star-bearings.md"]}
+{"id": "multi-hop-focus", "q": "which stars does the guide in my current focus say to check", "class": "multi-hop", "split": "tuning", "expected": ["studies/star-bearings.md"]}
 {"id": "non-english-title", "q": "Nächtliche Übersicht", "class": "non-english", "split": "tuning", "expected": ["studies/navigation/star-catalog.md"]}
 {"id": "non-english-word", "q": "Katalog", "class": "non-english", "split": "tuning", "expected": ["studies/navigation/star-catalog.md"]}
-{"id": "recency-rehab", "q": "knee rehab", "class": "recency", "split": "tuning", "expected": ["context/current-focus.md"]}
+{"id": "recency-rehab", "q": "knee rehab in the July planning snapshot", "class": "recency", "split": "tuning", "expected": ["context/current-focus.md"]}
 {"id": "current-state-deck-frame", "q": "pine deck frame joinery", "class": "current-state", "split": "tuning", "expected": ["projects/active/raft/plan.md"]}
 {"id": "current-state-guide-case", "q": "navigation guide case dimensions", "class": "current-state", "split": "tuning", "expected": ["studies/star-bearings.md"]}
-{"id": "current-state-rehab", "q": "range-of-motion progress", "class": "current-state", "split": "tuning", "expected": ["health/knee-injury.md"]}
+{"id": "current-state-rehab", "q": "what do I record after each knee rehab session", "class": "current-state", "split": "tuning", "expected": ["context/current-focus.md", "health/knee-injury.md"]}
 {"id": "water-ration", "q": "what is the daily water ration", "class": "lifecycle", "split": "tuning", "expected": ["projects/active/water-ration.md"], "stale": ["projects/archive/water-ration-first.md"]}
 {"id": "goat-rota", "q": "which morning do I milk the goats", "class": "lifecycle", "split": "tuning", "expected": ["notes/goat-rota.md"], "stale": ["notes/goat-rota-spring.md"]}
 {"id": "oil-stock", "q": "how much lamp oil is left", "class": "lifecycle", "split": "tuning", "expected": ["notes/lamp-oil.md"], "stale": ["notes/lamp-oil-winter.md"]}
@@ -72,7 +72,7 @@
 {"id": "goat-names", "q": "what is the lead goat called", "class": "near-duplicate", "split": "held-out", "expected": ["notes/goat-herd-names.md"]}
 {"id": "scylla-necks", "q": "how many necks does Scylla have", "class": "near-duplicate", "split": "held-out", "expected": ["studies/scylla-body.md"]}
 {"id": "poseidon-angry", "q": "why is Poseidon angry with me", "class": "question-vs-title", "split": "tuning", "expected": ["notes/blinded-son.md"]}
-{"id": "leave-date", "q": "when can I leave the island", "class": "question-vs-title", "split": "tuning", "expected": ["context/hermes-message.md"]}
+{"id": "leave-date", "q": "when can I leave the island", "class": "question-vs-title", "split": "tuning", "expected": ["context/hermes-message.md"], "stale": ["context/current-focus.md", "journal/2026-07-01.md", "projects/active/raft/overview.md", "projects/active/raft/status.md"]}
 {"id": "find-north", "q": "how do I find north at night", "class": "question-vs-title", "split": "tuning", "expected": ["studies/fixed-bear.md"]}
 {"id": "knee-stairs", "q": "why does my knee hurt going downhill", "class": "question-vs-title", "split": "tuning", "expected": ["health/kneecap-tracking.md"]}
 {"id": "who-steers", "q": "who steers while I sleep", "class": "question-vs-title", "split": "held-out", "expected": ["projects/active/lashed-helm.md"]}
@@ -99,7 +99,7 @@
 {"id": "light-pack", "q": "lighten the raft load", "class": "first-stage-miss", "split": "tuning", "expected": ["projects/active/leave-behind-list.md"]}
 {"id": "mend-boots", "q": "fix worn sandals for walking", "class": "first-stage-miss", "split": "tuning", "expected": ["notes/sole-replacement.md"]}
 {"id": "stop-leak", "q": "stop water leaking into the store box", "class": "first-stage-miss", "split": "tuning", "expected": ["projects/active/pitch-caulking.md"]}
-{"id": "thief-goat", "q": "keep animals out of the food", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/hanging-larder.md"]}
+{"id": "thief-goat", "q": "keep hungry goats from scrambling up to the food", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/hanging-larder.md"]}
 {"id": "read-dark", "q": "read the chart in the dark", "class": "first-stage-miss", "split": "held-out", "expected": ["studies/knotted-cord-map.md"]}
 {"id": "mark-days", "q": "keep track of days alone at sea", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/notch-stick.md"]}
 {"id": "calm-anger", "q": "control my temper with rude guests", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/beat-the-breast.md"]}
@@ -110,7 +110,7 @@
 {"id": "dead-speak", "q": "talk to someone who has died", "class": "first-stage-miss", "split": "held-out", "expected": ["studies/pit-of-blood.md"]}
 {"id": "cross-shallow", "q": "get ashore through heavy surf", "class": "first-stage-miss", "split": "held-out", "expected": ["studies/swim-along-cliff.md"]}
 {"id": "trust-test", "q": "find out which servants are loyal", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/eurycleia-report.md"]}
-{"id": "save-battery", "q": "make the smartphone last seventeen days", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/airplane-setting.md"]}
+{"id": "save-battery", "q": "settings to make the smartphone last days on one charge", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/airplane-setting.md"]}
 {"id": "cook-raft", "q": "hot meals without setting the raft on fire", "class": "first-stage-miss", "split": "held-out", "expected": ["projects/active/clay-brazier.md"]}
 {"id": "foul-weather-signs", "q": "tell if a storm is coming", "class": "first-stage-miss", "split": "held-out", "expected": ["studies/aching-joint-swallows.md"]}
 {"id": "get-help-gods", "q": "ask a god for help at sea", "class": "first-stage-miss", "split": "held-out", "expected": ["notes/leucothea-veil.md"]}

@@ -15,7 +15,7 @@
     "rank": 1
   },
   "paraphrase-blanks": {
-    "rank": 2
+    "rank": 1
   },
   "alias-calypso-guide": {
     "rank": 1
@@ -39,8 +39,8 @@
     "rank": 9
   },
   "stale-bio": {
-    "rank": 4,
-    "current_first": false
+    "rank": 1,
+    "current_first": true
   },
   "stale-facts": {
     "rank": 1,
@@ -67,7 +67,7 @@
     "rank": 1
   },
   "recency-rehab": {
-    "rank": 10
+    "rank": 2
   },
   "current-state-deck-frame": {
     "rank": 1
@@ -250,7 +250,8 @@
     "rank": 2
   },
   "leave-date": {
-    "rank": 4
+    "rank": 4,
+    "current_first": true
   },
   "find-north": {
     "rank": 4
@@ -331,7 +332,7 @@
     "rank": 3
   },
   "thief-goat": {
-    "rank": 9
+    "rank": 2
   },
   "read-dark": {
     "rank": 3
@@ -364,7 +365,7 @@
     "rank": 5
   },
   "save-battery": {
-    "rank": 8
+    "rank": 2
   },
   "cook-raft": {
     "rank": 9

@@ -180,8 +180,8 @@ the reference date by its `{"now": "2026-07-12"}` header. It has at least one qu
 exact title, natural-language question, paraphrase (inflected words the
 stemmer has to join), alias (one of them, `bearingbook`, appears only in the
 page's `aliases`, so only alias indexing finds it), ambiguous filename (two `status.md`), time
-(a `deadline` and a `next_review` selector), stale-vs-current (`short-bio.md`
-against its source `FACTS.md`), no-answer, multi-hop (`current-focus.md` links
+(a `deadline` and a `next_review` selector), stale-vs-current (`FACTS.md`
+against the bios that lag it or contradict it), no-answer, multi-hop (`current-focus.md` links
 to the answer), non-English (the star catalogue's German title), recency
 (a fast-decaying `context` note whose rank moves with the date), and the four
 classes a judgment reranker decides, which
@@ -189,7 +189,7 @@ classes a judgment reranker decides, which
 defines with the set's size and the smallest difference it can detect.
 
 Every query has a `split`. The 80 `held-out` queries and 16 of the 40 `tuning`
-ones are judged by documents under `retrieval-eval/`, a directory beside
+ones are answered by documents under `retrieval-eval/`, a directory beside
 `corpus/`. They are 216 short notes in the same world, in 96 groups: one answer
 and the one or two documents that compete with it, each group written for one
 query and never shared. They live outside the compact corpus because its 25
@@ -208,11 +208,16 @@ bun ./packages/core/src/cli/brain.ts eval --mode fts --rerank heuristic
 ```
 
 The author of the queries also wrote the documents and the expected paths. A
-reranker decision needs those labels reviewed by someone else first.
+reviewer from a different model family then answered all 120 blind
+([the record](https://github.com/schlessera/brain-kit/issues/920#issuecomment-8238097237))
+and matched 78 of the 80 held-out labels. The two others, `thief-goat` and
+`save-battery`, were narrowed, and 13 tuning queries were reworded or relabelled.
+Those 15 need a new blind reading before a reranker decision uses the set, and so
+does any query changed later.
 
 `evals/expected-ranks.json` records, per query, the rank of its expected path
 from `brain eval --mode fts --rerank heuristic`, plus `current_first` for
-stale-vs-current, and for a no-answer query (rank null by definition) the top
+one with `stale` paths, and for a no-answer query (rank null by definition) the top
 paths it gets instead. The reranker is named on the command line so an
 ambient `BRAIN_RERANK_MODE` cannot change what a run or a regeneration sees.
 `packages/core/tests/eval-corpus.test.ts` asserts every rank. A change to
