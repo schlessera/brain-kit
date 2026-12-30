@@ -81,7 +81,7 @@ export function takeBack(
     ? splitSteps(own, answer, drawnText(own).length).row
     : (splitAnswer(own, [], answer)?.row ?? own);
   return {
-    restored: { ...hostRow, id: row.id, timestamp: row.timestamp, isStreaming: false },
+    restored: { ...hostRow, id: row.id },
     own: rest,
   };
 }

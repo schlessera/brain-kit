@@ -55,7 +55,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             const asks = msgs.findLastIndex((m) => m.role === "user");
             const taken = takeBack(msgs[index]!, asks > index ? msgs.slice(asks + 1) : []);
             own = taken?.own;
-            msgs[index] = { ...withoutRetry(taken?.restored ?? msgs[index]!), isStreaming: false };
+            msgs[index] = { ...(taken?.restored ?? msgs[index]!), isStreaming: false };
             index = -1;
           }
           // A finished answer of the host's that has no name can be an earlier turn's.
@@ -80,7 +80,6 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
               isStreaming: false,
               timestamp: Date.now(),
               fromHistory: undefined,
-              streamTurnId: undefined,
               ...(turnId ? { turnId } : {}),
             });
             index = msgs.length - 1;
@@ -92,7 +91,6 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             failure: target.failure && !replace ? target.failure : failure,
             failureLive: true,
             failureReceived: true,
-            ...(asked !== undefined ? { askedText: asked } : {}),
             ...(turnId ? { turnId } : {}),
           };
           // The buffer streams while its newest message does: a follow-up

@@ -162,8 +162,6 @@ export interface ChatMessage {
   belowHost?: true;
   /** @internal What the host had of a running answer when a replay last joined the two (#1717). */
   hostRow?: ChatMessage;
-  /** @internal What a failed answer's turn was asked, when this page's receipt named that turn (#1717). */
-  askedText?: string;
   /**
    * How the turn stopped, when the runtime or the host says so and no
    * failure does (#3356): a status for the turn, drawn after its content,
