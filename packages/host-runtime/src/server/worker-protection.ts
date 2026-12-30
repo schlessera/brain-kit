@@ -34,6 +34,7 @@ import {
   type WorkerProviderMasks,
   type WorkerDataTree,
 } from "./worker-sandbox.js";
+import type { AliasScan } from "./worker-mount-scan.js";
 
 /**
  * Host-owned areas a governed worker gets read-only on top of the protected
@@ -77,6 +78,7 @@ function checkTree(
   brain: string,
   depth = 0,
   allowPackageBins = true,
+  sharedPackages = false,
 ): void {
   if (depth > 256) throw new Error(`${rel} is nested too deeply to verify`);
   const dirPrefix = `/proc/self/fd/${fd}/`;
@@ -91,10 +93,16 @@ function checkTree(
       // Package bins link to other files inside the same read-only mount.
       // Such a link cannot provide a writable alias. Cross-boundary links
       // still select strict, and a linked protected root is always refused.
-      if (inNodeModules && realpathSync(path).startsWith(nodeModulesPrefix)) continue;
+      if (inNodeModules) {
+        const target = realpathSync(path);
+        if (target.startsWith(nodeModulesPrefix)) continue;
+        if (sharedPackages && !isWithin(realpathSync(brain), target)) continue;
+      }
       throw new Error(`${rel}/${name} is a symlink`);
     }
-    if (info.isFile() && info.nlink > 1) throw new Error(`${rel}/${name} is hardlinked`);
+    // `sharedPackageAliases` has already placed every name of a shared package file.
+    if (info.isFile() && info.nlink > 1 && !(sharedPackages && inNodeModules))
+      throw new Error(`${rel}/${name} is hardlinked`);
     if (!info.isFile() && !info.isDirectory())
       throw new Error(`${rel}/${name} is not a regular file or directory`);
     if (info.isDirectory()) {
@@ -103,12 +111,47 @@ function checkTree(
         const opened = fstatSync(child);
         if (opened.dev !== info.dev || opened.ino !== info.ino)
           throw new Error(`${rel}/${name} changed during inspection`);
-        checkTree(child, `${rel}/${name}`, count, brain, depth + 1, allowPackageBins);
+        checkTree(
+          child,
+          `${rel}/${name}`,
+          count,
+          brain,
+          depth + 1,
+          allowPackageBins,
+          sharedPackages,
+        );
       } finally {
         closeSync(child);
       }
     }
   }
+}
+
+const PACKAGES = "node_modules";
+const inPackages = (rel: string) => isWithin(PACKAGES, rel, { includeRoot: false });
+
+/**
+ * Accepts package files that share their storage with a package manager's
+ * cache, as `bun install` leaves them on Linux. `node_modules` is mounted
+ * read-only and nothing outside the brain is writable to the worker, so such a
+ * name is no way to change either. A second name elsewhere in the brain is.
+ */
+function sharedPackageAliases(brain: string, scan: AliasScan): AliasScan {
+  if (scan.overLimit || scan.unverified || scan.brainInside) return scan;
+  const directory = `${brain}/${PACKAGES}`;
+  if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return scan;
+  const packages = scanForOutsideLinks(brain, directory);
+  if (packages.overLimit || packages.unverified || packages.brainInside) return packages;
+  // A file named outside node_modules but not outside the brain has its other
+  // name in the writable brain.
+  const leavesBrain = new Set(scan.aliases.map(({ inode }) => inode));
+  return {
+    ...scan,
+    outside: [
+      ...scan.outside.filter((rel) => !inPackages(rel.replace(/^\//u, ""))),
+      ...packages.aliases.filter(({ inode }) => !leavesBrain.has(inode)).map(({ rel }) => rel),
+    ],
+  };
 }
 
 /** Prepare missing directories through descriptors; never create placeholder files. */
@@ -122,6 +165,11 @@ export function resolveWorkerProtection(
     readOnlyRoots?: readonly string[];
     /** Inspect status without preparing any path on the live brain. */
     prepare?: boolean;
+    /**
+     * Accept packages that link outside the brain (`sharedPackageAliases`).
+     * Trusted local mode only (#3140): a hosted turn falls back to strict.
+     */
+    sharedPackages?: boolean;
   } = {},
 ): { protection: WorkerProtection; reason?: string } {
   const paths: ProtectedWorkerPath[] = [];
@@ -144,7 +192,8 @@ export function resolveWorkerProtection(
     // The qualified native brain is an entire subvolume: Btrfs forbids links
     // crossing its root. Protected-subtree and scratch aliases still need checks.
     if (!hasNativeBrainBoundary(brain)) {
-      const scan = scanForOutsideLinks(brain, brain);
+      const found = scanForOutsideLinks(brain, brain);
+      const scan = options.sharedPackages ? sharedPackageAliases(brain, found) : found;
       if (scan.overLimit || scan.unverified || scan.brainInside || scan.outside.length) {
         throw new Error(
           scan.unverified ??
@@ -204,7 +253,7 @@ export function resolveWorkerProtection(
             if (info.isDirectory()) {
               const dir = openDirectory(path);
               try {
-                checkTree(dir, rel, { value: 0 }, brain);
+                checkTree(dir, rel, { value: 0 }, brain, 0, true, options.sharedPackages);
               } finally {
                 closeSync(dir);
               }

@@ -9619,7 +9619,7 @@ signatures (every public export and the types it is made of)
   CapabilityOperation (packages/ui-sdk/src/capability-report.ts)
     export type CapabilityOperation = "chat" | "voice" | "files" | "search" | "undo" | "workspace" | "schedules";
   CapabilityReason (packages/ui-sdk/src/capability-report.ts)
-    export type CapabilityReason = "snapshot_unavailable" | "reference_pool_unavailable" | "worktree_allocation_unavailable" | "namespaces_unavailable" | "cgroups_unavailable" | "rlimits_partial" | "temporary_storage_unlimited" | "quota_unavailable" | "egress_control_unavailable" | "stronger_policy" | "pre_trust" | "identity_changed" | "credentials_not_configured" | "native_credentials" | "disabled_in_local_mode" | "turned_off" | "mode_unsupported" | "estimated" | "probe_timeout" | "probe_failed";
+    export type CapabilityReason = "snapshot_unavailable" | "reference_pool_unavailable" | "worktree_allocation_unavailable" | "namespaces_unavailable" | "cgroups_unavailable" | "rlimits_partial" | "temporary_storage_unlimited" | "quota_unavailable" | "egress_control_unavailable" | "stronger_policy" | "protection_unverified" | "pre_trust" | "identity_changed" | "credentials_not_configured" | "native_credentials" | "disabled_in_local_mode" | "turned_off" | "mode_unsupported" | "estimated" | "probe_timeout" | "probe_failed";
   CapabilityRefusal (packages/ui-sdk/src/capability-report.ts)
     export interface CapabilityRefusal {
         error: "capability_unavailable";

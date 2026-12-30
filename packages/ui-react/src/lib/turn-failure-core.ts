@@ -4,8 +4,11 @@
  */
 export function refusalReason(frame: {
   code?: string;
+  message?: string;
   failure?: { errorClass?: string };
 }): string | undefined {
+  // It names what this server cannot do, and for a repository's own rule or file, which one.
+  if (frame.code === "CAPABILITY_UNAVAILABLE") return frame.message;
   if (frame.code !== "SAFETY_RECORDING_UNAVAILABLE") return undefined;
   switch (frame.failure?.errorClass) {
     case "safety_recording_paused":

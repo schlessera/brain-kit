@@ -6482,5 +6482,6 @@ code and what helps. A hosted server never sends it.
 When the repository is trusted, chat turns and voice host tasks run (#3137). A
 turn whose policy or session asks for more than the machine can enforce ends
 with the same `error` before any process starts. It then carries the turn's own
-correlation fields, and `message` also names the rule. `handoff_prepare` is
-always refused.
+correlation fields, and `message` also names the rule. It ends the same way, with
+the `protection_unverified` text and the file named, when an isolated turn's
+protected files cannot be checked (#3140). `handoff_prepare` is always refused.

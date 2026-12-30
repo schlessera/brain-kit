@@ -901,6 +901,13 @@ test("a message refused because safety recording failed says so, not that the br
     "This chat has no room left for safety records. Nothing was sent; start a new chat to continue.",
   );
   expect(
+    await refuse("Mend the sails.", {
+      code: "CAPABILITY_UNAVAILABLE",
+      message: "This repository's policy asks for more. It sets egress.deny.",
+    }),
+    "a missing capability is named (#3140)",
+  ).toBe("This repository's policy asks for more. It sets egress.deny.");
+  expect(
     await refuse("Steer for Ithaca.", { code: "BACKEND_ERROR", message: "refused" }),
     "other refusals keep their copy",
   ).toBe("The brain refused this message.");

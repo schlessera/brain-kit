@@ -887,6 +887,7 @@ signatures (every public export and the types it is made of)
     export interface PrepareWorkerSandboxOptions {
         profile?: "governed" | "strict";
         protectedPaths?: readonly string[];
+        sharedPackages?: boolean;
         folderPaths?: readonly string[];
         appearedPaths?: readonly string[];
         readPaths?: readonly string[];

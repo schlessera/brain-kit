@@ -113,6 +113,7 @@ export function createLocalTurns(options: {
         ...(await prepareWorkerSandboxAsync(options.brainPath, {
           profile: "governed",
           protectedPaths: protect,
+          sharedPackages: true,
           maskPaths: options.maskPaths,
           maintenance: execution.boundary.maintenance,
           scratchGit: scratchGit(signal),
@@ -174,12 +175,16 @@ export function createLocalTurns(options: {
         for (const warning of policy.warnings)
           options.report(`Governance policy warning: ${warning}`);
         const resolved = await resolveSandbox(probe.ok, protectedPaths(policy.policy), signal);
-        // An immutable view needs a native checkpoint, which only a hosted server has.
+        // A hosted turn falls back to an immutable view, which needs a native checkpoint.
+        // An unprotected or unisolated turn is no fallback: an earlier turn could cause it.
         if (resolved.profile !== "governed")
           throw new CapabilityUnavailableError(
             capability,
-            "snapshot_unavailable",
-            resolved.fallbackReason,
+            "protection_unverified",
+            resolved.fallbackReason?.replace(
+              /^protected paths could not be verified: Error: /u,
+              "",
+            ),
           );
         signal.throwIfAborted();
         const protectedNames = resolved.protection?.paths.map((path) => path.rel);

@@ -191,6 +191,60 @@ test("a linked protected root falls back to strict with the cause", () => {
   }
 });
 
+test("shared packages are accepted only when asked for, and only while nothing writable aliases them", () => {
+  const brain = fixture(),
+    cache = fixture(),
+    packages = join(brain, "node_modules/zod");
+  mkdirSync(packages, { recursive: true });
+  mkdirSync(join(brain, "notes"), { recursive: true });
+  const cached = (name: string) => {
+    const path = join(cache, name);
+    writeFileSync(path, "export {};\n");
+    return path;
+  };
+  linkSync(cached("index.js"), join(packages, "index.js"));
+  symlinkSync(cache, join(brain, "node_modules/argos"));
+  const prepare = (sharedPackages?: boolean) =>
+    prepareWorkerSandbox(brain, { profile: "governed", areas: [], sharedPackages });
+  // As `bun install` leaves a package on Linux: hosted turns keep their immutable view.
+  expect(prepare()).toMatchObject({
+    profile: "strict",
+    fallbackReason: expect.stringContaining("hardlinks outside it"),
+  });
+  const shared = prepare(true);
+  expect(shared.fallbackReason).toBeUndefined();
+  expect(shared.profile).toBe("governed");
+  expect(shared.protection?.paths.find(({ rel }) => rel === "node_modules")?.mode).toBe(
+    "read_only",
+  );
+
+  /** One extra name, which must stop the turn, removed again afterwards. */
+  const refused = (make: () => string, reason: string) => {
+    const path = make();
+    expect(prepare(true).fallbackReason, reason).toContain(reason);
+    rmSync(path);
+    expect(prepare(true).fallbackReason).toBeUndefined();
+  };
+  const named = (path: string, from: string) => {
+    linkSync(from, join(brain, path));
+    return join(brain, path);
+  };
+  // The writable brain names the package's own file, shared with the cache or not.
+  refused(() => named("notes/index.js", join(packages, "index.js")), "notes/index.js");
+  writeFileSync(join(packages, "own.js"), "export {};\n");
+  refused(() => named("notes/own.js", join(packages, "own.js")), "node_modules/zod/own.js");
+  // A package link into the writable brain, and links outside node_modules.
+  refused(() => {
+    symlinkSync("../notes", join(brain, "node_modules/notes"));
+    return join(brain, "node_modules/notes");
+  }, "node_modules/notes is a symlink");
+  refused(() => named("notes/cached.md", cached("cached.md")), "notes/cached.md");
+  refused(() => {
+    symlinkSync(cached("config.ts"), join(brain, "brain.config.ts"));
+    return join(brain, "brain.config.ts");
+  }, "brain.config.ts is a symlink");
+});
+
 test("governed peers may consume a protected name created after launch", async () => {
   const brain = fixture();
   const first = prepareWorkerSandbox(brain, { profile: "governed", areas: [] });

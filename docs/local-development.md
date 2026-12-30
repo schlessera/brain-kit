@@ -174,6 +174,7 @@ the server's checks; it does not trust a repository or change the mode
 | `quota_unavailable`               | Nothing limits how much disk a turn can use.                                | `watch_disk_space`: Keep enough free space.                   |
 | `egress_control_unavailable`      | Agents can reach any address without being recorded.                        | `see_isolation_guide`                                         |
 | `stronger_policy`                 | This repository's policy asks for a protection this machine does not have.  | `use_hosted`: Run this repository on a hosted server.         |
+| `protection_unverified` | This repository's protected files could not be checked, so an isolated agent cannot start. | The refusal names the file. |
 | `pre_trust`                       | The server was not told to trust this repository, so its code does not run. | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`.    |
 | `identity_changed`                | The brain directory was replaced after the server started.                  | `restart_with_trust`                                          |
 | `credentials_not_configured`      | No agent account is set up.                                                 | `configure_profile`: Set up an account in Settings.           |

@@ -60,6 +60,14 @@ stable reason.
   developer's own file access.
 - Choosing between those two is automatic only here, after both explicit
   choices. The report and the affected action state which one applies.
+- An isolated turn accepts packages that share storage with a package manager's
+  cache, or that link outside the brain, as `bun install` and `bun link` leave
+  them. `node_modules` stays read-only and nothing outside the brain is writable
+  there. A hosted turn falls back to an immutable native view for these; local
+  mode has none.
+- A protected file that still cannot be checked refuses the turn and names the
+  file. It never falls back to no sandbox: an earlier isolated turn could have
+  caused it.
 - Kept in both cases: tool permission cards, command rules, budgets, tool-call
   and time caps, cancellation, the writer gate, input validation, a filtered
   environment and private per-turn temporary directories.

@@ -6649,6 +6649,15 @@ unchanged. The experimental `BackendModuleContext.dataOnly` tells a backend that
 the repository is not trusted: it reads recorded sessions as files and starts
 nothing there, Git included. An absent field keeps today's behaviour.
 
+### Shared packages in local mode (additive, #3140)
+
+`PrepareWorkerSandboxOptions` takes `sharedPackages`. With it, a `governed`
+layout accepts files below `node_modules` that are hardlinked to, or symlinks
+that lead to, something outside the brain. Any other link of that kind is still
+refused. The caller must be trusted local mode: without the option, and so in
+every hosted turn, such packages select `strict` as before.
+`CapabilityReason` gains `protection_unverified`.
+
 ### System page and LIMITED notice (additive, #3139)
 
 `@schlessera/brain-ui-kit`: `SideRailProps` adds optional `notice`

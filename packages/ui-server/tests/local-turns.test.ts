@@ -1,6 +1,7 @@
 /** Trusted local turns with an isolated worker (#3137): `./helpers/local-turns.ts` holds the shared cases. */
 import { expect } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { createApp } from "../src/app";
@@ -26,6 +27,30 @@ test("the strict profile needs a native snapshot, so it refuses the turn", async
   expect(refused.message).toContain("profiles.interactive: strict");
   expect(requests()).toEqual([]);
 }, 60_000);
+
+test("packages shared with a package cache keep isolation; a linked protected file is refused by name (#3140)", async () => {
+  const place = repository(),
+    cache = join(place.brain, "../cache");
+  mkdirSync(cache);
+  mkdirSync(join(place.brain, "node_modules/zod"));
+  writeFileSync(join(cache, "index.js"), "export {};\n");
+  linkSync(join(cache, "index.js"), join(place.brain, "node_modules/zod/index.js"));
+  writeFileSync(join(cache, "config.ts"), "export default {};\n");
+  const config = join(place.brain, "brain.config.ts");
+  symlinkSync(join(cache, "config.ts"), config);
+  const client = await start(place);
+  const refused = await client.turn("Who mends the sails?");
+  expect(refused).toMatchObject({ type: "error", code: "CAPABILITY_UNAVAILABLE" });
+  expect(refused.message).toBe(
+    "This repository's protected files could not be checked, so an isolated agent cannot start. brain.config.ts is a symlink",
+  );
+  expect(requests()).toEqual([]);
+  expect(localWorkerDirectories()).toEqual([]);
+
+  rmSync(config);
+  succeeded(await client.turn("Who mends the sails?"));
+  expect(requests()).toHaveLength(1);
+}, 90_000);
 
 describe("trust and mode", () => {
   test.each([["claude"], ["pi-anthropic"]])(

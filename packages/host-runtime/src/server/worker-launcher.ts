@@ -1931,6 +1931,8 @@ export interface PrepareWorkerSandboxOptions {
   timing?: (name: string) => () => void;
   profile?: "governed" | "strict";
   protectedPaths?: readonly string[];
+  /** Accept packages that link outside the brain; trusted local mode only (#3140). */
+  sharedPackages?: boolean;
   /** Literal existing provider folder roots to retain read-write, with every ancestor. */
   folderPaths?: readonly string[];
   appearedPaths?: readonly string[];
@@ -2084,6 +2086,7 @@ function* prepareWorkerSandboxSteps(
     options.profile === "governed"
       ? resolveWorkerProtection(brain, {
           paths: options.protectedPaths,
+          sharedPackages: options.sharedPackages,
           appeared: options.appearedPaths,
           folderPaths: options.folderPaths,
           readOnlyRoots: workspaceMount.writable ? [] : ["workspaces"],

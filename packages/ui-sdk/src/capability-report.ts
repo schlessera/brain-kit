@@ -58,6 +58,7 @@ export type CapabilityReason =
   | "quota_unavailable"
   | "egress_control_unavailable"
   | "stronger_policy"
+  | "protection_unverified"
   | "pre_trust"
   | "identity_changed"
   | "credentials_not_configured"
@@ -122,6 +123,10 @@ export const CAPABILITY_REASONS: Readonly<
   stronger_policy: {
     message: "This repository's policy asks for a protection this machine does not have.",
     remedy: "use_hosted",
+  },
+  protection_unverified: {
+    message:
+      "This repository's protected files could not be checked, so an isolated agent cannot start.",
   },
   pre_trust: {
     message: "The server was not told to trust this repository, so its code does not run.",
