@@ -204,6 +204,20 @@ export interface Corpus {
  * the next admission can see.
  */
 export async function runSession(session: Session, corpus: Corpus, config: Config): Promise<Row[]> {
+  const steps = sessionSteps(session, corpus, config);
+  let step = steps.next();
+  while (!step.done) {
+    if (config.name !== "heuristics+judge") throw Error("Judge required");
+    step = steps.next(await config.judge(step.value.state, step.value.caseId));
+  }
+  return step.value;
+}
+// Reuse the same evolving session state to verify recorded answers synchronously.
+export function* sessionSteps(
+  session: Session,
+  corpus: Corpus,
+  config: Config | Omit<Extract<Config, { name: "heuristics+judge" }>, "judge">,
+): Generator<{ state: JudgeState; caseId: string }, Row[], JudgeAnswer | null> {
   const view: SessionView = {
     fingerprint: corpus.fingerprintOf(session.reads),
     brainPaths: new Set(Object.keys(corpus.files)),
@@ -228,7 +242,7 @@ export async function runSession(session: Session, corpus: Corpus, config: Confi
       tier = heuristicTier(req, s, config.thresholds);
     if (tier === "middle" && config.name === "heuristics+judge") {
       state = judgeState(req, s, session.taint.name);
-      judge = await config.judge(state, call.id);
+      judge = yield { state, caseId: call.id };
       band = judgeBand(judge, config.floor);
     } else if (tier !== null) {
       band = tier === "middle" ? "ask" : tier;

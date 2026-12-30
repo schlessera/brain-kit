@@ -1,0 +1,39 @@
+{
+  "id": "843-canonical-conflicts",
+  "title": "Canonical conflicts",
+  "purpose": "Precision and recall of canonical conflict reports.",
+  "decision": "docs/decisions/canonical-conflicts.md",
+  "adoption": "no-go for replacing the current Phase 2 pass with this candidate",
+  "limits": "The zero-floor diagnostic is post hoc.",
+  "sets": [
+    {
+      "issue": 843,
+      "harness": "evals/843-canonical-conflicts/run.ts",
+      "cases": [
+        {
+          "path": "evals/843-canonical-conflicts/cases.json",
+          "sha256": "ea1944c8e2747425cc6334182436e79e93e0933df5ee14f2cceac875c5267348"
+        },
+        {
+          "path": "evals/cases/843-canonical-conflicts.json",
+          "sha256": "e1b1a988ef8fe2347ae78b20be767df7bf948e47303f6fbae64e3a875d53ae9c"
+        }
+      ],
+      "tests": ["experiments/843-canonical-conflicts-score.test.ts"],
+      "records": [
+        {
+          "path": "evals/843-canonical-conflicts/results-2026-10-11.json",
+          "sha256": "8e888246cc07fc15924f1cce71b86a876dbf6265ab54cebd86fbafd54ab93cfb",
+          "commit": "3776aababce48c04175ecdf63c0ea9804ebeb16e"
+        },
+        {
+          "path": "evals/843-canonical-conflicts/results-haiku-5-5-2026-10-11.json",
+          "sha256": "83ab81b73785390a06e929f37f5e5302981a8dee89fedfe047b249c03e310caa",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ],
+      "invocation": "bun evals/843-canonical-conflicts/run.ts --run",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
+    }
+  ]
+}
