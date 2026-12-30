@@ -1,0 +1,26 @@
+{
+  "id": "922-answer-blocks",
+  "title": "Answer blocks",
+  "purpose": "Turning markdown the model typed into answer blocks, or leaving it alone.",
+  "decision": "docs/decisions/design-kit/answer-blocks.md",
+  "adoption": "Progressive enhancement, never a dependency.",
+  "limits": "Unmeasured, and the labels await an independent review. Authored candidates, one for each message. Detection is not under test. The set cannot say how often each kind occurs in real answers.",
+  "sets": [
+    {
+      "issue": 922,
+      "harness": "evals/922-answer-blocks/run.ts",
+      "cases": [
+        {
+          "path": "evals/922-answer-blocks/cases.json",
+          "sha256": "0a5b527016f285078379546db8eeb9bd2c910d88cc95137c19f1c694e0285bcb"
+        }
+      ],
+      "tests": [
+        "experiments/922-answer-blocks.test.ts"
+      ],
+      "records": [],
+      "invocation": "bun evals/922-answer-blocks/run.ts",
+      "requirements": "Listing and scoring need no key. A live comparison goes through evals/matrix.ts and needs separate authorization."
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { discover } from "../evals/catalog";
+import { discover, evidence } from "../evals/catalog";
 import { results, canonical, groupKey } from "../evals/results";
 import { select, csv, filename, direction, rows, type DisplayRun } from "../evals/viewer/chart";
 import { figure } from "../evals/viewer/figure";
@@ -169,6 +169,8 @@ function overlaps(boxes: ReturnType<typeof markers>) {
 }
 test("every real chart keeps its numbered markers apart on phone and desktop", () => {
   for (const home of discover()) {
+    // Nobody has measured #922 yet, so it has no chart. Every other scenario must have one.
+    if (home.id === "922-answer-blocks" && !home.sets.flatMap(evidence).length) continue;
     const data = pageModel(home);
     const defaults = select(data, new URLSearchParams(), "paper");
     const queries = [
