@@ -225,7 +225,8 @@ for (const configured of [true, false]) {
         this: WebGL2RenderingContext,
         ...args
       ) {
-        return measure("shader check", () => shader.apply(this, args));
+        const layer = this.canvas instanceof HTMLCanvasElement ? this.canvas.className : "";
+        return measure("shader " + layer, () => shader.apply(this, args));
       });
       ctx.onTestFinished(() => {
         contexts.mockRestore();
@@ -335,6 +336,13 @@ for (const configured of [true, false]) {
           marks.filter((m) => ["continuation", "build matrices", "separation"].includes(m.phase)),
         ).toHaveLength(yieldTask.mock.calls.length);
         expect(contexts.mock.calls.map(([id]) => id)).toEqual(["edges", "nodes", "hoverNodes"]);
+        if (phase === "opening") {
+          const nodes = marks.findLastIndex((m) => m.phase === "shader sigma-nodes");
+          const hover = marks.findIndex((m) => m.phase === "shader sigma-hoverNodes");
+          expect(nodes).toBeGreaterThan(-1);
+          expect(hover).toBeGreaterThan(nodes);
+          expect(marks.slice(nodes + 1, hover).map((m) => m.phase)).toContain("continuation");
+        }
         expect(post).toHaveBeenCalledTimes(configured ? 1 : 0);
         expect(assign).toHaveBeenCalledTimes(1);
         const assigned = assign.mock.invocationCallOrder[0]!;
@@ -437,6 +445,26 @@ function holdJobs(ctx: TestContext) {
     };
   };
 }
+
+test("one camera matrix projects all 500 force label candidates without changing positions", async (ctx) => {
+  const { scene, show } = await mountGraph(ctx);
+  const project = vi.spyOn(scene, "graphToViewport");
+  ctx.onTestFinished(() => project.mockRestore());
+  show(true);
+  await expect.poll(() => scene.getNodeDisplayedLabels().size, sceneWait).toBeGreaterThan(0);
+  const candidates = project.mock.calls.flatMap(([point, override], i) =>
+    override ? [{ point, matrix: override.matrix, position: project.mock.results[i]!.value }] : [],
+  );
+  expect(candidates.length).toBeGreaterThanOrEqual(500);
+  const batch = candidates.slice(-500);
+  expect(batch[0]!.matrix).toBeInstanceOf(Float32Array);
+  expect(new Set(batch.map((c) => c.matrix)).size).toBe(1);
+  project.mockRestore();
+  const viewportDimensions = scene.getDimensions();
+  expect(batch.map((c) => c.position)).toEqual(
+    batch.map((c) => scene.graphToViewport(c.point, { viewportDimensions })),
+  );
+});
 
 test("successive force updates retain the visible graph and its survivor seeds", async (ctx) => {
   const { scene, show } = await mountGraph(ctx);

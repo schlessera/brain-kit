@@ -16,7 +16,7 @@ import {
   type NodeHoverDrawingFunction,
   type NodeLabelDrawingFunction,
 } from "sigma/rendering";
-import { colorToArray, floatColor } from "sigma/utils";
+import { colorToArray, floatColor, matrixFromCamera } from "sigma/utils";
 import type { NodeDisplayData } from "sigma/types";
 import { FORCE_SLICE_MS, layoutForceGraph, yieldTask } from "./lib/force-layout.js";
 import { useBrainConfig } from "../../root-context.js";
@@ -385,7 +385,43 @@ class ForceRenderer extends Sigma {
     super.resize();
     await yieldTask();
     if (signal.aborted) return;
-    this.setSetting("nodeProgramClasses", { circle: nodeProgram });
+    // Sigma constructs the regular, picking and hover programs together.
+    // Compile the hover shaders in their own task. Sigma owns the program
+    // and may kill it before that task, but cannot draw until ready.
+    let prepareHover: () => void;
+    const scheduleHover = (create: () => void) => {
+      if (this.ready) create();
+      else prepareHover = create;
+    };
+    class HoverProgram {
+      drawLabel = undefined;
+      drawHover = undefined;
+      private hover?: InstanceType<typeof nodeProgram>;
+      constructor(...args: ConstructorParameters<typeof nodeProgram>) {
+        scheduleHover(() => {
+          this.hover = new nodeProgram(...args);
+        });
+      }
+      reallocate(capacity: number) {
+        this.hover!.reallocate(capacity);
+      }
+      process(index: number, offset: number, data: NodeDisplayData) {
+        this.hover!.process(index, offset, data);
+      }
+      render(params: Parameters<NodeCircleProgram["render"]>[0]) {
+        this.hover!.render(params);
+      }
+      kill() {
+        this.hover?.kill();
+      }
+    }
+    this.setSettings({
+      nodeProgramClasses: { circle: nodeProgram },
+      nodeHoverProgramClasses: { circle: HoverProgram },
+    });
+    await yieldTask();
+    if (signal.aborted) return;
+    prepareHover!();
     await yieldTask();
     if (signal.aborted) return;
     this.setSetting("edgeProgramClasses", { arrow: EdgeArrowProgram });
@@ -1007,6 +1043,20 @@ export default function GraphCanvas({
       if (renderer.getSetting("labelSize") !== labelSize)
         renderer.setSetting("labelSize", labelSize);
       const graph = renderer.getGraph();
+      // Passing just the viewport makes Sigma rebuild the camera matrix for
+      // every candidate. A single projection covers this whole label pass,
+      // including a resize before the renderer has drawn its next frame.
+      const projection =
+        layout === "force"
+          ? {
+              matrix: matrixFromCamera(
+                renderer.getCamera().getState(),
+                viewport,
+                renderer.getGraphDimensions(),
+                renderer.getStagePadding(),
+              ),
+            }
+          : { viewportDimensions: viewport };
       const visible = data.nodes.filter((node) => {
         const key = String(node.id);
         if (active !== null && !state.neighborsOfActive.has(key)) return false;
@@ -1016,7 +1066,7 @@ export default function GraphCanvas({
             x: graph.getNodeAttribute(key, "x") as number,
             y: graph.getNodeAttribute(key, "y") as number,
           },
-          { viewportDimensions: viewport },
+          projection,
         );
         return (
           position.x >= 0 &&
