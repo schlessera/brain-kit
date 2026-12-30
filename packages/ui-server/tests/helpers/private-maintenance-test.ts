@@ -5,13 +5,31 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { invocationChild } from "../../../../scripts/test-invocation-child.js";
 import { reserveMaintenanceTemp } from "../../../host-runtime/src/server/maintenance-temp-budget.js";
-import { ledgerLine } from "../../../host-runtime/tests/maintenance-temp-ledger-protocol.js";
+import {
+  RECEIPT_TIMEOUT_MS,
+  ledgerChildLine,
+  ledgerChildStderr,
+} from "../../../host-runtime/tests/maintenance-temp-ledger-protocol.js";
+import { deadlineFactor, watchdogMs } from "../../../../scripts/test-deadlines.js";
 
 const ROOT = resolve(import.meta.dir, "../../../..");
 const ENV = "BRAIN_TEST_PRIVATE_MAINTENANCE";
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const LIMITS = { allowanceBytes: 268435456, budgetBytes: 268435456 };
 const defaultLedger = () => `/tmp/brain-maintenance-budget-${process.getuid!()}`;
+/** What the reservation holder reports, one line each and in this order. */
+type HolderPhase = "started" | "reserved";
+/**
+ * Test-only control of the reservation holder: before it reports `phase` it
+ * waits `ms`, exits with `code`, stops for good (`wedge`), or stays silent but
+ * still releases when asked (`mute`). `receiptMs` shortens the wait for that
+ * phase alone, and `joinMs` the wait for a holder that ignores its release.
+ */
+export type HolderFault = { phase: HolderPhase; receiptMs?: number; joinMs?: number } & (
+  | { action: "delay"; ms: number }
+  | { action: "exit"; code: number }
+  | { action: "wedge" | "mute" }
+);
 const inode = (path: string) => {
   const info = statSync(path);
   return [info.dev, info.ino];
@@ -52,6 +70,7 @@ export async function privateMaintenanceTest(
   file: string,
   name: string,
   timeoutMs = 30_000,
+  fault?: HolderFault,
 ): Promise<boolean> {
   const selected = process.env[ENV]
     ? (JSON.parse(process.env[ENV]!) as { file: string; name: string; ledger: string })
@@ -68,6 +87,10 @@ export async function privateMaintenanceTest(
   const ledger = join(root, "foreign"),
     privateLedger = join(root, "private");
   for (const path of [ledger, privateLedger]) mkdirSync(path, { mode: 0o700 });
+  // The runner scales the caller's own cap under a loaded run, so the budget
+  // here scales with it, once. The holder receives the scaled number.
+  const budgetMs = watchdogMs(timeoutMs);
+  const failures: unknown[] = [];
   try {
     const { code, out, err } = await run(
       namespace(
@@ -80,14 +103,18 @@ export async function privateMaintenanceTest(
         file,
         name,
         privateLedger,
-        String(timeoutMs),
+        String(budgetMs),
+        String(Date.now() + budgetMs - 1_000),
+        JSON.stringify(fault ?? null),
       ),
-      timeoutMs - 500,
+      budgetMs - 500,
     );
     assert.equal(code, 0, `PRIVATE_MAINTENANCE_TEST_COMPLETES: ${name}\n${out}\n${err}`);
     assert.match(err, /\b1 pass\b/, "PRIVATE_MAINTENANCE_CHILD_EXECUTED_THE_NAMED_TEST");
-    return true;
-  } finally {
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
     // A failed/aborted child must release its own reservations too. Retain
     // evidence and fail cleanup rather than deleting any unconfirmed state.
     for (const directory of [ledger, privateLedger]) {
@@ -105,10 +132,26 @@ export async function privateMaintenanceTest(
       }
     }
     rmSync(root, { recursive: true, force: true });
+  } catch (error) {
+    failures.push(error);
   }
+  if (failures.length > 1) throw new AggregateError(failures, failures.map(String).join("\n"));
+  if (failures.length) throw failures[0];
+  return true;
 }
 
 if (import.meta.main && process.argv[2] === "--reserve") {
+  const fault = JSON.parse(process.argv[3]!) as HolderFault | null;
+  const report = async (phase: HolderPhase, fields = {}) => {
+    if (fault?.phase === phase) {
+      if (fault.action === "delay") await Bun.sleep(fault.ms);
+      if (fault.action === "exit") process.exit(fault.code);
+      if (fault.action === "mute") return;
+      if (fault.action === "wedge") for (;;) await Bun.sleep(1_000);
+    }
+    console.log(JSON.stringify({ phase, ...fields }));
+  };
+  await report("started");
   const reservation = reserveMaintenanceTemp(LIMITS);
   const input = Bun.stdin.stream().getReader();
   const stop = () => {
@@ -117,7 +160,7 @@ if (import.meta.main && process.argv[2] === "--reserve") {
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, stop);
   try {
-    console.log(JSON.stringify({ admitted: true, id: reservation.id, pid: process.pid }));
+    await report("reserved", { admitted: true, id: reservation.id, pid: process.pid });
     while (!(await input.read()).done) {
       /* Parent lifetime pipe; EOF or cancellation releases only this reservation. */
     }
@@ -133,20 +176,47 @@ if (import.meta.main && process.argv[2] === "--reserve") {
 }
 
 if (import.meta.main && process.argv[2] === "--hold") {
-  const [file, name, ledger, timeout] = process.argv.slice(3) as [string, string, string, string];
-  const holder = Bun.spawn([process.execPath, import.meta.path, "--reserve"], {
+  const [file, name, ledger, timeout, until, control] = process.argv.slice(3) as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  const fault = JSON.parse(control) as HolderFault | null;
+  const begun = performance.now();
+  const elapsed = () => Math.round(performance.now() - begun);
+  const holder = Bun.spawn([process.execPath, import.meta.path, "--reserve", control], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
   });
-  const stderr = new Response(holder.stderr).text();
-  let db: Database | undefined;
-  try {
-    const receipt = JSON.parse(await ledgerLine(holder.stdout)) as {
+  // One bound covers startup and reservation together. Each is read, and fails, by its own name.
+  const phase = async (expected: HolderPhase) => {
+    const left =
+      (fault?.phase === expected ? fault.receiptMs : undefined) ??
+      Math.max(1, RECEIPT_TIMEOUT_MS - elapsed() / deadlineFactor());
+    const line = await ledgerChildLine(holder, `maintenance holder ${expected}`, undefined, left);
+    const receipt = JSON.parse(line) as {
+      phase: string;
       admitted: boolean;
       id: string;
       pid: number;
     };
+    assert.equal(receipt.phase, expected, "MAINTENANCE_HOLDER_PHASES_IN_ORDER");
+    return receipt;
+  };
+  let db: Database | undefined;
+  const failures: unknown[] = [];
+  try {
+    await phase("started");
+    const startedMs = elapsed();
+    const receipt = await phase("reserved");
+    console.log(
+      "OWNED_MAINTENANCE_HOLDER_PHASES",
+      JSON.stringify({ startedMs, reservedMs: elapsed() }),
+    );
     assert.equal(receipt.admitted, true, "FOREIGN_MAINTENANCE_HOLDER_ACKNOWLEDGED");
     db = new Database(join(defaultLedger(), "reservations.db"));
     const held = () => {
@@ -190,11 +260,18 @@ if (import.meta.main && process.argv[2] === "--hold") {
         join(ROOT, "scripts/test.ts"),
         "--timeout",
         timeout,
+        // The private run is a separate invocation: explicit caps in the case
+        // scale only if it loads the preload of a loaded run too.
+        ...(deadlineFactor() > 1
+          ? [`--preload=${join(ROOT, "scripts/test-deadline-preload.ts")}`]
+          : []),
         file,
         "-t",
         `${escape(name)}$`,
       ),
-      Number(timeout) - 1_000,
+      // What a slow holder used is gone from the caller's budget, so this
+      // deadline still fires, and is reported, before the caller's own.
+      Math.max(1, Number(until) - Date.now()),
       { ...process.env, [ENV]: JSON.stringify({ file, name, ledger }) },
     );
     process.stdout.write(result.out);
@@ -202,14 +279,21 @@ if (import.meta.main && process.argv[2] === "--hold") {
     held();
     console.log("OWNED_MAINTENANCE_HOLDER_STILL_RESERVED");
     assert.equal(result.code, 0, "ISOLATED_TEST_PASSES_WHILE_FOREIGN_RESERVATION_IS_LIVE");
-  } finally {
+  } catch (error) {
+    failures.push(error);
+  }
+  // Release and join on every path. A cleanup failure is reported beside the
+  // failure that led to it, never instead of it.
+  try {
+    const joining = performance.now();
     holder.stdin.end();
-    const deadline = setTimeout(() => holder.kill("SIGKILL"), 5_000);
+    const deadline = setTimeout(() => holder.kill("SIGKILL"), watchdogMs(fault?.joinMs ?? 5_000));
     try {
+      const code = await holder.exited;
       assert.equal(
-        await holder.exited,
+        code,
         0,
-        `FOREIGN_MAINTENANCE_HOLDER_RELEASED_AND_JOINED: ${await stderr}`,
+        `FOREIGN_MAINTENANCE_HOLDER_RELEASED_AND_JOINED: ${await ledgerChildStderr(holder)}`,
       );
       if (db)
         assert.deepEqual(
@@ -217,17 +301,24 @@ if (import.meta.main && process.argv[2] === "--hold") {
           [],
           "OWNED_MAINTENANCE_RESERVATIONS_DRAINED",
         );
-      console.log("OWNED_MAINTENANCE_HOLDER_RELEASED_AND_JOINED");
+      console.log(
+        "OWNED_MAINTENANCE_HOLDER_RELEASED_AND_JOINED",
+        JSON.stringify({ joinMs: Math.round(performance.now() - joining) }),
+      );
     } finally {
       clearTimeout(deadline);
       try {
         for await (const _chunk of holder.stdout) {
-          /* Drain the receipt stream after its first acknowledged line. */
+          /* Drain the receipt stream after its last acknowledged line. */
         }
-        await stderr;
+        await ledgerChildStderr(holder);
       } finally {
         db?.close();
       }
     }
+  } catch (error) {
+    failures.push(error);
   }
+  for (const failure of failures) console.error(failure);
+  if (failures.length) process.exitCode = 1;
 }
