@@ -198,7 +198,7 @@
       "full_response_sha256": null,
       "provenance": "constructed",
       "source": "weworkremotely",
-      "why": "A populated feed whose `<item>` tags carry an attribute. `parseRssItems` matches the bare tag, so it reads nothing off this, and a channel-only empty check would call a full feed empty. Same defect as the bare-tag JSON-LD regex #33 found in remotely.de, one document type over."
+      "why": "A populated feed whose `<item>` tags carry an attribute. `parseRssItems` used to match the bare tag and read nothing off this (#2497), so a channel-only empty check would have called a full feed empty. It must yield both postings. Same defect as the bare-tag JSON-LD regex #33 found in remotely.de, one document type over."
     },
     {
       "excerpt_bytes": 282,
