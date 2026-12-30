@@ -95,6 +95,12 @@ export async function layoutForceGraph(
     return "worker";
   }
   const { nodes, edges, settings, iterations } = makeJob();
+  // Matrix construction and a cold first iteration can each fill a frame.
+  // Leave the same paint opportunity here as after an over-budget batch.
+  if (typeof requestAnimationFrame === "function") {
+    await waitForPaint(signal);
+    if (signal.aborted) return;
+  }
   for (let i = 0; i < iterations;) {
     await yieldTask();
     if (signal.aborted) return;

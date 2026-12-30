@@ -64,12 +64,12 @@ async function mountGraph(ctx: TestContext) {
   const { host, ui, react } = await setup(ctx, true);
   const spy = vi.spyOn(Sigma.prototype, "refresh");
   ctx.onTestFinished(() => spy.mockRestore());
-  const show = (force: boolean) =>
+  const show = (force: boolean, nodes = data.nodes) =>
     flushSync(() =>
       react.render(
         <BrainUiProvider root={ui}>
           <GraphCanvas
-            data={force ? { ...data } : { nodes: [], edges: [], truncated: false }}
+            data={force ? { ...data, nodes } : { nodes: [], edges: [], truncated: false }}
             layout="force"
             selectedId={null}
             hoveredId={null}
@@ -528,6 +528,34 @@ test("one camera matrix projects all 500 force label candidates without changing
   expect(batch.map((c) => c.position)).toEqual(
     batch.map((c) => scene.graphToViewport(c.point, { viewportDimensions })),
   );
+});
+
+test("the first label draw reuses the published index and matches a full refresh", async (ctx) => {
+  const { scene, show } = await mountGraph(ctx);
+  const refresh = vi.spyOn(scene, "refresh");
+  ctx.onTestFinished(() => refresh.mockRestore());
+  for (const phase of ["opening", "update"]) {
+    const previous = scene.getGraph();
+    refresh.mockClear();
+    // All ranks tie. Reverse the order to replace the entire forced set.
+    show(true, phase === "opening" ? data.nodes : [...data.nodes].reverse());
+    await expect.poll(() => scene.getGraph() !== previous, sceneWait).toBe(true);
+    const draw = () =>
+      refresh.mock.calls.find(
+        ([options]) => options?.skipIndexation && options.schedule === false,
+      )?.[0];
+    await expect.poll(draw, sceneWait).toBeDefined();
+    const graph = scene.getGraph();
+    const labels = [...scene.getNodeDisplayedLabels()];
+    const nodes = graph.mapNodes((key) => scene.getNodeDisplayData(key));
+    expect(labels.length).toBeGreaterThan(0);
+    expect(scene.getNodeDisplayData("0")?.forceLabel).toBe(phase === "opening");
+    expect(scene.getNodeDisplayData("499")?.forceLabel).toBe(phase === "update");
+    expect(draw()?.partialGraph?.nodes?.length ?? graph.order, phase).toBeLessThan(graph.order);
+    scene.refresh();
+    expect([...scene.getNodeDisplayedLabels()]).toEqual(labels);
+    expect(graph.mapNodes((key) => scene.getNodeDisplayData(key))).toEqual(nodes);
+  }
 });
 
 test("successive force updates retain the visible graph and its survivor seeds", async (ctx) => {

@@ -125,8 +125,8 @@ test("the fallback yields before starting another iteration when a slice is spen
   }
 });
 
-for (const outcome of ["paint", "hidden", "abort"]) {
-  test("a slow fallback slice leaves a frame before the next task: " + outcome, async () => {
+for (const outcome of ["paint", "hidden", "abort before first", "abort after slow"]) {
+  test("fallback frames before cold work and after slow batches · " + outcome, async () => {
     const clock = Object.getOwnPropertyDescriptor(performance, "now");
     const globals = ["scheduler", "requestAnimationFrame", "cancelAnimationFrame"].map(
       (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
@@ -151,8 +151,9 @@ for (const outcome of ["paint", "hidden", "abort"]) {
         configurable: true,
         value: (paint: FrameRequestCallback) => {
           order.push("request");
-          if (outcome === "paint") queueMicrotask(() => paint(20));
-          if (outcome === "abort") queueMicrotask(() => controller.abort());
+          if (outcome === "abort before first" || (outcome === "abort after slow" && !first))
+            queueMicrotask(() => controller.abort());
+          else if (outcome !== "hidden") queueMicrotask(() => paint(20));
           return 23;
         },
       });
@@ -169,14 +170,15 @@ for (const outcome of ["paint", "hidden", "abort"]) {
         },
       });
       const path = await layoutForceGraph(graph, "", controller.signal);
-      expect(order.slice(0, 3)).toEqual(["task", "request", "cancel 23"]);
-      if (outcome === "abort") {
+      const frame = ["request", "cancel 23"];
+      const expected = outcome === "abort before first" ? frame : [...frame, "task", ...frame];
+      if (outcome.startsWith("abort")) {
+        expect(order).toEqual(expected);
         expect(path).toBeUndefined();
-        expect(order).toHaveLength(3);
         expect(coordinates(graph)).toEqual(before);
       } else {
         expect(path).toBe("fallback");
-        expect(order.slice(3)).toEqual(Array(15).fill("task"));
+        expect(order).toEqual([...expected, ...Array(15).fill("task")]);
         expect(
           new Bun.CryptoHasher("sha256")
             .update(new Float32Array(coordinates(graph).flat()))

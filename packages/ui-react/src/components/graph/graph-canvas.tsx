@@ -1043,6 +1043,8 @@ export default function GraphCanvas({
     if (!renderer) return;
     if (pendingForce.current) return;
     const state = interactionRef.current;
+    const wasOverview =
+      state.selectedId === null && state.hoveredId === null && state.matchIds.size === 0;
     const focus = focusForGraph(renderer.getGraph(), { selectedId, hoveredId });
     Object.assign(state, focus, { matchIds });
     if (hoveredId !== focus.hoveredId) callbacksRef.current.onHover(null);
@@ -1090,6 +1092,7 @@ export default function GraphCanvas({
       // Focus spends label space exclusively on its neighborhood and tries
       // every visible neighbor; collision filtering determines what fits.
       labelLimit.current = active === null ? graphLabelBudget(viewport, labelSize) : visible.length;
+      const previous = state.forced;
       state.forced = labelSet({
         nodes: visible,
         selectedId: focus.selectedId,
@@ -1099,7 +1102,16 @@ export default function GraphCanvas({
         labelSize,
         focusedIds: active === null ? undefined : new Set([...state.neighborsOfActive].map(Number)),
       });
-      renderer.refresh({ skipIndexation, schedule });
+      // Sigma treats a refresh without partialGraph as a full reindex even
+      // with skipIndexation. On the first draw of an unchanged overview,
+      // only the forced labels differ from the scene setGraph just indexed.
+      // Reapply both sets in graph order to preserve label collision order.
+      if (!schedule && wasOverview && active === null && matchIds.size === 0) {
+        const nodes = graph.filterNodes(
+          (key) => previous.has(Number(key)) || state.forced.has(Number(key)),
+        );
+        renderer.refresh({ skipIndexation, schedule, partialGraph: { nodes } });
+      } else renderer.refresh({ skipIndexation, schedule });
     };
     // Finish a newly published force scene in this follow-up effect. Queuing
     // another frame would render its labels a frame behind its nodes.
