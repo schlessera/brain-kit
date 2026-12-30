@@ -22,7 +22,9 @@ running an agent in the host's Linux worker that home is
   the worker needs. It loads no launcher, relay or sandbox module, because a
   worker loads it on every boot.
 
-Every type a public signature reaches is exported by name from the same package.
+Every type a public signature reaches is exported by name from the same package,
+or from the public entry of the SDK where that declares it. None is left on
+`/internal` alone. A helper takes any backend's id, not only the shipped ones.
 
 There is no first-party exception. A shared helper found on an `/internal`
 entry of the SDK or the host runtime fails

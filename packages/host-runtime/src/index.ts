@@ -201,6 +201,7 @@ export type {
   EgressChargeFailure,
   EgressChargeResult,
   EgressFailureReason,
+  EgressOperationTerminal,
   EgressRefusal,
   InferenceTimingMark,
   InferenceUsage,

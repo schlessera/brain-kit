@@ -2544,7 +2544,10 @@ is public and `@experimental` until 1.0
   `removeMetadataFile`, `ownedNames`, `combineRemovalOutcomes`,
   `nativeObservationIdentity`;
 
-and every type their signatures reach, by name. The new entry
+and every type their signatures reach, by name, here or on a public entry of
+the SDK that declares it. `reportStrandedWorkerCleanup` takes any backend's id,
+and `EgressOperationTerminal` names how an `InferenceRelayOperation` finishes.
+The new entry
 `@schlessera/brain-host-runtime/worker` has the part code inside the worker
 needs, without loading the host's modules: `WORKER_SCRATCH`,
 `WORKER_DATA_ROOT`, `TURN_TEMP_ROOT`, `WORKER_INFERENCE_DIR`,

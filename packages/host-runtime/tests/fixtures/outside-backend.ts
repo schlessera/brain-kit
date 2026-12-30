@@ -7,8 +7,10 @@
 import * as worker from "@schlessera/brain-host-runtime/worker";
 import * as runtime from "@schlessera/brain-host-runtime";
 import type {
+  EgressOperationTerminal,
   InferenceRelay,
   InferenceRelayEvent,
+  InferenceRelayOperation,
   InferenceRelayOptions,
   LaunchedWorker,
   NativeCheckpoint,
@@ -45,7 +47,9 @@ export const inventory = {
   prepareNativeWorkerOutput: runtime.prepareNativeWorkerOutput,
   prepareOutwardPlan: runtime.prepareOutwardPlan,
   prepareWorkerSandbox: runtime.prepareWorkerSandbox,
+  processCleanupReconciler: runtime.processCleanupReconciler,
   promptPrefixFingerprint: sdk.promptPrefixFingerprint,
+  reportStrandedWorkerCleanup: runtime.reportStrandedWorkerCleanup,
   requestPolicyPermission: runtime.requestPolicyPermission,
   requireWorkerHost: runtime.requireWorkerHost,
   resolveTurnTempLimits: runtime.resolveTurnTempLimits,
@@ -147,6 +151,33 @@ export async function runTurn(options: {
     relay.stop();
     await output.cleanup();
   }
+}
+
+/** Ends one relayed provider request the way the backend's own transport did. */
+export function endOperation(
+  operation: InferenceRelayOperation,
+  { outcome, reason }: Pick<EgressOperationTerminal, "outcome" | "reason">,
+): void {
+  operation.finish(outcome, reason);
+}
+
+/** Keeps a failed launch's charge until its cleanup is confirmed, under this backend's own id. */
+export function keepCharge(
+  charge: { bytes: number; turnTempBytes: number; release(): void },
+  error: unknown,
+): void {
+  if (!runtime.workerCleanupUnconfirmed(error)) charge.release();
+  else if (error.close)
+    runtime.processCleanupReconciler().retain(
+      {
+        bytes: charge.bytes,
+        turnTempBytes: charge.turnTempBytes,
+        close: error.close,
+        release: () => charge.release(),
+      },
+      error,
+    );
+  else runtime.reportStrandedWorkerCleanup("odyssey", charge, error);
 }
 
 /** Inside the worker, the lean entry is enough. */

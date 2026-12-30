@@ -304,6 +304,32 @@ export function make() {
     expect(generate(files("string"))).not.toBe(baseline);
   });
 
+  // The checker prints a written `Made["outcome"]` by name, but the type it
+  // stands for is the member's, which does not lead back to `Made`.
+  test("a repo type an inferred type names only through a member lookup is recorded", () => {
+    const files = (outcome: string) => ({
+      "seam.ts": `import type { make } from "./make";
+export interface Seam {
+  make: typeof make;
+}
+`,
+      "made.ts": `export interface Made {
+  outcome: ${outcome};
+}
+`,
+      "make.ts": `import type { Made } from "./made";
+export function make() {
+  const finish = (outcome: Made["outcome"]) => void outcome;
+  return { finish };
+}
+`,
+    });
+    const baseline = generate(files(`"completed" | "denied"`));
+    expect(baseline).toContain(`Made["outcome"]`);
+    expect(baseline, "LOOKUP_TARGET_RECORDED").toContain("  Made (");
+    expect(generate(files(`"completed"`))).not.toBe(baseline);
+  });
+
   // The checker orders an inferred union by type creation, which depends on
   // what it checked first; two CI shards printed one type two ways.
   test("an inferred union and a mapped record over it print in a canonical order", () => {

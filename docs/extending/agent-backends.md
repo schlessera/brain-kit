@@ -596,8 +596,10 @@ promises.
   and `workerOutwardNote`. Gate an outward action with `prepareOutwardPlan`,
   `commitOutwardPlan` and `observeOutwardPlan`. Bound and promote turn temp with
   `resolveTurnTempLimits` and `createTurnTempPromoter`. When a worker's exit
-  cannot be confirmed, `workerCleanupUnconfirmed` recognises it, and
-  `reportStrandedWorkerCleanup` with `processCleanupReconciler` keeps retrying.
+  cannot be confirmed, `workerCleanupUnconfirmed` recognises it. Hand an error
+  that has a `close` to `processCleanupReconciler().retain`, which keeps
+  retrying. Without one nothing can retry: keep the charge and log it, under
+  your backend's id, with `reportStrandedWorkerCleanup`.
   `createSessionRetirement` and `removeOwnedArtifact` remove a session's native
   history.
 - **When a launch or a limit fails, on `@schlessera/brain-host-runtime`**

@@ -14,6 +14,7 @@ export "." (./src/index.ts)
   type EgressChargeResult
   type EgressDestinationPolicy
   type EgressFailureReason
+  type EgressOperationTerminal
   type EgressProxyOptions
   type EgressRecipientAuthority
   type EgressRecord
@@ -509,6 +510,12 @@ signatures (every public export and the types it is made of)
     }
   EgressFailureReason (packages/ui-sdk/src/server/host-types.ts)
     export type EgressFailureReason = "budget" | "safety_changed" | "policy_denied" | "unavailable" | "cancelled";
+  EgressOperationTerminal (packages/ui-sdk/src/server/host-types.ts)
+    export interface EgressOperationTerminal {
+        outcome: "completed" | "denied" | "failed" | "cancelled";
+        reason?: string;
+        dispatched: boolean;
+    }
   EgressProxyOptions (packages/host-runtime/src/server/egress-proxy.ts)
     export interface EgressProxyOptions {
         admissionSafety?: AdmissionSafety;
@@ -1498,7 +1505,7 @@ signatures (every public export and the types it is made of)
   removeOwnedArtifact (packages/host-runtime/src/server/native-history-removal.ts)
     export function removeOwnedArtifact(root: string, name: string): SessionHistoryRemovalOutcome;
   reportStrandedWorkerCleanup (packages/host-runtime/src/server/worker-identity.ts)
-    export function reportStrandedWorkerCleanup(backend: "claude" | "pi", charge: {
+    export function reportStrandedWorkerCleanup(backend: string, charge: {
         bytes: number;
         turnTempBytes: number;
     }, error: unknown): void;
