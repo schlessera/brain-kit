@@ -402,6 +402,11 @@ for (const configured of [true, false]) {
         const scene = refreshSpy.mock.contexts[0] as Sigma;
         const display = getGraph.call(scene);
         expect(display).toBe(drawnGraph);
+        // The detached force graph gives Sigma dense edge keys. Check both
+        // the cache keys and the original directed endpoints on each swap.
+        expect(display.mapEdges((key, _, source, target) => [key, source, target])).toEqual(
+          data.edges.map(({ source, target }, i) => [String(i), String(source), String(target)]),
+        );
         const matrix = assign.mock.contexts[0] as Graph;
         if (configured) {
           const rows: Float32Array = reply!;
@@ -454,13 +459,14 @@ test("force preparation yields before reading survivors and cancels at that boun
 test("a superseded force scene cannot publish after its last yield", async (ctx) => {
   const { scene, show } = await mountGraph(ctx);
   const publish = vi.spyOn(scene, "setGraph");
-  const addEdge = vi.spyOn(Graph.prototype, "addEdge");
+  const addEdge = vi.spyOn(Graph.prototype, "addEdgeWithKey");
   const resume = window.scheduler.yield.bind(window.scheduler);
   const ready = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
   const pause = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
-    // The position graph and the detached display graph are both complete.
-    if (addEdge.mock.calls.length !== 2 * data.edges.length) return resume();
+    // Only the detached display graph receives explicit keys. Its last
+    // link is inserted after the position graph and separation are complete.
+    if (addEdge.mock.calls.length !== data.edges.length) return resume();
     ready.resolve();
     return gate.promise;
   });
@@ -558,7 +564,7 @@ for (const at of ["worker", "last yield"])
         host.style.width = "320px";
       } else {
         const resume = window.scheduler.yield.bind(window.scheduler);
-        const add = vi.spyOn(Graph.prototype, "addEdge");
+        const add = vi.spyOn(Graph.prototype, "addEdgeWithKey");
         const resize = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
           if (add.mock.calls.length === 500) host.style.width = "320px";
           return resume();

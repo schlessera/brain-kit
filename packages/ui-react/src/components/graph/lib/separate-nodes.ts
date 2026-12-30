@@ -33,6 +33,7 @@ const defaults: LayoutSettings = {
 };
 
 const MAX_FLAT_GRID = 65_536;
+const COLLISION_BATCH = 64;
 
 /** Pull neighbors together, then separate marks on a display copy of the layout. */
 export function separateNodes(...args: Parameters<typeof separationPasses>): PositionedNode[] {
@@ -43,8 +44,9 @@ export function separateNodes(...args: Parameters<typeof separationPasses>): Pos
   }
 }
 
-// Force scenes can pause between passes without restarting the solver or
-// exposing intermediate positions. Fixed layouts and size changes stay sync.
+// Force scenes check the time budget within a collision pass as well as
+// between passes. Keep the grid intact across pauses so pair order is stable.
+// Fixed layouts and size changes drain the same iterator synchronously.
 export function* separationPasses(
   input: PositionedNode[],
   width: number,
@@ -311,6 +313,7 @@ export function* separationPasses(
       };
 
       for (let i = 0; i < n; i++) {
+        if (i > 0 && i % COLLISION_BATCH === 0) yield;
         const rawCx = Math.floor((xs[i]! - minX) * invCellSize);
         const rawCy = Math.floor((ys[i]! - minY) * invCellSize);
         const neigh = neighbors[i]!;
@@ -371,6 +374,7 @@ export function* separationPasses(
     } else {
       const cells = new Map<number, number[]>();
       for (let i = 0; i < n; i++) {
+        if (i > 0 && i % COLLISION_BATCH === 0) yield;
         const cx = Math.floor((xs[i]! - minX) * invCellSize);
         const cy = Math.floor((ys[i]! - minY) * invCellSize);
         const neigh = neighbors[i]!;

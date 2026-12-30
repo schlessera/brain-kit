@@ -5,7 +5,7 @@ import { graphToByteArrays, assignLayoutChanges } from "graphology-layout-forcea
 import iterate from "graphology-layout-forceatlas2/iterate.js";
 
 // Both loops stop between indivisible operations. Leave room for a
-// slower next iteration or collision pass and for input on a busy frame.
+// slower next iteration or collision batch and for input on a busy frame.
 export const FORCE_SLICE_MS = 4;
 
 export interface ForceJob {

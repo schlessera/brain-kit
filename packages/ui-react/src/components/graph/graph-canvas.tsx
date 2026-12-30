@@ -929,10 +929,12 @@ export default function GraphCanvas({
       }
       for (let i = 0; i < preparedEdges.length; i++) {
         const e = preparedEdges[i]!;
-        graph.addEdge(e.source, e.target, {
-          color: e.color,
-          size: e.size,
-        });
+        const attrs = { color: e.color, size: e.size };
+        // Sigma indexes the entire scene by key on each synchronous draw.
+        // Dense keys avoid fresh generated strings in those caches. They
+        // are local to the detached display graph, never the solver.
+        if (needsForceLayout) graph.addEdgeWithKey(String(i), e.source, e.target, attrs);
+        else graph.addEdge(e.source, e.target, attrs);
       }
     }
 
