@@ -3357,7 +3357,7 @@ and the title of a state the caller chose are still defaults.
 | `SideRail`, `TabBar` | the destinations; `SideRail` also the connection status and the spend meter |
 | `InlineToast` | `text`, `target` and `effect` |
 | `AskUserCard` | the question, options and answer, and a time in the default `answerMeta` |
-| `MapView` | a position, title, subtitle and meta: without one only the caller's words are drawn |
+| `MapView` | a position, title, subtitle and meta: without one only the caller's words are drawn. Pins merged onto one with no label show only their count (`+1`) |
 | `FileRow`, `QueueItemRow`, `SearchResultCard` | the cause in the error view, and the document count in the empty one |
 | the other list, card, row and text components | their example items and text |
 

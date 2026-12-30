@@ -24,7 +24,7 @@ import { ContactCard } from "../src/blocks/ContactCard.js";
 import { Disclosure } from "../src/blocks/Disclosure.js";
 import { FeedbackRow } from "../src/blocks/FeedbackRow.js";
 import { LinkPreviewCard } from "../src/blocks/LinkPreviewCard.js";
-import { MapView } from "../src/blocks/MapView.js";
+import { MapView, type MapPin } from "../src/blocks/MapView.js";
 import { QuoteCard } from "../src/blocks/QuoteCard.js";
 import { ScheduleList } from "../src/blocks/ScheduleList.js";
 import { StatTiles } from "../src/blocks/StatTiles.js";
@@ -465,5 +465,27 @@ describe("an omitted state is not claimed", () => {
   test("MapView: no pin without a position", () => {
     expect(html(<MapView pins={[{ lat: 38.4, lon: 20.7, label: "Landing" }]} />)).toContain("<svg");
     expect(html(<MapView />)).not.toContain("<circle");
+  });
+
+  test("MapView: pins merged onto an unnamed one say how many, not where", () => {
+    // One spot, so every pin lands on the first; the labels are what is drawn.
+    const labels = (pins: MapPin[]) => {
+      const window = new Window();
+      const host = window.document.createElement("div");
+      host.innerHTML = html(<MapView pins={pins} />);
+      return [...host.querySelectorAll("[data-map-label]")].map((label) => label.textContent);
+    };
+    const spot = { lat: 38.4, lon: 20.7 };
+    expect(labels([spot, spot]), "MERGED_PINS_INVENT_NO_PLACE").toEqual(["+1"]);
+    expect(labels([{ ...spot, label: "" }, spot, spot])).toEqual(["+2"]);
+    expect(labels([spot])).toEqual([]);
+    expect(labels([{ ...spot, label: "Landing" }, spot])).toEqual(["Landing +1"]);
+    expect(labels([{ ...spot, label: "Landing", n: 3 }, spot])).toEqual(["3 Landing +1"]);
+    expect(
+      labels([
+        { ...spot, marker: "start" },
+        { ...spot, marker: "end" },
+      ]),
+    ).toEqual(["S/E"]);
   });
 });

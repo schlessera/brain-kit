@@ -1115,7 +1115,7 @@ function PositionedMap(p: MapViewProps) {
             pin.marker === "start_end"
               ? "S/E"
               : pin.extra
-                ? `${named || "here"} +${pin.extra}`
+                ? [named, `+${pin.extra}`].filter(Boolean).join(" ")
                 : named;
           const meta = x <= W * 0.7 && !pin.extra ? pin.meta : undefined;
           // A label on a pin in the right-hand third would run off the edge, so
