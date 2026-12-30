@@ -10,6 +10,9 @@ export function drawnText(message: ChatMessage): string {
   );
 }
 
+/** Without white space: the host separates an answer's steps its own way. */
+const bare = (rows: ChatMessage[]) => rows.map(drawnText).join("").replace(/\s+/g, "");
+
 /** What a drawn row has lost to the steps of its answer that the host keeps above it. */
 export type PublishedSteps = Pick<ChatMessage, "parts" | "toolCalls" | "askUserExchanges">;
 
@@ -63,6 +66,26 @@ function splitSteps(
   return { row, published };
 }
 
+/**
+ * What a running turn said on another turn's answer, `row`, apart from what the
+ * host has there. Its own part lacks what the host has of it by now, `answer`.
+ */
+export function takeBack(
+  row: ChatMessage,
+  answer: ChatMessage[],
+): { restored: ChatMessage; own: ChatMessage } | undefined {
+  const { hostRow, ...drawn } = row;
+  if (!hostRow || !drawnText(row).startsWith(drawnText(hostRow))) return undefined;
+  const own = splitSteps(drawn, [hostRow]).row;
+  const rest = bare(answer).startsWith(bare([own]))
+    ? splitSteps(own, answer, drawnText(own).length).row
+    : (splitAnswer(own, [], answer)?.row ?? own);
+  return {
+    restored: { ...hostRow, id: row.id, timestamp: row.timestamp, isStreaming: false },
+    own: rest,
+  };
+}
+
 /** The whole row again, with what it has got since `published` was taken from it. */
 export function withPublishedSteps(row: ChatMessage, published?: PublishedSteps): ChatMessage {
   if (!published) return row;
@@ -113,7 +136,6 @@ export function splitAnswer(
   steps: ChatMessage[],
   last?: ChatMessage,
 ): { row: ChatMessage; published: PublishedSteps } | undefined {
-  const bare = (rows: ChatMessage[]) => rows.map(drawnText).join("").replace(/\s+/g, "");
   const before = bare(above).length;
   const text = bare([...above, row]);
   const theirs = bare(steps);

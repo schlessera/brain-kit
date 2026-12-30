@@ -46,6 +46,36 @@ export function samePrompt(saved: Turn, drawn: Turn): boolean {
   );
 }
 
+/** Whether `text` can be what a turn was asked. The host can have joined it with others. */
+const asks = (prompt: ChatMessage, text: string) => {
+  const [mine] = turnsIn([messageOf(text)]);
+  const [theirs] = turnsIn([prompt]);
+  return samePrompt(theirs!, mine!) || theirs!.trimmed.includes(mine!.trimmed);
+};
+
+/**
+ * Whether the row at `index` is an earlier turn's answer that took the words of
+ * `turn`: while a replay lacks the turn's own message, they go to the host's
+ * last answer (#6852). It is when the turn was `asked` something else, or the
+ * host has gone on to a later message that no other turn answered.
+ */
+export function answersAbove(
+  rows: ChatMessage[],
+  index: number,
+  turn: string,
+  asked?: string,
+): boolean {
+  if (!rows[index]?.fromHistory) return false;
+  const above = rows.findLastIndex((row, at) => at < index && row.role === "user");
+  const below = rows.findLastIndex((row) => row.role === "user");
+  if (above < 0) return false;
+  if (asked !== undefined && !asks(rows[above]!, asked)) return true;
+  if (below < index || !rows[below]!.fromHistory) return false;
+  const answer = rows.slice(below + 1);
+  if (!answer.length) return asked !== undefined && asks(rows[below]!, asked);
+  return answer.every((row) => row.fromHistory && [undefined, turn].includes(turnOf(row)));
+}
+
 /** A prompt and its own answer. */
 export interface Turn {
   prompt: ChatMessage;
@@ -67,7 +97,7 @@ export interface Turn {
 export function turnsIn(rows: ChatMessage[], saved: Turn[] = []): Turn[] {
   const starts = rows.flatMap((row, at) => (row.role === "user" ? [at] : []));
   return starts.map((at, n) => {
-    const below = ownRows(rows.slice(at + 1, starts[n + 1] ?? rows.length));
+    const below = askedRows(rows[at]!, ownRows(rows.slice(at + 1, starts[n + 1] ?? rows.length)));
     const answer = saved.length ? storedAlone(rows[at]!, below, saved) : below;
     return {
       prompt: rows[at]!,
@@ -133,6 +163,17 @@ function ownRows(answer: ChatMessage[]): ChatMessage[] {
   return other < 0 ? answer : answer.slice(0, other);
 }
 
+/** Up to the live rows of a failed turn that was asked something else. */
+function askedRows(prompt: ChatMessage, answer: ChatMessage[]): ChatMessage[] {
+  let other = answer.findIndex(
+    ({ askedText }) => askedText !== undefined && !asks(prompt, askedText),
+  );
+  if (other < 0) return answer;
+  const turn = turnOf(answer[other]!);
+  while (other && !answer[other - 1]!.fromHistory && turnOf(answer[other - 1]!) === turn) other--;
+  return answer.slice(0, other);
+}
+
 /**
  * The stored rows of `answer`, when what came live below them is not more of
  * them. A turn that goes on after a reconnect is drawn below its own stored
@@ -157,7 +198,15 @@ function storedAlone(prompt: ChatMessage, answer: ChatMessage[], saved: Turn[]):
     (one) =>
       one !== stored && (one.turn ? one.turn === turnOf(below[0]!) : whole && one.text === text),
   );
-  return other ? answer.slice(0, live) : answer;
+  // Unless its receipt says what it was asked, and the host has that once more below.
+  const askedText = below.find((row) => failedHere(row) && !row.belowHost)?.askedText;
+  const repeated =
+    askedText !== undefined &&
+    !!text &&
+    saved
+      .slice(saved.indexOf(stored) + 1)
+      .some((one) => one.text === text && asks(one.prompt, askedText));
+  return other || repeated ? answer.slice(0, live) : answer;
 }
 
 /** Whether one of the two texts goes on where the other ends. */
@@ -317,6 +366,8 @@ const unreceipted = (saved: Turn, sent: readonly Unreceipted[] = [], answer?: Ch
 function evidenceAlone(saved: Turn, drawn: Turn, newest: Newest): number {
   const answered = likeness(saved, drawn);
   if (otherTurn(saved, drawn) || (saved.text && drawn.text && !answered)) return 0;
+  const asked = drawn.rows.find(({ askedText }) => askedText !== undefined)?.askedText;
+  if (asked !== undefined) return asks(saved.prompt, asked) ? answered + WORDS + 3 : 0;
   // The running turn is sooner that of the host's last message than of one above it.
   const latest = saved === newest.last && drawn.turn === newest.running;
   if (!unreceipted(saved, newest.sent, drawn.prompt)) return answered || (latest ? WORDS / 2 : 0);
@@ -729,7 +780,10 @@ export function withoutUnsaved(
       const lowest = i === rows.length - 1;
       const seen = step || (lowest && history.some((one) => continues(one, row) && !taken(one)));
       const answer = [...cardsOf(rows[i - 1], row), row];
-      if (named || (row.content && seen)) rest.push(...answer.slice(0, -1), inSteps(i));
+      // The host's own rows say all that it says.
+      const whole = repeatsAll(own, rows, i) ? own : lowest && saysLast(last, row, pairs);
+      if (!named && whole) lineUp(whole.end);
+      else if (named || (row.content && seen)) rest.push(...answer.slice(0, -1), inSteps(i));
       else {
         // It went on where the host's steps, drawn above it, end. With none
         // above it, those can be another answer's, and it stays whole.
@@ -760,6 +814,34 @@ export function withoutUnsaved(
   }
   return { rest, unsaved, pairs, unsure, alone: starts, published };
 }
+
+/**
+ * Whether the failed row at `i` says all of the host's answer by itself, though
+ * it is below rows that a replay filled with that answer.
+ */
+const repeatsAll = (pair: Turn | undefined, rows: ChatMessage[], i: number) => {
+  const [above, row] = [rows[i - 1], rows[i]!];
+  return (
+    !!pair?.text &&
+    above?.role === "assistant" &&
+    answerText([row]) === pair.text &&
+    toolsOf([row]).every((id) => pair.tools.includes(id)) &&
+    !!turnOf(row) &&
+    (turnOf(above) === turnOf(row) || row.askedText !== undefined)
+  );
+};
+
+/**
+ * Whether the host's `last` turn, which is none of those drawn, has the failed
+ * `row` as its whole answer in several rows. One row is told by `continues`.
+ */
+const saysLast = (last: Turn | undefined, row: ChatMessage, pairs: Map<number, Turn>) =>
+  !!last?.text &&
+  !last.turn &&
+  last.rows.length > 1 &&
+  last.text === answerText([row]) &&
+  ![...pairs.values()].includes(last) &&
+  last;
 
 /** The answer up to `i` of the drawn turn at `asked`, which is its prompt or its first row. */
 const answerRows = (rows: ChatMessage[], asked: number, i: number) =>
@@ -842,13 +924,16 @@ export function keepUnsaved(
       const drawn = answerText(answer);
       if (
         saved?.startsWith(drawn) ||
+        repeatsAll(pair, rows, i) ||
         (drawn && saved?.endsWith(drawn)) ||
         (saved && answer.length === 1 && drawn.startsWith(saved))
       )
         at = pair!.end - 1;
       else if (i === rows.length - 1 && answer.length > 1) {
         const last = kept.at(-1);
-        if (last && (last.id === failed.id || continues(last, failed))) at = kept.length - 1;
+        const whole = saysLast(turnsIn(history).at(-1), failed, pairs);
+        if (whole) at = whole.end - 1;
+        else if (last && (last.id === failed.id || continues(last, failed))) at = kept.length - 1;
       }
     }
     const answer = kept[at];

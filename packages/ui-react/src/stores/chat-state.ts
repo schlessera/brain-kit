@@ -160,6 +160,10 @@ export interface ChatMessage {
   unsureSent?: true;
   /** @internal A failed answer kept below the host's shorter one, which can be another turn's (#577). */
   belowHost?: true;
+  /** @internal What the host had of a running answer when a replay last joined the two (#1717). */
+  hostRow?: ChatMessage;
+  /** @internal What a failed answer's turn was asked, when this page's receipt named that turn (#1717). */
+  askedText?: string;
   /**
    * How the turn stopped, when the runtime or the host says so and no
    * failure does (#3356): a status for the turn, drawn after its content,
@@ -584,6 +588,11 @@ export interface SessionChat {
     published?: ReadonlyMap<string, PublishedSteps>;
   };
   /**
+   * @internal The newest message of this page that a receipt gave a turn. A replay
+   * can take the message away while its turn runs, and the turn can fail then (#1717).
+   */
+  asked?: { turn: string; text: string };
+  /**
    * @internal This client holds the session's initial transcript (#1328): the host's
    * history for it arrived (an empty one counts), or the buffer is the one
    * this client started the conversation in. A buffer opened for a stored or
@@ -806,6 +815,8 @@ export interface ChatState {
   ) => void;
   /** Take the host's row for this page's message. False when no row can be it, and it is to be added. */
   claimUserMessage: (key: ChatKey, claim: MessageClaim) => boolean;
+  /** The host names the turn of this page's message. */
+  noteAsked: (key: ChatKey, requestId: string, turn: string) => void;
   startAssistantMessage: (key: ChatKey, turnId?: string, requestId?: string) => void;
   appendText: (key: ChatKey, text: string) => void;
   appendThinking: (key: ChatKey, text: string) => void;

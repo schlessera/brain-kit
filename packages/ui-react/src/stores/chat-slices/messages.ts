@@ -16,6 +16,7 @@ type MessagesSliceSlice = Pick<
   | "markRetried"
   | "addUserMessage"
   | "claimUserMessage"
+  | "noteAsked"
   | "startAssistantMessage"
   | "appendText"
   | "setStatsAnswer"
@@ -110,6 +111,12 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       if (next) mutateBuffer(key, () => next);
       return !!next;
     },
+
+    noteAsked: (key, requestId, turn) =>
+      mutateBuffer(key, ({ messages }) => {
+        const own = messages.find((m) => m.role === "user" && m.requestId === requestId);
+        return own ? { asked: { turn, text: own.content } } : {};
+      }),
 
     startAssistantMessage: (key, turnId, requestId) =>
       mutateBuffer(key, (chat) => ({

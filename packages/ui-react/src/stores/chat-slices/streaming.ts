@@ -8,9 +8,10 @@ import { rebaseBlocks, rewriteTexts } from "../../lib/promoted-links.js";
 import type { ChatMessage, ChatState } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { withoutRetry } from "./buffers.js";
+import { takeBack } from "./published-steps.js";
 import { textsOf } from "./transcript.js";
 import { unownedReplyIndex } from "./turn-reply.js";
-import { turnOf } from "./unsaved-failures.js";
+import { answersAbove, turnOf } from "./unsaved-failures.js";
 
 type StreamingSliceSlice = Pick<
   ChatState,
@@ -42,11 +43,21 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         (chat) => {
           const msgs = [...chat.messages];
           let index = -1;
+          const asked = turnId && chat.asked?.turn === turnId ? chat.asked.text : undefined;
           if (turnId) {
             index = msgs.findLastIndex((m) => m.role === "assistant" && turnOf(m) === turnId);
           }
           // The composer opens the turn's message before the turn has an id.
           if (index === -1) index = unownedReplyIndex(msgs, turnId, (m) => m.turnId);
+          // The turn's words can have gone to an earlier turn's answer.
+          let own: Partial<ChatMessage> | undefined;
+          if (turnId && answersAbove(msgs, index, turnId, asked)) {
+            const asks = msgs.findLastIndex((m) => m.role === "user");
+            const taken = takeBack(msgs[index]!, asks > index ? msgs.slice(asks + 1) : []);
+            own = taken?.own;
+            msgs[index] = { ...withoutRetry(taken?.restored ?? msgs[index]!), isStreaming: false };
+            index = -1;
+          }
           // A finished answer of the host's that has no name can be an earlier turn's.
           const reply = msgs[index];
           const owner = reply && turnOf(reply);
@@ -60,13 +71,16 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             index = -1;
           if (index === -1) {
             msgs.push({
-              id: nextId(),
               role: "assistant",
               content: "",
               toolCalls: [],
               parts: [],
+              ...own,
+              id: nextId(),
               isStreaming: false,
               timestamp: Date.now(),
+              fromHistory: undefined,
+              streamTurnId: undefined,
               ...(turnId ? { turnId } : {}),
             });
             index = msgs.length - 1;
@@ -78,6 +92,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             failure: target.failure && !replace ? target.failure : failure,
             failureLive: true,
             failureReceived: true,
+            ...(asked !== undefined ? { askedText: asked } : {}),
             ...(turnId ? { turnId } : {}),
           };
           // The buffer streams while its newest message does: a follow-up

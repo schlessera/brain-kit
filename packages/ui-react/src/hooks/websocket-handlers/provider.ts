@@ -5,6 +5,8 @@ type ProviderFrame = "session_info";
 export const providerFrameHandlers = {
   session_info: (msg, context) => {
     context.ensureActivitySubscription(msg.sessionId);
+    if (msg.requestId && context.frameTurnId)
+      context.stores.chat.getState().noteAsked(msg.sessionId, msg.requestId, context.frameTurnId);
     // Record backend ownership for renderer scoping — for ANY session, since
     // background sessions keep their own transcript buffers. Older servers
     // omit backendId; derive it from the pinned profile when still possible

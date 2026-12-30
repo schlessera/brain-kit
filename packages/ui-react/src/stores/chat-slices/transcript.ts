@@ -598,6 +598,7 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
     isStreaming: true,
     turnId: m.turnId,
     streamTurnId: old.turnId ?? old.streamTurnId,
+    hostRow: m,
   };
 }
 
@@ -985,6 +986,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ...drawn,
                 historyPage,
                 replay: { base, received: messages, published: split!.published },
+                ...(existing!.asked ? { asked: existing!.asked } : {}),
                 historyConfirmed: true as const,
               }
             : {
