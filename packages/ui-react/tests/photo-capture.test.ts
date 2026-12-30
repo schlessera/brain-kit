@@ -520,6 +520,48 @@ describe("the local photo before its thumbnail is ready (#6834)", () => {
     expect(revoked.mock.calls).toEqual([[original], [restored]]);
   });
 
+  test("late replies cannot change the composer or Last preview while the page is away", async () => {
+    const upload = gate();
+    const drawing = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => undefined) });
+    const leave = s.capture.mountView();
+    s.capture.open();
+    s.host.hold.set("PUT 1", upload);
+    await s.press();
+    const url = s.state().last!.src;
+    s.capture.stopCamera("leave");
+    const replacement = s.capture.mountView();
+    leave();
+    expect(s.state()).toMatchObject({
+      count: 1,
+      status: { state: "uploading", photos: 1 },
+      camera: "stopped",
+    });
+    upload.open();
+    drawing.open();
+    await turn();
+    expect(s.state().status.state).toBe("stored");
+    expect(s.state().last?.src, "NO_LATE_CAMERA_PREVIEW").toBeUndefined();
+    expect(s.state().photos, "NO_LATE_COMPOSER_PREVIEW").toEqual([]);
+    s.host.stored.set(2, { key: "another phone", takenAt: null });
+    s.host.lastNumber = 2;
+    s.capture.seen(s.host.file());
+    await turn();
+    expect(s.state()).toMatchObject({ count: 2, last: { number: 2 }, status: { state: "stored" } });
+    expect(s.state().photos, "NO_REMOTE_PREVIEW_WHILE_AWAY").toEqual([]);
+    expect(s.state().last?.src).toBeUndefined();
+    s.capture.restorePreviews();
+    expect(s.state().photos.map((p) => p.thumb)).toEqual([
+      `/photos/${SET_ID}/1`,
+      `/photos/${SET_ID}/2`,
+    ]);
+    expect(s.state().last?.src).toBe(`/photos/${SET_ID}/2`);
+    expect(s.state().camera).toBe("stopped");
+    replacement();
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(revoked.mock.calls).toEqual([[url]]);
+  });
+
   test("late replies cannot show part of a review while the page is away", async () => {
     const upload = gate();
     const drawing = gate();
@@ -701,7 +743,13 @@ describe("the local photo before its thumbnail is ready (#6834)", () => {
     expect(revoked.mock.calls).toEqual([[url]]);
     drawing.open();
     await turn();
+    expect(s.state().photos, "NO_PREVIEW_BEFORE_REMOUNT").toEqual([]);
+    expect(s.state().last?.src).toBeUndefined();
+    const leave = s.capture.mountView();
     expect(s.state().photos[0]?.thumb).toBe("data:late");
+    expect(s.state().last?.src).toBe("data:late");
+    leave();
+    expect(created).toHaveBeenCalledTimes(1);
     expect(revoked.mock.calls).toEqual([[url]]);
   });
 });

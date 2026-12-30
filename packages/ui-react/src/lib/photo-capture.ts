@@ -97,7 +97,7 @@ export interface PhotoCaptureState {
   bytes: number;
   status: PhotoSetStatus;
   failures: readonly PhotoFailure[];
-  /** Ascending, omitting photos still processing. Empty during a suspended review. */
+  /** Ascending, omitting photos still processing. Empty while previews are suspended. */
   photos: readonly CapturedPhoto[];
   last?: { number: number; src?: string };
   full: boolean;
@@ -372,11 +372,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const status = statusOf(all);
     const { full, photos: roomFor } = room();
     const latest = all.at(-1);
-    // Hide the whole review between pagehide and pageshow, even if a reply
-    // arrives. Hiding just a revoked photo looks like a deletion to the viewer,
-    // which would select its neighbour and download another photo beside it.
-    const awaitingPreview = (p: Photo) =>
-      p.step === "processing" || (!previews && (reviewing || Boolean(p.blob || p.drawing)));
+    // Hide every preview together. Omitting only revoked URLs would make the
+    // composer or viewer choose another photo and download it on departure.
+    const awaitingPreview = (p: Photo) => !previews || p.step === "processing";
     const src = (p: Photo) => p.url ?? photoUrl(setId!, p.number);
     const settled = status.state === "stored" && !moving && !photos.some((p) => p.deleted);
     const failed = status.state === "not-uploaded" || status.state === "not-stored";

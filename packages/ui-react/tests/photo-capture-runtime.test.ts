@@ -185,16 +185,18 @@ const readBack = (scene: Scene, since = 0) => [
 ];
 
 /** Hold only the page's thumbnail decode. Reduction and uploads carry on (#6834). */
-const holdThumbnail = (page: Page) =>
-  page.evaluateHandle(() => {
+const holdThumbnail = (page: Page, onlyNext = false) =>
+  page.evaluateHandle((once) => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "createImageBitmap")!;
     const decode = globalThis.createImageBitmap.bind(globalThis);
     const gate = Promise.withResolvers<void>();
+    const restore = () => Object.defineProperty(globalThis, "createImageBitmap", descriptor);
     let held = 0;
     Object.defineProperty(globalThis, "createImageBitmap", {
       ...descriptor,
       value: (...args: Parameters<typeof decode>) => {
         if (!(args[0] instanceof Blob) || args.length > 1) return decode(...args);
+        if (once) restore();
         held++;
         return gate.promise.then(() => decode(...args));
       },
@@ -202,11 +204,15 @@ const holdThumbnail = (page: Page) =>
     return {
       held: () => held,
       draw() {
-        Object.defineProperty(globalThis, "createImageBitmap", descriptor);
+        if (!once) restore();
         gate.resolve();
       },
+      fail() {
+        if (!once) restore();
+        gate.reject(new Error("Cannot draw the thumbnail"));
+      },
     };
-  });
+  }, onlyNext);
 /** What the host has of a set, from the host itself. */
 const onHost = async (page: Page, setId: string) =>
   (await (
@@ -1343,6 +1349,76 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             revocations: [1, 1],
           });
           expect(stored(scene)).toEqual([1]);
+          expect(readBack(scene)).toEqual([]);
+        }, browser);
+      } finally {
+        await browser.close();
+      }
+    },
+    120_000,
+  );
+
+  test.each(["a failed thumbnail", "a photo from another page"])(
+    "leaving the composer does not switch its preview to %s (#6834)",
+    async (second) => {
+      const browser = await historyBrowser();
+      try {
+        await withPhone(async (scene) => {
+          const { page } = scene;
+          await openCamera(page);
+          const first = await holdThumbnail(page, true);
+          await take(page, 1);
+          await line(page).getByText("1 photo · all stored").waitFor();
+          await keepDrawingHeld(first);
+          if (second === "a failed thumbnail") {
+            const drawing = await holdThumbnail(page, true);
+            await take(page, 2);
+            await page.waitForFunction((t) => t.held() === 1, drawing);
+            await take(page, 3);
+            // Fail 2 only after it has left the Last button.
+            await page.waitForFunction(() => photosPage.thumbnails() === 1);
+            await drawing.evaluate((t) => t.fail());
+            await drawing.dispose();
+          } else {
+            const { fileId } = (await set(page))!;
+            const remote = await page.request.put(
+              `${host.origin}/api/attachments/${fileId}/photos/2`,
+              {
+                headers: { "Content-Type": "image/jpeg", "Idempotency-Key": crypto.randomUUID() },
+                data: (await picture(page)).buffer,
+              },
+            );
+            expect(remote.status()).toBe(201);
+            // The next local photo moves to 3 when the host reports 2 taken.
+            await shutter(page).click();
+          }
+          await line(page).getByText("3 photos · all stored").waitFor();
+          await page.waitForFunction(
+            () => photosPage.thumbnails() === 1 && photosPage.urls().now === 1,
+          );
+          const preview = item(page).locator("img");
+          const last = screen(page).getByRole("button", { name: "Last: photo 3" }).locator("img");
+          const original = await preview.evaluate(decoded);
+          expect(original).toStartWith("blob:");
+          const third = await last.evaluate(decoded);
+          expect(third).toStartWith("data:");
+          expect(readBack(scene)).toEqual([]);
+          const departure = await leaveAndReturn(page, original);
+          expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, readable: false });
+          const restored = await preview.evaluate(decoded);
+          expect(restored).toStartWith("blob:");
+          expect(restored).not.toBe(original);
+          expect(await last.evaluate(decoded)).toBe(third);
+          expect(readBack(scene), "NO_COMPOSER_DOWNLOAD_ON_DEPARTURE").toEqual([]);
+          expect(await cameras(page)).toEqual(["ended"]);
+          expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
+          await page.evaluate(() => dispatchEvent(new Event("draw-thumbnail")));
+          await page.waitForFunction(() => photosPage.thumbnails() === 2);
+          expect(await preview.evaluate(decoded)).toStartWith("data:");
+          expect(await page.evaluate(() => photosPage.urls())).toMatchObject({
+            now: 0,
+            revocations: second === "a failed thumbnail" ? [1, 1, 1, 1] : [1, 1, 1],
+          });
           expect(readBack(scene)).toEqual([]);
         }, browser);
       } finally {
