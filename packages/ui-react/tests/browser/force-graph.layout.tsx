@@ -94,12 +94,19 @@ for (const configured of [true, false]) {
       (configured ? "in a module worker" : "in yielding batches"),
     async (ctx) => {
       const { ui, react } = await setup(ctx, configured);
-      // Long tasks carry frame attribution only. Mark every task in the
-      // update, including the worker reply, each continuation and the label
-      // refresh after publication. Unrelated work can run while we wait.
+      // Gate the whole interval, including unmarked tasks between yields.
+      // Long tasks carry frame attribution only. Markers near rounded task
+      // boundaries are diagnostic and cannot establish the cause of a stall.
       type Mark = { phase: string; at: number; elapsed?: number; reactMs?: number };
       const marks: Mark[] = [];
-      const tasks: { startTime: number; duration: number; phases: Mark[] }[] = [];
+      let preparation: Mark | undefined;
+      let drawEnd: number | undefined;
+      const tasks: {
+        startTime: number;
+        duration: number;
+        interval: "startup" | "layout" | "after draw";
+        phases: Mark[];
+      }[] = [];
       const record = (entries: PerformanceEntry[]) => {
         for (const { startTime, duration } of entries) {
           // Chromium truncates a 50.4 ms task to 50. Count it conservatively.
@@ -107,21 +114,30 @@ for (const configured of [true, false]) {
           const phases = marks.filter(
             ({ at }) => startTime <= at && at <= startTime + duration + 1,
           );
-          tasks.push({ startTime, duration, phases });
+          // mark() drains completed tasks before setting preparation. This
+          // includes the entire task containing the first read in the gate,
+          // even work before that read. A task starting at or after the
+          // synchronous label refresh's return has no overlap with the draw.
+          const interval = !preparation
+            ? "startup"
+            : drawEnd !== undefined && startTime >= drawEnd
+              ? "after draw"
+              : "layout";
+          tasks.push({ startTime, duration, interval, phases });
         }
       };
       const observer = new PerformanceObserver((list) => record(list.getEntries()));
       const mark = (phase: string) => {
-        // Duration has whole-ms precision. Attribute completed tasks before
-        // adding a new marker, or the 1 ms rounding allowance can charge a
-        // continuation for an unrelated task that ended just before it.
+        // Keep a later marker out of an already completed task's rounding allowance.
         record(observer.takeRecords());
         const sample: Mark = { phase, at: performance.now() };
         marks.push(sample);
         return sample;
       };
       const finish = (sample: Mark) => {
-        sample.elapsed = performance.now() - sample.at;
+        const end = performance.now();
+        sample.elapsed = end - sample.at;
+        return end;
       };
       const measure = <T,>(phase: string, run: () => T) => {
         const sample = mark(phase);
@@ -129,8 +145,7 @@ for (const configured of [true, false]) {
         finish(sample);
         return value;
       };
-      let preparation: Mark | undefined;
-      let published = false;
+      let published: Graph | undefined;
       let labels: Mark | undefined;
       let drawing: Mark | undefined;
       let applying = false;
@@ -141,7 +156,7 @@ for (const configured of [true, false]) {
       const reads = vi.spyOn(Sigma.prototype, "getGraph").mockImplementation(function (
         this: Sigma,
       ) {
-        if (preparation?.elapsed === undefined) preparation = mark("prepare scene");
+        if (!preparation) preparation = mark("prepare scene");
         if (published && !labels) labels = mark("select labels");
         return getGraph.call(this);
       });
@@ -151,7 +166,7 @@ for (const configured of [true, false]) {
         graph,
       ) {
         const result = measure("publish", () => setGraph.call(this, graph));
-        published = true;
+        published = graph;
         return result;
       });
       const postMessage = Worker.prototype.postMessage;
@@ -201,8 +216,7 @@ for (const configured of [true, false]) {
         yieldTask.mockRestore();
       });
       let observing = false;
-      let painted: Graph | undefined;
-      let labeling: Graph | undefined;
+      let drawnGraph: Graph | undefined;
       const createContext = Sigma.prototype.createWebGLContext;
       const contexts = vi.spyOn(Sigma.prototype, "createWebGLContext").mockImplementation(function (
         this: Sigma,
@@ -241,27 +255,35 @@ for (const configured of [true, false]) {
         const sample = mark(observing ? "refresh" : "first refresh");
         // On update the old label set may already match some new nodes.
         // Wait for this scene's own synchronous label pass after setGraph.
-        if (options?.skipIndexation && options.schedule === false) {
-          if (labels) finish(labels);
-          labeling = getGraph.call(this);
-          mark("draw labels");
-        }
+        const labelPass = options?.skipIndexation && options.schedule === false;
+        const before = drawing;
+        if (labelPass && labels) finish(labels);
+        const draw = labelPass ? mark("draw labels") : undefined;
         if (!observing) {
           observing = true;
           this.on("beforeRender", () => {
             drawing = mark("render");
           });
-          // beforeRender marks the entire synchronous draw. A second marker
-          // at its end can land on the next task's rounded start timestamp.
           this.on("afterRender", () => {
             if (drawing) finish(drawing);
-            const graph = getGraph.call(this);
-            if (labeling === graph && graph.order === 500 && this.getNodeDisplayedLabels().size)
-              painted = graph;
           });
         }
         const result = refresh.call(this, options);
         finish(sample);
+        if (draw) {
+          const end = finish(draw);
+          const graph = getGraph.call(this);
+          if (
+            graph === published &&
+            graph.order === 500 &&
+            drawing !== before &&
+            drawing?.elapsed !== undefined &&
+            this.getNodeDisplayedLabels().size
+          ) {
+            drawnGraph = graph;
+            drawEnd = end;
+          }
+        }
         return result;
       });
       ctx.onTestFinished(() => refreshSpy.mockRestore());
@@ -269,17 +291,20 @@ for (const configured of [true, false]) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       expect(PerformanceObserver.supportedEntryTypes).toContain("longtask");
       for (const phase of ["opening", "update"]) {
-        const previous = painted;
+        const previous = drawnGraph;
         marks.length = tasks.length = 0;
         preparation = labels = undefined;
-        published = false;
+        published = undefined;
+        drawEnd = undefined;
+        publish.mockClear();
         post.mockClear();
         assign.mockClear();
         yieldTask.mockClear();
         reply = undefined;
-        observer.observe({ type: "longtask" });
         await new Promise<void>((resolve) =>
           setTimeout(() => {
+            // Start in a fresh task, after the previous phase's equality checks.
+            observer.observe({ type: "longtask" });
             mark(phase);
             if (phase === "opening") {
               react.render(
@@ -301,7 +326,7 @@ for (const configured of [true, false]) {
           }, 0),
         );
         await expect
-          .poll(() => !!painted && painted !== previous, { timeout: watchdogMs(15_000) })
+          .poll(() => !!drawnGraph && drawnGraph !== previous, { timeout: watchdogMs(15_000) })
           .toBe(true);
         await new Promise(requestAnimationFrame);
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -309,28 +334,38 @@ for (const configured of [true, false]) {
         observer.disconnect();
         // Retain every observation, including tasks without graph work,
         // and the measured nested operations for same-run diagnosis.
-        if (tasks.length)
-          console.info("force layout", JSON.stringify({ configured, phase, tasks, marks }));
+        console.info("force layout", JSON.stringify({ configured, phase, tasks, marks, drawEnd }));
         expect
           .soft(
-            tasks.filter((task) => task.phases.length > 0),
+            tasks.filter((task) => task.interval === "layout"),
             phase,
           )
           .toEqual([]);
-        for (const step of [
-          "prepare scene",
-          "build matrices",
-          "apply positions",
-          "separation",
-          "publish",
-          "select labels",
-          "draw labels",
-          "render",
-        ])
-          expect(
-            marks.some((m) => m.phase === step),
-            step,
-          ).toBe(true);
+        expect(drawEnd).toBeDefined();
+        // A startup render or a previous scene cannot stand in for either
+        // synchronous draw. Only the yield continuations and messages are instants.
+        let next = 0;
+        const requireStep = (name: string, kind: "instant" | "measured") => {
+          const index = marks.findIndex((m, i) => i >= next && m.phase === name);
+          expect(index, name).toBeGreaterThanOrEqual(next);
+          if (kind === "measured") expect(marks[index]!.elapsed, name).toBeDefined();
+          next = index + 1;
+        };
+        requireStep("prepare scene", "measured");
+        requireStep("build matrices", "instant");
+        if (configured) {
+          requireStep("worker start", "instant");
+          requireStep("worker reply", "instant");
+        }
+        requireStep("apply positions", "measured");
+        requireStep("separation", "instant");
+        requireStep("publish", "measured");
+        requireStep("render", "measured");
+        requireStep("select labels", "measured");
+        requireStep("draw labels", "measured");
+        requireStep("render", "measured");
+        expect(marks.filter((m) => m.phase === "draw labels")).toHaveLength(1);
+        expect(marks.filter((m) => m.phase === "worker reply")).toHaveLength(configured ? 1 : 0);
         expect(marks.filter((m) => m.phase === "yield")).toHaveLength(yieldTask.mock.calls.length);
         expect(
           marks.filter((m) => ["continuation", "build matrices", "separation"].includes(m.phase)),
@@ -343,6 +378,7 @@ for (const configured of [true, false]) {
           expect(hover).toBeGreaterThan(nodes);
           expect(marks.slice(nodes + 1, hover).map((m) => m.phase)).toContain("continuation");
         }
+        expect(publish).toHaveBeenCalledTimes(1);
         expect(post).toHaveBeenCalledTimes(configured ? 1 : 0);
         expect(assign).toHaveBeenCalledTimes(1);
         const assigned = assign.mock.invocationCallOrder[0]!;
@@ -350,9 +386,6 @@ for (const configured of [true, false]) {
         const initialized = refreshSpy.mock.invocationCallOrder[0]!;
         const beforeAssign = yields.filter((order) => order > initialized && order < assigned);
         if (configured) {
-          const delivered = marks.findIndex((m) => m.phase === "worker reply");
-          expect(delivered).toBeGreaterThan(-1);
-          expect(delivered).toBeLessThan(marks.findIndex((m) => m.phase === "apply positions"));
           expect(reply).toBeInstanceOf(Float32Array);
           expect(reply).toHaveLength(500 * 10);
           expect(beforeAssign).toHaveLength(1);
@@ -365,7 +398,8 @@ for (const configured of [true, false]) {
         // Compare only after measuring. Slicing must preserve every pass and
         // the original order of the links and nodes, including collision ties.
         const scene = refreshSpy.mock.contexts[0] as Sigma;
-        const display = scene.getGraph();
+        const display = getGraph.call(scene);
+        expect(display).toBe(drawnGraph);
         const matrix = assign.mock.contexts[0] as Graph;
         if (configured) {
           const rows: Float32Array = reply!;
