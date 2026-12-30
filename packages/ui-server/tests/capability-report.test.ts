@@ -16,6 +16,7 @@ import type {
   SystemStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
 
+import { WORKER_PIPES_REQUIREMENT } from "@schlessera/brain-host-runtime/internal";
 import { hostedCapabilityProbes, workerLimitObservation } from "../src/capabilities/hosted";
 import {
   CAPABILITIES,
@@ -155,6 +156,44 @@ describe("independent facts", () => {
       ],
     });
   });
+});
+
+test("a hosted worker check that failed on the temporary folder says so, and claims nothing about namespaces (#3140)", async () => {
+  const reasons = async (requirement: string) => {
+    const probes = hostedCapabilityProbes({
+      workerHost: () => ({
+        ordinary: {
+          available: false,
+          requirement,
+          checkedAt: "2026-07-12T09:00:00.000Z",
+          trigger: "check",
+        },
+      }),
+      nativeReady: async () => {},
+      referencePool: null,
+      worktrees: false,
+      unattended: () => false,
+    });
+    const answers = await Promise.all(
+      (["agent_turns", "voice_tasks", "worker_isolation", "temporary_storage"] as const).map((id) =>
+        probes[id](new AbortController().signal),
+      ),
+    );
+    expect(answers.map((answer) => answer.availability)).toEqual(answers.map(() => "unavailable"));
+    return answers.map((answer) => answer.reason);
+  };
+  expect(await reasons(WORKER_PIPES_REQUIREMENT)).toEqual([
+    "temporary_folder_unsupported",
+    "temporary_folder_unsupported",
+    "temporary_folder_unsupported",
+    "temporary_folder_unsupported",
+  ]);
+  expect(await reasons("bubblewrap namespaces failed (No permissions)")).toEqual([
+    "namespaces_unavailable",
+    "namespaces_unavailable",
+    "namespaces_unavailable",
+    "temporary_storage_unlimited",
+  ]);
 });
 
 describe("LIMITED", () => {

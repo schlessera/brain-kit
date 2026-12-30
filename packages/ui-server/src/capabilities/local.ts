@@ -3,6 +3,7 @@
  * facts as a hosted one where they are facts about this machine, and the
  * named absence of everything that needs the native manager.
  */
+import { workerPipesSupported } from "@schlessera/brain-host-runtime/internal";
 import type {
   CapabilityId,
   CapabilityReason,
@@ -10,7 +11,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import type { LocalMode } from "../local/mode.js";
-import { hostedCapabilityProbes } from "./hosted.js";
+import { failedCheckReason, hostedCapabilityProbes } from "./hosted.js";
 import type { CapabilityObservation, CapabilityProbe } from "./resolver.js";
 
 const unavailable = (
@@ -30,17 +31,19 @@ export function localCapabilityProbes(sources: {
   workerHost: () => WorkerHostStatus | undefined;
 }): Record<CapabilityId, CapabilityProbe> {
   const { local } = sources;
-  const turns = () => {
+  const turns = async (): Promise<CapabilityObservation> => {
     const refusal = local.codeRefusal();
+    if (refusal) return unavailable("server", refusal.reason, "each task");
+    // Every worker needs these pipes, isolated or not. Asked now, so a repaired folder counts at once (#3140).
+    if (!(await workerPipesSupported()))
+      return unavailable("temporary folder", "temporary_folder_unsupported", "each task");
     // A trusted turn runs with or without isolation; the protections it then has are their own entries (#3137).
-    return refusal
-      ? unavailable("server", refusal.reason, "each task")
-      : ({
-          availability: "available",
-          strength: "application",
-          source: "server",
-          scope: "tool permissions and policy",
-        } as const);
+    return {
+      availability: "available",
+      strength: "application",
+      source: "server",
+      scope: "tool permissions and policy",
+    };
   };
   /** What the host's proxy and relays give a turn, only as far as a sandbox holds the turn to them. */
   const contained = (reason: CapabilityReason, scope: string) => (): CapabilityObservation => {
@@ -51,7 +54,7 @@ export function localCapabilityProbes(sources: {
     const observedAt = Date.parse(check.checkedAt);
     return check.available
       ? { ...base, availability: "available", strength: "application", observedAt }
-      : { ...unavailable("worker check", reason, scope), observedAt };
+      : { ...unavailable("worker check", failedCheckReason(check, reason), scope), observedAt };
   };
   const native = (reason: CapabilityReason, scope: string) => () =>
     unavailable("native storage", reason, scope);

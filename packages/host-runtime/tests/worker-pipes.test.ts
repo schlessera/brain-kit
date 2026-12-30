@@ -5,7 +5,7 @@
  * held all of it, and every other asynchronous file operation in the server,
  * a maintenance worker's own included, waited for a worker to speak.
  */
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { availableParallelism } from "node:os";
 import {
@@ -24,14 +24,23 @@ import {
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import * as fs from "node:fs";
+import * as workerFifo from "../src/server/worker-fifo";
 import * as workerPipes from "../src/server/worker-pipes";
-import { createWorkerPipes, createWorkerPipesSteps, fifoStream } from "../src/server/worker-pipes";
+import {
+  createWorkerPipes,
+  createWorkerPipesSteps,
+  fifoStream,
+  WORKER_PIPES_REQUIREMENT,
+  workerPipesSupported,
+} from "../src/server/worker-pipes";
 import { createWorkerStatusPipe, createWorkerStatusPipeSteps } from "../src/server/worker-status";
 import { runWorkerStepsAsync } from "../src/server/worker-steps";
-import { launchAgentWorkerAsync } from "../src/server/worker-launcher";
+import { launchAgentWorkerAsync, probeWorkerHost } from "../src/server/worker-launcher";
 import { runMaintenanceWorker } from "../src/server/maintenance-worker";
 import { createFixtureWorkerStartupView } from "./helpers/worker-startup-view-fixture.js";
 import { mkfifoShim, mkfifoSpawns } from "./helpers/mkfifo-shim.js";
+import { fstatWithoutUnlinkedFifos } from "../../../tests/helpers/unlinked-fifo-fault.cjs";
 import { holdWorkPool } from "../../ui-sdk/tests/helpers/work-pool.js";
 
 const cleanups: (() => void)[] = [];
@@ -213,6 +222,126 @@ test("an asynchronous launch whose FIFOs cannot be created starts no worker", as
     startupView.cleanup();
     f.cleanup();
   }
+});
+
+// #3140: a temporary folder on a filesystem that loses an open FIFO with its name.
+describe("a temporary folder that cannot hold worker pipes", () => {
+  const faulty = () =>
+    spyOn(fs, "fstatSync").mockImplementation(fstatWithoutUnlinkedFifos as typeof fs.fstatSync);
+
+  test("refuses the pipes by name, releases them, and works again with the folder", async () => {
+    const tmp = ownedTmp(),
+      fault = faulty();
+    try {
+      for (const create of [
+        createWorkerPipes,
+        () => runWorkerStepsAsync(createWorkerPipesSteps()),
+      ]) {
+        const refused = await refusal(create);
+        expect(refused?.message, "UNUSABLE_PIPES_REFUSED").toBe(WORKER_PIPES_REQUIREMENT);
+        expect(refused?.cause, "UNUSABLE_PIPES_KEEP_THE_CAUSE").toMatchObject({ code: "ENOENT" });
+        expect(tmp.remains(), "UNUSABLE_PIPES_RELEASED").toEqual({
+          directories: [],
+          descriptors: [],
+        });
+      }
+      expect(await workerPipesSupported()).toBe(false);
+      fault.mockRestore();
+      expect(await workerPipesSupported()).toBe(true);
+      expect(tmp.remains(), "SUPPORT_CHECK_KEEPS_NOTHING").toEqual({
+        directories: [],
+        descriptors: [],
+      });
+    } finally {
+      fault.mockRestore();
+      tmp.restore();
+    }
+  });
+
+  test("a descriptor that is no longer a pipe is refused too", async () => {
+    const real = fs.fstatSync,
+      fault = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => {
+        const info = real(fd);
+        return info.nlink === 0 ? Object.assign(info, { isFIFO: () => false }) : info;
+      }) as typeof fs.fstatSync);
+    try {
+      expect((await refusal(createWorkerPipes))?.message).toBe(WORKER_PIPES_REQUIREMENT);
+    } finally {
+      fault.mockRestore();
+    }
+  });
+
+  test("only a filesystem without named pipes counts as one; a full disk does not", async () => {
+    const failing = (errno: number) =>
+      spyOn(workerFifo, "createNativeFifos").mockImplementation(() => {
+        throw new Error(`mkfifo failed: errno ${errno}`, {
+          cause: Object.assign(new Error(`errno ${errno}`), { errno }),
+        });
+      });
+    const unsupported = failing(1);
+    try {
+      expect(await workerPipesSupported()).toBe(false);
+    } finally {
+      unsupported.mockRestore();
+    }
+    const full = failing(28);
+    try {
+      expect((await refusal(workerPipesSupported))?.message).toBe("mkfifo failed: errno 28");
+    } finally {
+      full.mockRestore();
+    }
+  });
+
+  test.each([
+    ["isolated", {}],
+    [
+      "unisolated",
+      {
+        sandbox: { restricted: false, profile: "governed", unconfined: true, codeChanges: true },
+      },
+    ],
+  ] as const)("an %s launch starts no process", async (_name, more) => {
+    const f = brainFixture();
+    const startupView = createFixtureWorkerStartupView(f.brain);
+    const tmp = ownedTmp(),
+      fault = faulty(),
+      spawn = spyOn(Bun, "spawn");
+    try {
+      const refused = await refusal(() =>
+        launchAgentWorkerAsync({
+          brainPath: f.brain,
+          ...("sandbox" in more
+            ? { sandbox: { brain: f.brain, areas: [], home: { mode: "xdg" }, ...more.sandbox } }
+            : { startupView, turnTempBytes: 1024 * 1024 }),
+          command: ["/bin/sh", "-c", "printf ithaca"],
+          env: {},
+        } as Parameters<typeof launchAgentWorkerAsync>[0]),
+      );
+      expect(refused?.message, "LAUNCH_NAMES_THE_FOLDER").toContain(WORKER_PIPES_REQUIREMENT);
+      expect(spawn, "NO_PROCESS_WITHOUT_PIPES").not.toHaveBeenCalled();
+      expect(tmp.remains().descriptors).toEqual([]);
+    } finally {
+      spawn.mockRestore();
+      fault.mockRestore();
+      tmp.restore();
+      startupView.cleanup();
+      f.cleanup();
+    }
+  });
+
+  test("the worker check names the folder, not the machine's namespaces", () => {
+    const f = brainFixture(),
+      fault = faulty();
+    try {
+      expect(probeWorkerHost(f.brain)).toEqual({
+        ok: false,
+        requirement: WORKER_PIPES_REQUIREMENT,
+      });
+    } finally {
+      fault.mockRestore();
+      f.cleanup();
+    }
+  });
 });
 
 test("an abort accepted while a maintenance launch awaits its FIFOs stops the worker and releases every pipe", async () => {

@@ -5,8 +5,10 @@
  * native operation keeps its own live check and asks for its capability after
  * it, so an answer here can only refuse more.
  */
+import { WORKER_PIPES_REQUIREMENT } from "@schlessera/brain-host-runtime/internal";
 import type {
   CapabilityId,
+  CapabilityReason,
   CapabilityLimit,
   WorkerHostStatus,
   WorkerLimitName,
@@ -85,6 +87,16 @@ export function workerLimitObservation(
     : { ...base, availability: "unavailable", strength: "none", reason };
 }
 
+/**
+ * Why a failed worker check leaves something out. A temporary folder that
+ * cannot hold a worker's pipes says nothing about what else the machine has.
+ */
+export const failedCheckReason = (
+  check: Extract<WorkerHostStatus["ordinary"], { available: false }>,
+  otherwise: CapabilityReason,
+): CapabilityReason =>
+  check.requirement === WORKER_PIPES_REQUIREMENT ? "temporary_folder_unsupported" : otherwise;
+
 /** Whether the latest worker-host check passed, with that check's own time. */
 function isolationObservation(check: WorkerHostStatus["ordinary"]): CapabilityObservation {
   const base = { source: "worker check", scope: "each task" };
@@ -96,7 +108,7 @@ function isolationObservation(check: WorkerHostStatus["ordinary"]): CapabilityOb
         ...base,
         availability: "unavailable",
         strength: "none",
-        reason: "namespaces_unavailable",
+        reason: failedCheckReason(check, "namespaces_unavailable"),
         observedAt,
       };
 }
@@ -211,12 +223,15 @@ export function hostedCapabilityProbes(
     credential_separation: relayed("agent accounts", "native_credentials"),
     resource_limits: limits("cgroup"),
     process_limits: limits("rlimit"),
-    temporary_storage: () => ({
-      ...isolationObservation(ordinary()),
-      ...(ordinary()?.available === false
-        ? { reason: "temporary_storage_unlimited" as const }
-        : {}),
-    }),
+    temporary_storage: () => {
+      const check = ordinary();
+      return {
+        ...isolationObservation(check),
+        ...(check?.available === false
+          ? { reason: failedCheckReason(check, "temporary_storage_unlimited") }
+          : {}),
+      };
+    },
     storage_limits: async (signal) => {
       const base = { source: "native storage", scope: "managed copies" };
       if (!sources.referencePool)

@@ -272,6 +272,7 @@ export "./internal" (./src/internal.ts)
   WORKER_EGRESS_TRANSPORT_ENV
   WORKER_HOST_QUALIFICATION_TTL_MS
   WORKER_INFERENCE_SOCKET
+  WORKER_PIPES_REQUIREMENT
   WORKER_REFERENCE_ROOT
   WORKER_SCRATCH
   WORKER_SECRET_RELAY_SOCKET
@@ -417,6 +418,7 @@ export "./internal" (./src/internal.ts)
   workerMaskCover
   workerNoteLimits
   workerOutwardNote
+  workerPipesSupported
   workerPrivateHomeRefusal
   workerProfile
   workerSandboxNote

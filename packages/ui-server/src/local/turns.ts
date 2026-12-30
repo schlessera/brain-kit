@@ -11,6 +11,7 @@ import { BRAIN_SCRATCH_DIR } from "@schlessera/brain-common/internal/worker-area
 import {
   prepareWorkerSandboxAsync,
   resolveHostScratch,
+  WORKER_PIPES_REQUIREMENT,
   type WorkerHostProbe,
   type WorkerSandbox,
 } from "@schlessera/brain-host-runtime/internal";
@@ -171,6 +172,9 @@ export function createLocalTurns(options: {
         enforceable(true);
         const probe = await options.checkWorkerHost();
         signal.throwIfAborted();
+        // Not a missing isolation: without its pipes no worker starts at all (#3140).
+        if (!probe.ok && probe.requirement === WORKER_PIPES_REQUIREMENT)
+          throw new CapabilityUnavailableError(capability, "temporary_folder_unsupported");
         if (!probe.ok) enforceable(false);
         // The probe and the gate can wait. What was trusted must still be what is there.
         local.requireCode(capability);

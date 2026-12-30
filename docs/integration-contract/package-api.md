@@ -6618,6 +6618,14 @@ refused. The caller must be trusted local mode: without the option, and so in
 every hosted turn, such packages select `strict` as before.
 `CapabilityReason` gains `protection_unverified`.
 
+`CapabilityReason` also gains `temporary_folder_unsupported` and
+`CapabilityRemedy` gains `move_temporary_folder`. A server gives them when the
+filesystem of its temporary folder cannot hold a worker's pipes. They replace
+`namespaces_unavailable`, `temporary_storage_unlimited` and, in local mode,
+`egress_control_unavailable` and `native_credentials` for that one cause. The
+worker is then refused before it starts, and the worker check's `requirement`
+names the folder.
+
 ### System page and LIMITED notice (additive, #3139)
 
 `@schlessera/brain-ui-kit`: `SideRailProps` adds optional `notice`

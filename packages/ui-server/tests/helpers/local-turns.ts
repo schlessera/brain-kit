@@ -5,7 +5,8 @@
  * `local-turns-unconfined.test.ts` on a machine that cannot isolate one. It
  * registers nothing until one of them calls it.
  */
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -21,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { offlineClaudeSuite } from "../../../../tests/helpers/offline-claude-suite";
+import { fstatWithoutUnlinkedFifos } from "../../../../tests/helpers/unlinked-fifo-fault.cjs";
 import { until } from "../../../../tests/helpers/until";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import {
@@ -494,6 +496,64 @@ export function localTurnCases(
     }, 120_000);
   });
 
+  test("a temporary folder that cannot hold worker pipes refuses agent work alone, until it can (#3140)", async () => {
+    // Weaker isolation would also refuse this policy, for a reason that is not the cause here.
+    const place = repository(ISOLATION_RULES[0]![1]);
+    const fault = spyOn(fs, "fstatSync").mockImplementation(
+      fstatWithoutUnlinkedFifos as typeof fs.fstatSync,
+    );
+    try {
+      const client = await start(place);
+      for (const backend of ["claude", "pi"] as const) {
+        const refused = await client.turn("Record who mends the sails", piModel(backend));
+        expect(refused, "UNUSABLE_FOLDER_REFUSES_THE_TURN").toMatchObject({
+          type: "error",
+          code: "CAPABILITY_UNAVAILABLE",
+        });
+        expect(refused.message, "UNUSABLE_FOLDER_IS_THE_REASON").toBe(
+          "The server's temporary folder is on a filesystem that cannot hold an agent's pipes.",
+        );
+      }
+      expect(requests).toEqual([]);
+      expect(localWorkerDirectories()).toEqual([]);
+      const report = await client.report();
+      const entry = (id: string) => report.capabilities.find((each: any) => each.id === id);
+      for (const id of [
+        "agent_turns",
+        "voice_tasks",
+        "worker_isolation",
+        "network_control",
+        "credential_separation",
+        "temporary_storage",
+      ])
+        expect(entry(id), `UNUSABLE_FOLDER_REPORTED: ${id}`).toMatchObject({
+          availability: "unavailable",
+          reason: "temporary_folder_unsupported",
+          remedy: "move_temporary_folder",
+        });
+      for (const id of ["browse", "repository_code", "process_limits"])
+        expect(entry(id), `OTHER_FEATURES_STAY: ${id}`).toMatchObject({
+          availability: "available",
+        });
+      const file = await fetch(new URL("/api/files/content?path=projects/_index.md", client.url));
+      expect(file.status).toBe(200);
+      const search = await fetch(new URL("/api/brain/search?q=voyage", client.url));
+      expect(search.status, await search.text()).toBe(200);
+
+      // The same server, once the folder works: no restart and no Check again.
+      fault.mockRestore();
+      const next = await client.turn("Who mends the sails?");
+      if (isolation === "isolated") succeeded(next);
+      else expect(next.message, "THE_POLICY_IS_THE_REASON_AGAIN").toContain("protect");
+      const later = (await client.report()).capabilities.find(
+        (each: any) => each.id === "agent_turns",
+      );
+      expect(later).toMatchObject({ availability: "available" });
+    } finally {
+      fault.mockRestore();
+    }
+  }, 120_000);
+
   describe("a voice task", () => {
     async function speak(
       client: Awaited<ReturnType<typeof start>>,
@@ -538,6 +598,26 @@ export function localTurnCases(
       });
       return client.next(["result", "error"], from);
     }
+    test("is refused by name where the temporary folder cannot hold worker pipes (#3140)", async () => {
+      const live = fakeLiveProvider();
+      const fault = spyOn(fs, "fstatSync").mockImplementation(
+        fstatWithoutUnlinkedFifos as typeof fs.fstatSync,
+      );
+      try {
+        const client = await start(repository(), {}, { conversationProvider: live.provider });
+        const refused = await speak(client, live, "Record who mends the sails");
+        expect(refused, "UNUSABLE_FOLDER_REFUSES_THE_VOICE_TASK").toMatchObject({
+          type: "error",
+          code: "CAPABILITY_UNAVAILABLE",
+        });
+        expect(refused.message).toContain("cannot hold an agent's pipes");
+        expect(requests).toEqual([]);
+        expect(localWorkerDirectories()).toEqual([]);
+      } finally {
+        fault.mockRestore();
+      }
+    }, 120_000);
+
     test("runs on the host under the same authority", async () => {
       const place = repository(),
         live = fakeLiveProvider();

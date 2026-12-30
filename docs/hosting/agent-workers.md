@@ -211,7 +211,10 @@ selected in option E of the [worker identity decision](../decisions/governed-wri
 `launchAgentWorker` (first-party internal SDK sharing) starts a trusted bootstrap
 with three owned FIFO channels. Bun 1.4.2's `"pipe"` channels are Unix sockets,
 so the launcher uses `mkfifo`, opens the two ends, and unlinks the private FIFO
-paths before launch. The bootstrap validates actual pipe descriptors 0–2 and
+paths before launch. It then checks that each open end is still a pipe
+(`createWorkerPipesSteps`, `packages/host-runtime/src/server/worker-pipes.ts`).
+Where the filesystem of `TMPDIR` cannot keep one, the launch is refused by name
+before any process starts. The bootstrap validates actual pipe descriptors 0–2 and
 refuses unexpected inheritable descriptors. It explicitly closes descriptors
 above 2 before `process.execve`; runtime CLOEXEC descriptors are discarded at
 exec too. Bun's read-only `/dev/urandom` descriptor is explicitly closed. A

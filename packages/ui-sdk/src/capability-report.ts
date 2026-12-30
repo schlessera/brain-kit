@@ -55,6 +55,7 @@ export type CapabilityReason =
   | "cgroups_unavailable"
   | "rlimits_partial"
   | "temporary_storage_unlimited"
+  | "temporary_folder_unsupported"
   | "quota_unavailable"
   | "egress_control_unavailable"
   | "stronger_policy"
@@ -77,6 +78,7 @@ export type CapabilityRemedy =
   | "watch_disk_space"
   | "use_hosted"
   | "restart_with_trust"
+  | "move_temporary_folder"
   | "configure_profile"
   | "check_again";
 
@@ -111,6 +113,10 @@ export const CAPABILITY_REASONS: Readonly<
   temporary_storage_unlimited: {
     message: "Nothing limits how much temporary space a turn can use.",
     remedy: "watch_disk_space",
+  },
+  temporary_folder_unsupported: {
+    message: "The server's temporary folder is on a filesystem that cannot hold an agent's pipes.",
+    remedy: "move_temporary_folder",
   },
   quota_unavailable: {
     message: "Nothing limits how much disk a turn can use.",
@@ -160,6 +166,7 @@ export const CAPABILITY_REMEDIES: Readonly<Record<CapabilityRemedy, string>> = {
   watch_disk_space: "Keep enough free disk space.",
   use_hosted: "Run this repository on a hosted server.",
   restart_with_trust: "Restart the server with this repository trusted.",
+  move_temporary_folder: "Restart the server with TMPDIR set to a folder on a Linux filesystem.",
   configure_profile: "Set up an agent account in Settings.",
   check_again: "Check again.",
 };

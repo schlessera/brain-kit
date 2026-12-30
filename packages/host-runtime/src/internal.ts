@@ -39,6 +39,7 @@ export {
   WorkerPrivateHomeError,
 } from "./server/worker-private-homes.js";
 export type { WorkerFilesystemReads, WorkerHomeSetting } from "./server/worker-private-homes.js";
+export { WORKER_PIPES_REQUIREMENT, workerPipesSupported } from "./server/worker-pipes.js";
 export {
   egressWorkerReadPaths,
   launchAgentWorker,
