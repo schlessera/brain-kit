@@ -59,10 +59,16 @@ const shared: Array<[command: string, behavior: string]> = [];
 /** A prompt whose reply stops half way until the test lets it finish. */
 const HALVES = "Report in two parts:";
 let finishReply = Promise.withResolvers<void>();
+/** A reply that stops part way, and the next message in its chat, whose
+ * request waits before the backend saves anything of that turn. */
+const LANDFALL = "Report the landfall";
+const NEXT_LEG = "Ask before the next leg:";
 
 /** A prompt whose turn asks the real compute host for a run, on a fake vendor. */
 const SURVEY = "Survey the coast";
 const surveys: string[] = [];
+/** What the owner answered to each request of a `NEXT_LEG` turn. */
+const legs: Array<{ permission: unknown; answer: unknown }> = [];
 const vendor = { now: Date.now() };
 const boat = fakeBoat({ apiKey: SENTINEL, now: () => vendor.now });
 const boatProvider = createBoatProvider({
@@ -124,7 +130,7 @@ beforeAll(async () => {
       permissions: true,
       thinking: false,
       attachments: false,
-      askUser: false,
+      askUser: true,
       costReporting: false,
       concurrentSessions: true,
       followUp: false,
@@ -147,7 +153,58 @@ beforeAll(async () => {
       bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
       const transcript = transcripts.get(sessionId) ?? [];
       transcripts.set(sessionId, transcript);
+      const end = () =>
+        bridge.emit({
+          type: "result",
+          sessionId,
+          outcome: "success",
+          durationMs: 0,
+          numTurns: 1,
+          isError: false,
+        });
+      if (prompt.startsWith(NEXT_LEG)) {
+        const id = `leg-${sequence}-${transcript.length}`;
+        const [permission, answer] = await Promise.all([
+          prompt.includes("approval") &&
+            bridge.requestPermission({
+              toolUseId: `${id}-wax`,
+              toolName: "Bash",
+              input: { command: "stow --anchor" },
+              kind: "command",
+              description: "Stow the anchor.",
+            }),
+          prompt.includes("question") &&
+            bridge.askUser!(id, [
+              {
+                question: "Which harbour first?",
+                header: "Harbour",
+                multiSelect: false,
+                options: [
+                  { label: "Pylos", description: "Nestor's court" },
+                  { label: "Sparta", description: "Menelaus" },
+                ],
+              },
+            ]),
+        ]);
+        legs.push({ permission: permission && permission.behavior, answer });
+        const text = "The next leg is set.";
+        transcript.push(
+          { role: "user", content: prompt, toolCalls: [] },
+          { role: "assistant", content: text, toolCalls: [] },
+        );
+        bridge.emit({ type: "text_delta", sessionId, text });
+        end();
+        return;
+      }
       transcript.push({ role: "user", content: prompt, toolCalls: [] });
+      if (prompt.startsWith(LANDFALL)) {
+        bridge.emit({ type: "text_delta", sessionId, text: "Land lies" });
+        await finishReply.promise;
+        transcript.push({ role: "assistant", content: "Land lies ahead.", toolCalls: [] });
+        bridge.emit({ type: "text_delta", sessionId, text: " ahead." });
+        end();
+        return;
+      }
       if (prompt.startsWith(SURVEY)) {
         // Like a real backend, the call is saved as the model made it, before
         // it runs. The host builds the card.
@@ -480,6 +537,74 @@ describe.skipIf(!executablePath)("mounted approval recovery", () => {
       await page.getByText("Completed Watch for Charybdis", { exact: true }).waitFor();
       await context.close();
     };
+  }
+
+  for (const requests of ["question", "approval", "approval and question"]) {
+    test(`#6832 a later turn's ${requests} follows the reply that ended while the page was away`, async () => {
+      const context = await localContext();
+      const from = legs.length;
+      try {
+        const page = await context.newPage();
+        const wire = await cuttable(page);
+        await page.goto(origin);
+        await connected(page);
+        finishReply = Promise.withResolvers();
+        await send(page, `${LANDFALL}, ${requests}`);
+        await page.getByText("Land lies", { exact: true }).waitFor();
+        const other = await context.newPage();
+        await other.goto(origin);
+        await connected(other);
+        const endPeer = await waitingPeer();
+        await wire.leave();
+        // Another page sends the next message, whose turn saves nothing yet.
+        finishReply.resolve();
+        await other.getByText("ahead.").waitFor();
+        await send(other, `${NEXT_LEG} ${requests}`);
+        const waiting = (on: Page) =>
+          requests.includes("question")
+            ? on.getByRole("radio", { name: /Pylos/ })
+            : on.locator("[data-approval-card]");
+        await waiting(other).waitFor();
+
+        await wire.back();
+        await waiting(page).waitFor();
+        await page.waitForFunction("window.__recoveryFixture.settled()");
+        const { text } = await transcript(page);
+        expect(text.split("Land lies").length - 1, "ONE_EARLIER_REPLY").toBe(1);
+        expect(text, "SAVED_REPLY").toContain("Land lies ahead.");
+        const request = requests.includes("question") ? "Which harbour first?" : "stow --anchor";
+        expect(await waiting(page).count(), "ONE_CARD").toBe(1);
+        expect(text.indexOf(request), "CARD_BELOW_REPLY").toBeGreaterThan(
+          text.indexOf("Land lies ahead."),
+        );
+        expect(
+          await page.evaluate<number>("window.__recoveryFixture.streaming()"),
+          "NO_STALE_STREAM",
+        ).toBe(0);
+        if (requests.includes("approval"))
+          await page.getByRole("button", { name: "Allow", exact: true }).press("Enter");
+        if (requests.includes("question")) {
+          await waiting(page).press("Space");
+          await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+        }
+        await page.getByText("The next leg is set.", { exact: true }).waitFor();
+        expect(legs.slice(from), "OWN_ANSWER").toMatchObject([
+          {
+            permission: requests.includes("approval") && "allow",
+            answer: requests.includes("question") && {
+              answers: { "Which harbour first?": "Pylos" },
+            },
+          },
+        ]);
+        expect((await transcript(page)).text.split("Land lies").length - 1, "STILL_ONE").toBe(1);
+        await endPeer();
+      } finally {
+        finishReply.resolve();
+        // A case that failed leaves no turn waiting for the next one.
+        app!.cancelActiveTurns();
+        await context.close();
+      }
+    }, 120_000);
   }
 
   for (const choice of ["Allow", "Deny"] as const) {

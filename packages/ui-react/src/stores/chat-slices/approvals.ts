@@ -29,7 +29,6 @@ import {
   changeOpenApprovals,
   insertRequestShell,
   isOpenApproval,
-  replyTurnAt,
   requestReplyIndex,
   toolTurnAt,
   separateOpenApprovals,
@@ -754,13 +753,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             turnShell: true,
             ...(turnId ? { turnId } : {}),
           };
-          // A reply drawn as running can be an earlier turn's, which ended
-          // while the page was away. The running turn's request follows it.
-          const drawn = msgs.findLastIndex((m) => m.isStreaming);
-          const drawnTurn = drawn < 0 ? undefined : replyTurnAt(msgs, drawn);
-          if (turnId && drawnTurn && drawnTurn !== turnId && meta?.runningTurn === turnId)
-            msgs.push(shell);
-          else insertRequestShell(msgs, shell);
+          insertRequestShell(msgs, shell, !!turnId && meta?.runningTurn === turnId);
           return { messages: msgs };
         }
         const last = msgs[index]!;

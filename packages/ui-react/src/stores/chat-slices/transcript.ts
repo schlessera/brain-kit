@@ -380,6 +380,88 @@ function joinShells<T extends Pick<SessionChat, "messages">>(drawn: T, next: Cha
 }
 
 /**
+ * A running reply that names no turn takes the requests that arrive. If
+ * history says it is another turn's, they go to a shell of their own turn.
+ */
+function splitRequests(reply: ChatMessage, owner: string): ChatMessage[] {
+  const foreign = (turn?: string) => !!turn && turn !== owner;
+  const asks = reply.askUserExchanges?.filter((e) => foreign(e.turnId)) ?? [];
+  const tools = reply.toolCalls.filter(
+    (t) => t.status === "pending_approval" && foreign(t.approvalTurnId ?? t.requestTurnId),
+  );
+  const turnId = asks[0]?.turnId ?? tools[0]?.approvalTurnId ?? tools[0]?.requestTurnId;
+  if (!turnId) return [reply];
+  const keep = (own: boolean): Pick<ChatMessage, "toolCalls" | "parts"> => {
+    const toolCalls = reply.toolCalls.filter((t) => tools.includes(t) !== own);
+    const parts = reply.parts.flatMap((part): MessagePart[] => {
+      if (part.kind !== "tool") return own ? [part] : [];
+      const toolIndex = toolCalls.indexOf(reply.toolCalls[part.toolIndex]!);
+      return toolIndex < 0 ? [] : [{ kind: "tool", toolIndex }];
+    });
+    return { toolCalls, parts };
+  };
+  return [
+    {
+      ...reply,
+      ...keep(true),
+      askUserExchanges: reply.askUserExchanges?.filter((e) => !asks.includes(e)),
+    },
+    {
+      id: JSON.stringify(["request-shell", reply.id, turnId]),
+      role: "assistant",
+      content: "",
+      isStreaming: false,
+      timestamp: reply.timestamp,
+      turnShell: true,
+      turnId,
+      ...keep(false),
+      ...(asks.length ? { askUserExchanges: asks } : {}),
+    },
+  ];
+}
+
+/**
+ * A request awaiting an answer is drawn above the reply that runs. If history
+ * holds that reply, or its prompt, in the request's place, the request's turn
+ * is not saved yet. Move the request below, so the reply is reconciled with
+ * its own saved copy and not kept beside it.
+ */
+function placeRequests<T extends Pick<SessionChat, "messages">>(drawn: T, next: ChatMessage[]): T {
+  const rows = drawn.messages;
+  const end = rows.findLastIndex((m) => m.isStreaming);
+  if (end < 0) return drawn;
+  const reply = rows[end]!;
+  const turn = replyTurnAt(rows, end);
+  const from = rows[end - 1]?.role === "user" ? end - 1 : end;
+  let start = from;
+  while (rows[start - 1]?.turnShell && rows[start - 1]!.turnId !== turn) start--;
+  const shells = rows.slice(start, from);
+  const at = start + end - from;
+  const answer = next[at];
+  const owner = answer && replyTurnAt(next, at);
+  if (from < end && (next[start]?.role !== "user" || next[start]!.content !== rows[from]!.content))
+    return drawn;
+  if (answer) {
+    if (answer.role !== "assistant" || shells.some((shell) => shell.turnId === owner)) return drawn;
+    if (owner && turn ? owner !== turn : !includesDrawnText(drawnText(answer), drawnText(reply)))
+      return drawn;
+  } else if (from === end || next.length !== at) return drawn;
+  const split = owner && !turn ? splitRequests(reply, owner) : [reply];
+  if (!shells.length && split.length === 1) return drawn;
+  const messages = [
+    ...rows.slice(0, start),
+    ...rows.slice(from, end),
+    ...split,
+    ...shells,
+    ...rows.slice(end + 1),
+  ];
+  return { ...drawn, messages };
+}
+
+const placeShells: typeof joinShells = (drawn, next) =>
+  joinShells(placeRequests(drawn, next), next);
+
+/**
  * `kept` are the leading messages an earlier chunk of the same replay
  * already reconciled (#4747): they are taken as they are, and only the
  * messages after them are reconciled. The rules below that look at the whole
@@ -1133,7 +1215,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         }
         const existing = state.buffers[key];
         const base = existing
-          ? joinShells(
+          ? placeShells(
               {
                 messages: existing.historyPage
                   ? [...messages.slice(0, existing.historyPage.startIndex), ...existing.messages]
@@ -1208,7 +1290,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           const now = existing.messages.at(-1);
           const live = base.messages.at(-1);
           const all = [...received, ...messages];
-          const current = joinShells(
+          const current = placeShells(
             now && live && now.id === live.id
               ? { ...base, messages: [...base.messages.slice(0, -1), now] }
               : base,

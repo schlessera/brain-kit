@@ -17,6 +17,15 @@ Object.assign(window, {
         m.toolCalls.filter((t) => t.name === name).map((t) => [t.status, t.output ?? null]),
       );
     },
+    // No replay is open: the host's status after the history has arrived.
+    settled: () => {
+      const { activeSessionId, historyReplaying } = root.stores.chat.getState();
+      return !!activeSessionId && !historyReplaying[activeSessionId];
+    },
+    streaming: () => {
+      const { activeSessionId, buffers } = root.stores.chat.getState();
+      return (buffers[activeSessionId ?? ""]?.messages ?? []).filter((m) => m.isStreaming).length;
+    },
     activeSessionId: () => root.stores.chat.getState().activeSessionId,
   },
 });

@@ -28,12 +28,17 @@ type StreamingSliceSlice = Pick<
 export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice {
   const { nextId, mutateBuffer, mutateLastAssistant, mutateToolHolder } = ctx;
   return {
+    // A later turn's request can stand below the reply that ends.
     finishAssistantMessage: (key) =>
-      mutateLastAssistant(
-        key,
-        (last) => ({ ...withoutRetry(last), isStreaming: false }),
-        () => ({ isStreaming: false }),
-      ),
+      mutateBuffer(key, (chat) => {
+        const at = chat.messages.findLastIndex(
+          (m) => m.role === "assistant" && (m.isStreaming || !m.turnShell),
+        );
+        const reply = chat.messages[at];
+        if (!reply) return { isStreaming: false };
+        const messages = chat.messages.with(at, { ...withoutRetry(reply), isStreaming: false });
+        return { messages, isStreaming: false };
+      }),
 
     failAssistantMessage: (key, failure, turnId, replace = false) =>
       mutateBuffer(

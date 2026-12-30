@@ -493,7 +493,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     ) {
       // Any resumed buffer may have missed an old turn ending, including a
       // background session reopened after reconnect. New turns get new answers.
-      const live = state.buffers[frameSessionId]?.messages.at(-1);
+      // The new turn's request can already stand below the old answer.
+      const live = state.buffers[frameSessionId]?.messages.findLast((m) => !m.turnShell);
       const oldTurn = live?.streamTurnId ?? live?.turnId;
       if (msg.turnId && live?.isStreaming && oldTurn && oldTurn !== msg.turnId)
         state.finishAssistantMessage(frameSessionId);

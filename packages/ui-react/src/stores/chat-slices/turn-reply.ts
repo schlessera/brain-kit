@@ -127,10 +127,14 @@ export function requestReplyIndex(
 }
 
 /** Deltas and new tools go to the last assistant row. A request still
- * awaiting an answer from an older turn must leave the live reply last. */
-export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage): void {
+ * awaiting an answer from an older turn must leave the live reply last.
+ * `running` says the request's own turn is running: a reply drawn as running
+ * for another turn ended while the page was away, and the request follows it. */
+export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage, running = false): void {
   let at = rows.findLastIndex((m) => m.isStreaming);
-  if (at === -1) at = rows.length;
+  const drawnTurn = at === -1 ? undefined : replyTurnAt(rows, at);
+  if (at === -1 || (running && shell.turnId && drawnTurn && drawnTurn !== shell.turnId))
+    at = rows.length;
   else if (rows[at - 1]?.role === "user") at--;
   rows.splice(at, 0, shell);
 }

@@ -2554,3 +2554,240 @@ test("#6832 a compute run drawn live stays one call when the page comes back", a
   expect(press(h, surveyRows(h)[0]!)).toBe(true);
   expect(replies(next), "OWN_TURN").toEqual([["tool_approval", "survey", "two"]]);
 });
+
+/** A page left while "Itha" was being written, on a new socket. The turn it
+ * showed has ended. The page may not know its turn, or have text of it. */
+function leftMidReply(known = "named") {
+  const h = replayingCards();
+  h.history([user("Where?", "one")]);
+  h.status("one");
+  h.chat().startAssistantMessage(h.sessionId, known === "named" ? "one" : undefined);
+  if (known !== "empty") h.chat().appendText(h.sessionId, "Itha");
+  const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  const history = (rows: SessionHistoryMessage[]) => {
+    for (const data of replyTo(socket.resumes().at(-1)!, rows)) socket.raw(data);
+  };
+  const running = (turnId: string, status = "thinking") =>
+    socket.deliver({ type: "status", sessionId: h.sessionId, turnId, status });
+  const say = (turnId: string, text: string) => {
+    socket.deliver({ type: "text_delta", sessionId: h.sessionId, turnId, text });
+    h.root.connection.flushChatDeltas();
+  };
+  /** Each row: its turn, text and cards. A row still being written ends in "…". */
+  const rows = () =>
+    h
+      .buffer()
+      .messages.map((m) =>
+        [
+          ...(m.role === "user" ? [">"] : [m.turnId ?? m.streamTurnId].filter(Boolean)),
+          ...(m.content ? [m.content] : []),
+          ...m.toolCalls.map((t) => `[${t.id}]`),
+          ...(m.askUserExchanges ?? []).map((e) => `{${e.requestId}}`),
+          ...(m.isStreaming ? ["…"] : []),
+        ].join(" "),
+      );
+  return { ...h, socket, history, running, say, rows };
+}
+const EARLIER = [user("Where?", "one"), answer("Ithaca.", "one")];
+const REQUESTS: [name: string, card: string, frames: object[]][] = [
+  ...KINDS.map((kind): [string, string, object[]] => [
+    kind,
+    "{sail}",
+    [requestFrame(kind, "sail", "two")],
+  ]),
+  ["approval", "[wax]", [waxApproval("two")]],
+  ["approval and question", "[wax] {sail}", [waxApproval("two"), sailRequest]],
+];
+/** What the host sends around the history: with one running chat it names the
+ * turn first, with more it re-sends the requests alone. */
+const ARRIVALS = {
+  "requests first": (ask: () => void, _run: () => void) => ask(),
+  "the turn first": (ask: () => void, run: () => void) => (run(), ask()),
+  "the turn alone first": (_ask: () => void, run: () => void) => run(),
+  "nothing first": () => {},
+};
+for (const [name, card, frames] of REQUESTS)
+  for (const [arrival, before] of Object.entries(ARRIVALS))
+    for (const known of ["named", "unnamed", "empty"])
+      test(`#6832 a later turn's ${name} leaves one copy of the ended reply: ${arrival}, ${known}`, () => {
+        const h = leftMidReply(known);
+        const ask = () => frames.forEach((frame) => h.socket.deliver(frame));
+        const run = () => h.running("two");
+        before(ask, run);
+        const settled = ["> Where?", "one Ithaca.", `two ${card}`];
+        for (let i = 0; i < 2; i++) {
+          h.history(EARLIER);
+          ask();
+          run();
+          expect(h.rows(), "ONE_EARLIER_REPLY").toEqual(settled);
+        }
+        h.say("two", "Aye");
+        expect(h.rows(), "OWN_REPLY").toEqual([...settled, "two Aye …"]);
+        // Its prompt is saved before its reply.
+        h.history([...EARLIER, sailPrompt]);
+        ask();
+        run();
+        expect(h.rows(), "CARD_AFTER_PROMPT").toEqual([
+          "> Where?",
+          "one Ithaca.",
+          "> Set sail",
+          `two Aye ${card} …`,
+        ]);
+        h.history([...EARLIER, sailPrompt, answer("Aye aye.", "two")]);
+        h.running("two", "idle");
+        expect(
+          h.rows().map((row) => row.replace(/ [[{].*/, "")),
+          "ONE_LATER_REPLY",
+        ).toEqual(["> Where?", "one Ithaca.", "> Set sail", "two Aye aye."]);
+      });
+
+for (const known of ["named", "unnamed", "empty"])
+  test(`#6832 a draft moves with its question off a reply history gives to another turn, ${known}`, async () => {
+    const h = leftMidReply(known);
+    h.socket.deliver(waxApproval("two"));
+    h.socket.deliver(sailRequest);
+    const draft = h.buffer().askUser!;
+    h.history(EARLIER);
+    expect(h.rows().at(-1), "MOVED_AT_ONCE").toBe("two [wax] {sail}");
+    h.socket.deliver(waxApproval("two"));
+    h.socket.deliver(sailRequest);
+    h.running("two");
+    expect(h.buffer().askUser, "SAME_DRAFT").toBe(draft);
+    expect(h.cards(), "ONE_QUESTION").toEqual([draft]);
+    expect(h.approvals(), "ONE_APPROVAL").toHaveLength(1);
+    expect(
+      replyToToolApproval(
+        h.root,
+        h.sessionId,
+        (f) => h.root.connection.send(f),
+        h.approvals()[0]!,
+        true,
+      ),
+    ).toBe(true);
+    expect(await h.submit(), "ANSWERABLE").toBe("admitted");
+    expect(
+      h.socket.sent
+        .map((raw) => JSON.parse(raw))
+        .filter((f) => ["ask_user_response", "tool_approval"].includes(f.type)),
+      "OWN_TURN",
+    ).toMatchObject([
+      { toolUseId: "wax", turnId: "two" },
+      { requestId: "sail", turnId: "two" },
+    ]);
+  });
+
+test("#6832 a question waiting after its unsaved turn leaves one copy of the ended reply", () => {
+  const h = leftMidReply();
+  const waiting = { ...sailRequest, awaiting: true };
+  h.socket.deliver(waiting);
+  h.history(EARLIER);
+  h.socket.deliver(waiting);
+  h.socket.deliver({ type: "status", sessionId: h.sessionId, status: "idle" });
+  expect(h.rows(), "ONE_EARLIER_REPLY").toEqual(["> Where?", "one Ithaca.", "two {sail}"]);
+  expect(h.cards()).toMatchObject([{ requestId: "sail", turnId: "two", awaiting: true }]);
+  expect(h.buffer().isStreaming).toBe(false);
+});
+
+for (const known of ["named", "unnamed", "empty"])
+  test(`#6832 an ended reply in a later chunk is reconciled past a later turn's request, ${known}`, () => {
+    const h = leftMidReply(known);
+    for (const frame of [waxApproval("two"), { ...sailRequest, awaiting: true }]) {
+      h.socket.deliver(frame);
+      h.socket.deliver({
+        type: "session_history",
+        sessionId: h.sessionId,
+        messages: EARLIER.slice(0, 1),
+      });
+      h.socket.deliver({
+        type: "session_history",
+        sessionId: h.sessionId,
+        messages: EARLIER.slice(1),
+        append: true,
+      });
+      h.socket.deliver(frame);
+      h.running("two");
+      expect(h.rows().slice(0, 2), "ONE_EARLIER_REPLY").toEqual(["> Where?", "one Ithaca."]);
+      expect(h.rows(), "ONE_SHELL").toHaveLength(3);
+    }
+  });
+
+const LEG = user("Sail on");
+for (const [saved, rows] of Object.entries({
+  prompt: [LEG],
+  step: [LEG, answer("Oars")],
+  reply: [LEG, answer("Oars", "three")],
+}))
+  test(`#6832 a waiting question of an unsaved turn does not split the live reply, saved ${saved}`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, LEG]);
+    h.status("three");
+    h.chat().startAssistantMessage(h.sessionId, "three");
+    h.chat().appendText(h.sessionId, "Oars");
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    const waiting = { ...sailRequest, awaiting: true };
+    socket.deliver(waiting);
+    for (let i = 0; i < 2; i++) {
+      for (const data of replyTo(socket.resumes().at(-1)!, [...EARLIER, ...rows])) socket.raw(data);
+      socket.deliver(waiting);
+      socket.deliver({ type: "status", sessionId: "s1", turnId: "three", status: "thinking" });
+      socket.deliver({ type: "text_delta", sessionId: "s1", turnId: "three", text: " out" });
+      h.root.connection.flushChatDeltas();
+    }
+    const [, , prompt, live, card, ...rest] = h.buffer().messages;
+    expect(rest, "NO_SECOND_COPY").toEqual([]);
+    expect(prompt).toMatchObject({ role: "user", content: "Sail on" });
+    expect(live, "LIVE_REPLY").toMatchObject({ content: "Oars out out", isStreaming: true });
+    expect(card, "NO_TEXT_IN_CARD").toMatchObject({ content: "", turnId: "two" });
+    expect(h.cards()).toMatchObject([{ requestId: "sail", awaiting: true }]);
+    socket.deliver({ type: "status", sessionId: "s1", turnId: "three", status: "idle" });
+    expect(h.buffer().messages[3]!.isStreaming, "REPLY_ENDS").toBe(false);
+  });
+
+for (const known of ["named", "unnamed"])
+  for (const [name, own, saved] of [
+    ["its own reply to the same words", "Sail on", [answer("Oars", "two")]],
+    ["another step to the same words", "Sail on", [answer("Pylos first.")]],
+    ["only its own prompt", "Set sail", []],
+    ["its own prompt and a step", "Set sail", [answer("Oars")]],
+  ] as const)
+    test(`#6832 a waiting question stays above a later ${known} reply when history has ${name}`, () => {
+      const h = replayingCards();
+      h.history([...EARLIER, LEG]);
+      h.status("three");
+      h.chat().startAssistantMessage(h.sessionId, known === "named" ? "three" : undefined);
+      h.chat().appendText(h.sessionId, "Oars");
+      const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+      const waiting = { ...sailRequest, awaiting: true };
+      socket.deliver(waiting);
+      const rows = [...EARLIER, user(own), ...saved];
+      for (const data of replyTo(socket.resumes().at(-1)!, rows)) socket.raw(data);
+      socket.deliver(waiting);
+      socket.deliver({ type: "status", sessionId: "s1", turnId: "three", status: "thinking" });
+      const messages = h.buffer().messages;
+      const card = messages.findIndex((m) => m.askUserExchanges?.length);
+      expect(messages[2], "OWN_PROMPT").toMatchObject({ role: "user", content: own });
+      expect(card, "BELOW_OWN_PROMPT").toBeGreaterThan(2);
+      expect(messages.at(-1), "LIVE_REPLY_LAST").toMatchObject({
+        content: "Oars",
+        isStreaming: true,
+      });
+      expect(card, "ABOVE_LIVE_REPLY").toBeLessThan(messages.length - 1);
+      expect(h.cards(), "ONE_QUESTION").toHaveLength(1);
+    });
+
+test("#6832 a later turn's question in one chat leaves another chat's running reply alone", () => {
+  const h = leftMidReply();
+  respond(h.socket, [], { status: "idle" });
+  h.chat().setActiveSession("s2");
+  h.socket.deliver({ type: "session_history", sessionId: "s2", messages: [user("Row", "four")] });
+  h.socket.deliver({ type: "status", sessionId: "s2", turnId: "four", status: "thinking" });
+  h.socket.deliver({ type: "text_delta", sessionId: "s2", turnId: "four", text: "Rowing" });
+  h.root.connection.flushChatDeltas();
+  const other = h.chat().buffers.s2!.messages;
+  h.socket.deliver(sailRequest);
+  h.history(EARLIER);
+  h.socket.deliver(sailRequest);
+  h.running("two");
+  expect(h.chat().buffers.s2!.messages, "OTHER_CHAT").toBe(other);
+  expect(other.at(-1)).toMatchObject({ content: "Rowing", isStreaming: true });
+});

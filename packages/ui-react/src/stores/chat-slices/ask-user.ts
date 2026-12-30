@@ -30,7 +30,7 @@ export function drawAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
 /** Full history can end on this turn's prompt before its tool is published.
  * Keep the question after the prompt, never on a previous turn's answer. */
 function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange): void {
-  insertRequestShell(rows, {
+  const shell: ChatMessage = {
     // A prompt published after the card gives it a new timeline position.
     id: JSON.stringify([
       "ask-shell",
@@ -48,7 +48,10 @@ function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange): void {
     // Its own turn: a later turn's failure or stop never claims this row.
     ...(exchange.turnId ? { turnId: exchange.turnId } : {}),
     askUserExchanges: [exchange],
-  });
+  };
+  // The host marks a question whose turn ended as awaiting. Any other one
+  // holds its turn open.
+  insertRequestShell(rows, shell, !exchange.awaiting);
 }
 
 /**

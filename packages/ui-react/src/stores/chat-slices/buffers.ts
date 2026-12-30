@@ -222,13 +222,14 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
       // was silently discarded — the turn kept running and its output stopped
       // appearing. Scanning backwards costs nothing at these lengths and
       // leaves single-message behaviour identical.
-      let index = -1;
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === "assistant") {
-          index = i;
-          break;
-        }
-      }
+      //
+      // A turn whose question awaits a later answer is over. Its shell can
+      // follow the reply that still runs, and takes none of that reply.
+      let index = msgs.findLastIndex(
+        (m) =>
+          m.role === "assistant" && !(m.turnShell && m.askUserExchanges?.some((e) => e.awaiting)),
+      );
+      if (index === -1) index = msgs.findLastIndex((m) => m.role === "assistant");
       let out: Partial<SessionChat> = {};
       const message = index === -1 ? undefined : fn(msgs[index]);
       // Copied only once a message changed (#4739).
