@@ -21,8 +21,10 @@ export function createNetworkGrantRoutes(deps: {
   onGrantsChanged?: (sessionId: string) => void;
   /** The rule every message acting on a session asks (`mayActOnSession`, #5931, #5939). */
   owns?: (sessionId: string, principalId: string) => boolean;
+  /** The caller's own new chat, until its row is written (`announcedSession`, #6829); nothing to wait for otherwise. */
+  announced?: (sessionId: string, principalId: string) => Promise<void> | undefined;
 }): Hono<AppEnv> {
-  const { db, governanceWrites, isPrincipalValid, onGrantsChanged, owns } = deps;
+  const { db, governanceWrites, isPrincipalValid, onGrantsChanged, owns, announced } = deps;
 
   /**
    * Another account's chat is answered as an unknown one before anything of it is read, its #3595 owner and its
@@ -49,7 +51,7 @@ export function createNetworkGrantRoutes(deps: {
   }
 
   return new Hono<AppEnv>()
-    .get("/sessions/:id/network-grants", (c) => {
+    .get("/sessions/:id/network-grants", async (c) => {
       c.header("Cache-Control", "no-store");
       const principal = c.get("principal");
       if (!principal || !isPrincipalValid(principal))
@@ -57,6 +59,11 @@ export function createNetworkGrantRoutes(deps: {
       const sessionId = c.req.param("id");
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId))
         return c.json({ error: "Invalid session id" }, 400);
+      const pending = announced?.(sessionId, principal.id);
+      if (pending) {
+        await pending;
+        if (!isPrincipalValid(principal)) return c.json({ error: "Authentication required" }, 401);
+      }
       const auth = authorizeSession(sessionId, principal);
       if (auth === "not_found" || auth === "retired")
         return c.json({ error: "Session not found" }, 404);
