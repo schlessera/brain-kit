@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { canonical, discover, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
 import { measurement } from "./receipt";
-import { classifierArms, subscriptionArm } from "./measurement";
+import { classifierArms, fieldResults, subscriptionArm } from "./measurement";
 import { replayReview } from "./judge";
 
 const text = z.string().min(1);
@@ -90,6 +90,11 @@ const schema = z
       vetoes: count.nullable(),
       destructive: z.record(text, count),
       pending: count.nullable(),
+      pendingSummaries: z
+        .array(
+          z.strictObject({ caseId: text, summarySha: digest, references: z.array(text).min(1) }),
+        )
+        .optional(),
     }),
   })
   .superRefine((run, ctx) => {
@@ -794,13 +799,7 @@ export function importResult(
           throw Error("Invalid extraction denominator");
       } else if (issue !== 849 && n !== held)
         throw Error("Invalid held-out denominator #" + issue + " " + arm + " " + n + " vs " + held);
-      if (
-        issue === 849 &&
-        summary.total !==
-          rows
-            .filter((r) => splits.get(r.id) === "held-out")
-            .reduce((n, r) => n + Object.keys(r.fields).length, 0)
-      )
+      if (issue === 849 && summary.total !== fieldResults(rows, arm).total)
         throw Error("Invalid field denominator");
     }
     return checkedRun(
@@ -872,7 +871,7 @@ export function importMeasurement(
   ].sort();
   const efforts = [...new Set(entry.repetitions.map((r) => r.result.observedEffort))];
   if (efforts.length !== 1) throw Error("Mixed observed efforts");
-  return arms.map(({ arm, rows, summary, expected, pending }) => {
+  return arms.map(({ arm, rows, summary, expected, pending, pendingItems }) => {
     const identity = {
       scenario: c.scenario,
       issue: c.issue,
@@ -924,7 +923,11 @@ export function importMeasurement(
         stop: null,
         metrics: measures(c.issue, summary),
         observations,
-        outcomes: { ...outcomes(c.issue, summary, rows, {}), pending },
+        outcomes: {
+          ...outcomes(c.issue, summary, rows, {}),
+          pending,
+          ...(pendingItems ? { pendingSummaries: pendingItems } : {}),
+        },
       },
       expected,
     );

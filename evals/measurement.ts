@@ -1,6 +1,26 @@
 /** Check new measurements against the same immutable case inventories as replay. */
-import { canonical, type Scenario } from "./catalog";
-import { verifiedAnswer, type Measurement, type Receipt } from "./receipt";
+import { canonical, verifiedBytes, type Scenario } from "./catalog";
+import {
+  score as fieldScore,
+  cases as fieldCases,
+  fieldsByDomain,
+  readFields,
+  type Row as FieldRow,
+} from "./849-candidate-extraction/run";
+import {
+  score as importScore,
+  golden,
+  rawTypeCorrect,
+  type Prediction,
+  type Golden,
+} from "./850-import-enrichment/score";
+import {
+  pendingSummaries,
+  singleSummary,
+  verifiedAnswer,
+  type Measurement,
+  type Receipt,
+} from "./receipt";
 import { propagation } from "./propagation";
 import { extractionVerifier } from "./extraction-score";
 import type { Run } from "./results";
@@ -12,6 +32,7 @@ export interface MeasuredArm {
   rows: Raw[];
   summary: Raw;
   pending: number | null;
+  pendingItems?: ReturnType<typeof pendingSummaries>;
 }
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
@@ -92,6 +113,18 @@ function speaking(rows: Raw[]) {
   };
 }
 
+export function fieldResults(rows: Raw[], arm: string) {
+  for (const row of rows) {
+    const fixture = fieldCases.find((c) => c.id === row.id);
+    if (!fixture || typeof row.invalid !== "boolean") throw Error("Invalid field row");
+    const required = fieldsByDomain[fixture.domain];
+    if (!same(Object.keys(row.fields).sort(), [...required].sort()))
+      throw Error("Invalid field inventory");
+    readFields(JSON.stringify({ fields: row.fields }), required);
+  }
+  return fieldScore(rows as FieldRow[])[arm];
+}
+
 export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[]): MeasuredArm {
   const { issue } = set,
     { configuration: c, repetitions } = entry;
@@ -108,6 +141,13 @@ export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[
   const controls = baseline.filter((r) => r.identity.arm !== arm).map((r) => r.id);
   const rows: Raw[] = [];
   const summary: Raw = { n: 0 };
+  const goldens: Golden[] =
+    issue === 850
+      ? set.cases
+          .flatMap((f) => JSON.parse(verifiedBytes(f).toString()).cases)
+          .filter((c: Raw) => c.set === "semantic-benchmark" && expected.get(c.id) === "held-out")
+          .map(golden)
+      : [];
   let pending = 0;
   for (const { rep, result } of repetitions) {
     const current = result.current;
@@ -123,7 +163,7 @@ export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[
       current.calls.some((call) => call.models.length && !call.models.includes(c.model))
     )
       throw Error("Mismatched current-arm evidence");
-    pending += current.reviewPending;
+    if (issue !== 850) pending += current.reviewPending;
     const batch = current.rows.map((r, i) => {
       if (
         (r.rep ?? r.repetition) !== rep ||
@@ -146,11 +186,16 @@ export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[
     }
     if (!score || (score.n ?? score.observations ?? score.heldOut ?? score.runs) !== held.length)
       throw Error("Invalid current-arm denominator");
-    if (
-      issue === 849 &&
-      score.total !== held.reduce((n, r: Raw) => n + Object.keys(r.fields).length, 0)
-    )
-      throw Error("Invalid field denominator");
+    if (issue === 849 && !same(singleSummary(fieldResults(batch, arm)), score))
+      throw Error("Field scores disagree with fixture decisions");
+    if (issue === 850) {
+      if (current.reviewPending !== pendingSummaries(batch).length)
+        throw Error("Incorrect pending summary count");
+      if (!same(singleSummary(importScore(goldens, held as unknown as Prediction[])), score))
+        throw Error("Import scores disagree with fixture decisions");
+      summary.rawTypeCorrect =
+        (summary.rawTypeCorrect ?? 0) + rawTypeCorrect(goldens, held as unknown as Prediction[]);
+    }
     for (const [key, value] of Object.entries(score)) {
       if (key === "n" || /agreement|unanimous|unstable/i.test(key)) continue;
       if (typeof value === "number") summary[key] = (summary[key] ?? 0) + value;
@@ -176,7 +221,8 @@ export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[
     const { tp, fp, fn } = summary.tags;
     summary.tags.f1 = ratio(2 * tp, 2 * tp + fp + fn) ?? 0;
     summary.fullCorrect = null;
-    summary.rawTypeCorrect = null;
+    const pendingItems = pendingSummaries(rows);
+    return { arm, expected, rows, summary, pending: pendingItems.length, pendingItems };
   }
   return { arm, expected, rows, summary, pending };
 }

@@ -8,7 +8,14 @@ import {
   type JevQuestion,
   type JevResult,
 } from "../../packages/core/src/lib/jev.ts";
-import { score, protectedFrontmatter, canonicalReport, type Prediction } from "./score.ts";
+import {
+  score,
+  golden,
+  rawTypeCorrect,
+  protectedFrontmatter,
+  canonicalReport,
+  type Prediction,
+} from "./score.ts";
 
 interface Case {
   id: string;
@@ -70,15 +77,7 @@ const cases: Case[] = [
 ].filter((c) => !labels.dropped.includes(c.id));
 batch?.plan(cases);
 const definitions = preserved.shared.semanticBenchmarkDefinitions;
-const goldens = cases.map((c) => ({
-  ...c,
-  summaryNeed:
-    c.summaryNeed ??
-    (c.type !== "unclear" &&
-      c.approvals.some(
-        (a) => a.mutable.includes("summary") && !parseFrontmatter(c.files[a.path]!).data.summary,
-      )),
-}));
+const goldens = cases.map(golden);
 const results =
   process.argv.includes("--resume") || process.argv.includes("--analyze")
     ? (stored ??
@@ -694,9 +693,7 @@ for (const arm of ["current", "candidate"])
       (r) => r.arm === arm && goldens.find((c) => c.id === r.id)!.split === split,
     );
     Object.assign(results.metrics[arm][split], {
-      rawTypeCorrect: selected.filter(
-        (r) => !r.invalid && (r.rawType ?? r.type) === goldens.find((c) => c.id === r.id)!.type,
-      ).length,
+      rawTypeCorrect: rawTypeCorrect(goldens, selected),
       rawAgreement: {
         cases: goldens.filter((c) => c.split === split).length,
         identical: goldens

@@ -117,6 +117,10 @@ Each policy preset is its own arm. The extraction and policy adapters retain
 both the requests actually dispatched and their scenario scoring denominators.
 Unjudged briefings have a collection count only. Pending summary judgments
 cannot certify full correctness.
+For #850 the raw type uses the recorded pre-gate choice or the reported
+type. Distinct nonempty summaries within each case share one pending
+review across repetitions and retain all source pointers. For #849 the
+loader requires the scenario's exact fields per domain and re-scores them.
 
 ## Model matrix
 

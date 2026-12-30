@@ -41,7 +41,7 @@ export const cases: Case[] = [
 ]
   .filter((c) => !extra.exclude.includes(c.id))
   .map((c) => ({ ...c, gold: { ...c.gold, ...extra.corrections[c.id] } }));
-const fieldsByDomain: Record<string, string[]> = data.shared.fieldsByDomain;
+export const fieldsByDomain: Record<string, string[]> = data.shared.fieldsByDomain;
 const meanings: Record<string, string> = {
   deadline: "current call for proposals submission cutoff",
   event_start: "current event start date",

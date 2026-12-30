@@ -785,6 +785,8 @@ test("changing a CLI or independent product implementation cannot resume complet
   }
 });
 
+import { score as fieldScore } from "../evals/849-candidate-extraction/run";
+import { score as importScore, golden } from "../evals/850-import-enrichment/score";
 import { singleSummary } from "../evals/subscription";
 test("no singleton summary claims agreement or stability across repetitions", () => {
   expect(
@@ -976,45 +978,64 @@ test("every current-arm adapter preserves the frozen grid, pending work and scen
     const control = baseline.find((r) => r.kind === "shipped")!;
     const cases = control.observations.filter((o) => o.rep === 0);
     const held = cases.filter((o) => o.split === "held-out").length;
-    const input = { ...plan, issue, targets: [subscriptionTarget], repetitions: 2 };
+    const recorded = JSON.parse(readFileSync(join(repo, control.evidence.path), "utf8"));
+    const repetitions = issue === 850 ? 3 : 2;
+    const input = { ...plan, issue, targets: [subscriptionTarget], repetitions };
     const dispatch: Dispatch = async (cell) => {
-      const rows = cases.map((o) => ({
-        id: o.caseId,
-        split: o.split,
-        rep: cell.rep,
-        arm: issue === 1416 ? "haiku-rerun" : control.identity.arm,
-        score: { changed: [], vetoes: [] },
-        fields: { title: "" },
-        observation: { pendingSemanticReview: false },
-        summaries: issue === 850 ? ["Ithaca"] : [],
-        requests: ["omit fixture trace"],
-        raw: "omit fixture trace",
-      }));
+      const rows =
+        issue === 849 || issue === 850
+          ? recorded.rows
+              .filter((r: any) => r.arm === "current" && r.repetition === cell.rep)
+              .map(({ summaryQuality: _, ...row }: any) => row)
+          : cases.map((o) => ({
+              id: o.caseId,
+              split: o.split,
+              rep: cell.rep,
+              arm: issue === 1416 ? "haiku-rerun" : control.identity.arm,
+              score: { changed: [], vetoes: [] },
+              observation: { pendingSemanticReview: false },
+              summaries: [],
+              requests: ["omit fixture trace"],
+              raw: "omit fixture trace",
+            }));
+      const heldIds = cases.filter((o) => o.split === "held-out").map((o) => o.caseId);
       const summary =
-        issue === 1416 || issue === 846
-          ? null
-          : {
-              n: held,
-              exact: 0,
-              correct: 0,
-              type: 0,
-              target: 0,
-              tagPrecision: null,
-              tagRecall: null,
-              tp: 0,
-              fp: 0,
-              fn: 0,
-              repeat: 0,
-              positives: 0,
-              recalled: 0,
-              mapping: 0,
-              total: held,
-              truePositives: 0,
-              typeCorrect: 0,
-              tags: { tp: 0, fp: 0, fn: 0 },
-              vetoes: {},
-              invalid: 0,
-            };
+        issue === 849
+          ? singleSummary(fieldScore(rows).current)
+          : issue === 850
+            ? singleSummary(
+                importScore(
+                  set.cases
+                    .flatMap((f) => JSON.parse(readFileSync(join(repo, f.path), "utf8")).cases)
+                    .filter((c: any) => c.set === "semantic-benchmark" && heldIds.includes(c.id))
+                    .map(golden),
+                  rows.filter((r: any) => heldIds.includes(r.id)),
+                ),
+              )
+            : issue === 1416 || issue === 846
+              ? null
+              : {
+                  n: held,
+                  exact: 0,
+                  correct: 0,
+                  type: 0,
+                  target: 0,
+                  tagPrecision: null,
+                  tagRecall: null,
+                  tp: 0,
+                  fp: 0,
+                  fn: 0,
+                  repeat: 0,
+                  positives: 0,
+                  recalled: 0,
+                  mapping: 0,
+                  total: held,
+                  truePositives: 0,
+                  typeCorrect: 0,
+                  tags: { tp: 0, fp: 0, fn: 0 },
+                  vetoes: {},
+                  invalid: 0,
+                };
       return {
         status: "complete",
         reason: null,
@@ -1029,7 +1050,16 @@ test("every current-arm adapter preserves the frozen grid, pending work and scen
           cases: cases.map((o) => o.caseId!).sort(),
           rows,
           summary,
-          reviewPending: [850, 1416].includes(issue) ? rows.length : 0,
+          reviewPending:
+            issue === 850
+              ? new Set(
+                  rows.flatMap((r: any) =>
+                    r.summaries.filter(Boolean).map((text: string) => JSON.stringify([r.id, text])),
+                  ),
+                ).size
+              : issue === 1416
+                ? rows.length
+                : 0,
           calls: Array.from({ length: rows.length * (issue === 842 ? 2 : 1) }, () => ({
             models: [cell.target.model],
             inputTokens: null,
@@ -1049,9 +1079,52 @@ test("every current-arm adapter preserves the frozen grid, pending work and scen
       { ...pin(file), path: file.slice(dir.length + 1) },
       dir,
     );
-    expect(run.observations).toHaveLength(2 * cases.length);
-    expect(run.outcomes.pending).toBe([850, 1416].includes(issue) ? 2 * cases.length : 0);
-    expect(run.metrics.some((m) => m.denominator === 2 * held)).toBe(true);
+    expect(run.observations).toHaveLength(repetitions * cases.length);
+    if (issue === 849) {
+      expect(run.metrics[0].denominator).toBe(202);
+      for (const field of ["omit", "extra", "bogus", "score"]) {
+        const bad = JSON.parse(readFileSync(file, "utf8"));
+        const current = bad.repetitions[0].result.current;
+        const fields = current.rows[0].fields;
+        if (field === "score") current.summary.correct--;
+        else if (field === "extra") fields.title = { role: "unclear" };
+        else if (field === "omit") delete fields[Object.keys(fields)[0]];
+        else {
+          for (const row of current.rows) row.fields = { title: "" };
+          Object.assign(current.summary, { total: held, correct: held });
+        }
+        const changed = join(dir, "changed.json");
+        writeFileSync(changed, canonical(bad));
+        expect(() =>
+          importMeasurement(home, set, { ...pin(changed), path: "changed.json" }, dir),
+        ).toThrow();
+      }
+    } else expect(run.metrics.some((m) => m.denominator === repetitions * held)).toBe(true);
+    expect(run.outcomes.pending).toBe(
+      issue === 850 ? 67 : issue === 1416 ? repetitions * cases.length : 0,
+    );
+    if (issue === 850) {
+      expect(run.metrics[0]).toMatchObject({ value: 56, denominator: 57 });
+      expect(run.metrics.find((m) => m.id === "fullCorrect")?.value).toBeNull();
+      const items = run.outcomes.pendingSummaries!;
+      expect(items).toHaveLength(67);
+      const references = items.flatMap((item) => item.references);
+      expect(new Set(references).size).toBe(81);
+      const entry = JSON.parse(readFileSync(file, "utf8"));
+      for (const item of items)
+        for (const ref of item.references) {
+          const summary = ref
+            .slice(1)
+            .split("/")
+            .reduce((r: any, k: string) => r[k], entry);
+          expect(sha256(summary)).toBe(item.summarySha);
+        }
+      entry.repetitions[0].result.current.reviewPending++;
+      writeFileSync(file, canonical(entry));
+      expect(() =>
+        importMeasurement(home, set, { ...pin(file), path: file.slice(dir.length + 1) }, dir),
+      ).toThrow("pending");
+    }
     expect(run.metrics.some((m) => m.id === "agreement" || m.id === "unanimous")).toBe(false);
   }
 });

@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 import { repo, sha256, verifiedBytes, type Scenario } from "./catalog";
+import { pendingSummaries, singleSummary } from "./receipt";
+export { singleSummary } from "./receipt";
 import { canonical, importResult } from "./results";
 import { incomplete, reserve, type Cell, type Dispatch, type Receipt } from "./matrix";
 
@@ -103,20 +105,6 @@ function dependencies(issue: number, env: Env) {
     for (const file of files) product.push([file, sha256(readFileSync(join(runtime, file)))]);
   }
   return sha256(canonical({ claude: binary("claude"), bun: binary("bun"), product }));
-}
-export function singleSummary(input: Record<string, unknown>) {
-  const {
-    agreement: _agreement,
-    routingAgreement: _routing,
-    effectAgreement: _effects,
-    unanimous: _unanimous,
-    perRep: _singleton,
-    agreementDenominator: _denominator,
-    fieldAgreement: _fields,
-    unstable: _unstable,
-    ...summary
-  } = input;
-  return summary;
 }
 export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch {
   const set = home.sets[0];
@@ -268,7 +256,7 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
         cell.issue === 1416
           ? rows.length
           : cell.issue === 850
-            ? rows.reduce((n, r) => n + (r.summaries ?? []).filter(Boolean).length, 0)
+            ? pendingSummaries(rows).length
             : rows.filter((r) => r.observation?.pendingSemanticReview).length;
       return {
         status: "complete",

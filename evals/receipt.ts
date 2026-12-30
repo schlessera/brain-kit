@@ -317,3 +317,39 @@ export function measurements(report: Report): Measurement[] {
     });
   });
 }
+
+export function singleSummary(input: Record<string, unknown>) {
+  const {
+    agreement: _agreement,
+    routingAgreement: _routing,
+    effectAgreement: _effects,
+    unanimous: _unanimous,
+    perRep: _singleton,
+    agreementDenominator: _denominator,
+    fieldAgreement: _fields,
+    unstable: _unstable,
+    ...summary
+  } = input;
+  return summary;
+}
+
+// Each distinct case and exact nonempty summary needs one review. Keep every use.
+export function pendingSummaries(rows: Record<string, any>[]) {
+  const pairs = new Map<string, { caseId: string; summarySha: string; references: string[] }>();
+  for (const row of rows) {
+    if (!Array.isArray(row.summaries)) throw Error("Missing summary evidence");
+    for (const [index, text] of row.summaries.entries()) {
+      if (typeof text !== "string") throw Error("Invalid summary evidence");
+      if (!text) continue;
+      const key = canonical([row.id, text]);
+      const item = pairs.get(key) ?? {
+        caseId: row.id,
+        summarySha: sha256(text),
+        references: [] as string[],
+      };
+      if (row.reference) item.references.push(row.reference + "/summaries/" + index);
+      pairs.set(key, item);
+    }
+  }
+  return [...pairs.values()];
+}
