@@ -34,7 +34,7 @@ asked for or admitted:
 | --- | --- | --- | --- |
 | `read` | Changes nothing at Google. | Search, read a thread | List events, free/busy |
 | `reversible` | Changes only your own account, is invisible to anyone else, and brain-kit records an inverse it can execute to restore the prior state. | Create or edit a brain-made draft, archive, label, mark read, star | None: no calendar can be verified private, so every calendar write shows a card (§4) |
-| `irreversible` | Visible to someone else, destroys data brain-kit cannot restore, or anything the classifier does not recognise. | Send, trash (until its inverse is proven) | Invite guests, RSVP, change or cancel an event with guests |
+| `irreversible` | Visible to someone else, destroys data brain-kit cannot restore, or anything the classifier does not recognise. | Send, trash of a message whose labels an undo cannot restore | Invite guests, RSVP, change or cancel an event with guests |
 
 The class belongs to **a call**, not a tool: the same tool can be reversible
 for one input and irreversible for another (an update to a draft brain-kit
@@ -215,7 +215,7 @@ account.
 | `gmail.search` | `brain_google_gmail_search` | read | — | — |
 | `gmail.thread.get`, `gmail.message.get`, `gmail.draft.get`, `gmail.labels.list` | `brain_google_gmail_read` | read | — | — |
 | `gmail.modify` (archive/unarchive, read/unread, star/unstar, add/remove user labels) | `brain_google_gmail_modify` | reversible | a system label other than INBOX, UNREAD, STARRED | the action (`archive`, `label:<id>`, …) |
-| `gmail.trash` | `brain_google_gmail_trash` | irreversible | — (reversible only once its inverse is proven, §7) | — |
+| `gmail.trash` | `brain_google_gmail_trash` | reversible | a message whose pre-read labels its undo cannot all restore (`SPAM`, an unrecognised label, more than one call can add), or a call with no host pre-read, a terminal's included (§7) | — |
 | `gmail.draft.save` (create, reply, update) | `brain_google_gmail_draft` | reversible | updating a draft brain-kit did not create, or whose current fingerprint differs from brain-kit's last recorded post-write fingerprint | `drafts` |
 | `gmail.draft.send` | `brain_google_gmail_send` | irreversible | — | never remembered (§14 Q2) |
 
@@ -589,7 +589,7 @@ and a precondition before it runs:
 | Draft create or reply | delete that draft (`prepareCreate`, `packages/common/src/google/mcp/writes.ts`, records it). It waits for a delete path: Google's Gmail MCP server has no draft-delete tool, so until one exists undo refuses and says why (#4217) | fingerprint unchanged | recorded with writes; runs once a delete path exists |
 | Modify | the opposite label delta on exactly the messages that changed | each still carries the post-change labels | with writes |
 | Draft update | restore the previous snapshot | fingerprint equals the post-write fingerprint | with undo |
-| Trash | `untrash_message`, then re-add the labels the pre-read saw, if proven (`update_message_labels` cannot remove TRASH) | still in trash | only after a live proof on a disposable account; until then trash is irreversible |
+| Trash | `untrash_message`, a re-read, then one `update_message_labels` re-adding the labels the pre-read saw and the untrash left missing (`INBOX` is one) | still in Trash, not in Spam | with undo (#6003), after the live proof in #4214; a trash whose labels it cannot restore stays irreversible |
 
 The journal lists every Google call with its effect class; irreversible calls
 are receipts, as GitHub writes are. **Undo** is a separate, last delivery: an

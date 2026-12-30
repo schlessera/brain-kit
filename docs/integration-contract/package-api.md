@@ -1451,7 +1451,8 @@ changes here.
   optional `onAllow`, `onDeny` and `shortcuts`; draft save and modify also take
   `effect` (`GoogleEffect`, `"reversible" | "irreversible"`), `offers`
   (`GoogleStandingOffers`: `allowAlways`, `allowForSession`) and
-  `onStanding`. Send and trash are irreversible only. A draft save's messages
+  `onStanding`. A trash takes `effect` alone (default `"irreversible"`,
+  `"reversible"` since #6003); a send is irreversible only. A draft save's messages
   are `GoogleMailMessage` (`from`, `to`, `cc`, `bcc`, `replyTo` of
   `GoogleMailbox` `{ address, displayName }`, `subject`, `inReplyTo`,
   `body`); a send's is `GoogleMailSendMessage`, exactly the `send_message`
@@ -1876,8 +1877,10 @@ the first append sets the choice, and `calendarTools()` reads it on resume.
 Pass `calendarRoster()` to `googleSessionContracts` to preserve the tool
 descriptions that the session opened with. The value is `false` for Gmail
 only, `"reads"` for the original Calendar roster, `"no-guests"` for sessions
-opened with #4226, `"invitations"` for the first invitation and RSVP sessions
-and `true` for sessions opened with the separate free/busy instructions.
+opened with #4226, `"invitations"` for the first invitation and RSVP sessions,
+`"trash-asks"` for sessions opened with the separate free/busy instructions
+before #6003, and `true` for sessions whose trash description says the policy
+decides each call. Every value but `true` keeps the earlier trash description.
 The exported `CalendarRoster` type covers these values. An existing session
 keeps its first system brief. The same tool contracts entry point exposes
 `isMixedCalendarFreeBusy(input)` for recognizing a request that would be

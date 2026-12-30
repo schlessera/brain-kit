@@ -177,7 +177,7 @@ const catalog = (): GooglePolicyView["operations"] => [
   { id: "gmail.draft.get", base: "read", override: null },
   { id: "gmail.labels.list", base: "read", override: null },
   { id: "gmail.modify", base: "reversible", override: null },
-  { id: "gmail.trash", base: "irreversible", override: null },
+  { id: "gmail.trash", base: "reversible", override: null },
   { id: "gmail.draft.save", base: "reversible", override: null },
   { id: "gmail.draft.send", base: "irreversible", override: null },
 ];

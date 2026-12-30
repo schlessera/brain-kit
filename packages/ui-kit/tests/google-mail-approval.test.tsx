@@ -1152,7 +1152,16 @@ describe("the cards", () => {
       "Move to Trash",
       "3 messages",
       "Can't be undone",
-      "Moves 3 messages to Trash. Brain can't undo this yet.",
+      "Moves 3 messages to Trash. Brain can't put them back as they were.",
+      ["Move 3 to Trash", "Don't trash"],
+    ],
+    [
+      "restorable trash",
+      { operation: "gmail.trash", effect: "reversible", tainted: false, messages: suitorTargets },
+      "Move to Trash",
+      "3 messages",
+      "Only your mailbox",
+      "Moves 3 messages to Trash. Brain records how to put them back.",
       ["Move 3 to Trash", "Don't trash"],
     ],
     [

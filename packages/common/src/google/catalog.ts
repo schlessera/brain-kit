@@ -212,11 +212,12 @@ export const GOOGLE_OPERATION_SPECS: Readonly<Record<GoogleOperation, GoogleOper
       base: "reversible",
       entity: "action",
     },
-    // Reversible only once its inverse is proven (plan §7); until then, irreversible.
+    // Reversible while an undo can restore every label its messages held (plan §7, #6003); the classifier
+    // escalates any other. Nothing is remembered for it, so it offers no standing approval.
     "gmail.trash": {
       service: "gmail",
       tool: GMAIL_TOOL_NAMES.trash,
-      base: "irreversible",
+      base: "reversible",
       entity: "none",
     },
     "gmail.draft.save": {

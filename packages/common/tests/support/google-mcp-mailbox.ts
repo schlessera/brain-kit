@@ -4,7 +4,8 @@
  * kept by id, with `update_draft`'s merge semantics, and a thread lists its
  * drafts' messages as Gmail's does. `send_message` keeps each input it is
  * sent (`sent`) and files the message it sends; `trash_message` moves a
- * message to TRASH. Every shape follows Google's public reference by hand;
+ * message to TRASH, out of INBOX, and `untrash_message` takes TRASH off without
+ * putting INBOX back, as #4214's receipt saw. Every shape follows Google's public reference by hand;
  * live shapes are NOT-CHECKED. A reply draft stores the body it is sent with a
  * quote of the original appended in this fake's own style ({@link googleQuote}),
  * never one the host composes.
@@ -223,6 +224,12 @@ export function ithacaMailbox() {
         message.labelIds = [
           ...new Set([...(message.labelIds ?? []).filter((label) => label !== "INBOX"), "TRASH"]),
         ];
+        return { data: {} };
+      }
+      case "untrash_message": {
+        const message = messages.get(id);
+        if (!message) return { result: { isError: true } };
+        message.labelIds = (message.labelIds ?? []).filter((label) => label !== "TRASH");
         return { data: {} };
       }
     }

@@ -390,6 +390,22 @@ test("a reversible card with no offer has no standing choice", () => {
     { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
   ]);
 });
+test("a trash the host can undo shows as reversible, says how, and still has no standing choice", () => {
+  const input = { ...googleApproval("gmail.trash"), effect: "reversible" } as GoogleMailApproval;
+  expect(GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(input).success).toBe(true);
+  expect(googleMailApprovalProps(input).effect, "MAPPER_TRASH_EFFECT").toBe("reversible");
+  const s = scene(input);
+  expect(s.view.container.textContent, "RENDER_TRASH_RESTORABLE").toContain(
+    "Brain records how to put them back.",
+  );
+  expect(s.view.queryByRole("button", { name: /Always allow|for this chat/ })).toBeNull();
+  act(() => {
+    s.decide("google-card", true, true, true);
+  });
+  expect(s.sent, "TRASH_NO_STANDING_REPLY").toEqual([
+    { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
+  ]);
+});
 test.each(["double press", "key plus press"])(
   "local answer-once guard: %s before the store settles",
   (gesture) => {

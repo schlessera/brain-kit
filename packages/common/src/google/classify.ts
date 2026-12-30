@@ -17,11 +17,13 @@ import type { CalendarEventInput } from "./calendar.js";
 import {
   escalateGoogleEffect,
   GOOGLE_INPUT_SCHEMAS,
+  GMAIL_LIMITS,
   GOOGLE_OPERATION_SPECS,
   googleOperationOf,
   isGoogleOperation,
   type GmailDraftInput,
   type GmailModifyInput,
+  type GmailTrashInput,
   type GoogleEffectClass,
   type GoogleOperation,
   type GoogleToolName,
@@ -29,7 +31,9 @@ import {
 import {
   GMAIL_REVERSIBLE_SYSTEM_LABELS,
   gmailLabelKind,
+  gmailLabelsRestorableFromTrash,
   isGmailDraftId,
+  isGmailMessageId,
   isGoogleDigest,
 } from "./ids.js";
 
@@ -56,8 +60,17 @@ export interface GmailDraftFacts {
   snapshot_restorable: boolean;
 }
 
+/** The labels one message a trash targets carried in the host's pre-read (#6003). */
+export interface GmailTrashFacts {
+  message_id: string;
+  thread_id: string | null;
+  label_ids: readonly string[];
+}
+
 export interface GmailCallFacts {
   draft?: GmailDraftFacts;
+  /** Every message the trash would move, threads resolved; an undo of a trash gives the labels it restores. */
+  trash?: readonly GmailTrashFacts[];
 }
 
 /** The host supplies the resulting event after applying the update, never just the patch. */
@@ -113,6 +126,32 @@ function draftSaveEscalation(input: GmailDraftInput, facts: GoogleCallFacts): Go
   return proven ? "reversible" : "irreversible";
 }
 
+/**
+ * A trash is reversible only when the host read the labels of every message
+ * it moves, and an undo can restore each message's exact labels (#6003,
+ * `gmailLabelsRestorableFromTrash`). A target without facts, or facts for a
+ * message the input does not name, escalate.
+ */
+function trashEscalation(input: GmailTrashInput, facts: GoogleCallFacts): GoogleEffectClass {
+  const messages = facts.gmail?.trash;
+  if (!Array.isArray(messages) || messages.length === 0) return "irreversible";
+  const targets: readonly string[] = input.thread_ids ?? input.message_ids ?? [];
+  const named = (messages as readonly GmailTrashFacts[]).map((message) =>
+    input.thread_ids ? message.thread_id : message.message_id,
+  );
+  const proven =
+    targets.length > 0 &&
+    targets.every((id) => named.includes(id)) &&
+    named.every((id) => id !== null && targets.includes(id)) &&
+    (messages as readonly GmailTrashFacts[]).every(
+      (message) =>
+        isGmailMessageId(message.message_id) &&
+        Array.isArray(message.label_ids) &&
+        gmailLabelsRestorableFromTrash(message.label_ids, GMAIL_LIMITS.labelChangesPerCall),
+    );
+  return proven ? "reversible" : "irreversible";
+}
+
 /** Calendar MCP cannot establish privacy. Keep the independent reasons visible
  * so that a guest or a series change cannot be mistaken for a no-guest edit. */
 export function calendarEscalations(
@@ -151,6 +190,7 @@ const ESCALATIONS: Partial<Record<GoogleOperation, Escalation>> = {
   "calendar.event.create": calendarEffect,
   "calendar.event.update": calendarEffect,
   "gmail.modify": modifyEscalation as Escalation,
+  "gmail.trash": trashEscalation as Escalation,
   "gmail.draft.save": draftSaveEscalation as Escalation,
 };
 
@@ -158,7 +198,8 @@ const ESCALATIONS: Partial<Record<GoogleOperation, Escalation>> = {
  * The part of each escalation the input alone decides, which no host fact
  * can undo. Every escalation that reads no facts belongs here: a modify's
  * labels are its input. A draft update's escalation waits on the host's
- * facts, which may prove it reversible, so it has none.
+ * facts, which may prove it reversible, so it has none; neither has a trash,
+ * whose labels only the host's pre-read knows (#6003).
  */
 const INPUT_ESCALATIONS: Partial<Record<GoogleOperation, (input: never) => GoogleEffectClass>> = {
   "calendar.event.create": () => "irreversible",

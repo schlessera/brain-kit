@@ -765,7 +765,7 @@ const trashArgs = (rest: Record<string, unknown>) => ({
   ...rest,
 });
 
-/** Three messages to Trash: who wrote them and what about, each in a field. Irreversible until its inverse is proven. */
+/** Three messages to Trash, one at least with a label no undo can put back: who wrote them and what about, each in a field. */
 export const Trash3 = meta.story({
   args: trashArgs({}),
   ...desktop,
@@ -778,7 +778,7 @@ export const Trash3 = meta.story({
     const card = cardIn(canvasElement);
     await expect(printed(card)[0]).toBe("Move 3 to Trash");
     await expect(
-      within(card).getByText("Moves 3 messages to Trash. Brain can't undo this yet."),
+      within(card).getByText("Moves 3 messages to Trash. Brain can't put them back as they were."),
     ).toBeVisible();
     await expect(card.querySelectorAll("[data-google-target]")).toHaveLength(3);
     await expect(card.querySelector("[data-google-targets-more]")).toBeNull();
@@ -787,6 +787,21 @@ export const Trash3 = meta.story({
   },
 });
 export const Trash3Narrow = Trash3.extend({ ...narrow });
+
+/** The same three when an undo can restore them (#6003): reversible, and still no standing choice. */
+export const Trash3Restorable = meta.story({
+  args: trashArgs({ effect: "reversible" }),
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holds(canvasElement, widthOf(parameters));
+    const card = cardIn(canvasElement);
+    await expect(
+      within(card).getByText("Moves 3 messages to Trash. Brain records how to put them back."),
+    ).toBeVisible();
+    await noStandingChoice(card);
+  },
+});
+export const Trash3RestorableNarrow = Trash3Restorable.extend({ ...narrow });
 
 /** What today's trash card carries for each message, its id, in a tainted chat. */
 export const TrashIdsOnlyTainted = meta.story({

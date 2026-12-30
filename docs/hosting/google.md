@@ -434,13 +434,19 @@ is `available` once the server can use the account.
   Gmail. An update of a draft brain-kit did not create asks every time.
   Remembered approvals are listed and revoked in **Settings › Accounts ›
   Google**, which keeps them revocable while Google is restricted.
-- **Send and trash** show their card every time, with no standing choice, and
-  run only with the card unedited. A send goes from the connected account with
+- **Trash** has no standing choice on its card. When brain-kit can put every
+  message back as it was, it is a reversible write: it asks unless the policy
+  allows it in a session that has read no untrusted content, and **Undo** in the
+  chat's journal takes the messages out of Trash and restores their labels for
+  seven days. It cannot restore a message from Spam or one with a label Gmail's
+  tools cannot add, so that trash is irreversible and always asks. A policy with
+  `modes.reversible: allow` runs a reversible trash without a card; set
+  `operations: { gmail.trash: ask }` to see one every time.
+- **Send** shows its card every time, with no standing choice, and runs only
+  with the card unedited. A send goes from the connected account with
   Gmail's signature off, and the card shows exactly the recipients, subject and
   text it sends. The ledger keeps a digest of every approved send and refuses
-  the same input a second time. **A trash cannot be undone by brain-kit**: it
-  records no inverse, because restoring a message exactly is unproven. Treat it
-  as irreversible.
+  the same input a second time.
 - **Voice never grants.** A call that needs a card refuses in a voice
   conversation; one the policy or an earlier on-screen choice already admits
   runs.

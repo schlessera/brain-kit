@@ -2877,10 +2877,15 @@ decided as the write it is: a policy `deny` refuses, while an `ask` mode or a
 class a card would show is met by the owner's own request. It then reads the
 precondition through the host's Gmail transport and refuses, with nothing
 written, when it fails: a modify's messages must still carry every label the
-modify added and none it removed, and be in neither Trash nor Spam; an updated
+modify added and none it removed, and be in neither Trash nor Spam; a trash's messages must each still be in
+Trash and not in Spam (#6003); an updated
 draft's fingerprint must equal the one the update left. It runs the inverse
-once: the opposite label delta on exactly the messages that changed, or
-`update_draft` with the snapshot's fields, read back. The precondition is read
+once: the opposite label delta on exactly the messages that changed, or `update_draft` with the snapshot's fields, read back. For a trash it takes
+each message in turn: `untrash_message`, a re-read, then one
+`update_message_labels` adding the recorded labels the untrash left missing,
+`INBOX` among them, and none when nothing is missing. A label the message
+gained since the trash is kept. Once a message's untrash went, anything short
+of every recorded label confirmed leaves the undo `unknown`. The precondition is read
 for the whole batch before any write, and Google offers no conditional write,
 so each label write's answer must be the state its inverse restores: every
 label it puts back, none it takes away, and neither Trash nor Spam unless it
@@ -2918,7 +2923,8 @@ inverse names, the updated draft, and, while the policy hides labels, a
 target's own thread as that target's read names it), the host answers Allow
 once, once each, while the undo reads its precondition. Additively since
 #5599, when Google asks to approve a draft update's undo's read-back of its own
-draft after the write, the host answers Allow once, once, while the undo runs.
+draft after the write, the host answers Allow once, once, while the undo runs,
+and likewise, since #6003, a trash's undo's re-read of each of its messages.
 Any other read Google asks about during the undo is declined (a precondition
 read so declined refuses `undo_read_not_approved`; a read-back so declined
 leaves the undo `unknown`).

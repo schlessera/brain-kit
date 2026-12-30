@@ -95,11 +95,11 @@ export const CLASS_WORDS: Record<GoogleEffectClassView, { title: string; text: s
   },
   reversible: {
     title: "Changes Brain can reverse",
-    text: "Archiving, marking, starring, labelling and saving drafts. They change only your mailbox.",
+    text: "Archiving, marking, starring, labelling, trashing and saving drafts. They change only your mailbox.",
   },
   irreversible: {
     title: "Changes that can't be undone",
-    text: "Sending and trashing. Each one asks on its card, or is denied.",
+    text: "Sending, and trashing mail Brain couldn't put back as it was. Each one asks on its card, or is denied.",
   },
 };
 

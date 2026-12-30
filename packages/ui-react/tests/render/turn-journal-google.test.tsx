@@ -2469,6 +2469,20 @@ test("a Calendar result refreshes the open chat and keeps uncertain Gmail change
   expect(host.reads).toBe(2);
 });
 
+test("a Gmail trash result refreshes the open chat's undo list", async () => {
+  const { routes, host } = undoHost([
+    listing([], [unknownWrite]),
+    listing([], [unknownWrite, { ...unknownWrite, operation: "gmail.trash", callId: "call-2" }]),
+  ]);
+  const root = journalRoot({}, routes);
+  const { heading } = unknownChanges(root);
+  await waitFor(() => expect(heading()).toHaveLength(1));
+  const before = host.reads;
+  const result = { ...gmailWrite("{}"), name: "mcp__brain-ui__brain_google_gmail_trash" };
+  act(() => root.stores.chat.getState().setMessages(sessionId, [chatTurn(result)]));
+  await waitFor(() => expect(host.reads, "TRASH_RESULT_REREADS").toBe(before + 1));
+});
+
 test("Calendar journal identifies the separate permission and reports the result on its original entry", async () => {
   const operation = "calendar.event.create";
   const { routes } = undoHost([

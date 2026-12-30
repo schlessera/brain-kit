@@ -30,7 +30,8 @@ import { lazySchema } from "../lazy-schema.js";
  * - `standalone.reversible` is the card-less policy of `brain google`'s
  *   reversible writes (#4213): a modify and a draft create run there only
  *   under `allow`, and only where the effective mode is also `allow`. A send
- *   and a trash are irreversible, so they never run there (#4214).
+ *   is irreversible, and a trash is there too, without the records its undo
+ *   needs (#6003), so neither ever runs there (#4214).
  * - `limits` bounds ids per call (never above the catalog's own cap) and the
  *   card-less reversible items one turn may use before admission becomes ask.
  *

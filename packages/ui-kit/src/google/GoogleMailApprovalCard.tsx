@@ -71,10 +71,10 @@ import {
  *   badge says it can't be undone, its risk line says what it does, Allow
  *   names the verb and the object, and there is no standing choice and no
  *   `a` key, neither printed nor bound (M4, `googleApprovalKeys`). Sending
- *   and trashing are always irreversible; a modify or a draft save is
- *   whatever the host classified it as.
- * - **A reversible card** offers the one standing choice its chat allows,
- *   under the buttons, as its own row with a note saying where it lives.
+ *   is always irreversible; a trash, a modify or a draft save is whatever the
+ *   host classified it as.
+ * - **A reversible card**, a trash's aside (it has no standing choice, #6003),
+ *   offers the one standing choice its chat allows, under the buttons, as its own row with a note saying where it lives.
  * - **A tainted chat** puts the taint banner above the payload (M5).
  * - **Untrusted text** (addresses, display names, the subject, the
  *   In-Reply-To ids, the thread's subject, an affected message's sender and
@@ -208,7 +208,8 @@ export interface GoogleMailDraftSaveProps extends Shared, Standing {
 
 export interface GoogleMailTrashProps extends Shared {
   operation: "gmail.trash";
-  effect?: "irreversible";
+  /** `reversible` when an undo can put every message back as it was (#6003). Default `irreversible`. */
+  effect?: GoogleEffect;
   messages: readonly GoogleMailTarget[];
   /** How many threads the messages are in, when the host counted them. */
   threads?: number | null;
@@ -1003,15 +1004,19 @@ function draw(p: GoogleMailApprovalCardProps): Drawn {
     }
     case "gmail.trash": {
       const n = p.messages.length;
+      const effect = p.effect ?? "irreversible";
       return {
         tool: "Move to Trash",
         icon: "trash",
         target: countTarget(n, p.threads),
-        effect: "irreversible",
+        effect,
         send: false,
         allow: `Move ${n.toLocaleString("en-US")} to Trash`,
         deny: "Don't trash",
-        risk: `Moves ${messages(n)} to Trash. Brain can't undo this yet.`,
+        risk:
+          effect === "reversible"
+            ? `Moves ${messages(n)} to Trash. Brain records how to put them back.`
+            : `Moves ${messages(n)} to Trash. Brain can't put them back as they were.`,
         body: <Targets items={p.messages} />,
         standing: null,
       };

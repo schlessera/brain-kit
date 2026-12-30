@@ -48,7 +48,7 @@ describe("Google catalog", () => {
       "gmail.draft.get": "brain_google_gmail_read read none",
       "gmail.labels.list": "brain_google_gmail_read read none",
       "gmail.modify": "brain_google_gmail_modify reversible action",
-      "gmail.trash": "brain_google_gmail_trash irreversible none",
+      "gmail.trash": "brain_google_gmail_trash reversible none",
       "gmail.draft.save": "brain_google_gmail_draft reversible drafts",
       "gmail.draft.send": "brain_google_gmail_send irreversible never_remembered",
     });

@@ -398,7 +398,7 @@ describe("the status read", () => {
     });
     expect(read.policy.operations.find((op) => op.id === "gmail.trash")).toEqual({
       id: "gmail.trash",
-      base: "irreversible",
+      base: "reversible",
       override: "deny",
     });
     expect(read.policy.operations.find((op) => op.id === "gmail.search")).toEqual({

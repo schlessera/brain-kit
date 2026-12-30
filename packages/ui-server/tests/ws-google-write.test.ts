@@ -1029,7 +1029,7 @@ test("google WebSocket draft save through the app refuses while another running 
 }, 60_000);
 
 for (const backend of ["claude", "pi"] as const)
-  test(`google ${backend} WebSocket trash: one card, one trash_message call per message, no inverse`, async () => {
+  test(`google ${backend} WebSocket trash under allow: no card, one trash_message call per message, and its inverse recorded (#6003)`, async () => {
     const f = await hosted(backend, {
       concrete: true,
       reversible: "allow",
@@ -1044,27 +1044,19 @@ for (const backend of ["claude", "pi"] as const)
       ok: true,
       tool: "brain_google_gmail_trash",
       operation: "gmail.trash",
-      effect: "irreversible",
-      admission: "card",
+      effect: "reversible",
+      admission: "policy",
       result: { message_ids: [HALL, SWINE] },
     });
-    expect(
-      f.cards.map((card) => card.input),
-      "WS_TRASH_ONE_CARD",
-    ).toEqual([
-      expect.objectContaining({
-        operation: "gmail.trash",
-        payload: { message_ids: [HALL, SWINE] },
-      }),
-    ]);
+    expect(f.cards, "WS_TRASH_NO_CARD").toEqual([]);
     expect(
       f.fake.callsOf("trash_message").map((request) => request.params.arguments),
       "WS_TRASH_ONE_CALL_PER_MESSAGE",
     ).toEqual([{ messageId: HALL }, { messageId: SWINE }]);
     expect(
-      f.app.db.query("SELECT COUNT(*) n FROM google_inverses").get(),
-      "WS_TRASH_NO_INVERSE",
-    ).toEqual({ n: 0 });
+      f.app.db.query("SELECT operation, state FROM google_inverses").all(),
+      "WS_TRASH_INVERSE",
+    ).toEqual([{ operation: "gmail.trash", state: "confirmed" }]);
   }, 60_000);
 
 // ------------------------------------------------------------------ #4213 over the MCP write tools
