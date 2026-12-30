@@ -4046,7 +4046,10 @@ describe("a failed message when the next one waits for an approval", () => {
                   expect(stopped()).toHaveLength(1);
                   if (count) expect(place()).toBe(TIDE);
                   // Its message is not here yet: the failure is below all that the host has.
-                  else expect(messages(page).at(-1)).toBe(stopped()[0]);
+                  else {
+                    expect(messages(page).at(-1)).toBe(stopped()[0]);
+                    expect(stopped()[0]!.fromHistory).toBeUndefined();
+                  }
                   const retry = end === "a result" ? "two" : undefined;
                   for (let n = 0; n < 3; n++) {
                     if (n) expect(stopped()[0]!.retryOfTurnId).toBe(retry);
@@ -4077,7 +4080,11 @@ describe("a failed message when the next one waits for an approval", () => {
             { ...stops["a result"], sessionId: VOYAGE, turnId: "two" },
             { ...idle, turnId: "two" },
           );
-          expect(words(page)).toEqual([...shown(log), [texts.join(""), "failed"]]);
+          const apart: Shown[] = [...shown(log), [texts.join(""), "failed"]];
+          expect(words(page)).toEqual(apart);
+          // Without its message the host's last answer is another turn's, also in the same words.
+          respond(await page.reconnect(), log);
+          expect(words(page)).toEqual(apart);
           const host = [...log, row("user", TIDE), ...split(texts)];
           const drawn = shown(host);
           drawn[drawn.length - 1]![1] = "failed";
@@ -4096,6 +4103,68 @@ describe("a failed message when the next one waits for an approval", () => {
             expect(words(other).filter(([, failure]) => !failure)).toEqual(shown(host));
           }
         });
+
+    const tool = (id: string): SessionHistoryMessage => ({
+      ...row("assistant", ""),
+      toolCalls: [{ id, name: "Bash", input: { command: id }, output: "ok" }] as never,
+    });
+    const unlike: Record<string, [said: string, answer: SessionHistoryMessage[]]> = {
+      "the same words under another turn's name": [
+        "With the ebb.",
+        [row("assistant", "With the "), row("assistant", "ebb.", "three")],
+      ],
+      "no words, as it": ["", [tool("sail"), tool("oars")]],
+    };
+    for (const [name, [text, answer]] of Object.entries(unlike))
+      test(`stays apart from another client's answer with ${name}`, async () => {
+        const log = [...LOG, row("user", ROW), ...split(both)];
+        const page = await sending(false, log);
+        await returns(page, log, []);
+        if (text) page.says("two", text);
+        Socket.last.deliver({ ...stops["a result"], sessionId: VOYAGE, turnId: "two" });
+        for (let n = 0; n < 3; n++) {
+          respond(await page.reconnect(), [...log, row("user", TIDE), ...answer]);
+          const failures = messages(page).filter((m) => m.failure);
+          expect(failures.map((m) => [m.content, m.toolCalls.length])).toEqual([[text, 0]]);
+        }
+      });
+
+    test("stays when this page sent a message below it", async () => {
+      const log = [...LOG, row("user", ROW), ...split(both)];
+      const page = await sending(false, log);
+      await returns(page, log, []);
+      page.says("two", "With the ebb.");
+      Socket.last.deliver({ ...stops["a result"], sessionId: VOYAGE, turnId: "two" });
+      page.turn(ASK, "third", {});
+      const host = [...log, row("user", TIDE), ...split(["With the ", "ebb."])];
+      for (let n = 0; n < 3; n++) {
+        respond(await page.reconnect(), host);
+        expect(words(page)).toContainEqual(["", "failed"]);
+        expect(messages(page).filter((m) => m.failure?.message === "No wind")).toHaveLength(1);
+      }
+    });
+
+    for (const texts of [["With the ", "ebb."], both])
+      test(`is drawn once when its message came with the approval (${texts.join("|")})`, async () => {
+        const log = [...LOG, row("user", ROW), ...split(both)];
+        const page = await sending(false, log);
+        page.send(TIDE, "second");
+        page.starts("two", "second");
+        const host = [...log, row("user", TIDE), ...split(texts)];
+        await returns(page, host.slice(0, -texts.length), [card("row")]);
+        page.says("two", texts.join(""));
+        await returns(page, host, []);
+        Socket.last.deliver(
+          { ...stops["a result"], sessionId: VOYAGE, turnId: "two" },
+          { ...idle, turnId: "two" },
+        );
+        const drawn = shown(host);
+        drawn[drawn.length - 1]![1] = "failed";
+        for (let n = 0; n < 3; n++) {
+          respond(await page.reconnect(), host);
+          expect(words(page), `replay ${n + 1}`).toEqual(drawn);
+        }
+      });
 
     test("keeps the failure and the host's row when the two messages are the same words", async () => {
       const log = [...LOG, row("user", ASK), ...split(both)];

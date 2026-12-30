@@ -8,7 +8,13 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { claimPrompt } from "../src/stores/chat-slices/claimed-prompts.js";
-import { pairTurns, turnsIn, withoutUnsaved } from "../src/stores/chat-slices/unsaved-failures.js";
+import {
+  answersAbove,
+  keepUnsaved,
+  pairTurns,
+  turnsIn,
+  withoutUnsaved,
+} from "../src/stores/chat-slices/unsaved-failures.js";
 import type { ChatMessage } from "../src/stores/chat-state.js";
 
 const VOYAGE = "odysseus-voyage";
@@ -1245,4 +1251,121 @@ test("a card names no message for a late receipt, and a failure on its row does"
   };
   expect(claims({})).toBeUndefined();
   expect(claims({ failure: NO_CREW, failureReceived: true })?.[0]).toBe("second");
+});
+
+describe("the answer that a failure without its message goes to", () => {
+  const TIDE = "And the tide?";
+  const here = { fromHistory: false };
+  const live = { turnId: undefined, streamTurnId: "two", isStreaming: true };
+  /** The turn "two", asked TIDE where that is known, says something on the first answer. */
+  const cases: Record<string, [above: boolean, asked: string | undefined, rows: ChatMessage[]]> = {
+    "another question": [true, TIDE, [you(ASK), it("Aye.", live)]],
+    "its own question": [false, TIDE, [you(TIDE), it("Aye.", live)]],
+    "an unknown question": [false, undefined, [you(ASK), it("Aye.", live)]],
+    "its own question, joined with another": [
+      false,
+      TIDE,
+      [you(`${ASK}\n\n${TIDE}`), it("Aye.", live)],
+    ],
+    "its own question, shortened": [
+      false,
+      `${TIDE} ${"oar ".repeat(9)}`,
+      [you(`${TIDE}\n…[37 chars elided]`), it("Aye.", live)],
+    ],
+    "no question": [false, TIDE, [it("Aye.", live)]],
+    "another question, on this page's own row": [
+      false,
+      TIDE,
+      [you(ASK, here), it("Aye.", { ...live, ...here })],
+    ],
+    "a question with its own again below it": [true, ASK, [you(ASK), it("Aye.", live), you(ASK)]],
+    "an unknown question with another below it": [
+      false,
+      undefined,
+      [you(ASK), it("Aye.", live), you(TIDE)],
+    ],
+    "an unknown question with another and its answer below it": [
+      true,
+      undefined,
+      [you(ASK), it("Aye.", live), you(TIDE), it("It turns.")],
+    ],
+    "an unknown question with one of this page below it": [
+      false,
+      undefined,
+      [you(ASK), it("Aye.", live), you(TIDE, here), it("It turns.")],
+    ],
+    "an unknown question with a live answer below it": [
+      false,
+      undefined,
+      [you(ASK), it("Aye.", live), you(TIDE), it("It turns.", here)],
+    ],
+    "an unknown question with another turn's answer below it": [
+      false,
+      undefined,
+      [you(ASK), it("Aye.", live), you(TIDE), it("It turns.", { turnId: "three" })],
+    ],
+  };
+  for (const [name, [above, asked, rows]] of Object.entries(cases))
+    test(`is ${above ? "an earlier turn's" : "its own"} below ${name}`, () => {
+      const index = rows.findIndex((one) => one.role === "assistant");
+      expect(answersAbove(rows, index, "two", asked)).toBe(above);
+    });
+
+  test("ends as it is when nothing says what the host had of it", () => {
+    chat().setMessages(VOYAGE, [you(ASK), it("Aye.", live)]);
+    root.stores.chat.setState(({ buffers }) => ({
+      buffers: {
+        ...buffers,
+        [VOYAGE]: { ...buffers[VOYAGE]!, asked: { turn: "two", text: TIDE } },
+      },
+    }));
+    chat().failAssistantMessage(VOYAGE, NO_CREW, "two");
+    expect(drawn()).toEqual([ASK, "Aye.", "!"]);
+    const rows = chat().buffers[VOYAGE]!.messages;
+    expect(rows.some((m) => m.isStreaming)).toBe(false);
+    expect(rows.map((m) => !!m.fromHistory)).toEqual([true, true, false]);
+  });
+
+  test("is told by the receipt of the message it names, not by the newest", () => {
+    replay([[you(ASK), it("Aye.")]]);
+    chat().addUserMessage(VOYAGE, TIDE, "typed", undefined, { requestId: "first" });
+    chat().addUserMessage(VOYAGE, "Row!", "typed", undefined, { requestId: "second" });
+    chat().noteAsked(VOYAGE, "first", "two");
+    expect(chat().buffers[VOYAGE]!.asked).toEqual({ turn: "two", text: TIDE });
+    chat().noteAsked(VOYAGE, "another page's", "three");
+    expect(chat().buffers[VOYAGE]!.asked).toEqual({ turn: "two", text: TIDE });
+  });
+});
+
+describe("a failed answer below a part of it that the host has", () => {
+  const calls = (id: string) => [{ id, name: "Read", args: {}, status: "completed" as const }];
+  const live = { fromHistory: false, failure: NO_CREW, failureReceived: true };
+  const host = [you(ASK), it("With the "), it("ebb.")];
+  const after = (above: object, text: string, more: object, history = host) =>
+    keepUnsaved(
+      history,
+      [history[0]!, it("With the ", above), it(text, { ...live, ...more })],
+      history,
+    ).map((m) => `${m.content}${m.failure ? "!" : ""}`);
+  const two = { turnId: "two" };
+
+  test("goes on the host's answer when that has all its words", () => {
+    for (const text of ["With the ebb.", "With the e"])
+      expect(after(two, text, two)).toEqual([ASK, "With the ", "ebb.!"]);
+  });
+
+  test("stays when nothing names its turn", () => {
+    expect(after({}, "With the ebb.", {})).toEqual([ASK, "With the ", "ebb.", "With the ebb.!"]);
+  });
+
+  test("stays when it has a tool that the host's answer has not", () => {
+    const kept = after(two, "With the ebb.", { ...two, toolCalls: calls("row") });
+    expect(kept).toEqual([ASK, "With the ", "ebb.", "With the ebb.!"]);
+    const same = [host[0]!, host[1]!, it("ebb.", { toolCalls: calls("row") })];
+    expect(after(two, "With the ebb.", { ...two, toolCalls: calls("row") }, same)).toEqual([
+      ASK,
+      "With the ",
+      "ebb.!",
+    ]);
+  });
 });

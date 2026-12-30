@@ -159,6 +159,7 @@ describe("the words of a running turn that went to another turn's answer", () =>
   for (const [name, answer, left] of [
     ["all", ["Heave.\n", "Row."], ""],
     ["more than all", ["Heave.", "Row. Rest."], ""],
+    ["all, spaced and split in another way", ["Heave.\n", "Row. Rest."], ""],
     ["the start", ["Heave."], "Row."],
     ["other words", ["Aye."], "Heave.Row."],
   ] as const)
