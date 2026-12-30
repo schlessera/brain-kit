@@ -463,6 +463,13 @@ test("a style the renderer applies, or that changes nothing, is drawn", async ()
     `<rect id="a"/><g id="a"/>${green}`,
   ])
     expect(await partAt(body), `DRAWN_KEPT ${body}`).toEqual(GREEN);
+  // A drawing program moves the page with a group, so its parts have coordinates outside of it. Alone in the file.
+  expect(
+    await refusal(
+      svg('<g transform="translate(0,-60)"><rect y="60" width="64" height="32" fill="#0a0"/></g>'),
+    ),
+    "MOVED_GROUP_KEPT",
+  ).toBe("image");
   // How a drawing program writes the outermost element.
   expect(
     await partAt(green, 'viewBox="0 0 64 32" style="width:64px;height:32px;background:#FFFFFF"'),
@@ -477,6 +484,8 @@ test("an SVG that is broken, empty, unfaithful or past a bound is refused with i
     ["another root", new TextEncoder().encode("<html/>"), "malformed"],
     ["no size", svg("<rect/>", 'width="0" height="0"'), "malformed"],
     ["nothing drawn", svg("<g/>"), "empty"],
+    ["nothing visible", svg('<rect width="9" height="9" opacity="0"/>'), "empty"],
+    ["drawn outside", svg('<rect x="900" width="9" height="9"/>'), "empty"],
     [
       "HTML",
       svg('<foreignObject width="9" height="9"/><rect width="9" height="9"/>'),

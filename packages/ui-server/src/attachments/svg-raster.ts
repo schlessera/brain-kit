@@ -371,7 +371,12 @@ function draws(Resvg: typeof import("@resvg/resvg-js").Resvg, href: string, maxE
   if (!own) return false;
   const [width, height] = [own.width, own.height].map((edge) => Math.ceil(Math.min(edge, maxEdge)));
   const size = `width="${width}" height="${height}" preserveAspectRatio="none"`;
-  const { pixels } = alone(width!, height!, size).render();
+  return leavesMark(alone(width!, height!, size));
+}
+
+/** Whether anything is visible in a drawing without a background. */
+function leavesMark(drawing: { render(): { pixels: Uint8Array } }) {
+  const { pixels } = drawing.render();
   for (let alpha = 3; alpha < pixels.length; alpha += 4) if (pixels[alpha]) return true;
   return false;
 }
@@ -431,12 +436,14 @@ export async function rasterizeSvg(svg: string, maxEdge: number): Promise<SvgRas
     const { width, height } = new Resvg(svg, options);
     const longest = Math.max(width, height);
     const edge = Math.round(Math.min(maxEdge, Math.max(longest, SVG_RASTER_LIMITS.minLongEdge)));
-    const drawing = new Resvg(svg, {
+    const sized = {
       ...options,
       fitTo: { mode: width >= height ? "width" : "height", value: edge },
-    });
-    if (!drawing.innerBBox()) return { refused: "empty" };
-    const image = drawing.render();
+    } as const;
+    // The renderer's own `innerBBox()` leaves out the transform of a group, so it calls a moved drawing empty.
+    if (!leavesMark(new Resvg(svg, { ...sized, background: undefined })))
+      return { refused: "empty" };
+    const image = new Resvg(svg, sized).render();
     return { png: image.asPng(), width: image.width, height: image.height };
   } catch {
     return { refused: "malformed" };
