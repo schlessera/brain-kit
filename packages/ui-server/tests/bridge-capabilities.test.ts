@@ -795,6 +795,36 @@ test("live authority: voice never grants, and a revoked turn's effect never runs
   }
 });
 
+test("live authority: a drained turn's openers say why it ended; its other effects stay refused (#3553)", async () => {
+  const f = fixture();
+  try {
+    const ran: string[] = [];
+    const effect = (name: string) => async () => {
+      ran.push(name);
+      return {};
+    };
+    const bridge = {
+      askUser: effect("askUser"),
+      requestSecret: effect("requestSecret"),
+      readAttachment: effect("readAttachment"),
+    } as unknown as BackendBridge;
+    applyLiveAuthority(f.ctx, bridge);
+    f.turn.abortController!.abort();
+    // Stopped but not drained: nothing knows why it ended, so no opener runs.
+    await expect(bridge.askUser!("raft", [])).rejects.toThrow("current principal authority");
+    f.host.coordinator.drainPendingForTurn(f.turn, "Turn timed out");
+    await bridge.askUser!("raft", []);
+    for (const refused of [
+      () => bridge.requestSecret!({} as never),
+      () => bridge.readAttachment!({ file: "raft.pdf" } as never),
+    ])
+      await expect(refused()).rejects.toThrow("current principal authority");
+    expect(ran, "ONLY_THE_DRAIN_AWARE_OPENER_RAN").toEqual(["askUser"]);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("live authority: a revoked turn's attachment read never runs", async () => {
   const f = fixture();
   try {

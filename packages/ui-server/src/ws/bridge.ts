@@ -496,6 +496,20 @@ export function applyIndexReads(
 }
 
 /**
+ * Openers that check `drainedReason` before they ask anyone: on a drained turn
+ * each only refuses, and says why the turn ended (#3553).
+ */
+const REFUSES_ONCE_DRAINED: ReadonlySet<string> = new Set([
+  "requestPermission",
+  "askUser",
+  "askUserList",
+  "askUserRank",
+  "askUserForm",
+  "getLocation",
+  "requestMask",
+] satisfies (keyof BackendBridge)[]);
+
+/**
  * A worker may invoke a bridge executor without the runtime's permission
  * hook. Check live server authority on every parent effect, not only at
  * tool admission. Voice retains the same narrower named capabilities.
@@ -503,11 +517,20 @@ export function applyIndexReads(
 export function applyLiveAuthority(
   ctx: Pick<
     BridgeContext,
-    "work" | "afterHolds" | "assertAuthority" | "principalIsAuthorized" | "signal" | "pauseHold"
+    | "host"
+    | "turn"
+    | "turnId"
+    | "work"
+    | "afterHolds"
+    | "assertAuthority"
+    | "principalIsAuthorized"
+    | "signal"
+    | "pauseHold"
   >,
   bridge: BackendBridge,
 ): void {
   const { work, afterHolds, assertAuthority, principalIsAuthorized, signal, pauseHold } = ctx;
+  const drained = () => ctx.host.coordinator.drainedReason(ctx.turn, ctx.turnId) !== undefined;
   for (const name of [
     "requestPermission",
     "askUser",
@@ -547,6 +570,8 @@ export function applyLiveAuthority(
         // Other effects wait out a sibling's pending evidence write as a hold (#4578).
         return await afterHolds(
           () => {
+            if (REFUSES_ONCE_DRAINED.has(name) && drained())
+              return (original as (...input: unknown[]) => unknown)(...args);
             if (isNetworkTaintCard) {
               // Network taint cards allow sibling `recordingPending` writes and check
               // non-pending recording health + authority inside `createPermissions` (#4966).
