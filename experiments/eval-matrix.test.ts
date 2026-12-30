@@ -37,7 +37,7 @@ const plan: Plan = {
       ? "https://api.cloudflare.com/client/v4/accounts/ithaca/ai/run/" + model
       : JEV_ENDPOINT,
     credentialEnv: index ? "CLOUDFLARE_API_TOKEN" : "TYPESAFE_API_KEY",
-    price: { inputPerMillion: 1, outputPerMillion: 2 },
+    price: { inputPerMillion: 1, outputPerMillion: 0 },
   })),
 };
 const jobs: string[] = [];
@@ -95,7 +95,7 @@ test("both clients and both question types per target and repetition with runtim
       outputTokens: 20,
       physicalRequests: 4,
       retries: 0,
-      costPer1000: 0.02,
+      costPer1000: 0.01,
     });
     expect(r.p95Ms!).toBeGreaterThanOrEqual(r.p50Ms!);
   }
@@ -155,6 +155,7 @@ test("credential gaps stay unavailable while other targets run, no keys make no 
 test("retries, partial invalid, timeout and active overage never become successes", async () => {
   const { env } = setup();
   const cell = expand({ ...plan, timeoutMs: 100 })[0];
+  cell.target.price!.inputPerMillion = 0;
   for (const [code, outcome] of [
     [429, "rate_limited"],
     [402, "usage limit or active overage"],
@@ -335,7 +336,7 @@ test("a budget stop preserves measured attempts without scoring an incomplete ca
           ];
         }),
       );
-      return Response.json({ answers, model });
+      return Response.json({ answers, model, usage: { input_tokens: 10 } });
     },
   };
   const { report } = await matrix(input, dir, "stub", scenarioDispatch(input, provider));
@@ -620,7 +621,7 @@ test("a known overrun debits the ledger even on retryable status and blocks furt
     const r = await probe(cell, new AbortController().signal, env, async (url, init) => {
       const row = await (await fake(url, init)).json();
       return Response.json(
-        { ...row, usage: { input_tokens: 100, output_tokens: 7_000_000 } },
+        { ...row, usage: { input_tokens: 14_000_100, output_tokens: 7_000_000 } },
         { status, headers: { "retry-after": "0" } },
       );
     });
@@ -628,7 +629,7 @@ test("a known overrun debits the ledger even on retryable status and blocks furt
     expect(r.reason).toContain("reservation");
     expect(r.samples[0]).toMatchObject({
       physicalRequests: 1,
-      inputTokens: 100,
+      inputTokens: 14_000_100,
       outputTokens: 7_000_000,
     });
     expect(() => reserve(ledger, 839, "review", 0.001)).toThrow("limit");
@@ -738,6 +739,7 @@ test("retry receipts preserve known usage without inventing unknown totals", asy
   const { env } = setup();
   for (const first of [undefined, 6]) {
     const cell = expand(plan)[0];
+    if (!first) cell.target.price!.inputPerMillion = 0;
     let n = 0;
     const r = await probe(cell, new AbortController().signal, env, async (url, init) =>
       ++n === 1
@@ -1051,5 +1053,38 @@ test("every current-arm adapter preserves the frozen grid, pending work and scen
     expect(run.outcomes.pending).toBe([850, 1416].includes(issue) ? 2 * cases.length : 0);
     expect(run.metrics.some((m) => m.denominator === 2 * held)).toBe(true);
     expect(run.metrics.some((m) => m.id === "agreement" || m.id === "unanimous")).toBe(false);
+  }
+});
+
+test("priced output without an enforceable bound cannot spend the last microdollar", async () => {
+  const { env, ledger } = setup();
+  appendFileSync(ledger, '{"issue":839,"model":"review","usd":13.999999}\n');
+  const before = readFileSync(ledger, "utf8");
+  for (const cell of expand(plan)) {
+    cell.target.maxAttemptUsd = 1e-6;
+    cell.target.price = { inputPerMillion: 0, outputPerMillion: 2 };
+    let sent = 0;
+    const r = await probe(cell, new AbortController().signal, env, (url, init) => {
+      sent++;
+      return fake(url, init);
+    });
+    expect(sent).toBe(0);
+    expect(r.reason).toContain("output bound");
+    expect(readFileSync(ledger, "utf8")).toBe(before);
+  }
+});
+test("unknown billed attempts stop before the next request or retry and retain the reservation", async () => {
+  for (const status of [200, 429, 529]) {
+    const { env, ledger } = setup();
+    let sent = 0;
+    const r = await probe(expand(plan)[0], new AbortController().signal, env, async (url, init) => {
+      sent++;
+      const body = await (await fake(url, init)).json();
+      return Response.json({ ...body, usage: {} }, { status, headers: { "retry-after": "0" } });
+    });
+    expect(sent).toBe(1);
+    expect(r.reason).toBe("Billed input usage unknown");
+    expect(r.samples[0].inputTokens).toBeNull();
+    expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(2);
   }
 });

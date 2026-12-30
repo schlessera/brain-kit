@@ -254,9 +254,12 @@ initialize a fresh allowance for a rerun or substitute zero for unknown
 charges. Missing, incomplete or unverified history precludes a live run.
 The runner enforces $10 for each extraction study (#3434 and #4090),
 $15 for other issues and $150 across the pool. Live HTTP dispatch requires
-runtime pricing. The reservation must cover one input token per UTF-8 byte
-and any output charge. #4090 also retains its state-plus-2,000 bound and
-stops on missing billed input. A known excess debits the ledger and stops
+runtime pricing. Neither HTTP client supports a provider-enforced output
+limit, so targets with a positive output price cannot dispatch. Use zero
+only for verified unbilled output. The reservation must cover one input
+token per UTF-8 byte. Missing billable usage stops even a retry. #4090
+also retains its state-plus-2,000 bound and always requires input usage.
+A known excess debits the ledger and stops
 the run. No incomplete attempt gets a refund. Keep one live run at a time
 and reconcile unknowns against the account before restarting.
 

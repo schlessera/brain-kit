@@ -113,6 +113,10 @@ export async function measure(
       !env.EVAL_AUTHORIZED_MODELS?.split(",").includes(target.model))
   )
     return incomplete("Missing authorization or reservation bound", "unavailable");
+  // Neither client can constrain output tokens on the provider. An estimate
+  // or a local timeout cannot guarantee that a priced response fits.
+  if (!dry && target.price!.outputPerMillion > 0)
+    return incomplete("No enforceable output bound", "unavailable");
   const samples: Sample[] = [];
   for (const { client, caseId, body } of requests) {
     const asked = Object.values(body.questions);
@@ -161,11 +165,14 @@ export async function measure(
         typeof json?.model === "string" && json.model.trim() ? json.model : null;
       attempt.inputTokens = tokens(json?.usage?.input_tokens);
       attempt.outputTokens = tokens(json?.usage?.output_tokens);
+      if (response.ok && !dry && attempt.answeredModel && attempt.answeredModel !== target.model)
+        reason = "wrong_model";
       if (settle && price) {
-        const known =
-          ((attempt.inputTokens ?? 0) * price.inputPerMillion +
-            (attempt.outputTokens ?? 0) * price.outputPerMillion) /
-          1e6;
+        if (attempt.inputTokens === null && (issue === 4090 || price.inputPerMillion > 0)) {
+          reason ??= "Billed input usage unknown";
+          throw Error(reason);
+        }
+        const known = ((attempt.inputTokens ?? 0) * price.inputPerMillion) / 1e6;
         try {
           settle(known);
         } catch {
@@ -173,8 +180,6 @@ export async function measure(
           throw Error(reason);
         }
       }
-      if (response.ok && !dry && attempt.answeredModel && attempt.answeredModel !== target.model)
-        reason = "wrong_model";
       if (!dry && issue === 4090 && (!response.ok || attempt.inputTokens === null)) {
         reason ??= "Billed input usage unknown";
         throw Error(reason);
