@@ -23,6 +23,11 @@ export const WORKER_STATE_PAGE = 4096;
 export const DEFAULT_WORKER_STATE_BYTES = 64 * 1024 * 1024;
 /** The host's own default for its concurrent-session cap. */
 export const DEFAULT_WORKER_STATE_SESSIONS = 3;
+/**
+ * The host setting that sizes a worker's runtime state, for a refusal that names it.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export const WORKER_STATE_BYTES_ENV = "BRAIN_UI_WORKER_STATE_BYTES";
 export const WORKER_STATE_BUDGET_ENV = "BRAIN_UI_WORKER_STATE_BUDGET_BYTES";
 /** 256 MiB, the maintainer's default for each worker's turn temp (#1703). */
@@ -37,6 +42,11 @@ export class WorkerStateConfigError extends Error {
   }
 }
 
+/**
+ * A byte count as the host words it to an operator or an agent, such as `64 MiB`.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export const mib = (bytes: number): string => {
   const value = bytes / (1024 * 1024);
   return `${Number.isInteger(value) ? value : value.toFixed(1)} MiB`;
@@ -129,7 +139,11 @@ function resolveLimits(
   return { allowanceBytes, budgetBytes };
 }
 
-/** Resolves and validates the runtime-state allowance and its budget (#1625). */
+/**
+ * Resolves and validates the runtime-state allowance and its budget (#1625).
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function resolveWorkerStateLimits(input: LimitsInput): WorkerStateLimits {
   return resolveLimits(input, {
     bytes: DEFAULT_WORKER_STATE_BYTES,

@@ -23,7 +23,7 @@ import {
   type GateHold,
 } from "../src/brain/writer-gate.js";
 
-import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/internal";
+import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/server";
 import { until } from "../../../tests/helpers/until";
 
 function fixture() {

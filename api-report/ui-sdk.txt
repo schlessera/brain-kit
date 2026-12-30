@@ -1900,8 +1900,6 @@ export "./internal" (./src/internal.ts)
   HOST_GIT_CREDENTIAL_ENV
   HOST_ONLY_ENV_PREFIXES
   HOST_ONLY_SECRET_ENV
-  type HostCredentialDomain
-  HostCredentialExclusionError
   type InferenceTimingMark
   type InferenceUsage
   LINK_MAX_CHARS
@@ -1933,7 +1931,6 @@ export "./internal" (./src/internal.ts)
   type VisibleOutwardAction
   WEB_TOOL_UNAVAILABLE_FEATURES
   WORKER_AREAS
-  WORKER_PROVIDER_CREDENTIAL_ENV
   type WebToolUnavailableFeature
   type WorkerArea
   type WorkerAreaName
@@ -1957,14 +1954,11 @@ export "./internal" (./src/internal.ts)
   type WorkerStartupStorage
   type WorkerStartupView
   type WorkerStateLimits
-  acquireHostCredentialExclusion
   activityBackendMcpInitSchema
   addNetworkTurnTally
   applyClassification
   archivesDocument
   at
-  canonicalModelId
-  classifyOutwardCall
   conversationOrientation
   countNetworkTurnEntry
   decodeCharacterReferences
@@ -1979,7 +1973,6 @@ export "./internal" (./src/internal.ts)
   isEnvName
   isHostOnlyEnv
   isHostRefusalMessage
-  isMcpTimingServerName
   linkTarget
   linkedTurnTempPaths
   loadedSdkIdentity
@@ -1989,7 +1982,6 @@ export "./internal" (./src/internal.ts)
   observeClassification
   observeDiagnostic
   openDirectory
-  outwardAdmissionRefusal
   outwardTarget
   planClassification
   protectedPaths
@@ -2010,7 +2002,6 @@ export "./internal" (./src/internal.ts)
   sameSafetyAdmission
   turnFailureSchema
   turnTempPath
-  turnTempSpace
   turnTempUsage
   within
   wrapUntrustedData
@@ -2065,7 +2056,6 @@ export "./internal/client" (./src/internal-client.ts)
   askUserFormSpec
   bindStoredShare
   boundStoredShares
-  canonicalModelId
   clearBoundStoredShares
   countNetworkTurnEntry
   createToolRendererRegistry
@@ -3814,6 +3804,8 @@ export "./server" (./src/server/index.ts)
   type HistoricalResultRef
   type HistoryGapReason
   type HostContextMiss
+  type HostCredentialDomain
+  HostCredentialExclusionError
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -3940,6 +3932,8 @@ export "./server" (./src/server/index.ts)
   type NetworkTurnTally
   OUTPUT_SPEEDS
   type OutputSpeed
+  type OutwardActionKind
+  type OutwardClassification
   PHOTO_SETS_CAPABILITY
   PHOTO_SET_INLINE_PHOTOS
   PHOTO_SET_MAX_BYTES
@@ -4331,6 +4325,7 @@ export "./server" (./src/server/index.ts)
   type TurnTempInput
   type TurnTempPromotionRefusal
   type TurnTempPurgeRecord
+  type TurnTempSpace
   type TurnUsage
   type UnavailableProfile
   type UnavailableProfileInfo
@@ -4343,6 +4338,7 @@ export "./server" (./src/server/index.ts)
   type VersionProbeResult
   type VersionRequirement
   type VersionRequirementCheck
+  type VisibleOutwardAction
   type VoiceCapabilitiesResponse
   type VoiceKeytermsResponse
   type VoiceLiveSettings
@@ -4361,6 +4357,7 @@ export "./server" (./src/server/index.ts)
   WEB_TOOL_NAMES
   WEB_TOOL_NAME_LIST
   WEB_TOOL_PROVIDERS
+  WORKER_PROVIDER_CREDENTIAL_ENV
   type WebModelAccess
   type WebModelEgress
   type WebModelGrant
@@ -4381,6 +4378,7 @@ export "./server" (./src/server/index.ts)
   type WorkerLimitsStatus
   type WrappedKillOptions
   type WriteLock
+  acquireHostCredentialExclusion
   admitToolDispatch
   apifyOperationOf
   approximateTokens
@@ -4405,7 +4403,9 @@ export "./server" (./src/server/index.ts)
   bridgeToolOutsideCapabilities
   bridgeToolPrefixProblem
   buildSystemPromptAppend
+  canonicalModelId
   checkEditedApproval
+  classifyOutwardCall
   compactHistoryRow
   compileConfirmPatterns
   composeHandoffText
@@ -4467,6 +4467,7 @@ export "./server" (./src/server/index.ts)
   isGmailLabelId
   isGmailReadToolName
   isGoogleToolName
+  isMcpTimingServerName
   isMixedCalendarFreeBusy
   isOutputSpeed
   isPricingRoute
@@ -4479,6 +4480,7 @@ export "./server" (./src/server/index.ts)
   longChatIdle
   longChatNotice
   longChatStep
+  outwardAdmissionRefusal
   parseAskAnswerMessage
   parseGithubRepository
   parseGoogleAllowListEntry
@@ -4516,6 +4518,7 @@ export "./server" (./src/server/index.ts)
   toolAdmissionSafety
   toolBriefLines
   toolInputJsonSchema
+  turnTempSpace
   usageTokenCount
   validateExecWrapper
   validateVersionMinimum
@@ -17274,6 +17277,14 @@ signatures (every public export and the types it is made of)
     export type HistoryGapReason = "older_omitted" | "pre_upgrade" | "write_gap" | "source_unavailable" | "ambiguous_order";
   HostContextMiss (packages/ui-sdk/src/protocol.ts)
     export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed" | "transcript_refused";
+  HostCredentialDomain (packages/ui-sdk/src/server/credential-exclusion.ts)
+    export interface HostCredentialDomain {
+        directory: string;
+    }
+  HostCredentialExclusionError (packages/ui-sdk/src/server/credential-exclusion.ts)
+    export class HostCredentialExclusionError extends Error {
+        constructor(readonly reason: "busy" | "unavailable" | "cancelled");
+    }
   HostStopCause (packages/ui-sdk/src/protocol.ts)
     export type HostStopCause = (typeof HOST_STOP_CAUSES)[number];
   HygieneAction (packages/ui-sdk/src/protocol.ts)
@@ -22946,6 +22957,12 @@ signatures (every public export and the types it is made of)
     export type TurnTempPurgeRecord = Extract<BackendActivityEvent, {
         kind: "turn_temp_purge";
     }>;
+  TurnTempSpace (packages/ui-sdk/src/server/turn-temp-access.ts)
+    export interface TurnTempSpace {
+        usedBytes: number;
+        limitBytes: number;
+        freeBytes: number;
+    }
   TurnUsage (packages/ui-sdk/src/protocol.ts)
     export interface TurnUsage extends ModelUsage {
         perModel?: Record<string, ModelUsage>;
@@ -23170,6 +23187,8 @@ signatures (every public export and the types it is made of)
     const WEB_TOOL_NAME_LIST: readonly WebToolName[];
   WEB_TOOL_PROVIDERS (packages/ui-sdk/src/tool-contracts/web.ts)
     const WEB_TOOL_PROVIDERS: readonly ["exa", "duckduckgo", "brave", "jina", "perplexity", "tavily", "openai", "gemini", "firecrawl", "kagi"];
+  WORKER_PROVIDER_CREDENTIAL_ENV (packages/ui-sdk/src/server/subprocess-env.ts)
+    const WORKER_PROVIDER_CREDENTIAL_ENV: readonly string[];
   WebModelAccess (packages/ui-sdk/src/tool-contracts/web.ts)
     export interface WebModelAccess {
         provider: string;
@@ -23313,6 +23332,14 @@ signatures (every public export and the types it is made of)
         acquire(): Promise<() => void>;
         withLock<T>(fn: () => Promise<T> | T): Promise<T>;
     }
+  acquireHostCredentialExclusion (packages/ui-sdk/src/server/credential-exclusion.ts)
+    export function acquireHostCredentialExclusion(options?: {
+        domain?: HostCredentialDomain;
+        signal?: AbortSignal;
+        timeoutMs?: number;
+    }): Promise<{
+        release(): void;
+    }>;
   activityRunSpansSchema (packages/ui-sdk/src/schemas.ts)
     const activityRunSpansSchema: z.ZodType<ActivityRunSpans>;
   admitToolDispatch (packages/ui-sdk/src/server/backend.ts)
@@ -23463,8 +23490,12 @@ signatures (every public export and the types it is made of)
         googleTools?: GoogleToolsBrief;
         secretTool?: string;
     }): string;
+  canonicalModelId (packages/ui-sdk/src/protocol-helpers.ts)
+    export function canonicalModelId(id: string): string;
   checkEditedApproval (packages/ui-sdk/src/server/permission-gate.ts)
     export function checkEditedApproval(options: EditedApprovalCheckInput): string | null;
+  classifyOutwardCall (packages/ui-sdk/src/server/outward-actions.ts)
+    export function classifyOutwardCall(toolName: string, shellToolName: string, input: unknown): OutwardClassification;
   classifySessionRecoveryResponse (packages/ui-sdk/src/schemas-definitions.ts)
     export function classifySessionRecoveryResponse(status: number, body: unknown): SessionRecoveryResult;
   clientActivitySubscribeSchema (packages/ui-sdk/src/schemas.ts)
@@ -23919,6 +23950,8 @@ signatures (every public export and the types it is made of)
     const isGmailReadToolName: (name: string) => name is GmailReadToolName;
   isGoogleToolName (packages/ui-sdk/src/tool-contracts/google.ts)
     const isGoogleToolName: (value: unknown) => value is GoogleToolName;
+  isMcpTimingServerName (packages/ui-sdk/src/protocol-helpers.ts)
+    export function isMcpTimingServerName(name: unknown, source?: unknown): name is string;
   isMixedCalendarFreeBusy (packages/common/src/google/calendar.ts)
     export function isMixedCalendarFreeBusy(input: unknown): boolean;
   isOutputSpeed (packages/ui-sdk/src/protocol.ts)
@@ -23976,6 +24009,8 @@ signatures (every public export and the types it is made of)
     const networkRuleReviewSchema: z.ZodType<NetworkRuleReview>;
   networkTurnTallySchema (packages/ui-sdk/src/schemas.ts)
     const networkTurnTallySchema: z.ZodType<NetworkTurnTally>;
+  outwardAdmissionRefusal (packages/ui-sdk/src/server/admission-safety.ts)
+    export function outwardAdmissionRefusal(safety: AdmissionSafety | undefined, before?: AdmissionSafetySnapshot): string | null;
   parseAskAnswerMessage (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
     export function parseAskAnswerMessage(text: string): {
         requestId: string;
@@ -27088,6 +27123,8 @@ signatures (every public export and the types it is made of)
     const turnJournalSummarySchema: z.ZodType<TurnJournalSummary>;
   turnScopeSummarySchema (packages/ui-sdk/src/schemas.ts)
     const turnScopeSummarySchema: z.ZodType<TurnScopeSummary>;
+  turnTempSpace (packages/ui-sdk/src/server/turn-temp-access.ts)
+    export function turnTempSpace(root: string, allowanceBytes: number): TurnTempSpace;
   usageTokenCount (packages/ui-sdk/src/server/turn-rules.ts)
     export function usageTokenCount(value: unknown): number | null;
   v1ResolutionEffectSchema (packages/ui-sdk/src/schemas.ts)

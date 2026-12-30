@@ -4,6 +4,9 @@ import {
   resolveTurnTempLimits,
   NativeFileVersions,
   requireWorkerHostAsync,
+  consumeWorkerHostQualification,
+  invalidateWorkerHostQualification,
+  type WorkerHostQualificationHandoff,
 } from "@schlessera/brain-host-runtime";
 import { retainNativeRouteInputs } from "./native-route-inputs.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
@@ -16,11 +19,6 @@ import {
   BackendBusyError,
   BackendRequestError,
 } from "@schlessera/brain-ui-sdk/server";
-import {
-  consumeWorkerHostQualification,
-  invalidateWorkerHostQualification,
-  type WorkerHostQualificationHandoff,
-} from "@schlessera/brain-host-runtime/internal";
 
 import type { ClaudeBackendOptions, BackendLogFn } from "./options.js";
 import { getProfile, type InferenceProfile } from "./profiles.js";

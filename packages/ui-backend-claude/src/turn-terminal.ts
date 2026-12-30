@@ -6,7 +6,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { ServerMessage, StartTurnRequest, TurnFailure } from "@schlessera/brain-ui-sdk/server";
 import { FastOutputUnavailableError } from "@schlessera/brain-ui-sdk/server";
-import { privateStateRefusalOf, WorkerHostError } from "@schlessera/brain-host-runtime/internal";
+import { privateStateRefusalOf, WorkerHostError } from "@schlessera/brain-host-runtime";
 
 import { SessionTooLargeError } from "./worker-state.js";
 import { workerStateClass } from "./worker-spawn.js";

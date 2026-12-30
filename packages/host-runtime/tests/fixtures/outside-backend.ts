@@ -11,6 +11,7 @@ import type {
   InferenceRelayEvent,
   InferenceRelayOptions,
   LaunchedWorker,
+  NativeCheckpoint,
   PreparedWorkerOutput,
   PrepareWorkerSandboxOptions,
   WorkerLaunch,
@@ -60,6 +61,46 @@ export const inventory = {
   workerSandboxNote: runtime.workerSandboxNote,
   workerSandboxWarnings: runtime.workerSandboxWarnings,
 };
+
+/** The runtime values #6814 moved off `/internal`, at their owning entries. */
+export const migrated = {
+  WORKER_AREA_ROOT: runtime.WORKER_AREA_ROOT,
+  WORKER_EMPTY_HOME: runtime.WORKER_EMPTY_HOME,
+  WORKER_STATE: runtime.WORKER_STATE,
+  WORKER_STATE_BYTES_ENV: runtime.WORKER_STATE_BYTES_ENV,
+  WORKER_TMP_MOUNT_ROOTS: runtime.WORKER_TMP_MOUNT_ROOTS,
+  WorkerHostError: runtime.WorkerHostError,
+  WorkerResourceLimitError: runtime.WorkerResourceLimitError,
+  consumeWorkerHostQualification: runtime.consumeWorkerHostQualification,
+  createWorkerFileObserver: runtime.createWorkerFileObserver,
+  egressBootstrapEntry: runtime.egressBootstrapEntry,
+  invalidateWorkerHostOnLaunchFailure: runtime.invalidateWorkerHostOnLaunchFailure,
+  invalidateWorkerHostQualification: runtime.invalidateWorkerHostQualification,
+  limitFailureMessage: runtime.limitFailureMessage,
+  mib: runtime.mib,
+  nativeStartupCheckpoint: runtime.nativeStartupCheckpoint,
+  prepareRecoveredWorkerFiles: runtime.prepareRecoveredWorkerFiles,
+  privateStateRefusalOf: runtime.privateStateRefusalOf,
+  recordWorkerHostLaunchProbeFailure: runtime.recordWorkerHostLaunchProbeFailure,
+  recoveredWorkerFile: runtime.recoveredWorkerFile,
+  recoveredWorkerFiles: runtime.recoveredWorkerFiles,
+  resolveWorkerStateLimits: runtime.resolveWorkerStateLimits,
+  restrictedReadPaths: runtime.restrictedReadPaths,
+  rewriteWorkerRtk: runtime.rewriteWorkerRtk,
+  HostCredentialExclusionError: sdk.HostCredentialExclusionError,
+  WORKER_PROVIDER_CREDENTIAL_ENV: sdk.WORKER_PROVIDER_CREDENTIAL_ENV,
+  acquireHostCredentialExclusion: sdk.acquireHostCredentialExclusion,
+  canonicalModelId: sdk.canonicalModelId,
+  classifyOutwardCall: sdk.classifyOutwardCall,
+  isMcpTimingServerName: sdk.isMcpTimingServerName,
+  outwardAdmissionRefusal: sdk.outwardAdmissionRefusal,
+  turnTempSpace: sdk.turnTempSpace,
+};
+
+/** Reads the snapshot a live view was mounted from, without the host's manager. */
+export function snapshotOf(view: WorkerStartupView): NativeCheckpoint {
+  return runtime.nativeStartupCheckpoint(view);
+}
 
 /** One turn in the host's worker, as a third backend would write it. */
 export async function runTurn(options: {

@@ -10,7 +10,7 @@ import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import {
   brainReadDefinitions,
   BRAIN_READ_DEFINITION_VERSION,
-} from "@schlessera/brain/internal/read-definitions";
+} from "@schlessera/brain/read-definitions";
 import {
   launchAgentWorkerAsync,
   retainWorkerStartupView,
@@ -24,8 +24,8 @@ import {
   type WorkerStartupView,
   type WorkerLimitsPlan,
   type WorkerStateLimits,
+  privateStateRefusalOf,
 } from "@schlessera/brain-host-runtime";
-import { privateStateRefusalOf } from "@schlessera/brain-host-runtime/internal";
 import {
   safeStartupTiming,
   type ExecWrapperConfig,

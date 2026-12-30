@@ -21,8 +21,8 @@ import type {
   ServerMessage,
   StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
+import { WorkerHostError } from "@schlessera/brain-host-runtime";
 import {
-  WorkerHostError,
   WorkerPrivateStateError,
   type WorkerLimitReport,
 } from "@schlessera/brain-host-runtime/internal";

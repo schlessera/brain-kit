@@ -14,7 +14,7 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import type { DeploymentCapability, sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
 import type { LaunchedWorker, NativeFileVersions } from "@schlessera/brain-host-runtime";
-import type { WorkerResourceLimitError } from "@schlessera/brain-host-runtime/internal";
+import type { WorkerResourceLimitError } from "@schlessera/brain-host-runtime";
 
 import type { CreatePiBackendOptions, SessionEnv } from "./backend-options.js";
 import type { TurnContext } from "./turn-context.js";

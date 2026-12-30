@@ -289,6 +289,7 @@ export {
 export { sessionReplay, sessionReplayLocation } from "./session-replay.js";
 export { projectConversationGuidance } from "./interaction-guidance.js";
 export {
+  outwardAdmissionRefusal,
   readAdmissionSafety,
   reportSafetyRefusal,
   SAFETY_ADMISSION_REFUSALS,
@@ -300,4 +301,22 @@ export {
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
 } from "./admission-safety.js";
-export { AGENT_INFERENCE_CREDENTIAL_ENV } from "./subprocess-env.js";
+export {
+  AGENT_INFERENCE_CREDENTIAL_ENV,
+  WORKER_PROVIDER_CREDENTIAL_ENV,
+} from "./subprocess-env.js";
+
+// What the SDK or the host shares with one backend (#6814). @experimental.
+export { canonicalModelId, isMcpTimingServerName } from "../protocol-helpers.js";
+export {
+  acquireHostCredentialExclusion,
+  HostCredentialExclusionError,
+  type HostCredentialDomain,
+} from "./credential-exclusion.js";
+export { turnTempSpace, type TurnTempSpace } from "./turn-temp-access.js";
+export {
+  classifyOutwardCall,
+  type OutwardActionKind,
+  type OutwardClassification,
+  type VisibleOutwardAction,
+} from "./outward-actions.js";

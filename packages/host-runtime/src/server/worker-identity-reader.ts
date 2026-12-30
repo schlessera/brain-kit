@@ -148,6 +148,8 @@ function decodeChunk(data: unknown): Buffer {
  * reader, before the part is checked, so a caller can charge a read that fails
  * after taking some of the file (#6114). A copy already held is handed back
  * without a read, and without a call.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export function recoveredWorkerFile(
   path: string,
@@ -207,7 +209,11 @@ export function recoveredWorkerFile(
   }
 }
 
-/** Enumerates only regular, unaliased entries below one retained mount. */
+/**
+ * Enumerates only regular, unaliased entries below one retained mount.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function recoveredWorkerFiles(path: string): string[] | undefined {
   const held = authorized(path);
   if (!held) return undefined;
@@ -248,7 +254,11 @@ export function recoveredWorkerFiles(path: string): string[] | undefined {
   return found;
 }
 
-/** Cancellable copy-out preparation; each bounded packet yields to the server event loop. */
+/**
+ * Cancellable copy-out preparation; each bounded packet yields to the server event loop.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export async function prepareRecoveredWorkerFiles(
   path: string,
   signal?: AbortSignal,

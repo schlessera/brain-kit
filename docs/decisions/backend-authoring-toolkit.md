@@ -1,5 +1,8 @@
 # The supported backend-authoring toolkit
 
+> **2026-12-30:** the names one extension shares with a home package or the
+> host are public too ([the ruling](extension-public-imports.md)).
+
 > **2026-12-29:** `bashCommand` is public and `loadedSdkIdentity` stays private
 > ([the ruling](bash-command-toolkit.md)).
 

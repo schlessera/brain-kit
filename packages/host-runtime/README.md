@@ -44,6 +44,10 @@ for the host's command rules, `workerExecHelpers`, `workerProviderCredentials`,
 here too (#2489): sandbox, launch, limits, output staging, turn temp, the
 inference relay, the outward-action gate and native-history removal
 ([the shared backend toolkit](../../docs/extending/agent-backends.md#the-shared-backend-toolkit)).
+So are the host errors, state limits, qualification handoff, file observer and
+recovered-file readers one backend shares with the host (#6814).
+`nativeStartupCheckpoint` gives a backend a copy of the snapshot identity behind
+a live startup view, never the native store's manager.
 
 ## The native storage service
 

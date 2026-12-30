@@ -39,15 +39,13 @@ import {
   processStateLedger,
   type Reservation,
   type StateLedger,
-} from "@schlessera/brain-host-runtime";
-import {
   recoveredWorkerFile,
   recoveredWorkerFiles,
   mib,
   resolveWorkerStateLimits,
   WORKER_STATE_BYTES_ENV,
   WorkerHostError,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 /** tmpfs allocates whole pages, so every byte count is rounded up to one. */

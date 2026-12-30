@@ -57,6 +57,15 @@ const sharedToolkitExports = [
   // The host and one backend use these (#2772).
   "execWrapperSpawnOptions",
   "VERSION_PROBE_TIMEOUT_MS",
+  // Shared helpers the backends used to read from /internal (#6814).
+  "HostCredentialExclusionError",
+  "WORKER_PROVIDER_CREDENTIAL_ENV",
+  "acquireHostCredentialExclusion",
+  "canonicalModelId",
+  "classifyOutwardCall",
+  "isMcpTimingServerName",
+  "outwardAdmissionRefusal",
+  "turnTempSpace",
 ] as const;
 test("ordinary entry points expose the toolkit and exclude single-consumer helpers", () => {
   for (const name of permissionExports) expect(typeof sdk[name], name).toBe("function");
@@ -75,7 +84,6 @@ test("ordinary entry points expose the toolkit and exclude single-consumer helpe
     "archivesDocument",
     "SUBPROCESS_ENV",
     "GIT_LOCK_KEY",
-    "canonicalModelId",
     "loadedSdkIdentity",
     "claudeMaskFilename",
     "piMaskFilename",
@@ -83,7 +91,13 @@ test("ordinary entry points expose the toolkit and exclude single-consumer helpe
   ]) {
     expect(Object.hasOwn(sdk, name), `SDK exposes internal ${name}`).toBe(false);
   }
-  for (const name of ["claudeMaskFilename", "piMaskFilename"])
+  // The startup input holds the native store's manager client, and only Claude merges limit reports (#6814).
+  for (const name of [
+    "claudeMaskFilename",
+    "piMaskFilename",
+    "nativeWorkerStartupInput",
+    "mergeLimitReports",
+  ])
     expect(Object.hasOwn(hostRuntime, name), `host runtime exposes ${name}`).toBe(false);
   expect(typeof claude.claudeMaskFilename).toBe("function");
   expect(typeof claude.claudeReportedMaskPath).toBe("function");

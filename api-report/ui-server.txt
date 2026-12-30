@@ -2116,17 +2116,6 @@ signatures (every public export and the types it is made of)
     }
   ModelDiscoverySource (packages/ui-server/src/agent/backend.ts)
     export type ModelDiscoverySource = BackendModelSource;
-  NativeCheckpoint (packages/host-runtime/src/server/native-brain-manager-protocol.ts)
-    export interface NativeCheckpoint {
-        id: string;
-        sourceUuid: string;
-        path: string;
-        fsid: string;
-        rootId: string;
-        uuid: string;
-        transaction: string;
-        readOnly: true;
-    }
   NativeCheckpointFile (packages/host-runtime/src/server/native-brain-manager-client.ts)
     export interface NativeCheckpointFile {
         workerUid: number;

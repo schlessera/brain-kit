@@ -24,24 +24,22 @@ import {
   processCleanupReconciler,
   processStateLedger,
   type CleanupReconciler,
-} from "@schlessera/brain-host-runtime";
-import { rewriteWorkerRtk } from "@schlessera/brain-host-runtime/internal";
-import { EventEmitter } from "node:events";
-import { deferredWorkerSpawn } from "./deferred-worker-spawn.js";
-import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
-import {
+  rewriteWorkerRtk,
   invalidateWorkerHostOnLaunchFailure,
   invalidateWorkerHostQualification,
   prepareRecoveredWorkerFiles,
-  mergeLimitReports,
   mib,
   recordWorkerHostLaunchProbeFailure,
   resolveWorkerStateLimits,
   WORKER_STATE,
   type WorkerHostQualificationHandoff,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
+import { mergeLimitReports } from "./limit-reports.js";
+import { EventEmitter } from "node:events";
+import { deferredWorkerSpawn } from "./deferred-worker-spawn.js";
+import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
   type StateRoomObservation,

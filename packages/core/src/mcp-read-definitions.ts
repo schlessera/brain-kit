@@ -19,6 +19,11 @@ const isoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "must be a date written YYYY-MM-DD")
   .refine(isIsoDate, "is not a calendar date");
+/**
+ * Changes when a definition changes incompatibly; a caller compares it with the brain's own.
+ *
+ * @experimental May change before 1.0 (#6814).
+ */
 export const BRAIN_READ_DEFINITION_VERSION = 1;
 const searchResultSchema = z.object({
   path: z.string(),
@@ -83,7 +88,12 @@ const graphNodeSchema = z.object({
   updated: z.string().nullable(),
 });
 
-export function brainReadDefinitions(typeList = "configured document types") {
+/**
+ * The brain's MCP read tools: name, description, input and result schema of each.
+ *
+ * @experimental May change before 1.0 (#6814).
+ */
+export function brainReadDefinitions(typeList: string = "configured document types") {
   return {
     brain_search: {
       _meta: { "anthropic/alwaysLoad": true },

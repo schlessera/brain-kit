@@ -8,7 +8,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
-import { inventory } from "./fixtures/outside-backend";
+import { inventory, migrated } from "./fixtures/outside-backend";
 
 const ROOT = join(import.meta.dir, "../../..");
 const FIXTURE = join(import.meta.dir, "fixtures/outside-backend.ts");
@@ -21,7 +21,9 @@ test("an outside author gets every shared worker helper from an ordinary entry",
     "@schlessera/brain-host-runtime/worker",
     "@schlessera/brain-ui-sdk/server",
   ]);
-  const missing = Object.entries(inventory).filter(([, value]) => value === undefined);
+  const missing = Object.entries({ ...inventory, ...migrated }).filter(
+    ([, value]) => value === undefined,
+  );
   expect(missing, "INVENTORY_DEFINED").toEqual([]);
 });
 

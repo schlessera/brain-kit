@@ -8,7 +8,6 @@
  */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
-import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/internal";
 import {
   workerProviderCredentials,
   processCleanupReconciler,
@@ -44,6 +43,8 @@ import {
   type InferenceRelayForwarding,
   InferenceRefusalEvidence,
   inferenceRefusalText,
+  restrictedReadPaths,
+  WorkerResourceLimitError,
 } from "@schlessera/brain-host-runtime";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
@@ -59,12 +60,9 @@ import {
   BackendRequestError,
   type compileConfirmPatterns,
   type ExecWrapperConfig,
+  WORKER_PROVIDER_CREDENTIAL_ENV,
 } from "@schlessera/brain-ui-sdk/server";
 import { type sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
-import {
-  restrictedReadPaths,
-  WorkerResourceLimitError,
-} from "@schlessera/brain-host-runtime/internal";
 
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
 import {

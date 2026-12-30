@@ -11,6 +11,7 @@ import {
   createWorkerStartupView,
   hasNativeBrainBoundary,
   isNativeWorkerStartupRoot,
+  nativeStartupCheckpoint,
   prepareNativeWorkerStartupView,
   retainWorkerStartupView,
 } from "../src/server/worker-startup-view.js";
@@ -564,6 +565,43 @@ test("inactive module storage cannot block startup or bypass the in-brain depend
     } finally {
       await view.cleanup();
     }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a backend reads a copy of the live view's checkpoint, never the manager (#6814)", async () => {
+  const f = fixture();
+  try {
+    const stage = async () => {
+      throw new Error("no stage is prepared here");
+    };
+    const managed = Object.assign(f.manager, {
+      prepareStage: stage,
+      inspectStage: stage,
+      releaseStage: stage,
+    });
+    const view = await prepareNativeWorkerStartupView(f.brain, managed);
+    const checkpoint = nativeStartupCheckpoint(view);
+    expect(Object.keys(checkpoint).sort(), "CHECKPOINT_FIELDS_ONLY").toEqual([
+      "fsid",
+      "id",
+      "path",
+      "readOnly",
+      "rootId",
+      "sourceUuid",
+      "transaction",
+      "uuid",
+    ]);
+    (checkpoint as { path: string }).path = "/elsewhere";
+    expect(nativeStartupCheckpoint(view).path, "CHECKPOINT_IS_A_COPY").not.toBe("/elsewhere");
+    await view.cleanup();
+    expect(() => nativeStartupCheckpoint(view), "RELEASED_VIEW_HAS_NO_CHECKPOINT").toThrow(
+      "native startup checkpoint owner is closed",
+    );
+    expect(() => nativeStartupCheckpoint({ ...view }), "UNMANAGED_VIEW_REFUSED").toThrow(
+      "manager-acquired immutable startup view",
+    );
   } finally {
     f.cleanup();
   }

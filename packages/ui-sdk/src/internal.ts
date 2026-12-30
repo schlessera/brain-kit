@@ -23,7 +23,6 @@ export {
   HOST_ONLY_ENV_PREFIXES,
   isHostOnlyEnv,
   HOST_GIT_CREDENTIAL_ENV,
-  WORKER_PROVIDER_CREDENTIAL_ENV,
 } from "./server/subprocess-env.js";
 export { loadedSdkIdentity } from "./server/loaded-sdk.js";
 export { nativeMessageIdentity } from "./server/native-message-identity.js";
@@ -41,7 +40,6 @@ export type {
 export { GIT_LOCK_KEY } from "./server/lock-keys.js";
 export type { WebToolUnavailableFeature } from "./server/web-search.js";
 export { WEB_TOOL_UNAVAILABLE_FEATURES } from "./server/web-search.js";
-export { canonicalModelId, isMcpTimingServerName } from "./protocol-helpers.js";
 export {
   addNetworkTurnTally,
   countNetworkTurnEntry,
@@ -56,7 +54,6 @@ export { inferenceUsageObserver } from "./server/inference-usage.js";
 export { resolveInRepo } from "./server/bridge-tools/resolve-in-repo.js";
 export { wrapUntrustedData } from "./server/bridge-tools/activity.js";
 export {
-  classifyOutwardCall,
   outwardTarget,
   type OutwardActionKind,
   type OutwardClassification,
@@ -85,7 +82,6 @@ export {
   TURN_TEMP_ROOT,
   TURN_TEMP_WALK_LIMIT,
   turnTempPath,
-  turnTempSpace,
   turnTempUsage,
   within,
   type TurnTempEntry,
@@ -107,7 +103,6 @@ export {
   retainSettledAdmission,
   sameAuthority,
   sameSafetyAdmission,
-  outwardAdmissionRefusal,
   SAFETY_ADMISSION_REFUSALS,
   safetyAdmissionRefusalCause,
   STALE_SAFETY_ADMISSION,
@@ -117,12 +112,6 @@ export {
 export { ProtectedMaintenanceOutputError } from "./server/protected-output-error.js";
 
 export { RTK_WORKER_ENV } from "./server/rtk.js";
-
-export {
-  acquireHostCredentialExclusion,
-  HostCredentialExclusionError,
-  type HostCredentialDomain,
-} from "./server/credential-exclusion.js";
 
 export { SESSION_PROMPT_CONTEXT_MAX_BYTES } from "./server/session-prompt-context.js";
 

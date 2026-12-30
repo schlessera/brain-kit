@@ -5,8 +5,11 @@ import type {
   StartTurnRequest,
   TurnFailure,
 } from "@schlessera/brain-ui-sdk/server";
-import { createLimitTracker, type WorkerLimitReport } from "@schlessera/brain-host-runtime";
-import { limitFailureMessage } from "@schlessera/brain-host-runtime/internal";
+import {
+  createLimitTracker,
+  type WorkerLimitReport,
+  limitFailureMessage,
+} from "@schlessera/brain-host-runtime";
 
 import type { BackendLogFn } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";

@@ -11,6 +11,8 @@ import {
   observeOutwardPlan,
   OUTWARD_VOICE_REFUSAL,
   type OutwardPlan,
+  createWorkerFileObserver,
+  WORKER_AREA_ROOT,
 } from "@schlessera/brain-host-runtime";
 import { HOSTED_APPLICATION_TOOL_NAMES } from "./application-tool-names.js";
 import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
@@ -25,17 +27,13 @@ import {
   realpathSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import {
-  createWorkerFileObserver,
-  WORKER_AREA_ROOT,
-} from "@schlessera/brain-host-runtime/internal";
 import type { HookCallback, Options, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
-import { outwardAdmissionRefusal } from "@schlessera/brain-ui-sdk/internal";
 import {
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
   safetyAdmissionRefusal,
   toolAdmissionSafety,
+  outwardAdmissionRefusal,
 } from "@schlessera/brain-ui-sdk/server";
 import type { DeploymentCapability, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import {

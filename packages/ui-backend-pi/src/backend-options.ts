@@ -217,9 +217,9 @@ export interface SessionEnv {
   inferenceRelayOrigin?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["inferenceRelayOrigin"];
   workerSandbox?: import("@schlessera/brain-host-runtime").WorkerSandbox;
   /** Host-admitted provider masks for the restricted envelope; never serialized into a worker. */
-  workerProviderMasks?: import("@schlessera/brain-host-runtime/internal").WorkerProviderMasks;
+  workerProviderMasks?: import("@schlessera/brain-host-runtime").WorkerProviderMasks;
   /** Host-prepared turn data tree for the restricted envelope (#2848); never serialized into a worker. */
-  workerDataTree?: import("@schlessera/brain-host-runtime/internal").WorkerDataTree;
+  workerDataTree?: import("@schlessera/brain-host-runtime").WorkerDataTree;
   workerLock?: import("@schlessera/brain-ui-sdk/server").KeyedLock;
   autonomous?: AutonomousTurnOptions;
   client?: ClientEnvironment;

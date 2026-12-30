@@ -5,8 +5,8 @@ import {
   TURN_TEMP_DESCRIPTION,
   TURN_TEMP_INPUT_SCHEMA,
   TURN_TEMP_TOOL_NAME as SHARED_TOOL_NAME,
+  turnTempSpace,
 } from "@schlessera/brain-ui-sdk/server";
-import { turnTempSpace } from "@schlessera/brain-ui-sdk/internal";
 import {
   handleTurnTemp,
   type TurnTempAccess,

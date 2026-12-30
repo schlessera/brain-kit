@@ -24,7 +24,10 @@ import {
   resolveTurnTempLimits,
   workerNoteLimits,
   type WorkerLimitReport,
+  WORKER_STATE,
+  resolveWorkerStateLimits,
 } from "@schlessera/brain-host-runtime";
+import { mergeLimitReports } from "./limit-reports.js";
 import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTitleUsageCollector } from "./title-usage.js";
@@ -50,7 +53,6 @@ import {
   FastOutputUnavailableError,
 } from "@schlessera/brain-ui-sdk/server";
 import { type TurnTempAccess } from "@schlessera/brain-ui-sdk/server";
-import { WORKER_STATE } from "@schlessera/brain-host-runtime/internal";
 import {
   isThinkingLevel,
   stateRoomCopy,
@@ -91,10 +93,6 @@ import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";
 import { createPermissionWiring } from "./permission-hooks.js";
 import { CLAUDE_INFERENCE_ENV, createWorkerSpawn, turnPromotion } from "./worker-spawn.js";
-import {
-  mergeLimitReports,
-  resolveWorkerStateLimits,
-} from "@schlessera/brain-host-runtime/internal";
 import {
   createTurnTempPressureHook,
   createTurnTempTool,
@@ -318,7 +316,7 @@ interface ClaudeSdkTurnOptions {
   brainBridgeInventory?: "core-only" | "module-tools" | "unavailable";
   identity?: import("@schlessera/brain-host-runtime").WorkerNoteFacts["identity"];
   /** Private single-turn handoff held strictly for launch-failure invalidation/re-probe (#4398). */
-  hostQualification?: import("@schlessera/brain-host-runtime/internal").WorkerHostQualificationHandoff;
+  hostQualification?: import("@schlessera/brain-host-runtime").WorkerHostQualificationHandoff;
   backend: ClaudeBackendOptions;
   /** One resolved environment selects both host observation storage and native runtime state. */
   turnEnvironment?: Record<string, string | undefined>;

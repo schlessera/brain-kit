@@ -1,5 +1,8 @@
 # The shared worker toolkit lives on the host runtime
 
+> **2026-12-30:** the names one extension shares with a home package or the
+> host are public too ([the ruling](extension-public-imports.md)).
+
 **Decided 2026-10-22 by the maintainer**
 ([option A on #2489](https://github.com/schlessera/brain-kit/issues/2489#issuecomment-6329774920)),
 implemented in #2489. Amends [the backend-authoring toolkit](backend-authoring-toolkit.md)

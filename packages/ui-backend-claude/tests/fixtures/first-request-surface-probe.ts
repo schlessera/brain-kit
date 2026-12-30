@@ -13,12 +13,8 @@ import { join, resolve } from "node:path";
 import { spyOn } from "bun:test";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { openDatabase } from "@schlessera/brain/internal";
-import {
-  INFERENCE_PLACEHOLDER,
-  processStateLedger,
-  restrictedReadPaths,
-  startInferenceRelay,
-} from "@schlessera/brain-host-runtime/internal";
+import { restrictedReadPaths } from "@schlessera/brain-host-runtime";
+import { INFERENCE_PLACEHOLDER, processStateLedger, startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
 import {
   createKeyedLock,
   sessionPromptContext,

@@ -61,8 +61,11 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
-import { TURN_TEMP_ROOT, type TurnTempPromotionGate } from "@schlessera/brain-host-runtime";
-import { WORKER_TMP_MOUNT_ROOTS } from "@schlessera/brain-host-runtime/internal";
+import {
+  TURN_TEMP_ROOT,
+  type TurnTempPromotionGate,
+  WORKER_TMP_MOUNT_ROOTS,
+} from "@schlessera/brain-host-runtime";
 import { NATIVE_WRITE_TOOLS } from "./tool-availability.js";
 
 /** Claude's native writers and the input key naming the file each writes. */

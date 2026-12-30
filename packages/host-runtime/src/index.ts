@@ -107,6 +107,49 @@ export {
 export type { SessionRetirement } from "./server/native-history-removal.js";
 export { nativeObservationIdentity } from "./server/native-observation-storage.js";
 
+// What the host runtime shares with one backend (#6814): the rest of what a
+// backend needs to run, watch and recover a worker as the host does.
+// @experimental.
+export {
+  restrictedReadPaths,
+  WorkerHostError,
+  WorkerResourceLimitError,
+} from "./server/worker-launcher.js";
+export { WORKER_EMPTY_HOME } from "./server/worker-xdg.js";
+export { WORKER_AREA_ROOT, WORKER_STATE, WORKER_TMP_MOUNT_ROOTS } from "./server/worker-sandbox.js";
+export {
+  consumeWorkerHostQualification,
+  invalidateWorkerHostOnLaunchFailure,
+  invalidateWorkerHostQualification,
+  recordWorkerHostLaunchProbeFailure,
+} from "./server/worker-host-handoff.js";
+export type {
+  WorkerHostLaunchFailureOptions,
+  WorkerHostQualificationConsumeExpectation,
+} from "./server/worker-host-handoff.js";
+export { privateStateRefusalOf } from "./server/worker-private-state.js";
+export type {
+  WorkerPrivateStateError,
+  WorkerPrivateStateReason,
+} from "./server/worker-private-state.js";
+export type { NamespaceExposure } from "./server/namespace-qualification.js";
+export { limitFailureMessage } from "./server/worker-limits.js";
+export {
+  mib,
+  resolveWorkerStateLimits,
+  WORKER_STATE_BYTES_ENV,
+} from "./server/worker-state-limits.js";
+export {
+  prepareRecoveredWorkerFiles,
+  recoveredWorkerFile,
+  recoveredWorkerFiles,
+} from "./server/worker-identity-reader.js";
+export { createWorkerFileObserver } from "./server/worker-file-observer.js";
+export { nativeStartupCheckpoint } from "./server/worker-startup-view.js";
+export type { NativeCheckpoint } from "./server/native-brain-manager-protocol.js";
+export { rewriteWorkerRtk } from "./server/worker-rtk.js";
+export { egressBootstrapEntry } from "./server/egress-proxy.js";
+
 // The types those signatures are made of, by name.
 export type { RetainedCleanup } from "./server/cleanup-reconciler.js";
 export type { CompiledRule } from "./server/command-policy.js";
@@ -125,7 +168,7 @@ export type { NativeFileVersion } from "./server/native-file-versions.js";
 export type { RemovalRun, SessionRetirementOptions } from "./server/native-history-removal.js";
 export type { NativeObservationStorage } from "./server/native-observation-storage.js";
 export type { Controller, WorkerCgroupHost } from "./server/worker-cgroup.js";
-export type { ObservedWorkerFile } from "./server/worker-file-observer.js";
+export type { ObservedWorkerFile, WorkerFileArea } from "./server/worker-file-observer.js";
 export type {
   MaintenanceEnvelope,
   PrepareWorkerSandboxOptions,
@@ -169,12 +212,15 @@ export type {
   VisibleOutwardAction,
   WorkerArea,
   WorkerAreaName,
+  WorkerDataTree,
   WorkerHome,
+  WorkerHostQualificationHandoff,
   WorkerMount,
   WorkerNoteLimit,
   WorkerOutwardRule,
   WorkerProfile,
   WorkerProtection,
+  WorkerProviderMasks,
   WorkerSessionTaint,
   WorkerStartupStorage,
   WorkerStateLimits,

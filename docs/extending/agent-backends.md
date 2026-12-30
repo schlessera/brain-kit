@@ -600,6 +600,19 @@ promises.
   `reportStrandedWorkerCleanup` with `processCleanupReconciler` keeps retrying.
   `createSessionRetirement` and `removeOwnedArtifact` remove a session's native
   history.
+- **When a launch or a limit fails, on `@schlessera/brain-host-runtime`**
+  (#6814). A host refusal is a `WorkerHostError` or a private-state refusal
+  (`privateStateRefusalOf`); a configured limit is a `WorkerResourceLimitError`,
+  worded by `limitFailureMessage`. When a turn request carries a host
+  qualification, take it with `consumeWorkerHostQualification`, and call
+  `invalidateWorkerHostOnLaunchFailure` if the launch then fails: it discards the
+  qualification and probes the host again at once.
+- **Host-held credentials and outward calls, on `/server`** (#6814).
+  `acquireHostCredentialExclusion` waits for maintenance before you use a
+  provider credential the host also refreshes; release it when the turn ends.
+  `WORKER_PROVIDER_CREDENTIAL_ENV` names the keys to withhold from a worker, and
+  `classifyOutwardCall` with `outwardAdmissionRefusal` applies the host's
+  outward-action rule before dispatch.
 - **Inside the worker, on `@schlessera/brain-host-runtime/worker`** (#2489).
   The worker's fixed paths (`WORKER_SCRATCH`, `WORKER_DATA_ROOT`,
   `TURN_TEMP_ROOT`, `WORKER_INFERENCE_SOCKET`), `WORKER_EGRESS_TRANSPORT_ENV`,

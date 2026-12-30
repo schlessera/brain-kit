@@ -1,5 +1,5 @@
 /** The provider credentials a turn worker keeps and withholds (#1666; #5256 moved it from the SDK's subprocess environment). */
-import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/internal";
+import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
 
 /**
  * The provider credentials a governed or strict turn worker launched with

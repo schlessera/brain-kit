@@ -7,18 +7,18 @@ import {
   SAFETY_ADMISSION_REFUSALS,
   safetySnapshotRefusal,
   STALE_SAFETY_ADMISSION,
-  outwardAdmissionRefusal,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
   bashCommand,
   readAdmissionSafety,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
+  outwardAdmissionRefusal,
+  classifyOutwardCall,
 } from "@schlessera/brain-ui-sdk/server";
 import type { CompiledConfirmPattern } from "@schlessera/brain-ui-sdk/server";
 import { runMaintenanceWorkerSync, type MaintenanceHost } from "./maintenance-worker.js";
 import {
-  classifyOutwardCall,
   outwardTarget,
   type OutwardClassification,
   type VisibleOutwardAction,

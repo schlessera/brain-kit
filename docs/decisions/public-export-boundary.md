@@ -1,5 +1,8 @@
 # The public export boundary
 
+> **2026-12-30:** the names one extension shares with a home package or the
+> host are public too ([the ruling](extension-public-imports.md)).
+
 > **2026-12-29:** three families the host and one backend shared have public
 > homes ([the ruling](host-and-one-backend-helpers.md)).
 

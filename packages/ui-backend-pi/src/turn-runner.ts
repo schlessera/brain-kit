@@ -15,7 +15,7 @@ import {
   FastOutputUnavailableError,
   usageTokenCount,
 } from "@schlessera/brain-ui-sdk/server";
-import { WorkerResourceLimitError } from "@schlessera/brain-host-runtime/internal";
+import { WorkerResourceLimitError } from "@schlessera/brain-host-runtime";
 import type { SessionRetirement } from "@schlessera/brain-host-runtime";
 import { FIRST_PARTY_FAILURE_CLASSES, stateRoomEligible } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveThinkingLevel } from "@schlessera/brain-ui-sdk/server";

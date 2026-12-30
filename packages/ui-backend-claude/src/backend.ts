@@ -29,8 +29,11 @@ import { applicationGrantNames } from "./application-tool-names.js";
 import { createHistory } from "./history.js";
 import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
 import { resolveClaudeProfiles } from "./options.js";
-import { createSessionRetirement, resolveTurnTempLimits } from "@schlessera/brain-host-runtime";
-import { resolveWorkerStateLimits } from "@schlessera/brain-host-runtime/internal";
+import {
+  createSessionRetirement,
+  resolveTurnTempLimits,
+  resolveWorkerStateLimits,
+} from "@schlessera/brain-host-runtime";
 import { projectConversationGuidance } from "@schlessera/brain-ui-sdk/server";
 import { isSessionId } from "./worker-state.js";
 import { getProfile, listProfiles, listUnavailableProfiles } from "./profiles.js";

@@ -2362,7 +2362,7 @@ private member is.
 
 Entry points named `/internal` (`@schlessera/brain/internal`,
 `@schlessera/brain/internal/graph`, `@schlessera/brain/internal/apify` (additive, #3162),
-`@schlessera/brain/internal/read-definitions` (additive, #4325: the read tools' static definitions, loading no database),
+`@schlessera/brain/internal/read-definitions` (additive, #4325; the supported entry is `@schlessera/brain/read-definitions` since #6814),
 `@schlessera/brain-apify/internal` and `@schlessera/brain-apify/internal/catalog` (additive, #3162; moved out of `brain-common` by #5256),
 `@schlessera/brain-host-runtime/internal` (#5256),
 `@schlessera/brain-common/internal/module-settings-fields` (additive, #4716),
@@ -2412,13 +2412,14 @@ uncertain, follow a maintainer ruling per item:
   `LocationHandlerOptions`), `wrapCommand` and `execWrapperSpawnOptions` from
   `/server`; `describeRetry`, `canonicalModelId` and `resolveThinkingLevel`
   from every SDK entry (to `/internal`, and browser-safe to
-  `/internal/client`); `createToolRendererRegistry` from `/client`,
+  `/internal/client`; `canonicalModelId` is on `/server` since #6814); `createToolRendererRegistry` from `/client`,
   `pruneStoredShares`, `ShareTargetError`, `isShareTargetRequest` and
   `handleShareTargetRequest` from `/share-target` (to `/internal/client`;
   `registerShareTarget` and `readShareLaunchParams` stay); the kit's `TOKENS`,
   `LIGHT_TOKENS`, `canvas` and their `TokenName` key type; render-template's
   `applyExportLinkPolicy` and `protectExportLinkDestinations`; geo's
-  `MAX_ROUTE_BYTES`, in the new `@schlessera/brain-geo/internal`.
+  `MAX_ROUTE_BYTES`, in the new `@schlessera/brain-geo/internal` (public again
+  since #6814).
 
 **Breaking pre-1.0 (0.45.0, #5256): the host runtime package.** The Linux
 worker sandbox and launcher, the maintenance worker, the egress proxy, the
@@ -2550,6 +2551,40 @@ needs, without loading the host's modules: `WORKER_SCRATCH`,
 types. It replaces `/internal/worker-runtime`, which carried no promise.
 Behaviour is unchanged. The test above now also covers the host runtime's
 `/internal` entries, by shared name across both packages.
+
+**Additive (0.47.0, #6814): the last private helpers extensions imported.**
+A helper one extension shares with its home package or the host is public on
+the owning package, `@experimental` until 1.0
+([the ruling](../decisions/extension-public-imports.md)). Behaviour is unchanged.
+
+- `@schlessera/brain-host-runtime`:
+  - host errors and paths: `WorkerHostError`, `WorkerResourceLimitError`,
+    `privateStateRefusalOf`, `restrictedReadPaths`, `WORKER_AREA_ROOT`,
+    `WORKER_EMPTY_HOME`, `WORKER_STATE`, `WORKER_TMP_MOUNT_ROOTS`;
+  - limits: `resolveWorkerStateLimits`, `WORKER_STATE_BYTES_ENV`,
+    `limitFailureMessage`, `mib`;
+  - a verified host handed from the admission check to a launch:
+    `consumeWorkerHostQualification`, `invalidateWorkerHostQualification`,
+    `invalidateWorkerHostOnLaunchFailure`, `recordWorkerHostLaunchProbeFailure`;
+  - files and the worker's start: `createWorkerFileObserver`,
+    `prepareRecoveredWorkerFiles`, `recoveredWorkerFile`,
+    `recoveredWorkerFiles`, `rewriteWorkerRtk`, `egressBootstrapEntry`;
+  - `nativeStartupCheckpoint(view)`, a copy of the snapshot identity a live
+    managed startup view was mounted from. It throws for a released or
+    unmanaged view and never exposes the native store's manager;
+  - and every type those signatures reach, with `WorkerDataTree`,
+    `WorkerProviderMasks` and `WorkerHostQualificationHandoff`.
+- `@schlessera/brain-ui-sdk/server`: `canonicalModelId`,
+  `isMcpTimingServerName`, `acquireHostCredentialExclusion`,
+  `HostCredentialExclusionError`, `HostCredentialDomain`, `turnTempSpace` with
+  `TurnTempSpace`, `classifyOutwardCall` with its types,
+  `outwardAdmissionRefusal` and `WORKER_PROVIDER_CREDENTIAL_ENV`. They leave
+  `/internal`.
+- `@schlessera/brain/read-definitions`: `brainReadDefinitions` and
+  `BRAIN_READ_DEFINITION_VERSION`, the read tools' static definitions. The entry
+  loads no database.
+- `@schlessera/brain-scrape`: `hostOf` and `Semaphore`.
+- `@schlessera/brain-geo`: `MAX_ROUTE_BYTES`.
 
 **Additive (0.46.0, #5715): once-per-chat facts.** The store
 `sessionPromptContext` returns gains `queueOnce(key, value)`. It queues a fact
@@ -2699,10 +2734,10 @@ the subprocess environment filter (`filterSubprocessEnv`,
 `assertLoadedSdk`, `rtkRewriteCommand`; and the bundled
 `DEFAULT_CONFIRM_BASH_PATTERNS`, whose entries may still evolve as a documented
 user-visible change. Their behavior is unchanged; they leave
-`@schlessera/brain-ui-sdk/internal`. Helpers only one backend, or the host and
-one backend, import stay internal (`SUBPROCESS_ENV`, `GIT_LOCK_KEY`,
-`canonicalModelId`). `bashCommand` joined the toolkit later (#1372): it returns
-a Bash call's command as sent, or null when there is none. The
+`@schlessera/brain-ui-sdk/internal`. Helpers no backend
+imports stay internal (`SUBPROCESS_ENV`, `GIT_LOCK_KEY`); one backend's shared
+helpers are public since #6814. `bashCommand` joined the toolkit later (#1372):
+it returns a Bash call's command as sent, or null when there is none. The
 [toolkit record](../decisions/backend-authoring-toolkit.md) has the inventory.
 
 **Additive: ui-react share and stats exports (#1382).** For shells that
