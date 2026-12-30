@@ -162,7 +162,11 @@ class FakeSocket {
 }
 
 /** A live conversation on the real capture path, its microphone on. */
-async function liveConversation(caps: ConversationCapabilities = CAPS, wired?: BrainUiRoot) {
+async function liveConversation(
+  caps: ConversationCapabilities = CAPS,
+  wired?: BrainUiRoot,
+  answer: (sessionId: string | null, text: string) => boolean = () => false,
+) {
   const audio = fakeAudio();
   const clock = controlledClock();
   const root = wired ?? createBrainUiRoot({ storage: null });
@@ -176,7 +180,7 @@ async function liveConversation(caps: ConversationCapabilities = CAPS, wired?: B
         sent.push(message);
         return true;
       },
-      () => false,
+      answer,
     );
   // A wired root's own client is the one its connection answers questions with.
   const client = wired ? wired.connection.conversation : own();
@@ -437,4 +441,22 @@ describe("a refused spoken answer (#1051)", () => {
     await h.refuse();
     expect(h.texts(), "NO_TEXT_ACROSS_SIGN_INS").toEqual([]);
   });
+});
+
+test("speech over several utterances never becomes an answer over the host's limit (#1051)", async () => {
+  // An answer holds 20,000 characters. Speech is held to a commit's 8,000
+  // across every utterance, and past that is not submitted, even cut short.
+  const answers: string[] = [];
+  const { audio, clock, client, sent, final } = await liveConversation(CAPS, undefined, (_, text) =>
+    Boolean(answers.push(text)),
+  );
+  for (let i = 0; i < 11; i++) {
+    audio.speak();
+    clock.advance(SILENCE_MS);
+    final("x".repeat(1_999));
+    expect(client.state.getState().text.length, "HELD_WITHIN_A_COMMIT").toBeLessThan(8_000);
+  }
+  expect(client.commit(client.state.getState().token), "NOT_SUBMITTED").toBe(false);
+  expect(answers).toEqual([]);
+  expect(sent.filter((m) => m.type === "conversation_commit")).toEqual([]);
 });
