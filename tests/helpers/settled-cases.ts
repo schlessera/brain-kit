@@ -18,6 +18,7 @@
  * included. `tests/settled-cases.test.ts` holds both the wait and that order.
  */
 import { afterEach, test as bunTest } from "bun:test";
+import { writeSync } from "node:fs";
 import { format } from "node:util";
 import { until } from "./until";
 
@@ -31,6 +32,26 @@ type Body = () => void | Promise<void>;
 /** Bun spreads an array row over the body's parameters and passes any other row whole. */
 type RowArguments<T> = T extends readonly unknown[] ? [...T] : [T];
 
+/**
+ * Print to the process's own stderr. The body may still hold a capture that
+ * replaces `console` and `process.stderr` (`runCliInProcess`, or a spy): it
+ * would swallow this, or return it as a command's output. The cap has already
+ * failed the case, so nothing that goes wrong here may stop its teardown.
+ */
+function report(what: string, error: unknown) {
+  let detail: string;
+  try {
+    detail = format(error);
+  } catch {
+    detail = "an error that cannot be printed";
+  }
+  try {
+    writeSync(2, `${what} ${detail}\n`);
+  } catch {
+    // Nowhere is left to say it.
+  }
+}
+
 /** `settleMs` is a hang watchdog, scaled once by `until`; only the helper's own control shortens it. */
 export function installSettledCases(settleMs = 20_000) {
   let running: CaseBody | undefined;
@@ -40,7 +61,7 @@ export function installSettledCases(settleMs = 20_000) {
       await body();
     } catch (error) {
       if (!own.capped) throw error;
-      console.error(`"${name}" passed its cap, then threw:`, error);
+      report(`"${name}" passed its cap, then threw:`, error);
     } finally {
       own.ended = true;
     }
@@ -54,7 +75,7 @@ export function installSettledCases(settleMs = 20_000) {
     try {
       await until(() => last.ended, `the body of "${last.name}" to end`, settleMs);
     } catch (error) {
-      console.error(`"${last.name}" passed its cap and is still running:`, error);
+      report(`"${last.name}" passed its cap and is still running:`, error);
     }
   }, 30_000);
   return Object.assign(

@@ -1,16 +1,16 @@
 /** A capped case ends before its fixture goes and before the next case starts (#6796). */
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { watchdogMs } from "../scripts/test-deadlines";
 
-test("a capped body ends over its open fixture, keeps its late error, and is named and cleaned up after when it never ends", async () => {
+async function run(...files: string[]) {
   const child = Bun.spawn(
     [
       process.execPath,
       "test",
       "--timeout",
-      "30000",
-      "./tests/fixtures/settled-cases.run.ts",
-      "./tests/fixtures/settled-next-file.run.ts",
+      String(watchdogMs(30_000)),
+      ...files.map((file) => `./tests/fixtures/${file}.run.ts`),
     ],
     {
       cwd: join(import.meta.dir, ".."),
@@ -25,7 +25,11 @@ test("a capped body ends over its open fixture, keeps its late error, and is nam
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  const seen = out + err;
+  return { seen: out + err, code };
+}
+
+test("a capped body ends over its open fixture, keeps its late error, and is named and cleaned up after when it never ends", async () => {
+  const { seen, code } = await run("settled-cases", "settled-next-file");
   expect(seen, "THE_FIXTURE_OUTLIVES_THE_BODY").not.toContain("FIXTURE_GONE_UNDER_ITS_CASE");
   expect(seen).toContain("READ_OPEN_FIXTURE: late reader");
   expect(seen).toContain("READ_OPEN_FIXTURE: late thrower");
@@ -74,5 +78,36 @@ test("a capped body ends over its open fixture, keeps its late error, and is nam
   expect(seen).toContain("(fail) a row of 12 keeps the ordinary cap");
   expect(seen).toContain("ORDINARY_ROW_ASSERTION");
   expect(seen).toContain("(pass) a row of 108 keeps the ordinary cap");
+  expect(code).toBe(1);
+});
+
+test("a capped body is still reported while a command in this process captures the console", async () => {
+  const { seen, code } = await run("settled-capture");
+  for (const name of ["row Circe holds a command", "holds a command for good"])
+    expect(seen, "A_CAPTURED_STUCK_BODY_IS_NAMED").toContain(
+      `"${name}" passed its cap and is still running:`,
+    );
+  expect(seen, "A_LATE_ERROR_ESCAPES_ANOTHER_CAPTURE").toContain(
+    '"throws during the next command" passed its cap, then threw:',
+  );
+  expect(seen).toContain("LATE_UNDER_CAPTURE");
+  expect(seen, "AN_UNPRINTABLE_ERROR_NAMES_ITS_CASE").toContain(
+    '"throws what cannot be printed" passed its cap, then threw:',
+  );
+  expect(seen, "NO_ERROR_BETWEEN_CASES").not.toContain("Unhandled error between tests");
+  for (const name of [
+    "row Circe holds a command",
+    "throws during the next command",
+    "throws what cannot be printed",
+    "holds a command for good",
+  ])
+    expect(seen, "THE_CAP_STILL_FAILS_ITS_CASE").toContain(`(fail) ${name}`);
+  for (const name of [
+    "the held command returns its own output",
+    "a command that ran meanwhile returns its own output",
+    "a case after an unprintable error starts clean",
+  ])
+    expect(seen, "THE_CAPTURE_KEEPS_ONLY_ITS_OWN_OUTPUT").toContain(`(pass) ${name}`);
+  expect(seen, "CAPTURED_OUTPUT_STAYS_CAPTURED").not.toMatch(/^CLI_/m);
   expect(code).toBe(1);
 });

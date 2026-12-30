@@ -3,6 +3,7 @@
  * `settled-next-file.run.ts` runs after it and sees what its last case left.
  */
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
+import { watchdogMs } from "../../scripts/test-deadlines";
 import { installSettledCases } from "../helpers/settled-cases";
 
 const test = installSettledCases(1_000);
@@ -52,18 +53,21 @@ test(
 test("a case after a stuck one starts clean", () => {
   expect(open).toBe(false);
 });
+// Released by the next case, so it ends after the wait under every load factor.
+let release = () => {};
 test(
   "outlasts the wait, then throws",
   async () => {
     open = true;
-    await Bun.sleep(1_500);
+    await new Promise<void>((resolve) => (release = resolve));
     throw new Error("LATER_THAN_THE_WAIT");
   },
   50,
 );
 test("a case during a very late error stays its own", async () => {
   expect(open).toBe(false);
-  await Bun.sleep(1_000);
+  release();
+  await Bun.sleep(50);
 });
 test("an ordinary failure is still one", async () => {
   await Bun.sleep(1);
@@ -86,12 +90,13 @@ test.each([
   },
   50,
 );
-// Far past the helper's wait, yet finite: a lost cap then fails by name instead of hanging the run.
+// Far past the helper's wait, which the load factor scales too, yet finite: a lost cap then fails by
+// name instead of hanging the run.
 test.each(["Scylla"])(
   "row %s outlasts the wait",
   () => {
     open = true;
-    return Bun.sleep(15_000);
+    return Bun.sleep(watchdogMs(15_000));
   },
   50,
 );
