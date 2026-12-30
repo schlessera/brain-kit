@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { createExtractor } from "../src/attachments/extract";
-import type { SvgRasterRefusal } from "../src/attachments/svg-raster";
+import { rasterizeSvg, type SvgRasterRefusal } from "../src/attachments/svg-raster";
 import { deckBmp } from "./helpers/odysseus-bmp";
 
 // An SVG drawn by the real extractor child (#3986). Every hostile case goes
@@ -250,6 +250,224 @@ test("a picture inside an SVG is in its preview, or there is no preview", async 
     await Promise.all(cases.map(async ([name, bytes]) => [name, await refusal(bytes)])),
     "SVG_PICTURE_LOST",
   ).toEqual(cases.map(([name]) => [name, "unsupported_content"]));
+});
+
+/** What the renderer itself makes of a drawing that has one part beside the blue one. */
+const partAt = async (body: string, attributes?: string) => {
+  const result = await rasterizeSvg(new TextDecoder().decode(svg(beside + body, attributes)), 1568);
+  return "png" in result ? pixels(Buffer.from(result.png)).at(400, 100) : result.refused;
+};
+const right = (attributes: string) => `<rect x="32" width="32" height="32" ${attributes}/>`;
+const green = right('fill="#0a0"');
+const GREEN = [0, 170, 0];
+const LOST = "unsupported_content";
+
+// A browser shows the HTML. The renderer shows what comes after it, or nothing and says nothing (#3986).
+test("HTML in a switch gives a preview only when something is drawn in its place", async () => {
+  const html =
+    '<foreignObject x="32" width="32" height="32"><p xmlns="http://www.w3.org/1999/xhtml">Argo</p></foreignObject>';
+  const instead = (body: string, attributes = "") =>
+    `<switch ${attributes}>${html}${body}</switch>`;
+  expect(await refusal(svg(beside + instead(""))), "SWITCH_WITHOUT_FALLBACK").toBe(LOST);
+  expect(await refusal(svg(beside + instead(green))), "SWITCH_WITH_FALLBACK").toBe("image");
+  for (const body of [
+    "<g/>",
+    "<title>Argo</title>",
+    "<sail/>",
+    "<text> </text>",
+    '<rect width="0" height="9"/>',
+    '<use href="#nowhere"/>',
+    right('display="none"'),
+    right('visibility="hidden"'),
+    right('fill="none"'),
+    right('fill="transparent"'),
+    right('fill-opacity="0"'),
+    `<g opacity="0">${green}</g>`,
+    `<g systemLanguage="el">${green}</g>`,
+    `<g requiredExtensions="urn:loom">${green}</g>`,
+    `<switch>${html}</switch>`,
+  ])
+    expect(await partAt(instead(body)), `SWITCH_FALLBACK_SHOWS_NOTHING ${body}`).toBe(LOST);
+  // One that shows does not answer for one that doesn't.
+  expect(await partAt(instead(green) + instead("<g/>")), "SWITCH_EACH").toBe(LOST);
+  for (const [body, attributes] of [
+    [green],
+    [green, 'opacity="1"'],
+    [`<g opacity=".9999">${green}</g>`],
+    [`<switch>${html}${green}</switch>`],
+    [right('fill="none" stroke="#0a0" stroke-width="40"')],
+  ] as const)
+    expect(await partAt(instead(body, attributes)), `SWITCH_FALLBACK ${body}`).toEqual(GREEN);
+  expect(await partAt(instead('<text x="33" y="30" font-size="30">Argo</text>'))).not.toBe(LOST);
+  // Without HTML, the choice is a browser's: the first child whose conditions hold.
+  expect(await partAt(`<switch><title>Argo</title>${green}</switch>`), "SWITCH_CHOICE").toBe(LOST);
+  const red = right('fill="#a00"');
+  expect(
+    await partAt(`<switch><g requiredFeatures="urn:loom">${green}</g>${red}</switch>`),
+    "SWITCH_FEATURE",
+  ).toEqual(GREEN);
+  expect(await partAt(`<switch><g systemLanguage="el">${red}</g>${green}</switch>`)).toEqual(GREEN);
+});
+
+// Each of these was seen to be left out, or painted black, while a browser draws it (#3986).
+test("a style the renderer does not apply gives no preview", async () => {
+  const sheet = (css: string) => `<style>${css}</style>${right('class="sail"')}`;
+  const lost: Record<string, string[]> = {
+    STYLE_COLOUR: [
+      "var(--sail,#0a0)",
+      "oklch(60% .2 140)",
+      "lab(50% -50 50)",
+      "color(srgb 0 .6 0)",
+      "color-mix(in srgb,red,blue)",
+      "light-dark(#0a0,#fff)",
+      "rgb(0 170 0 / 50%)",
+      "rgba(0,170,0,50%)",
+      "rgb(.5,170.4,0)",
+      "hsl(120deg,100%,33%)",
+      "hwb(120 0% 40%)",
+      "rebeccapurple",
+      "LinkText",
+      "unset",
+      "context-fill",
+      "url(#nowhere) inherit",
+    ].flatMap((colour) => [
+      right(`fill="${colour}"`),
+      right(`style="fill:${colour}"`),
+      `<path d="M32 16H64" stroke-width="32" stroke="${colour}"/>`,
+      `<linearGradient id="g"><stop stop-color="${colour}"/></linearGradient>${right('fill="url(#g)"')}`,
+      sheet(`.sail{fill:${colour}}`),
+    ]),
+    STYLE_AT_RULE: [
+      "@media screen{.sail{fill:#0a0}}",
+      "@media all{.sail{fill:#0a0}}",
+      "@media print,screen{.sail{fill:#0a0}}",
+      "@media (min-width:1px){.sail{fill:#0a0}}",
+      "@media (prefers-color-scheme:light){.sail{fill:#0a0}}",
+      "@supports (fill:red){.sail{fill:#0a0}}",
+      "@layer deck{.sail{fill:#0a0}}",
+      "@container (width>1px){.sail{fill:#0a0}}",
+      "@layer deck{@media all{.sail{fill:#0a0}}}",
+    ].map(sheet),
+    STYLE_SELECTOR: [
+      ":is(.sail)",
+      "rect:not(.oar)",
+      "rect:last-child",
+      "rect:nth-child(2)",
+      ":root",
+      "rect~.sail",
+      "[class^=sail]",
+      "[class=SAIL i]",
+      ".\\73 ail",
+      "*|rect",
+      ".oar:hover,rect:last-child",
+    ].map((selector) => sheet(`${selector}{fill:#0a0}`)),
+    STYLE_RULE: [
+      "svg{.sail{fill:#0a0}}",
+      ".sail{;fill:#0a0}",
+      ".sail{FILL:#0a0}",
+      ".sail{fill:NONE}",
+      ".sail{--deep:1;fill:#0a0}",
+      ".sail{fill:#0a0!important}",
+      ".sail{fill:#0a0",
+      ".sail{fill:#0a0}}",
+    ].map(sheet),
+    STYLE_PROPERTY: [
+      "x:0",
+      "width:9px",
+      "transform:translate(-9px,0)",
+      "transform-origin:center",
+      "translate:9px",
+      "rotate:9deg",
+      "clip-path:circle(9px)",
+      "mask-image:linear-gradient(#000,transparent)",
+      "filter:blur(1rem)",
+      "filter:drop-shadow(9px 0 0 #a00)",
+      "filter:url(#nowhere)",
+      "opacity:var(--deep,.1)",
+      "opacity:calc(.1)",
+      "stroke:#0a0;stroke-width:1rem",
+      "display:contents",
+      "animation:sail 1s",
+      "all:unset",
+      "color-interpolation:linearRGB",
+    ].map((declaration) => right(`style="${declaration}"`)),
+    STYLE_SHEET: [
+      '<style media="print">.sail{fill:#0a0}</style>',
+      '<style type="">.sail{fill:#0a0}</style>',
+      "<style>.oar{fill:red}<!-- sail -->.sail{fill:#0a0}</style>",
+    ].map((style) => style + right('class="sail"')),
+    ATTRIBUTE: [
+      '<rect x="32" width="2rem" height="32"/>',
+      '<rect x="32" width="calc(32px)" height="32"/>',
+      '<rect x="32" width="32 " height="32"/>',
+      '<path d="M32 16H64" stroke="#0a0" stroke-width="calc(9px)"/>',
+      '<path pathLength="1" d="M32 16H64" stroke="#0a0" stroke-dasharray=".5"/>',
+      '<path d="M32 16H64" stroke="#0a0" vector-effect="non-scaling-stroke"/>',
+      right('transform="scale(.5)" transform-origin="center"'),
+      `<image x="32" width="32" href="data:image/png;base64,${pngOf([0, 170, 0, 255]).toString("base64")}"/>`,
+      '<text y="20" style="font:20px serif">Argo</text>',
+      '<text y="20" font-size="2rem">Argo</text>',
+      '<text y="20" style="text-transform:uppercase">Argo</text>',
+      '<text y="20" style="white-space:pre">Argo  sails</text>',
+      `<rect id="deep"/>${right('fill="url(#deep) #0a0"')}`,
+      `<rect id="deep"/>${right('mask="url(#deep)"')}`,
+      `<g id="a"/><g id="a">${green}</g><use href="#a"/>`,
+      `<defs><g id="a">${green}</g><g id="b"/></defs><use href="#a" xlink:href="#b"/>`,
+      `<g opacity="0">${green}<set attributeName="opacity" to="1"/></g>`,
+    ],
+  };
+  for (const [name, bodies] of Object.entries(lost))
+    for (const body of bodies) expect(await partAt(body), `${name} ${body}`).toBe(LOST);
+  expect(await partAt(green, 'width="64" height="32" style="background:#024"')).toBe(LOST);
+  // The same through the production child.
+  expect(await refusal(svg(beside + right('fill="var(--sail,#0a0)"'))), "STYLE_VAR").toBe(LOST);
+  expect(
+    await refusal(svg(beside + sheet("@media screen{.sail{fill:#0a0}}"))),
+    "STYLE_MEDIA_SCREEN",
+  ).toBe(LOST);
+});
+
+test("a style the renderer applies, or that changes nothing, is drawn", async () => {
+  const sheet = (css: string) =>
+    partAt(`<style>${css} .sail{fill:#0a0}</style>${right('class="sail"')}`);
+  for (const css of [
+    "@media (prefers-color-scheme: dark){.sail{fill:#fff}}",
+    "@media print, (prefers-reduced-motion: reduce){.sail{fill:#fff}}",
+    '@charset "utf-8";',
+    "@keyframes sail{from{fill:#a00}50.5%{fill:red}}",
+    "@supports (fill:red){.sail{cursor:pointer}}",
+    ".sail:hover,.sail::after{fill:#a00}",
+    ":root{--deep:#024}",
+    ".oar{content:'a;b}c'/* } */}",
+    "svg > .oar + rect, g .oar, [class=oar], rect.oar:first-child{fill:#a00}",
+    "text{font-family:Loom,'a;b';line-height:1.2}",
+  ])
+    expect(await sheet(css), `STYLE_KEPT ${css}`).toEqual(GREEN);
+  for (const paint of [
+    "#0a0",
+    "#00aa00ff",
+    "rgb(0,170,0)",
+    "rgb(0 170 0)",
+    "rgba(0, 170, 0, 1)",
+    "rgb(0%,66.667%,0%)",
+    "hsl(120,100%,33.4%)",
+    "url(#nowhere) #0a0",
+  ])
+    for (const how of [`fill="${paint}"`, `style="fill:${paint}"`, `style="fill: ${paint} ; "`])
+      expect(await partAt(right(how)), `PAINT_KEPT ${how}`).toEqual(GREEN);
+  for (const body of [
+    right('style="fill:#0a0;-inkscape-stroke:none;stroke:none;mask-type:luminance;margin:auto"'),
+    right('style="transform:matrix(1,0,0,1,0,0);fill:#0a0;opacity:100%"'),
+    right('fill="currentColor" color="#0a0"'),
+    '<rect x="50%" width="1.3em" height="32px" fill="#0a0"/>',
+    `<rect id="a"/><g id="a"/>${green}`,
+  ])
+    expect(await partAt(body), `DRAWN_KEPT ${body}`).toEqual(GREEN);
+  // How a drawing program writes the outermost element.
+  expect(
+    await partAt(green, 'viewBox="0 0 64 32" style="width:64px;height:32px;background:#FFFFFF"'),
+    "ROOT_KEPT",
+  ).toEqual(GREEN);
 });
 
 test("an SVG that is broken, empty, unfaithful or past a bound is refused with its reason", async () => {

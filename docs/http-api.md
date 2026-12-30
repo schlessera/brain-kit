@@ -1537,7 +1537,8 @@ pruned. The track `GET /api/tracks` resolves from an original, and the
 [file routes](#file-content) reading it by its path, follow the same rule. Answers carry
 `Content-Security-Policy: default-src 'none'`, `X-Content-Type-Options:
 nosniff`, and `Content-Disposition: attachment` for every kind except an image
-preview. An SVG is always a download, because it can carry script. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
+preview: `kind: "image"` with `reader: "image"`. An image without a reader, such
+as HEIC, and every SVG are downloads, an SVG because it can carry script. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
 file; `409 ATTACHMENT_CHANGED` when the bytes no longer match, with none of
 them served.
 
@@ -1558,8 +1559,9 @@ the bundled IBM Plex Sans.
 `422 ATTACHMENT_NO_PREVIEW` is final for these bytes, with the reason in
 `message`: malformed XML, an internal DTD subset, a reference to anything
 outside the document, text the bundled font has no letter for, HTML content, an
-embedded picture that would be missing from the drawing, nothing to draw, a
-limit reached, or an original that is not an SVG.
+embedded picture that would be missing from the drawing, a style or an attribute
+the renderer does not apply, an animation, nothing to draw, a limit reached, or
+an original that is not an SVG.
 
 - A reference is a link, a CSS `url()`, `image-set()` or `@import` in a style
   sheet, a style or an attribute, or an `<?xml-stylesheet?>`. It may name a
@@ -1569,6 +1571,20 @@ limit reached, or an original that is not an SVG.
 - An embedded picture is drawn when it is a whole PNG, JPEG or GIF of the type
   it is called. A WebP, a broken file and a picture with nothing visible in it
   are not.
+- HTML in a `switch` is let through when the renderer draws something visible in
+  its place, and the preview then shows that.
+- A style is drawn when the renderer applies it as a browser does. Refused are,
+  among others, `var()`, `calc()` and `env()`; `oklch()`, `lab()`, `color()`,
+  `color-mix()`, `light-dark()` and `rebeccapurple`; `@supports`, `@layer`,
+  `@container` and an `@media` that can hold on a light screen; a selector such
+  as `:is()`, `:not()`, `:nth-child()` or `[a^=b]`; `!important`, a nested rule
+  and `rem` or viewport units; the `font` shorthand, a CSS transform other than
+  `scale()` and `matrix()`, and CSS shapes, masks and sizes; and any property or
+  value the host does not know. The list is an allowlist, in
+  `packages/ui-server/src/attachments/svg-fidelity.ts`.
+- What changes nothing in a still picture on a light screen is let through: dark
+  and print rules, `:hover`, `cursor`, and which font is chosen. Bold and italic
+  text is set in the bundled upright face.
 
 `503` means the drawing could not start; try again.
 
