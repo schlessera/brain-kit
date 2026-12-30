@@ -3484,6 +3484,51 @@ describe("a failed message when the next one waits for an approval", () => {
       }
     });
 
+  test("draws an answer once that was drawn with a card before its message came", async () => {
+    const page = await sending(false);
+    page.turn(ASK, "one", { partial: SAID });
+    const first = [...LOG, row("user", ASK), row("assistant", "I'll")];
+    page.send(ASK, "second");
+    await returns(page, first, [card("row")]);
+    page.says("two", "It turns.");
+    const host = [...first, row("user", ASK), row("assistant", "It turns.")];
+    const above: Shown[] = [...shown(first), [SAID, "failed"], said(ASK)];
+    for (let n = 0; n < 2; n++) {
+      await returns(page, host, [card("row")]);
+      expect(words(page), `running ${n + 1}`).toEqual([...above, said("It turns.")]);
+    }
+  });
+
+  test("keeps a failure without its message above later turns in the same words", async () => {
+    const page = await sending(false);
+    page.send(ASK, "first");
+    page.says("one", SAID);
+    Socket.last.deliver(page.error("one"), { ...idle, turnId: "one" });
+    respond(await page.reconnect(), LOG);
+    const host = [...LOG];
+    for (const [id, text] of [
+      ["two", "It turns"],
+      ["three", "It turns at dusk."],
+    ] as const) {
+      page.send(ASK, id);
+      page.starts(id, id);
+      page.says(id, text);
+      Socket.last.deliver({ ...success, sessionId: VOYAGE, turnId: id }, { ...idle, turnId: id });
+      host.push(row("user", ASK, id), row("assistant", text, id));
+    }
+    respond(await page.reconnect(), host);
+    page.send(ASK, "fourth");
+    host.push(row("user", ASK));
+    for (let n = 0; n < 2; n++) {
+      await returns(page, host, [], "four");
+      expect(words(page), `running ${n + 1}`).toEqual([
+        ...shown(LOG),
+        [SAID, "failed"],
+        ...shown(host.slice(LOG.length)),
+      ]);
+    }
+  });
+
   test("keeps a running turn's words apart from those of one that the host never had", async () => {
     const page = await sending(false);
     page.turn(ASK, "one", { partial: SAID });
