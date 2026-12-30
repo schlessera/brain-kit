@@ -18,6 +18,7 @@
     "../packages/ui-kit/vitest.shims.d.ts",
     "../packages/*/tools/**/*.ts",
     "../packages/ui-kit/src/css.d.ts",
+    "../packages/ui-react/src/components/graph/lib/force-atlas.d.ts",
     "../packages/ui-react/src/lib/pdfjs-worker.d.ts"
   ],
   "references": [

@@ -1,4 +1,3 @@
-/// <reference path="../src/components/graph/lib/force-atlas.d.ts" />
 import { expect, spyOn, test } from "bun:test";
 import { layoutForceGraph, type ForceJob } from "../src/components/graph/lib/force-layout.js";
 import * as fallback from "../src/components/graph/lib/force-iterate.js";
