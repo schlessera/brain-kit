@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { watchdogMs } from "../scripts/test-deadlines";
+import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
 
 for (const mode of ["healthy", "evidence", "evidence-blind"] as const)
   test(`installed Pi dispatch fences its held post-card input: ${mode}`, async () => {
@@ -12,15 +13,7 @@ for (const mode of ["healthy", "evidence", "evidence-blind"] as const)
     const repo = join(import.meta.dir, "..");
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...OUTER_SANDBOX,
         process.execPath,
         "--preload",
         join(repo, "scripts/test-network-child-preload.ts"),
