@@ -28,6 +28,9 @@ export function label(r: DisplayRun) {
   return [
     i.arm,
     i.model,
+    i.arm === "candidate" && i.parameters.summaryModel
+      ? "summaries " + i.parameters.summaryModel
+      : null,
     i.parameters.tagModel ? "tags " + i.parameters.tagModel : null,
     i.parameters.verification ? "verification" : null,
     i.requestedEffort ?? "effort not recorded",
@@ -37,14 +40,20 @@ export function label(r: DisplayRun) {
     .filter(Boolean)
     .join(" · ");
 }
+export function losses(o: Run["outcomes"], positiveOnly = false) {
+  return Object.entries(o.destructive)
+    .filter(([, n]) => !positiveOnly || n > 0)
+    .map(([k, v]) =>
+      k === "bandLeaked"
+        ? "Band leaks " + v + " of " + (o.bandDenominator ?? "unknown")
+        : k + " " + v,
+    );
+}
 export function safety(r: DisplayRun) {
   const o = r.outcomes;
   return {
     vetoes: o.vetoes ?? "unknown",
-    destructive:
-      Object.entries(o.destructive)
-        .map(([k, v]) => k + " " + v)
-        .join(", ") || "unknown",
+    destructive: losses(o).join(", ") || "unknown",
     pending: o.pending ?? "not recorded",
   };
 }
@@ -52,6 +61,9 @@ export function options(data: ChartData) {
   const choices: Option[] = [];
   for (const r of data.runs)
     for (const m of r.metrics) {
+      // Older exports included leaks in metrics. Neither safety counts nor
+      // briefings still awaiting judgment are performance axes.
+      if (m.id === "bandLeaked" || m.id === "collected") continue;
       if (m.value === null || r.kind === "reused" || choices.some((o) => matches(r, m, o)))
         continue;
       const { value: _value, ...meta } = m;

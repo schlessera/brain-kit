@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { discover, evidence, repo, sha256, verifiedBytes, type Scenario } from "../catalog";
 import { canonical, results, groupKey, current, eligible, type Run } from "../results";
-import { escape as h, options, label, unit, type DisplayRun } from "./chart";
+import { escape as h, options, label, losses, unit, type DisplayRun } from "./chart";
 import { scanText } from "../../scripts/checks/check-leakage";
 
 const pendingLabel = (n: number) => n + (n === 1 ? " review pending" : " reviews pending");
@@ -45,12 +45,9 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
     .filter((r) => r.kind !== "reused")
     .flatMap((r) => {
       const o = r.outcomes;
-      const losses = Object.entries(o.destructive)
-        .filter(([, n]) => n > 0)
-        .map(([k, v]) => k + " " + v);
       const lines = [
         ...(o.vetoes ? [o.vetoes + " vetoes"] : []),
-        ...losses,
+        ...losses(o, true),
         ...(o.pending ? [pendingLabel(o.pending)] : []),
       ];
       return lines.length

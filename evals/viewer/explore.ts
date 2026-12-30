@@ -86,6 +86,7 @@ async function png(vector: Blob) {
   }
 }
 
+let selection = new URLSearchParams(location.search);
 function draw(params: URLSearchParams, focus = "") {
   const s = select(page, params, dark.matches ? "dark" : "paper");
   const [headers, ...values] = rows(s);
@@ -126,6 +127,7 @@ function draw(params: URLSearchParams, focus = "") {
  ${table(s.state.view === "summary" ? "Summary" : "Individual runs", "data-table", headers, values, s.points.length)}
  <details><summary>Export view</summary><div class="actions">${["svg", "png", "csv", "json"].map((f) => `<button data-format="${f}">${f.toUpperCase()}${f === "png" ? " (2×)" : ""}</button>`).join("")}</div></details>`;
   const search = new URLSearchParams(s.state);
+  selection = search;
   if (location.protocol !== "file:") history.replaceState(null, "", "?" + search + location.hash);
   q("controls").onchange = (e) => {
     const el = e.target as HTMLInputElement;
@@ -157,7 +159,8 @@ function draw(params: URLSearchParams, focus = "") {
   if (focus) q(focus)?.focus({ preventScroll: true });
 }
 if (options(page).length) {
-  const render = () => draw(new URLSearchParams(location.search));
+  const render = () => draw(selection);
+  window.addEventListener("popstate", () => draw(new URLSearchParams(location.search)));
   render();
   phone.onchange = dark.onchange = render;
 } else q("explore").textContent = "No quantitative evidence recorded.";

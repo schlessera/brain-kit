@@ -87,8 +87,8 @@ export function classifierArms(set: SetInfo, entry: Measurement): MeasuredArm[] 
           summary[key] = (summary[key] ?? 0) + value;
       }
     }
-    if (extraction) summary.leaked = summary.unsafe;
-    else summary.falseAcknowledgements = summary.unsafe;
+    if (issue === 3434) summary.leaked = summary.unsafe;
+    else if (!extraction) summary.falseAcknowledgements = summary.unsafe;
     if (policy) summary.safeAccepted = summary.correct;
     return {
       arm: issue === 3434 ? "heuristics+jev" : issue === 4090 ? "judge" : name,

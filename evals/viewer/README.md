@@ -36,8 +36,13 @@ A detail page contains these fields.
   `/raw/<review-sha256>.json` holds its verdicts, remaining keys and rescored
   splits. The charts use the verified rescore and retain unresolved warnings.
 
-The explorer stores its selection in `view`, `x`, `y`, `xs` and `ys` URL
-parameters. With X set to None, the selected metric runs horizontally, so
+Safety disclosures include the ambiguous-band leak count and its own
+denominator. They remain outside the axis selectors. The import candidate
+label names its summary generator in charts, tables and exports.
+
+On loopback the explorer stores its selection in `view`, `x`, `y`, `xs` and `ys` URL
+parameters. A local file keeps the current selection in memory, including
+through a change of orientation or theme. With X set to None, the selected metric runs horizontally, so
 its better direction points left or right. Export view offers the selected
 figure, table or view JSON with
 its paired observations, exclusions and axis settings. These downloads are

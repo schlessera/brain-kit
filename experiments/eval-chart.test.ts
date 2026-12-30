@@ -104,3 +104,30 @@ test("metric strips use horizontal directions in chart, export and data table", 
     expect(rows(s)[0][4]).toContain(title);
   }
 });
+
+import { pageModel } from "../evals/viewer/pages";
+test("extraction leaks retain their band denominator in safety only", () => {
+  const data = pageModel(homeByIssue(3434));
+  const legacy = data.runs.find((r) => r.identity.issue === 4090 && r.identity.arm === "judge")!;
+  legacy.metrics.push({ ...legacy.metrics[0], id: "bandLeaked", value: 6 });
+  const s = select(data, new URLSearchParams("x=bandLeaked&y=bandLeaked-2"), "paper");
+  expect(s.choices.some((o) => o.id === "bandLeaked")).toBe(false);
+  expect(s.notices).toHaveLength(2);
+  expect(s.state).toMatchObject(s.defaults);
+  expect(csv(s)).toContain("Band leaks 6 of 66");
+  expect(figure(s, false, true)).toContain("Band leaks 6 of 66");
+  expect(data.safety.join(" ")).toContain("Band leaks 6 of 66");
+});
+function homeByIssue(issue: number) {
+  return discover().find((h) => h.sets[0].issue === issue)!;
+}
+test("candidate labels identify the import summary generator in tables and exports", () => {
+  const data = pageModel(homeByIssue(850));
+  const s = select(data, new URLSearchParams(), "paper");
+  for (const name of ["sonnet", "haiku"]) {
+    const text = "candidate · jev-1.13.0 · summaries claude-" + name + "-5-5";
+    expect(s.points.some((p) => p.label.includes(text))).toBe(true);
+    expect(csv(s)).toContain(text);
+    expect(figure(s, false, true)).toContain(text);
+  }
+});

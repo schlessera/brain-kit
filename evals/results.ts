@@ -90,6 +90,7 @@ const schema = z
       noWrite: count.nullable(),
       vetoes: count.nullable(),
       destructive: z.record(text, count),
+      bandDenominator: count.positive().optional(),
       pending: count.nullable(),
       pendingSummaries: z
         .array(
@@ -100,6 +101,11 @@ const schema = z
   })
   .superRefine((run, ctx) => {
     const error = (message: string) => ctx.addIssue({ code: "custom", message });
+    if (
+      run.outcomes.bandDenominator !== undefined &&
+      !(run.outcomes.destructive.bandLeaked <= run.outcomes.bandDenominator)
+    )
+      error("Invalid ambiguous band leak count");
     if (new Set(run.metrics.map((m) => m.id)).size !== run.metrics.length)
       error("Duplicate metric");
     if (run.status === "complete" && (run.stop !== null || !run.observations.length))
@@ -526,15 +532,6 @@ function measures(issue: number, s: Raw): Metric[] {
           "count",
           "none",
         );
-        add(
-          "bandLeaked",
-          "Band leaks",
-          measured ? s.unsafe : s.bandLeaked,
-          "Ambiguous extraction calls admitted",
-          calls,
-          "count",
-          "lower",
-        );
         if (measured) break;
       }
       add(
@@ -608,6 +605,7 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
   ]) {
     if (k in s) destructive[k] = Array.isArray(s[k]) ? s[k].length : s[k];
   }
+  if (issue === 4090) destructive.bandLeaked = s.bandLeaked ?? s.unsafe;
   const pending =
     issue === 850
       ? (d.summaryJudge?.pending?.filter((item: Raw) =>
@@ -628,6 +626,7 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
     noWrite: s.noWrite ?? null,
     vetoes,
     destructive,
+    ...(issue === 4090 ? { bandDenominator: s.bandCalls ?? s.n } : {}),
     pending,
   };
 }

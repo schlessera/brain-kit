@@ -180,6 +180,10 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
       expect(await page.locator("#safety").textContent()).toContain("○ ▲ pending 1");
       expect(await page.locator(".decision").textContent()).toContain("1 review pending");
       expect(await page.locator("#safety").textContent()).toContain("unsupportedSummaryRows 4");
+      for (const generator of ["claude-sonnet-5-5", "claude-haiku-5-5"])
+        expect(await page.locator("#safety").textContent()).toContain(
+          "candidate · jev-1.13.0 · summaries " + generator,
+        );
       const review = page.getByRole("link", { name: "Cross-family review · gpt-6.3-astra" });
       const href = await review.getAttribute("href");
       const bytes = await (await fetch(new URL(href!, summary))).text();
@@ -190,6 +194,9 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
       await page.locator(".plot").screenshot({ path: "tmp/eval-chart.png" });
       const classifier = catalog.find((s) => s.id.startsWith("3434-"))!;
       await page.goto(url + classifier.id + "/");
+      for (const axis of ["#x", "#y"])
+        expect(await page.locator(axis + ' option[value^="bandLeaked"]').count()).toBe(0);
+      expect(await page.locator("#safety").textContent()).toContain("Band leaks 6 of 66");
       const incompatible = pageModel(classifier).definitions.find((d) => d.issue === 4090)!;
       await page.selectOption("#x", incompatible.key);
       expect(await page.locator("#data-table").textContent()).toContain(
@@ -277,3 +284,57 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
     await stop("SIGTERM");
   }
 }, 90_000);
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { buildPages } from "../evals/viewer/pages";
+import { exportPages } from "../evals/viewer/serve";
+test("offline export retains selected view, axes and log scale across rotation and theme changes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "eval-export-"));
+  const browser = await launchTestBrowser(chromium, {
+    headless: true,
+    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
+  });
+  try {
+    const home = discover().find((h) => h.id.startsWith("1416-"))!;
+    const out = join(root, "copy");
+    exportPages(out, await buildPages([home]));
+    const page = await browser.newPage({
+      viewport: { width: 1024, height: 740 },
+      colorScheme: "light",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    await page.context().setOffline(true);
+    page.setDefaultTimeout(watchdogMs(10_000));
+    await page.goto(pathToFileURL(join(out, home.id, "index.html")).href);
+    await page.locator("#view-1").check();
+    await page.selectOption("#y", "facts");
+    await page.locator("#xs-1").check();
+    const table = await page.locator("#data-table").textContent();
+    const verify = async () => {
+      expect(await page.locator("#view-1").isChecked()).toBe(true);
+      expect(await page.locator("#x").inputValue()).toBe("latency");
+      expect(await page.locator("#y").inputValue()).toBe("facts");
+      expect(await page.locator("#xs-1").isChecked()).toBe(true);
+      expect(await page.locator("#data-table").textContent()).toBe(table);
+    };
+    await verify();
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator('.plot svg[width="288"]').waitFor();
+    await verify();
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.locator('.plot svg rect[fill="#1a1d22"]').waitFor();
+    await verify();
+    await page.locator("#explore summary").click();
+    expect(JSON.parse((await download(page, "json")).toString())).toMatchObject({
+      theme: "dark",
+      state: { x: "latency", y: "facts", view: "individual", xs: "log" },
+    });
+  } finally {
+    await browser.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);

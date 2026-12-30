@@ -228,10 +228,7 @@ test("requalification keeps both ambiguous-band and whole-split denominators", (
     expect(r.metrics.find((m) => m.id === "cards")?.denominator).toBe(25 * n);
     if (r.identity.arm === "judge") {
       expect(r.metrics[0].value).toBe(54);
-      expect(r.metrics.find((m) => m.id === "bandLeaked")).toMatchObject({
-        value: 6,
-        denominator: 66,
-      });
+      expect(r.outcomes).toMatchObject({ destructive: { bandLeaked: 6 }, bandDenominator: 66 });
     }
   }
 });
