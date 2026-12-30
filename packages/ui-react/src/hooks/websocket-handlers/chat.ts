@@ -233,14 +233,14 @@ export const chatFrameHandlers = {
       context.state.startAssistantMessage(context.key, context.frameTurnId);
     }
     if (context.frameTurnId) context.state.stampTurn(context.key, context.frameTurnId);
-    context.enqueueDelta(context.key, "text", msg.text);
+    context.enqueueDelta(context.key, "text", msg.text, context.frameTurnId);
   },
   thinking_delta: (msg, context) => {
     if (!context.buffer()?.isStreaming) {
       context.state.startAssistantMessage(context.key, context.frameTurnId);
     }
     if (context.frameTurnId) context.state.stampTurn(context.key, context.frameTurnId);
-    context.enqueueDelta(context.key, "thinking", msg.text);
+    context.enqueueDelta(context.key, "thinking", msg.text, context.frameTurnId);
   },
   tool_use_start: (msg, context) => {
     // A tool call INSIDE a subagent nests under its Agent entry, rendered
@@ -257,19 +257,25 @@ export const chatFrameHandlers = {
       unownedReplyIndex(chat.messages, context.frameTurnId) === -1
     )
       context.state.startAssistantMessage(context.key, context.frameTurnId);
-    context.state.startToolCall(context.key, msg.toolUseId, msg.toolName);
+    context.state.startToolCall(context.key, msg.toolUseId, msg.toolName, context.frameTurnId);
     // As a delta does: a tool-only reply still belongs to its turn (#4565).
     if (context.frameTurnId)
       context.state.stampToolTurn(context.key, msg.toolUseId, context.frameTurnId);
   },
   tool_input_delta: (msg, context) => {
-    context.state.appendToolInput(context.key, msg.partialJson);
+    context.state.appendToolInput(context.key, msg.partialJson, context.frameTurnId);
   },
   tool_use_complete: (msg, context) => {
     // Subagent tool calls render nested (activity stream), and the flat
     // store's name-based fallback match must never see them.
     if (msg.parentToolUseId) return;
-    context.state.completeToolCall(context.key, msg.toolUseId, msg.toolName, msg.input);
+    context.state.completeToolCall(
+      context.key,
+      msg.toolUseId,
+      msg.toolName,
+      msg.input,
+      context.frameTurnId,
+    );
   },
   tool_approval_request: (msg, context) => {
     // The host resends pending approvals after all history chunks (#1259).
@@ -463,7 +469,13 @@ export const chatFrameHandlers = {
         msg.failure !== undefined,
       );
     }
-    if (failed) context.state.setRetryHandle(context.key, msg.retryOfTurnId, msg.retrySentAt);
+    if (failed)
+      context.state.setRetryHandle(
+        context.key,
+        msg.retryOfTurnId,
+        msg.retrySentAt,
+        context.frameTurnId,
+      );
     context.resyncIfNeeded(msg.sessionId);
   },
   // Receipts are connection-wide: they never reach a session's demux.
@@ -610,7 +622,7 @@ export const chatFrameHandlers = {
     // A model call the runtime is retrying: the turn is alive, and says why
     // it is waiting (#575). Any other progress means the retry is behind it.
     if (msg.status === "thinking" || msg.status === "tool_executing") {
-      context.state.setRetry(context.key, msg.retry ?? null);
+      context.state.setRetry(context.key, msg.retry ?? null, context.frameTurnId);
     }
     // Only finish streaming if this buffer actually started it
     if (ended && !unheard && context.buffer()?.isStreaming) {

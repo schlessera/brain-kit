@@ -54,12 +54,17 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       }));
     },
 
-    setRetryHandle: (key, retryOfTurnId, retrySentAt) =>
-      mutateLastAssistant(key, (last) => ({
-        ...last,
-        retryOfTurnId,
-        retrySentAt: retryOfTurnId ? retrySentAt : undefined,
-      })),
+    setRetryHandle: (key, retryOfTurnId, retrySentAt, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => ({
+          ...last,
+          retryOfTurnId,
+          retrySentAt: retryOfTurnId ? retrySentAt : undefined,
+        }),
+        undefined,
+        turnId,
+      ),
 
     // createIfMissing: a user-initiated send must never be dropped, even when
     // the active session's buffer hasn't been materialized yet (cold start
@@ -111,12 +116,17 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         isStreaming: true,
       })),
 
-    appendText: (key, text) =>
-      mutateLastAssistant(key, (last) => ({
-        ...withoutRetry(last),
-        content: last.content + text,
-        parts: appendPart(last.parts, "text", text),
-      })),
+    appendText: (key, text, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => ({
+          ...withoutRetry(last),
+          content: last.content + text,
+          parts: appendPart(last.parts, "text", text),
+        }),
+        undefined,
+        turnId,
+      ),
 
     setStatsAnswer: (key, sections) =>
       mutateLastAssistant(key, (last) => ({ ...last, statsAnswer: sections })),
@@ -147,62 +157,82 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         return state;
       }),
 
-    appendThinking: (key, text) =>
-      mutateLastAssistant(key, (last) => ({
-        ...withoutRetry(last),
-        thinking: (last.thinking || "") + text,
-        parts: appendPart(last.parts, "thinking", text),
-      })),
+    appendThinking: (key, text, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => ({
+          ...withoutRetry(last),
+          thinking: (last.thinking || "") + text,
+          parts: appendPart(last.parts, "thinking", text),
+        }),
+        undefined,
+        turnId,
+      ),
 
-    startToolCall: (key, toolUseId, toolName) =>
-      mutateLastAssistant(key, (last) => ({
-        ...last,
-        parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
-        toolCalls: [
-          ...last.toolCalls,
-          {
-            id: toolUseId,
-            name: toolName,
-            input: {},
-            inputJson: "",
-            status: "streaming",
-            startedAt: Date.now(),
-          },
-        ],
-      })),
+    startToolCall: (key, toolUseId, toolName, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => ({
+          ...last,
+          parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
+          toolCalls: [
+            ...last.toolCalls,
+            {
+              id: toolUseId,
+              name: toolName,
+              input: {},
+              inputJson: "",
+              status: "streaming",
+              startedAt: Date.now(),
+            },
+          ],
+        }),
+        undefined,
+        turnId,
+      ),
 
-    appendToolInput: (key, partialJson) =>
-      mutateLastAssistant(key, (last) => {
-        if (last.toolCalls.length === 0) return last;
-        const tools = [...last.toolCalls];
-        const lastTool = tools[tools.length - 1];
-        tools[tools.length - 1] = {
-          ...lastTool,
-          inputJson: lastTool.inputJson + partialJson,
-        };
-        return { ...last, toolCalls: tools };
-      }),
+    appendToolInput: (key, partialJson, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => {
+          if (last.toolCalls.length === 0) return last;
+          const tools = [...last.toolCalls];
+          const lastTool = tools[tools.length - 1];
+          tools[tools.length - 1] = {
+            ...lastTool,
+            inputJson: lastTool.inputJson + partialJson,
+          };
+          return { ...last, toolCalls: tools };
+        },
+        undefined,
+        turnId,
+      ),
 
-    completeToolCall: (key, toolUseId, toolName, input) =>
-      mutateLastAssistant(key, (last) => {
-        let index = last.toolCalls.findLastIndex(
-          (t) => t.id === toolUseId && t.status === "streaming",
-        );
-        if (index < 0)
-          index = last.toolCalls.findLastIndex(
-            (t) => t.name === toolName && t.status === "streaming",
+    completeToolCall: (key, toolUseId, toolName, input, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => {
+          let index = last.toolCalls.findLastIndex(
+            (t) => t.id === toolUseId && t.status === "streaming",
           );
-        if (index < 0) return last;
-        const toolCalls = [...last.toolCalls];
-        toolCalls[index] = {
-          ...toolCalls[index]!,
-          id: toolUseId,
-          input,
-          status: "complete",
-          startedAt: Date.now(),
-        };
-        return { ...last, toolCalls };
-      }),
+          if (index < 0)
+            index = last.toolCalls.findLastIndex(
+              (t) => t.name === toolName && t.status === "streaming",
+            );
+          if (index < 0) return last;
+          const toolCalls = [...last.toolCalls];
+          toolCalls[index] = {
+            ...toolCalls[index]!,
+            id: toolUseId,
+            input,
+            status: "complete",
+            startedAt: Date.now(),
+          };
+          return { ...last, toolCalls };
+        },
+        undefined,
+        turnId,
+      ),
 
     setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) => {
       mutateToolHolder(

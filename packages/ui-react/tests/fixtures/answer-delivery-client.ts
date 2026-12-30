@@ -114,6 +114,18 @@ Object.assign(window, {
       return (rows ?? []).flatMap((m) =>
         (m.askUserExchanges ?? []).map(() => m.turnId ?? m.streamTurnId ?? null));
     },
+    // Each reply: its turn, its tools' results, and whose failure and Retry it shows.
+    activeReplies: () => {
+      const { activeSessionId, buffers } = root.stores.chat.getState();
+      const rows = activeSessionId ? buffers[activeSessionId]?.messages : undefined;
+      return (rows ?? []).filter((m) => m.role === "assistant").map((m) => ({
+        turn: m.turnId ?? m.streamTurnId ?? null,
+        tools: m.toolCalls.map((t) => t.output ?? t.status),
+        asks: m.askUserExchanges?.length ?? 0,
+        failed: !!m.failure,
+        ...(m.retryOfTurnId ? { retry: m.retryOfTurnId } : {}),
+      }));
+    },
     // The turn each of those cards answers to, null while the host has not raised it.
     activeCardTurns: () => {
       const state = root.stores.chat.getState();

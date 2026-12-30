@@ -39,7 +39,7 @@ export interface DispatchContext {
   runningTurn: string | undefined;
   key: ChatKey;
   buffer: () => SessionChat | null | undefined;
-  enqueueDelta: (key: ChatKey, kind: "text" | "thinking", text: string) => void;
+  enqueueDelta: (key: ChatKey, kind: "text" | "thinking", text: string, turnId?: string) => void;
   ensureActivitySubscription: (sessionId: string | null | undefined) => void;
   /**
    * (Re-)subscribe one durable view. A repeat brings it up to date, and

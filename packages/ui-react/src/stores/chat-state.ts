@@ -685,7 +685,12 @@ export interface ChatState {
   ): void;
   turnRetries: Record<string, PendingTurnRetry>;
   setTurnRetry(sessionId: string, retry: PendingTurnRetry | null): void;
-  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined, retrySentAt?: number): void;
+  setRetryHandle(
+    key: ChatKey,
+    retryOfTurnId: string | undefined,
+    retrySentAt?: number,
+    turnId?: string,
+  ): void;
   /** Mark the user message `requestId` sent as a Retry-on's first message (#5692). */
   markRetried(
     key: ChatKey,
@@ -799,8 +804,10 @@ export interface ChatState {
     attachmentFiles?: AttachmentFile[],
   ) => void;
   startAssistantMessage: (key: ChatKey, turnId?: string, requestId?: string) => void;
-  appendText: (key: ChatKey, text: string) => void;
-  appendThinking: (key: ChatKey, text: string) => void;
+  // `turnId` on a streamed write is the turn whose frame it is: it goes to that
+  // turn's reply. Without one it goes to the last assistant message.
+  appendText: (key: ChatKey, text: string, turnId?: string) => void;
+  appendThinking: (key: ChatKey, text: string, turnId?: string) => void;
   /** Attach the /stats answer to the assistant message being written. */
   setStatsAnswer: (key: ChatKey, sections: StatsSection[]) => void;
   /** Attach a local exchange to the assistant message being written (#582). */
@@ -814,13 +821,14 @@ export interface ChatState {
     saved: LocalExchangeState["saved"],
     reason?: string,
   ) => void;
-  startToolCall: (key: ChatKey, toolUseId: string, toolName: string) => void;
-  appendToolInput: (key: ChatKey, partialJson: string) => void;
+  startToolCall: (key: ChatKey, toolUseId: string, toolName: string, turnId?: string) => void;
+  appendToolInput: (key: ChatKey, partialJson: string, turnId?: string) => void;
   completeToolCall: (
     key: ChatKey,
     toolUseId: string,
     toolName: string,
     input: Record<string, unknown>,
+    turnId?: string,
   ) => void;
   /** Ephemeral active session network grants pushed by the host or read via REST (#3595). */
   networkGrants: Record<string, NetworkGrantView[]>;
@@ -1045,7 +1053,7 @@ export interface ChatState {
     replace?: boolean,
   ) => void;
   /** Show (or with null, clear) the retry the streaming turn is waiting on. */
-  setRetry: (key: ChatKey, retry: TurnRetry | null) => void;
+  setRetry: (key: ChatKey, retry: TurnRetry | null, turnId?: string) => void;
   /**
    * Attach classified blocks (D42) to the assistant message of `turnId`, or,
    * when the turn is unknown, to the last assistant message only if it has

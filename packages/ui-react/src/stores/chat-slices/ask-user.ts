@@ -3,7 +3,13 @@
  * answers, dismissal and reopening, and the delivery state of each answer.
  */
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
-import { insertRequestShell, replyTurnAt, requestReplyIndex, supersededRow } from "./turn-reply.js";
+import {
+  insertRequestShell,
+  raiseEndedQuestions,
+  replyTurnAt,
+  requestReplyIndex,
+  supersededRow,
+} from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { deliveryFor, deliveryKey, withDelivery } from "../../lib/answer-delivery/types.js";
@@ -587,7 +593,8 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
 
     endAwaitingQuestions: (key, keepTurnId) =>
       mutateBuffer(key, (chat) => {
-        const messages = chat.messages.map((m) => endAwaiting(m, keepTurnId));
+        const ended = chat.messages.map((m) => endAwaiting(m, keepTurnId));
+        const messages = keepTurnId ? raiseEndedQuestions(ended, keepTurnId) : ended;
         const askUser = chat.askUser ? endedAwaiting(chat.askUser, keepTurnId) : null;
         // Nothing awaited: the chat is left exactly as it was.
         if (askUser === chat.askUser && messages.every((m, i) => m === chat.messages[i])) return {};

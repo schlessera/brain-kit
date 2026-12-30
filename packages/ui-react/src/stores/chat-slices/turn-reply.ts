@@ -126,8 +126,8 @@ export function requestReplyIndex(
   );
 }
 
-/** Deltas and new tools go to the last assistant row. A request still
- * awaiting an answer from an older turn must leave the live reply last.
+/** The last row is the latest turn's: its Retry is offered there. A request
+ * still awaiting an answer from an older turn must leave the live reply last.
  * `running` says the request's own turn is running: a reply drawn as running
  * for another turn ended while the page was away, and the request follows it. */
 export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage, running = false): void {
@@ -137,4 +137,22 @@ export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage, runn
     at = rows.length;
   else if (rows[at - 1]?.role === "user") at--;
   rows.splice(at, 0, shell);
+}
+
+/** A replay can leave an older turn's question below the reply that runs. Once
+ * `turnId` has ended, and ended that question, the question stands above its
+ * reply and prompt, so that the latest turn is last again. */
+export function raiseEndedQuestions(rows: ChatMessage[], turnId: string): ChatMessage[] {
+  const first = rows.findIndex((m, i) => m.role === "assistant" && replyTurnAt(rows, i) === turnId);
+  let to = first === -1 ? requestReplyIndex(rows, turnId) : first;
+  if (to === -1) return rows;
+  const older = (m: ChatMessage) =>
+    !!m.turnShell &&
+    m.turnId !== turnId &&
+    !!m.askUserExchanges?.length &&
+    m.askUserExchanges.every((e) => e.terminal);
+  const turn = rows.slice(to);
+  if (!turn.some(older)) return rows;
+  if (rows[to - 1]?.role === "user") turn.unshift(rows[--to]!);
+  return [...rows.slice(0, to), ...turn.filter(older), ...turn.filter((m) => !older(m))];
 }

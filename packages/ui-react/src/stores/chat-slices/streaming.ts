@@ -115,11 +115,16 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         return { messages: msgs };
       }),
 
-    setRetry: (key, retry) =>
-      mutateLastAssistant(key, (last) => {
-        if (!last.isStreaming) return last;
-        return retry ? { ...last, retry } : withoutRetry(last);
-      }),
+    setRetry: (key, retry, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => {
+          if (!last.isStreaming) return last;
+          return retry ? { ...last, retry } : withoutRetry(last);
+        },
+        undefined,
+        turnId,
+      ),
 
     setMessageBlocks: (key, blocks, turnId) =>
       mutateBuffer(key, (chat) => {
@@ -224,8 +229,11 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
       }),
 
     stampTurn: (key, turnId) =>
-      mutateLastAssistant(key, (last) =>
-        last.isStreaming && !last.turnId ? { ...last, turnId } : last,
+      mutateLastAssistant(
+        key,
+        (last) => (last.isStreaming && !last.turnId ? { ...last, turnId } : last),
+        undefined,
+        turnId,
       ),
 
     stampToolTurn: (key, toolUseId, turnId) =>

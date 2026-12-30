@@ -75,7 +75,14 @@ const PROMPT_ONLY = "Ask before saving the sailing plan.";
 /** Its reply stops half way until the test lets it finish. */
 const HALVES = `${PROMPT_ONLY} Then report in two parts.`;
 let finishReply = Promise.withResolvers<void>();
+/** Whether the turn that defers its question ends there. */
+let deferOnly = false;
 const WITH_TOOL = "Save the sailing plan and ask.";
+/** Its turn goes on after the question is deferred: when the test lets it, it
+ * makes one more call, which is refused, and then fails. */
+const RUNS_ON = "Ask first, then stow the oars.";
+/** A later message in that chat, whose turn does the same without asking. */
+const ROW = "Stow the oars while I decide.";
 /** A message whose turn keeps working until it is stopped. */
 const HOLD = "Hold the ship while I think.";
 /** The host's grace window for every ask in this suite. */
@@ -191,6 +198,69 @@ beforeAll(async () => {
         return;
       }
       const n = ++sequence;
+      if (prompt.includes(RUNS_ON) || prompt.includes(ROW)) {
+        const sessionId = resumed ?? `odysseus-oars-${n}`;
+        const id = `toolu_oars_${n}`;
+        const end = { type: "result", sessionId, durationMs: 0, numTurns: 1 } as const;
+        bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
+        const text = prompt.includes(ROW) ? ROW : RUNS_ON;
+        const rows = histories.get(sessionId) ?? [
+          { role: "user", content: "Where are we bound?", toolCalls: [], turnId: "t1" },
+          { role: "assistant", content: "Ithaca.", toolCalls: [], turnId: "t1" },
+        ];
+        // The same message again is its Retry.
+        if (rows.some((row) => row.content === text)) {
+          bridge.emit({ type: "text_delta", sessionId, text: "The oars are stowed." });
+          bridge.emit({ ...end, outcome: "success", isError: false });
+          return;
+        }
+        // Neither the question nor a call is saved, only the running turn's prompt.
+        if (!deferOnly || text === ROW) rows.push({ role: "user", content: text, toolCalls: [] });
+        histories.set(sessionId, rows);
+        if (text === ROW) bridge.emit({ type: "text_delta", sessionId, text: "Rowing on." });
+        else {
+          const result = await bridge.askUser!(`${id}_ask`, QUESTIONS, { deferrable: true });
+          settlements.set(`${id}_ask`, [result]);
+          bridge.emit({
+            type: "tool_result",
+            sessionId,
+            toolUseId: `${id}_ask`,
+            output: JSON.stringify(ASK_DEFERRED_PAYLOAD),
+            isError: false,
+          });
+          if (deferOnly) {
+            rows.push({ role: "assistant", content: "I will wait.", toolCalls: [] });
+            bridge.emit({ ...end, outcome: "success", isError: false });
+            return;
+          }
+        }
+        await finishReply.promise;
+        const call = { sessionId, toolUseId: id, toolName: "Write" };
+        bridge.emit({ type: "tool_use_start", ...call });
+        bridge.emit({ type: "tool_use_complete", ...call, input: { file_path: "oars.md" } });
+        bridge.emit({ ...call, type: "tool_result", output: "Refused.", isError: true });
+        const failure = { errorClass: "overloaded", message: "The oracle is busy." };
+        const refused = {
+          id,
+          name: "Write",
+          input: { file_path: "oars.md" },
+          output: "Refused.",
+          isError: true,
+        };
+        rows.push({
+          role: "assistant",
+          content: text === ROW ? "Rowing on." : "",
+          toolCalls: [refused],
+          failure,
+        });
+        bridge.emit({
+          ...end,
+          outcome: "error",
+          isError: true,
+          failure,
+        });
+        return;
+      }
       if (prompt.includes(REUSE)) {
         const sessionId = resumed ?? `odysseus-harbour-${n}`;
         const id = "toolu_harbour_again";
@@ -403,6 +473,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     requestId?: string;
     turnId?: string;
     sessionId?: string;
+    failedTurnId?: string;
     inHello?: boolean;
   }> = [];
   let accept: ((frame: (typeof down)[number]) => boolean) | undefined;
@@ -439,11 +510,12 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
         const carried = carriedFrames<(typeof up)[number]>(message);
         type = carried[0]!.type;
         up.push(
-          ...carried.map(({ type, sessionId, requestId, turnId }, index) => ({
+          ...carried.map(({ type, sessionId, requestId, turnId, failedTurnId }, index) => ({
             type,
             sessionId,
             requestId,
             turnId,
+            failedTurnId,
             ...(index > 0 && carried[0]!.type === "client_hello" ? { inHello: true } : {}),
           })),
         );
@@ -1006,6 +1078,98 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       await context.close();
     }
   }, 120_000);
+
+  for (const later of [false, true]) {
+    test(`#6832 a ${later ? "later turn beside a waiting question" : "turn that runs on after its question is deferred"} keeps its own call, failure and Retry`, async () => {
+      finishReply = Promise.withResolvers();
+      deferOnly = later;
+      const { context, up, down, drop, filter, waitForQuestionTurn } = await newContext(390);
+      try {
+        const page = await openPage(context, "light");
+        const send = async (text: string) => {
+          await page.locator("textarea.bk-composer").fill(text);
+          await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+        };
+        await send(RUNS_ON);
+        const card = page.locator("[data-ask-awaiting]");
+        await card.waitFor();
+        const asked = down.find((f) => f.type === "ask_user_request")!.turnId!;
+        if (later) {
+          // The page keeps the question only as the host sends it again: the
+          // saved chat does not have that turn yet.
+          const { sessionId } = await waitForQuestionTurn(page);
+          expect(histories.get(sessionId)!.pop()!.content).toBe("I will wait.");
+          await page.reload();
+          await page.waitForFunction("window.__answers?.historySettles() > 0");
+          await card.waitFor();
+          await send(ROW);
+          await page.getByText("Rowing on.", { exact: false }).first().waitFor();
+        }
+        for (let i = 0; i < 2; i++) {
+          const settled = await page.evaluate<number>("window.__answers.historySettles()");
+          if (later || i) drop();
+          else await page.reload();
+          await page.waitForFunction(
+            (before) =>
+              ((
+                window as unknown as { __answers?: { historySettles(): number } }
+              ).__answers?.historySettles() ?? 0) > before,
+            later || i ? settled : 0,
+          );
+          await card.waitFor();
+        }
+        if (later)
+          expect(
+            (await page.evaluate<{ asks: number }[]>("window.__answers.activeReplies()")).map(
+              (row) => row.asks,
+            ),
+            "QUESTION_BELOW_LIVE_REPLY",
+          ).toEqual([0, 0, 1]);
+        const own = later ? down.findLast((f) => f.type === "text_delta")!.turnId! : asked;
+        expect(own === asked).toBe(!later);
+        // The page reads the chat again after the turn. Hold that, to see
+        // first what the frames alone drew.
+        filter((frame) => frame.type !== "session_history");
+        finishReply.resolve();
+        const retry = page.getByRole("button", { name: "Retry", exact: true });
+        await page.locator("[data-turn-failure]").waitFor();
+        for (const from of ["LIVE", "SAVED"]) {
+          if (from === "SAVED") {
+            const loads = await page.evaluate<number>("window.__answers.historyLoads()");
+            filter();
+            drop();
+            await page.waitForFunction(`window.__answers.historyLoads() > ${loads}`);
+          }
+          const rows = await page.evaluate<
+            {
+              turn: string | null;
+              tools: string[];
+              asks: number;
+              failed: boolean;
+              retry?: string;
+            }[]
+          >("window.__answers.activeReplies()");
+          expect(
+            rows.filter((row) => row.tools.length || row.failed || row.retry),
+            `${from}_OWN_REPLY`,
+          ).toMatchObject([{ turn: own, tools: ["Refused."], failed: true, retry: own }]);
+          expect(rows[0], `${from}_EARLIER_REPLY`).toEqual({
+            turn: "t1",
+            tools: [],
+            asks: 0,
+            failed: false,
+          });
+          await retry.waitFor({ timeout: 10_000 });
+        }
+        await retry.press("Enter");
+        await page.getByText("The oars are stowed.", { exact: false }).first().waitFor();
+        expect(up.filter((f) => f.type === "retry_turn").map((f) => f.failedTurnId)).toEqual([own]);
+      } finally {
+        finishReply.resolve();
+        await context.close();
+      }
+    }, 120_000);
+  }
 
   test("#6832 a reply that follows a restored question stays one reply after a disconnect", async () => {
     finishReply = Promise.withResolvers();

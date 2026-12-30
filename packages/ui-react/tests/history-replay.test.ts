@@ -2791,3 +2791,296 @@ test("#6832 a later turn's question in one chat leaves another chat's running re
   expect(h.chat().buffers.s2!.messages, "OTHER_CHAT").toBe(other);
   expect(other.at(-1)).toMatchObject({ content: "Rowing", isStreaming: true });
 });
+
+/** A turn runs on after its question is deferred: other calls of the same
+ * step finish, and later ones are refused. Each row says its turn, text, tool
+ * results, question and the turn its Retry sends again. "lost" counts results
+ * whose call the page has not drawn, such as that of a question not saved yet. */
+function turnFrames(h: ReturnType<typeof replayingCards>, socket: Socket) {
+  const frame = (turnId: string, body: object) =>
+    socket.deliver({ sessionId: h.sessionId, turnId, ...body });
+  return {
+    frame,
+    call: (turnId: string, id: string, output: string) => {
+      const call = { toolUseId: id, toolName: "Write" };
+      frame(turnId, { type: "tool_use_start", ...call });
+      frame(turnId, {
+        type: "tool_input_delta",
+        toolUseId: id,
+        partialJson: `{"file_path":"${id}.md"}`,
+      });
+      frame(turnId, { type: "tool_use_complete", ...call, input: { file_path: `${id}.md` } });
+      frame(turnId, { type: "tool_result", toolUseId: id, output, isError: false });
+    },
+    say: (turnId: string, text: string, type = "text_delta") => {
+      frame(turnId, { type, text });
+      h.root.connection.flushChatDeltas();
+    },
+    fail: (turnId: string) =>
+      frame(turnId, {
+        type: "result",
+        outcome: "error",
+        isError: true,
+        durationMs: 0,
+        numTurns: 1,
+        failure: { errorClass: "overloaded", message: "The oracle is busy." },
+        retryOfTurnId: turnId,
+        retrySentAt: 7,
+      }),
+    replies: () =>
+      h
+        .buffer()
+        .messages.filter((m) => m.role === "assistant")
+        .map((m) =>
+          [
+            m.turnId ?? m.streamTurnId ?? "?",
+            m.content,
+            ...m.toolCalls.map(
+              (t) =>
+                `[${t.id}:${t.inputJson && "input:"}${t.input.file_path}:${t.output ?? t.status}]`,
+            ),
+            ...(m.askUserExchanges ?? []).map((e) => `{${e.requestId}}`),
+            ...(m.nestedResults ? [`lost ${m.nestedResults}`] : []),
+            ...(m.failure ? ["failed"] : []),
+            ...(m.retryOfTurnId ? [`retry ${m.retryOfTurnId} ${m.retrySentAt}`] : []),
+          ]
+            .filter(Boolean)
+            .join(" "),
+        ),
+  };
+}
+const OARS = "[oars:input:oars.md:Stowed]";
+const deferredResult = {
+  type: "tool_result",
+  toolUseId: "sail",
+  output: JSON.stringify(ASK_DEFERRED_PAYLOAD),
+  isError: false,
+};
+
+for (const kind of KINDS)
+  for (const reconnects of [0, 2])
+    test(`#6832 a turn keeps its later calls and failure after its ${kind} is deferred, ${reconnects} reconnects`, () => {
+      const h = replayingCards();
+      const request = requestFrame(kind, "sail", "two");
+      const rows = [...EARLIER, sailPrompt];
+      h.history(rows);
+      h.socket.deliver(request);
+      h.status("two");
+      let { socket } = h;
+      turnFrames(h, socket).frame("two", deferredResult);
+      for (let i = 0; i < reconnects; i++) {
+        socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+        for (const data of replyTo(socket.resumes().at(-1)!, rows)) socket.raw(data);
+        socket.deliver({ ...request, awaiting: true });
+        socket.deliver({ type: "status", sessionId: "s1", turnId: "two", status: "thinking" });
+      }
+      const turn = turnFrames(h, socket);
+      turn.call("two", "oars", "Stowed");
+      const lost = reconnects ? "" : " lost 1";
+      expect(turn.replies(), "OWN_CALL").toEqual(["one Ithaca.", `two ${OARS} {sail}${lost}`]);
+      turn.fail("two");
+      expect(turn.replies(), "OWN_RETRY").toEqual([
+        "one Ithaca.",
+        `two ${OARS} {sail}${lost} failed retry two 7`,
+      ]);
+      expect(h.cards(), "STILL_AWAITING").toMatchObject([{ turnId: "two", awaiting: true }]);
+    });
+
+test("#6832 a turn that ends after its question is deferred leaves the earlier reply alone", () => {
+  const h = replayingCards();
+  h.history([...EARLIER, sailPrompt]);
+  const earlier = h.buffer().messages[1]!;
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  const turn = turnFrames(h, h.socket);
+  turn.frame("two", deferredResult);
+  turn.call("two", "oars", "Stowed");
+  turn.say("two", "I will wait.");
+  turn.call("two", "wax", "Refused");
+  turn.frame("two", {
+    type: "result",
+    outcome: "success",
+    isError: false,
+    durationMs: 0,
+    numTurns: 1,
+  });
+  expect(turn.replies(), "OWN_CALLS").toEqual([
+    "one Ithaca.",
+    `two ${OARS} {sail} lost 1`,
+    "two I will wait. [wax:input:wax.md:Refused]",
+  ]);
+  // The next message is a new turn, with its own reply, call and Retry.
+  h.chat().addUserMessage(h.sessionId, "Row");
+  h.chat().startAssistantMessage(h.sessionId);
+  turn.say("three", "Rowing");
+  turn.call("three", "mast", "Raised");
+  turn.fail("three");
+  expect(turn.replies().slice(1), "FOLLOW_UP").toEqual([
+    `two ${OARS} {sail} lost 1`,
+    "two I will wait. [wax:input:wax.md:Refused]",
+    "three Rowing [mast:input:mast.md:Raised] failed retry three 7",
+  ]);
+  expect(h.buffer().messages[1], "EARLIER_REPLY").toBe(earlier);
+});
+
+for (const known of ["three", undefined])
+  test(`#6832 a waiting question below the live reply takes none of its frames, ${known ?? "unnamed"}`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, LEG]);
+    h.status("three");
+    h.chat().startAssistantMessage(h.sessionId, known);
+    h.chat().appendText(h.sessionId, "Oars");
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    const turn = turnFrames(h, socket);
+    const waiting = { ...sailRequest, awaiting: true };
+    for (let i = 0; i < 2; i++) {
+      socket.deliver(waiting);
+      for (const data of replyTo(socket.resumes().at(-1)!, [...EARLIER, LEG])) socket.raw(data);
+      socket.deliver(waiting);
+      turn.frame("three", { type: "status", status: "thinking" });
+    }
+    const live = () => h.buffer().messages.find((m) => m.isStreaming)!;
+    turn.frame("three", {
+      type: "status",
+      status: "thinking",
+      retry: { attempt: 1, maxAttempts: 3, delayMs: 1, errorClass: "overloaded" },
+    });
+    expect(live().retry, "OWN_WAIT").toMatchObject({ attempt: 1 });
+    turn.say("three", "Heave", "thinking_delta");
+    expect(live().turnId, "NAMED_BY_TEXT").toBe("three");
+    turn.say("three", " out");
+    turn.call("three", "oars", "Stowed");
+    expect(live().thinking, "OWN_THINKING").toBe("Heave");
+    turn.frame("three", { type: "tool_result", toolUseId: "nested", output: "Ho", isError: false });
+    expect(turn.replies(), "OWN_FRAMES").toEqual([
+      "one Ithaca.",
+      `three Oars out ${OARS} lost 1`,
+      "two {sail}",
+    ]);
+    turn.fail("three");
+    // The turn that ended is the latest: its Retry is offered on the last row.
+    expect(turn.replies(), "OWN_RETRY").toEqual([
+      "one Ithaca.",
+      "two {sail}",
+      `three Oars out ${OARS} lost 1 failed retry three 7`,
+    ]);
+    expect(
+      h.buffer().messages.map((m) => m.role),
+      "ABOVE_ITS_PROMPT",
+    ).toEqual(["user", "assistant", "assistant", "user", "assistant"]);
+    expect(h.root.connection.retryTurn("three"), "RETRY_SENT").toBe("sent");
+  });
+
+for (const ends of ["success", "failure"])
+  test(`#6832 an ended question stands above the whole later turn, ${ends}`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, LEG]);
+    h.status("three");
+    h.chat().startAssistantMessage(h.sessionId, "three");
+    h.chat().appendText(h.sessionId, "Oars");
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    const turn = turnFrames(h, socket);
+    const replay = (rows: SessionHistoryMessage[]) => {
+      for (const data of replyTo(socket.resumes().at(-1)!, rows)) socket.raw(data);
+    };
+    socket.deliver({ ...sailRequest, awaiting: true });
+    // Its first step is saved, and names no turn.
+    replay([...EARLIER, LEG, answer("Oars")]);
+    socket.deliver({ ...sailRequest, awaiting: true });
+    turn.frame("three", { type: "status", status: "thinking" });
+    turn.call("three", "oars", "Stowed");
+    h.chat().startAssistantMessage(h.sessionId, "three");
+    turn.say("three", "Done.");
+    h.chat().addUserMessage(h.sessionId, "And then?");
+    if (ends === "failure") turn.fail("three");
+    else
+      turn.frame("three", {
+        type: "result",
+        outcome: "success",
+        isError: false,
+        durationMs: 0,
+        numTurns: 1,
+      });
+    const order = () =>
+      h
+        .buffer()
+        .messages.map((m) =>
+          m.role === "user" ? `> ${m.content}` : m.askUserExchanges?.length ? "card" : m.content,
+        );
+    const settled = ["> Where?", "Ithaca.", "card", "> Sail on", "Oars", "Done.", "> And then?"];
+    expect(order(), "ABOVE_WHOLE_TURN").toEqual(settled);
+    expect(h.cards(), "ENDED").toMatchObject([{ turnId: "two", terminal: true }]);
+    // A turn that ended already changes nothing.
+    const { messages } = h.buffer();
+    h.chat().endAwaitingQuestions(h.sessionId, "three");
+    expect(h.buffer().messages, "ONCE").toBe(messages);
+  });
+
+test("#6832 an ended question stands above a reply the host never named", () => {
+  const h = replayingCards();
+  h.history([...EARLIER, LEG]);
+  h.status("three");
+  h.chat().startAssistantMessage(h.sessionId);
+  h.chat().appendText(h.sessionId, "Oars");
+  const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  socket.deliver({ ...sailRequest, awaiting: true });
+  for (const data of replyTo(socket.resumes().at(-1)!, [...EARLIER, LEG])) socket.raw(data);
+  socket.deliver({ ...sailRequest, awaiting: true });
+  turnFrames(h, socket).fail("three");
+  expect(
+    h.buffer().messages.map((m) => (m.askUserExchanges?.length ? "card" : m.content)),
+    "ABOVE_UNNAMED",
+  ).toEqual(["Where?", "Ithaca.", "card", "Sail on", "Oars"]);
+  expect(h.root.connection.retryTurn("three"), "RETRY_SENT").toBe("sent");
+});
+
+test("#6832 an earlier turn's end leaves the running turn's question below it", () => {
+  const h = leftMidReply();
+  h.socket.deliver(sailRequest);
+  const turn = turnFrames(h, h.socket);
+  turn.fail("one");
+  expect(turn.replies(), "STILL_BELOW").toEqual(["one Itha failed retry one 7", "two {sail}"]);
+  expect(h.cards()[0]!.terminal).toBeUndefined();
+});
+
+test("#6832 a deferred turn's frames pass a stale reply still drawn as running", () => {
+  const h = leftMidReply();
+  h.socket.deliver(sailRequest);
+  const turn = turnFrames(h, h.socket);
+  turn.frame("two", deferredResult);
+  const stale = h.buffer().messages[1]!;
+  turn.call("two", "oars", "Stowed");
+  turn.say("two", "I will wait.");
+  turn.fail("two");
+  expect(turn.replies(), "OWN_ROW").toEqual([
+    "one Itha",
+    `two I will wait. ${OARS} {sail} lost 1 failed retry two 7`,
+  ]);
+  expect(h.buffer().messages[1], "STALE_ROW").toMatchObject({
+    content: stale.content,
+    toolCalls: [],
+  });
+});
+
+test("#6832 deltas of two turns in one frame stay with their turns", () => {
+  const h = leftMidReply();
+  h.socket.deliver(sailRequest);
+  const turn = turnFrames(h, h.socket);
+  turn.frame("two", deferredResult);
+  const frames: (() => void)[] = [];
+  const raf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+  Object.defineProperty(globalThis, "requestAnimationFrame", {
+    configurable: true,
+    writable: true,
+    value: (callback: () => void) => frames.push(callback),
+  });
+  try {
+    turn.frame("one", { type: "text_delta", text: "ca." });
+    turn.frame("two", { type: "text_delta", text: "I will wait." });
+    h.root.connection.flushChatDeltas();
+  } finally {
+    if (raf) Object.defineProperty(globalThis, "requestAnimationFrame", raf);
+    else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+  }
+  expect(turn.replies(), "OWN_TEXT").toEqual(["one Ithaca.", "two I will wait. {sail} lost 1"]);
+});

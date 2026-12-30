@@ -3,7 +3,7 @@
  * constructor, the shared mutators, the buffer bound and the attachment
  * preview URLs a dropped message releases.
  */
-import { replyTurnAt, supersededRow } from "./turn-reply.js";
+import { replyTurnAt, requestReplyIndex, supersededRow } from "./turn-reply.js";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatKey, ChatMessage, ChatState, MessagePart, SessionChat } from "../chat-state.js";
 
@@ -31,6 +31,7 @@ export interface ChatSliceContext {
     key: ChatKey,
     fn: (msg: ChatMessage) => ChatMessage,
     extra?: (chat: SessionChat) => Partial<SessionChat>,
+    turnId?: string,
   ): void;
 }
 
@@ -195,7 +196,7 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
         )
           return {};
       }
-      if (index === -1) index = chat.messages.findLastIndex((m) => m.role === "assistant");
+      if (index === -1) index = replyIndex(chat.messages, turnId);
       if (index === -1) return {};
       const message = fn(chat.messages[index]!);
       if (message === chat.messages[index]) return {};
@@ -205,11 +206,23 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
     });
   }
 
-  /** Update the last message of a buffer when it is an assistant message. */
+  /**
+   * The reply a frame of `turnId` writes to. A deferred question's row can sit
+   * below another turn's live reply, and its own turn can still run, so the
+   * last row is not always the frame's own. Without a turn, or a reply that is
+   * its own, it is the last assistant message.
+   */
+  function replyIndex(rows: readonly ChatMessage[], turnId: string | undefined): number {
+    const own = turnId ? requestReplyIndex(rows, turnId) : -1;
+    return own !== -1 ? own : rows.findLastIndex((m) => m.role === "assistant");
+  }
+
+  /** Update the reply of `turnId`, else the last assistant message of a buffer. */
   function mutateLastAssistant(
     key: ChatKey,
     fn: (msg: ChatMessage) => ChatMessage,
     extra?: (chat: SessionChat) => Partial<SessionChat>,
+    turnId?: string,
   ): void {
     mutateBuffer(key, (chat) => {
       const msgs = chat.messages;
@@ -222,14 +235,7 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
       // was silently discarded — the turn kept running and its output stopped
       // appearing. Scanning backwards costs nothing at these lengths and
       // leaves single-message behaviour identical.
-      //
-      // A turn whose question awaits a later answer is over. Its shell can
-      // follow the reply that still runs, and takes none of that reply.
-      let index = msgs.findLastIndex(
-        (m) =>
-          m.role === "assistant" && !(m.turnShell && m.askUserExchanges?.some((e) => e.awaiting)),
-      );
-      if (index === -1) index = msgs.findLastIndex((m) => m.role === "assistant");
+      const index = replyIndex(msgs, turnId);
       let out: Partial<SessionChat> = {};
       const message = index === -1 ? undefined : fn(msgs[index]);
       // Copied only once a message changed (#4739).
