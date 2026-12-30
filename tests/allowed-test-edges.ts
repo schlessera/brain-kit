@@ -1054,6 +1054,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-backend-pi/tests/web-executor-egress.test.ts": [
         "tests/helpers/local-network-fixture.ts",
       ],
+      "packages/ui-backend-pi/tests/worker-lifecycle-wiring.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-backend-pi/tests/worker-session.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-backend-pi/tests/worker-stdio-release.test.ts": [
         "tests/fixtures/worker-input-fixture.ts",
