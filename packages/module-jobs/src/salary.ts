@@ -3,15 +3,18 @@
  *
  * Handles decimals ("$60.50" must not split into 60 and 50) and hourly rates:
  * hourly figures are annualized (x 2080 hours/year) so they stay comparable
- * to the annual compensation benchmark. Callers should append the
- * ANNUALIZED_MARKER to salary_raw when `annualizedFromHourly` is true so the
- * derivation is visible in review output.
+ * to the annual compensation benchmark. `salaryFields` appends the
+ * ANNUALIZED_MARKER to salary_raw when it does, so the derivation is visible in
+ * review output.
  */
+import type { RawJob } from "./types.js";
 
 export const HOURS_PER_YEAR = 2080;
 export const ANNUALIZED_MARKER = "[annualized from hourly]";
 
-const HOURLY_RE = /per\s*hour|per\s*hr\.?|hourly|\/\s*(?:hr|hour)\b/i;
+const HOURLY_RE = /per\s*hour|per\s*hr\.?|an?\s+hour|hourly|\/\s*(?:hr|hour)\b/i;
+const OTHER_PERIOD_RE =
+  /\b(?:per|an?)\s+(?:day|week|month)\b|\b(?:daily|weekly|monthly)\b|\/\s*(?:day|wk|week|mo|month)\b/i;
 
 /**
  * Fallback conversion rates to EUR, used only to make salaries in different
@@ -62,17 +65,27 @@ interface ParsedSalaryRange {
   annualizedFromHourly: boolean;
 }
 
+/** "$40K – $55K", "187K-278K", "$60.50 - $75", "$40/hr to $55/hr": two figures and a separator. */
+const RANGE_RE =
+  /(\d[\d,]*(?:\.\d+)?)\s*(k\b)?[^\d]{0,20}?(?:[-–—]|\bto\b)[^\d]{0,20}?(\d[\d,]*(?:\.\d+)?)\s*(k\b)?/i;
+
 /**
- * Extract a min/max salary range from a raw salary string.
- * Returns no values unless at least two numbers are present (a single figure
- * is ambiguous: could be min, max, or a midpoint).
+ * Extract a min/max annual salary range from a raw salary string.
+ *
+ * Returns no values unless two figures are written as a range: a single figure
+ * is ambiguous (min, max or a midpoint), and two unrelated ones are not a
+ * salary. A daily, weekly or monthly range returns none either, because the
+ * bounds are read as annual and nothing says how many units are worked.
  */
 export function parseSalaryRange(raw: string): ParsedSalaryRange {
-  const nums = raw.match(/\d[\d,]*(?:\.\d+)?/g);
-  if (!nums || nums.length < 2) return { annualizedFromHourly: false };
+  const range = RANGE_RE.exec(raw);
+  if (!range || OTHER_PERIOD_RE.test(raw)) return { annualizedFromHourly: false };
 
-  let min = parseFloat(nums[0].replace(/,/g, ""));
-  let max = parseFloat(nums[1].replace(/,/g, ""));
+  let min = parseFloat(range[1].replace(/,/g, ""));
+  let max = parseFloat(range[3].replace(/,/g, ""));
+  // "$40 - 55K" names the thousands once, for both figures.
+  if (range[2] || (range[4] && min < 1000)) min *= 1000;
+  if (range[4]) max *= 1000;
 
   const hourly = HOURLY_RE.test(raw);
   if (hourly) {
@@ -81,4 +94,16 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
   }
 
   return { min, max, annualizedFromHourly: hourly };
+}
+
+/** The salary fields of a job whose board shows its pay as text. */
+export function salaryFields(
+  raw: string,
+): Pick<RawJob, "salary_raw" | "salary_min" | "salary_max"> {
+  const { min, max, annualizedFromHourly } = parseSalaryRange(raw);
+  return {
+    salary_raw: annualizedFromHourly ? `${raw} ${ANNUALIZED_MARKER}` : raw,
+    salary_min: min,
+    salary_max: max,
+  };
 }

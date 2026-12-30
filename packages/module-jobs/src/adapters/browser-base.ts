@@ -20,6 +20,7 @@
 import type { ScrapeContext } from "@schlessera/brain-scrape";
 
 import { BaseAdapter, UNKNOWN_COMPANY } from "./base.js";
+import { salaryFields } from "../salary.js";
 import type { RawJob } from "../types.js";
 import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -130,7 +131,7 @@ export abstract class BrowserAdapter extends BaseAdapter {
       location: record.location || "Remote",
       remote_type: record.remote_type || "fully_remote",
       job_type: record.empType?.toLowerCase().includes("contract") ? "contract" : "full_time",
-      salary_raw: record.salary || undefined,
+      ...(record.salary ? salaryFields(record.salary) : {}),
       salary_currency: record.salary ? "USD" : undefined,
     };
   }

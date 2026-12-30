@@ -1,4 +1,5 @@
 import { BaseAdapter, UNKNOWN_COMPANY } from "./base.js";
+import { salaryFields } from "../salary.js";
 import type { RawJob } from "../types.js";
 import { stripHtml, type AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -8,6 +9,9 @@ const BASE_URL = "https://www.simplyhired.com/search";
 // Neutral default search terms — override via the module `queries` config to
 // target the roles you actually care about.
 const DEFAULT_QUERIES = ["software engineer", "backend engineer", "platform engineer"];
+
+/** The most markup one card may span. The captured card is about 2,700 characters. */
+const CARD_MAX_CHARS = 4000;
 
 export class SimplyHiredAdapter extends BaseAdapter {
   readonly source = "simplyhired" as const;
@@ -74,7 +78,7 @@ export class SimplyHiredAdapter extends BaseAdapter {
     const seen = new Set<string>();
 
     // Collect all job links with their titles
-    const jobLinks: Array<{ id: string; href: string; title: string; context: string }> = [];
+    const jobLinks: Array<{ id: string; href: string; title: string; at: number }> = [];
 
     while ((match = linkRegex.exec(html)) !== null) {
       const [, href, id, titleHtml] = match;
@@ -84,14 +88,16 @@ export class SimplyHiredAdapter extends BaseAdapter {
       if (!id || seen.has(id) || title.length < 5 || href.includes("clk")) continue;
       seen.add(id);
 
-      // Grab surrounding context (1500 chars after the link) for metadata extraction
-      const startIdx = match.index;
-      const context = html.slice(startIdx, startIdx + 1500);
-
-      jobLinks.push({ id, href, title, context });
+      jobLinks.push({ id, href, title, at: match.index });
     }
 
-    for (const { id, href, title, context } of jobLinks) {
+    for (const [index, { id, href, title, at }] of jobLinks.entries()) {
+      // One card: from its title link to the next card's. The salary sits past
+      // the first 1,500 characters (#2494), and reading into the next card
+      // would store that card's fields on this one.
+      const next = jobLinks[index + 1]?.at ?? html.length;
+      const context = html.slice(at, Math.min(next, at + CARD_MAX_CHARS));
+
       // Extract company name (typically follows the title link)
       const companyMatch =
         context.match(/class="[^"]*company[^"]*"[^>]*>([\s\S]*?)<\//) ||
@@ -107,19 +113,9 @@ export class SimplyHiredAdapter extends BaseAdapter {
 
       // Extract salary
       const salaryMatch = context.match(
-        /\$[\d,]+(?:\.\d{2})?\s*(?:-|to|–)\s*\$[\d,]+(?:\.\d{2})?\s*(?:a year|per year|annually|\/yr)?/i,
+        /\$[\d,]+(?:\.\d{2})?\s*(?:-|to|–)\s*\$[\d,]+(?:\.\d{2})?(?:\s*(?:(?:an?|per)\s+(?:hour|day|week|month|year)|annually|hourly|\/\s*(?:hr|hour|yr|year)))?/i,
       );
-      let salaryRaw = salaryMatch ? salaryMatch[0] : undefined;
-      let salaryMin: number | undefined;
-      let salaryMax: number | undefined;
-
-      if (salaryRaw) {
-        const nums = salaryRaw.match(/[\d,]+/g);
-        if (nums && nums.length >= 2) {
-          salaryMin = parseInt(nums[0].replace(/,/g, ""));
-          salaryMax = parseInt(nums[1].replace(/,/g, ""));
-        }
-      }
+      const salaryRaw = salaryMatch?.[0].trim();
 
       // Extract job type
       const typeMatch = context.match(/(?:Full-time|Part-time|Contract|Temporary|Internship)/i);
@@ -140,9 +136,7 @@ export class SimplyHiredAdapter extends BaseAdapter {
         location,
         remote_type: "fully_remote",
         job_type: jobType,
-        salary_min: salaryMin,
-        salary_max: salaryMax,
-        salary_raw: salaryRaw,
+        ...(salaryRaw ? salaryFields(salaryRaw) : {}),
         salary_currency: salaryRaw ? "USD" : undefined,
       });
     }

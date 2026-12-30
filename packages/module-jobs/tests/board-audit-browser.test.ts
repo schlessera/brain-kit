@@ -101,6 +101,20 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     expect(audited.run).toEqual({ status: "completed", jobs_found: rows.length });
   });
 
+  // Annual EUR cents at the shipped USD rate, 0.92.
+  const paid = [
+    ["builtin", 17_204_000, 25_576_000],
+    ["nodesk", 3_680_000, 5_060_000],
+    ["dice", 7_360_000, 17_480_000],
+  ] as const;
+  test.each(paid)(
+    "%s: the salary on the card is stored as a range (#2494)",
+    async (source, min, max) => {
+      const { rows } = await run(BROWSER_BOARDS.find((board) => board.source === source)!);
+      expect(rows.map((row) => [row.salary_min, row.salary_max])).toEqual([[min, max]]);
+    },
+  );
+
   test.each(each)("%s: cards it cannot read are a named failure", async (_, board) => {
     const audited = await run(board, { listing: fixture(board.unreadable) });
 

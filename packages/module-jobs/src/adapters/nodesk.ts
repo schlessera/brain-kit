@@ -55,6 +55,12 @@ export class NodeskAdapter extends BrowserAdapter {
       const card = link.closest("li.ais-Hits-item");
       const company = card?.querySelector("h3")?.textContent?.trim() || "";
       const text = card?.textContent || "";
+      // The salary is one of the card's plain headings, beside the category
+      // and the job type, and the only one that starts with a dollar sign
+      // (#2494).
+      const salary = Array.from(card?.querySelectorAll("h4") || [])
+        .map((heading) => heading.textContent?.trim() || "")
+        .find((heading) => /^\$\d/.test(heading));
       const locMatch = text.match(
         /Remote:\s*(.*?)(?:\n|Engineering|Design|Marketing|Sales|Product|Customer|Non|Operations|Other)/s,
       );
@@ -64,6 +70,7 @@ export class NodeskAdapter extends BrowserAdapter {
         company,
         href: `https://nodesk.co${href}`,
         location: locMatch ? locMatch[1].replace(/[·]/g, ",").trim() : "Remote",
+        salary,
         remote_type: "fully_remote",
       });
     }

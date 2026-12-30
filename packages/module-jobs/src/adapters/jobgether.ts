@@ -48,7 +48,7 @@ interface JobgetherResponse {
 }
 
 /** `"70000-90000 USD"` → the pieces `RawJob` stores separately. */
-function parseSalaryRange(raw: string | undefined): {
+function parseJobgetherRange(raw: string | undefined): {
   min?: number;
   max?: number;
   currency?: string;
@@ -124,7 +124,7 @@ export class JobgetherAdapter extends BaseAdapter {
         if (!url) missing.url++;
         if (!title || !company || !url) continue;
 
-        const salary = parseSalaryRange(offer.salaryRange);
+        const salary = parseJobgetherRange(offer.salaryRange);
 
         jobs.push({
           source: "jobgether",

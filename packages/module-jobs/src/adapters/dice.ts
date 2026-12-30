@@ -36,9 +36,10 @@ export class DiceAdapter extends BrowserAdapter {
 
   /**
    * Runs INSIDE the page. Dice puts the title in an aria-label, the company
-   * behind a `/company-profile/` link, and the salary and employment type in
-   * unlabelled sibling text — so those last two are recovered by scanning the
-   * card's lines AFTER the title line. The company is not: the first
+   * behind a `/company-profile/` link, and the salary in `#salary-label`
+   * (#2494). The employment type is unlabelled sibling text, so it is recovered
+   * by scanning the card's lines AFTER the title line, as is the salary of a
+   * card with no label. The company is not: the first
    * unrecognised line of a card that names none is its location (#6863).
    *
    * The card link is RELATIVE, unlike every other board's, and is resolved
@@ -75,7 +76,9 @@ export class DiceAdapter extends BrowserAdapter {
         }
       }
 
-      let salary = "";
+      // Labelled USD when stored, so another currency's range is left out.
+      const labelled = card?.querySelector("#salary-label")?.textContent?.trim() || "";
+      let salary = /^(?:USD|\$)\s*\d/.test(labelled) ? labelled : "";
       let empType = "";
       let foundTitle = false;
       for (const line of lines) {
