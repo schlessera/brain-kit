@@ -5,7 +5,7 @@
  * the real loader and CLI as a path module.
  */
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
 
@@ -105,4 +105,52 @@ test("invalid logbook config fails at load before command dispatch", async () =>
   expect(refused.code).not.toBe(0);
   expect(refused.stderr).toContain('Invalid config for module "logbook"');
   expect(existsSync(join(root, "17/raft.md"))).toBe(false);
+});
+
+/** Prints what the CLI hands a command through the optional context functions. */
+const CONTEXT_MODULE = `import { defineModule } from "@schlessera/brain";
+export default defineModule({
+  name: "soundings",
+  setup: () => ({
+    commands: {
+      soundings: async () => ({
+        summary: "Print the command context",
+        async run(_args, ctx) {
+          console.log(JSON.stringify({ geo: ctx.geoConfig?.(), stateDir: ctx.stateDir?.() }));
+        },
+      }),
+    },
+  }),
+});
+`;
+
+function brainWithSoundings(geo: unknown): string {
+  const root = makeTempBrain({ empty: true });
+  roots.push(root);
+  mkdirSync(join(root, "modules/soundings"), { recursive: true });
+  writeFileSync(join(root, "modules/soundings/module.ts"), CONTEXT_MODULE);
+  writeFileSync(
+    join(root, "brain.config.json"),
+    JSON.stringify({ exclude: { dirs: ["modules"] }, geo, modules: { "./modules/soundings": {} } }),
+  );
+  return root;
+}
+
+test("the CLI gives a module command validated geo settings and its state directory", async () => {
+  const root = brainWithSoundings({ cacheDir: ".brain-ui/geo" });
+  const result = await runCli(root, ["soundings"]);
+  expect(result.code, result.stderr).toBe(0);
+  const { geo, stateDir } = JSON.parse(result.stdout);
+  expect(geo.cacheDir).toBe(join(root, ".brain-ui/geo"));
+  expect(stateDir).toBe(join(root, ".brain-ui/modules/soundings"));
+});
+
+test("a module command's geo settings refuse a cache path linked outside the brain", async () => {
+  const outside = makeTempBrain({ empty: true });
+  roots.push(outside);
+  const root = brainWithSoundings({ cacheDir: "charts/geo" });
+  symlinkSync(outside, join(root, "charts"));
+  const result = await runCli(root, ["soundings"]);
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toContain("geo.cacheDir must remain inside the brain root");
 });

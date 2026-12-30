@@ -72,9 +72,14 @@ load, and unknown keys are load errors):
 | `exclude`       | `{ segments?: string[] }`                         | Path segments the indexer should skip.                                                                |
 | `cron`          | `{ name, schedule, command }[]`                   | Advisory schedules consumed by container entrypoints and `brain doctor`.                              |
 
-Module commands receive `{ root, json, config, taxonomy, completions, stateDir }` —
-the module's own validated config block, the fully-merged taxonomy and the
-module's state directory — so they never re-load `brain.config` themselves.
+Module commands receive
+`{ root, json, config, taxonomy, completions, geoConfig, stateDir }` — the
+module's own validated config block, the fully-merged taxonomy, the validated
+geo settings and the module's state directory — so they never re-load
+`brain.config` themselves. `completions` is absent when none is configured.
+`geoConfig` and `stateDir` are optional in the type for contexts built outside
+the CLI, such as a test harness, so call `ctx.geoConfig?.()` and
+`ctx.stateDir?.()`. The CLI always supplies both.
 
 `defineModule` threads the configSchema's parsed type end to end: `setup(config)`,
 `ctx.config` in every command's `run()`, and `ctx.config` in every hygiene check
