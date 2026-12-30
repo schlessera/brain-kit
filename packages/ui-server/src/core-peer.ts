@@ -58,9 +58,7 @@ export function inside(dir: string, file: string): boolean {
   });
 }
 
-export type Resolved =
-  | { ok: true; entry: Record<string, unknown>; version: string }
-  | Refusal;
+export type Resolved = { ok: true; entry: Record<string, unknown>; version: string } | Refusal;
 
 interface Manifest {
   name?: unknown;

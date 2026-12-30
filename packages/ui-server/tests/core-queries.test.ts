@@ -263,7 +263,8 @@ test("the index path checks identity, location, entry and operation before use",
 test("a reader from before 0.44 gets the current index, never the stale root-level copy", async () => {
   const root = await brainRoot();
   const { signal } = new AbortController();
-  const note = (title: string) => `---\ntitle: ${title}\ntype: note\n---\nThe voyage of Odysseus.\n`;
+  const note = (title: string) =>
+    `---\ntitle: ${title}\ntype: note\n---\nThe voyage of Odysseus.\n`;
   await Bun.write(join(root, "notes/ithaca.md"), note("Ithaca"));
   await inProcessPlanner.index(root, signal);
   const current = new Database(join(root, ".brain-index/brain.db"));
@@ -386,7 +387,10 @@ describe("an unusable host entry names its cause and requirement", () => {
         });
         expect(refused).toEqual({
           ok: false,
-          error: { code: "compute_disabled", message: `Hosted external compute is off: ${reason}.` },
+          error: {
+            code: "compute_disabled",
+            message: `Hosted external compute is off: ${reason}.`,
+          },
         });
         await expect(coreSitePermission()("https://ithaca.example/charts")).rejects.toThrow(
           `This host cannot check robots.txt: ${reason}.`,
