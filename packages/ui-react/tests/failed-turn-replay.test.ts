@@ -3464,6 +3464,26 @@ describe("a failed message when the next one waits for an approval", () => {
     }
   });
 
+  for (const [end, frame] of Object.entries(ends))
+    test(`puts a failure on the last words of its turn, below a card from an earlier connection (${end})`, async () => {
+      const page = await sending(false);
+      page.send(ASK, "second");
+      const host = [...LOG, row("user", ASK)];
+      await returns(page, host, [card("row")]);
+      page.says("two", SAID);
+      await returns(page, host, []);
+      const drawn: Shown[] = [...shown(host), [SAID, "failed"]];
+      Socket.last.deliver(
+        { ...frame, sessionId: VOYAGE, turnId: "two" },
+        { ...idle, turnId: "two" },
+      );
+      expect(words(page)).toEqual(drawn);
+      for (let n = 0; n < 3; n++) {
+        respond(await page.reconnect(), host);
+        expect(words(page), `replay ${n + 1}`).toEqual(drawn);
+      }
+    });
+
   test("keeps a running turn's words apart from those of one that the host never had", async () => {
     const page = await sending(false);
     page.turn(ASK, "one", { partial: SAID });

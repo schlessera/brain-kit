@@ -43,7 +43,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
           const msgs = [...chat.messages];
           let index = -1;
           if (turnId) {
-            index = msgs.findLastIndex((m) => m.role === "assistant" && m.turnId === turnId);
+            index = msgs.findLastIndex((m) => m.role === "assistant" && turnOf(m) === turnId);
           }
           // The composer opens the turn's message before the turn has an id.
           if (index === -1) index = unownedReplyIndex(msgs, turnId, (m) => m.turnId);
