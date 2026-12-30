@@ -966,7 +966,27 @@ describe.skipIf(!executablePath)(
           await page.waitForFunction(
             `window.__start.voiceChatRetired(${JSON.stringify(historyOwnerId)})`,
           );
-        else await until(() => unavailable === 1, "the host's answer about the voice chat");
+        else {
+          await until(() => unavailable === 1, "the host's answer about the voice chat");
+          // An answer that proves no deletion: voice says it waits, and offers the check and End.
+          const field = page.locator("[data-conversation-field]");
+          await field
+            .getByText("This chat couldn’t be confirmed. Voice stays paused. Microphone off.")
+            .waitFor({ state: "attached" });
+          await field.getByText("The brain hasn’t confirmed this chat yet.").waitFor();
+          expect(await field.textContent(), "NOTHING_IS_PROMISED").not.toMatch(
+            /Restoring|Reconnecting|will recover/,
+          );
+          expect(
+            await page.evaluate<boolean>(
+              `window.__start.voiceChatRetired(${JSON.stringify(historyOwnerId)})`,
+            ),
+            "NO_DELETION_IS_INVENTED",
+          ).toBe(false);
+          await field.getByRole("button", { name: "Check again", exact: true }).click();
+          await until(() => unavailable >= 2, "the host's answer to Check again");
+          await field.getByRole("button", { name: "End", exact: true }).waitFor();
+        }
         expect(await starts(page), "NO_SECOND_START").toHaveLength(1);
         expect(counts(), "NO_PROVIDER_OPENS").toEqual(before);
         expect((await state(page)).micOn, "THE_MICROPHONE_IS_OFF").toBe(false);

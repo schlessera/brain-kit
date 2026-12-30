@@ -2736,6 +2736,225 @@ for (const result of ["live", "adopted", "retired"] as const)
     }
   });
 
+const RESTORING = /Restoring listening/;
+/** A voice-only chat the host no longer lists and cannot answer about, after a reconnect. */
+async function heldVoice(ctx: TestContext, muted: boolean, width = 1280) {
+  const s = await scene(ctx, width);
+  const { chat, deletions } = s.ui.stores;
+  const voice = s.ui.connection.conversation;
+  chat.getState().clearMessages();
+  s.model.voice = true;
+  s.socket.deliver(voiceHello());
+  voice.enter();
+  voice.start();
+  s.socket.deliver({
+    ...PROFILE,
+    sessionId: undefined,
+    historyOwnerId: "oar",
+    requestId: s.socket.frames("conversation_start")[0]!.requestId,
+  });
+  if (muted) voice.mute();
+  if (width < 1280) s.draw(false);
+  const { capture } = voice.state.getState();
+  const said: string[] = [];
+  ctx.onTestFinished(
+    voice.state.subscribe((next, previous) => {
+      if (next.announcement !== previous.announcement) said.push(next.announcement);
+    }),
+  );
+  const listing = {
+    owners: [] as string[],
+    reads: 0,
+    gate: null as null | Promise<void>,
+  };
+  s.model.list = async () => {
+    listing.reads++;
+    await listing.gate;
+    return Response.json({
+      sessions: s.model.rows,
+      retainedConversations: listing.owners.map((id) => ({ id, created_at: 1 })),
+    });
+  };
+  s.net.drop();
+  await expect.poll(() => said.length > 0).toBe(true);
+  said.length = 0;
+  s.net.recover();
+  s.ui.connection.reconnectNow();
+  await expect
+    .poll(() => s.net.socket() !== s.socket && voice.state.getState().available)
+    .toBe(true);
+  const socket = s.net.socket()!;
+  const owned = () =>
+    socket.frames("dialogue_read").filter((read) => read.ownerId === "oar" && !read.sessionId);
+  /** The host's one answer for a chat it deleted, or whose history it cannot read. */
+  const unavailable = async (after = 0) => {
+    await expect.poll(() => owned().length > after).toBe(true);
+    socket.deliver({
+      type: "error",
+      code: "DIALOGUE_UNAVAILABLE",
+      message: "Conversation history is unavailable.",
+      requestId: owned().at(-1)!.requestId,
+    });
+    await frame();
+  };
+  const field = () => find("[data-conversation-field]")!;
+  return {
+    ...s,
+    voice,
+    deletions,
+    socket,
+    said,
+    listing,
+    capture,
+    owned,
+    unavailable,
+    field,
+    starts: () => socket.frames("conversation_start"),
+    status: () => field().querySelector('[aria-live="polite"][aria-atomic="true"]')!.textContent,
+    again: () => page.getByRole("button", { name: "Check again", exact: true }),
+  };
+}
+
+for (const muted of [false, true])
+  test(
+    "voice waiting for an unconfirmed chat says so and resumes only once the host confirms it – " +
+      (muted ? "muted" : "listening"),
+    async (ctx) => {
+      const h = await heldVoice(ctx, muted);
+      await expect
+        .poll(() => h.field().textContent, { message: "THE_FIELD_SAYS_WHY_IT_WAITS" })
+        .toContain("The brain hasn’t confirmed this chat yet.");
+      const paused = () => {
+        const text = h.field().textContent!;
+        expect(text, "NOTHING_IS_PROMISED").not.toMatch(/Restoring|Reconnecting|will recover/);
+        expect(text, "THE_LABEL_IS_TRUE").toContain("Paused");
+        expect(h.starts(), "NO_PROVIDER_OPENS").toEqual([]);
+        const { active, capture, micOn } = h.voice.state.getState();
+        expect([active, capture, micOn], "VOICE_WAITS").toEqual([true, h.capture, false]);
+        expect(h.deletions.known("dialogue:oar"), "NO_DELETION_IS_INVENTED").toBe(false);
+      };
+      paused();
+      expect(h.said, "THE_WAIT_IS_ANNOUNCED").toEqual([
+        "Voice is paused until this chat is confirmed. Microphone off.",
+      ]);
+      await h.unavailable();
+      expect(h.status(), "NO_ANSWER_IS_ANNOUNCED").toBe(
+        "This chat couldn’t be confirmed. Voice stays paused. Microphone off.",
+      );
+      paused();
+
+      // Mute and Unmute keep the reason in view and open nothing.
+      for (const name of muted ? ["Unmute", "Mute"] : ["Mute", "Unmute"]) {
+        await userEvent.click(page.getByRole("button", { name, exact: true }));
+        expect(h.field().textContent, "THE_REASON_STAYS").toContain("hasn’t confirmed");
+        expect(h.starts(), "UNMUTE_OPENS_NOTHING").toEqual([]);
+        expect(h.voice.state.getState().micOn).toBe(false);
+      }
+      expect(h.voice.state.getState().capture).toBe(h.capture);
+
+      const reads = h.listing.reads;
+      const gate = Promise.withResolvers<void>();
+      h.listing.gate = gate.promise;
+      h.again().element().focus();
+      await userEvent.keyboard("{Enter}");
+      expect(h.status(), "THE_CHECK_IS_ANNOUNCED").toBe(
+        "Checking whether this chat is still available. Microphone off.",
+      );
+      await expect.poll(() => h.listing.reads).toBe(reads + 1);
+      paused();
+      h.listing.owners = ["oar"];
+      gate.resolve();
+      await expect
+        .poll(() => h.starts(), { message: "RESUMES_ONCE" })
+        .toMatchObject([{ conversationId: PROFILE.conversationId }]);
+      expect(h.said.at(-1), "THE_RESTART_IS_ANNOUNCED").toBe(
+        muted ? "Chat confirmed. Microphone off." : "Chat confirmed. Restoring listening.",
+      );
+      await frame();
+      expect(h.again().elements(), "NOTHING_LEFT_TO_CHECK").toEqual([]);
+      expect(h.voice.state.getState().capture).toBe(h.capture);
+      expect(h.listing.reads, "ONE_READ_FOR_ONE_PRESS").toBe(reads + 1);
+    },
+  );
+
+test("an unanswered voice check is not repeated by itself, and End keeps the chat and its check", async (ctx) => {
+  const h = await heldVoice(ctx, false, 320);
+  await h.unavailable();
+  const reads = [h.listing.reads, h.owned().length];
+  document.dispatchEvent(new Event("visibilitychange"));
+  for (let i = 0; i < 20; i++) await frame();
+  expect([h.listing.reads, h.owned().length], "NO_CHECK_BY_ITSELF").toEqual(reads);
+  expect(
+    h.said.some((line) => RESTORING.test(line)),
+    "NEVER_RESTORING",
+  ).toBe(false);
+  expect(h.field().textContent).toContain("Paused");
+  const box = h.again().element().getBoundingClientRect();
+  expect([box.width >= 44, box.height >= 44, box.right <= 320], "REACHABLE_AT_320").toEqual([
+    true,
+    true,
+    true,
+  ]);
+  expect(h.field().scrollWidth, "NO_OVERFLOW_AT_320").toBeLessThanOrEqual(320);
+
+  await userEvent.click(page.getByRole("button", { name: "End", exact: true }));
+  await expect.poll(() => h.ui.stores.chat.getState().activeSessionId).toBe("dialogue:oar");
+  expect(h.voice.state.getState().active).toBe(false);
+  await expect
+    .poll(() => !!byText("Check again"), { message: "THE_CHAT_CAN_STILL_BE_CHECKED" })
+    .toBe(true);
+  expect(h.deletions.known("dialogue:oar")).toBe(false);
+  h.listing.owners = ["oar"];
+  await press("Check again");
+  await expect.poll(() => h.deletions.getState().validating.has("dialogue:oar")).toBe(false);
+  await frame();
+  expect(h.starts(), "ENDED_VOICE_STAYS_ENDED").toEqual([]);
+});
+
+for (const change of ["retired", "another login", "the socket drops", "another chat"] as const)
+  test("an unconfirmed voice wait ends with its own facts – " + change, async (ctx) => {
+    const h = await heldVoice(ctx, false);
+    if (change === "another chat") {
+      // Its own read has no answer yet. A failure about some other chat says nothing here.
+      await expect.poll(() => h.owned().length).toBe(1);
+      h.socket.deliver({
+        type: "error",
+        code: "DIALOGUE_UNAVAILABLE",
+        message: "Conversation history is unavailable.",
+        requestId: crypto.randomUUID(),
+      });
+      await frame();
+      expect(h.status(), "ANOTHER_CHATS_ANSWER").toBe(
+        "Voice is paused until this chat is confirmed. Microphone off.",
+      );
+      return;
+    }
+    await h.unavailable();
+    if (change === "the socket drops") {
+      h.net.drop();
+      await expect.poll(() => h.ui.stores.connection.getState().wsStatus).not.toBe("connected");
+      await frame();
+      expect(h.field().textContent, "OFFLINE_IS_RECONNECTING").toContain("Reconnecting…");
+      expect(h.again().elements(), "NOTHING_CAN_BE_ASKED").toEqual([]);
+      return;
+    }
+    if (change === "retired")
+      h.socket.deliver({ type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 });
+    else {
+      h.model.login = "owner-telemachus";
+      h.socket.deliver({ ...voiceHello(), principalKey: h.model.login });
+    }
+    await expect.poll(() => h.voice.state.getState().active).toBe(false);
+    await frame();
+    expect(find("[data-conversation-field]")).toBeNull();
+    expect(h.deletions.known("dialogue:oar")).toBe(change === "retired");
+    expect(h.starts()).toEqual([]);
+    expect(
+      h.said.some((line) => /Restoring|^Chat confirmed/.test(line)),
+      "SAYS_NO_MORE",
+    ).toBe(false);
+  });
+
 for (const proof of ["receipt", "history", "frame", "owner", "unconfirmed"] as const)
   test("retirement follows the original and canonical dialogue owners – " + proof, async (ctx) => {
     const s = await scene(ctx);

@@ -167,6 +167,12 @@ export const READINESS_NOTICES = {
   ready: "Waiting for voice readiness. Microphone off.",
   resync: "Synchronizing voice. Microphone off.",
 } as const;
+/** Said while a check of the chat holds the restart of voice (#3231). */
+export const HELD_ANNOUNCEMENTS = {
+  paused: "Voice is paused until this chat is confirmed. Microphone off.",
+  checking: "Checking whether this chat is still available. Microphone off.",
+  unanswered: "This chat couldn’t be confirmed. Voice stays paused. Microphone off.",
+} as const;
 /** Said by the field's own Muted word and pressed Mute (L7). */
 export const MUTED_NOTICE = "Microphone muted. Unmute to speak.";
 
@@ -1262,7 +1268,10 @@ export function createConversationClient(
       : { historyOwnerId: profile?.historyOwnerId };
     const deletions = root.stores.deletions;
     waitingStart = deletions.validatingFrame(scope);
-    if (waitingStart || deletions.fencedFrame(scope)) return;
+    // Nothing restarts until the check names this chat, and the check can stay
+    // without an answer for good. Say that, never that listening returns.
+    if (waitingStart) return announce(HELD_ANNOUNCEMENTS.paused);
+    if (deletions.fencedFrame(scope)) return;
     const advertised = state.getState().conversationProfile;
     if (!advertised || agreedEntry !== entryLifetime || agreedDisclosure === undefined) return;
     if (requireCurrentDisclosure()) return;
@@ -1778,7 +1787,10 @@ export function createConversationClient(
         message.code === "DIALOGUE_PENDING_PRESSURE" ||
         message.code === "DIALOGUE_INDETERMINATE")
     ) {
+      const read = message.requestId && dialogueReads.getState().get(message.requestId);
       if (message.requestId) finishRead(message.requestId);
+      // The host could not say. That is no deletion, so voice only stays paused.
+      if (read && read.key === waitingStart) announce(HELD_ANNOUNCEMENTS.unanswered);
       if (
         (message.code === "DIALOGUE_STORAGE" ||
           message.code === "DIALOGUE_PENDING_PRESSURE" ||
@@ -2630,7 +2642,9 @@ export function createConversationClient(
     if (!waitingStart || next.validating.has(waitingStart)) return;
     const key = waitingStart;
     waitingStart = undefined;
-    if (previous.principal === next.principal && !root.stores.deletions.blocked(key)) startEpoch();
+    if (previous.principal !== next.principal || root.stores.deletions.blocked(key)) return;
+    announce(consent ? "Chat confirmed. Restoring listening." : "Chat confirmed. Microphone off.");
+    startEpoch();
   });
   const unwatchConnection = root.stores.connection.subscribe((next, previous) => {
     if (next.wsStatus !== previous.wsStatus && next.wsStatus !== "connected") {
@@ -2654,7 +2668,8 @@ export function createConversationClient(
     else {
       state.setState({ connection: "Reconnecting" });
       startEpoch();
-      announce(consent ? "Reconnected. Restoring listening." : "Reconnected. Microphone off.");
+      if (!waitingStart)
+        announce(consent ? "Reconnected. Restoring listening." : "Reconnected. Microphone off.");
     }
   });
   const hidden = () => {
