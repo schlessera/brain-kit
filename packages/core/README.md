@@ -87,9 +87,10 @@ static definitions, `brainReadDefinitions`, and their
 `BRAIN_READ_DEFINITION_VERSION`. It opens no database, so a process that only
 registers the tools can load it.
 
-`@schlessera/brain/cli` (`@experimental`) is the `brain` program itself. Resolve
-it to start the CLI or `brain mcp` as a child of a process that loads this
-package; it exports nothing, and importing it runs a command and exits.
+`@schlessera/brain/cli` (`@experimental`) is the `brain` program itself, for
+launching a subprocess only. Resolve it and run `brain` or `brain mcp` as a
+child. It exports nothing, and importing it runs the CLI and can exit the
+calling process.
 
 `@schlessera/brain/internal` holds first-party native-handle search/context and
 write helpers. It has no compatibility guarantee and requires the same

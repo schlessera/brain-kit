@@ -1,7 +1,8 @@
 # One entry that resolves core's CLI
 
-**Decided 2026-12-30**, implemented for
-[#1398](https://github.com/schlessera/brain-kit/issues/1398). Applies
+**Decided 2026-12-30 by the maintainer** on
+[#1398](https://github.com/schlessera/brain-kit/issues/1398): the experimental
+entry is allowed, for launching a subprocess only. Applies
 [the last private helpers extensions imported](extension-public-imports.md) and
 the contract rule that an additive change ships in a minor.
 
@@ -26,7 +27,9 @@ it (`brainCliEntry`, `packages/ui-backend-pi/src/brain-process.ts`).
 - It exports no names. It is the program behind `bin`, not an operations API:
   the supported behaviour is the CLI and MCP contracts, unchanged. #1398 rules
   out a new in-process operations API, and this is not one.
-- Resolve it and run it as a child. Importing it runs a command and exits.
+- It is for launching a subprocess only: resolve it and run `brain` or
+  `brain mcp` as a child. Importing it runs the CLI and can exit the calling
+  process.
 - `bin` keeps naming the build, so an installed `brain` starts as before.
 
 ## Not chosen

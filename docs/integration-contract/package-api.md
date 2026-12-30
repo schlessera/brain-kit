@@ -2594,9 +2594,10 @@ the owning package, `@experimental` until 1.0
 **Additive (0.47.0, #1398): the CLI as a resolvable program.**
 `@schlessera/brain/cli` (`@experimental`) resolves to the `brain` program: the
 source under Bun, the build otherwise
-([the ruling](../decisions/brain-cli-entry.md)). It exports no names. Resolve it
-and run it as a child process with the [CLI](cli.md) or [MCP](mcp.md) contract;
-importing it runs a command and exits. The `brain` bin is unchanged.
+([the ruling](../decisions/brain-cli-entry.md)). It is for launching a
+subprocess only: resolve it and run `brain` or `brain mcp` as a child, with the
+[CLI](cli.md) or [MCP](mcp.md) contract. It exports no names, and importing it
+runs the CLI and can exit the calling process. The `brain` bin is unchanged.
 
 **Additive (0.46.0, #5715): once-per-chat facts.** The store
 `sessionPromptContext` returns gains `queueOnce(key, value)`. It queues a fact
