@@ -3,7 +3,7 @@
  * answers, dismissal and reopening, and the delivery state of each answer.
  */
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
-import { requestReplyIndex } from "./turn-reply.js";
+import { insertRequestShell, requestReplyIndex } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { currentAsk, sameAskKind } from "../../lib/ask-exchanges.js";
@@ -28,7 +28,7 @@ export function drawAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
 /** Full history can end on this turn's prompt before its tool is published.
  * Keep the question after the prompt, never on a previous turn's answer. */
 function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange): void {
-  rows.push({
+  insertRequestShell(rows, {
     id: `ask-shell-${exchange.requestId}`,
     role: "assistant",
     content: "",
@@ -66,6 +66,7 @@ function addExchange(
   chat: SessionChat,
   exchange: AskUserExchange,
 ): Partial<Pick<SessionChat, "messages" | "askUser">> {
+  const lastPrompt = chat.messages.findLastIndex((m) => m.role === "user");
   for (let i = chat.messages.length - 1; i >= 0; i--) {
     const message = chat.messages[i]!;
     const index =
@@ -77,7 +78,16 @@ function addExchange(
     // A previous use of the tool id in history is a different occurrence.
     // A live card that already learned its turn still rejects contradictions.
     const owner = message.turnId ?? message.streamTurnId;
-    if (!existing.turnId && owner && exchange.turnId && owner !== exchange.turnId) continue;
+    if (exchange.turnId && existing.turnId !== exchange.turnId) {
+      if (!existing.turnId && owner && owner !== exchange.turnId) continue;
+      if (
+        message.fromHistory &&
+        i < lastPrompt &&
+        owner !== exchange.turnId &&
+        isSettledExchange(existing)
+      )
+        continue;
+    }
     if (isSettledExchange(existing)) return {};
     if (existing.turnId && exchange.turnId && existing.turnId !== exchange.turnId) return {};
     const merged: AskUserExchange =

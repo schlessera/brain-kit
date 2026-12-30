@@ -781,3 +781,226 @@ test("#6832 an earlier saved tool id does not move new requests onto the finishe
     toolCalls: [{ id: "wax", status: "pending_approval" }],
   });
 });
+
+const waxApproval = (turnId: string) => ({
+  type: "tool_approval_request",
+  sessionId: "s1",
+  turnId,
+  toolUseId: "wax",
+  toolName: "Write",
+  input: { file_path: "wax.md" },
+});
+
+test("#6832 both pending questions on a prompt survive every running status", async () => {
+  const rows = [user("Set sail")];
+  const { root } = await reading(rows);
+  const buffer = () => root.stores.chat.getState().buffers.s1!;
+  const cards = () => buffer().messages.flatMap((m) => m.askUserExchanges ?? []);
+  const requests = [
+    requestFrame("ask_user", "sail", "one"),
+    requestFrame("ask_user_list", "stores", "one"),
+  ];
+  const resume = () => {
+    const next = reconnect(root, hello({ capabilities: { askReceipts: true } }));
+    for (const data of replyTo(next.resumes().at(-1)!, rows)) next.raw(data);
+    for (const request of requests) next.deliver(request);
+    expect(cards().map((e) => e.requestId)).toEqual(["sail", "stores"]);
+    next.deliver({ type: "status", sessionId: "s1", turnId: "one", status: "thinking" });
+    expect(
+      cards().map((e) => e.requestId),
+      "BOTH_QUESTIONS",
+    ).toEqual(["sail", "stores"]);
+    return next;
+  };
+  resume();
+  const first = cards();
+  const next = resume();
+  for (const [i, card] of cards().entries()) {
+    expect(card).toBe(first[i]);
+    expect(
+      await root.answers.submit({
+        requestId: card.requestId,
+        sessionId: "s1",
+        turnId: "one",
+        payload: card.list ? selections.ask_user_list : selections.ask_user,
+      }),
+    ).toBe("admitted");
+  }
+  expect(
+    next.sent
+      .map((raw) => JSON.parse(raw))
+      .filter((f) => f.type.endsWith("_response"))
+      .map((f) => [f.requestId, f.turnId]),
+  ).toEqual([
+    ["sail", "one"],
+    ["stores", "one"],
+  ]);
+});
+
+for (const kind of KINDS) {
+  test(`#6832 an unnamed tool keeps its dismissed ${kind} on replay`, async () => {
+    const { root, buffer, prior, prompt, turnId, sessionId, replay } = await beforeReceipt();
+    const tool = { id: "sail", name: TOOL[kind], input: INPUT[kind] };
+    const saved = [...prior, user(prompt), { ...answer("Before we sail"), toolCalls: [tool] }];
+    const request = requestFrame(kind, tool.id, turnId);
+    replay(saved, request, () => expect(buffer().askUser?.requestId).toBe(tool.id));
+    root.stores.chat.getState().cancelAskUser(sessionId, tool.id);
+    replay(saved, request, () => {
+      expect(
+        buffer().messages.flatMap((m) => m.askUserExchanges ?? []),
+        "UNNAMED_DISMISSED",
+      ).toMatchObject([{ requestId: tool.id, turnId, cancelled: true }]);
+      expect(buffer().askUser).toBeNull();
+    });
+  });
+}
+
+test("#6832 approval before question preserves the draft when the prompt replaces its shell", async () => {
+  const { root, buffer, prior, prompt, turnId, sessionId, replay } = await beforeReceipt();
+  const request = requestFrame("ask_user", "sail", turnId);
+  replay(prior, request, () => {});
+  const draft = buffer().askUser!;
+  expect(draft.requestId).toBe("sail");
+  const next = reconnect(root, hello({ capabilities: { askReceipts: true } }));
+  for (const data of replyTo(next.resumes().at(-1)!, [...prior, user(prompt)])) next.raw(data);
+  next.deliver(waxApproval(turnId));
+  next.deliver(request);
+  next.deliver({ type: "status", sessionId, turnId, status: "thinking" });
+  expect(buffer().askUser, "APPROVAL_KEEPS_DRAFT").toBe(draft);
+  expect(buffer().messages.at(-1)).toMatchObject({
+    turnId,
+    toolCalls: [{ id: "wax", status: "pending_approval" }],
+    askUserExchanges: [{ requestId: "sail", turnId }],
+  });
+});
+
+test("#6832 a deferred card without its tool does not take another turn's deltas", async () => {
+  const { root, socket } = await reading([user("Set sail", "two")]);
+  const delta = (text: string) =>
+    socket.deliver({ type: "text_delta", sessionId: "s1", turnId: "two", text });
+  delta("Before");
+  socket.deliver({ ...requestFrame("ask_user", "sail", "one"), awaiting: true });
+  delta(" we sail");
+  socket.deliver({
+    type: "thinking_delta",
+    sessionId: "s1",
+    turnId: "two",
+    text: "Check the wax.",
+  });
+  socket.deliver({
+    type: "tool_use_start",
+    sessionId: "s1",
+    turnId: "two",
+    toolUseId: "rope",
+    toolName: "Read",
+  });
+  root.connection.flushChatDeltas();
+  const rows = root.stores.chat.getState().buffers.s1!.messages;
+  const owner = rows.find((m) => m.askUserExchanges?.length)!;
+  expect(owner.askUserExchanges).toMatchObject([{ turnId: "one", awaiting: true }]);
+  expect(owner.content, "DEFERRED_SHELL_EMPTY").toBe("");
+  expect(rows.at(-1)).toMatchObject({
+    turnId: "two",
+    content: "Before we sail",
+    isStreaming: true,
+    thinking: "Check the wax.",
+    toolCalls: [{ id: "rope", name: "Read" }],
+  });
+});
+
+const completed = {
+  ...answer("Ithaca."),
+  toolCalls: [
+    {
+      id: "sail",
+      name: TOOL.ask_user,
+      input: INPUT.ask_user,
+      output: JSON.stringify({ answers: { "Which harbour first?": "Pylos" } }),
+    },
+    { id: "wax", name: "Write", input: { file_path: "wax.md" }, output: "Written" },
+  ],
+};
+
+test("#6832 a reused approval id leaves an unnamed earlier result intact", async () => {
+  const { root, socket } = await reading([user("Where?"), completed, user("Set sail")]);
+  const rows = () => root.stores.chat.getState().buffers.s1!.messages;
+  const earlier = rows()[1]!;
+  socket.deliver(waxApproval("two"));
+  expect(rows()[1], "KEEP_EARLIER_RESULT").toBe(earlier);
+  expect(rows().at(-1)).toMatchObject({
+    turnId: "two",
+    toolCalls: [{ id: "wax", status: "pending_approval" }],
+  });
+  expect(
+    replyToToolApproval(
+      root,
+      "s1",
+      (f) => root.connection.send(f),
+      rows().at(-1)!.toolCalls[0]!,
+      false,
+    ),
+  ).toBe(true);
+  expect(rows()[1]!.toolCalls[1]).toMatchObject({ status: "complete", output: "Written" });
+});
+
+test("#6832 a reused ask id after another prompt gets a new card beside an unnamed outcome", async () => {
+  const history = [user("Where?"), completed, user("Set sail")];
+  const { root, socket } = await reading(history);
+  const buffer = () => root.stores.chat.getState().buffers.s1!;
+  const earlier = buffer().messages[1]!.askUserExchanges![0]!;
+  socket.deliver(requestFrame("ask_user", "sail", "two"));
+  expect(buffer().askUser, "NEW_QUESTION_AFTER_RESULT").toMatchObject({
+    requestId: "sail",
+    turnId: "two",
+  });
+  expect(buffer().messages.at(-1)!.askUserExchanges).toEqual([buffer().askUser!]);
+  expect(buffer().messages[1]!.askUserExchanges![0]).toBe(earlier);
+  expect(earlier.answers).toEqual({ "Which harbour first?": "Pylos" });
+  const draft = buffer().askUser;
+  const next = reconnect(root, hello({ capabilities: { askReceipts: true } }));
+  for (const data of replyTo(next.resumes().at(-1)!, history)) next.raw(data);
+  next.deliver(requestFrame("ask_user", "sail", "two"));
+  next.deliver({ type: "status", sessionId: "s1", turnId: "two", status: "thinking" });
+  expect(buffer().askUser, "REUSED_DRAFT").toBe(draft);
+  expect(buffer().messages[1]!.askUserExchanges![0]!.turnId).toBeUndefined();
+  expect(
+    await root.answers.submit({
+      sessionId: "s1",
+      turnId: "two",
+      requestId: "sail",
+      payload: selections.ask_user,
+    }),
+  ).toBe("admitted");
+  expect(
+    next.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "ask_user_response"),
+  ).toMatchObject([{ requestId: "sail", turnId: "two" }]);
+});
+
+for (const status of ["idle", "cancelled", "result"]) {
+  test(`#6832 after ${status} a stale approval cannot become actionable`, async () => {
+    const { root, socket } = await reading(LOG);
+    const scope = { sessionId: "s1", turnId: "t2" };
+    socket.deliver(
+      status === "result"
+        ? {
+            type: "result",
+            ...scope,
+            outcome: "success",
+            durationMs: 0,
+            numTurns: 1,
+            isError: false,
+          }
+        : { type: "status", ...scope, status },
+    );
+    const cards = () =>
+      root.stores.chat
+        .getState()
+        .buffers.s1!.messages.flatMap((m) =>
+          m.toolCalls.filter((t) => t.status === "pending_approval"),
+        );
+    socket.deliver(waxApproval("t2"));
+    expect(cards(), "NO_ENDED_APPROVAL").toEqual([]);
+    socket.deliver(waxApproval("t3"));
+    expect(cards()).toMatchObject([{ id: "wax", approvalTurnId: "t3" }]);
+  });
+}

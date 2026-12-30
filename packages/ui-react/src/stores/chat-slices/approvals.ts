@@ -24,7 +24,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
-import { requestReplyIndex } from "./turn-reply.js";
+import { insertRequestShell, requestReplyIndex } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 
 type ApprovalsSliceSlice = Pick<
@@ -637,12 +637,13 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             ? { restored: true as const, ...(turnId ? { approvalTurnId: turnId } : {}) }
             : {}),
         });
-        const holder = msgs.findLastIndex((m) => {
+        const lastPrompt = msgs.findLastIndex((m) => m.role === "user");
+        const holder = msgs.findLastIndex((m, i) => {
           if (m.role !== "assistant") return false;
           const owner = m.turnId ?? m.streamTurnId;
           // A saved call on a different turn can have used the same id.
           // Keep the existing guard for a live or closed approval.
-          const other = turnId && owner && turnId !== owner;
+          const other = turnId && (owner ? turnId !== owner : i < lastPrompt);
           return m.toolCalls.some(
             (t) =>
               t.id === toolUseId &&
@@ -666,11 +667,10 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         let index = turnId ? requestReplyIndex(msgs, turnId) : -1;
         if (!turnId) {
           const last = msgs.findLastIndex((m) => m.role === "assistant");
-          if (msgs[last]?.isStreaming || last > msgs.findLastIndex((m) => m.role === "user"))
-            index = last;
+          if (msgs[last]?.isStreaming || last > lastPrompt) index = last;
         }
         if (index === -1) {
-          msgs.push({
+          insertRequestShell(msgs, {
             id: nextId(),
             role: "assistant",
             content: "",

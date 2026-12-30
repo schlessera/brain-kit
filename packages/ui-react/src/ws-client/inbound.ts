@@ -274,11 +274,12 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       sessionId &&
       turnId &&
       endedTurns.get(sessionId)?.has(turnId) &&
-      (msg.type === "ask_user_request" ||
-        msg.type === "ask_user_list_request" ||
-        msg.type === "ask_user_rank_request" ||
-        msg.type === "ask_user_form_request") &&
-      !msg.awaiting
+      (msg.type === "tool_approval_request" ||
+        ((msg.type === "ask_user_request" ||
+          msg.type === "ask_user_list_request" ||
+          msg.type === "ask_user_rank_request" ||
+          msg.type === "ask_user_form_request") &&
+          !msg.awaiting))
     )
       return false;
     if (msg.type === "status") {

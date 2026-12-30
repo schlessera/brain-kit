@@ -549,7 +549,12 @@ export interface SessionChat {
    * it, and every message its chunks have brought so far, so each appended
    * chunk is reconciled against the same transcript the first one was.
    */
-  replay?: { base: Pick<SessionChat, "messages" | "isStreaming">; received: ChatMessage[] };
+  replay?: {
+    base: Pick<SessionChat, "messages" | "isStreaming">;
+    received: ChatMessage[];
+    /** History is settled. Keep the prior drafts until all requests arrive. */
+    requests?: true;
+  };
   /**
    * @internal This client holds the session's initial transcript (#1328): the host's
    * history for it arrived (an empty one counts), or the buffer is the one
@@ -1042,7 +1047,7 @@ export interface ChatState {
   /** Concatenate a continuation chunk of replayed history. Creates the buffer. */
   appendMessages: (key: ChatKey, messages: ChatMessage[]) => void;
   /** @internal The host's status after history settles a chunked replay. */
-  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean) => void;
+  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean | "requests") => void;
 
   // Session lifecycle
   /**

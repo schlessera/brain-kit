@@ -37,3 +37,12 @@ export function requestReplyIndex(rows: readonly ChatMessage[], turnId: string):
     (m) => m.role === "assistant" && m.isStreaming && !m.turnId && !m.streamTurnId,
   );
 }
+
+/** Deltas and new tools go to the last assistant row. A request still
+ * awaiting an answer from an older turn must leave the live reply last. */
+export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage): void {
+  let at = rows.findLastIndex((m) => m.isStreaming);
+  if (at === -1) at = rows.length;
+  else if (rows[at - 1]?.role === "user") at--;
+  rows.splice(at, 0, shell);
+}

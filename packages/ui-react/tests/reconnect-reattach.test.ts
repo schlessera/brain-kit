@@ -3262,6 +3262,24 @@ describe("one ask across a history page boundary", () => {
       rows[i] = { role: "user", content: `Hold the ship ${i}`, toolCalls: [] };
   };
 
+  for (const kind of KINDS) {
+    for (const mode of ["prepend", "replace"] as const) {
+      test(`#6832 ${mode} finds an unnamed deferred ${kind} before later prompts`, () => {
+        const { rows, request } = askVoyage(kind, true);
+        rows[151] = voyage[151]!;
+        unanswered(rows);
+        const opened = openTail(rows);
+        opened.socket.deliver(request);
+        const live = questions(opened.root)[0]!;
+        expect(live.awaiting).toBe(true);
+        opened.socket.deliver(olderReply(opened, mode, rows));
+        const start = buffer(opened.root).historyPage?.startIndex ?? 0;
+        expect(questions(opened.root), "ONE_UNNAMED_DEFERRED_ASK").toEqual([live]);
+        expect(buffer(opened.root).messages[150 - start]!.askUserExchanges?.[0]).toBe(live);
+      });
+    }
+  }
+
   test("the running turn's failure opens its own reply, not the shell of a paged question", () => {
     const { rows, request } = askVoyage("ask_user", true);
     unanswered(rows);

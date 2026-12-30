@@ -75,6 +75,10 @@ Object.assign(window, {
           buffer.messages.flatMap((m) => m.askUserExchanges ?? []).map((e) => e.requestId),
         ]),
       ),
+    historySettles: () => {
+      const { activeSessionId: id, historySettles } = root.stores.chat.getState();
+      return id ? historySettles[id] ?? 0 : 0;
+    },
     historyLoads: () => {
       const { activeSessionId: id, historyLoads } = root.stores.chat.getState();
       return id ? historyLoads[id] ?? 0 : 0;

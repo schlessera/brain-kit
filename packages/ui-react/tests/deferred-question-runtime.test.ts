@@ -66,7 +66,9 @@ const QUESTIONS = [
     ],
   },
 ];
+const PAIR = "Ask about the harbour and the crew.";
 const UNSAVED = "Set sail.";
+const WITH_APPROVAL = "Check the wax and set sail.";
 const PROMPT_ONLY = "Ask before saving the sailing plan.";
 const WITH_TOOL = "Save the sailing plan and ask.";
 /** A message whose turn keeps working until it is stopped. */
@@ -124,7 +126,7 @@ beforeAll(async () => {
     bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: {
       resume: true,
-      permissions: false,
+      permissions: true,
       thinking: false,
       attachments: false,
       askUser: true,
@@ -188,6 +190,30 @@ beforeAll(async () => {
       const requestId = `toolu_harbour_${n}`;
       const input = { questions: QUESTIONS };
       bridge.emit({ type: "session_info", sessionId, isNew: true });
+      if (prompt.includes(PAIR)) {
+        histories.set(sessionId, [{ role: "user", content: PAIR, toolCalls: [] }]);
+        const pending = [
+          QUESTIONS,
+          [{ ...QUESTIONS[0]!, question: "Where should the crew meet?" }],
+        ];
+        await Promise.all(
+          pending.map(async (questions, i) => {
+            const id = `${requestId}_${i}`;
+            const result = await bridge.askUser!(id, questions);
+            settlements.set(id, [result]);
+          }),
+        );
+        bridge.emit({ type: "text_delta", sessionId, text: "Both answers received." });
+        bridge.emit({
+          type: "result",
+          sessionId,
+          outcome: "success",
+          durationMs: 0,
+          numTurns: 1,
+          isError: false,
+        });
+        return;
+      }
       bridge.emit({ type: "text_delta", sessionId, text: "Before we sail: " });
       bridge.emit({ type: "tool_use_start", sessionId, toolUseId: requestId, toolName: TOOL });
       bridge.emit({
@@ -202,7 +228,7 @@ beforeAll(async () => {
       // A backend can publish a prompt before it saves the tool that is
       // still waiting for an answer. Keep this request live across reload.
       const saved = prompt.includes(WITH_TOOL);
-      const unsaved = prompt.includes(UNSAVED);
+      const unsaved = prompt.includes(UNSAVED) || prompt.includes(WITH_APPROVAL);
       const pending = saved || unsaved || prompt.includes(PROMPT_ONLY);
       if (pending) {
         const history: SessionHistoryMessage[] = unsaved
@@ -219,11 +245,23 @@ beforeAll(async () => {
           });
         histories.set(sessionId, history);
       }
+      // A real resume re-sends approvals before questions. Keep this
+      // permission pending until the selection has moved onto the tool.
+      const permission = prompt.includes(WITH_APPROVAL)
+        ? bridge.requestPermission({
+            toolUseId: `wax-${n}`,
+            toolName: "Bash",
+            input: { command: "seal --ears crew" },
+            kind: "command",
+            description: "Seal the crew's ears with wax.",
+          })
+        : undefined;
       const result = await bridge.askUser!(
         requestId,
         QUESTIONS,
         pending ? undefined : { deferrable: true },
       );
+      if (permission) await permission;
       settled.push(result);
       const output = JSON.stringify("deferred" in result ? ASK_DEFERRED_PAYLOAD : result);
       bridge.emit({ type: "tool_result", sessionId, toolUseId: requestId, output, isError: false });
@@ -377,12 +415,73 @@ async function openPage(context: BrowserContext, theme: "dark" | "light"): Promi
 }
 
 describe.skipIf(!executablePath)("a pending question after a full reload (#6786)", () => {
+  test("#6832 both questions on one turn survive two prompt-only resumes and answer once", async () => {
+    const { context, up, down } = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      const peer = await newContext(390);
+      try {
+        // Keep the host's connect snapshot from supplying a streaming reply.
+        const other = await openPage(peer.context, "light");
+        await other.locator("textarea.bk-composer").fill(HOLD);
+        await other.getByRole("button", { name: "Send", exact: true }).click();
+        await other.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+        await page.locator("textarea.bk-composer").fill(PAIR);
+        await page.getByRole("button", { name: "Send", exact: true }).click();
+        const options = page.getByRole("radio", { name: /Ithaca/ });
+        await options.nth(1).waitFor();
+        const requests = down.filter((f) => f.type === "ask_user_request");
+        expect(requests).toHaveLength(2);
+        const ids = requests.map((r) => r.requestId!);
+        expect(new Set(ids).size).toBe(2);
+        expect(requests[0]!.turnId).toBeTruthy();
+        expect(requests[1]!.turnId).toEqual(requests[0]!.turnId);
+        await page.reload();
+        await page.waitForFunction("window.__answers?.historySettles() > 0");
+        for (let i = 0; i < 2; i++) {
+          const before = await page.evaluate<number>("window.__answers.historySettles()");
+          await page.evaluate("window.__answers.resume()");
+          await page.waitForFunction(
+            (previous) =>
+              (
+                window as unknown as { __answers: { historySettles(): number } }
+              ).__answers.historySettles() > previous,
+            before,
+          );
+          expect(
+            await page.evaluate<string[]>("window.__answers.activeCardRequestIds()"),
+            "BOTH_HOST_QUESTIONS",
+          ).toEqual(ids);
+          expect(await options.count()).toBe(2);
+        }
+        for (const index of ids.keys()) {
+          await options.first().press("Space");
+          await page.getByRole("button", { name: "Submit", exact: true }).first().press("Enter");
+          await page.locator('[data-answer-delivery="answered"]').nth(index).waitFor();
+        }
+        await page.getByText("Both answers received.", { exact: false }).first().waitFor();
+        expect(
+          up.filter((f) => f.type === "ask_user_response").map((f) => [f.requestId, f.turnId]),
+        ).toEqual(requests.map((r) => [r.requestId, r.turnId]));
+        expect(ids.map((id) => settlements.get(id))).toEqual([
+          [{ answers: { [QUESTION_TEXT]: "Ithaca" } }],
+          [{ answers: { "Where should the crew meet?": "Ithaca" } }],
+        ]);
+      } finally {
+        await peer.context.close();
+      }
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+
   for (const [prompt, publish] of [
     [PROMPT_ONLY, false],
     [WITH_TOOL, false],
     [PROMPT_ONLY, "full"],
     [PROMPT_ONLY, "incremental"],
     [UNSAVED, "before prompt"],
+    [WITH_APPROVAL, "approval before question"],
   ] as const) {
     test(
       publish ? `The tool appears after a choice and keeps the selection (${publish})` : prompt,
@@ -391,7 +490,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         const incremental = publish === "incremental";
         // With two running sessions there is no connect snapshot to open
         // an empty reply. A prompt alone must then grow its own card.
-        const unsaved = prompt === UNSAVED;
+        const unsaved = prompt === UNSAVED || prompt === WITH_APPROVAL;
         const peer = publish === "full" || unsaved ? await newContext(390) : undefined;
         try {
           const page = await openPage(context, "light");
@@ -468,10 +567,23 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
               expect(
                 await page.evaluate<(string | null)[]>("window.__answers.activeCardRows()"),
               ).toEqual([turnId]);
+              const beforePrompt = down.length;
               histories.get(sessionId)!.push({ role: "user", content: prompt, toolCalls: [] });
               await resume();
               expect(history().at(-1)?.roles).toEqual(["user", "assistant", "user"]);
               expect(await cardIds()).toEqual([requestId]);
+              if (prompt === WITH_APPROVAL)
+                expect(
+                  down
+                    .slice(beforePrompt)
+                    .filter(
+                      (f) =>
+                        f.sessionId === sessionId &&
+                        ["tool_approval_request", "ask_user_request"].includes(f.type),
+                    )
+                    .map((f) => f.type),
+                  "APPROVAL_FIRST",
+                ).toEqual(["tool_approval_request", "ask_user_request"]);
               expect(await option.getAttribute("aria-checked"), "KEEP_PICK_ON_PROMPT").toBe("true");
             }
             histories.get(sessionId)!.push({
@@ -508,6 +620,8 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
             expect(await cardIds(), "ONE_QUESTION_AFTER_TOOL").toEqual([requestId]);
             expect(await option.getAttribute("aria-checked"), "KEEP_DRAFT_PICK").toBe("true");
           }
+          if (prompt === WITH_APPROVAL)
+            await page.getByRole("button", { name: "Deny", exact: true }).first().press("Enter");
           const replays = down.filter((f) => f.type === "ask_user_request");
           expect(replays.length).toBeGreaterThanOrEqual(2);
           for (const frame of replays)

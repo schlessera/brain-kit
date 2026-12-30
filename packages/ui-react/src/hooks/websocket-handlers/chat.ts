@@ -287,7 +287,7 @@ export const chatFrameHandlers = {
       ),
     );
     // Keep the store's rejection of answered/ended/revoked cards intact.
-    if (!closed) context.state.finishHistoryReplay(context.key, true);
+    if (!closed) context.state.finishHistoryReplay(context.key, "requests");
     context.state.requestToolApproval(
       context.key,
       msg.toolUseId,
@@ -342,10 +342,12 @@ export const chatFrameHandlers = {
   },
   // The request frame's turn is the binding the answer must carry (#910).
   ask_user_request: (msg, context) => {
+    context.state.finishHistoryReplay(context.key, "requests");
     context.state.setAskUserRequest(context.key, msg.requestId, msg.questions, context.frameTurnId);
     if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   ask_user_list_request: (msg, context) => {
+    context.state.finishHistoryReplay(context.key, "requests");
     const { prompt, scale, items, allowSkip, notes } = msg;
     context.state.setAskUserListRequest(
       context.key,
@@ -362,6 +364,7 @@ export const chatFrameHandlers = {
     if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   ask_user_rank_request: (msg, context) => {
+    context.state.finishHistoryReplay(context.key, "requests");
     const { prompt, items, cutoff } = msg;
     context.state.setAskUserRankRequest(
       context.key,
@@ -372,6 +375,7 @@ export const chatFrameHandlers = {
     if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   ask_user_form_request: (msg, context) => {
+    context.state.finishHistoryReplay(context.key, "requests");
     context.state.setAskUserFormRequest(
       context.key,
       msg.requestId,
