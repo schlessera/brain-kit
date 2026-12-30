@@ -60,8 +60,8 @@ async function setup(ctx: TestContext, configured: boolean, fixture = data) {
   return { host, ui, react };
 }
 
-async function mountGraph(ctx: TestContext) {
-  const { host, ui, react } = await setup(ctx, true);
+async function mountGraph(ctx: TestContext, configured = true) {
+  const { host, ui, react } = await setup(ctx, configured);
   const spy = vi.spyOn(Sigma.prototype, "refresh");
   ctx.onTestFinished(() => spy.mockRestore());
   const show = (force: boolean, nodes = data.nodes) =>
@@ -812,3 +812,90 @@ test("opening can be cancelled between Sigma indexing and the first draw", async
   expect(scene.getGraph()).toBe(original);
   expect(scene.getNodeDisplayData("499")).toBeUndefined();
 });
+
+for (const configured of [true, false]) {
+  for (const action of ["supersession", "resize"]) {
+    test(`a queued drag cannot draw before ${action} in the ${configured ? "worker" : "fallback"} opening`, async (ctx) => {
+      const { host, scene, show } = await mountGraph(ctx, configured);
+      const original = scene.getGraph();
+      const gate = Promise.withResolvers<void>();
+      const resume = window.scheduler.yield.bind(window.scheduler);
+      const add = vi.spyOn(Graph.prototype, "addEdgeWithKey");
+      const assign = vi.spyOn(Graph.prototype, "updateEachNodeAttributes");
+      const scheduled = vi.spyOn(scene, "scheduleRender");
+      const draws: { graph: Graph; width: number; size: number }[] = [];
+      const draw = () => {
+        const graph = scene.getGraph();
+        if (graph.order)
+          draws.push({
+            graph,
+            width: scene.getDimensions().width,
+            size: graph.getNodeAttribute("0", "size"),
+          });
+      };
+      scene.on("afterRender", draw);
+      let dragged = false;
+      let held = false;
+      const pause = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
+        if (scene.getGraph() !== original) {
+          held = true;
+          return gate.promise;
+        }
+        if (dragged || add.mock.calls.length !== data.edges.length) return resume();
+        // Queue the real camera render just before setGraph. Keep this
+        // continuation on the same task so the browser cannot draw first.
+        const canvas = scene.getMouseCaptor().container;
+        const x = scene.getCamera().x;
+        scheduled.mockClear();
+        canvas.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, clientX: 32, clientY: 100, button: 0 }),
+        );
+        canvas.dispatchEvent(
+          new MouseEvent("mousemove", { bubbles: true, clientX: 82, clientY: 100, buttons: 1 }),
+        );
+        dragged = scene.getCamera().x !== x && scheduled.mock.calls.length > 0;
+        return Promise.resolve();
+      });
+      ctx.onTestFinished(() => {
+        gate.resolve();
+        pause.mockRestore();
+        scheduled.mockRestore();
+        assign.mockRestore();
+        add.mockRestore();
+        scene.off("afterRender", draw);
+      });
+      show(true);
+      await expect.poll(() => held, sceneWait).toBe(true);
+      expect(dragged).toBe(true);
+      const pending = scene.getGraph();
+      expect(pending.order).toBe(500);
+      await new Promise(requestAnimationFrame);
+      expect(draws).toHaveLength(0);
+      if (action === "supersession") {
+        show(true, [...data.nodes].reverse());
+        expect(scene.getGraph()).toBe(original);
+      }
+      host.style.width = "320px";
+      gate.resolve();
+      await expect.poll(() => scene.getNodeDisplayedLabels().size, sceneWait).toBeGreaterThan(0);
+      const graph = scene.getGraph();
+      const size = 4 * ((320 - 80) / Math.sqrt(500 * 600));
+      expect(draws.length).toBeGreaterThan(0);
+      for (const frame of draws) {
+        expect(frame.graph).toBe(graph);
+        expect(frame.width).toBe(320);
+        expect(frame.size).toBe(size);
+      }
+      expect(assign).toHaveBeenCalledTimes(action === "supersession" ? 2 : 1);
+      const matrix = assign.mock.contexts.at(-1) as Graph;
+      const links = data.edges.map(({ source, target }) => ({
+        source: String(source),
+        target: String(target),
+      }));
+      const points = matrix.mapNodes((id, { x, y }) => ({ id, x, y, size }));
+      expect(graph.mapNodes((id, { x, y, size }) => ({ id, x, y, size }))).toEqual(
+        separateNodes(points, 320, 700, 0.5, links),
+      );
+    });
+  }
+}

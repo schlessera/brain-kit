@@ -344,6 +344,14 @@ class EmptyProgram {
 
 class SceneRenderer extends Sigma {
   private opening?: AbortSignal;
+  private queued = false;
+
+  constructor(...args: ConstructorParameters<typeof Sigma>) {
+    super(...args);
+    this.on("beforeRender", () => {
+      this.queued = false;
+    });
+  }
 
   private get waitingForDraw() {
     return this.opening && !this.opening.aborted;
@@ -357,6 +365,10 @@ class SceneRenderer extends Sigma {
   async indexOpening(graph: Graph, signal: AbortSignal) {
     this.opening = signal;
     try {
+      // A drag or resize may already have scheduled a render. Sigma
+      // cancels that frame on a synchronous refresh. Drain it against
+      // the empty graph before installing the still-cancellable one.
+      if (this.queued) super.refresh({ partialGraph: {}, skipIndexation: true });
       this.setGraph(graph);
       await yieldTask();
     } finally {
@@ -368,7 +380,9 @@ class SceneRenderer extends Sigma {
   }
   override scheduleRender() {
     // The opening already owns a continuation, including on hidden tabs.
-    return this.waitingForDraw ? this : super.scheduleRender();
+    if (this.waitingForDraw) return this;
+    this.queued = true;
+    return super.scheduleRender();
   }
 }
 
