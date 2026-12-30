@@ -10,9 +10,15 @@ The maintainer's network, profile and input policies can be enforced. The host's
 existing network proxy is the part that makes the network rules hold.
 
 The [2026-12-30 rulings](https://github.com/schlessera/brain-kit/issues/3123#issuecomment-8207930594)
-on writes, WebSockets and networking between turns also worked in prototypes.
-Three gaps remain. A GET request can have an effect that nobody approved. A page
-can hide what a control does. Withholding typed secrets fails when a page
+on WebSockets and networking between turns also worked in prototypes.
+
+**The ruling on writes is not met.** It asks about the agent's writes and refuses
+the page's own. No tested signal tells the two apart, for the agent or for a
+person in control. An implementation must refuse a write whose cause is not
+proven. Today that means every write, including a login sent as a form.
+
+Three more gaps remain. A GET request can have an effect that nobody approved. A
+page can hide what a control does. Withholding typed secrets fails when a page
 transforms the secret. The
 [decision record](../decisions/live-browser-authority.md) lists what an
 implementation must do.
@@ -62,14 +68,15 @@ Every request except GET and HEAD was held in every target.
 
 ## The rulings in practice
 
-`policy.ts` applies the rulings and `policy-check.ts` tests them in Chromium,
-through the product's proxy. This is measured behaviour of a prototype, not a
-product feature. Each action ran twice: approved, then declined.
+`policy.ts` tries to apply the rulings and `policy-check.ts` tests it in
+Chromium, through the product's proxy. This is measured behaviour of a
+prototype. It is not a product feature and gives no authority to build one that
+passes these writes. Each action ran twice: approved, then declined.
 
 ### Writes
 
-A write counts as the agent's during its action and for 500 ms after it. That
-length is a choice for the prototype, not a measured best value.
+The first candidate used timing. A write counted as the agent's during its action
+and for 500 ms after it. That length was a guess.
 
 | Write | Result |
 | --- | --- |
@@ -77,11 +84,39 @@ length is a choice for the prototype, not a measured best value.
 | Two identical POSTs from one click | two questions |
 | POST two seconds after the click | refused without a question, though the click caused it |
 | Background POST with no action | refused without a question |
-| Background POST every 100 ms, around one click | four questions; the two earlier writes refused quietly |
+| Background POST every 100 ms, around one click | **four questions; three or four writes delivered when approved**; the two earlier writes refused quietly |
 
-Timing cannot tell a background write from the agent's own write inside the
-window. The error is an extra question, not a silent send. The product should
-join the questions of one action into one card.
+The last row breaks the ruling: background writes must be refused, not asked
+about. The answer was given for a click, and the page's own writes used it.
+
+A second test made the two causes visible. The page sent a POST every 100 ms, and
+the button sent one of its own. The `causes` command runs it.
+
+| In control | Cause decided by | Questions | From the click | From the page's timer |
+| --- | --- | --- | --- | --- |
+| Agent, approving | timing | 5 | delivered | **4 delivered** |
+| Agent, approving | nothing, so refuse | 0 | refused | refused |
+| Person | timing | 0 | delivered | **3 delivered, silently** |
+| Person | nothing, so refuse | 0 | refused | refused |
+
+- Chromium marks requests with `hasUserGesture`. It was true for the click's
+  request and for every timer request after the click. It proves nothing here.
+- An earlier version of the prototype passed every write while a person had
+  control. It delivered a POST that only the page had made.
+- Refusing is the only tested behaviour that meets the rule. Its cost is high: a
+  person cannot send a login form during takeover. No other signal was tested.
+
+### Changes of control
+
+| Case | Result |
+| --- | --- |
+| Approval arrives after a takeover | refused |
+| Action starts in one turn and ends in the next turn or a takeover | first version: later writes were asked about as if they belonged to it; now refused |
+| Approved request pauses again after a change of control | refused |
+| Late ending of an old action, during a new action | the new action is not affected |
+
+Only unit tests cover these cases. A write that was already released cannot be
+recalled. That case was not run in Chromium.
 
 ### Labels
 
@@ -124,10 +159,12 @@ Chromium kept one proxy address. The host switched what was behind it.
 | --- | --- | --- | --- |
 | Agent's turn | loads | blocked | refused |
 | Between turns | blocked, navigation too | blocked | blocked |
-| Person in control | loads | blocked | delivered |
+| Person in control | loads | blocked | refused |
 | After hand-back, no turn | blocked | blocked | blocked |
 | Next agent's turn | loads | blocked | refused |
 
+- The page's POST was not near any action, so timing refused it in each phase
+  that had a network. The `causes` test shows how a click changes that.
 - A response still arriving when the turn ended failed at once.
 - Page scripts keep running between turns. Only the network stops. So a
   script could save up data and send it with a GET in the next permitted turn.
@@ -140,7 +177,7 @@ Chromium kept one proxy address. The host switched what was behind it.
 
 | Action | How the browser can see it | Gap |
 | --- | --- | --- |
-| Submit, buy, send, delete | held request | GET effects and WebSocket messages |
+| Submit, buy, send, delete | held request | who caused it; GET effects and WebSocket messages |
 | Accept terms or cookies | usually nothing, or a held request | local-only consent |
 | Download | request, then a refused save | the server has already seen the request |
 | Upload | file chooser event | only tested for a person, not for the agent |
@@ -199,6 +236,6 @@ input lock's results are in
 
 ## Limits
 
-Prototypes, on one Chromium version and one computer. The denied host was local. No real site,
-login or payment page was used. The tests show how these controls behave; they
+Prototypes, on one Chromium version and one computer. The denied host was local.
+No real site, login or payment page was used. The tests show how these controls behave; they
 are not a complete security review.

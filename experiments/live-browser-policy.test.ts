@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { labelNeedsApproval, NetworkGate, WriteGate } from "./live-browser/policy.js";
+import { byTiming, labelNeedsApproval, NetworkGate, WriteGate } from "./live-browser/policy.js";
 
 const write = (id: string) => ({ method: "POST", url: "http://ithaca.example/", id });
 
@@ -14,14 +14,31 @@ function writeGate(answer: () => Promise<boolean> = async () => true) {
       state.asked.push(held.id);
       return answer();
     },
-    500,
+    byTiming(500),
     () => state.now,
   );
   gate.enter("agent");
   return { gate, state };
 }
 
-describe("writes in an agent turn", () => {
+describe("writes without proof of their cause", () => {
+  test("are refused without a question for the agent and for a person", async () => {
+    let asked = 0;
+    const gate = new WriteGate(async () => {
+      asked++;
+      return true;
+    });
+    for (const phase of ["agent", "human"] as const) {
+      gate.enter(phase);
+      expect(await gate.act(() => gate.decide(write(phase)))).toBe(false);
+    }
+    expect(asked).toBe(0);
+    expect(gate.refused.map(({ id }) => id)).toEqual(["agent", "human"]);
+  });
+});
+
+/** The timing candidate stands in for a real signal, to exercise the gate. */
+describe("writes attributed by timing", () => {
   test("asks for a write during and shortly after an action, then refuses quietly", async () => {
     const { gate, state } = writeGate();
     expect(await gate.decide(write("before"))).toBe(false);
@@ -66,8 +83,43 @@ describe("writes in an agent turn", () => {
     gate.enter("agent");
     expect(await gate.decide(write("next"))).toBe(false);
     gate.enter("human");
-    expect(await gate.decide(write("person"))).toBe(true);
+    expect(await gate.decide(write("page"))).toBe(false);
+    expect(await gate.act(() => gate.decide(write("person")))).toBe(true);
     expect(state.asked).toEqual([]);
+  });
+
+  for (const next of ["agent", "human"] as const)
+    test(`does not credit an action that ends late to the next ${next} phase`, async () => {
+      const { gate, state } = writeGate();
+      let end!: () => void;
+      const late = gate.act(() => new Promise<void>((resolve) => (end = resolve)));
+      gate.enter("none");
+      gate.enter(next);
+      expect(await gate.decide(write("still open"))).toBe(false);
+      end();
+      await late;
+      expect(await gate.decide(write("just ended"))).toBe(false);
+      expect(state.asked).toEqual([]);
+    });
+
+  test("a late ending does not close the next phase's own action", async () => {
+    const { gate } = writeGate();
+    let end!: () => void;
+    const late = gate.act(() => new Promise<void>((resolve) => (end = resolve)));
+    gate.enter("human");
+    const allowed = await gate.act(async () => {
+      end();
+      await late;
+      return gate.decide(write("own"));
+    });
+    expect(allowed).toBe(true);
+  });
+
+  test("does not reuse an answer when the same request pauses again later", async () => {
+    const { gate } = writeGate();
+    expect(await gate.act(() => gate.decide(write("same")))).toBe(true);
+    gate.enter("human");
+    expect(await gate.act(() => gate.decide(write("same")))).toBe(false);
   });
 });
 

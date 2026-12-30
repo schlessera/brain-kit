@@ -15,14 +15,14 @@ experiments/live-browser/run.sh measure.ts 0
 bun run test experiments/live-browser.test.ts
 ```
 
-| Script                                          | What it answers                                                                                                                                        |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `measure.ts 0`, `1`, `2`, `pages`               | Frame rate, age, bytes and CPU on loopback, two shaped links, and other page types ([#3121](https://github.com/schlessera/brain-kit/issues/3121)).     |
-| `tasks.ts`, `members.ts`, `passthrough.ts`      | One executor behind two native computer-use tools, and what Pi does with a native call ([#3122](https://github.com/schlessera/brain-kit/issues/3122)). |
-| `channels.ts`, `actions.ts`, `boundary.ts`      | Network, approval, profile and typed-secret boundaries ([#3123](https://github.com/schlessera/brain-kit/issues/3123)).                                 |
-| `policy-check.ts` `actions`, `sockets`, `turns` | The rulings on writes, WebSockets, labels and networking between turns (#3123). `sockets` also takes `blocked` or `header`.                            |
-| `relay-check.ts`                                | A page relay that dials out, on desktop Chromium only ([#3124](https://github.com/schlessera/brain-kit/issues/3124)).                                  |
-| `interactions.ts`                               | Takeover, typing, IME, selects, files, popups, scrolling and the input lock (#3121).                                                                   |
+| Script                                                    | What it answers                                                                                                                                                                                        |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `measure.ts 0`, `1`, `2`, `pages`                         | Frame rate, age, bytes and CPU on loopback, two shaped links, and other page types ([#3121](https://github.com/schlessera/brain-kit/issues/3121)).                                                     |
+| `tasks.ts`, `members.ts`, `passthrough.ts`                | One executor behind two native computer-use tools, and what Pi does with a native call ([#3122](https://github.com/schlessera/brain-kit/issues/3122)).                                                 |
+| `channels.ts`, `actions.ts`, `boundary.ts`                | Network, approval, profile and typed-secret boundaries ([#3123](https://github.com/schlessera/brain-kit/issues/3123)).                                                                                 |
+| `policy-check.ts` `actions`, `sockets`, `turns`, `causes` | The rulings on writes, WebSockets, labels and networking between turns (#3123). `causes` shows that timing cannot tell the page's writes from the click's. `sockets` also takes `blocked` or `header`. |
+| `relay-check.ts`                                          | A page relay that dials out, on desktop Chromium only ([#3124](https://github.com/schlessera/brain-kit/issues/3124)).                                                                                  |
+| `interactions.ts`                                         | Takeover, typing, IME, selects, files, popups, scrolling and the input lock (#3121).                                                                                                                   |
 
 ## Measuring on a phone
 

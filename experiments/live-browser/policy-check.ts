@@ -1,11 +1,19 @@
 /**
  * Checks the 2026-12-30 rulings against Chromium and the product's proxy
- * (#3123): `actions`, `sockets` or `turns`.
+ * (#3123): `actions`, `sockets`, `turns` or `causes`. All but `causes` credit
+ * writes by timing, which was measured and rejected.
  */
 import { startEgressProxy } from "@schlessera/brain-host-runtime/internal";
 import type { CDPSession, Page } from "puppeteer-core";
 import { launchBrowser } from "./browser.js";
-import { labelAt, labelForEnter, labelNeedsApproval, NetworkGate, WriteGate } from "./policy.js";
+import {
+  byTiming,
+  labelAt,
+  labelForEnter,
+  labelNeedsApproval,
+  NetworkGate,
+  WriteGate,
+} from "./policy.js";
 
 const effects: string[] = [];
 const arrived: string[] = [];
@@ -31,6 +39,9 @@ const ACTIONS: Record<string, string> = {
   "another language": `<button id=go onclick="effect()">Kaufen</button>`,
   "misleading label": `<button id=go onclick="effect()">Next</button>`,
 };
+const CAUSES = {
+  "the page's timer, near a click": `<script>setInterval(()=>fetch('/effect?by=page',{method:'POST'}),100)</script><button id=go onclick="fetch('/effect?by=click',{method:'POST'})">Continue</button>`,
+};
 const SOCKETS: Record<string, string> = {
   "opened by the page": `<script>globalThis.w=new WebSocket('ws://'+location.host+'/socket');w.onopen=()=>w.send('hello')</script><button id=go>Continue</button>`,
   "opened in a worker": `<script>new Worker('/socket-worker.js')</script><button id=go>Continue</button>`,
@@ -49,7 +60,7 @@ const server = Bun.serve({
     if (pathname === "/socket")
       return self.upgrade(request) ? undefined : new Response("", { status: 400 });
     if (pathname === "/effect") {
-      effects.push(request.method);
+      effects.push(searchParams.get("by") ?? request.method);
       return new Response("done");
     }
     if (pathname === "/worker.js") return js(post);
@@ -74,7 +85,7 @@ const server = Bun.serve({
           },
         }),
       );
-    const body = { ...ACTIONS, ...SOCKETS }[searchParams.get("case") ?? ""] ?? "";
+    const body = { ...ACTIONS, ...SOCKETS, ...CAUSES }[searchParams.get("case") ?? ""] ?? "";
     return new Response(
       `<!doctype html><link rel=icon href=data:,><script>globalThis.done=0;globalThis.effect=()=>{done++}</script><style>#go{position:absolute;left:20px;top:20px}</style>${body.replace("FRAME", `http://troy.example:${self.port}/?case=form+post`)}`,
       { headers: { "content-type": "text/html" } },
@@ -112,8 +123,13 @@ const print = (value: object) => console.log(JSON.stringify(value));
 let writes!: WriteGate;
 let sockets = 0;
 let attempts = 0;
+const gestures: Record<string, boolean[]> = {};
 const watch = async (session: CDPSession) => {
   session.on("Network.webSocketCreated", () => void sockets++);
+  session.on("Network.requestWillBeSent", ({ request, hasUserGesture }) => {
+    const by = new URL(request.url).searchParams.get("by");
+    if (by) (gestures[by] ??= []).push(hasUserGesture ?? false);
+  });
   session.on("Audits.issueAdded", ({ issue }) => {
     const csp = issue.details.contentSecurityPolicyIssueDetails;
     if (csp?.blockedURL?.startsWith("ws")) attempts++;
@@ -216,7 +232,7 @@ if (group === "actions") {
         asked++;
         await Bun.sleep(20);
         return allow;
-      }, 500);
+      }, byTiming(500));
       writes.enter("agent");
       const { page, cdp, x, y } = await open(name);
       const enter = name.startsWith("enter");
@@ -248,7 +264,7 @@ if (group === "actions") {
     effects.length = 0;
     sockets = 0;
     attempts = 0;
-    writes = new WriteGate(async () => false, 500);
+    writes = new WriteGate(async () => false, byTiming(500));
     writes.enter("agent");
     const { page, x, y } = await open(name);
     const seenBefore = sockets;
@@ -265,8 +281,42 @@ if (group === "actions") {
     await page.browserContext().close();
   }
   await turn.stop();
+} else if (group === "causes") {
+  const turn = await proxy("turn");
+  gate.use(turn.socketPath);
+  for (const phase of ["agent", "human"] as const)
+    for (const attribution of ["timing", "none"]) {
+      let asked = 0;
+      writes = new WriteGate(
+        async () => {
+          asked++;
+          return true;
+        },
+        attribution === "timing" ? byTiming(500) : undefined,
+      );
+      writes.enter(phase);
+      const { page, x, y } = await open(Object.keys(CAUSES)[0]!);
+      effects.length = 0;
+      for (const by of Object.keys(gestures)) delete gestures[by];
+      await writes.act(async () => page.mouse.click(x, y));
+      await Bun.sleep(350);
+      const count = (by: string) => effects.filter((effect) => effect === by).length;
+      const flagged = (by: string) =>
+        `${gestures[by]?.filter(Boolean).length ?? 0} of ${gestures[by]?.length ?? 0}`;
+      print({
+        phase,
+        attribution,
+        asked,
+        deliveredFromClick: count("click"),
+        deliveredFromPageTimer: count("page"),
+        userGestureFlagOnClick: flagged("click"),
+        userGestureFlagOnPageTimer: flagged("page"),
+      });
+      await page.browserContext().close();
+    }
+  await turn.stop();
 } else {
-  writes = new WriteGate(async () => true, 500);
+  writes = new WriteGate(async () => true, byTiming(500));
   const deny = ["troy.example"];
   // Judged by arrival: the proxy answers a refused plain request with a page.
   const get = async (page: Page, url: string) => {

@@ -14,56 +14,75 @@ export interface Write {
   id: string;
 }
 
-/** Decides each held write: ask, refuse without a question, or pass. */
+/** What caused a write. Only `actor` may proceed; a guess is `unknown`. */
+export type Cause = "actor" | "background" | "unknown";
+export type Attribute = (write: Write, sinceActionMs: number) => Cause;
+
+/**
+ * A candidate that was measured and rejected: near an action means caused by
+ * it. A page's own timer near a click passes as the click's effect.
+ */
+export const byTiming =
+  (windowMs: number): Attribute =>
+  (_write, sinceActionMs) =>
+    sinceActionMs <= windowMs ? "actor" : "background";
+
+/**
+ * Asks for the agent's writes, passes a person's, and refuses the page's own.
+ * Without proof of the cause it refuses, whoever has control.
+ */
 export class WriteGate {
   #phase: Phase = "none";
   #generation = 0;
   #acting = 0;
-  #until = -Infinity;
-  #decided = new Map<string, Promise<boolean>>();
+  #ended = -Infinity;
+  #decided = new Map<string, { generation: number; answer: Promise<boolean> }>();
   readonly refused: Write[] = [];
 
   constructor(
     private readonly ask: (write: Write) => Promise<boolean>,
-    /** How long after an agent action a write still counts as its effect. */
-    private readonly windowMs: number,
+    private readonly attribute: Attribute = () => "unknown",
     private readonly now: () => number = () => performance.now(),
   ) {}
 
   enter(phase: Phase): void {
     this.#phase = phase;
     this.#generation++;
-    this.#until = -Infinity;
-    this.#decided.clear();
+    this.#acting = 0;
+    this.#ended = -Infinity;
   }
 
+  /** Runs one action. One that ends after a transition leaves no trace. */
   async act<T>(action: () => Promise<T>): Promise<T> {
+    const generation = this.#generation;
     this.#acting++;
     try {
       return await action();
     } finally {
-      this.#acting--;
-      this.#until = this.now() + this.windowMs;
+      if (generation === this.#generation) {
+        this.#acting--;
+        this.#ended = this.now();
+      }
     }
   }
 
-  decide(write: Write): Promise<boolean> {
-    const known = this.#decided.get(write.id);
-    if (known) return known;
-    const decision = this.#decide(write);
-    this.#decided.set(write.id, decision);
-    return decision;
+  async decide(write: Write): Promise<boolean> {
+    const generation = this.#generation;
+    let known = this.#decided.get(write.id);
+    if (!known) {
+      known = { generation, answer: this.#decide(write) };
+      this.#decided.set(write.id, known);
+    }
+    // An answer from before a takeover or turn end is no longer a grant.
+    return (
+      known.generation === generation && (await known.answer) && generation === this.#generation
+    );
   }
 
   async #decide(write: Write): Promise<boolean> {
-    // A person acts for themselves; the network rules still apply to them.
-    if (this.#phase === "human") return true;
-    if (this.#phase === "agent" && (this.#acting > 0 || this.now() <= this.#until)) {
-      const generation = this.#generation;
-      const allowed = await this.ask(write).catch(() => false);
-      // An answer from before a takeover or turn end is no longer a grant.
-      return allowed && generation === this.#generation;
-    }
+    const since = this.#acting > 0 ? 0 : this.now() - this.#ended;
+    if (this.#phase !== "none" && this.attribute(write, since) === "actor")
+      return this.#phase === "human" || this.ask(write).catch(() => false);
     this.refused.push(write);
     return false;
   }

@@ -8,7 +8,8 @@ maintainer
 which actions need approval, and networking between turns. This record keeps all
 of them in one place, with the enforcement that
 [offline measurements](../investigations/live-browser-authority-investigation.md)
-showed they need. Nothing is implemented yet.
+showed they need. Nothing is implemented yet, and the prototype does not show
+that every rule below can be met.
 
 ## Chosen policies
 
@@ -33,7 +34,8 @@ showed they need. Nothing is implemented yet.
     write is detected.
 - **Between turns.** Pages have no network, except while a person has control.
   Takeover gets its own proxy with the same destination and governance rules.
-  When it ends, the network closes again until a permitted turn.
+  When it ends, the network closes again until a permitted turn. Network access
+  during takeover is not approval for writes that the page makes by itself.
 
 The ruling notes that some sites may break and that a GET request can still have
 side effects. It does not permit live browsing or a paid experiment.
@@ -52,10 +54,12 @@ are not further maintainer rulings.
    renamed switch must not open the network.
 3. **Let the navigation command open only `http` and `https`.** Web pages could
    not open `file:` or `chrome:` addresses, but the command could.
-4. **Hold writes in every target, including workers.** A write counts as the
-   agent's from the start of its action until shortly after it. Any later write
-   is refused, even if the action caused it. One request that pauses twice gets
-   one question. A takeover or the end of the turn cancels a pending approval.
+4. **Hold writes in every target, and refuse one whose cause is not proven.**
+   The rulings require approval for a write the agent causes. They do not require
+   it for a person's own write during takeover. A write the page makes by itself
+   is a third kind. It is refused under either controller, without a question. No tested signal tells them apart: not timing, and not Chromium's
+   user gesture flag. Until one is proven, refuse every write, including a login
+   sent as a form. Asking about an unproven write would break the ruling.
 5. **Stop WebSockets before they connect.** Noticing one is too late: a click
    can open it and send at once. Add a `connect-src` policy without `ws:` and
    `wss:` to every response the browser loads, and refuse agent operation when a
@@ -66,8 +70,10 @@ are not further maintainer rulings.
 7. **Give Chromium one fixed proxy address and switch what is behind it.** It
    leads to the turn's proxy, the takeover's proxy or nothing. Each switch cuts
    every open connection. Close it when the person in control disconnects.
-8. **Let a person's own writes through during takeover.** Approval covers what
-   the agent does, and a login is itself a write. The network rules still apply.
+8. **Tie every action, held write and approval to one turn or takeover.** One
+   that finishes after a change gives nothing to the next. A request that pauses
+   again after a change is refused. A write already released cannot be recalled,
+   so its outcome is reported as unknown and it is not repeated.
 9. **Check for typed secrets before the agent's first look, and withhold the
    view when the check finds one or cannot run.** This is a second line of
    defence. It cannot recognise a secret that the page has transformed, so no
@@ -85,6 +91,8 @@ are not further maintainer rulings.
   chat. A separate browser is recommended; the maintainer has not ruled on it.
 - **Trusting the model to declare a consequential action.** Page text can steer
   the model. Its declaration may add an approval but can never remove one.
+- **Treating a write near an action as its effect.** A page's timer near a click
+  then produced questions in the agent's turn, and silent writes in a takeover.
 - **Asking before every click and key.** Declined. It is complete for direct
   actions, but too slow to use.
 - **Asking for every write, including background traffic.** Declined. Page
