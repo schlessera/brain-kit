@@ -32,6 +32,7 @@ interface Manifest {
 // a deliberate decision with a review trail, not a fix-the-test reflex — see
 // the failure messages below.
 import { ALLOWED_EDGES } from "./allowed-edges";
+import { moduleSpecifiers } from "./helpers/module-specifiers";
 
 function publishablePackages(): { dir: string; manifest: Manifest }[] {
   return readdirSync(PACKAGES_DIR, { withFileTypes: true })
@@ -47,6 +48,12 @@ function publishablePackages(): { dir: string; manifest: Manifest }[] {
 
 const packages = publishablePackages();
 const internalNames = new Set(packages.map((p) => p.manifest.name));
+
+/** `@scope/name/sub` → `@scope/name`; `name/sub` → `name`. */
+function packageNameOf(specifier: string): string {
+  const segments = specifier.split("/");
+  return segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+}
 
 const DECIDE =
   "This edge is not in the ALLOWED_EDGES table in tests/allowed-edges.ts. " +
@@ -214,22 +221,7 @@ describe("external specifiers are declared dependencies", () => {
   // Static string specifiers only — template-literal dynamic imports carry no
   // resolvable name, and the lazy-backend specifiers live in a plain object
   // literal (declared as optional peers, asserted by the edge table above).
-  const SPECIFIER =
-    /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm;
-
-  // The import-syntax regex also fires on lookalikes inside ordinary strings
-  // ('..., "from", "they", ...' in a stopword list). A real specifier is a
-  // path or a package name; anything with whitespace, interpolation or quotes
-  // in it is prose.
-  const PLAUSIBLE_SPECIFIER = /^[@a-zA-Z_./][\w@./:-]*$/;
-
   const BUILTINS = new Set(builtinModules);
-
-  /** `@scope/name/sub` → `@scope/name`; `name/sub` → `name`. */
-  function packageNameOf(specifier: string): string {
-    const segments = specifier.split("/");
-    return segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-  }
 
   function isRuntimeProvided(specifier: string): boolean {
     return (
@@ -240,26 +232,53 @@ describe("external specifiers are declared dependencies", () => {
     );
   }
 
+  /** The packages `text` imports that neither the runtime nor `declared` provides. */
+  function undeclaredIn(file: string, text: string, declared: ReadonlySet<string>): string[] {
+    return moduleSpecifiers(file, text)
+      .filter((specifier) => !specifier.startsWith(".") && !isRuntimeProvided(specifier))
+      .map(packageNameOf)
+      .filter((name) => !declared.has(name));
+  }
+
+  test("only imports count: a specifier in a comment or in prose does not", () => {
+    const fixture = [
+      '// "Jan 5" from "Sep"',
+      '/* import raft from "ogygia"; */',
+      'const prose = \'he sailed home from "troy" and wrote import("scylla")\';',
+      'import x from "left-pad";',
+      'export type { Oar } from "oar-types";',
+      'type Sail = import("sail-types").Sail;',
+      'const lazy = () => import("lazy-mast");',
+      'const cjs = require("cjs-hull");',
+      'import "side-effect";',
+    ].join("\n");
+    expect(undeclaredIn("fixture.ts", fixture, new Set())).toEqual([
+      "left-pad",
+      "oar-types",
+      "sail-types",
+      "lazy-mast",
+      "cjs-hull",
+      "side-effect",
+    ]);
+    expect(undeclaredIn("fixture.ts", 'import x from "left-pad";', new Set(["left-pad"]))).toEqual(
+      [],
+    );
+  });
+
   for (const { dir, manifest } of packages) {
     const declared = new Set([
+      manifest.name,
       ...Object.keys(manifest.dependencies ?? {}),
       ...Object.keys(manifest.peerDependencies ?? {}),
       ...Object.keys(manifest.optionalDependencies ?? {}),
     ]);
 
     test(`${manifest.name}: every bare specifier in src/ is a declared dependency`, () => {
-      const undeclared = new Set<string>();
-      for (const file of sourceFiles(dir)) {
-        const text = readFileSync(file, "utf8");
-        for (const match of text.matchAll(SPECIFIER)) {
-          const specifier = match[1];
-          if (!PLAUSIBLE_SPECIFIER.test(specifier)) continue;
-          if (specifier.startsWith(".") || isRuntimeProvided(specifier)) continue;
-          const name = packageNameOf(specifier);
-          if (name === manifest.name || declared.has(name)) continue;
-          undeclared.add(name);
-        }
-      }
+      const undeclared = new Set(
+        sourceFiles(dir).flatMap((file) =>
+          undeclaredIn(file, readFileSync(file, "utf8"), declared),
+        ),
+      );
       expect(
         [...undeclared].sort(),
         `${manifest.name} imports these in src/ without declaring them in ` +
@@ -306,8 +325,7 @@ describe("type packages match their runtime major", () => {
 // (#4676). Real imports only, read from the syntax tree, so a specifier in a
 // comment or in generated source text is not a use.
 describe("scripts/ imports only declared packages", () => {
-  test("every static bare specifier under scripts/ is declared by the root or a workspace manifest", async () => {
-    const ts = (await import("typescript")).default;
+  test("every static bare specifier under scripts/ is declared by the root or a workspace manifest", () => {
     const run = Bun.spawnSync(["git", "ls-files", "-z", "--", "scripts"], { cwd: ROOT });
     expect(run.exitCode).toBe(0);
     const files = run.stdout
@@ -333,38 +351,9 @@ describe("scripts/ imports only declared packages", () => {
       ),
     ]);
     const builtins = new Set(builtinModules);
-    const nameOf = (specifier: string) =>
-      specifier
-        .split("/")
-        .slice(0, specifier.startsWith("@") ? 2 : 1)
-        .join("/");
     const undeclared: string[] = [];
     for (const file of files) {
-      const source = ts.createSourceFile(
-        file,
-        readFileSync(join(ROOT, file), "utf8"),
-        ts.ScriptTarget.ESNext,
-        true,
-      );
-      const specifiers: string[] = [];
-      const visit = (node: import("typescript").Node) => {
-        if (
-          (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-          node.moduleSpecifier &&
-          ts.isStringLiteral(node.moduleSpecifier)
-        )
-          specifiers.push(node.moduleSpecifier.text);
-        else if (
-          ts.isCallExpression(node) &&
-          node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-          node.arguments[0] &&
-          ts.isStringLiteralLike(node.arguments[0])
-        )
-          specifiers.push(node.arguments[0].text);
-        ts.forEachChild(node, visit);
-      };
-      visit(source);
-      for (const specifier of specifiers) {
+      for (const specifier of moduleSpecifiers(file, readFileSync(join(ROOT, file), "utf8"))) {
         if (
           specifier.startsWith(".") ||
           specifier.startsWith("/") ||
@@ -373,7 +362,7 @@ describe("scripts/ imports only declared packages", () => {
           specifier === "bun"
         )
           continue;
-        const name = nameOf(specifier);
+        const name = packageNameOf(specifier);
         if (!builtins.has(name) && !declared.has(name)) undeclared.push(`${file}: ${specifier}`);
       }
     }
