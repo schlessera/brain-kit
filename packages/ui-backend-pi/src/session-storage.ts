@@ -27,7 +27,7 @@ import {
   ownedNames,
   removeMetadataFile,
   removeOwnedArtifact,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 
 /** Server-owned state is never mounted writable into a worker. */
 export function piSessionDirectory(brainPath: string, configured?: string): string {

@@ -1,5 +1,24 @@
 # The public export boundary
 
+> **2026-12-30:** an `/internal` entry goes when nothing outside its package
+> imports it; three did ([the ruling](unused-internal-entries.md)).
+
+> **2026-12-30:** lint refuses private entries in extension source, except
+> `brain-common`'s exported ones ([the ruling](extension-import-gate.md)).
+
+> **2026-12-30:** the names one extension shares with a home package or the
+> host are public too ([the ruling](extension-public-imports.md)).
+
+> **2026-12-29:** three families the host and one backend shared have public
+> homes ([the ruling](host-and-one-backend-helpers.md)).
+
+> **2026-12-29:** the worker helpers both backends share are public on the host
+> runtime, and the boundary test covers its `/internal` entries too
+> ([the ruling](host-runtime-toolkit.md)).
+
+> **2026-12-29:** pi owns its web-search configuration helpers
+> ([the ruling](pi-web-search-ownership.md)); they left the SDK's `/internal`.
+
 **Decided 2026-09-28 by the maintainer**
 ([#343 question 1](https://github.com/schlessera/brain-kit/issues/343)),
 implemented in #534. Binds every export of every `@schlessera/brain-*` entry

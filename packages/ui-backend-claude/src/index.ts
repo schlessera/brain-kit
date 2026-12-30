@@ -13,6 +13,9 @@ export type { InferenceProfile, InferenceProfileInput } from "./profiles.js";
 export { createModelSource } from "./model-discovery.js";
 export type { ModelSource, ModelSourceOptions, ModelSourceState } from "./model-discovery.js";
 
+// How this backend names a painted mask; the host checks applications against it (#2772).
+export { claudeMaskFilename, claudeReportedMaskPath } from "./mask-names.js";
+
 // Environment contract (chokepoint: src/config/env.ts). envSnapshot stays
 // internal — the whole-environment passthrough is not for consumers.
 export { ENV_VARS, DYNAMIC_ENV_READS, resolveEnv, readEnvVar } from "./config/env.js";

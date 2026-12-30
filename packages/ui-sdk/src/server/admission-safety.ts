@@ -296,7 +296,11 @@ export function retainSettledAdmission(
   revisions.set(before.evidenceRevision, after.evidenceRevision);
 }
 
-/** Strict outward fence after the last host wait; own input is excluded only by the host view. */
+/**
+ * Strict outward fence after the last host wait; own input is excluded only by the host view.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function outwardAdmissionRefusal(
   safety: AdmissionSafety | undefined,
   before?: AdmissionSafetySnapshot,

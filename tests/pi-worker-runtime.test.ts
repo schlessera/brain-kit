@@ -17,7 +17,7 @@ type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 const prefetchedProbes = new Map<string, Promise<Settled<any>>>();
 
 const STANDALONE_GROUPS: readonly (readonly string[])[] = [
-  ["default-home-state", "host-web", "inactive-extension", "attacks"],
+  ["default-home-state", "host-web", "operator-env", "inactive-extension", "attacks"],
   [
     "read-base-page",
     "resume",
@@ -299,6 +299,27 @@ describe("ordinary pi isolated worker", () => {
       "models.json",
       "settings.json",
     ]);
+    expect(r.running).toEqual([]);
+    policyUnchanged(r);
+  });
+  test("a brain command in the worker gets the names an operator admitted, and nothing else the server holds", async () => {
+    const r = await probe("operator-env");
+    expect(r.failure).toBeUndefined();
+    const shell = r.frames.findLast((f: any) => f.type === "tool_result").output as string;
+    const saw = (reader: string) =>
+      JSON.parse(shell.match(new RegExp(`^${reader}=(.*)$`, "m"))?.[1] || "null");
+    for (const [reader, label] of [
+      ["search", "PI_BRAIN_COMMAND_KEEPS_ADMITTED_NAME"],
+      ["mcp", "PI_BRAIN_SERVER_KEEPS_ADMITTED_NAME"],
+    ] as const)
+      expect(saw(reader), label).toEqual({
+        BRAIN_UI_SUBPROCESS_ENV_EXTRA: null,
+        ODYSSEY_EMBED_KEY: "odysseus-admitted",
+        ODYSSEY_UNLISTED_KEY: null,
+        APIFY_TOKEN: null,
+        COOKIE_SECRET: null,
+      });
+    expect(shell, "PI_WORKER_HOLDS_NO_OTHER_SERVER_NAME").toContain("\nworker=ODYSSEY_EMBED_KEY");
     expect(r.running).toEqual([]);
     policyUnchanged(r);
   });

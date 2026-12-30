@@ -11,9 +11,8 @@ import type {
   ToolSemantics,
 } from "@schlessera/brain-ui-sdk/client";
 import { SearchResultsOutput } from "../tool-cards/search-results.js";
-import type { ToolCall } from "../../../stores/chat-store.js";
+import { Eye, FileEdit, FilePlus, FileSearch, Terminal } from "../../icons.js";
 import {
-  getToolIcon,
   getOutputMeta,
   toRepoRelative,
   EditDiffView,
@@ -24,16 +23,13 @@ import {
   FileRowsView,
 } from "../tool-views.js";
 
-const asToolCall = (tool: ToolCallView) => tool as unknown as ToolCall;
-
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** pi names its path input `path`; the shared views read `file_path`. */
-function withFilePath(tool: ToolCallView): ToolCall {
-  const t = asToolCall(tool);
-  return str(t.input?.file_path)
-    ? t
-    : ({ ...t, input: { ...t.input, file_path: t.input?.path } } as ToolCall);
+function withFilePath(tool: ToolCallView): ToolCallView {
+  return str(tool.input?.file_path)
+    ? tool
+    : { ...tool, input: { ...tool.input, file_path: tool.input?.path } };
 }
 
 function pathSummary(tool: ToolCallView): string | null {
@@ -53,26 +49,26 @@ function DefaultOutput({ tool }: { tool: ToolCallView }) {
 const PI_RENDERERS: ToolRenderer[] = [
   {
     match: "bash",
-    icon: getToolIcon("Bash"),
+    icon: Terminal,
     summary: (tool) => str(tool.input?.command) || null,
-    meta: (tool) => getOutputMeta(asToolCall(tool)),
+    meta: (tool) => getOutputMeta(tool),
     semantics: { command: (tool) => str(tool.input?.command) || null },
-    Input: ({ tool }) => <BashCommandView tool={asToolCall(tool)} />,
+    Input: ({ tool }) => <BashCommandView tool={tool} />,
     Output: DefaultOutput,
   },
   {
     match: "read_file",
-    icon: getToolIcon("Read"),
+    icon: Eye,
     summary: pathSummary,
-    meta: (tool) => getOutputMeta(asToolCall(tool)),
-    Input: ({ tool }) => <KeyValueView tool={asToolCall(tool)} />,
+    meta: (tool) => getOutputMeta(tool),
+    Input: ({ tool }) => <KeyValueView tool={tool} />,
     Output: DefaultOutput,
   },
   {
     match: "write_file",
-    icon: getToolIcon("Write"),
+    icon: FilePlus,
     summary: pathSummary,
-    meta: (tool) => getOutputMeta(asToolCall(tool)),
+    meta: (tool) => getOutputMeta(tool),
     touchedFile: (tool) => str(tool.input?.path) || null,
     semantics: writeSemantics,
     Input: ({ tool }) => <WriteFileView tool={withFilePath(tool)} />,
@@ -80,9 +76,9 @@ const PI_RENDERERS: ToolRenderer[] = [
   },
   {
     match: "edit_file",
-    icon: getToolIcon("Edit"),
+    icon: FileEdit,
     summary: pathSummary,
-    meta: (tool) => getOutputMeta(asToolCall(tool)),
+    meta: (tool) => getOutputMeta(tool),
     touchedFile: (tool) => str(tool.input?.path) || null,
     semantics: writeSemantics,
     Input: ({ tool }) => <EditDiffView tool={withFilePath(tool)} />,
@@ -90,7 +86,7 @@ const PI_RENDERERS: ToolRenderer[] = [
   },
   {
     match: "grep",
-    icon: getToolIcon("Grep"),
+    icon: FileSearch,
     summary: (tool) => {
       const pattern = str(tool.input?.pattern);
       if (!pattern) return null;
@@ -98,14 +94,13 @@ const PI_RENDERERS: ToolRenderer[] = [
       return path ? `${pattern} in ${toRepoRelative(path) ?? path}` : pattern;
     },
     meta: (tool) => {
-      const t = asToolCall(tool);
-      if (t.output && !t.isError && t.output.trim() !== "No matches.") {
-        const rows = t.output.split("\n").filter(Boolean).length;
+      if (tool.output && !tool.isError && tool.output.trim() !== "No matches.") {
+        const rows = tool.output.split("\n").filter(Boolean).length;
         return `${rows} match${rows === 1 ? "" : "es"}`;
       }
-      return getOutputMeta(t);
+      return getOutputMeta(tool);
     },
-    Input: ({ tool }) => <KeyValueView tool={asToolCall(tool)} />,
+    Input: ({ tool }) => <KeyValueView tool={tool} />,
     Output: ({ tool }) =>
       tool.output && !tool.isError ? (
         <FileRowsView output={tool.output} />
@@ -115,26 +110,26 @@ const PI_RENDERERS: ToolRenderer[] = [
   },
   {
     match: "brain_search",
-    icon: getToolIcon("Grep"),
+    icon: FileSearch,
     summary: (tool) => str(tool.input?.query) || null,
-    meta: (tool) => getOutputMeta(asToolCall(tool)),
-    Input: ({ tool }) => <KeyValueView tool={asToolCall(tool)} />,
+    meta: (tool) => getOutputMeta(tool),
+    Input: ({ tool }) => <KeyValueView tool={tool} />,
     Output: SearchResultsOutput,
   },
   {
     match: "brain_context",
-    icon: getToolIcon("Read"),
+    icon: Eye,
     summary: (tool) => str(tool.input?.query) || null,
-    meta: (tool) => getOutputMeta(asToolCall(tool)),
-    Input: ({ tool }) => <KeyValueView tool={asToolCall(tool)} />,
+    meta: (tool) => getOutputMeta(tool),
+    Input: ({ tool }) => <KeyValueView tool={tool} />,
     Output: DefaultOutput,
   },
   {
     match: "brain_add",
-    icon: getToolIcon("Write"),
+    icon: FilePlus,
     summary: (tool) => str(tool.input?.title) || str(tool.input?.type) || null,
-    meta: (tool) => getOutputMeta(asToolCall(tool)),
-    Input: ({ tool }) => <KeyValueView tool={asToolCall(tool)} />,
+    meta: (tool) => getOutputMeta(tool),
+    Input: ({ tool }) => <KeyValueView tool={tool} />,
     Output: DefaultOutput,
   },
 ];

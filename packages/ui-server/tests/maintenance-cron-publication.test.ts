@@ -2,7 +2,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
 import * as sdk from "@schlessera/brain-host-runtime/internal";
-import * as sdkInternal from "@schlessera/brain-ui-sdk/internal";
+import * as sdkServer from "@schlessera/brain-ui-sdk/server";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -42,7 +42,7 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
       spyOn(sdk, "prepareNativeWorkerOutput").mockResolvedValue(fixture.output),
       spyOn(preparation, "prepareMaintenanceGit").mockResolvedValue(undefined),
       spyOn(sdk, "prepareMaintenanceWorker").mockResolvedValue(undefined),
-      spyOn(sdkInternal, "acquireHostCredentialExclusion").mockResolvedValue({ release() {} }),
+      spyOn(sdkServer, "acquireHostCredentialExclusion").mockResolvedValue({ release() {} }),
       spyOn(sdk, "launchMaintenanceWorkerAsync").mockImplementation(async (input) => {
         calls.push([...input.command]);
         git(fixture.output.output.source, "maintenance", "run", "--task=loose-objects");

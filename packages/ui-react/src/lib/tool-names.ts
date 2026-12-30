@@ -1,84 +1,104 @@
 /**
- * Names of brain-ui's own in-process tools, as they appear in the tool-call
- * stream. The names themselves come from the SDK's tool contracts — this
- * module only derives the per-backend spellings the client has to match, so
- * the timeline, history reconstruction and per-tool rendering all agree.
+ * Which of brain-ui's own bridge tools a streamed tool call is. The names come
+ * from the SDK's tool contracts and the prefix from the backend that ran the
+ * call (`BackendInfo.bridgeToolPrefix`), so the timeline, history
+ * reconstruction and per-tool rendering all agree.
  */
 
 import {
-  ASK_USER_LIST_TOOL_NAME as RAW_ASK_USER_LIST_TOOL_NAME,
-  ASK_USER_TOOL_NAME as RAW_ASK_USER_TOOL_NAME,
-  GET_CURRENT_LOCATION_TOOL_NAME as RAW_GET_CURRENT_LOCATION_TOOL_NAME,
-  SHOW_BLOCK_TOOL_NAME as RAW_SHOW_BLOCK_TOOL_NAME,
-  visibleToolName,
+  ASK_USER_FORM_TOOL_NAME,
+  ASK_USER_LIST_TOOL_NAME,
+  ASK_USER_RANK_TOOL_NAME,
+  ASK_USER_TOOL_NAME,
+  BRIDGE_MCP_PREFIX,
+  bridgeToolNameFor,
+  SHOW_BLOCK_TOOL_NAME,
 } from "@schlessera/brain-ui-sdk/client";
 
-const ASK_USER_TOOL_NAME = visibleToolName(RAW_ASK_USER_TOOL_NAME, "claude");
-export const GET_LOCATION_TOOL_NAME = visibleToolName(RAW_GET_CURRENT_LOCATION_TOOL_NAME, "claude");
+/** Pre-rename MCP server prefix, still present in resumed transcripts. */
+export const LEGACY_MCP_PREFIX = "mcp__brain_ui__";
 
-const LEGACY_MCP_PREFIX = "mcp__brain_ui__";
-const MCP_PREFIX = "mcp__brain-ui__";
-
-/**
- * Pre-rename transcripts used the `mcp__brain_ui__` server prefix; the server is
- * now `mcp__brain-ui__`. Normalize the legacy prefix so old tool calls resolve
- * to the same identifiers (special-card renderers, icons) as new ones instead of
- * falling back to a raw JSON blob.
- */
-export function normalizeToolName(name: string): string {
-  return name.startsWith(LEGACY_MCP_PREFIX)
-    ? MCP_PREFIX + name.slice(LEGACY_MCP_PREFIX.length)
-    : name;
+/** What names a tool: the streamed name, and the bridge tool its backend's prefix makes it. */
+export interface NamedTool {
+  name: string;
+  /** See `ToolCallView.bridgeTool`. */
+  bridgeTool?: string | null;
 }
 
-// The pi backend registers its ask-user tool under the bare name.
-const PI_ASK_USER_TOOL_NAME = visibleToolName(RAW_ASK_USER_TOOL_NAME, "pi");
+/**
+ * The bridge tool a name spells by itself: the bare name, or the current or
+ * legacy `brain-ui` MCP one. Exact, never a suffix. It is what recognizes a
+ * historical transcript and a host that sends no prefix.
+ */
+function spelledBridgeTool(name: string): string | null {
+  return (
+    bridgeToolNameFor(name, "") ??
+    bridgeToolNameFor(name, BRIDGE_MCP_PREFIX) ??
+    bridgeToolNameFor(name, LEGACY_MCP_PREFIX)
+  );
+}
 
-export const isAskUserTool = (name: string | undefined): boolean =>
-  !!name && (normalizeToolName(name) === ASK_USER_TOOL_NAME || name === PI_ASK_USER_TOOL_NAME);
-
-const ASK_USER_LIST_TOOL_NAME = visibleToolName(RAW_ASK_USER_LIST_TOOL_NAME, "claude");
-const PI_ASK_USER_LIST_TOOL_NAME = visibleToolName(RAW_ASK_USER_LIST_TOOL_NAME, "pi");
-
-/** An `ask_user_list` call (#583), under either backend's spelling. */
-export const isAskUserListTool = (name: string | undefined): boolean =>
-  !!name &&
-  (normalizeToolName(name) === ASK_USER_LIST_TOOL_NAME || name === PI_ASK_USER_LIST_TOOL_NAME);
+/** The canonical bridge tool a call is, or null. */
+export const bridgeToolOf = (tool: NamedTool): string | null =>
+  tool.bridgeTool === undefined ? spelledBridgeTool(tool.name) : tool.bridgeTool;
 
 /**
- * A call that opens an ask exchange — `ask_user` or `ask_user_list`. Both
+ * The `bridgeTool` a call of `name` carries on a backend declaring `prefix`:
+ * undefined where the spelling already gives the same answer, or where no
+ * prefix is known. The legacy spelling belongs to the backend that declares
+ * the prefix which replaced it.
+ */
+export function declaredBridgeTool(
+  name: string,
+  prefix: string | null | undefined,
+): string | null | undefined {
+  if (prefix === undefined) return undefined;
+  if (prefix === BRIDGE_MCP_PREFIX && name.startsWith(LEGACY_MCP_PREFIX)) return undefined;
+  const declared = bridgeToolNameFor(name, prefix);
+  return declared === spelledBridgeTool(name) ? undefined : declared;
+}
+
+export const isAskUserTool = (tool: NamedTool): boolean =>
+  bridgeToolOf(tool) === ASK_USER_TOOL_NAME;
+
+/** An `ask_user_list` call (#583). */
+export const isAskUserListTool = (tool: NamedTool): boolean =>
+  bridgeToolOf(tool) === ASK_USER_LIST_TOOL_NAME;
+
+/** A ranking exchange. */
+export const isAskUserRankTool = (tool: NamedTool): boolean =>
+  bridgeToolOf(tool) === ASK_USER_RANK_TOOL_NAME;
+
+export const isAskUserFormTool = (tool: NamedTool): boolean =>
+  bridgeToolOf(tool) === ASK_USER_FORM_TOOL_NAME;
+
+const ASK_EXCHANGE_TOOLS = new Set<string | null>([
+  ASK_USER_TOOL_NAME,
+  ASK_USER_LIST_TOOL_NAME,
+  ASK_USER_RANK_TOOL_NAME,
+  ASK_USER_FORM_TOOL_NAME,
+]);
+
+/**
+ * A call that opens an ask exchange: a question, list, ranking or form. All
  * consume `ChatMessage.askUserExchanges` in call order, so the transcript
  * must count them together or a list card would take a question's slot.
  */
-export const isAskExchangeTool = (name: string | undefined): boolean =>
-  isAskUserTool(name) ||
-  isAskUserListTool(name) ||
-  isAskUserRankTool(name) ||
-  isAskUserFormTool(name);
+export const isAskExchangeTool = (tool: NamedTool): boolean =>
+  ASK_EXCHANGE_TOOLS.has(bridgeToolOf(tool));
 
-const SHOW_BLOCK_TOOL_NAME = visibleToolName(RAW_SHOW_BLOCK_TOOL_NAME, "claude");
-const PI_SHOW_BLOCK_TOOL_NAME = visibleToolName(RAW_SHOW_BLOCK_TOOL_NAME, "pi");
-
-/** A `show_block` call, under either backend's spelling (D41). */
-export const isShowBlockTool = (name: string | undefined): boolean =>
-  !!name && (normalizeToolName(name) === SHOW_BLOCK_TOOL_NAME || name === PI_SHOW_BLOCK_TOOL_NAME);
-
-// `isLocationTool` used to live here and was never called: the location result
-// is rendered by the contract-bound renderer now, which matches every spelling
-// of the name rather than the MCP-prefixed one alone.
-
-/** A ranking exchange, under either backend spelling. */
-export const isAskUserRankTool = (name: string | undefined): boolean =>
-  name === "ask_user_rank" || name === "mcp__brain-ui__ask_user_rank";
-
-export const isAskUserFormTool = (name: string | undefined): boolean =>
-  name === "ask_user_form" || name === "mcp__brain-ui__ask_user_form";
+/** A `show_block` call (D41). */
+export const isShowBlockTool = (tool: NamedTool): boolean =>
+  bridgeToolOf(tool) === SHOW_BLOCK_TOOL_NAME;
 
 /**
  * Display name for a tool. In-process MCP tools stream as
- * `mcp__<server>__<tool>`; show just the bare tool name in the timeline.
+ * `mcp__<server>__<tool>`; show just the bare tool name in the timeline, as
+ * for a bridge tool under its backend's own prefix.
  */
-export function getToolLabel(name: string): string {
+export function getToolLabel(tool: string | NamedTool): string {
+  if (typeof tool !== "string" && tool.bridgeTool) return tool.bridgeTool;
+  const name = typeof tool === "string" ? tool : tool.name;
   if (name.startsWith("mcp__")) {
     const parts = name.split("__");
     return parts[parts.length - 1] || name;

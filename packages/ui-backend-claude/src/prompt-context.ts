@@ -1,5 +1,5 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
-import { WorkerHostError } from "@schlessera/brain-host-runtime/internal";
+import { WorkerHostError } from "@schlessera/brain-host-runtime";
 import { textOfParts, type DeploymentCapability } from "@schlessera/brain-ui-sdk/server";
 import type { HostContextMiss } from "@schlessera/brain-ui-sdk/protocol";
 import {

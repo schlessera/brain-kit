@@ -20,7 +20,7 @@ import {
   removePiSession,
 } from "./session-storage.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createSessionRetirement } from "@schlessera/brain-host-runtime/internal";
+import { createSessionRetirement } from "@schlessera/brain-host-runtime";
 import { projectConversationGuidance } from "@schlessera/brain-ui-sdk/server";
 import { PI_PIPE_MAX_BYTES } from "./worker-protocol.js";
 import type {
@@ -32,6 +32,8 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import {
   BackendRequestError,
+  BRAIN_APPLICATION_TOOLS,
+  brainApplicationPolicyFor,
   compileConfirmPatterns,
   createKeyedLock,
 } from "@schlessera/brain-ui-sdk/server";
@@ -43,7 +45,12 @@ import { listPiSessions, getPiHistory } from "./history.js";
 import { listPiProfiles } from "./profiles.js";
 import { createSessionPool } from "./session-pool.js";
 import { createSessionRuntime } from "./session-runtime.js";
-import { DEFAULT_PI_ALLOWED_TOOLS, toolLockFromKeyed, toolLockFromWriteLock } from "./tools.js";
+import {
+  DEFAULT_PI_ALLOWED_TOOLS,
+  PI_BRIDGE_TOOL_PREFIX,
+  toolLockFromKeyed,
+  toolLockFromWriteLock,
+} from "./tools.js";
 import { createPiTurnRunner, toImages } from "./turn-runner.js";
 import { piInferenceOrigin } from "./worker-session.js";
 
@@ -114,6 +121,7 @@ export function createPiBackend(options: CreatePiBackendOptions): AgentBackend {
 
   return {
     id: PI_BACKEND_ID,
+    bridgeToolPrefix: PI_BRIDGE_TOOL_PREFIX,
     conversationGuidance: projectConversationGuidance(
       options.systemPromptAppend ?? "",
       "configured systemPromptAppend",
@@ -130,26 +138,12 @@ export function createPiBackend(options: CreatePiBackendOptions): AgentBackend {
     // it never leaves a configured profile out and has none to report.
     brainApplicationPolicy(req) {
       const allowed = new Set(req.autonomous?.allowedTools ?? [...allowedTools]);
-      const names = {
-        add: "brain_add",
-        update: "brain_update",
-        archive: "brain_archive",
-        write: "write_file",
-        edit: "edit_file",
-        staged: "apply_staged_changes",
-      };
-      const autoAllowed = (Object.keys(names) as (keyof typeof names)[]).filter((op) =>
-        allowed.has(names[op]),
-      );
-      return {
-        autoAllowed,
-        enforceAllowedTools: req.enforceAllowedTools,
-        available:
-          req.noGrantSurface || req.autonomous
-            ? autoAllowed
-            : (Object.keys(names) as (keyof typeof names)[]),
+      return brainApplicationPolicyFor({
+        allowed,
+        namesFor: (operation) => [BRAIN_APPLICATION_TOOLS[operation]],
+        req,
         lock: { withLock: (key, fn, admission) => lock.withKey(key, fn, admission) },
-      };
+      });
     },
     inferenceOrigin: async (req) =>
       req.sessionId !== undefined && retirement.isRetired(req.sessionId)
