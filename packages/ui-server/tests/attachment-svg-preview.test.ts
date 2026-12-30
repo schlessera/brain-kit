@@ -60,10 +60,12 @@ test("an SVG is drawn on white within the frame's edge, and an icon is enlarged"
   expect([sail.width, sail.height], "SVG_ICON_ENLARGED").toEqual([512, 256]);
   expect(sail.at(10, 10)).toEqual([204, 0, 0]);
   expect(sail.at(400, 10), "SVG_ON_WHITE").toEqual([255, 255, 255]);
-  const chart = await drawn(
-    svg('<rect width="100%" height="100%" fill="#00c"/>', 'width="1000000000" height="500000000"'),
-  );
+  // Small enough to be drawn whole, so a lost bound fails here and not by exhausting the child.
+  const blue = '<rect width="100%" height="100%" fill="#00c"/>';
+  const chart = await drawn(svg(blue, 'width="2000" height="1000"'));
   expect([chart.width, chart.height], "SVG_EDGE_BOUND").toEqual([1568, 784]);
+  const vast = await drawn(svg(blue, 'width="1000000000" height="500000000"'));
+  expect([vast.width, vast.height], "SVG_VAST_SIZE").toEqual([1568, 784]);
 });
 
 test("text is drawn in the bundled font, and a script or handler does nothing", async () => {
