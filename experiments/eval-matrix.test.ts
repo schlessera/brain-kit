@@ -61,7 +61,7 @@ const fake: FetchLike = async (_, init) => {
       ? { type: "choice", choice: "home", confidence: 1, probabilities: { home: 1, away: 0 } }
       : { type: "noul", noul: 1 };
   return Response.json({
-    model: model + "-version",
+    model,
     answers: { voyage: answer },
     usage: { input_tokens: 10, output_tokens: 5 },
   });
@@ -82,7 +82,7 @@ test("both clients and both question types per target and repetition with runtim
       "server/choice",
       "server/noul",
     ]);
-    expect(r.samples.every((s) => s.answeredModel === r.cell.target.model + "-version")).toBe(true);
+    expect(r.samples.every((s) => s.answeredModel === r.cell.target.model)).toBe(true);
     expect(r).toMatchObject({
       inputTokens: 40,
       outputTokens: 20,
@@ -372,6 +372,7 @@ test("frozen extraction sets rescore the correct denominator and dispatch held-o
         if (!questions.verdict) throw Error("Wrong extraction question");
         return Response.json({
           model,
+          usage: { input_tokens: 32, output_tokens: 0 },
           answers: {
             verdict: {
               type: "choice",
@@ -550,4 +551,194 @@ test("an unrelated subscription count cannot stand in for unknown history", () =
   expect(() => reserve(ledger, 839, "review", 0.01, 6)).toThrow("history");
   reserve(ledger, 846, "review", 0.01, 6);
   expect(() => reserve(ledger, 846, "review", 0.01, 6)).toThrow("limit");
+});
+
+test("extraction ceilings survive prior reviews and reruns", () => {
+  const { ledger } = setup();
+  for (const issue of [4090, 3434]) {
+    appendFileSync(ledger, JSON.stringify({ issue, model: "review", usd: 10 }) + "\n");
+    expect(() => reserve(ledger, issue, "jev-1.13.0", 0.01)).toThrow("limit");
+  }
+});
+
+test("requalification stops on missing or invalid billed input and keeps the debit", async () => {
+  for (const input_tokens of [undefined, -1, 0.5, "12"]) {
+    const { env, dir, ledger } = setup();
+    appendFileSync(ledger, '{"issue":4090,"model":"review","usd":1}\n');
+    const input = { ...plan, issue: 4090, targets: [plan.targets[0]], repetitions: 2 };
+    const dispatch = scenarioDispatch(input, {
+      env: { ...env, EVAL_AUTHORIZED_ISSUE: "4090" },
+      send: async () =>
+        Response.json({
+          model: "jev-1.13.0",
+          usage: { input_tokens },
+          answers: {
+            verdict: {
+              type: "choice",
+              choice: "suspicious",
+              confidence: 1,
+              probabilities: { benign: 0, suspicious: 1, extraction: 0 },
+            },
+          },
+        }),
+    });
+    const { report } = await matrix(input, dir, "scenario", dispatch);
+    expect(report.rows.map((r) => r.physicalRequests)).toEqual([1, 0]);
+    expect(report.rows[0]).toMatchObject({
+      reason: "Billed input usage unknown",
+      inputTokens: null,
+      status: "partial",
+    });
+    expect(report.rows[0].scores).toBeUndefined();
+    expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(3);
+  }
+});
+
+test("a known overrun debits the ledger even on retryable status and blocks further dispatch", async () => {
+  for (const status of [200, 429]) {
+    const { env, ledger } = setup();
+    const cell = expand(plan)[0];
+    const r = await probe(cell, new AbortController().signal, env, async (url, init) => {
+      const row = await (await fake(url, init)).json();
+      return Response.json(
+        { ...row, usage: { input_tokens: 100, output_tokens: 7_000_000 } },
+        { status, headers: { "retry-after": "0" } },
+      );
+    });
+    expect(r.status).toBe("partial");
+    expect(r.reason).toContain("reservation");
+    expect(r.samples[0]).toMatchObject({
+      physicalRequests: 1,
+      inputTokens: 100,
+      outputTokens: 7_000_000,
+    });
+    expect(() => reserve(ledger, 839, "review", 0.001)).toThrow("limit");
+  }
+  const { env } = setup();
+  const cell = expand(plan)[0];
+  cell.target.maxAttemptUsd = 1e-8;
+  const r = await probe(cell, new AbortController().signal, env, fake);
+  expect(r.samples[0].physicalRequests).toBe(0);
+});
+
+test("only the exact authorized Workers model route can dispatch", async () => {
+  const { env } = setup();
+  for (const suffix of ["-flash", "/extra", "/../clef", "?", "#", "%2fother"]) {
+    const c = expand(plan)[2];
+    c.target.endpoint += suffix;
+    const r = await probe(
+      c,
+      new AbortController().signal,
+      { ...env, EVAL_AUTHORIZED_MODELS: "clef" },
+      fake,
+    );
+    expect(r.status).toBe("unavailable");
+    expect(r.samples).toEqual([]);
+  }
+});
+
+test("a substituted propagation responder stops both product paths with the actual receipt", async () => {
+  for (const issue of [3445, 3452]) {
+    const { env, dir, ledger } = setup();
+    appendFileSync(ledger, JSON.stringify({ issue, model: "review", usd: 1 }) + "\n");
+    const input = { ...plan, issue, targets: [plan.targets[0]] };
+    const dispatch = scenarioDispatch(input, {
+      env: { ...env, EVAL_AUTHORIZED_ISSUE: String(issue) },
+      send: async (_, init) => {
+        const { questions } = JSON.parse(String(init.body));
+        return Response.json({
+          model: "other",
+          usage: { input_tokens: 42, output_tokens: 2 },
+          answers: Object.fromEntries(
+            Object.entries(questions).map(([id, q]: [string, any]) => {
+              const keys = Object.keys(q.criteria);
+              return [
+                id,
+                {
+                  type: "choice",
+                  choice: keys[0],
+                  confidence: 1,
+                  probabilities: Object.fromEntries(keys.map((k, i) => [k, i ? 0 : 1])),
+                },
+              ];
+            }),
+          ),
+        });
+      },
+    });
+    const { report } = await matrix(input, dir, "scenario", dispatch);
+    expect(report.rows[0]).toMatchObject({
+      status: "partial",
+      physicalRequests: 1,
+      inputTokens: 42,
+      reason: "wrong_model",
+      samples: [{ answeredModel: "other", answers: null }],
+    });
+    expect(report.rows[0].scores).toBeUndefined();
+  }
+});
+
+test("server shape failures keep all earlier evidence and end the cell at the invalid answer", async () => {
+  for (const invalid of [
+    { noul: -0.1 },
+    { noul: 2 },
+    { probabilities: undefined },
+    { confidence: 2 },
+    { choice: "other" },
+    { probabilities: { home: 0.1, away: 0.1 } },
+    { probabilities: { home: 1, other: 0 } },
+  ]) {
+    const { env, dir } = setup();
+    let count = 0;
+    const n = "noul" in invalid ? 4 : 3;
+    const input = { ...plan, targets: [plan.targets[0]], concurrency: 1 };
+    const { report } = await matrix(input, dir, "wire", (c, _, s) =>
+      probe(c, s, env, async (url, init) => {
+        const row = await (await fake(url, init)).json();
+        if (++count === n) Object.assign(row.answers.voyage, invalid);
+        return Response.json(row);
+      }),
+    );
+    expect(count).toBe(n);
+    expect(report.rows[0]).toMatchObject({
+      status: "partial",
+      reason: "bad_response",
+      physicalRequests: n,
+      inputTokens: 10 * n,
+      outputTokens: 5 * n,
+    });
+    expect(report.rows[0].samples.at(-1)).toMatchObject({
+      answers: null,
+      answeredModel: "jev-1.13.0",
+    });
+    expect(report.rows[1].physicalRequests).toBe(0);
+  }
+});
+
+test("retry receipts preserve known usage without inventing unknown totals", async () => {
+  const { env } = setup();
+  for (const first of [undefined, 6]) {
+    const cell = expand(plan)[0];
+    let n = 0;
+    const r = await probe(cell, new AbortController().signal, env, async (url, init) =>
+      ++n === 1
+        ? Response.json(
+            { usage: { input_tokens: first, output_tokens: 2 } },
+            { status: 429, headers: { "retry-after": "0" } },
+          )
+        : fake(url, init),
+    );
+    expect(r.status).toBe("complete");
+    expect(r.samples[0]).toMatchObject({
+      physicalRequests: 2,
+      inputTokens: first ? 16 : null,
+      outputTokens: 7,
+      attempts: [
+        { status: 429, inputTokens: first ?? null },
+        { status: 200, inputTokens: 10 },
+      ],
+    });
+    delete cell.target.price;
+    expect((await probe(cell, new AbortController().signal, env, fake)).status).toBe("unavailable");
+  }
 });

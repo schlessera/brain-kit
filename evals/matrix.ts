@@ -166,9 +166,13 @@ export function reserve(
   subscriptionLimit?: number,
 ) {
   positive.parse(usd);
-  const lock = ledger + ".lock";
-  mkdirSync(lock);
-  try {
+  const entry = charge.parse({
+    issue,
+    model,
+    usd,
+    ...(subscriptionLimit === undefined ? {} : { subscriptionCalls: 1 }),
+  });
+  ledgerWrite(ledger, entry, () => {
     const history = readFileSync(ledger, "utf8");
     if (!history.trim() || !history.endsWith("\n")) throw Error("Unverified allowance");
     const entries = history
@@ -178,7 +182,8 @@ export function reserve(
     const total = entries.reduce((n, r) => n + r.usd, 0);
     const used = entries.filter((r) => r.issue === issue).reduce((n, r) => n + r.usd, 0);
     if (!entries.some((r) => r.issue === issue)) throw Error("Missing issue allowance history");
-    if (total + usd > 150 || used + usd > 15) throw Error("Cumulative usage limit");
+    const ceiling = issue === 4090 || issue === 3434 ? 10 : 15;
+    if (total + usd > 150 || used + usd > ceiling) throw Error("Cumulative usage limit");
     if (subscriptionLimit !== undefined) {
       positive.int().parse(subscriptionLimit);
       if (
@@ -187,43 +192,54 @@ export function reserve(
       )
         throw Error("Subscription history missing or usage limit reached");
     }
-    appendFileSync(
-      ledger,
-      canonical(
-        charge.parse({
-          issue,
-          model,
-          usd,
-          ...(subscriptionLimit === undefined ? {} : { subscriptionCalls: 1 }),
-        }),
-      ) + "\n",
-      { flush: true },
-    );
+  });
+  // A known excess is a debt, even if it takes the ledger beyond a ceiling.
+  // Never refund a reservation on incomplete usage.
+  return (knownUsd: number) => {
+    if (knownUsd <= usd) return;
+    ledgerWrite(ledger, charge.parse({ issue, model, usd: knownUsd - usd }));
+    throw Error("Charge exceeded reservation");
+  };
+}
+function ledgerWrite(ledger: string, entry: z.infer<typeof charge>, admit?: () => void) {
+  const lock = ledger + ".lock";
+  mkdirSync(lock);
+  try {
+    admit?.();
+    appendFileSync(ledger, canonical(entry) + "\n", { flush: true });
   } finally {
     rmSync(lock, { recursive: true });
   }
 }
 
 const nullableCount = z.number().int().nonnegative().nullable();
+const unit = z.number().min(0).max(1);
+export const answerMap = z.record(
+  label,
+  z.discriminatedUnion("type", [
+    z.strictObject({
+      type: z.literal("choice"),
+      choice: label,
+      confidence: unit,
+      probabilities: z.record(label, unit),
+    }),
+    z.strictObject({ type: z.literal("noul"), noul: unit }),
+  ]),
+);
 const sample = z.strictObject({
   client: z.enum(["core", "server"]),
   question: z.enum(["choice", "noul", "bundle"]),
   caseId: label,
   requestSha: z.string().regex(/^[a-f0-9]{64}$/),
-  answers: z
-    .record(
-      label,
-      z.discriminatedUnion("type", [
-        z.strictObject({
-          type: z.literal("choice"),
-          choice: label,
-          confidence: z.number(),
-          probabilities: z.record(label, z.number()),
-        }),
-        z.strictObject({ type: z.literal("noul"), noul: z.number() }),
-      ]),
-    )
-    .nullable(),
+  answers: answerMap.nullable(),
+  attempts: z.array(
+    z.strictObject({
+      inputTokens: nullableCount,
+      outputTokens: nullableCount,
+      answeredModel: label.nullable(),
+      status: nullableCount,
+    }),
+  ),
   outcome: label,
   answeredModel: label.nullable(),
   physicalRequests: z.number().int().nonnegative(),
@@ -404,7 +420,11 @@ export async function matrix(
     }
   }
   const width =
-    mode !== "replay" && cells.some((c) => c.target.provider === "claude") ? 1 : input.concurrency;
+    mode === "wire" ||
+    mode === "scenario" ||
+    (mode !== "replay" && cells.some((c) => c.target.provider === "claude"))
+      ? 1
+      : input.concurrency;
   await Promise.all(Array.from({ length: Math.min(cells.length, width) }, worker));
   const report = {
     schemaVersion: 1,

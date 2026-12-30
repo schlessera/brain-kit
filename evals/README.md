@@ -208,9 +208,19 @@ It is a newline-terminated JSONL ledger of `issue`, `model` and `usd` amounts
 for **all** prior charges, reviews and outstanding reservations. Never
 initialize a fresh allowance for a rerun or substitute zero for unknown
 charges. Missing, incomplete or unverified history precludes a live run.
-The runner reserves before each physical call under the original issue
-and the combined pool. Reservations bound possible charges and are not
-invoices. Serialize subscription work, stop at limits and never use overage.
+The runner enforces $10 for each extraction study (#3434 and #4090),
+$15 for other issues and $150 across the pool. Live HTTP dispatch requires
+runtime pricing. The reservation must cover one input token per UTF-8 byte
+and any output charge. #4090 also retains its state-plus-2,000 bound and
+stops on missing billed input. A known excess debits the ledger and stops
+the run. No incomplete attempt gets a refund. Keep one live run at a time
+and reconcile unknowns against the account before restarting.
+
+The Workers AI URL must end in exactly `/ai/run/<model>` for the authorized
+target. Live responders must match that model. The probe checks every
+question, choice probability distribution, confidence and noul range for
+both clients. Failed responses keep model, latency and individual physical
+attempt receipts. If any attempt lacks token counts, the corresponding totals stay unknown.
 
 ## Cross-family review
 

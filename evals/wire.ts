@@ -5,7 +5,7 @@ import {
 } from "../packages/core/src/lib/jev";
 import { createJevClient as server } from "../packages/ui-server/src/classification/jev-client";
 import { sha256 } from "./catalog";
-import { incomplete, reserve, type Cell, type Receipt, type Sample } from "./matrix";
+import { answerMap, incomplete, reserve, type Cell, type Receipt, type Sample } from "./matrix";
 
 // This is the #919 transport comparison. It cannot certify a task-specific score.
 const questions = {
@@ -48,6 +48,27 @@ export function probe(
       });
   return measure(cell, signal, env, send, requests);
 }
+// Match the shipped core client's probability tolerance for the server path too.
+function checkedAnswers(raw: unknown, questions: Request["body"]["questions"]) {
+  const parsed = answerMap.safeParse(raw);
+  if (!parsed.success || Object.keys(parsed.data).length !== Object.keys(questions).length)
+    return null;
+  for (const [id, q] of Object.entries(questions)) {
+    const a = parsed.data[id];
+    if (!a || a.type !== q.type) return null;
+    if (a.type === "choice" && q.type === "choice") {
+      const keys = Object.keys(q.criteria);
+      if (
+        !keys.includes(a.choice) ||
+        Object.keys(a.probabilities).length !== keys.length ||
+        !keys.every((key) => Object.hasOwn(a.probabilities, key)) ||
+        Math.abs(Object.values(a.probabilities).reduce((sum, p) => sum + p, 0) - 1) > 0.05
+      )
+        return null;
+    }
+  }
+  return parsed.data;
+}
 export async function measure(
   cell: Cell,
   signal: AbortSignal,
@@ -69,7 +90,9 @@ export async function measure(
   const workers =
     target.provider === "workers-ai" &&
     endpoint.origin === "https://api.cloudflare.com" &&
-    /^\/client\/v4\/accounts\/[a-zA-Z0-9]+\/ai\/run\//.test(endpoint.pathname) &&
+    target.endpoint === endpoint.origin + endpoint.pathname &&
+    /^\/client\/v4\/accounts\/[a-zA-Z0-9]+\/ai\/run\/(clef|clef-flash)$/.test(endpoint.pathname) &&
+    endpoint.pathname.endsWith("/" + target.model) &&
     target.credentialEnv === "CLOUDFLARE_API_TOKEN" &&
     ["clef", "clef-flash"].includes(target.model);
   if (
@@ -85,6 +108,7 @@ export async function measure(
     !dry &&
     (!ledger ||
       !target.maxAttemptUsd ||
+      !target.price ||
       env.EVAL_AUTHORIZED_ISSUE !== String(issue) ||
       !env.EVAL_AUTHORIZED_MODELS?.split(",").includes(target.model))
   )
@@ -93,37 +117,67 @@ export async function measure(
   for (const { client, caseId, body } of requests) {
     const asked = Object.values(body.questions);
     const question = asked.length === 1 ? asked[0].type : "bundle";
-    let physicalRequests = 0,
-      reason: string | null = null;
-    let inputTokens: number | null = null,
-      outputTokens: number | null = null,
-      answeredModel: string | null = null;
+    const attempts: Sample["attempts"] = [];
+    let reason: string | null = null;
     const transport: FetchLike = async (url, init) => {
-      if (signal.aborted || init.signal?.aborted) throw Error("cancelled");
-      try {
-        if (!dry) reserve(ledger!, issue, target.model, target.maxAttemptUsd!);
-      } catch {
-        reason = "Cumulative allowance unavailable or exceeded";
-        throw Error(reason);
+      if (reason || signal.aborted || init.signal?.aborted) throw Error("cancelled");
+      const price = target.price;
+      let settle: ReturnType<typeof reserve> | undefined;
+      if (!dry) {
+        const inputBound = Math.max(
+          Buffer.byteLength(String(init.body)),
+          issue === 4090 ? Buffer.byteLength(JSON.stringify(body.state)) + 2000 : 0,
+        );
+        if ((inputBound * price!.inputPerMillion) / 1e6 > target.maxAttemptUsd!) {
+          reason = "Input bound exceeds reservation";
+          throw Error(reason);
+        }
+        try {
+          settle = reserve(ledger!, issue, target.model, target.maxAttemptUsd!);
+        } catch {
+          reason = "Cumulative allowance unavailable or exceeded";
+          throw Error(reason);
+        }
       }
-      physicalRequests++;
+      const attempt: Sample["attempts"][number] = {
+        inputTokens: null,
+        outputTokens: null,
+        answeredModel: null,
+        status: null,
+      };
+      attempts.push(attempt);
       const response = await send(url, {
         ...init,
         redirect: "error",
         signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]),
       });
+      attempt.status = response.status;
       if (response.status === 402) reason = "usage limit or active overage";
-      if (response.ok) {
-        const json = await response
-          .clone()
-          .json()
-          .catch(() => null);
-        answeredModel = typeof json?.model === "string" ? json.model : null;
-        // A retry without usage cannot be priced as a free request.
-        if (physicalRequests === 1) {
-          inputTokens = tokens(json?.usage?.input_tokens);
-          outputTokens = tokens(json?.usage?.output_tokens);
+      const json = await response
+        .clone()
+        .json()
+        .catch(() => null);
+      attempt.answeredModel =
+        typeof json?.model === "string" && json.model.trim() ? json.model : null;
+      attempt.inputTokens = tokens(json?.usage?.input_tokens);
+      attempt.outputTokens = tokens(json?.usage?.output_tokens);
+      if (settle && price) {
+        const known =
+          ((attempt.inputTokens ?? 0) * price.inputPerMillion +
+            (attempt.outputTokens ?? 0) * price.outputPerMillion) /
+          1e6;
+        try {
+          settle(known);
+        } catch {
+          reason = "Charge exceeded reservation or reconciliation failed";
+          throw Error(reason);
         }
+      }
+      if (response.ok && !dry && attempt.answeredModel && attempt.answeredModel !== target.model)
+        reason = "wrong_model";
+      if (!dry && issue === 4090 && (!response.ok || attempt.inputTokens === null)) {
+        reason ??= "Billed input usage unknown";
+        throw Error(reason);
       }
       return response;
     };
@@ -142,23 +196,26 @@ export async function measure(
             production: issue === 4090 && Object.hasOwn(body.questions, "verdict"),
           }).classify(request);
 
-    const outcome =
-      result.outcome === "answered" &&
-      (!answeredModel ||
-        Object.entries(body.questions).some(([id, q]) => result.answers?.[id]?.type !== q.type))
-        ? "bad_response"
-        : result.outcome;
+    const answeredModel = attempts.at(-1)?.answeredModel ?? null;
+    const answers =
+      answeredModel && !reason ? checkedAnswers(result.answers, body.questions) : null;
+    const outcome = result.outcome === "answered" && !answers ? "bad_response" : result.outcome;
+    const total = (key: "inputTokens" | "outputTokens") =>
+      attempts.length && attempts.every((a) => a[key] !== null)
+        ? attempts.reduce((n, a) => n + a[key]!, 0)
+        : null;
     samples.push({
       client,
       caseId,
       requestSha: sha256(JSON.stringify(request)),
-      answers: result.answers,
+      answers,
+      attempts,
       question,
       outcome,
       answeredModel,
-      inputTokens,
-      outputTokens,
-      physicalRequests,
+      inputTokens: total("inputTokens"),
+      outputTokens: total("outputTokens"),
+      physicalRequests: attempts.length,
       latencyMs: result.durationMs,
     });
     if (reason || signal.aborted || outcome !== "answered")
