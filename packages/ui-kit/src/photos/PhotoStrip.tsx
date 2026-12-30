@@ -137,7 +137,7 @@ export function PhotoStrip(p: {
               style={column ? { top: line, left: (i % perLine) * PITCH } : { top: 0, left: line }}
               onClick={() => p.onSelect(photo.number)}
             >
-              <img src={photo.thumb} alt="" draggable={false} />
+              {photo.thumb ? <img src={photo.thumb} alt="" draggable={false} /> : null}
               <span className="bk-photo-number">{photo.number}</span>
               {failed ? (
                 <span className="bk-photo-failed">
