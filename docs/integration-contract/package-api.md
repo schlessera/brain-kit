@@ -826,7 +826,9 @@ gains two methods beside `resend`, `check` and `edit`:
   old snapshot is returned and left out as its successor is created. It
   returns false when that send is not unconfirmed.
 - `sendPaused(draftId, snapshotId)`: Send for a held snapshot restored after a
-  reload, which never sends without this call.
+  reload, which never sends without this call. Since 0.47.0 (#3987) it first
+  reads the message's stored files and makes its image previews again; if that
+  fails, nothing is sent and the message says why.
 
 `check(requestId)` also accepts a snapshot's send. A recovery envelope with no
 accepted work (`revision` 0) returns that snapshot unsent. `UnconfirmedSends`

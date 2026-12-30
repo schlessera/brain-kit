@@ -2479,6 +2479,7 @@ export const draftSchema = /* @__PURE__ */ lazySchema(() =>
           requestId: id,
           text: z.string(),
           fileIds: z.array(z.string().regex(/^[a-f0-9-]{36}$/)).max(10),
+          files: z.array(attachmentFileSchema).max(10).optional().catch(undefined),
           state: z.enum(["held", "returned", "dispatched"]),
           createdAt: byteCount,
         }),

@@ -22,8 +22,12 @@ import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
-import type { DraftListResponse, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
-import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type {
+  AttachmentFile,
+  DraftListResponse,
+  SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
+import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
 // Per-session drafts end to end (#951, D52 §5), on the real public ChatPage
@@ -61,6 +65,7 @@ let sequence = 0;
 const transcripts = new Map<string, SessionHistoryMessage[]>();
 const gates = new Map<string, () => void>();
 const prompts: string[] = [];
+const turns: StartTurnRequest[] = [];
 
 /** A 64×64 PNG, so the composer's decoder takes it (32px is its floor). */
 function png(rgb: [number, number, number]): Buffer {
@@ -171,7 +176,9 @@ beforeAll(
             numTurns: 1,
           })),
         getHistory: async (sessionId) => structuredClone(transcripts.get(sessionId) ?? []),
-        async startTurn({ prompt: contextPrompt, bridge, sessionId: resumed }) {
+        async startTurn(turn) {
+          turns.push(turn);
+          const { prompt: contextPrompt, bridge, sessionId: resumed } = turn;
           // Route the fixture command independently of appended host budget context.
           const prompt = contextPrompt.split("\n", 1)[0]!;
           const sessionId = resumed ?? `odysseus-harbour-${++sequence}`;
@@ -369,6 +376,96 @@ const runs: Array<{ name: string; theme: "dark" | "light"; options: BrowserConte
 ];
 
 describe.skipIf(!executablePath)("mounted per-session drafts", () => {
+  test("a message held before a reload keeps its files, and Send gives the agent its pictures again, once (#3987)", async () => {
+    const draftId = "odysseus-held-draft";
+    const text = "Which of the two sails is ours?";
+    const { options, theme } = runs[2]!;
+    const a = await device(options, theme);
+    await a.page.locator("textarea.bk-composer").fill("The harbour is full.");
+    await a.page.locator("textarea.bk-composer").press("Enter");
+    await until(a.page, "f.lastAssistant() !== null && f.activeSessionId() !== null");
+    const session = (await fixture(a.page, (f) => f.activeSessionId()))!;
+    const upload = async (key: string, name: string, body: Buffer) => {
+      const res = await fetch(`${origin}/api/drafts/${draftId}/files`, {
+        method: "POST",
+        headers: { origin, "idempotency-key": key, "x-file-name": name },
+        body: new Uint8Array(body),
+      });
+      expect(res.status).toBe(201);
+      return (await res.json()) as AttachmentFile;
+    };
+    // Two pictures of one name, with a text file between them.
+    const files = [
+      await upload("k1", "sail.png", HARBOUR),
+      await upload("k2", "crew.txt", Buffer.from("Eurylochus\n")),
+      await upload("k3", "sail.png", png([200, 40, 30])),
+    ];
+    const fileIds = files.map((file) => file.fileId);
+    const saved = await fetch(`${origin}/api/drafts/${draftId}`, {
+      method: "PUT",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        "if-match": "0",
+        "idempotency-key": "held",
+      },
+      body: JSON.stringify({
+        sessionId: session,
+        text: "",
+        attachmentIds: [],
+        fileIds: [],
+        snapshots: [{ snapshotId: "held", requestId: "held", text, fileIds, state: "held" }],
+      }),
+    });
+    expect(saved.status).toBe(200);
+    try {
+      await a.page.reload();
+      await until(a.page, "f?.connected() && f.supported() === true");
+      await until(a.page, `(f.resume(${JSON.stringify(session)}), true)`);
+      const bubble = a.page.locator('[data-outgoing-snapshot="held"][data-snapshot-kind="paused"]');
+      await bubble.waitFor();
+      // A later edit of the composer is another revision, and no part of the message.
+      await a.page.locator("textarea.bk-composer").fill("Hoist it at dawn.");
+      await a.page.locator('[data-draft-save="saved"]').waitFor();
+      const mine = () => turns.filter((turn) => turn.prompt.startsWith(text));
+      expect(mine(), "a reload sends nothing").toHaveLength(0);
+      await bubble.getByRole("button", { name: "Send", exact: true }).click();
+      await untilCondition(() => mine().length > 0, "the message reaches the agent", 15_000);
+      await until(a.page, `f.lastAssistant() === "Phorcys' harbour, under the olive tree."`);
+      expect(mine()).toHaveLength(1);
+      const { prompt, attachments = [] } = mine()[0]!;
+      const at = fileIds.map((id) => prompt.indexOf(id));
+      expect(at.every((i) => i > 0) && at.join() === at.toSorted((x, y) => x - y).join()).toBe(
+        true,
+      );
+      const colours = await a.page.evaluate(
+        (frames) =>
+          Promise.all(
+            frames.map(async (src) => {
+              const image = new Image();
+              image.src = src;
+              await image.decode();
+              const canvas = document.createElement("canvas");
+              const context = canvas.getContext("2d")!;
+              context.drawImage(image, 0, 0);
+              const [r, , b] = context.getImageData(8, 8, 1, 1).data;
+              return `${image.naturalWidth} ${r! > b! ? "red" : "blue"}`;
+            }),
+          ),
+        attachments.map((f) => `data:${f.mediaType};base64,${f.data}`),
+      );
+      expect(colours, "RUNTIME_RESTORED_FRAMES").toEqual(["64 blue", "64 red"]);
+      expect(await a.page.locator("textarea.bk-composer").inputValue()).toBe("Hoist it at dawn.");
+    } finally {
+      await a.context.close();
+      for (const d of await hostDrafts())
+        await fetch(`${origin}/api/drafts/${d.draftId}`, {
+          method: "DELETE",
+          headers: { origin, "if-match": String(d.revision) },
+        });
+    }
+  }, 120_000);
+
   for (const run of runs) {
     test(`${run.name}: saved on the host, restored after reload and on another device, conflicts kept, sends consume their revision`, async () => {
       const tag = `(${run.name})`;

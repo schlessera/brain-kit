@@ -513,19 +513,26 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
           state: shown.state as DraftOutgoing["state"],
         }
       : null;
-    const files = readAttachments(db, fileIds);
-    return {
-      // Only files the revision still binds and that exist: a saved claim is never invented.
-      ...(fileIds.length
+    // Resolve each original once for this read, even when two snapshots name it.
+    // Only the ids are durable. A missing original keeps its place in fileIds.
+    const files = readAttachments(db, [...new Set([...fileIds, ...snapshotFiles(snapshots)])]);
+    const records = (ids: string[]) =>
+      ids.length
         ? {
-            files: fileIds.flatMap((id) => {
+            files: ids.flatMap((id) => {
               const f = files.get(id);
-              return f && f.state === "stored" ? [toAttachmentFile(f)] : [];
+              return f?.state === "stored" && f.draft_id === row.draft_id
+                ? [toAttachmentFile(f)]
+                : [];
             }),
           }
-        : {}),
+        : {};
+    return {
+      ...records(fileIds),
       ...(outgoing ? { outgoing } : {}),
-      ...(snapshots.length ? { snapshots } : {}),
+      ...(snapshots.length
+        ? { snapshots: snapshots.map((s) => ({ ...s, ...records(s.fileIds) })) }
+        : {}),
       draftId: row.draft_id,
       sessionId: row.session_id,
       revision: row.revision,

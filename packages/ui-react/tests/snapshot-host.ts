@@ -172,7 +172,16 @@ export function snapshotHost(options: { limit?: number } = {}) {
     return {
       ...draft,
       ...(row.snapshots?.length
-        ? { snapshots: row.snapshots.map((s) => ({ ...s, fileIds: [...s.fileIds] })) }
+        ? {
+            snapshots: row.snapshots.map((s) => ({
+              ...s,
+              fileIds: [...s.fileIds],
+              // The host's records of its originals; one that is gone has none (#3987).
+              ...(s.fileIds.length
+                ? { files: s.fileIds.filter((id) => files.has(id)).map(fileView) }
+                : {}),
+            })),
+          }
         : { snapshots: undefined }),
     };
   };

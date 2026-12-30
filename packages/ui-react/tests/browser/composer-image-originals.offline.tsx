@@ -475,6 +475,51 @@ test("Send while an image uploads holds a snapshot, and once stored it sends onc
   expect(s.messages(), "sent once").toHaveLength(1);
 });
 
+test("a held image restored after a reload is sent with its preview; one that can't be read stops it, and says so (#3987)", async () => {
+  const fixture = snapshotHost();
+  const stored = await fixture.request("http://fixture.invalid/drafts/draft-ithaca/files", {
+    method: "POST",
+    headers: { "idempotency-key": "k", "x-file-name": "headland.png" },
+    body: await png("headland.png", "#6d597a"),
+  });
+  const { fileId } = (await stored.json()) as { fileId: string };
+  const text = "The view from the headland.";
+  fixture.seed("draft-ithaca", [
+    { snapshotId: "s1", requestId: "r1", text, state: "held", fileIds: [fileId] },
+  ]);
+  let fail = true;
+  const s = await mount({
+    ...fixture,
+    request: async (url, init) =>
+      fail && url.endsWith(`/attachments/${fileId}`)
+        ? new Response("", { status: 503 })
+        : fixture.request(url, init),
+  });
+  await expect.poll(() => s.bubbles().length, { timeout: 5_000 }).toBe(1);
+  const send = () =>
+    [
+      ...s.bubbles()[0]!.querySelectorAll<HTMLElement>('[data-snapshot-actions] [role="button"]'),
+    ].find((b) => b.textContent?.startsWith("Send"))!;
+  const announced = () => document.querySelector("[data-snapshot-announcement]")!.textContent;
+  expect(s.messages()).toHaveLength(0);
+  send().click();
+  const why = "Its files couldn't be read, so it wasn't sent. Try again.";
+  await expect
+    .poll(() => s.bubbles()[0]!.querySelector("[data-snapshot-why]")?.textContent)
+    .toBe(why);
+  await expect.poll(announced).toBe(why);
+  expect(s.messages(), "never sent as if it had no preview").toHaveLength(0);
+  fail = false;
+  send().click();
+  await expect.poll(() => s.messages().length, { timeout: 5_000 }).toBe(1);
+  const msg = s.messages()[0]!;
+  expect(
+    msg.attachments?.map((a) => a.fileId),
+    "BROWSER_RESTORED_FRAME",
+  ).toEqual([fileId]);
+  expect(hostRefuses(fixture, msg)).toBeNull();
+});
+
 test("a refused image blocks Send until removed, and a failed one retries under its key", async () => {
   const fixture = snapshotHost();
   const s = await mount(fixture);

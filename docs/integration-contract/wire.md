@@ -3520,6 +3520,15 @@ D52's tab-only track path.
   unconfirmed snapshot; the single-slot write still works. `DELETE` of a draft
   holding a held or unconfirmed snapshot is 409 `DRAFT_OUTGOING_PENDING`. The
   rules are in the [HTTP API](../http-api.md#outgoing-snapshot-list-additive-0450-3588).
+- **Files of a snapshot (additive, 0.47.0, #3987).** On reads,
+  `DraftSnapshot.files?: AttachmentFile[]` lists the stored originals in
+  `fileIds` order, at most 10. Match by `fileId`. A missing original keeps
+  its id and has no record. An absent field gives no information about
+  availability, as on an older host. `DraftSnapshotWrite` still names only
+  ids. When a restored snapshot is sent by an explicit Send or Send again, the
+  React client reads these records and makes its frames again from the stored
+  originals before the message goes. A read that fails stops that send and is
+  shown on the message; a reload alone sends nothing.
 - **The React client writes the list (additive, #3155).** On a host that
   advertises `composerFiles`, `chatRequestAck` and
   `sessionDraftLimits.maxOutgoingSnapshots`, `@schlessera/brain-ui-react`

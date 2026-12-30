@@ -1074,13 +1074,15 @@ export interface DraftSnapshot {
   requestId: string;
   text: string;
   fileIds: string[];
+  /** Stored originals in fileIds order (#3987, #6626). An omitted id is unavailable. Older hosts omit the whole field. */
+  files?: AttachmentFile[];
   state: DraftSnapshotState;
   /** Host milliseconds since epoch of the save that created it. */
   createdAt: number;
 }
 
-/** A snapshot as a save names it: the host stamps `createdAt`. */
-export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt">;
+/** A save names only ids. The host supplies the creation time and file records. */
+export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt" | "files">;
 
 export interface DraftListResponse {
   /** Every live draft, newest change first; bounded by `maxDrafts`. */
