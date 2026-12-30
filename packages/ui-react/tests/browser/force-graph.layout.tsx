@@ -85,7 +85,7 @@ async function mountGraph(ctx: TestContext, configured = true) {
   show(false);
   const scene = spy.mock.contexts[0] as Sigma;
   spy.mockRestore();
-  return { host, scene, show };
+  return { host, scene, show, unmount: () => flushSync(() => react.render(null)) };
 }
 
 for (const configured of [true, false]) {
@@ -365,6 +365,8 @@ for (const configured of [true, false]) {
         if (phase === "opening") requireStep("continuation", "instant");
         requireStep("render", "measured");
         requireStep("select labels", "measured");
+        requireStep("yield", "instant");
+        requireStep("continuation", "instant");
         requireStep("draw labels", "measured");
         requireStep("render", "measured");
         expect(marks.filter((m) => m.phase === "draw labels")).toHaveLength(1);
@@ -898,4 +900,61 @@ for (const configured of [true, false]) {
       );
     });
   }
+}
+
+for (const action of ["replacement", "unmount", "camera movement", "resize"]) {
+  test("a pending first label draw respects " + action, async (ctx) => {
+    const { scene, show, host, unmount } = await mountGraph(ctx);
+    const gate = Promise.withResolvers<void>();
+    const resume = window.scheduler.yield.bind(window.scheduler);
+    const project = vi.spyOn(scene, "graphToViewport");
+    const refresh = vi.spyOn(scene, "refresh");
+    let held = false;
+    const pause = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
+      if (held || project.mock.calls.length < data.nodes.length) return resume();
+      held = true;
+      return gate.promise;
+    });
+    ctx.onTestFinished(() => {
+      gate.resolve();
+      pause.mockRestore();
+      project.mockRestore();
+      refresh.mockRestore();
+    });
+    const draws = () =>
+      refresh.mock.calls.filter(([o]) => o?.skipIndexation && o.schedule === false);
+    show(true);
+    await expect.poll(() => held || draws().length > 0, sceneWait).toBe(true);
+    expect(draws()).toHaveLength(0);
+    expect(held).toBe(true);
+    if (action === "replacement") show(false);
+    if (action === "unmount") unmount();
+    if (action === "camera movement") {
+      project.mockClear();
+      scene.getCamera().setState({ x: 2 });
+    }
+    if (action === "resize") {
+      host.style.width = "320px";
+      await expect.poll(() => scene.getDimensions().width, sceneWait).toBe(320);
+    }
+    gate.resolve();
+    await resume();
+    if (action === "resize") {
+      await expect.poll(() => draws().length, sceneWait).toBe(1);
+      expect(scene.getSetting("labelSize")).toBe(11);
+      expect(
+        scene.getGraph().filterNodes((key) => scene.getNodeDisplayData(key)?.forceLabel),
+      ).toHaveLength(24);
+    } else if (action === "camera movement") {
+      await expect.poll(() => draws().length, sceneWait).toBe(1);
+      expect(project.mock.calls.length).toBeGreaterThanOrEqual(500);
+      expect(
+        scene.getGraph().filterNodes((key) => scene.getNodeDisplayData(key)?.forceLabel),
+      ).toHaveLength(0);
+    } else {
+      expect(draws()).toHaveLength(0);
+      if (action === "replacement") expect(scene.getGraph().order).toBe(0);
+      else expect(host.querySelector("canvas")).toBeNull();
+    }
+  });
 }

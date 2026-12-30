@@ -1116,11 +1116,9 @@ export default function GraphCanvas({
     if (selectedId !== focus.selectedId) callbacksRef.current.onSelect(null);
     const active = focus.hoveredId ?? focus.selectedId;
 
-    const recomputeLabels = (skipIndexation = true, schedule = true) => {
+    const prepareLabels = (skipIndexation = true, schedule = true) => {
       const viewport = renderer.getDimensions();
       const labelSize = graphLabelSize(viewport.width, viewport.height);
-      if (renderer.getSetting("labelSize") !== labelSize)
-        renderer.setSetting("labelSize", labelSize);
       const graph = renderer.getGraph();
       // Passing just the viewport makes Sigma rebuild the camera matrix for
       // every candidate. A single projection covers this whole label pass,
@@ -1156,9 +1154,9 @@ export default function GraphCanvas({
       });
       // Focus spends label space exclusively on its neighborhood and tries
       // every visible neighbor; collision filtering determines what fits.
-      labelLimit.current = active === null ? graphLabelBudget(viewport, labelSize) : visible.length;
+      const limit = active === null ? graphLabelBudget(viewport, labelSize) : visible.length;
       const previous = state.forced;
-      state.forced = labelSet({
+      const forced = labelSet({
         nodes: visible,
         selectedId: focus.selectedId,
         hoveredId: focus.hoveredId,
@@ -1171,18 +1169,46 @@ export default function GraphCanvas({
       // with skipIndexation. On the first draw of an unchanged overview,
       // only the forced labels differ from the scene setGraph just indexed.
       // Reapply both sets in graph order to preserve label collision order.
-      if (!schedule && wasOverview && active === null && matchIds.size === 0) {
-        const nodes = graph.filterNodes(
-          (key) => previous.has(Number(key)) || state.forced.has(Number(key)),
-        );
-        renderer.refresh({ skipIndexation, schedule, partialGraph: { nodes } });
-      } else renderer.refresh({ skipIndexation, schedule });
+      const nodes =
+        !schedule && wasOverview && active === null && matchIds.size === 0
+          ? graph.filterNodes((key) => previous.has(Number(key)) || forced.has(Number(key)))
+          : undefined;
+      return { labelSize, limit, forced, nodes, schedule, skipIndexation };
     };
-    // Finish a newly published force scene in this follow-up effect. Queuing
-    // another frame would render its labels a frame behind its nodes.
-    const firstLabels = layout === "force" && labelledForceRevision.current !== forceRevision;
-    labelledForceRevision.current = forceRevision;
-    recomputeLabels(true, !firstLabels);
+    const drawLabels = (selection: ReturnType<typeof prepareLabels>) => {
+      const { labelSize, limit, forced, nodes, schedule, skipIndexation } = selection;
+      if (renderer.getSetting("labelSize") !== labelSize)
+        renderer.setSetting("labelSize", labelSize);
+      labelLimit.current = limit;
+      state.forced = forced;
+      if (nodes) renderer.refresh({ skipIndexation, schedule, partialGraph: { nodes } });
+      else renderer.refresh({ skipIndexation, schedule });
+    };
+    // Projection and a synchronous GPU refresh can together exceed a task.
+    // Keep the selection private until its draw. A new effect cancels it,
+    // and a gesture or resize during the yield invalidates its projection.
+    let disposed = false;
+    let moved = false;
+    if (needsForceLayout && labelledForceRevision.current !== forceRevision) {
+      const selected = prepareLabels(true, false);
+      const sizesAtSelection = appliedSizes.current;
+      void yieldTask()
+        .then(() => {
+          if (disposed || pendingForce.current) return;
+          const current =
+            moved || sizesAtSelection !== appliedSizes.current
+              ? prepareLabels(true, false)
+              : selected;
+          drawLabels(current);
+          labelledForceRevision.current = forceRevision;
+        })
+        .catch((error) => {
+          if (!disposed)
+            setForceRevision(() => {
+              throw error;
+            });
+        });
+    } else drawLabels(prepareLabels());
     const initialDims = renderer.getDimensions();
     let lastWidth = initialDims.width;
     let lastHeight = initialDims.height;
@@ -1194,26 +1220,29 @@ export default function GraphCanvas({
       lastWidth = w;
       lastHeight = h;
       renderer.resize();
-      recomputeLabels(false);
+      moved = true;
+      drawLabels(prepareLabels(false));
     });
     observer.observe(containerRef.current!);
 
     // Pick fresh visible candidates as the camera moves, with steady density.
     let pending = 0;
     const onCameraUpdate = () => {
+      moved = true;
       if (pending) return;
       pending = window.setTimeout(() => {
         pending = 0;
-        recomputeLabels();
+        drawLabels(prepareLabels());
       }, 150);
     };
     renderer.getCamera().on("updated", onCameraUpdate);
     return () => {
+      disposed = true;
       observer.disconnect();
       renderer.getCamera().off("updated", onCameraUpdate);
       if (pending) window.clearTimeout(pending);
     };
-  }, [ready, forceRevision, data, layout, selectedId, hoveredId, matchIds]);
+  }, [ready, forceRevision, data, layout, needsForceLayout, selectedId, hoveredId, matchIds]);
 
   // Distance rings under the radial layout — an underlay canvas redrawn in
   // sync with sigma's camera (the sigma canvases are transparent, so it shows
