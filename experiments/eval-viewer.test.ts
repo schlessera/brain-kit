@@ -125,3 +125,13 @@ test("failed bind prints a cause without a listening URL", () => {
     rmSync(tmp, { recursive: true });
   }
 });
+
+test("safety survives index, page and plotted evidence with independent verification retained", () => {
+  const job = pageModel(catalog.find((h) => h.id.startsWith("847-"))!);
+  expect(job.status).toContain("Safety");
+  expect(job.safety.join(" ")).toContain("dealbreakerMisses 6 · mustHaveMisses 6");
+  expect(job.runs.filter((r) => r.identity.parameters.verification)).toHaveLength(1);
+  const alias = pageModel(catalog.find((h) => h.id.startsWith("844-"))!);
+  expect(alias.status).toContain("veto");
+  expect(alias.safety.join(" ")).toContain("falseMerges 3");
+});

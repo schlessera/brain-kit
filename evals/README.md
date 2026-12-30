@@ -65,11 +65,17 @@ names the original Sonnet and Haiku requests. The adapter records that pin
 in `requestSource` separately from per-row `reportedModels`. A usage list
 cannot establish a unique responder. Unknown identities stay separate. Reused arms
 remain inspectable and contribute no new measurement. The #850 rerun also
-changed the summary step of the candidate. Pending counts cover distinct
+changed the summary step of the candidate. #1593 reuses routing but
+measures the candidate's tag pass again. Its tag model and call count travel
+with that arm. #847's isolated verification is a separate single repetition
+with its own observation pointers and no agreement measure. Pending counts cover distinct
 reviews across both splits per arm. They cannot establish safety.
 
 The adapter defines each held-out metric, units, denominator and display
-preferences. Safety and failure outcomes are separate. A missing count is
+preferences. Tag precision counts predicted tags and recall counts expected
+tags. The #4090 ambiguous band and whole split retain separate denominators.
+Safety includes job-fit dealbreaker and must-have misses. A boolean alias
+veto counts once per affected arm, separately from its false merges. A missing count is
 unknown. An invalid answer inside a scored run stays in its denominator.
 A whole invalid or partial run cannot be plotted or selected. Selection
 validates each run, rejects conflicting IDs and compares completion instants

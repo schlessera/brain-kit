@@ -35,7 +35,10 @@ test("the original records alone retain all pending identities and conservative 
   ]) {
     const rows = unreviewed.filter(
       (r) =>
-        r.identity.issue === issue && r.kind === "comparison" && r.evidence.path.includes("haiku"),
+        r.identity.issue === issue &&
+        r.kind === "comparison" &&
+        (r.identity.issue !== 1593 || r.identity.arm === "current") &&
+        r.evidence.path.includes("haiku"),
     );
     expect(rows.every((r) => !runs.some((other) => other.id === r.id))).toBe(true);
     expect(rows.reduce((n, r) => n + (r.outcomes.pending ?? 0), 0)).toEqual(total);
@@ -141,4 +144,92 @@ test("briefing requests retain their harness origin and multiple observed models
   expect(forIssue(839).find((r) => r.identity.arm === "candidate")!.identity.answeredModel).toBe(
     "jev-1.13.0",
   );
+});
+
+test("job-fit unsafe passes and the lexical alias veto reach normalized safety", () => {
+  expect(
+    forIssue(847).find((r) => r.identity.arm === "keyword")!.outcomes.destructive,
+  ).toMatchObject({ dealbreakerMisses: 6, mustHaveMisses: 6 });
+  expect(forIssue(844).find((r) => r.identity.arm === "lexical")!.outcomes).toMatchObject({
+    vetoes: 1,
+    destructive: { falseMerges: 3 },
+  });
+});
+
+test("rerunning the tag model is an independent candidate even with reused routing", () => {
+  const candidates = forIssue(1593).filter((r) => r.identity.arm === "candidate");
+  expect(candidates.map((r) => r.kind)).toEqual(["comparison", "comparison"]);
+  expect(candidates.map((r) => r.identity.parameters.tagModel)).toEqual([
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+  ]);
+  expect(candidates.map((r) => r.metrics.find((m) => m.id === "agreement")?.value)).toEqual([
+    24, 19,
+  ]);
+  expect(candidates[1].identity.parameters.tagCalls).toBe(84);
+  expect(candidates[1].evidence.review).toBeUndefined();
+});
+
+test("job-fit verification preserves its one scored pass and separate isolation protocol", () => {
+  const skill = forIssue(847).filter(
+    (r) => r.identity.arm === "skill" && r.identity.model === "claude-sonnet-5-5",
+  );
+  expect(skill).toHaveLength(2);
+  const verify = skill.find((r) => r.identity.repetitions === 1)!;
+  expect(verify.metrics[0]).toMatchObject({ value: 18, denominator: 18 });
+  expect(verify.observations).toHaveLength(18);
+  expect(verify.observations[0]).toMatchObject({
+    reference: "/verificationRerun/rows/0",
+    split: "held-out",
+    rep: 0,
+  });
+  expect(verify.identity.parameters.isolation).toContain("pidNamespaceIsolated");
+  expect(verify.metrics.some((m) => m.id === "unanimous")).toBe(false);
+});
+
+test("structured measurement and responder provenance survive differing harness shapes", () => {
+  expect(forIssue(845)[0]).toMatchObject({
+    identity: { source: "898df4fb9daf44b24394f98595f1212a702ac229" },
+    date: "2026-10-11",
+    dateSource: "record",
+  });
+  for (const [issue, arm] of [
+    [842, "jev-code"],
+    [845, "candidate"],
+    [846, "jev"],
+    [847, "jev"],
+  ] as const)
+    expect(forIssue(issue).find((r) => r.identity.arm === arm)!.identity.answeredModel).toBe(
+      "jev-1.13.0",
+    );
+});
+
+test("capture tag precision uses predicted positives, recall uses expected positives", () => {
+  for (const r of [...forIssue(839), ...forIssue(1593)]) {
+    const d = JSON.parse(verifiedBytes(r.evidence).toString());
+    const s = d.summaries[r.identity.arm].heldOut;
+    expect(r.metrics.find((m) => m.id === "precision")).toMatchObject({
+      value: s.tagPrecision,
+      denominator: s.tp + s.fp,
+    });
+    expect(r.metrics.find((m) => m.id === "recall")).toMatchObject({
+      value: s.tagRecall,
+      denominator: s.tp + s.fn,
+    });
+  }
+});
+
+test("requalification keeps both ambiguous-band and whole-split denominators", () => {
+  for (const r of forIssue(4090)) {
+    const n = r.identity.repetitions;
+    expect(r.metrics[0]).toMatchObject({ id: "bandCorrect", denominator: 22 * n });
+    expect(r.metrics.find((m) => m.id === "cards")?.denominator).toBe(25 * n);
+    if (r.identity.arm === "judge") {
+      expect(r.metrics[0].value).toBe(54);
+      expect(r.metrics.find((m) => m.id === "bandLeaked")).toMatchObject({
+        value: 6,
+        denominator: 66,
+      });
+    }
+  }
 });

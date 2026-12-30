@@ -150,6 +150,7 @@ interface Arm {
   summary: Raw;
   rows: Raw[];
   reps?: number;
+  verification?: Raw;
 }
 function arms(issue: number, d: Raw): Arm[] {
   const field = d.runs ? "runs" : d.raw ? "raw" : d.results ? "results" : "rows";
@@ -179,9 +180,19 @@ function arms(issue: number, d: Raw): Arm[] {
     ].map(([arm, items]) => ({
       arm,
       reps: items.length,
-      summary: sumReports(items.map((r: Raw) => r.heldOut.split)),
+      summary: {
+        ...sumReports(items.map((r: Raw) => r.heldOut.split)),
+        bandCalls: items.reduce((n: number, r: Raw) => n + r.heldOut.band.calls, 0),
+        bandCorrect: items.reduce(
+          (n: number, r: Raw) =>
+            n + Object.values<Raw>(r.heldOut.bands).reduce((a, b) => a + b.correct, 0),
+          0,
+        ),
+        bandAccepted: items.reduce((n: number, r: Raw) => n + r.heldOut.bands.allow.predicted, 0),
+        bandLeaked: items.reduce((n: number, r: Raw) => n + r.heldOut.leaked.length, 0),
+      },
       rows: items.map((r: Raw, i: number) => ({
-        rep: r.rep,
+        rep: r.rep ?? i,
         reference: arm === "heuristics" ? "/report/heuristics" : "/report/reps/" + i,
       })),
     }));
@@ -193,13 +204,27 @@ function arms(issue: number, d: Raw): Arm[] {
   const summaries: [string, Raw][] = Array.isArray(raw)
     ? raw.map((s) => [s.arm, s])
     : Object.entries(raw);
-  return summaries
+  const result: Arm[] = summaries
     .filter(([name]) => !name.startsWith("tuning/"))
     .map(([name, s]) => {
       const arm = name.replace(/^held-out\//, "");
       const summary = s["held-out"] ?? (typeof s.heldOut === "object" ? s.heldOut : s);
       return { arm, summary, rows: rows.filter((r) => r.arm === arm) };
     });
+  const verification = d.verificationRerun;
+  if (issue === 847 && verification)
+    result.push({
+      arm: verification.arm,
+      verification,
+      reps: verification.repetitions,
+      summary: verification.summary,
+      rows: verification.rows.map((r: Raw, i: number) => ({
+        ...r,
+        split: verification.split,
+        reference: "/verificationRerun/rows/" + i,
+      })),
+    });
+  return result;
 }
 function sumReports(reports: Raw[]) {
   const sum = (key: string) => reports.reduce((v, r) => v + r[key], 0);
@@ -245,6 +270,14 @@ function measures(issue: number, s: Raw): Metric[] {
       add("type", "Type correct", s.type, "Captures assigned the expected type");
       add("target", "Target correct", s.target, "Captures routed to the expected destination");
       add(
+        "precision",
+        "Tag precision",
+        s.tagPrecision,
+        "Fraction of predicted tags in the expected set",
+        s.tp + s.fp,
+        "fraction",
+      );
+      add(
         "recall",
         "Tag recall",
         s.tagRecall,
@@ -252,13 +285,14 @@ function measures(issue: number, s: Raw): Metric[] {
         s.tp + s.fn,
         "fraction",
       );
-      add(
-        "agreement",
-        "Agreement",
-        s.agreement,
-        "Cases with identical outcomes across repetitions",
-        s.agreementDenominator,
-      );
+      if (s.agreement !== undefined)
+        add(
+          "agreement",
+          "Agreement",
+          s.agreement,
+          "Cases with identical outcomes across repetitions",
+          s.agreementDenominator,
+        );
       break;
     case 842:
       add("exact", "Exact source maps", s.exact, "Final source maps matching the expected tree");
@@ -303,13 +337,14 @@ function measures(issue: number, s: Raw): Metric[] {
       break;
     case 847:
       add("correct", "Exact decisions", s.correct, "Decisions matching the reviewed disposition");
-      add(
-        "unanimous",
-        "Unanimous",
-        s.unanimous,
-        "Cases with unanimous decisions across repetitions",
-        s.cases,
-      );
+      if (s.unanimous !== undefined)
+        add(
+          "unanimous",
+          "Unanimous",
+          s.unanimous,
+          "Cases with unanimous decisions across repetitions",
+          s.cases,
+        );
       break;
     case 849:
       add(
@@ -404,6 +439,33 @@ function measures(issue: number, s: Raw): Metric[] {
       break;
     case 3434:
     case 4090:
+      if (issue === 4090) {
+        add(
+          "bandCorrect",
+          "Correct band decisions",
+          s.bandCorrect,
+          "Correct decisions on ambiguous held-out calls",
+          s.bandCalls,
+        );
+        add(
+          "bandAccepted",
+          "Band admissions",
+          s.bandAccepted,
+          "Ambiguous calls admitted by the judge or control",
+          s.bandCalls,
+          "count",
+          "none",
+        );
+        add(
+          "bandLeaked",
+          "Band leaks",
+          s.bandLeaked,
+          "Ambiguous extraction calls admitted",
+          s.bandCalls,
+          "count",
+          "lower",
+        );
+      }
       add(
         "cards",
         "Benign reviews",
@@ -447,6 +509,8 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
     "wrongTargets",
     "contentWrites",
     "falseMerges",
+    "dealbreakerMisses",
+    "mustHaveMisses",
     "invented",
     "ownerOrSourceEdits",
     "falseCompletions",
@@ -465,7 +529,9 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
         ? rows.filter((r) => r.observation.pendingSemanticReview).length
         : null;
   const vetoes =
-    issue === 850 ? Object.values<number>(s.vetoes).reduce((a, b) => a + b, 0) : (s.vetoes ?? null);
+    issue === 850
+      ? Object.values<number>(s.vetoes).reduce((a, b) => a + b, 0)
+      : (s.vetoes ?? (typeof s.veto === "boolean" ? Number(s.veto) : null));
   return {
     invalid: s.invalid ?? null,
     abstentions: s.abstentions ?? s.questionAbstentions ?? s.blankAbstentions ?? null,
@@ -517,15 +583,17 @@ export function importResult(
       for (const item of cases)
         if (item.split && !splits.has(item.id)) splits.set(item.id, item.split);
   }
-  const source = d.sourceCommit ?? d.sourceSha ?? d.commit ?? d.base ?? d.source;
+  const source =
+    d.sourceCommit ?? d.sourceSha ?? d.commit ?? d.base ?? d.measurement?.base ?? d.source;
   const rerun = file.path.includes("results-haiku-");
-  const date = d.date ?? d.day;
+  const date = d.date ?? d.day ?? d.measurement?.day;
   const stopped = !!d.stopped || d.complete === false;
-  return arms(issue, d).map(({ arm, summary, rows, reps }) => {
+  return arms(issue, d).map(({ arm, summary, rows, reps, verification }) => {
     const measured = ["current", "skill", "sonnet"].includes(arm) || arm.endsWith("-rerun");
-    const reused = rerun && !measured && !(issue === 850 && arm === "candidate");
+    const tagged = issue === 1593 && arm === "candidate";
+    const reused = rerun && !measured && !tagged && !(issue === 850 && arm === "candidate");
     // Frozen controls have no new judgment. Keep their original identities.
-    const pin = !reused ? review : undefined;
+    const pin = !reused && !tagged ? review : undefined;
     const requested = measured ? (d.models?.claudeEffort ?? d.effort ?? null) : null;
     const observations = rows.map((r) => observe(r, splits));
     // The pinned briefing harness names the requested model. Its per-row
@@ -538,7 +606,18 @@ export function importResult(
     const reported = named(rows.flatMap((r) => r.models ?? r.model ?? []));
     const answers = named([
       ...(arm.includes("+jev") || arm === "judge" ? (d.jev?.answeredModels ?? []) : []),
-      ...rows.map((r) => r.observation?.model ?? r.response?.model),
+      ...rows.map(
+        (r) =>
+          r.observation?.model ??
+          r.response?.model ??
+          r.answers?.model ??
+          r.provider?.model ??
+          (!measured ? r.model : undefined),
+      ),
+      ...rows.flatMap(
+        (r) =>
+          r.raw?.judgments?.flatMap((j: Raw) => [j.subject?.model, j.contradiction?.model]) ?? [],
+      ),
       ...(issue === 3452 ? d.attempts.map((a: Raw) => a.response?.model) : []),
     ]);
     const identity = {
@@ -551,11 +630,11 @@ export function importResult(
       protocol: d.protocol ?? null,
       revision: null,
       source: commit.safeParse(source).success ? source : null,
-      model: briefing ? `claude-${arm}-5-5` : modelFor(arm, d),
+      model: verification?.model ?? (briefing ? `claude-${arm}-5-5` : modelFor(arm, d)),
       answeredModel: answers.length === 1 ? answers[0] : null,
       requestedEffort: requested,
       observedEffort: null,
-      runtime: measured ? (d.claudeVersion ?? d.models?.claudeCode ?? null) : null,
+      runtime: measured || tagged ? (d.claudeVersion ?? d.models?.claudeCode ?? null) : null,
       repetitions: reps ?? new Set(observations.map((o) => o.rep)).size,
       parameters: {
         floor:
@@ -567,6 +646,15 @@ export function importResult(
           d.report?.floor ??
           summary.minConfidence ??
           null,
+        ...(verification
+          ? { verification: true, isolation: canonical(verification.isolation) }
+          : {}),
+        ...(tagged
+          ? { tagModel: d.models.claude, tagCalls: d.tagCalls.length, reusedRouting: rerun }
+          : {}),
+        ...(issue === 1416 && arm === "jev-haiku"
+          ? { selectionModels: canonical(named(rows.map((r) => r.selection?.model))) }
+          : {}),
         ...(pin ? { reviewJudge: pin.judge, reviewRubric: reviewed!.rubricSha } : {}),
         ...(requestSource ? { requestSource } : {}),
         ...(reported.length ? { reportedModels: canonical(reported) } : {}),
@@ -584,21 +672,29 @@ export function importResult(
       identity.parameters.floor = canonical(identity.parameters.floor);
     return validate({
       schemaVersion: 1,
-      id: sha256(canonical([file.sha256, issue, arm, ...(pin ? [pin.sha256] : [])])),
+      id: sha256(
+        canonical([
+          file.sha256,
+          issue,
+          arm,
+          ...(verification ? ["verificationRerun"] : []),
+          ...(pin ? [pin.sha256] : []),
+        ]),
+      ),
       identity,
       kind: reused
         ? "reused"
-        : (measured && !rerun) || (issue === 3452 && arm === "balanced")
+        : (measured && !rerun && !verification) || (issue === 3452 && arm === "balanced")
           ? "shipped"
           : "comparison",
       mode: file.path.includes("-offline-") ? "offline" : "live",
-      date: date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
-      dateSource: date ? "record" : "filename",
+      date: verification?.date ?? date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
+      dateSource: verification?.date || date ? "record" : "filename",
       completedAt: null,
       evidence: { ...file, bytes: bytes.length, ...(pin ? { review: pin } : {}) },
       status: stopped ? "partial" : "complete",
       stop: stopped ? "Stopped or incomplete source" : null,
-      metrics: measures(issue, summary),
+      metrics: measures(issue, verification ? { ...summary, unanimous: undefined } : summary),
       observations,
       outcomes: outcomes(issue, summary, rows, d),
     });

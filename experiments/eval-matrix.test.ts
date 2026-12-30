@@ -797,3 +797,11 @@ test("an unrelated reported subscription model stops the first invocation", asyn
     current: { calls: [{ models: ["different"] }] },
   });
 });
+
+test("Haiku replay includes independently rerun tags and excludes borrowed controls", async () => {
+  const cell = expand({ ...plan, issue: 1593, targets: [subscriptionTarget] })[0];
+  const r = await replay()(cell, "", new AbortController().signal);
+  expect(r.recorded?.map((x) => x.arm)).toEqual(["current", "candidate"]);
+  expect(r.recorded?.[1].metrics.agreement).toBe(19);
+  expect(r.recorded?.[1].review).toBeUndefined();
+});

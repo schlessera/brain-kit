@@ -28,6 +28,8 @@ export function label(r: DisplayRun) {
   return [
     i.arm,
     i.model,
+    i.parameters.tagModel ? "tags " + i.parameters.tagModel : null,
+    i.parameters.verification ? "verification" : null,
     i.requestedEffort ?? "effort not recorded",
     i.parameters.withDiff ? "with diff" : null,
     r.mode === "offline" ? "offline" : null,

@@ -474,7 +474,8 @@ export function replay(): Dispatch {
         r.identity.issue === cell.issue &&
         r.identity.caseSet === cell.fixtureSha &&
         r.identity.parameters.withDiff === (cell.variant === "with-diff") &&
-        r.identity.model === cell.target.model &&
+        (r.identity.model === cell.target.model ||
+          r.identity.parameters.tagModel === cell.target.model) &&
         r.identity.requestedEffort === (cell.effort === "default" ? null : cell.effort) &&
         r.kind !== "reused" &&
         r.status === "complete" &&

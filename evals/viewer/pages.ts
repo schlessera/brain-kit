@@ -38,7 +38,9 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
         ? "▲ " + pendingLabel(pending)
         : valid.some((r) => r.outcomes.destructive.contentLoss > 0)
           ? "▲ Content loss"
-          : "Complete";
+          : valid.some((r) => Object.values(r.outcomes.destructive).some((n) => n > 0))
+            ? "▲ Safety failures"
+            : "Complete";
   const safety = source
     .filter((r) => r.kind !== "reused")
     .flatMap((r) => {

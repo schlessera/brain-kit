@@ -128,6 +128,7 @@ test("reviewed projections retain all non-writes and only the unresolved tuning 
     .filter(
       (r) =>
         r.kind === "comparison" &&
+        (r.identity.issue !== 1593 || r.identity.arm === "current") &&
         r.evidence.path.includes("haiku") &&
         [839, 1593, 850].includes(r.identity.issue),
     );
