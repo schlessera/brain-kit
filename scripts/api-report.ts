@@ -277,14 +277,16 @@ function isInternalMember(member: ts.Node): boolean {
  * the inferred return type of a function or method (a React component's
  * `JSX.Element`). Those nodes are synthesized, so they are not walked as
  * source; the types they print are returned as `inferred`, and the repo's own
- * declarations those types name are followed like written references.
+ * declarations those types name are followed like written references. The
+ * printed nodes are returned too: see `printedSymbols`.
  */
 function publicSurface(
   checker: ts.TypeChecker,
   decl: Declaration,
-): { node: ts.Node; walk: boolean; inferred: ts.Type[] } {
+): { node: ts.Node; walk: boolean; inferred: ts.Type[]; printed: ts.Node[] } {
   const f = ts.factory;
   const inferred: ts.Type[] = [];
+  const printed: ts.Node[] = [];
   const flags = ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.MultilineObjectLiterals;
   /** The written return type, or the inferred one printed and recorded. */
   const returnType = (fn: ts.SignatureDeclaration): ts.TypeNode | undefined => {
@@ -293,7 +295,9 @@ function publicSurface(
     if (!signature) return undefined;
     const type = checker.getReturnTypeOfSignature(signature);
     inferred.push(type);
-    return canonicalUnions(checker.typeToTypeNode(type, fn, flags));
+    const node = canonicalUnions(checker.typeToTypeNode(type, fn, flags));
+    if (node) printed.push(node);
+    return node;
   };
   const modifiers = (mods: readonly ts.ModifierLike[] | undefined) =>
     mods?.filter((m) => m.kind !== ts.SyntaxKind.AsyncKeyword);
@@ -322,13 +326,13 @@ function publicSurface(
       returnType(decl),
       undefined,
     );
-    return { node, walk: true, inferred };
+    return { node, walk: true, inferred, printed };
   }
   if (ts.isVariableDeclaration(decl)) {
-    if (decl.type) return { node: decl.type, walk: true, inferred };
+    if (decl.type) return { node: decl.type, walk: true, inferred, printed };
     const type = checker.getTypeAtLocation(decl);
     const node = canonicalUnions(checker.typeToTypeNode(type, decl, flags)!);
-    return { node, walk: false, inferred: [type] };
+    return { node, walk: false, inferred: [type], printed: [node] };
   }
   if (ts.isClassDeclaration(decl)) {
     const members = decl.members
@@ -390,7 +394,7 @@ function publicSurface(
       decl.heritageClauses,
       members,
     );
-    return { node, walk: true, inferred };
+    return { node, walk: true, inferred, printed };
   }
   if (ts.isInterfaceDeclaration(decl) && decl.members.some(isInternalMember)) {
     const node = f.updateInterfaceDeclaration(
@@ -401,9 +405,9 @@ function publicSurface(
       decl.heritageClauses,
       decl.members.filter((m) => !isInternalMember(m)),
     );
-    return { node, walk: true, inferred };
+    return { node, walk: true, inferred, printed };
   }
-  return { node: decl, walk: true, inferred };
+  return { node: decl, walk: true, inferred, printed };
 }
 
 /** Every symbol a public surface names in a type position: type references,
@@ -536,6 +540,23 @@ function ownNamedTypesIn(checker: ts.TypeChecker, type: ts.Type, within: string)
   return [...found];
 }
 
+/**
+ * The symbols a printed (synthesized) type names. The checker may print a
+ * written `T["member"]` as such while the type it stands for no longer leads
+ * to `T`, so the printed names are followed as well as the type. It keeps each
+ * name's symbol on the identifier, the only link a node without a source has.
+ */
+function printedSymbols(printed: ts.Node): ts.Symbol[] {
+  const found: ts.Symbol[] = [];
+  const visit = (node: ts.Node): void => {
+    const symbol = ts.isIdentifier(node) && (node as { symbol?: ts.Symbol }).symbol;
+    if (symbol) found.push(symbol);
+    ts.forEachChild(node, visit);
+  };
+  visit(printed);
+  return found;
+}
+
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 
 /** The declaration as a signature: its public surface, comments dropped and
@@ -637,13 +658,15 @@ function signatureLines(
   const surfaces = new Map<Declaration, ts.Node>();
   for (let i = 0; i < queue.length; i++) {
     const decl = queue[i];
-    const { node, walk, inferred } = publicSurface(checker, decl);
+    const { node, walk, inferred, printed } = publicSurface(checker, decl);
     surfaces.set(decl, node);
     // An inferred type prints in full, which would hide a retype of a
     // declaration of this repo that it names: printed by name, its own shape
     // is not in the line. Follow those declarations so their own blocks are
     // recorded, as a written reference would be.
     for (const type of inferred) enqueue(ownNamedTypesIn(checker, type, within));
+    for (const type of printed)
+      for (const symbol of printedSymbols(type)) enqueue(ownDeclarations(checker, symbol, within));
     if (!walk) continue;
     problems.push(...unseeable(checker, decl, node));
     for (const symbol of referencedSymbols(checker, node)) {

@@ -3,9 +3,13 @@ import { sendSessionHistory } from "../src/ws/history";
 import { type WSContext } from "../src/ws/clients";
 // Independent default frame budget, so the cap cannot drift with its oracle.
 const FRAME_BUDGET_BYTES = 512_000;
-import type {
-  SessionHistoryMessage,
-  ServerSessionHistory,
+import { createHash } from "node:crypto";
+import {
+  type ClientSessionResume,
+  historyDigestRow,
+  historyDigestSession,
+  type SessionHistoryMessage,
+  type ServerSessionHistory,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 
@@ -166,6 +170,214 @@ describe("sendSessionHistory chunking", () => {
   });
 });
 
+describe("incremental history (#6277)", () => {
+  const replay = (
+    history: SessionHistoryMessage[],
+    resume?: { sinceIndex?: number; headDigest?: string },
+    sessionId = "ogygia",
+  ) => {
+    const ws = fakeSocket();
+    sendSessionHistory(ws, sessionId, history, undefined, undefined, undefined, null, { resume });
+    return frames(ws);
+  };
+  /** What a client holding exactly these rows offers. */
+  const proof = (history: SessionHistoryMessage[], sessionId = "ogygia") => ({
+    sinceIndex: history.length,
+    headDigest: replay(history, {}, sessionId)[0]!.headDigest!,
+  });
+  const rows = Array.from({ length: 12 }, (_, i) => userMsg(`Oar ${i}`));
+
+  test("a client that declared nothing gets the bytes it always got", () => {
+    const ws = fakeSocket();
+    sendSessionHistory(ws, "ogygia", rows);
+    expect(ws.sent).toEqual([
+      JSON.stringify({ type: "session_history", sessionId: "ogygia", messages: rows }),
+    ]);
+  });
+
+  test("the digest is SHA-256 over the session and every row, and only the first frame has it", () => {
+    const big = Array.from({ length: 40 }, (_, i) => userMsg(`${i}-${"x".repeat(50_000)}`));
+    const reply = replay(big, {});
+    const hash = createHash("sha256").update(historyDigestSession("ogygia"));
+    for (const row of reply.flatMap((frame) => frame.messages)) hash.update(historyDigestRow(row));
+    expect(reply.length).toBeGreaterThan(1);
+    expect(reply[0]).toMatchObject({
+      startIndex: 0,
+      totalMessages: 40,
+      headDigest: hash.digest("hex"),
+    });
+    expect(reply[0]).not.toHaveProperty("incremental");
+    for (const frame of reply.slice(1))
+      expect(Object.keys(frame).sort()).toEqual(["append", "messages", "sessionId", "type"]);
+  });
+
+  test("an exact prefix gets only what follows it, and a whole one gets no rows", () => {
+    const [suffix, ...none] = replay(rows, proof(rows.slice(0, 10)));
+    expect(none).toEqual([]);
+    expect(suffix).toMatchObject({
+      incremental: true,
+      startIndex: 10,
+      totalMessages: 12,
+      headDigest: proof(rows).headDigest,
+      messages: rows.slice(10),
+    });
+    const [unchanged] = replay(rows, proof(rows));
+    expect(unchanged).toMatchObject({ unchanged: true, startIndex: 12, totalMessages: 12 });
+    expect(unchanged!.messages).toEqual([]);
+  });
+
+  test("each kind of reply carries the current observations, on its first frame", () => {
+    const now = Date.now();
+    for (const [mark, held] of [
+      ["unchanged", rows],
+      ["incremental", rows.slice(0, 3)],
+    ] as const) {
+      const ws = fakeSocket();
+      const stateRoom = { usedBytes: 1, allowanceBytes: 2, observedAt: now };
+      const contextSize = { promptTokens: 3, observedAt: now - 1_000 } as never;
+      sendSessionHistory(ws, "ogygia", rows, stateRoom, contextSize, undefined, null, {
+        resume: proof(held),
+      });
+      const [frame] = frames(ws);
+      expect(frame).toMatchObject({ [mark]: true, stateRoom, contextSize: { promptTokens: 3 } });
+      expect(frame!.contextSize!.ageMs).toBeGreaterThanOrEqual(1_000);
+      expect(frame!.headDigest).toBe(proof(rows).headDigest);
+    }
+  });
+
+  test("a changed, shorter, foreign or half-given proof gets every row", () => {
+    const edited = rows.map((row, i) => (i === 0 ? userMsg("Oar zero") : row));
+    const offers = {
+      "an edit of the first row": proof(edited),
+      "an edit of the same length": proof(rows.with(5, userMsg("Oar 6"))),
+      "a longer history": proof([...rows, userMsg("Oar 12")]),
+      "another session's rows": proof(rows, "scheria"),
+      "a wrong count": { ...proof(rows), sinceIndex: 11 },
+      "no digest": { sinceIndex: 12 },
+      "no count": { headDigest: proof(rows).headDigest },
+      "nothing held": proof([]),
+    };
+    for (const [name, offer] of Object.entries(offers)) {
+      const [frame] = replay(rows, offer);
+      expect(frame!.messages, name).toEqual(rows);
+      expect(frame, name).not.toHaveProperty("incremental");
+      expect(frame, name).not.toHaveProperty("unchanged");
+      expect(frame!.startIndex, name).toBe(0);
+    }
+  });
+
+  test("a row cut to fit is proven as it was sent, and a long suffix arrives in chunks", () => {
+    const long = [
+      userMsg("y".repeat(5_000_000)),
+      ...Array.from({ length: 30 }, (_, i) => userMsg(`${i}-${"z".repeat(50_000)}`)),
+    ];
+    const full = replay(long, {}).flatMap((frame) => frame.messages);
+    const suffix = replay(long, proof(long.slice(0, 1)));
+    expect(suffix.length).toBeGreaterThan(1);
+    expect(suffix[0]).toMatchObject({ incremental: true, startIndex: 1, totalMessages: 31 });
+    expect(suffix.flatMap((frame) => frame.messages)).toEqual(full.slice(1));
+  });
+
+  test("large first-frame metadata never cuts a row the digest already covers", () => {
+    const ws = fakeSocket();
+    // Many small texts, none of them cut alone: the row no longer fits beside them.
+    const lines = Array.from({ length: 350 }, (_, i) => `${i} ${"y".repeat(1_000)}`);
+    const long: SessionHistoryMessage[] = [
+      { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "Log", input: { lines } }] },
+      userMsg("Oar"),
+    ];
+    sendSessionHistory(
+      ws,
+      "ogygia",
+      long,
+      {
+        observedAt: "2026-07-12T00:00:00.000Z",
+        notes: Array.from({ length: 4_000 }, () => "n".repeat(50)),
+      } as never,
+      undefined,
+      undefined,
+      null,
+      { resume: {} },
+    );
+    const sent = ws.sent.map((raw) => JSON.parse(raw) as ServerSessionHistory);
+    const hash = createHash("sha256").update(historyDigestSession("ogygia"));
+    for (const row of sent.flatMap((frame) => frame.messages)) hash.update(historyDigestRow(row));
+    expect(sent[0]!.headDigest).toBe(hash.digest("hex"));
+    for (const raw of ws.sent)
+      expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
+  });
+});
+
+describe("compact history (#6280)", () => {
+  const words = "Sail past the Sirens with wax in every ear but mine. ";
+  const said = (i: number, size = 1): SessionHistoryMessage => ({
+    role: "assistant",
+    content: `${i} ${words.repeat(size)}\n\n${words}`,
+    thinking: `${i} ${words}`,
+    toolCalls: [],
+    parts: [
+      { kind: "thinking", text: `${i} ${words}` },
+      { kind: "text", text: `${i} ${words.repeat(size)}` },
+      { kind: "text", text: words },
+    ],
+  });
+  const send = (history: SessionHistoryMessage[], compact: boolean, resume?: object) => {
+    const ws = fakeSocket();
+    sendSessionHistory(ws, "ogygia", history, undefined, undefined, undefined, null, {
+      resume,
+      compact,
+    });
+    const parsed = ws.sent.map((raw) => {
+      expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
+      const frame = parseServerMessage(raw);
+      if (!frame.ok) throw new Error(frame.error);
+      return frame.message as ServerSessionHistory;
+    });
+    return {
+      bytes: ws.sent.reduce((sum, raw) => sum + Buffer.byteLength(raw), 0),
+      raw: ws.sent,
+      parsed,
+      rows: parsed.flatMap((frame) => frame.messages),
+    };
+  };
+
+  test("the same rows and digest arrive in fewer bytes, over every chunk and after a proof", () => {
+    // Mixed: rows that compact, a user row, and one cut to the size bound.
+    const history = [
+      ...Array.from({ length: 30 }, (_, i) => said(i, 400)),
+      userMsg("Row on."),
+      said(31, 20_000),
+    ];
+    const full = send(history, false, {});
+    const compact = send(history, true, {});
+    expect(full.raw.length).toBeGreaterThan(2);
+    expect(compact.rows).toEqual(full.rows);
+    expect(compact.bytes).toBeLessThan(full.bytes * 0.6);
+    expect(compact.parsed[0]!.headDigest).toBe(full.parsed[0]!.headDigest!);
+    const hash = createHash("sha256").update(historyDigestSession("ogygia"));
+    for (const row of compact.rows) hash.update(historyDigestRow(row));
+    const proof = { sinceIndex: 32, headDigest: hash.digest("hex") };
+    expect(compact.parsed[0]!.headDigest).toBe(proof.headDigest);
+    for (const more of [[], [said(40)]])
+      for (const encoding of [true, false]) {
+        const again = send([...history, ...more], encoding, proof);
+        expect(again.rows).toEqual(more);
+        expect(again.parsed[0]).toMatchObject(
+          more.length ? { incremental: true } : { unchanged: true },
+        );
+      }
+  });
+
+  test("without the capability a row keeps every field", () => {
+    const { raw } = send([said(1)], false);
+    expect(JSON.parse(raw[0]!)).toEqual({
+      type: "session_history",
+      sessionId: "ogygia",
+      messages: [said(1)],
+    });
+  });
+});
+
 describe("negotiated history pages", () => {
   const rows = (n: number) => Array.from({ length: n }, (_, i) => userMsg(`Ithaca ${i}`));
   function read(messages: SessionHistoryMessage[], beforeIndex?: number, rangeDigest?: string) {
@@ -254,6 +466,99 @@ describe("negotiated history pages", () => {
     }
     expect(read(all, 300)[0]?.messages).toEqual(all);
     expect(read(all, 299, page!.rangeDigest)[0]?.messages).toEqual(all);
+  });
+
+  /** The same request on a connection that also declared incremental and compact history. */
+  function both(messages: SessionHistoryMessage[], more: object = {}, metadata?: object) {
+    const ws = fakeSocket();
+    const request: ClientSessionResume = {
+      type: "session_resume",
+      sessionId: "ithaca",
+      pageId: "voyage",
+      limit: 100,
+      ...more,
+    };
+    sendSessionHistory(ws, "ithaca", messages, metadata as never, undefined, request, null, {
+      resume: request,
+      compact: true,
+    });
+    return ws.sent.map((raw) => {
+      expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
+      const frame = parseServerMessage(raw);
+      if (!frame.ok) throw new Error(frame.error);
+      return frame.message as ServerSessionHistory;
+    });
+  }
+  const digest = (messages: SessionHistoryMessage[]) => {
+    const hash = createHash("sha256").update(historyDigestSession("ithaca"));
+    for (const row of messages) hash.update(historyDigestRow(row));
+    return hash.digest("hex");
+  };
+
+  test("only a page that opens a chat with every row carries their digest (#6277)", () => {
+    const few = rows(40).map((row) => ({ ...row, content: row.content + "x".repeat(50_000) }));
+    const opened = both(few);
+    expect(opened.length).toBeGreaterThan(1);
+    expect(opened[0]!.headDigest).toBe(digest(few));
+    for (const frame of opened.slice(1)) expect(frame).not.toHaveProperty("headDigest");
+
+    const all = rows(400);
+    const [tail] = both(all);
+    const older = { beforeIndex: 300, rangeDigest: tail!.rangeDigest };
+    for (const [name, frames, startIndex] of [
+      ["tail", [tail!], 300],
+      ["older page", both(all, older), 200],
+      ["replacement", both([...all, userMsg("new")], older), 0],
+    ] as const) {
+      expect(frames[0]!.startIndex, name).toBe(startIndex);
+      expect(frames[0], name).not.toHaveProperty("headDigest");
+    }
+  });
+
+  test("a page is no answer to a proof sent with it", () => {
+    for (const all of [rows(40), rows(400)]) {
+      const plain = both(all);
+      expect(both(all, { sinceIndex: all.length, headDigest: digest(all) })).toEqual(plain);
+      expect(plain[0]).not.toHaveProperty("unchanged");
+      expect(plain.flatMap((frame) => frame.messages)).toEqual(all.slice(-100));
+    }
+  });
+
+  test("compact page rows arrive whole, under the range digest of whole rows (#6280)", () => {
+    const text = "Sail past the Sirens with wax in every ear but mine. ".repeat(20);
+    const all = rows(400).with(350, {
+      role: "assistant",
+      content: `${text}\n\n${text}`,
+      toolCalls: [],
+      parts: [
+        { kind: "text", text },
+        { kind: "text", text },
+      ],
+    });
+    const [whole] = read(all);
+    const [compact] = both(all);
+    expect(compact).toEqual(whole!);
+    const ws = fakeSocket();
+    const request = { type: "session_resume" as const, sessionId: "ithaca", pageId: "voyage" };
+    sendSessionHistory(ws, "ithaca", all, undefined, undefined, { ...request, limit: 100 }, null, {
+      compact: true,
+    });
+    expect(ws.sent[0]!.length).toBeLessThan(JSON.stringify(whole).length - text.length);
+    const older = both(all, { beforeIndex: 300, rangeDigest: compact!.rangeDigest });
+    expect(older[0]).toMatchObject({ mode: "prepend", startIndex: 200 });
+  });
+
+  test("a page has no empty chunk, however large its first frame's metadata", () => {
+    const notes = Array.from({ length: 4_000 }, () => "n".repeat(50));
+    const large = [userMsg("y".repeat(390_000)), userMsg("Oar")];
+    const frames = both(large, {}, { observedAt: "2026-07-12T00:00:00.000Z", notes });
+    let next = 0;
+    for (const frame of frames) {
+      expect(frame.chunkIndex).toBe(next);
+      expect(frame.messages.length).toBeGreaterThan(0);
+      next += frame.messages.length;
+    }
+    expect(next).toBe(2);
   });
 });
 

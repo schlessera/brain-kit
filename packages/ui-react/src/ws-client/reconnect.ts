@@ -25,6 +25,21 @@ export function createReconnectHealing(
   let reattachSessionId: string | null = null;
   /** Sessions whose started follow-up needs history to be whole (#1002). */
   const followUpRefresh = new Set<string>();
+  /**
+   * Chats this page held while a socket was gone and has not read since. Only
+   * the one in view is read again on a reconnect. The host sends the others
+   * unasked to nobody who resumes explicitly (#6278), so each is read when it
+   * is opened, whichever surface opens it.
+   */
+  const missed = new Set<string>();
+  const stopOpening = root.stores.chat.subscribe(({ activeSessionId: opened }, prev) => {
+    if (!opened || opened === prev.activeSessionId || !missed.has(opened)) return;
+    // Most surfaces ask right after they select: theirs is the same request.
+    queueMicrotask(() => {
+      if (missed.has(opened) && root.stores.chat.getState().activeSessionId === opened)
+        send({ type: "session_resume", sessionId: opened });
+    });
+  });
 
   /**
    * Read a session's history again for a started follow-up that arrived
@@ -64,21 +79,29 @@ export function createReconnectHealing(
 
   function disconnected(): void {
     wasDisconnected = true;
+    for (const sessionId of Object.keys(root.stores.chat.getState().buffers)) missed.add(sessionId);
     reattachSessionId = null;
   }
 
-  function connected(): void {
-    if (!wasDisconnected) return;
-    wasDisconnected = false;
+  /** The session a socket that opens now resumes, after a drop. */
+  function resumes(): string | null {
     const chat = root.stores.chat.getState();
-    const active = activeChat(chat);
-    if (!chat.activeSessionId) return;
+    if (!wasDisconnected || !chat.activeSessionId) return null;
     // Speech alone has no session to replay, and asking for one reads its newest page again.
-    if (active.messages.length === 0 && chat.historyOwners[chat.activeSessionId]) return;
-    resyncSessionId = chat.activeSessionId;
+    if (activeChat(chat).messages.length === 0 && chat.historyOwners[chat.activeSessionId])
+      return null;
+    return chat.activeSessionId;
+  }
+
+  function connected(): void {
+    const sessionId = resumes();
+    wasDisconnected = false;
+    if (!sessionId) return;
+    const active = activeChat(root.stores.chat.getState());
+    resyncSessionId = sessionId;
     if (!active.isStreaming) {
       // Not mid-stream: replay right away.
-      resyncIfNeeded(chat.activeSessionId);
+      resyncIfNeeded(sessionId);
       return;
     }
     // Mid-stream: reattach. Only the host knows whether the turn is still
@@ -86,8 +109,8 @@ export function createReconnectHealing(
     // says which (a scoped `thinking` or `idle`) after a history that keeps
     // the messages already drawn (#1013). The resync flag stays: the turn's
     // end replays the finished answer.
-    reattachSessionId = chat.activeSessionId;
-    send({ type: "session_resume", sessionId: chat.activeSessionId });
+    reattachSessionId = sessionId;
+    send({ type: "session_resume", sessionId });
   }
 
   return {
@@ -96,6 +119,11 @@ export function createReconnectHealing(
     markHistoryReplaced,
     disconnected,
     connected,
+    resumes,
+    /** A chat's history was asked for on this socket. */
+    asked(sessionId: string): void {
+      missed.delete(sessionId);
+    },
     /** A started follow-up arrived incomplete: its session's history is read again once its turn ends. */
     refreshAfterTurn(sessionId: string): void {
       followUpRefresh.add(sessionId);
@@ -109,9 +137,12 @@ export function createReconnectHealing(
     /** The account's context was dropped: nothing pending survives it. */
     drop(): void {
       followUpRefresh.clear();
+      missed.clear();
       resyncSessionId = null;
     },
     dispose(): void {
+      stopOpening();
+      missed.clear();
       resyncSessionId = null;
     },
   };

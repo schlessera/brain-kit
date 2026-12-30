@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { until } from "../../../tests/helpers/until.js";
-import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ClientMessage, Draft } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.ts";
+import { draftHold } from "../src/lib/composer-send.ts";
 import {
   createDraftStore,
+  draftSnapshots,
   snapshotSaveList,
   type ComposerSnapshot,
 } from "../src/stores/draft-state.ts";
@@ -13,6 +15,8 @@ import { SESSION, snapshotHost, type SnapshotHost } from "./snapshot-host.ts";
 // Outgoing snapshots (#3155, design brief rev 5 §2): the draft store's list
 // and the draft client's saves, dispatch and recovery, against the fixture
 // host that keeps #3588's rules. Odysseus fixtures only; no key, no network.
+
+type Combined = Extract<ClientMessage, { type: "draft_save_and_send" }>;
 
 class FixtureSocket {
   static last: FixtureSocket | undefined;
@@ -45,6 +49,12 @@ class FixtureSocket {
       .filter(
         (f): f is Extract<ClientMessage, { type: "chat_message" }> => f.type === "chat_message",
       );
+  }
+  /** The combined sends (#6281). */
+  combined() {
+    return this.sent
+      .map((raw) => JSON.parse(raw) as ClientMessage)
+      .filter((f): f is Combined => f.type === "draft_save_and_send");
   }
 }
 
@@ -694,5 +704,1258 @@ describe("the draft client", () => {
         .filter((s) => s.status === 200)
         .map((s) => s.body.snapshots!.map((x) => `${x.requestId}:${x.state}`).join()),
     ).toEqual(["r1:returned", `${frame.requestId}:dispatched`]);
+  });
+
+  /** A message the host accepted, and the socket lost before it could say so (#6771). */
+  async function lostAcceptance(
+    host: SnapshotHost,
+    before?: (page: ReturnType<typeof boot>) => void,
+    files: (draftId: string) => ComposerSnapshot["files"] = () => [],
+  ) {
+    const page = boot(host);
+    const { socket, drafts, id } = page;
+    drafts().createSnapshot(
+      id(),
+      SESSION,
+      snap({ snapshotId: "s1", requestId: "r1", files: files(id()) }),
+      "",
+    );
+    await until(() => socket.messages().length === 1, "the message is sent");
+    const draftId = socket.messages()[0]!.draftRef!.draftId;
+    expect(host.accept(socket.messages()[0]!)).toBe("consumed");
+    before?.(page);
+    socket.close();
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    const saves = host.calls.filter((c) => c.startsWith("PUT")).length;
+    await until(() => FixtureSocket.last !== socket, "the page reconnects");
+    const next = FixtureSocket.last!;
+    next.open();
+    next.deliver(HELLO);
+    next.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+    next.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+    await until(() => !drafts().drafts[draftId]?.host, "the page knows its draft is gone");
+    // The loop had no delay: a few rounds of every timer show it.
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    return {
+      ...page,
+      socket: next,
+      draftId,
+      saves: () => host.calls.filter((c) => c.startsWith("PUT")).slice(saves),
+    };
+  }
+
+  test("an accepted message whose answer was lost is not saved again and again", async () => {
+    const host = snapshotHost();
+    const { drafts, id, draftId, saves } = await lostAcceptance(host);
+    expect(saves().length).toBeLessThanOrEqual(1);
+    expect(id()).not.toBe(draftId);
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    expect(draftSnapshots(drafts().drafts[id()]).map((s) => [s.requestId, s.text])).toEqual([
+      ["r1", "Row past the Sirens."],
+    ]);
+  });
+
+  test("text typed after the loss is saved in its chat, without the lost message, and may be sent", async () => {
+    const host = snapshotHost();
+    const { ui, drafts, id, draftId, saves } = await lostAcceptance(host);
+    const known = saves().length;
+    drafts().edit(id(), SESSION, { text: "Wax for every ear" });
+    await until(() => saves().length > known, "the new text is saved");
+    await until(() => drafts().drafts[id()]?.host?.edit === drafts().drafts[id()]?.edit, "stored");
+    expect(saves().length).toBe(known + 1);
+    const row = host.rows.get(id())!;
+    expect(row).toMatchObject({ sessionId: SESSION, text: "Wax for every ear" });
+    expect(row.snapshots ?? []).toEqual([]);
+    expect(host.rows.get(draftId)?.deleted).toBe(true);
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    expect(draftSnapshots(drafts().drafts[id()])).toHaveLength(1);
+    // The lost message does not hold the next one.
+    expect(draftHold(ui, drafts().drafts[id()])).toMatchObject({ waitsForLastMessage: false });
+  });
+
+  test("text typed before the page learns of the loss stays in its chat, under a new id", async () => {
+    const host = snapshotHost();
+    const { drafts, id, draftId } = await lostAcceptance(host, (page) =>
+      page.drafts().edit(page.id(), SESSION, { text: "Wax for every ear" }),
+    );
+    await until(() => host.rows.get(id())?.text === "Wax for every ear", "saved");
+    expect(id()).not.toBe(draftId);
+    expect(host.rows.get(id())!.sessionId).toBe(SESSION);
+    expect(draftSnapshots(drafts().drafts[id()]).map((s) => s.requestId)).toEqual(["r1"]);
+  });
+
+  test("Send again after the loss reaches the host once, under a new request and a new draft", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, id, draftId, saves } = await lostAcceptance(host);
+    const known = saves().length;
+    expect(ui.connection.drafts.resendSnapshot("r1")).toBe(true);
+    await until(() => socket.messages().length > 0, "the new request is sent");
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(socket.messages()).toHaveLength(1);
+    const frame = socket.messages()[0]!;
+    expect(frame.requestId).not.toBe("r1");
+    expect(frame.text).toBe("Row past the Sirens.");
+    expect(frame.draftRef!.draftId).toBe(id());
+    expect(frame.draftRef!.draftId).not.toBe(draftId);
+    expect(saves()).toHaveLength(known + 1);
+    expect(host.snapshotsOf(id()).map((s) => s.requestId)).toEqual([frame.requestId!]);
+    expect(host.accept(frame)).toBe("consumed");
+    socket.deliver({
+      type: "session_info",
+      sessionId: SESSION,
+      isNew: false,
+      requestId: frame.requestId,
+    });
+    await until(() => drafts().sends[frame.requestId!]?.state === "accepted", "accepted");
+    expect(draftSnapshots(drafts().drafts[id()])).toEqual([]);
+  });
+
+  test("a message with files cannot be sent again from here: it returns, its files to be chosen again", async () => {
+    const file = photoSetFile(2);
+    const store = createDraftStore();
+    const s = () => store.getState();
+    s().createSnapshot(
+      s().idFor(SESSION),
+      SESSION,
+      snap({ snapshotId: "s1", requestId: "r1", files: [{ fileId: file.fileId, file }] }),
+      "",
+    );
+    const old = s().idFor(SESSION);
+    s().beginSnapshotSend({
+      requestId: "r1",
+      draftId: old,
+      sessionId: SESSION,
+      text: "Row past the Sirens.",
+      attachments: [],
+      snapshotId: "s1",
+      draftRef: null,
+      message: snap({ snapshotId: "s1", requestId: "r1" }).message!,
+      unconfirmedAs: "disconnected",
+    });
+    s().hostGone(old);
+    const now = s().idFor(SESSION);
+    expect(now).not.toBe(old);
+    s().resendSnapshot(now, "s1", {
+      snapshotId: "s2",
+      requestId: "r2",
+      message: snap({ snapshotId: "s2", requestId: "r2" }).message!,
+    });
+    const [kept, ...rest] = draftSnapshots(s().drafts[now]);
+    expect(rest).toEqual([]);
+    expect(kept).toMatchObject({ snapshotId: "s1", state: "returned", why: { kind: "failed" } });
+    expect(snapshotSaveList(s().drafts[now]!).writes).toEqual([]);
+    expect(s().editSnapshot(now, "s1")).toBe(true);
+    // The original belongs to the draft that is gone, so it reads as one to choose again.
+    expect(s().drafts[now]!.files).toEqual([{ file, lineage: old }]);
+  });
+
+  test("a message the host never stored is still saved and sent when its draft is gone", async () => {
+    const host = snapshotHost();
+    const { socket, drafts, id } = boot(host);
+    drafts().edit(id(), SESSION, { text: "Wax for every ear" });
+    await until(() => !!drafts().drafts[id()]?.host, "stored");
+    const old = id();
+    host.rows.get(old)!.deleted = true;
+    drafts().createSnapshot(
+      old,
+      SESSION,
+      snap({ snapshotId: "s1", requestId: "r1" }),
+      "Wax for every ear",
+    );
+    await until(() => socket.messages().length === 1, "the message is sent");
+    expect(socket.messages()[0]!.draftRef!.draftId).not.toBe(old);
+    expect(host.snapshotsOf(id()).map((s) => s.requestId)).toEqual(["r1"]);
+  });
+
+  test("Send again of a lost message with files gives it back to the reader, and sends nothing", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, id, draftId, saves } = await lostAcceptance(
+      host,
+      undefined,
+      (draft) => {
+        const fileId = host.storeFile(draft, "harbours.txt");
+        const { draftId: _lineage, ...file } = host.files.get(fileId)!;
+        return [{ fileId, file }];
+      },
+    );
+    const known = saves().length;
+    expect(ui.connection.drafts.resendSnapshot("r1")).toBe(false);
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(socket.messages()).toEqual([]);
+    expect(saves()).toHaveLength(known);
+    expect(drafts().sends.r1).toBeUndefined();
+    expect(drafts().editSnapshot(id(), "s1")).toBe(true);
+    expect(drafts().drafts[id()]).toMatchObject({
+      text: "Row past the Sirens.",
+      files: [{ lineage: draftId }],
+    });
+  });
+
+  test("a lost message stays through the next one's acceptance and another device's edit", async () => {
+    const host = snapshotHost();
+    const { socket, drafts, id } = await lostAcceptance(host);
+    const lost = () => draftSnapshots(drafts().drafts[id()]).map((s) => s.requestId);
+    drafts().createSnapshot(id(), SESSION, snap({ snapshotId: "s3", requestId: "r3" }), "");
+    await until(() => socket.messages().length === 1, "the next message is sent");
+    expect(host.accept(socket.messages()[0]!)).toBe("consumed");
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r3" });
+    await until(() => drafts().sends.r3?.state === "accepted", "accepted");
+    expect(lost()).toEqual(["r1"]);
+    drafts().edit(id(), SESSION, { text: "Wax" });
+    await until(
+      () => drafts().drafts[id()]?.host?.edit === drafts().drafts[id()]?.edit,
+      "its text is stored",
+    );
+    host.rows.get(id())!.revision++;
+    host.rows.get(id())!.text = "Wax for every ear";
+    drafts().restore(
+      (await (await host.request(`https://x.invalid/api/drafts/${id()}`)).json()) as Draft,
+    );
+    expect(drafts().drafts[id()]!.text).toBe("Wax for every ear");
+    expect(lost()).toEqual(["r1"]);
+  });
+
+  test("a full queue gives back the new message, never the lost one", async () => {
+    const host = snapshotHost({ limit: 1 });
+    const { drafts, id } = await lostAcceptance(host);
+    host.seed("draft-pylos", [
+      { snapshotId: "s9", requestId: "r9", text: "Which wind for Pylos?", state: "held" },
+    ]);
+    drafts().createSnapshot(
+      id(),
+      SESSION,
+      snap({ snapshotId: "s3", requestId: "r3", text: "Mind the rocks" }),
+      "",
+    );
+    await until(() => drafts().outgoingFull !== null, "the queue is full");
+    const mine = Object.values(drafts().drafts).find((d) => d.text === "Mind the rocks")!;
+    expect(draftSnapshots(mine).map((s) => s.requestId)).toEqual(["r1"]);
+  });
+});
+
+describe("one Send in one frame (#6281)", () => {
+  const COMBINED = {
+    ...HELLO,
+    capabilities: { ...HELLO.capabilities, draftSaveAndSend: true },
+  };
+  const TEXT = "Row past the Sirens.";
+  const puts = (host: SnapshotHost) => host.calls.filter((c) => c.startsWith("PUT"));
+  const rows = (ui: BrainUiRoot, session = SESSION) =>
+    ui.stores.chat
+      .getState()
+      .buffers[session]!.messages.filter((m) => m.role === "user" || m.content)
+      .map((m) => [m.role, m.content]);
+  /** Everything a page still does by itself, given every timer it set. */
+  async function quiet() {
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+  }
+  /** Lists carry the drafts themselves when asked to (#6283); returns how many they did. */
+  function withBodies(host: SnapshotHost) {
+    const plain = host.request;
+    let count = 0;
+    host.request = async (url, init) => {
+      const response = await plain(url, init);
+      if (!url.includes("include=body")) return response;
+      const list = (await response.json()) as { drafts: Draft[] };
+      const bodies = await Promise.all(
+        list.drafts.map(async ({ draftId }) => (await plain(`/drafts/${draftId}`)).json()),
+      );
+      count += bodies.length;
+      return Response.json({ ...list, draftCount: bodies.length, bodies, omittedDraftIds: [] });
+    };
+    return () => count;
+  }
+  /** Type a message and send it. */
+  function send(page: ReturnType<typeof boot>, over: Partial<ComposerSnapshot> = {}) {
+    const text = over.text ?? TEXT;
+    const s = snap({ snapshotId: "s1", requestId: "r1", ...over, text });
+    page.drafts().edit(page.id(), SESSION, { text });
+    page.drafts().createSnapshot(page.id(), SESSION, s, text);
+  }
+  async function sent(host: SnapshotHost, hello: Record<string, unknown> = COMBINED) {
+    const page = boot(host, hello);
+    send(page);
+    await until(() => page.socket.combined().length === 1, "the combined send");
+    return { ...page, frame: page.socket.combined()[0]! };
+  }
+  function answer(socket: FixtureSocket, text: string, sessionId = SESSION, turnId = "turn-1") {
+    socket.deliver({ type: "text_delta", sessionId, turnId, text });
+  }
+  /** The socket goes, and the next one is greeted as the first was. */
+  async function reconnect(socket: FixtureSocket, hello: Record<string, unknown> = COMBINED) {
+    socket.close();
+    await until(() => FixtureSocket.last !== socket, "the page reconnects");
+    const next = FixtureSocket.last!;
+    next.open();
+    next.deliver(hello);
+    next.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+    next.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+    return next;
+  }
+
+  test("a host that takes it gets the save and the message once, and nothing else is sent or saved", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, id, frame } = await sent(host);
+    const draftId = id();
+    expect(frame).toMatchObject({
+      draftId,
+      ifMatch: 0,
+      save: {
+        sessionId: SESSION,
+        text: "",
+        snapshots: [{ requestId: "r1", text: TEXT, state: "dispatched" }],
+      },
+      message: { type: "chat_message", text: TEXT, sessionId: SESSION, requestId: "r1" },
+    });
+    expect(frame.message.draftRef, "the host names its own revision").toBeUndefined();
+    expect(rows(ui)).toEqual([["user", TEXT]]);
+    const { receipt, message } = await host.command(frame);
+    socket.deliver(receipt);
+    expect(drafts().drafts[draftId]!.host!.revision).toBe(1);
+    expect(host.accept(message!)).toBe("consumed");
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r1" });
+    await quiet();
+    expect(drafts().sends.r1).toMatchObject({ state: "accepted" });
+    expect(drafts().drafts[draftId]?.snapshots ?? []).toEqual([]);
+    expect(puts(host)).toEqual([]);
+    expect(socket.combined()).toHaveLength(1);
+    expect(socket.messages()).toEqual([]);
+    expect(host.saves).toHaveLength(1);
+  });
+
+  test("answers that come before the save's receipt give one user entry and one answer; another chat goes on", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, frame } = await sent(host);
+    // The reader looks into another running chat and comes back.
+    ui.stores.chat.getState().setActiveSession("nestor-pylos");
+    ui.stores.chat.getState().setActiveSession(SESSION);
+    const { receipt, message } = await host.command(frame);
+    host.accept(message!);
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r1" });
+    answer(socket, "The wax holds.");
+    answer(socket, "Pylos answers.", "nestor-pylos", "turn-2");
+    await until(() => rows(ui).length === 2, "the answer is shown");
+    expect(rows(ui)).toEqual([
+      ["user", TEXT],
+      ["assistant", "The wax holds."],
+    ]);
+    expect(drafts().sends.r1).toMatchObject({ state: "accepted" });
+    socket.deliver(receipt);
+    await quiet();
+    expect(rows(ui)).toEqual([
+      ["user", TEXT],
+      ["assistant", "The wax holds."],
+    ]);
+    expect(ui.stores.chat.getState().buffers["nestor-pylos"]!.messages.at(-1)!.content).toBe(
+      "Pylos answers.",
+    );
+    expect(drafts().sends.r1).toMatchObject({ state: "accepted" });
+    expect(host.saves).toHaveLength(1);
+    expect(puts(host)).toEqual([]);
+  });
+
+  test("text typed while the send is out stays, and is saved after the message is accepted", async () => {
+    const host = snapshotHost();
+    const { socket, drafts, id, frame } = await sent(host);
+    drafts().edit(id(), SESSION, { text: "Then rest." });
+    const { receipt, message } = await host.command(frame);
+    socket.deliver(receipt);
+    expect(drafts().drafts[id()]!.text).toBe("Then rest.");
+    expect(drafts().drafts[id()]!.host!.edit).not.toBe(drafts().drafts[id()]!.edit);
+    host.accept(message!);
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r1" });
+    await until(() => host.rows.get(id())?.text === "Then rest.", "the edit is saved");
+    expect(host.saves.map((s) => s.status)).toEqual([200, 200]);
+    expect(drafts().drafts[id()]!.conflict).toBeNull();
+    expect(socket.combined()).toHaveLength(1);
+    expect(socket.messages()).toEqual([]);
+  });
+
+  test("an acceptance whose save receipt is still out frees a draft that stays for its other message", async () => {
+    const host = snapshotHost();
+    host.seed("draft-ithaca", [
+      { snapshotId: "kept", requestId: "r0", text: "Moly for Circe.", state: "returned" },
+    ]);
+    const page = boot(host, COMBINED);
+    await until(() => page.id() === "draft-ithaca", "restored");
+    page
+      .drafts()
+      .createSnapshot(page.id(), SESSION, snap({ snapshotId: "s1", requestId: "r1" }), "");
+    await until(() => page.socket.combined().length === 1, "the combined send");
+    const { receipt, message } = await host.command(page.socket.combined()[0]!);
+    host.accept(message!);
+    page.socket.deliver({
+      type: "session_info",
+      sessionId: SESSION,
+      isNew: false,
+      requestId: "r1",
+    });
+    page.drafts().edit("draft-ithaca", SESSION, { text: "Then rest." });
+    await until(() => host.rows.get("draft-ithaca")!.text === "Then rest.", "the edit is saved");
+    page.socket.deliver(receipt);
+    await quiet();
+    expect(host.saves.map((s) => s.status)).toEqual([200, 200]);
+    expect(page.drafts().drafts["draft-ithaca"]!.host!.revision).toBe(
+      host.rows.get("draft-ithaca")!.revision,
+    );
+    expect(page.drafts().drafts["draft-ithaca"]!.conflict).toBeNull();
+  });
+
+  for (const bodies of [false, true])
+    test(`text typed after a lost combined send is saved over it, never a conflict with itself${bodies ? ", when the list has its body" : ""}`, async () => {
+      const host = snapshotHost();
+      const listed = bodies ? withBodies(host) : undefined;
+      const { socket, drafts, id, frame } = await sent(host);
+      const draftId = id();
+      await host.command(frame);
+      drafts().edit(draftId, SESSION, { text: "Then rest." });
+      const next = await reconnect(socket);
+      await until(() => host.rows.get(draftId)?.text === "Then rest.", "the edit is saved");
+      expect(drafts().drafts[draftId]!.conflict).toBeNull();
+      expect(host.saves.map((s) => s.status)).toEqual([200, 200]);
+      expect(host.snapshotsOf(draftId).map((s) => s.requestId)).toEqual(["r1"]);
+      await quiet();
+      if (listed) expect(listed()).toBeGreaterThan(0);
+      expect(next.combined()).toEqual([]);
+      expect(next.messages()).toEqual([]);
+    });
+
+  test("a combined send accepted while its answers were lost is not sent again, nor saved again and again", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, id, frame } = await sent(host);
+    const { message } = await host.command(frame);
+    expect(host.accept(message!)).toBe("consumed");
+    const next = await reconnect(socket);
+    await until(
+      () => draftSnapshots(drafts().drafts[id()])[0]?.gone !== undefined,
+      "the page knows its draft is gone",
+      15_000,
+    );
+    await quiet();
+    expect(puts(host)).toHaveLength(1);
+    expect(host.saves).toHaveLength(1);
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    expect(next.combined()).toEqual([]);
+    expect(next.messages()).toEqual([]);
+    expect(ui.connection.drafts.resendSnapshot("r1")).toBe(true);
+    await until(() => next.combined().length === 1, "Send again");
+    const again = next.combined()[0]!;
+    expect(again.message.requestId).not.toBe("r1");
+    expect(again.draftId).not.toBe(frame.draftId);
+    expect((await host.command(again)).receipt.status).toBe(200);
+  });
+
+  test("a full chat gives the text back, and the message was never sent", async () => {
+    const host = snapshotHost({ limit: 1 });
+    host.seed("draft-other-device", [
+      { snapshotId: "o1", requestId: "ro1", text: "Oar", state: "returned" },
+    ]);
+    const { ui, socket, drafts, id, frame } = await sent(host);
+    const { receipt, message } = await host.command(frame);
+    expect(message).toBeNull();
+    socket.deliver(receipt);
+    await until(() => drafts().outgoingFull !== null, "the chat is full");
+    expect(drafts().drafts[id()]!.text).toBe(TEXT);
+    expect(drafts().sends.r1).toBeUndefined();
+    expect(rows(ui)).toEqual([]);
+    expect(ui.stores.chat.getState().buffers[SESSION]!.isStreaming).toBe(false);
+    await quiet();
+    expect(socket.combined()).toHaveLength(1);
+    expect(socket.messages()).toEqual([]);
+  });
+
+  test.each([false, true])(
+    "a conflict keeps both versions and sends nothing (host's draft left out: %p)",
+    async (currentOmitted) => {
+      const host = snapshotHost();
+      const page = boot(host, COMBINED);
+      page.drafts().edit(page.id(), SESSION, { text: "Row" });
+      await until(() => !!page.drafts().drafts[page.id()]?.host, "stored");
+      const draftId = page.id();
+      // Another device writes, with a picture.
+      const image = {
+        attachmentId: "a-harbour",
+        mime: "image/png" as const,
+        bytes: btoa("\u0089PNG harbour"),
+        name: null,
+      };
+      const theirs = { ...host.rows.get(draftId)!, text: "Turn back", attachments: [image] };
+      host.rows.set(draftId, { ...theirs, revision: 2 });
+      send(page);
+      await until(() => page.socket.combined().length === 1, "the combined send");
+      const { receipt } = await host.command(page.socket.combined()[0]!);
+      expect(receipt).toMatchObject({ status: 409, error: { error: "DRAFT_CONFLICT" } });
+      const reads = host.calls.filter((c) => c === `GET /api/drafts/${draftId}`).length;
+      const { current: _current, ...error } = receipt.error!;
+      page.socket.deliver(currentOmitted ? { ...receipt, error, currentOmitted } : receipt);
+      await until(() => !!page.drafts().drafts[draftId]?.conflict, "the conflict is shown");
+      expect(page.drafts().drafts[draftId]!.conflict).toMatchObject({
+        other: { revision: 2, text: "Turn back", attachments: [image] },
+      });
+      expect(host.calls.filter((c) => c === `GET /api/drafts/${draftId}`).length - reads).toBe(
+        currentOmitted ? 1 : 0,
+      );
+      expect(draftSnapshots(page.drafts().drafts[draftId]).map((s) => s.text)).toEqual([TEXT]);
+      expect(page.drafts().sends.r1).toBeUndefined();
+      expect(rows(page.ui)).toEqual([]);
+      await quiet();
+      expect(page.socket.combined()).toHaveLength(1);
+      expect(page.socket.messages()).toEqual([]);
+      expect(host.rows.get(draftId)!.text).toBe("Turn back");
+    },
+  );
+
+  test.each(["stored", "never arrived"])(
+    "the socket goes before any answer, the save %s: it is confirmed by itself, and the message waits for the reader",
+    async (what) => {
+      const host = snapshotHost();
+      const { ui, socket, drafts, id, frame } = await sent(host);
+      const draftId = id();
+      if (what === "stored") await host.command(frame);
+      socket.close();
+      expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+      const next = await reconnect(socket);
+      await until(() => drafts().drafts[draftId]?.host?.revision === 1, "the save is confirmed");
+      await quiet();
+      // The same save, by its own key: stored once, whichever way it went.
+      expect(puts(host)).toHaveLength(1);
+      expect(host.saves.filter((s) => s.status === 200)).toHaveLength(1);
+      expect(host.snapshotsOf(draftId).map((s) => [s.requestId, s.state])).toEqual([
+        ["r1", "dispatched"],
+      ]);
+      expect(next.combined()).toEqual([]);
+      expect(next.messages()).toEqual([]);
+      expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+      expect(rows(ui)).toEqual([]);
+      // The reader decides: once, under a new request.
+      expect(ui.connection.drafts.resendSnapshot("r1")).toBe(true);
+      await until(() => next.combined().length === 1, "Send again");
+      await quiet();
+      expect(next.combined()).toHaveLength(1);
+      expect(next.messages()).toEqual([]);
+      expect(next.combined()[0]!.message.requestId).not.toBe("r1");
+    },
+  );
+
+  test("a frame the host dropped without naming it is not sent again by itself", async () => {
+    const host = snapshotHost();
+    const { socket, drafts, id } = await sent(host);
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many frames; slow down." });
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    await until(() => host.snapshotsOf(id()).length === 1, "its save is stored on its own");
+    await quiet();
+    expect(socket.combined()).toHaveLength(1);
+    expect(socket.messages()).toEqual([]);
+    expect(puts(host)).toHaveLength(1);
+  });
+
+  test("a host that had the command before leaves the message unconfirmed", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, frame } = await sent(host);
+    await host.command(frame);
+    const { receipt } = await host.command(frame);
+    expect(receipt.repeated).toBe(true);
+    socket.deliver(receipt);
+    await quiet();
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    expect(rows(ui)).toEqual([]);
+    expect(socket.combined()).toHaveLength(1);
+    expect(socket.messages()).toEqual([]);
+    expect(puts(host)).toEqual([]);
+  });
+
+  test("a message refused after its save comes back from the saved snapshot", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, id, frame } = await sent(host);
+    const { receipt } = await host.command(frame);
+    socket.deliver(receipt);
+    socket.deliver({
+      type: "error",
+      code: "SESSION_LIMIT",
+      message: "Too many chats run.",
+      sessionId: SESSION,
+      requestId: "r1",
+    });
+    await until(
+      () => draftSnapshots(drafts().drafts[id()])[0]?.state === "returned",
+      "the message is returned",
+    );
+    expect(draftSnapshots(drafts().drafts[id()])[0]!.text).toBe(TEXT);
+    await quiet();
+    expect(rows(ui)).toEqual([]);
+    expect(socket.combined()).toHaveLength(1);
+    expect(socket.messages()).toEqual([]);
+  });
+
+  /**
+   * A host, and `lose`: from then on no save gets an answer, though the host
+   * stores the first one if `stored`. The page sees `at` (0: nothing). `find`
+   * ends it, after the refusals in `then`.
+   */
+  function losing() {
+    const host = snapshotHost();
+    const plain = host.request;
+    let losses: { stored: boolean; at: number } | null = null;
+    let refusals: number[] = [];
+    let lost = 0;
+    host.request = async (url, init) => {
+      if (init?.method !== "PUT") return plain(url, init);
+      if (!losses) {
+        const status = refusals.shift();
+        return status ? Response.json({}, { status }) : plain(url, init);
+      }
+      const { stored, at } = losses;
+      if (stored && lost === 0) await plain(url, init);
+      lost++;
+      if (at === 0) throw new TypeError("Failed to fetch");
+      return Response.json({}, { status: at });
+    };
+    return {
+      host,
+      plain,
+      lose(stored: boolean, at = 0) {
+        losses = { stored, at };
+      },
+      isLost: () => until(() => lost > 0, "a save without an answer"),
+      find(then: number[] = []) {
+        losses = null;
+        refusals = then;
+      },
+    };
+  }
+  /** The host does what the page asks of it from here on, once each; how many messages it ran. */
+  function serve(host: SnapshotHost, socket: FixtureSocket) {
+    const ran: (string | undefined)[] = [];
+    let commands = 0;
+    let messages = 0;
+    const accept = (message: Parameters<SnapshotHost["accept"]>[0]) => {
+      ran.push(message.requestId);
+      host.accept(message);
+      socket.deliver({
+        type: "session_info",
+        sessionId: SESSION,
+        isNew: false,
+        requestId: message.requestId,
+      });
+    };
+    const plain = socket.send.bind(socket);
+    socket.send = (raw) => {
+      plain(raw);
+      const combined = socket.combined()[commands];
+      if (combined) {
+        commands++;
+        void host.command(combined).then(({ receipt, message }) => {
+          socket.deliver(receipt);
+          if (message) accept(message);
+        });
+      }
+      const message = socket.messages()[messages];
+      if (message) {
+        messages++;
+        queueMicrotask(() => accept(message));
+      }
+    };
+    return ran;
+  }
+  async function away(host: SnapshotHost, hello: Record<string, unknown>) {
+    const page = boot(host, hello);
+    await until(() => page.drafts().snapshotsOn, "the host's hello");
+    page.socket.close();
+    return page;
+  }
+  async function back(host: SnapshotHost, hello: Record<string, unknown>, before: FixtureSocket) {
+    await until(() => FixtureSocket.last !== before, "the page reconnects");
+    const next = FixtureSocket.last!;
+    next.open();
+    const ran = serve(host, next);
+    next.deliver(hello);
+    next.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+    next.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+    return { next, ran };
+  }
+
+  for (const [kind, hello] of [
+    ["one frame", COMBINED],
+    ["two steps", HELLO],
+  ] as const)
+    describe(`a save by PUT whose answer was lost, on a host that takes ${kind}`, () => {
+      test.each([
+        ["stored", true, 0, []],
+        ["never arrived", false, 0, []],
+        ["stored behind a proxy that gave up", true, 502, []],
+        ["never arrived behind a proxy that gave up", false, 502, []],
+        ["stored, its retry turned away", true, 0, [503]],
+        ["stored, its retry held back", true, 0, [429]],
+      ] as const)("a message sent while away goes once: %s", async (_what, stored, at, then) => {
+        const { host, lose, isLost, find } = losing();
+        const page = await away(host, hello);
+        lose(stored, at);
+        send(page);
+        const draftId = page.id();
+        await isLost();
+        find([...then]);
+        const { next, ran } = await back(host, hello, page.socket);
+        await until(() => ran.length > 0, "the message runs", 15_000);
+        await quiet();
+        expect(ran).toEqual(["r1"]);
+        // Its save had gone: two steps, whatever the host takes.
+        expect(next.combined()).toEqual([]);
+        expect(next.messages()).toHaveLength(1);
+        expect(host.saves.map((s) => s.status)).toEqual([200]);
+        expect(page.drafts().sends.r1).toMatchObject({ state: "accepted" });
+        expect(page.drafts().drafts[draftId]?.conflict ?? null).toBeNull();
+      });
+
+      test.each([true, false])(
+        "text typed after it is saved over it, and the message still goes once (stored: %p)",
+        async (stored) => {
+          const { host, lose, isLost, find } = losing();
+          const page = await away(host, hello);
+          lose(stored, 0);
+          send(page);
+          await isLost();
+          page.drafts().edit(page.id(), SESSION, { text: "Then rest." });
+          find();
+          const { ran } = await back(host, hello, page.socket);
+          await until(() => ran.length > 0, "the message runs", 15_000);
+          await until(
+            () => [...host.rows.values()].some((r) => !r.deleted && r.text === "Then rest."),
+            "the edit is saved",
+          );
+          await quiet();
+          expect(ran).toEqual(["r1"]);
+          expect(page.drafts().drafts[page.id()]).toMatchObject({
+            text: "Then rest.",
+            conflict: null,
+          });
+        },
+      );
+
+      test("a message sent after an unanswered save of the text goes once", async () => {
+        const { host, lose, isLost, find } = losing();
+        const page = boot(host, hello);
+        const ran = serve(host, page.socket);
+        await until(() => page.drafts().snapshotsOn, "the host's hello");
+        lose(true, 0);
+        page.drafts().edit(page.id(), SESSION, { text: "Row" });
+        const draftId = page.id();
+        await isLost();
+        find();
+        send(page);
+        await until(() => ran.length > 0, "the message runs", 15_000);
+        await quiet();
+        expect(ran).toEqual(["r1"]);
+        expect(page.drafts().drafts[draftId]?.conflict ?? null).toBeNull();
+      });
+
+      test("a message taken back meanwhile is never sent, and the draft is no conflict", async () => {
+        const { host, lose, isLost, find } = losing();
+        const page = await away(host, hello);
+        lose(true, 0);
+        send(page, { state: "held", dispatch: undefined });
+        const draftId = page.id();
+        await isLost();
+        page.drafts().patchSnapshot(draftId, "s1", { state: "returned" });
+        find();
+        const { ran } = await back(host, hello, page.socket);
+        await until(
+          () => host.snapshotsOf(draftId).some((s) => s.state === "returned"),
+          "it is returned on the host",
+        );
+        await quiet();
+        expect(ran).toEqual([]);
+        expect(page.drafts().editSnapshot(draftId, "s1")).toBe(true);
+        await until(() => host.rows.get(draftId)!.text === TEXT, "its text is saved");
+        await quiet();
+        expect(page.drafts().drafts[draftId]).toMatchObject({ text: TEXT, conflict: null });
+        expect(host.snapshotsOf(draftId)).toEqual([]);
+        expect(ran).toEqual([]);
+      });
+
+      test("another device's change since is a conflict, and nothing is sent", async () => {
+        const { host, lose, isLost, find, plain } = losing();
+        const page = await away(host, hello);
+        lose(false, 0);
+        send(page);
+        const draftId = page.id();
+        await isLost();
+        await plain(`/drafts/${draftId}`, {
+          method: "PUT",
+          headers: { "if-match": "0", "idempotency-key": "circe" },
+          body: JSON.stringify({ sessionId: SESSION, text: "Turn back", attachmentIds: [] }),
+        });
+        find();
+        const { ran } = await back(host, hello, page.socket);
+        await until(() => !!page.drafts().drafts[draftId]?.conflict, "the conflict is shown");
+        await quiet();
+        expect(ran).toEqual([]);
+        expect(page.drafts().drafts[draftId]!.conflict).toMatchObject({
+          other: { text: "Turn back" },
+        });
+        expect(draftSnapshots(page.drafts().drafts[draftId]).map((s) => s.text)).toEqual([TEXT]);
+      });
+
+      test("a stored draft emptied after its lost save is deleted, not a conflict", async () => {
+        const { host, lose, isLost, find } = losing();
+        const page = boot(host, hello);
+        await until(() => page.drafts().snapshotsOn, "the host's hello");
+        page.drafts().edit(page.id(), SESSION, { text: "Row" });
+        const draftId = page.id();
+        await until(() => !!page.drafts().drafts[draftId]?.host, "stored");
+        lose(true, 0);
+        page.drafts().edit(draftId, SESSION, { text: "Row on" });
+        await isLost();
+        find();
+        page.drafts().edit(draftId, SESSION, { text: "" });
+        await until(() => host.rows.get(draftId)!.deleted === true, "deleted", 15_000);
+        expect(page.drafts().drafts[draftId]?.conflict ?? null).toBeNull();
+      });
+
+      test("the device's own version, opened over a lost save, is what is saved", async () => {
+        const { host, lose, isLost, find } = losing();
+        const page = boot(host, hello);
+        await until(() => page.drafts().snapshotsOn, "the host's hello");
+        lose(false, 0);
+        page.drafts().edit(page.id(), SESSION, { text: "Row" });
+        const draftId = page.id();
+        const lost = page.drafts().drafts[draftId]!;
+        await isLost();
+        page.drafts().adoptDeviceRecord({
+          draftId,
+          sessionId: SESSION,
+          editedAt: lost.editedAt,
+          text: "Row south",
+          attachments: [],
+          host: null,
+        });
+        // Its edits are counted afresh, so the lost save would pass for this version's own.
+        expect(page.drafts().drafts[draftId]!.edit).toBe(lost.edit);
+        find();
+        await until(() => host.rows.get(draftId)?.text === "Row south", "it is saved", 15_000);
+        await quiet();
+        expect(page.drafts().drafts[draftId]).toMatchObject({ text: "Row south", conflict: null });
+      });
+    });
+
+  test("two messages due together are saved together and sent one by one, in order", async () => {
+    const host = snapshotHost();
+    const page = boot(host, COMBINED);
+    send(page);
+    send(page, { snapshotId: "s2", requestId: "r2", text: "Then the rocks." });
+    await until(() => page.socket.messages().length === 2, "both are sent");
+    expect(page.socket.combined()).toEqual([]);
+    expect(page.socket.messages().map((m) => m.requestId)).toEqual(["r1", "r2"]);
+    expect(host.saves).toHaveLength(1);
+  });
+
+  test("a first message carries its new chat's correlation, and binds to the chat it started", async () => {
+    const host = snapshotHost();
+    const page = boot(host, COMBINED);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const drafts = page.drafts();
+    const draftId = drafts.idFor(null);
+    const first = snap({ snapshotId: "s1", requestId: "r1" });
+    const { sessionId: _sessionId, ...message } = first.message!;
+    drafts.createSnapshot(draftId, null, { ...first, message }, "");
+    await until(() => page.socket.combined().length === 1, "the combined send");
+    const frame = page.socket.combined()[0]!;
+    expect(frame.message.sessionId).toBeUndefined();
+    expect(frame.save.sessionId).toBeNull();
+    expect(frame.message.draftId).toBeString();
+    expect(page.ui.stores.chat.getState().pendingDraftId).toBe(frame.message.draftId!);
+    const result = await host.command(frame);
+    page.socket.deliver(result.receipt);
+    host.accept(result.message!, "voyage-new");
+    page.socket.deliver({
+      type: "session_info",
+      sessionId: "voyage-new",
+      isNew: true,
+      requestId: "r1",
+      draftId: frame.message.draftId,
+    });
+    await until(
+      () => page.ui.stores.chat.getState().activeSessionId === "voyage-new",
+      "the new chat opens",
+    );
+    expect(rows(page.ui, "voyage-new")).toEqual([["user", TEXT]]);
+  });
+
+  test("a refused first message leaves no chat waiting", async () => {
+    const host = snapshotHost({ limit: 0 });
+    const page = boot(host, COMBINED);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const draftId = page.drafts().idFor(null);
+    const first = snap({ snapshotId: "s1", requestId: "r1" });
+    const { sessionId: _sessionId, ...message } = first.message!;
+    page.drafts().createSnapshot(draftId, null, { ...first, message }, "");
+    await until(() => page.socket.combined().length === 1, "the combined send");
+    page.socket.deliver((await host.command(page.socket.combined()[0]!)).receipt);
+    await until(() => page.drafts().outgoingFull !== null, "refused");
+    const chat = page.ui.stores.chat.getState();
+    expect(chat.pendingDraftId).toBeNull();
+    expect(chat.draft?.messages ?? []).toEqual([]);
+    expect(chat.draft?.isStreaming ?? false).toBe(false);
+  });
+
+  test("a host without the capability gets the save, then the message", async () => {
+    const host = snapshotHost();
+    const page = boot(host);
+    send(page);
+    await until(() => page.socket.messages().length === 1, "the message is sent");
+    expect(page.socket.combined()).toEqual([]);
+    expect(puts(host)).toHaveLength(1);
+    expect(page.socket.messages()[0]!.draftRef).toEqual({ draftId: page.id(), revision: 1 });
+  });
+
+  test("a command too large for one frame goes in two steps", async () => {
+    const host = snapshotHost();
+    const page = boot(host, COMBINED);
+    // Three bytes each: the count is of bytes, not of characters.
+    const text = "\u20ac".repeat(2_100_000);
+    send(page, { text });
+    await until(() => page.socket.messages().length === 1, "the message is sent");
+    expect(page.socket.combined()).toEqual([]);
+    expect(host.saves).toHaveLength(1);
+    expect(page.socket.messages()[0]!.text).toHaveLength(text.length);
+  });
+
+  test("nothing is sent before the host's first frame; its hello then decides how", async () => {
+    for (const hello of [COMBINED, HELLO]) {
+      const host = snapshotHost();
+      const page = boot(host, hello);
+      page.socket.close();
+      const socket = await (async () => {
+        await until(() => FixtureSocket.last !== page.socket, "the page reconnects");
+        return FixtureSocket.last!;
+      })();
+      socket.open();
+      send(page);
+      await until(() => host.saves.length === 1, "its save is stored");
+      await quiet();
+      expect(socket.combined()).toEqual([]);
+      expect(socket.messages()).toEqual([]);
+      socket.deliver(hello);
+      socket.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+      socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+      await until(() => socket.messages().length === 1, "the waiting message is sent");
+      // Its save went over HTTP meanwhile, so it leaves from that revision.
+      expect(socket.messages()[0]).toMatchObject({ requestId: "r1", draftRef: { revision: 1 } });
+      socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r1" });
+      send(page, { snapshotId: "s2", requestId: "r2", text: "Then the rocks." });
+      const combined = hello === COMBINED;
+      await until(
+        () => socket.combined().length + socket.messages().length === 2,
+        "the next message is sent",
+      );
+      await quiet();
+      expect([socket.combined().length, socket.messages().length]).toEqual(
+        combined ? [1, 1] : [0, 2],
+      );
+      page.ui.dispose();
+    }
+  });
+});
+
+describe.each([
+  ["in one frame", true],
+  ["in two steps", false],
+] as const)("a message goes to the chat of its draft, %s (#6269)", (_name, combined) => {
+  const HOST = {
+    ...HELLO,
+    capabilities: { ...HELLO.capabilities, ...(combined ? { draftSaveAndSend: true } : {}) },
+  };
+  const NEW = "voyage-new";
+  /** A message as Send makes it in a chat that has no id yet. */
+  function unnamed(over: Parameters<typeof snap>[0]): ComposerSnapshot {
+    const s = snap(over);
+    const { sessionId: _none, ...message } = s.message!;
+    return { ...s, message };
+  }
+  const waiting = () =>
+    unnamed({
+      snapshotId: "sB",
+      requestId: "rB",
+      text: "With the chart.",
+      state: "held",
+      dispatch: undefined,
+      uploads: ["q1"],
+    });
+  type Page = ReturnType<typeof boot>;
+  const sends = (page: Page) =>
+    combined ? page.socket.combined().map((f) => f.message) : page.socket.messages();
+  /** The host takes the `n`th send: its save if that comes with it, and the message it may start. */
+  async function taken(host: SnapshotHost, page: Page, n: number) {
+    await until(() => sends(page).length > n, `send ${n}`);
+    if (!combined) return page.socket.messages()[n]!;
+    const { receipt, message } = await host.command(page.socket.combined()[n]!);
+    page.socket.deliver(receipt);
+    expect(receipt.status, JSON.stringify(receipt.error)).toBe(200);
+    return message!;
+  }
+  /** The host starts the message's turn, in the chat it names or in a new one. */
+  function start(host: SnapshotHost, page: Page, message: Awaited<ReturnType<typeof taken>>) {
+    const sessionId = message.sessionId ?? NEW;
+    host.accept(message, sessionId);
+    page.socket.deliver({
+      type: "session_info",
+      sessionId,
+      isNew: !message.sessionId,
+      requestId: message.requestId,
+      ...(message.draftId ? { draftId: message.draftId } : {}),
+    });
+    return sessionId;
+  }
+  const stored = (host: SnapshotHost, page: Page, id: string) => {
+    const fileId = host.storeFile(id, "chart.txt");
+    page.drafts().snapshotStored(id, "sB", "q1", { ...host.files.get(fileId)! } as never);
+    return fileId;
+  };
+  /** A new chat with B held on its file, and A sent from it. */
+  async function held() {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.drafts().createSnapshot(id, null, waiting(), "");
+    await until(() => host.snapshotsOf(id).length === 1, "B is saved, held");
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    return { host, page, id, first: await taken(host, page, 0) };
+  }
+
+  test("held on a file until after the chat has its id", async () => {
+    const { host, page, id, first } = await held();
+    expect(first.sessionId).toBeUndefined();
+    expect(start(host, page, first)).toBe(NEW);
+    await until(() => host.rows.get(id)!.sessionId === NEW, "the draft is bound");
+    const fileId = stored(host, page, id);
+    const second = await taken(host, page, 1);
+    expect(second).toMatchObject({
+      requestId: "rB",
+      sessionId: NEW,
+      attachmentRefs: [{ kind: "attachment", fileId }],
+    });
+    expect(second.draftId, "no new chat is waited for").toBeUndefined();
+    start(host, page, second);
+    await until(() => draftSnapshots(page.drafts().drafts[id]).length === 0, "nothing is left");
+    expect(sends(page)).toHaveLength(2);
+    expect(host.saves.filter((s) => s.status !== 200)).toEqual([]);
+  });
+
+  test("its file stored, and text typed, while the first message has no answer yet", async () => {
+    const { host, page, id, first } = await held();
+    stored(host, page, id);
+    page.drafts().edit(id, null, { text: "Then rest." });
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(sends(page), "it waits for the chat").toHaveLength(1);
+    start(host, page, first);
+    const second = await taken(host, page, 1);
+    expect(second).toMatchObject({ requestId: "rB", sessionId: NEW, text: "With the chart." });
+    expect(host.rows.get(id)!.sessionId).toBe(NEW);
+    start(host, page, second);
+    await until(() => host.rows.get(id)?.text === "Then rest.", "the text is saved there");
+    expect(host.rows.get(id)!.sessionId).toBe(NEW);
+    expect(sends(page)).toHaveLength(2);
+  });
+
+  /** The socket goes, and the next one is greeted as the first was. */
+  async function reconnect(page: Page) {
+    const old = page.socket;
+    old.close();
+    await until(() => FixtureSocket.last !== old, "the page reconnects");
+    page.socket = FixtureSocket.last!;
+    page.socket.open();
+    page.socket.deliver(HOST);
+  }
+
+  test.each(["", "Then rest."])(
+    "its file saved after the connection was lost, before the first message is accepted (typed: %p)",
+    async (typed) => {
+      const { host, page, id, first } = await held();
+      await reconnect(page);
+      expect(page.drafts().sends.rA?.state).toBe("unconfirmed");
+      if (typed) page.drafts().edit(id, null, { text: typed });
+      stored(host, page, id);
+      // The host's revision is no longer the one the first message names.
+      await until(() => host.snapshotsOf(id).some((s) => s.fileIds.length === 1), "the file saved");
+      for (let i = 0; i < 20; i++) await Bun.sleep(1);
+      expect(sends(page), "it waits for the chat").toHaveLength(0);
+      start(host, page, first);
+      const second = await taken(host, page, 0);
+      expect(second).toMatchObject({ requestId: "rB", sessionId: NEW });
+      expect(host.rows.get(id)).toMatchObject({ sessionId: NEW, text: typed });
+      start(host, page, second);
+      await until(() => draftSnapshots(page.drafts().drafts[id]).length === 0, "nothing is left");
+      expect(sends(page)).toHaveLength(1);
+    },
+  );
+
+  test("when the first message, never confirmed, is sent again: one starts the chat, the other follows", async () => {
+    const { host, page, id } = await held();
+    await reconnect(page);
+    stored(host, page, id);
+    await until(() => host.snapshotsOf(id).some((s) => s.fileIds.length === 1), "the file saved");
+    expect(page.ui.connection.drafts.resendSnapshot("rA")).toBe(true);
+    // Both are due in one save, so each leaves on its own, whatever the host can do.
+    await until(() => page.socket.messages().length === 1, "one of them");
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(page.socket.messages(), "the other waits for the chat").toHaveLength(1);
+    const one = page.socket.messages()[0]!;
+    expect(one.sessionId).toBeUndefined();
+    start(host, page, one);
+    await until(() => page.socket.messages().length + page.socket.combined().length === 2, "both");
+    const two = page.socket.messages()[1] ?? (await taken(host, page, 0));
+    expect(two.sessionId).toBe(NEW);
+    expect([one.text, two.text].sort()).toEqual(["Row past the Sirens.", "With the chart."]);
+    start(host, page, two);
+    await until(() => draftSnapshots(page.drafts().drafts[id]).length === 0, "nothing is left");
+    expect(host.saves.filter((s) => s.status !== 200)).toEqual([]);
+  });
+
+  test("starts the chat itself when the first message turns out never accepted", async () => {
+    const { host, page, id } = await held();
+    await reconnect(page);
+    stored(host, page, id);
+    await until(() => host.snapshotsOf(id).some((s) => s.fileIds.length === 1), "the file saved");
+    page.socket.deliver({
+      type: "error",
+      code: "TURN_FAILED",
+      message: "Refused.",
+      requestId: "rA",
+    });
+    const only = await taken(host, page, 0);
+    expect(only.requestId).toBe("rB");
+    expect(only.sessionId).toBeUndefined();
+    expect(sends(page)).toHaveLength(1);
+  });
+
+  test("the first message of a new chat, never confirmed, sent again by itself", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    await taken(host, page, 0);
+    await reconnect(page);
+    expect(page.ui.connection.drafts.resendSnapshot("rA")).toBe(true);
+    const again = await taken(host, page, 0);
+    expect(again.sessionId).toBeUndefined();
+    expect(start(host, page, again)).toBe(NEW);
+    expect(page.ui.stores.chat.getState().activeSessionId).toBe(NEW);
+    expect(
+      page.ui.stores.chat
+        .getState()
+        .buffers[NEW]!.messages.filter((m) => m.role === "user")
+        .map((m) => m.requestId),
+    ).toEqual([again.requestId]);
+  });
+
+  test("two messages written in a new chat while disconnected: the second leaves from the revision the first one's acceptance made", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.socket.close();
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    await until(() => host.snapshotsOf(id).length === 1, "the first is saved");
+    const second = unnamed({ snapshotId: "sB", requestId: "rB", text: "With the chart." });
+    page.drafts().createSnapshot(id, null, second, "");
+    await until(() => host.snapshotsOf(id).length === 2, "the second is saved");
+    await reconnect(page);
+    await until(() => page.socket.messages().length === 1, "the first is sent");
+    const saved = host.saves.length;
+    start(host, page, page.socket.messages()[0]!);
+    await until(() => page.socket.messages().length === 2, "the second is sent");
+    expect(page.socket.messages()[1]).toMatchObject({
+      requestId: "rB",
+      sessionId: NEW,
+      // The one its acceptance of the first made, by the page's own count: no save made it (#6813).
+      draftRef: { draftId: id, revision: saved + 1 },
+    });
+    expect(host.saves).toHaveLength(saved);
+    expect(page.socket.combined()).toEqual([]);
+  });
+
+  test("the message after a first one the host refused", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    await taken(host, page, 0);
+    page.socket.deliver({
+      type: "error",
+      code: "TURN_FAILED",
+      message: "Refused.",
+      requestId: "rA",
+    });
+    await until(() => page.drafts().sends.rA?.state === "refused", "refused");
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sC", requestId: "rC" }), "");
+    expect(await taken(host, page, 1)).toMatchObject({ requestId: "rC" });
+  });
+
+  test("Send again of one whose answer was lost", async () => {
+    const { host, page, id, first } = await held();
+    start(host, page, first);
+    await until(() => host.rows.get(id)!.sessionId === NEW, "the draft is bound");
+    stored(host, page, id);
+    await taken(host, page, 1);
+    await reconnect(page);
+    page.socket.deliver({ type: "session_history", sessionId: NEW, messages: [] });
+    page.socket.deliver({ type: "status", sessionId: NEW, status: "idle" });
+    expect(page.drafts().sends.rB?.state).toBe("unconfirmed");
+    expect(page.ui.connection.drafts.resendSnapshot("rB")).toBe(true);
+    const again = await taken(host, page, 0);
+    expect(again).toMatchObject({ sessionId: NEW, text: "With the chart." });
+    expect(again.requestId).not.toBe("rB");
+  });
+
+  test("held, when the page was reloaded before the first message is accepted", async () => {
+    const { host, id, first } = await held();
+    host.storeFile(id, "chart.txt");
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    await until(() => draftSnapshots(page.drafts().drafts[id]).length === 2, "restored");
+    page.drafts().showNewChat(id);
+    expect(page.drafts().sends.rA).toMatchObject({ state: "unconfirmed", draftRef: null });
+    start(host, page, first);
+    await until(() => host.rows.get(id)!.sessionId === NEW, "the draft is bound");
+    page.ui.stores.chat.getState().setActiveSession(NEW);
+    page.socket.deliver({ type: "session_history", sessionId: NEW, messages: [] });
+    page.ui.connection.drafts.sendPaused(id, "sB");
+    expect(await taken(host, page, 0)).toMatchObject({ requestId: "rB", sessionId: NEW });
+  });
+
+  test("one that names a chat its draft has left", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    const id = page.id();
+    page
+      .drafts()
+      .createSnapshot(
+        id,
+        SESSION,
+        { ...waiting(), message: snap({ snapshotId: "", requestId: "rB" }).message },
+        "",
+      );
+    await until(() => host.snapshotsOf(id).length === 1, "held");
+    // A voice task took the conversation to a chat of its own, and the host moved the draft with it.
+    const row = host.rows.get(id)!;
+    row.sessionId = NEW;
+    row.revision++;
+    host.accept(
+      {
+        type: "chat_message",
+        text: "Row on.",
+        requestId: "voice",
+        draftRef: { draftId: id, revision: 0 },
+      },
+      NEW,
+    );
+    page.drafts().associateVoice(id, NEW, "voice", SESSION);
+    page.ui.stores.chat.getState().setActiveSession(NEW);
+    page.socket.deliver({ type: "session_history", sessionId: NEW, messages: [] });
+    await until(() => page.drafts().drafts[id]!.host?.sessionId === NEW, "bound");
+    stored(host, page, id);
+    expect(await taken(host, page, 0)).toMatchObject({ requestId: "rB", sessionId: NEW });
   });
 });

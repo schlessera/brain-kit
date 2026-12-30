@@ -80,6 +80,7 @@ function setup(
     ...backendOptions,
   });
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
     brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),

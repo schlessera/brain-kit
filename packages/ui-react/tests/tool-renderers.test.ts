@@ -9,7 +9,6 @@ import { registerBuiltinRenderers, GENERIC_RENDERER } from "../src/components/ch
 import { registerHeavyRenderers } from "../src/components/chat/renderers/heavy.js";
 import { needsHeavyRenderer } from "../src/components/chat/renderers/heavy-names.js";
 import { getTouchedFile } from "../src/components/chat/touched-file.js";
-import type { ToolCall } from "../src/stores/chat-store.js";
 
 function toolCall(name: string, extra: Partial<ToolCallView> = {}): ToolCallView {
   return { id: "t1", name, input: {}, ...extra };
@@ -50,12 +49,10 @@ describe("tool-renderer resolution", () => {
     const tool = toolCall("write_file", { input: { path: "notes/a.md", content: "x" } });
     expect(write?.touchedFile?.(tool)).toBe("notes/a.md");
     expect(write?.semantics?.writePath?.(tool)).toBe("notes/a.md");
-    expect(getTouchedFile(tool as unknown as ToolCall)).toBe("notes/a.md");
-    expect(
-      getTouchedFile(
-        toolCall("edit_file", { input: { path: "notes/b.md" } }) as unknown as ToolCall,
-      ),
-    ).toBe("notes/b.md");
+    expect(getTouchedFile(tool)).toBe("notes/a.md");
+    expect(getTouchedFile(toolCall("edit_file", { input: { path: "notes/b.md" } }))).toBe(
+      "notes/b.md",
+    );
   });
 
   test("needsHeavyRenderer matches the exact tools registered by registerHeavyRenderers", () => {
@@ -120,13 +117,13 @@ describe("tool-renderer resolution", () => {
 
     for (const name of sampleNames) {
       const actuallyRegistered = heavyOnly.resolve(toolCall(name), "pi") !== null;
-      expect(needsHeavyRenderer(name), name).toBe(actuallyRegistered);
+      expect(needsHeavyRenderer({ name }), name).toBe(actuallyRegistered);
     }
-    expect(needsHeavyRenderer("mcp__brain_ui__brain_google_gmail_read")).toBe(false);
-    expect(needsHeavyRenderer("mcp__brain_ui__brain_google_gmail_search")).toBe(false);
-    expect(needsHeavyRenderer("mcp__other__show_block")).toBe(false);
-    expect(needsHeavyRenderer("brain_github_unknown")).toBe(false);
-    expect(needsHeavyRenderer("brain_apify_unknown")).toBe(false);
+    expect(needsHeavyRenderer({ name: "mcp__brain_ui__brain_google_gmail_read" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "mcp__brain_ui__brain_google_gmail_search" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "mcp__other__show_block" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "brain_github_unknown" })).toBe(false);
+    expect(needsHeavyRenderer({ name: "brain_apify_unknown" })).toBe(false);
   });
 
   test("an unknown tool name falls back to the generic renderer", () => {

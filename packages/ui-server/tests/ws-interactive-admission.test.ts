@@ -112,6 +112,7 @@ async function setup(twoTurns = false) {
   const bridges: BackendBridge[] = [];
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge, signal }) {

@@ -290,9 +290,9 @@ function checkIndexFresh(brain: BrainContext, db: Database, scanner: Contaminati
   const onDisk = getMarkdownFiles(brain.root, brain.taxonomy);
   const present = new Set(onDisk);
   for (const path of onDisk) {
-    let raw: string;
+    let bytes: Buffer;
     try {
-      raw = readFileSync(join(brain.root, path), "utf-8");
+      bytes = readFileSync(join(brain.root, path));
     } catch (e) {
       if (!hashes.has(path)) continue;
       const code = (e as NodeJS.ErrnoException).code;
@@ -303,8 +303,10 @@ function checkIndexFresh(brain: BrainContext, db: Database, scanner: Contaminati
         );
       continue;
     }
+    const raw = bytes.toString("utf-8");
     if (hashes.has(path)) {
-      if (hashes.get(path) !== createHash("sha256").update(raw).digest("hex")) {
+      // The bytes, not the text: decoding gives different invalid bytes one hash.
+      if (hashes.get(path) !== createHash("sha256").update(bytes).digest("hex")) {
         stale.push(`${path}: changed since it was indexed`);
       }
       // The contamination scan reads these same bytes, so it sees exactly

@@ -195,6 +195,12 @@ export interface ToolCall {
   policyChange?: PolicyChangeReview;
   id: string;
   name: string;
+  /**
+   * The bridge tool the session's backend makes this call, where its declared
+   * prefix says other than the name's own spelling (`ToolCallView.bridgeTool`).
+   * The root keeps it (`restampChat`).
+   */
+  bridgeTool?: string | null;
   input: Record<string, unknown>;
   inputJson: string;
   output?: string;
@@ -1045,7 +1051,7 @@ export interface ChatState {
    */
   bindDraftSession: (sessionId: string) => void;
   /** Mint and remember the correlation id for a draft turn about to be sent. */
-  startDraftTurn: () => string;
+  startDraftTurn: (id?: string) => string;
   /** Switch the view to a session (creating an empty buffer if none), or to the draft (null). */
   setActiveSession: (sessionId: string | null) => void;
   /**

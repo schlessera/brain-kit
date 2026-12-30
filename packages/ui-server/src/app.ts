@@ -1,3 +1,4 @@
+import { hostToolHistory } from "./agent/host-tool-names.js";
 import { createGoogleApprovalRoutes } from "./routes/google-approvals.js";
 import {
   googleBrainId,
@@ -23,6 +24,7 @@ import { createTrustSettings, trustSettingsAuthority } from "./brain/trust-setti
 import { createNetworkRecipientRules } from "./brain/network-recipient-rules.js";
 import { createTrustSettingsRoutes } from "./routes/trust-settings.js";
 import { createTrustGitHubIdentity } from "./brain/trust-github-identity.js";
+import { safetyWritesSettled } from "./governance/safety-writes.js";
 import { SafetyHistory } from "./governance/safety-history.js";
 import { createSessionSafetyRoutes } from "./routes/session-safety.js";
 import { createNetworkGrantRoutes } from "./routes/network-grants.js";
@@ -131,6 +133,8 @@ import {
   referenceCredentialValues,
   resolveComputeConfig,
   resolveServerConfig,
+  hostWebConfigPath,
+  piAgentDirOverride,
   resolveWebSearchEnv,
   subprocessEnv,
   type ServerConfig,
@@ -160,7 +164,6 @@ import {
   serverRunsAsRoot,
 } from "./agent/worker-host.js";
 import type { WorkerHostMode } from "./activity/runtime-status.js";
-import { resolveWebSearchConfigPath } from "@schlessera/brain-ui-sdk/internal";
 import {
   createNativeBrainManagerClient,
   PROVIDER_CACHE_FILES,
@@ -180,7 +183,7 @@ import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
-import { mayActOnSession } from "./ws/session-recovery.js";
+import { announcedSession, mayActOnSession } from "./ws/session-recovery.js";
 import { hostActivityViewer } from "./ws/activity-viewer.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
 import { createDraftWrites } from "./drafts/writes.js";
@@ -219,6 +222,7 @@ import { createRenderRoutes, type AppRenderer } from "./routes/render.js";
 import { createProviderRoutes } from "./routes/providers.js";
 import { createModelRoutes } from "./routes/models.js";
 import { createPiAuthRoutes } from "./routes/pi-auth.js";
+import { loadWebSearchSettings } from "./agent/web-search-settings.js";
 import { createWebSearchRoutes } from "./routes/web-search.js";
 import { createToolPermissionRoutes } from "./routes/tool-permissions.js";
 import { createSkillRoutes } from "./routes/skills.js";
@@ -684,7 +688,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   ];
   const hostMaskedHomes = [...googleMasks.homes, ...secretsMasks.homes];
   // Pi's agent directory, as the pi backend reads it, holds the npm resources a pi worker binds (#5540).
-  const piAgentDir = resolveWebSearchEnv().PI_CODING_AGENT_DIR;
+  const piAgentDir = piAgentDirOverride();
   try {
     assertOperationalStateOutsideBrain({
       brainPath: config.brainPath,
@@ -1288,12 +1292,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             brainPath: config.brainPath,
           })
         : undefined;
+    // The backends exist later in this start; until then only first-party names are known.
+    let declaredPrefixes = (): readonly (string | null)[] => [];
     const hygieneReview = createHygieneReview(db, {
       brain,
       timeZone: config.inbox?.budget?.timeZone,
       ...(worktreeHygiene ? { worktrees: worktreeHygiene } : {}),
       // Exact-operation approval stays fail-closed unless the gated engine runs.
-      ...(dispatchFixture ? { allowedOperations: createInboxOperationEnvelope(db) } : {}),
+      ...(dispatchFixture
+        ? { allowedOperations: createInboxOperationEnvelope(db, () => declaredPrefixes()) }
+        : {}),
     });
     await hygieneReview.recover();
 
@@ -1362,6 +1370,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         getBillingOverrides: () => getBillingOverrides(db, dbLog),
         log: observability.logger("agent"),
       });
+    declaredPrefixes = () =>
+      (registry.peekBackends?.() ?? []).map((backend) => backend.bridgeToolPrefix);
     const scratchPins = createScratchPins(config.brainPath, registry);
     disposal.own("scratch-pins", () => scratchPins.close());
     const scratchPrune = startScratchPrune({
@@ -2078,7 +2088,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const current = resolvePrincipal(db, principal.id);
         return !!current && isUsablePrincipal(current, Date.now());
       },
-      () => writer.idle(),
+      (principalId, target) => safetyWritesSettled(db, principalId, target),
+      Date.now,
+      (sessionId, principalId) => announcedSession(host, sessionId, principalId),
     );
     const accountSeed = await accountWrites(db).partitionSeed();
     const accountKeys = createAccountPartitionKeys(db, config.brainPath, authMode, accountSeed);
@@ -2101,11 +2113,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const module = (await loadBackendInternal(
           "pi",
         )) as import("./web-tools/host.js").PiWebExecutorModule;
-        const webEnv = resolveWebSearchEnv();
+        const settings = await loadWebSearchSettings();
+        const webEnv = resolveWebSearchEnv(settings.envNames);
         webTools = createHostWebTools({
           module,
+          settings,
           root: webExecutorRoot,
-          hostConfigPath: () => resolveWebSearchConfigPath(webEnv),
+          hostConfigPath: () => settings.configPath(webEnv),
           env: webEnv,
           runtime: process.execPath,
           path: subprocessEnv("brainCli").PATH ?? "/usr/bin:/bin",
@@ -2211,7 +2225,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       secretStore,
       secretRelay: {
         store: secretStore,
-        allowRanges: () => hostSsrfAllowRanges(resolveWebSearchConfigPath(resolveWebSearchEnv())),
+        allowRanges: () => hostSsrfAllowRanges(hostWebConfigPath()),
         // The owner's secrets go out only in the owner's turns: the rule the Gmail tools use (#5945).
         owner: (principalId) => googleOwner({ id: principalId } as Principal),
       },
@@ -2790,9 +2804,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           const stored = db
             .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
             .get(sessionId) as { backendId: string | null } | null;
-          return (await registry.getBackendForSession(stored?.backendId ?? null)).getHistory(
-            sessionId,
-          );
+          const backend = await registry.getBackendForSession(stored?.backendId ?? null);
+          return hostToolHistory(await backend.getHistory(sessionId), backend.bridgeToolPrefix);
         },
         settled: () => host.historySettled(),
       }),
@@ -2811,9 +2824,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           const stored = db
             .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
             .get(sessionId) as { backendId: string | null } | null;
-          return (await registry.getBackendForSession(stored?.backendId ?? null)).getHistory(
-            sessionId,
-          );
+          const backend = await registry.getBackendForSession(stored?.backendId ?? null);
+          return hostToolHistory(await backend.getHistory(sessionId), backend.bridgeToolPrefix);
         },
         settled: () => host.historySettled(),
         log: brainLog,
@@ -2842,6 +2854,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
         owns: (id, sessionId) =>
           ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
+        announced: (id, sessionId) => announcedSession(host, sessionId, id),
         log: brainLog,
       }),
     );
@@ -2895,6 +2908,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
         owns: (id, sessionId) =>
           ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
+        announced: (id, sessionId) => announcedSession(host, sessionId, id),
         context: (principalId, sessionId) =>
           googleReadContext.context({
             principalId,
@@ -3244,6 +3258,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         isPrincipalValid: (principal) => host.isPrincipalValid(principal),
         onGrantsChanged: (sessionId) => host.broadcastNetworkGrants(sessionId),
         owns: ownsSession,
+        announced: (sessionId, principalId) => announcedSession(host, sessionId, principalId),
       }),
     );
 

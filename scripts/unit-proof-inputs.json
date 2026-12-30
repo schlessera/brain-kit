@@ -201,8 +201,6 @@
         "expression": "import(specifier)",
         "scope": "loadBackendInternal",
         "targets": [
-          "packages/ui-backend-claude/package.json",
-          "packages/ui-backend-claude/src/internal.ts",
           "packages/ui-backend-pi/package.json",
           "packages/ui-backend-pi/src/internal.ts"
         ]

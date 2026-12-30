@@ -141,7 +141,7 @@ const startWords =
 const MISLEADING =
   /no output|returned nothing|no results|no matches|no files|can.t be shown|can.t load|not posted|no result|failed/i;
 
-const claude = (name: string) => visibleToolName(name, "claude");
+const claude = (name: string) => visibleToolName(name, "mcp__brain-ui__");
 
 describe("the replayed marker reaches the store", () => {
   test("a cut call keeps `outputCut`, and an uncut one carries none", () => {
@@ -210,7 +210,7 @@ describe("a withheld result: the row draws the note in place of the renderer's o
       tier: "Gmail: a search",
       call: {
         id: "gm-search",
-        name: visibleToolName(GMAIL_TOOL_NAMES.search, "pi"),
+        name: visibleToolName(GMAIL_TOOL_NAMES.search, ""),
         input: { query: "from:calypso raft", view: "content" },
         outputCut: true,
       },

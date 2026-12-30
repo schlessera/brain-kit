@@ -74,7 +74,8 @@ handed you this work, and it hands its leftovers to an agent.
 
 `steps.pull` may report `rebased`, just like `merged` or `fast-forwarded`: remote
 commits are integrated. The default `sync.pull: "rebase"` tries replaying only
-unpublished commits; on any stop it aborts and falls back to the ordinary merge.
+unpublished commits; on any stop it aborts and falls back to the ordinary merge. It merges from the start when
+both sides recorded mechanical-edit acknowledgements, so that none is lost.
 Set `sync.pull: "merge"` for merge-only pulls. Existing merge/index state is
 handled first, and an existing rebase is left for its owner. Conflicts this
 workflow hands you are always merge conflicts: OURS is local and THEIRS remote.

@@ -149,26 +149,32 @@ export function withoutSigning(env: Record<string, string>): Record<string, stri
   };
 }
 
+/** Disable signing for this process and its Git children; returns what restores the environment. */
+export function disableSigning(): () => void {
+  const before = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] =>
+        entry[0].startsWith("GIT_CONFIG_") && entry[1] !== undefined,
+    ),
+  );
+  Object.assign(process.env, withoutSigning(before));
+  return () => {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("GIT_CONFIG_") && !(key in before)) delete process.env[key];
+    }
+    Object.assign(process.env, before);
+  };
+}
+
 /**
  * Opt one test file into unsigned fixture and product commits, including
  * in-process Git children. Unlike a preload override, this runs only where
  * requested; signing-policy tests keep their original environment (#3485).
  */
 export function withoutSigningForEach(): void {
-  let before: Record<string, string> = {};
+  let restore = () => {};
   beforeEach(() => {
-    before = Object.fromEntries(
-      Object.entries(process.env).filter(
-        (entry): entry is [string, string] =>
-          entry[0].startsWith("GIT_CONFIG_") && entry[1] !== undefined,
-      ),
-    );
-    Object.assign(process.env, withoutSigning(before));
+    restore = disableSigning();
   });
-  afterEach(() => {
-    for (const key of Object.keys(process.env)) {
-      if (key.startsWith("GIT_CONFIG_") && !(key in before)) delete process.env[key];
-    }
-    Object.assign(process.env, before);
-  });
+  afterEach(() => restore());
 }

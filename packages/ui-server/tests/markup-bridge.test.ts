@@ -165,6 +165,7 @@ async function fixture(
   const bridge = (await makeBridge(host, turn, {
     promptText: "Odysseus marks the raft",
     backendId,
+    bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
     applicationPolicy: { lock: createKeyedLock(), available: ["write"], autoAllowed: ["write"] },
   })) as BackendBridge;
   const layers = () =>
@@ -462,6 +463,7 @@ test("only the principal's drawing connections see the request, and losing the l
     const bridge = (await makeBridge(host, turn, {
       promptText: "Odysseus marks the raft",
       backendId: "claude",
+      bridgeToolPrefix: "mcp__brain-ui__",
       applicationPolicy: { lock: createKeyedLock(), available: ["write"], autoAllowed: ["write"] },
     })) as BackendBridge;
     const pending = bridge.requestImageMarkup!({ imagePath: "photos/raft-at-ithaca.jpg" });

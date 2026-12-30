@@ -88,7 +88,7 @@ const RECEIPTS_PER_DRAFT = 32;
 /** Accepted-send records kept per draft. */
 const SENDS_PER_DRAFT = 8;
 
-interface SaveDraftInput {
+export interface SaveDraftInput {
   /** The `If-Match` revision; 0 creates the draft. */
   ifMatch: number;
   idempotencyKey: string;
@@ -101,6 +101,20 @@ interface SaveDraftInput {
   outgoing?: DraftOutgoing | null;
   /** The whole outgoing snapshot list (#3588). Absent keeps it. Not combined with `outgoing`. */
   snapshots?: DraftSnapshotWrite[];
+}
+
+/** The message a save hands over with it (#6281). */
+interface DraftSendCommand {
+  requestId: string;
+  /** Everything the client asked for, save and message, as one string. */
+  command: string;
+}
+
+/** A save that handed a message over, or the answer an earlier one of the same command got. */
+interface DraftSendSaveResult {
+  saved: DraftSaveResponse;
+  /** The host took this command before: whatever became of its message, it is not sent now. */
+  repeated: boolean;
 }
 
 interface ReserveAttachmentInput {
@@ -131,8 +145,32 @@ interface UploadDraftAttachmentInput {
   bytes: Uint8Array;
 }
 
-interface AcceptDraftInput {
+/** A message as it reached the host, to be found among the snapshots of the draft it names. */
+interface SentMessage {
   draftRef: DraftRef;
+  requestId: string;
+  text: string;
+  fileIds: string[];
+}
+
+/**
+ * The stored `dispatched` snapshot a message came from, read by the host while
+ * the message's login was still good (#6813). Once that login has ended, it is
+ * all an acceptance may settle.
+ */
+interface SentCopy {
+  principalId: string;
+  snapshotId: string;
+  createdAt: number;
+}
+
+/** A message's draft revision inside the host. Only the host writes `copy`; no frame carries one. */
+export interface SentDraftRef extends DraftRef {
+  copy?: SentCopy;
+}
+
+interface AcceptDraftInput {
+  draftRef: SentDraftRef;
   /** The session the accepted message runs in. */
   sessionId: string;
   /** True when the message named an existing session; false for a new conversation. */
@@ -169,6 +207,18 @@ export interface DraftStore extends PhotoSetStore {
   list(principalId: string): DraftListResponse;
   get(principalId: string, draftId: string): Draft;
   save(principalId: string, draftId: string, input: SaveDraftInput): DraftSaveResponse;
+  /**
+   * `save`, and in the same transaction the record that its message
+   * `send.requestId` is the caller's to send, once (#6281). The caller sends it
+   * only when this returns `repeated: false`; a crash in between leaves a saved
+   * `dispatched` snapshot, whose message nothing sends again by itself.
+   */
+  saveForSend(
+    principalId: string,
+    draftId: string,
+    input: SaveDraftInput,
+    send: DraftSendCommand,
+  ): DraftSendSaveResult;
   upload(
     principalId: string,
     draftId: string,
@@ -186,8 +236,22 @@ export interface DraftStore extends PhotoSetStore {
    * current and the draft belongs to the message's session (unbound, for a
    * new conversation); otherwise it stays. A new conversation's acceptance is
    * also recorded, so `bind` can later attach newer edits to that session.
+   *
+   * A login that has ended since settles only the snapshot in `draftRef.copy`,
+   * and is `unauthorized` without one: anything else in the draft stays, in
+   * the chat it was in.
    */
   accept(input: AcceptDraftInput): DraftAcceptOutcome;
+  /**
+   * Read side: the `dispatched` snapshot that holds exactly this message, saved
+   * by this login (#6813). The message may name any revision the draft has had
+   * since that save: an acceptance, a bind or a photo set makes one too, and the
+   * next message leaves from it. Null for any other message, and for a login that
+   * has ended. `ahead` when the draft has not reached the named revision: a page
+   * counts an acceptance it was told of before that is written, so the caller
+   * settles its writes and asks again.
+   */
+  sentCopy(principalId: string, message: SentMessage): SentCopy | "ahead" | null;
   /**
    * Read side: whether every photo set a message names has the content it was checked at and can't change (#6581).
    * The snapshot of the message's own request holds it, or its session has the message already.
@@ -340,6 +404,7 @@ function deleted(row: DraftRow): DraftError {
 /** Every mutating method of the store: the write channel forwards exactly these (#4724). */
 export const DRAFT_WRITE_METHODS = [
   "save",
+  "saveForSend",
   "upload",
   "remove",
   "bind",
@@ -640,6 +705,13 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
     return bytes;
   }
 
+  function keyReused(): DraftError {
+    return new DraftError(409, {
+      error: "DRAFT_KEY_REUSED",
+      message: "This Idempotency-Key was used for a different request.",
+    });
+  }
+
   function receipt(
     draftId: string,
     operation: "save" | "attachment",
@@ -652,12 +724,7 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       )
       .get(draftId, operation, key) as { fingerprint: string; response_json: string } | null;
     if (!row) return undefined;
-    if (row.fingerprint !== fingerprint) {
-      throw new DraftError(409, {
-        error: "DRAFT_KEY_REUSED",
-        message: "This Idempotency-Key was used for a different request.",
-      });
-    }
+    if (row.fingerprint !== fingerprint) throw keyReused();
     return JSON.parse(row.response_json);
   }
 
@@ -701,7 +768,7 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
     ).run(row.draft_id);
   }
 
-  return {
+  const store: DraftStore = {
     limits,
     attachmentPoolBytes: poolBytes,
     ...createPhotoSetStore({
@@ -1013,6 +1080,38 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
         .immediate();
     },
 
+    saveForSend(principalId, draftId, input, send) {
+      return db
+        .transaction((): DraftSendSaveResult => {
+          authorize(principalId);
+          refuseRetired(input.sessionId);
+          // Kept among the save receipts under a name no Idempotency-Key can have,
+          // so retention and a chat's deletion treat it as one of them.
+          const key = `send/${send.requestId}`;
+          const fingerprint = sha256("send", principalId, input.idempotencyKey, send.command);
+          const earlier = receipt(draftId, "save", key, fingerprint);
+          if (earlier !== undefined) return { saved: earlier as DraftSaveResponse, repeated: true };
+          // This key's save was stored without this message: its receipt is no leave to send one.
+          const taken = db
+            .query(
+              "SELECT 1 FROM session_draft_receipts WHERE draft_id = ? AND operation = 'save' AND idempotency_key = ?",
+            )
+            .get(draftId, input.idempotencyKey);
+          if (taken) throw keyReused();
+          const row = readDraft(draftId);
+          // Handed over by an earlier save, so perhaps sent: only the save that makes it `dispatched` sends it.
+          if (
+            row?.revision === input.ifMatch &&
+            snapshotsOf(row).some((s) => s.requestId === send.requestId && s.state === "dispatched")
+          )
+            throw invalid("This message was already handed over by an earlier save.");
+          const saved = store.save(principalId, draftId, input);
+          recordReceipt(draftId, "save", key, fingerprint, saved, principalId, now());
+          return { saved, repeated: false };
+        })
+        .immediate();
+    },
+
     upload(principalId, draftId, input) {
       return db
         .transaction((): DraftAttachmentResponse => {
@@ -1169,13 +1268,28 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       return db
         .transaction((): DraftAcceptOutcome => {
           const at = now();
+          const { draftId, revision, copy } = input.draftRef;
+          let ended = false;
           try {
             authorize(input.principalId);
           } catch (error) {
-            if (error instanceof DraftAuthError) return "unauthorized";
-            throw error;
+            if (!(error instanceof DraftAuthError)) throw error;
+            const held = readDraft(draftId);
+            if (
+              !copy ||
+              copy.principalId !== input.principalId ||
+              !held ||
+              !snapshotsOf(held).some(
+                (s) =>
+                  s.snapshotId === copy.snapshotId &&
+                  s.createdAt === copy.createdAt &&
+                  s.requestId === input.requestId &&
+                  s.state === "dispatched",
+              )
+            )
+              return "unauthorized";
+            ended = true;
           }
-          const { draftId, revision } = input.draftRef;
           // A photo set could be taken back and changed since the host checked it (#6581). It is decided here, in
           // the transaction that writes the reference which keeps the set as it is from now on.
           if (!photoSetsUnchanged({ ...input, draftId })) return "changed";
@@ -1232,6 +1346,15 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
             return keep();
           const source = input.resumed ? input.sessionId : (input.sourceSessionId ?? null);
           if (row.session_id !== source) return keep();
+          // What else the draft holds was not sent: an ended login neither clears nor moves it.
+          if (
+            ended &&
+            (row.revision !== revision ||
+              row.text !== "" ||
+              attachmentIdsOf(row).length > 0 ||
+              fileIdsOf(row).length > 0)
+          )
+            return keep();
           if (row.revision !== revision) {
             // Edits made after submission stay with the same chat when its first
             // real task names it. Version the ownership move for concurrent saves.
@@ -1259,6 +1382,39 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
           return "consumed";
         })
         .immediate();
+    },
+
+    sentCopy(principalId, { draftRef: { draftId, revision }, requestId, text, fileIds }) {
+      try {
+        authorize(principalId);
+      } catch (error) {
+        if (error instanceof DraftAuthError) return null;
+        throw error;
+      }
+      const row = readDraft(draftId);
+      const own = row && snapshotsOf(row).find((s) => s.requestId === requestId);
+      if (
+        !own ||
+        own.state !== "dispatched" ||
+        own.text !== text ||
+        own.fileIds.length !== fileIds.length ||
+        own.fileIds.some((id, i) => id !== fileIds[i])
+      )
+        return null;
+      if (revision > row.revision) return "ahead";
+      // The host's receipts say who saved the snapshot, and since when it is there; revisions only grow,
+      // so it was in every one from that save to the current one. Another login's save in the snapshot's own
+      // millisecond may be the one that brought it: a save before that one is no proof.
+      const saved = db
+        .query(
+          `WITH saves AS (
+             SELECT principal_id AS login, created_at AS at, json_extract(response_json, '$.revision') AS revision
+             FROM session_draft_receipts WHERE draft_id = ?1 AND operation = 'save' AND created_at >= ?3)
+           SELECT 1 FROM saves WHERE login = ?2 AND revision <= ?4
+             AND revision > (SELECT COALESCE(MAX(revision), 0) FROM saves WHERE login != ?2 AND at = ?3)`,
+        )
+        .get(draftId, principalId, own.createdAt, revision);
+      return saved ? { principalId, snapshotId: own.snapshotId, createdAt: own.createdAt } : null;
     },
 
     reserveAttachment(principalId, draftId, input) {
@@ -1482,4 +1638,5 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       }>;
     },
   };
+  return store;
 }

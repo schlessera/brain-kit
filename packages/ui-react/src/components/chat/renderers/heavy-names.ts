@@ -1,4 +1,5 @@
-const LEGACY_MCP_PREFIX = "mcp__brain_ui__";
+import { bridgeToolOf, LEGACY_MCP_PREFIX, type NamedTool } from "../../../lib/tool-names.js";
+
 const CLAUDE_MCP_PREFIX = "mcp__brain-ui__";
 
 /**
@@ -56,12 +57,13 @@ const APIFY_OPERATION_NAMES = new Set<string>([
 ]);
 
 /**
- * True if and only if `name` is matched by one of the heavy built-in renderer
+ * True if and only if `tool` is matched by one of the heavy built-in renderer
  * packs registered by `renderers/heavy.ts`. Kept free of renderer imports so
  * collapsed timelines never pull in `tool-views` or renderer packs.
  */
-export function needsHeavyRenderer(name: string): boolean {
-  if (EXACT_HEAVY_NAMES.has(name)) return true;
-  const bare = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
-  return APIFY_OPERATION_NAMES.has(bare);
+export function needsHeavyRenderer(tool: NamedTool): boolean {
+  // The name the registry resolves under (`ToolCallView.bridgeTool`).
+  if (tool.bridgeTool !== null && EXACT_HEAVY_NAMES.has(tool.bridgeTool ?? tool.name)) return true;
+  const bridgeTool = bridgeToolOf(tool);
+  return bridgeTool !== null && APIFY_OPERATION_NAMES.has(bridgeTool);
 }

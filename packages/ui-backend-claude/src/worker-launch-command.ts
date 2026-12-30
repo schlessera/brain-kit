@@ -1,7 +1,6 @@
 /** One ordinary-worker launch policy for the runtime and its brain subprocesses. */
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
-import { workerExecHelpers } from "@schlessera/brain-host-runtime";
-import { WORKER_EMPTY_HOME } from "@schlessera/brain-host-runtime/internal";
+import { workerExecHelpers, WORKER_EMPTY_HOME } from "@schlessera/brain-host-runtime";
 import { wrapCommand, type ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 import { homedir } from "node:os";
 

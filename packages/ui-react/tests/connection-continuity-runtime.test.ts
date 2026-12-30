@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
@@ -6,8 +7,17 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type Request as BrowserRequest,
+  type Response as BrowserResponse,
+  type Route,
+} from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import {
   createRecordingObservability,
   createStaticBackendRegistry,
@@ -207,6 +217,7 @@ const TRACK = Buffer.from(
 function scriptedBackend(): AgentBackend {
   return {
     id: "continuity-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: false,
@@ -451,6 +462,8 @@ afterEach(async () => {
   historyWaiters.clear();
   if (previousFinalization) await previousFinalization.entered;
   await joinOwnedTurns(owned);
+  // A failed assertion between drop and recover leaves the next page without a host.
+  if (app && !server) listen();
 });
 
 afterAll(async () => {
@@ -472,11 +485,12 @@ afterAll(async () => {
 type Probe = {
   backoff: ReturnType<typeof import("./fixtures/reconnect-clock").reconnectClock>;
   connectionAttempts(): number;
-  sinceHello(): number;
+  sinceReady(): number;
   lastCloseCode(): number | null;
   handshakeFailures(): number;
   connected(): boolean;
   received(type: string, sessionId: string): number;
+  queueConfirmed(sessionId: string): boolean;
   queueOnlyUpdate(message: string): boolean;
   queueReceipts(messages: string[]): number[];
   replayComplete(sessionId: string): boolean;
@@ -490,7 +504,8 @@ type Probe = {
 };
 const probe = <T>(page: Page, fn: (p: Probe) => T) =>
   page.evaluate(`(${fn.toString()})(window.__continuity)`) as Promise<T>;
-async function until(page: Page, predicate: string, timeout = 20_000) {
+const SCENE_WAIT_MS = 20_000;
+async function until(page: Page, predicate: string, timeout = SCENE_WAIT_MS) {
   try {
     await page.waitForFunction(
       `(() => { const p = window.__continuity; return ${predicate}; })()`,
@@ -732,6 +747,64 @@ async function scene(cell: Cell, prepare = prepareScene): Promise<Scene> {
   }
 }
 
+/** The pill appears locally before the host consumes the queued draft.
+ * Start the next one after the page applies that acceptance (#6807, #6810). */
+async function prepareDraftImage(page: Page, session: string, text: string) {
+  let phase = "queue confirmation";
+  let posts = 0;
+  let status: number | undefined;
+  const upload = (r: BrowserRequest) => r.method() === "POST" && r.url().endsWith("/files");
+  const started = (r: BrowserRequest) => {
+    if (upload(r)) posts++;
+  };
+  const answered = (r: BrowserResponse) => {
+    if (upload(r.request())) status = r.status();
+  };
+  page.on("request", started);
+  page.on("response", answered);
+  try {
+    await page.waitForFunction(
+      (id) => (window as unknown as { __continuity: Probe }).__continuity.queueConfirmed(id),
+      session,
+      { timeout: watchdogMs(SCENE_WAIT_MS) },
+    );
+    phase = "draft text";
+    await composer(page).fill(text);
+    phase = "image selection";
+    await page
+      .locator('input[type="file"][accept="image/*"]:not([capture])')
+      .setInputFiles({ name: "sail.png", mimeType: "image/png", buffer: SAIL });
+    phase = "draft image";
+    await page.waitForFunction(
+      (id) => {
+        const p = (window as unknown as { __continuity: Probe }).__continuity;
+        const draft = p.draft();
+        return p.activeSessionId() === id && draft.sessionId === id && draft.images === 1;
+      },
+      session,
+      { timeout: SCENE_WAIT_MS },
+    );
+  } catch (error) {
+    const state = await page
+      .evaluate((id) => {
+        const p = (window as unknown as { __continuity: Probe }).__continuity;
+        const draft = p.draft();
+        return {
+          sessionActive: p.activeSessionId() === id,
+          ownsDraft: draft.sessionId === id,
+          confirmed: p.queueConfirmed(id),
+          images: draft.images,
+        };
+      }, session)
+      .catch(() => null);
+    console.error("CONTINUITY_DRAFT_IMAGE", { phase, posts, status, state });
+    throw error;
+  } finally {
+    page.off("request", started);
+    page.off("response", answered);
+  }
+}
+
 async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene> {
   const tag = `(${cell.name})`;
   const net: Net = {
@@ -788,7 +861,7 @@ async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene>
   page.on("websocket", (ws) =>
     ws.on("framesent", ({ payload }) => {
       try {
-        net.sent.push(String(JSON.parse(String(payload)).type));
+        net.sent.push(...carriedFrames(payload).map((f) => f.type));
       } catch {
         net.sent.push("unreadable");
       }
@@ -884,11 +957,7 @@ async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene>
 
   // A's draft: words, an image and a track whose upload has not landed (#951).
   const draft = `Steer west of Scylla toward Ithaca ${tag}`;
-  await composer(page).fill(draft);
-  await page
-    .locator('input[type="file"][accept="image/*"]:not([capture])')
-    .setInputFiles({ name: "sail.png", mimeType: "image/png", buffer: SAIL });
-  await until(page, "p.draft().images === 1");
+  await prepareDraftImage(page, A, draft);
   await page
     .locator("input[data-files-input]")
     .setInputFiles({ name: TRACK_NAME, mimeType: "application/geo+json", buffer: TRACK });
@@ -1100,12 +1169,13 @@ async function drop(
   // Each cycle here is an independent outage. The SDK clock suite also
   // covers replacement sockets that die immediately after their hello.
   if (await probe(s.page, (p) => p.backoff.snapshot().timers.length > 0))
-    await until(s.page, "p.sinceHello() >= 1000");
+    await until(s.page, "p.sinceReady() >= 1000");
   await probe(s.page, (p) => p.backoff.pause());
   // An abnormal close, which the client retries fast. `stop(true)` alone sends a
   // normal close (1001) from Bun 1.4.4 on.
   for (const socket of [...hostSockets]) socket.terminate();
   server!.stop(true);
+  server = undefined;
   const beforeOffline = await connectivity(s.page);
   await s.context.setOffline(true);
   const deadline = performance.now() + 20_000;
@@ -1585,7 +1655,7 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
           socketUrl = ws.url();
           ws.on("framereceived", ({ payload }) => frames.push(JSON.parse(String(payload))));
           ws.on("framesent", ({ payload }) =>
-            net.sent.push(String(JSON.parse(String(payload)).type)),
+            net.sent.push(...carriedFrames(payload).map((f) => f.type)),
           );
         });
         page.on("dialog", (dialog) => void dialog.dismiss());
@@ -1628,8 +1698,9 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
         expect(gates.has(first)).toBe(true);
         let preparation: { socket: number; cursor: number; heldResumes: number } | undefined;
         {
-          // The original captured snapshot and the current socket's initial
-          // resume reads must all have entered the same held backend gate.
+          // The current socket's initial resume reads must all have entered the
+          // same held backend gate. It resumes its chat itself, so the host
+          // reads no history of its own on connect (#6278).
           // This is a strengthened setup acknowledgement, not a drain.
           await page.evaluate("window.__continuity.preparation.restoring()");
           await until(
@@ -1642,7 +1713,7 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
             sessionId,
           );
           const heldDeadline = Date.now() + 5_000;
-          while (waiting.reads < preparation!.heldResumes + 1 && Date.now() < heldDeadline)
+          while (waiting.reads < preparation!.heldResumes && Date.now() < heldDeadline)
             await hostPoll(10);
           expect(
             preparation!.heldResumes,
@@ -1650,8 +1721,8 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
           ).toBeGreaterThan(0);
           expect(
             waiting.reads,
-            "the connect snapshot and every initial resume are held before old completion",
-          ).toBe(preparation!.heldResumes + 1);
+            "every initial resume, and nothing else, is held before old completion",
+          ).toBe(preparation!.heldResumes);
           await finishRender(page);
         }
         const beforeOldCompletion = frames.length;

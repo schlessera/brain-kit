@@ -20,6 +20,7 @@ test("environment defaults and all three overrides reach host configuration; inv
   });
   const db = createUiDb(":memory:");
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
     brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "fake" })], "fake"),
     catalog: createSessionCatalog(() => db),

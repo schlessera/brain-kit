@@ -123,16 +123,13 @@ guarantee. The
 [classification table](../../docs/decisions/backend-authoring-toolkit.md#inventory)
 names every affected import. Subscription-auth helpers remain protocol API.
 
-The existing coastline geometry helpers/types and `fetchCoastline` under `./server`
-are compatibility exports from [`@schlessera/brain-geo`](../geo). The geometry
-pipeline and result-or-empty shape are preserved; service requests now share its
-disk cache and aggregate operator admission. Existing endpoint/User-Agent/timeout
-settings still work. `CoastlineConfig.geo` can supply canonical endpoint/cache
-settings, and `admissionDir` can select the shared runtime admission path.
-`enabled:false` always prevents requests. The [geo guide](../geo/README.md#coastline-land-and-roads)
-documents bounds, refusal handling, attribution and caller responsibilities.
+This package exports no coastline helpers and no geo configuration. Import them
+from [`@schlessera/brain-geo`](../geo), and `fetchCoastline` from its `./server`
+entry. The [geo guide](../geo/README.md#coastline-land-and-roads) documents them,
+and the [migration table](../../docs/integration-contract/package-api.md#geo-names-left-the-sdk-server-entry-2770)
+lists each import that moved.
 
-`reverseGeocode(coords, config)` also uses the shared client and retains its
+`reverseGeocode(coords, config)` uses the shared geo client and retains its
 `{displayName, summary, address} | null` result. Required `enabled`, `url` and
 `userAgent` settings remain; optional `geo` supplies canonical configuration.
 `enabled:false` always prevents requests. Public Nominatim requires explicit
@@ -145,10 +142,6 @@ Without eligibility, or after a service/validation failure, the wrapper returns
 share the endpoint/exact-coordinate disk cache; transient failures are not cached
 as empty locations. Reverse addresses describe a nearby mapped object and have
 unverified accuracy.
-
-`GeoConfig`, `GeoConfigInput` and `geoConfigSchema` are re-exported from `./server`
-for canonical adapter authoring/validation. They are the geo library's concrete
-configuration, with no additional provider seam.
 
 ## Backend contract tests (`./testing`)
 

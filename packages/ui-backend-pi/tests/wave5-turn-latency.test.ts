@@ -69,6 +69,7 @@ describe("Wave 5 Pi backend turn-latency optimizations (#6300, #6301)", () => {
       const loaded = Object.keys(require.cache).filter(
         (p) =>
           p.includes("/host-runtime/src/internal") ||
+          p.includes("/host-runtime/src/index") ||
           p.includes("/host-runtime/src/server/worker-launcher") ||
           p.includes("/pi-coding-agent/dist/index.js"),
       );

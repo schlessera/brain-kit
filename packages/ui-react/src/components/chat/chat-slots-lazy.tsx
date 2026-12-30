@@ -114,7 +114,7 @@ function useLazyRenderers(
     getHeavyRenderersSnapshot,
     getHeavyRenderersSnapshot,
   );
-  const needsHeavy = active && toolCalls.some((t) => needsHeavyRenderer(t.name));
+  const needsHeavy = active && toolCalls.some((t) => needsHeavyRenderer(t));
   const heavyModule = getLoadedHeavyModule();
   if (active && heavyModule) {
     // Register heavy packs before core packs to preserve precedence order.

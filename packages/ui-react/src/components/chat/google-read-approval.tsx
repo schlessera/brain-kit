@@ -239,7 +239,7 @@ export function GoogleReadApproval({
         data-approval-card
         data-tool-use-id={toolCall.id}
         role="group"
-        aria-label={`Approval: ${getToolLabel(toolCall.name)}`}
+        aria-label={`Approval: ${getToolLabel(toolCall)}`}
         tabIndex={0}
         onKeyDown={onKeyDown}
         className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/50"

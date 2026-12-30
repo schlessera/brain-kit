@@ -60,17 +60,20 @@ export function parseMarkdownFiles(
   for (const filePath of files) {
     const fullPath = resolve(run.root, filePath);
 
-    let raw: string;
+    let bytes: Buffer;
     let mtime: string;
     try {
-      raw = readFileSync(fullPath, "utf-8");
+      bytes = readFileSync(fullPath);
       mtime = statSync(fullPath).mtime.toISOString().split("T")[0];
     } catch (e) {
       // Left in `files`, so the deletion sweep will not remove it either.
       skip(run, filePath, "unreadable", (e as Error).message);
       continue;
     }
-    const hash = createHash("sha256").update(raw).digest("hex");
+    // The file's bytes: decoding maps every invalid sequence to one character,
+    // which would give two different files one identity.
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const raw = bytes.toString("utf-8");
 
     const existing = existingDocs.get(filePath);
     // Another chunker's chunks count as a change: an older one, one from

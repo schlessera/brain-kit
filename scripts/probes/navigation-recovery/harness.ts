@@ -78,6 +78,7 @@ export async function createHarness(phase: string) {
   let app: Awaited<ReturnType<typeof createApp>>;
   const backend: AgentBackend = {
     id: "odysseus-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,

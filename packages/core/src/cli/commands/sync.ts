@@ -6,10 +6,12 @@ import { emit, parseArgs, reindexWithProviders, UsageError } from "../io.js";
 import { AgentRunError, runAgent, type AgentInvocation } from "../agent.js";
 import { resolveEmitters } from "../../lib/skills/resolve-emitters.js";
 import { assess, classifyPostSyncDirt, domainFor, workingTreeDirt } from "../../lib/sync/assess.js";
-import { currentBranch, git, unmergedPaths } from "../../lib/sync/git.js";
+import { currentBranch, git, ORIGIN_MAIN, unmergedPaths } from "../../lib/sync/git.js";
 import { createSyncJudge, type SyncJudge } from "../../lib/sync/judge.js";
 import { conclude } from "../../lib/sync/merge-state.js";
+import { withCheckpointAside } from "../../lib/sync/mtime-aside.js";
 import { pull } from "../../lib/sync/pull.js";
+import { pushBranch } from "../../lib/sync/push.js";
 import { planFromFile, serializePlan } from "../../lib/sync/commit.js";
 import { reconcileStashes } from "../../lib/sync/stash.js";
 import {
@@ -25,6 +27,7 @@ import {
 } from "../../lib/sync/run.js";
 import { existsSync } from "fs";
 import { resolve } from "path";
+import { keepCheckpoint } from "../../lib/sync/kept-checkpoint.js";
 
 export { classifyPostSyncDirt, type DirtDisposition } from "../../lib/sync/assess.js";
 
@@ -107,10 +110,11 @@ export function commitDerivedCaches(root: string, caches: string[], branch: stri
     ...caches,
   ]);
   if (committed.code !== 0) return `FAILED to commit — ${committed.stderr || committed.stdout}`;
-  const pushed = git(root, ["push", "origin", "main"]);
-  return pushed.code === 0
+  keepCheckpoint(root);
+  const { pushed, detail } = pushBranch(root);
+  return pushed
     ? `committed + pushed (${caches.join(", ")})`
-    : `committed, push rejected — ${pushed.stderr || pushed.stdout}`;
+    : `committed, push rejected — ${detail}`;
 }
 
 async function postSync(cli: CliContext): Promise<PostSyncResult> {
@@ -141,7 +145,7 @@ async function postSync(cli: CliContext): Promise<PostSyncResult> {
   const cacheCommit = commitDerivedCaches(root, caches, branch);
 
   const localHead = git(root, ["rev-parse", "--short", "HEAD"]).stdout;
-  const remoteHead = git(root, ["rev-parse", "--short", "origin/main"]).stdout || "unknown";
+  const remoteHead = git(root, ["rev-parse", "--short", ORIGIN_MAIN]).stdout || "unknown";
 
   // "complete" must mean complete: heads agree *and* nothing is left behind.
   // Anything the caches step could not finish leaves the tree dirty too.
@@ -426,7 +430,10 @@ export const syncCommand: CoreCommand = {
       }
 
       case "resolve": {
-        const result = await resolveConflicts(syncEnv(cli));
+        const [result, kept] = await withCheckpointAside(root, () =>
+          resolveConflicts(syncEnv(cli)),
+        );
+        if (kept) console.error(kept);
         emit(cli.json, result, () => {
           console.log(`STATUS=${result.status}`);
           for (const r of result.resolved) {
@@ -463,7 +470,8 @@ export const syncCommand: CoreCommand = {
       }
 
       case "conclude": {
-        const done = conclude(root);
+        const [done, kept] = await withCheckpointAside(root, () => conclude(root));
+        if (kept) done.detail = [done.detail, kept].filter(Boolean).join("; ");
         emit(cli.json, done, () => {
           console.log(`OUTCOME=${done.outcome}`);
           console.log(`KIND=${done.kind}`);
@@ -477,11 +485,12 @@ export const syncCommand: CoreCommand = {
       }
 
       case "push": {
-        const res = git(root, ["push", "origin", "main"]);
-        const status = res.code === 0 ? "pushed" : "rejected";
-        emit(cli.json, { status, detail: res.stderr || res.stdout }, () =>
-          console.log(`STATUS=${status}`),
-        );
+        const { pushed, detail } = pushBranch(root);
+        const status = pushed ? "pushed" : "rejected";
+        emit(cli.json, { status, detail }, () => {
+          console.log(`STATUS=${status}`);
+          if (!pushed && detail) console.log(`REASON=${detail}`);
+        });
         return status === "pushed" ? 0 : 1;
       }
 

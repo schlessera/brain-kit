@@ -13,8 +13,10 @@ import { z } from "zod";
 
 import { frontmatterLength } from "../document-parts.js";
 import { editFrontmatter } from "../frontmatter-edit.js";
+import { MTIME_FILE } from "../mtime-checkpoint.js";
 import { git } from "./git.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
+import { keepCheckpoint } from "./kept-checkpoint.js";
 
 /** One `brain sync group` entry. */
 export interface GroupedFile {
@@ -266,6 +268,17 @@ function refusals(plan: CommitPlan, allowed: ReadonlySet<string>): (string | nul
   });
 }
 
+/** What applying `plan` reports when any of its commits is refused, or null when
+ * all can be applied. Changes nothing, so a caller asks before it acts. */
+export function refusePlan(plan: CommitPlan, allowed: ReadonlySet<string>): CommitResult[] | null {
+  const refused = refusals(plan, allowed);
+  if (refused.every((reason) => reason === null)) return null;
+  return plan.commits.map((commit, i) => ({
+    subject: commit.subject,
+    error: refused[i] ?? "not applied: another commit in the plan was refused",
+  }));
+}
+
 /** One commit of exactly its files, with the message as given. */
 function applyCommit(root: string, commit: PlannedCommit): CommitResult {
   const subject = commit.subject;
@@ -295,6 +308,7 @@ function applyCommit(root: string, commit: PlannedCommit): CommitResult {
     if (fresh.length > 0) literal(["rm", "--cached", "-q", "--", ...fresh]);
     return { subject, error: committed.stderr || committed.stdout };
   }
+  if (!paths.includes(MTIME_FILE)) keepCheckpoint(root);
   return { subject, sha: git(root, ["rev-parse", "HEAD"]).stdout };
 }
 
@@ -310,14 +324,7 @@ export function applyCommitPlan(
   plan: CommitPlan,
   allowed: ReadonlySet<string>,
 ): CommitResult[] {
-  const refused = refusals(plan, allowed);
-  if (refused.some((reason) => reason !== null)) {
-    return plan.commits.map((commit, i) => ({
-      subject: commit.subject,
-      error: refused[i] ?? "not applied: another commit in the plan was refused",
-    }));
-  }
-  return plan.commits.map((commit) => applyCommit(root, commit));
+  return refusePlan(plan, allowed) ?? plan.commits.map((commit) => applyCommit(root, commit));
 }
 
 const planSchema = z.object({

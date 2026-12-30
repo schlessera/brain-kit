@@ -104,6 +104,7 @@ for (const kind of ["inference", "provider"] as const)
         await writes.safetyReady("voyage", "claude", 1);
         const bridge = await makeBridge(host, turn, {
           backendId: "claude",
+          bridgeToolPrefix: "mcp__brain-ui__",
           promptText: "Plan the return to Ithaca.",
         });
         const safety = bridge.admissionSafety!;
@@ -341,6 +342,7 @@ async function workerBindingFixture(
   await writes.safetyReady("voyage", "claude", 1);
   const bridge = await makeBridge(host, turn, {
     backendId: "claude",
+    bridgeToolPrefix: "mcp__brain-ui__",
     promptText: "Check the harbour.",
   });
   const proxy = await prepareTurnEgress({
@@ -829,6 +831,7 @@ async function adverseFixture(kind: "inference" | "provider", finalWait = false)
   await writes.safetyReady("other-voyage", "claude", 1);
   const bridge = await makeBridge(host, turn, {
     backendId: "claude",
+    bridgeToolPrefix: "mcp__brain-ui__",
     promptText: "Plan the return to Ithaca.",
   });
   const reads: AdmissionSafetySnapshot[] = [],
@@ -1187,6 +1190,7 @@ for (const kind of ["inference", "provider"] as const) {
       };
       const peer = await makeBridge(f.host, other, {
         backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
         promptText: "Nestor checks the harbour.",
       });
       peer.emit({ type: "session_info", sessionId: "sparta", isNew: true });
@@ -1258,6 +1262,7 @@ for (const kind of ["inference", "provider"] as const)
       };
       const bridge = await makeBridge(f.host, turn, {
         backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
         promptText: "Nestor reads the harbour notice.",
       });
       bridge.emit({ type: "session_info", sessionId: "pylos", isNew: true });

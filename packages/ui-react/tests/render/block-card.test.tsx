@@ -300,8 +300,8 @@ describe("BlockCard", () => {
 });
 
 describe("the bound renderer", () => {
-  const claudeName = visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude");
-  const piName = visibleToolName(SHOW_BLOCK_CONTRACT.name, "pi");
+  const claudeName = visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__");
+  const piName = visibleToolName(SHOW_BLOCK_CONTRACT.name, "");
 
   function call(name: string, output: string | undefined, isError = false): ToolCallView {
     return { id: "b1", name, input: {}, ...(output === undefined ? {} : { output }), isError };
@@ -316,9 +316,9 @@ describe("the bound renderer", () => {
     ] as const) {
       const renderer = resolveToolRenderer(call(name, undefined), backend);
       expect(renderer?.label).toBe("Block");
-      expect(isShowBlockTool(name)).toBe(true);
+      expect(isShowBlockTool({ name })).toBe(true);
     }
-    expect(isShowBlockTool("Bash")).toBe(false);
+    expect(isShowBlockTool({ name: "Bash" })).toBe(false);
   });
 
   test("a rejected call falls back to the result's own words, never a blank", () => {
@@ -449,7 +449,7 @@ describe("the map block", () => {
 
   test("an invalid map payload is refused by the contract, so the generic view draws its words", () => {
     registerBuiltinRenderers();
-    const piName = visibleToolName(SHOW_BLOCK_CONTRACT.name, "pi");
+    const piName = visibleToolName(SHOW_BLOCK_CONTRACT.name, "");
     const renderer = resolveToolRenderer(
       { id: "m", name: piName, input: {}, isError: false },
       "pi",
@@ -486,7 +486,7 @@ describe("an inline block across the frames of its answer (#4749)", () => {
   };
   const blockTool = (block: Block, id = "block-1"): ToolCall => ({
     id,
-    name: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+    name: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
     input: {},
     inputJson: "{}",
     output: JSON.stringify({ block }),
