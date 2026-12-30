@@ -41,13 +41,17 @@ export function DraftPhotos(props: DraftPhotosProps) {
     const hidden = () => {
       if (document.visibilityState === "hidden") capture.stopCamera();
     };
-    const leaving = (event: PageTransitionEvent) =>
-      capture.stopCamera(event.persisted ? undefined : "leave");
+    const leaving = () => capture.stopCamera("leave");
+    const returning = (event: PageTransitionEvent) => {
+      if (event.persisted) capture.restorePreviews();
+    };
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("pagehide", leaving);
+    window.addEventListener("pageshow", returning);
     return () => {
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("pagehide", leaving);
+      window.removeEventListener("pageshow", returning);
       // Strict mode or a keyed replacement can mount another view of this draft in the same commit.
       queueMicrotask(unmount);
     };

@@ -121,6 +121,8 @@ export interface PhotoCapture {
   subscribe(changed: () => void): () => void;
   /** Show the draft's previews. The last view to leave also closes the camera. */
   mountView(): () => void;
+  /** Back or Forward restored the mounted page. Leave the camera off. */
+  restorePreviews(): void;
   /** Opens the capture screen and asks for the camera. */
   open(): void;
   /** Finish, X, back and Escape keep the preview in the composer. Navigation unmounts it. */
@@ -370,6 +372,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const status = statusOf(all);
     const { full, photos: roomFor } = room();
     const latest = all.at(-1);
+    // A reply can arrive between pagehide and pageshow. A local picture without
+    // its temporary URL must not turn into a request to the host in the meantime.
+    const awaitingPreview = (p: Photo) =>
+      p.step === "processing" || (!previews && Boolean(p.blob || p.drawing));
     const src = (p: Photo) => p.url ?? photoUrl(setId!, p.number);
     const settled = status.state === "stored" && !moving && !photos.some((p) => p.deleted);
     const failed = status.state === "not-uploaded" || status.state === "not-stored";
@@ -389,7 +395,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         ...spoiled.map(({ number }) => ({ number, reason: "not-processed" as const })),
       ].sort((a, b) => a.number - b.number),
       photos: all
-        .filter((p) => p.step !== "processing")
+        .filter((p) => !awaitingPreview(p))
         .map((p) => {
           const failure = failureOf(p.step);
           const waiting = p.step === "waiting" || p.step === "uploading" || p.step === "checking";
@@ -410,7 +416,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         }),
       last: latest && {
         number: latest.number,
-        src: latest.step === "processing" ? undefined : (latest.thumb ?? src(latest)),
+        src: awaitingPreview(latest) ? undefined : (latest.thumb ?? src(latest)),
       },
       full,
       catchingUp: processing() >= MAX_PROCESSING,
@@ -1023,11 +1029,14 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       };
     },
     mountView() {
-      views++;
-      showPreviews();
+      // Replacing a mounted view does not bring a cached page back.
+      if (++views === 1) showPreviews();
       return () => {
         if (--views === 0) capture.close("leave");
       };
+    },
+    restorePreviews() {
+      if (views) showPreviews();
     },
     open() {
       showPreviews();
@@ -1057,7 +1066,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     startCamera: () => camera.start(),
     stopCamera(reason) {
       camera.stop("stopped");
-      if (reason === "leave") leavePreviews();
+      if (reason === "leave") {
+        leavePreviews();
+        changed();
+      }
     },
     setTorch: (on) => camera.setTorch(on),
     show: (video) => camera.show(video),

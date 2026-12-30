@@ -8,7 +8,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { BrowserContext, Page } from "playwright";
+import { chromium, type BrowserContext, type Page } from "playwright";
+import { launchTestBrowser } from "../../../tests/helpers/browser-launch.js";
 import { DOWNSCALE_MAX_EDGE, type PhotoSetPhotosResponse } from "@schlessera/brain-ui-sdk/protocol";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
@@ -22,6 +23,14 @@ const FILE = "photo-capture-runtime.test.ts";
 const executablePath = chromePath(FILE);
 
 declare const photosPage: PhotosPage;
+
+const chromeArgs = [
+  "--no-sandbox",
+  "--disable-dev-shm-usage",
+  "--use-fake-device-for-media-stream",
+  "--use-fake-ui-for-media-stream",
+  "--js-flags=--expose-gc",
+];
 
 let host: RuntimeHost;
 /** What the agent was given, one per message. */
@@ -52,13 +61,7 @@ beforeAll(async () => {
     client: join(import.meta.dir, "fixtures/photo-capture-client.ts"),
     splitting: true,
     page: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
-    chromeArgs: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      "--js-flags=--expose-gc",
-    ],
+    chromeArgs,
     app: {
       backend: makeFakeBackend({
         id: "photo-scripted",
@@ -98,8 +101,8 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => host?.close());
 
-async function openPhone() {
-  const context = await host.browser.newContext({
+async function openPhone(browser = host.browser) {
+  const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
@@ -110,10 +113,13 @@ async function openPhone() {
   return { context, page };
 }
 
-async function withPhone(run: (scene: Scene) => Promise<void>): Promise<void> {
+async function withPhone(
+  run: (scene: Scene) => Promise<void>,
+  browser = host.browser,
+): Promise<void> {
   const own = { calls: [], held: null, waiting: [], signedOut: false } as typeof current;
   current = own;
-  const { context, page } = await openPhone();
+  const { context, page } = await openPhone(browser);
   try {
     await run({
       context,
@@ -213,6 +219,10 @@ function given(turn: StartTurnRequest): { photos?: number; missing?: string }[] 
   const [, block] = turn.prompt.split("<brain-attachments>\n");
   return JSON.parse(block!.split("\n").find((line) => line.startsWith("["))!);
 }
+const decoded = async (img: HTMLImageElement) => {
+  await img.decode();
+  return img.currentSrc;
+};
 const line = (page: Page) => screen(page).locator(".bk-photo-status");
 const item = (page: Page) => page.locator("[data-photo-set-item]");
 const set = (page: Page) => page.evaluate(() => photosPage.set());
@@ -847,10 +857,6 @@ describe.skipIf(!executablePath)("taking photos", () => {
         scene.release();
         await line(page).getByText("13 photos · all stored").waitFor();
         expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
-        const decoded = async (img: HTMLImageElement) => {
-          await img.decode();
-          return img.currentSrc;
-        };
         const button = await last.locator("img").evaluate(decoded);
         await last.click();
         const strip = await page
@@ -1212,25 +1218,126 @@ describe.skipIf(!executablePath)("after a reload", () => {
   }, 60_000);
 });
 
-describe.skipIf(!executablePath)("without a camera", () => {
-  /** A picture as the phone's camera app gives it. */
-  const picture = async (page: Page) => ({
-    name: "crates.jpg",
-    mimeType: "image/jpeg",
-    buffer: Buffer.from(
-      await page.evaluate(() => {
-        const canvas = document.createElement("canvas");
-        canvas.width = 800;
-        canvas.height = 600;
-        const context = canvas.getContext("2d")!;
-        context.fillStyle = "#884422";
-        context.fillRect(100, 100, 400, 300);
-        return canvas.toDataURL("image/jpeg").split(",")[1]!;
-      }),
-      "base64",
-    ),
-  });
+/** A picture as the phone's camera app gives it. */
+const picture = async (page: Page) => ({
+  name: "crates.jpg",
+  mimeType: "image/jpeg",
+  buffer: Buffer.from(
+    await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 800;
+      canvas.height = 600;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#884422";
+      context.fillRect(100, 100, 400, 300);
+      return canvas.toDataURL("image/jpeg").split(",")[1]!;
+    }),
+    "base64",
+  ),
+});
 
+describe.skipIf(!executablePath)("back-forward cache", () => {
+  test.each(["video", "camera app"])(
+    "the preview and camera on return from history after taking a photo with %s (#6834)",
+    async (source) => {
+      // Only this case needs real history restoration. Playwright disables it by default.
+      const browser = await launchTestBrowser(chromium, {
+        executablePath: executablePath!,
+        headless: true,
+        args: chromeArgs,
+        ignoreDefaultArgs: ["--disable-back-forward-cache"],
+        timeout: watchdogMs(120_000),
+      });
+      try {
+        await withPhone(async (scene) => {
+          const { page } = scene;
+          if (source === "camera app")
+            await page.evaluate(() => photosPage.refuse("NotAllowedError"));
+          await openCamera(page);
+          const thumbnail = await holdThumbnail(page);
+          if (source === "camera app") {
+            const chooser = page.waitForEvent("filechooser");
+            await screen(page).getByRole("button", { name: "Open camera app" }).click();
+            await (await chooser).setFiles(await picture(page));
+          } else await take(page, 1);
+          await line(page).getByText("1 photo · all stored").waitFor();
+          expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
+          const last = screen(page).getByRole("button", { name: "Last: photo 1" });
+          const original = await last.locator("img").evaluate(decoded);
+          expect(original).toStartWith("blob:");
+          // The document can survive Back, but Playwright handles cannot cross the navigation.
+          await thumbnail.evaluate((t) => {
+            window.addEventListener("draw-thumbnail", () => t.draw(), { once: true });
+            window.addEventListener(
+              "pagehide",
+              (e) => {
+                sessionStorage.setItem(
+                  "departure",
+                  JSON.stringify({ persisted: e.persisted, urls: photosPage.urls() }),
+                );
+              },
+              { once: true },
+            );
+            window.addEventListener(
+              "pageshow",
+              (e) => sessionStorage.setItem("returned", String(e.persisted)),
+              { once: true },
+            );
+          });
+          await thumbnail.dispose();
+          await page.goto(host.origin + "/kit.css");
+          const departure = await page.evaluate(
+            async (url) => ({
+              ...JSON.parse(sessionStorage.getItem("departure")!),
+              readable: await fetch(url).then(
+                (r) => r.ok,
+                () => false,
+              ),
+            }),
+            original,
+          );
+          expect(departure, "REVOKE_ON_REAL_PAGEHIDE").toEqual({
+            persisted: true,
+            urls: { now: 0, most: 1, revocations: [1] },
+            readable: false,
+          });
+          await page.goBack({ waitUntil: "commit" });
+          await page.waitForFunction(() => sessionStorage.getItem("returned") !== null);
+          expect(await page.evaluate(() => sessionStorage.getItem("returned"))).toBe("true");
+          expect(await page.evaluate(() => photosPage.urls()), "RESTORE_ON_PAGESHOW").toEqual({
+            now: 1,
+            most: 1,
+            revocations: [1],
+          });
+          expect(await cameras(page)).toEqual(source === "video" ? ["ended"] : []);
+          expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
+          const restored = await last.locator("img").evaluate(decoded);
+          expect(restored).toStartWith("blob:");
+          expect(restored).not.toBe(original);
+          expect(await item(page).locator("img").evaluate(decoded)).toBe(restored);
+          await last.click();
+          const strip = page.getByRole("radio", { name: "Photo 1", exact: true }).locator("img");
+          expect(await strip.evaluate(decoded)).toBe(restored);
+          await page.getByRole("button", { name: "Back to camera" }).click();
+          await page.evaluate(() => dispatchEvent(new Event("draw-thumbnail")));
+          await page.waitForFunction(() => photosPage.thumbnails() === 1);
+          expect(await page.evaluate(() => photosPage.urls())).toEqual({
+            now: 0,
+            most: 1,
+            revocations: [1, 1],
+          });
+          expect(stored(scene)).toEqual([1]);
+          expect(readBack(scene)).toEqual([]);
+        }, browser);
+      } finally {
+        await browser.close();
+      }
+    },
+    120_000,
+  );
+});
+
+describe.skipIf(!executablePath)("without a camera", () => {
   test.each([
     ["is blocked", "NotAllowedError", "Camera access is blocked"],
     ["is missing", "NotFoundError", "No camera found"],

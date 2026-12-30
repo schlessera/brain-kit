@@ -484,6 +484,67 @@ describe("the local photo before its thumbnail is ready (#6834)", () => {
     expect(revoked.mock.calls).toEqual([[url]]);
   });
 
+  test("a cached page keeps local previews off through upload and a view replacement", async () => {
+    const drawing = gate();
+    const upload = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+    s.host.hold.set("PUT 1", upload);
+    const leave = s.capture.mountView();
+    s.capture.open();
+    await s.press();
+    const original = s.state().last!.src!;
+    s.capture.stopCamera("leave");
+    expect(revoked.mock.calls).toEqual([[original]]);
+    expect(s.state().last?.src).toBeUndefined();
+    upload.open();
+    await turn();
+    expect(s.state().status.state).toBe("stored");
+    expect(s.state().last?.src, "NO_HOST_PREVIEW_WHILE_AWAY").toBeUndefined();
+    expect(s.state().photos).toEqual([]);
+    const leaveReplacement = s.capture.mountView();
+    leave();
+    expect(created, "NO_PREVIEW_BEFORE_PAGESHOW").toHaveBeenCalledTimes(1);
+    s.capture.restorePreviews();
+    s.capture.restorePreviews();
+    const restored = s.state().last!.src!;
+    expect(await resolveObjectURL(restored)?.text()).toBe("reduced");
+    expect(s.state().photos[0]?.thumb).toBe(restored);
+    expect(s.state().camera).toBe("stopped");
+    expect(created).toHaveBeenCalledTimes(2);
+    leaveReplacement();
+    expect(revoked.mock.calls).toEqual([[original], [restored]]);
+    s.capture.restorePreviews();
+    expect(created).toHaveBeenCalledTimes(2);
+    drawing.open();
+    await turn();
+    expect(revoked.mock.calls).toEqual([[original], [restored]]);
+  });
+
+  test.each(["discard", "dispose"])(
+    "a %s while the page is away prevents restoration",
+    async (end) => {
+      const drawing = gate();
+      const upload = gate();
+      const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+      s.host.hold.set("PUT 1", upload);
+      const leave = s.capture.mountView();
+      s.capture.open();
+      await s.press();
+      s.capture.stopCamera("leave");
+      const done = s.capture[end]();
+      const before = s.state();
+      s.capture.restorePreviews();
+      expect(s.state()).toBe(before);
+      expect(created).toHaveBeenCalledTimes(1);
+      expect(liveUrls()).toBe(0);
+      drawing.open();
+      upload.open();
+      await done;
+      leave();
+      expect(liveUrls()).toBe(0);
+    },
+  );
+
   test("offline discard frees both previews and retries only the uncertain upload", async () => {
     const drawing = gate();
     const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
