@@ -275,10 +275,51 @@ test("refusals: size, emptiness, authority headers, envelope and key reuse store
     413,
     expect.objectContaining({ bound: "draftCount", limit: 10 }),
   ]);
+  // The answer to a stored upload can be lost: its repeat is the stored file, also in a full draft (#6614).
+  for (const [key, body, name] of [
+    ["same-key", "first", "a.txt"],
+    ["n9", "crew 9", "c9.txt"],
+  ] as const) {
+    const repeat = await upload("draft-a", key, body, name, "text/plain");
+    expect([repeat.status, await repeat.json()], "REPEAT_IN_FULL_DRAFT").toEqual([
+      200,
+      expect.objectContaining({ name, sha256: sha(body) }),
+    ]);
+  }
+  const other = await upload("draft-a", "n9", "another crew", "c9.txt", "text/plain");
+  expect([other.status, await other.json()], "FULL_DRAFT_KEY_REUSED").toEqual([
+    409,
+    expect.objectContaining({ error: "ATTACHMENT_KEY_REUSED" }),
+  ]);
+  expect(t.app.db.query("SELECT COUNT(*) AS n FROM attachment_reservations").get()).toEqual({
+    n: 0,
+  });
   // Exactly ten originals exist, and no partial is left behind.
   const dirs = readdirSync(join(t.brainPath, ".brain-ui", "attachments"));
   expect(dirs.filter((d) => !d.startsWith(".")).length).toBe(10);
   expect(dirs.filter((d) => d.startsWith("."))).toEqual([]);
+});
+
+test("a repeat whose stored file is gone stores it again, within the limits (#6614)", async () => {
+  const { t, upload } = await boot({ BRAIN_UI_ATTACHMENT_POOL_BYTES: "60" });
+  const send = (key: string, body: string) =>
+    upload("draft-gone", key, body, `${key}.txt`, "text/plain", {
+      "content-length": String(body.length),
+    });
+  const first = (await (await send("p1", "x".repeat(40))).json()) as AttachmentFile;
+  const gone = (state: string, fileId: string) =>
+    seedServingDb(t.app.db, (db) =>
+      db.query("UPDATE attachment_files SET state = ? WHERE file_id = ?").run(state, fileId),
+    );
+  gone("missing", first.fileId);
+  // The missing file is still charged, so there is no room for it a second time.
+  expect((await send("p1", "x".repeat(40))).status, "GONE_REPEAT_CHECKS_POOL").toBe(507);
+  seedServingDb(t.app.db, (db) =>
+    db.query("UPDATE attachment_files SET bytes = 1 WHERE file_id = ?").run(first.fileId),
+  );
+  const again = await send("p1", "x".repeat(40));
+  expect(again.status).toBe(201);
+  expect(((await again.json()) as AttachmentFile).fileId).not.toBe(first.fileId);
 });
 
 test("the pool refuses honestly at capacity and the read-back route verifies the digest", async () => {
@@ -295,6 +336,11 @@ test("the pool refuses honestly at capacity and the read-back route verifies the
     507,
     expect.objectContaining({ error: "ATTACHMENT_CAPACITY", bound: "pool", limit: 60 }),
   ]);
+  // A repeat of the stored upload needs no room (#6614).
+  const repeat = await upload("draft-pool", "p1", "x".repeat(40), "a.txt", "text/plain", {
+    "content-length": "40",
+  });
+  expect([repeat.status, await repeat.json()], "REPEAT_IN_FULL_POOL").toEqual([200, file]);
   // Nothing referenced or in grace was removed to make room.
   expect(onDisk(t, file).toString()).toBe("x".repeat(40));
 

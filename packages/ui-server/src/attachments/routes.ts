@@ -183,7 +183,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
       const declared = declaredLength(c);
       if (intake.inFlight >= SHARE_MAX_CONCURRENT_INTAKE) return c.json({ error: "busy" }, 503);
       intake.inFlight += 1;
-      let reservationId: string | undefined;
+      let reservationId: string | null = null;
       let committed = false;
       const fileId = crypto.randomUUID();
       let root: string | undefined;
@@ -196,6 +196,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         ({ reservationId } = await store.reserveAttachment(principalId, draftId, {
           bytes: declared ?? ATTACHMENT_MAX_FILE_BYTES,
           instanceId: deps.instanceId,
+          idempotencyKey,
         }));
         root = await attachmentRoot(brainRoot);
         await mkdir(partialDir(), { mode: 0o755 });
@@ -267,7 +268,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
           fingerprint,
           file,
         });
-        reservationId = undefined;
+        reservationId = null;
         committed = !result.replay;
         return c.json(result.file, result.replay ? 200 : 201);
       } finally {
