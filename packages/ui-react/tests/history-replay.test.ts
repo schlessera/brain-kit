@@ -4,6 +4,8 @@
  * what follows them ends in the same transcript as a full replay. The host
  * half here is the real `sendSessionHistory`; the socket is a double.
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, spyOn, test, type Mock } from "bun:test";
 import {
   INCREMENTAL_HISTORY_CAPABILITY,
@@ -14,6 +16,8 @@ import {
   type StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { approvalRequestFrame } from "../../ui-server/src/ws/frames.js";
+import { computeFixture } from "../../ui-server/tests/helpers/compute-host-fixture.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
@@ -2386,4 +2390,167 @@ test("#6832 a running reply saved in steps keeps its live text", () => {
   h.root.connection.flushChatDeltas();
   expect(texts(h).join(""), "STEPS").toBe("To Pylos then.");
   expect(h.cards()).toHaveLength(1);
+});
+
+/** What a model asks a compute run for, every field used. */
+const COMPUTE_RUN = {
+  provider: "boat-small",
+  argv: ["survey", "--coast"],
+  cwd: "notes",
+  env: { WIND: "north", CREW: "20" },
+  source: ["notes/route.md", "notes/raft.md"],
+  artifacts: [{ path: "out/chart.svg", max_bytes: 2048 }, { path: "out/log.txt" }],
+  lease_seconds: 600,
+  retain: false,
+};
+/** The approval frame the real compute host raises for `input`. Nothing runs: the card is denied. */
+async function computeApproval(input: object, toolName: string, files: string[] = []) {
+  const f = computeFixture();
+  try {
+    for (const file of files) {
+      mkdirSync(join(f.brain, file, ".."), { recursive: true });
+      writeFileSync(join(f.brain, file), "Rocks.\n");
+    }
+    await f.begin("two");
+    const decide = () => ({ behavior: "deny" as const, message: "Not now." });
+    const turn = f.turn("two", { toolName: () => toolName, decide });
+    await f.host.forTurn(turn)({ tool: "brain_compute_run", input, toolUseId: "survey" } as never);
+    expect(f.cards, "HOST_CARD").toHaveLength(1);
+    const frame = approvalRequestFrame(f.cards[0]!.request, true);
+    const { source } = frame.input as { source: { files: unknown } };
+    expect(Array.isArray(source.files), "HOST_SHAPE").toBe(true);
+    return { ...frame, sessionId: "s1", turnId: "two" };
+  } finally {
+    await f.close();
+  }
+}
+const surveyRows = (h: Sailing) =>
+  h.buffer().messages.flatMap((m) => m.toolCalls.filter((t) => t.id === "survey"));
+const COAST = Array.from({ length: 300 }, (_, i) => `coast/${String(i).padStart(3, "0")}.md`);
+
+for (const toolName of ["mcp__brain-ui__brain_compute_run", "brain_compute_run"]) {
+  for (const [label, input, files, content] of [
+    ["every field", COMPUTE_RUN, [], "Surveying."],
+    ["no optional field", { provider: "boat-small", argv: ["survey"] }, [], "Surveying."],
+    // Too large for one frame, so the host sends only the first files of the call.
+    ["shortened", { ...COMPUTE_RUN, source: COAST.toReversed() }, COAST, "Wave. ".repeat(100_000)],
+  ] as const) {
+    for (const approved of [true, false]) {
+      test(`#6832 a waiting compute run stays one call after a reload, ${toolName}, ${label}, approved=${approved}`, async () => {
+        const card = await computeApproval(input, toolName, [...files]);
+        const saved = { id: "survey", name: toolName, input };
+        const rows = [user("Survey"), { ...answer(content), toolCalls: [saved] }];
+        const h = sailing();
+        let next = again(h, rows, card, running("two"));
+        next = again(h, rows, card, card, running("two"));
+        expect(
+          surveyRows(h).map((t) => [t.status, t.readOnly, t.input]),
+          "ONE_CALL_WAITING",
+        ).toEqual([["pending_approval", undefined, card.input]]);
+        if (label === "shortened") {
+          const sent = JSON.stringify(next.resumes().length && replyTo(next.resumes()[0]!, rows));
+          expect(sent, "HOST_SHORTENED").not.toContain("coast/000.md");
+        }
+        expect(press(h, surveyRows(h)[0]!, approved)).toBe(true);
+        expect(replies(next), "OWN_TURN").toEqual([
+          [approved ? "tool_approval" : "tool_denial", "survey", "two"],
+        ]);
+        const output = approved ? "Started" : "Denied by user";
+        next.deliver({
+          type: "tool_result",
+          sessionId: "s1",
+          turnId: "two",
+          toolUseId: "survey",
+          output,
+          isError: !approved,
+        });
+        const done = () => surveyRows(h).map((t) => [t.status, t.output]);
+        expect(done(), "ONE_CALL_DONE").toEqual([["complete", output]]);
+        again(
+          h,
+          [rows[0]!, { ...rows[1]!, turnId: "two", toolCalls: [{ ...saved, output }] }],
+          running(undefined, "idle"),
+        );
+        expect(done(), "ONE_CALL_SAVED").toEqual([["complete", output]]);
+      });
+    }
+  }
+}
+
+test("#6832 a compute approval never takes the row of a saved call that asked something else", async () => {
+  const tool = "brain_compute_run";
+  const card = await computeApproval(COMPUTE_RUN, tool);
+  const plain = await computeApproval({ provider: "boat-small", argv: COMPUTE_RUN.argv }, tool);
+  const { cwd: _c, ...noCwd } = COMPUTE_RUN;
+  const { env: _e, ...noEnv } = COMPUTE_RUN;
+  const { source: _s, ...noSource } = COMPUTE_RUN;
+  const { artifacts: _a, ...noArtifacts } = COMPUTE_RUN;
+  const base = { provider: "boat-small", argv: COMPUTE_RUN.argv };
+  const other: [string, object, object, string?][] = [
+    // The provider kind on the card is no instance name.
+    ["instance", card, { ...COMPUTE_RUN, provider: "boat" }],
+    ["command", card, { ...COMPUTE_RUN, argv: ["survey", "--harbour"] }],
+    ["directory", card, { ...COMPUTE_RUN, cwd: "out" }],
+    ["no directory", card, noCwd],
+    ["variable", card, { ...COMPUTE_RUN, env: { TIDE: "low" } }],
+    ["no variable", card, noEnv],
+    ["file", card, { ...COMPUTE_RUN, source: ["notes/route.md", "notes/crew.md"] }],
+    ["no file", card, noSource],
+    ["artifact", card, { ...COMPUTE_RUN, artifacts: [{ path: "out/log.txt" }] }],
+    [
+      "artifact size",
+      card,
+      { ...COMPUTE_RUN, artifacts: [{ path: "out/chart.svg", max_bytes: 4096 }] },
+    ],
+    ["no artifact", card, noArtifacts],
+    ["lease", card, { ...COMPUTE_RUN, lease_seconds: 900 }],
+    ["retention", card, { ...COMPUTE_RUN, retain: true }],
+    ["a file the request has not", plain, { ...base, source: ["notes/raft.md"] }],
+    ["a variable the request has not", plain, { ...base, env: { CREW: "20" } }],
+    ["an artifact the request has not", plain, { ...base, artifacts: [{ path: "out/log.txt" }] }],
+    ["another turn", card, COMPUTE_RUN, "one"],
+  ];
+  const kept: unknown[] = [];
+  for (const [label, frame, input, turnId] of other) {
+    const h = sailing();
+    const saved = { id: "survey", name: tool, input: input as Record<string, unknown> };
+    // The prompt of the running turn is not saved yet.
+    const rows = [user("Survey", turnId), { ...answer("Surveying.", turnId), toolCalls: [saved] }];
+    const next = again(h, rows, frame, running("two"));
+    const calls = surveyRows(h);
+    const own = calls.at(-1)!;
+    kept.push([label, calls.length, calls[0]!.status, calls[0]!.input === own.input, own.status]);
+    expect(press(h, own)).toBe(true);
+    expect(replies(next), label).toEqual([["tool_approval", "survey", "two"]]);
+  }
+  expect(kept, "OTHER_CALL_KEPT").toEqual(
+    other.map(([label]) => [label, 2, "complete", false, "pending_approval"]),
+  );
+});
+
+test("#6832 only a compute run is read as a host-built compute card", async () => {
+  const card = await computeApproval(COMPUTE_RUN, "brain_compute_run");
+  const h = sailing();
+  const saved = { id: "survey", name: "Write", input: COMPUTE_RUN };
+  const rows = [user("Survey"), { ...answer("Surveying."), toolCalls: [saved] }];
+  again(h, rows, { ...card, toolName: "Write" }, running("two"));
+  expect(surveyRows(h), "OTHER_TOOL").toHaveLength(2);
+});
+
+test("#6832 a compute run drawn live stays one call when the page comes back", async () => {
+  const tool = "brain_compute_run";
+  const card = await computeApproval(COMPUTE_RUN, tool);
+  const saved = { id: "survey", name: tool, input: COMPUTE_RUN };
+  const h = sailing();
+  h.history([user("Survey")]);
+  h.status("two");
+  h.tool(saved);
+  h.socket.deliver(card);
+  const waiting = () => surveyRows(h).map((t) => [t.status, t.readOnly, t.input]);
+  expect(waiting()).toEqual([["pending_approval", undefined, card.input]]);
+  const rows = [user("Survey"), { ...answer(""), toolCalls: [saved] }];
+  const next = again(h, rows, card, running("two"));
+  expect(waiting(), "ONE_CALL_WAITING").toEqual([["pending_approval", undefined, card.input]]);
+  expect(press(h, surveyRows(h)[0]!)).toBe(true);
+  expect(replies(next), "OWN_TURN").toEqual([["tool_approval", "survey", "two"]]);
 });

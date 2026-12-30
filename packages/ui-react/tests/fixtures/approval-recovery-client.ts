@@ -11,6 +11,12 @@ createRoot(mount).render(createElement(BrainUiProvider, { root, children: create
 Object.assign(window, {
   __recoveryFixture: {
     connected: () => root.stores.connection.getState().wsStatus === "connected",
+    calls: (name: string) => {
+      const { activeSessionId, buffers } = root.stores.chat.getState();
+      return (buffers[activeSessionId ?? ""]?.messages ?? []).flatMap((m) =>
+        m.toolCalls.filter((t) => t.name === name).map((t) => [t.status, t.output ?? null]),
+      );
+    },
     activeSessionId: () => root.stores.chat.getState().activeSessionId,
   },
 });

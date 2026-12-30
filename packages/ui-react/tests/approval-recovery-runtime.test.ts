@@ -14,6 +14,9 @@ import {
 } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
+import { SENTINEL, summary } from "../../ui-server/tests/helpers/compute-host-fixture.js";
+import { createBoatProvider } from "../../compute-boat/src/provider.js";
+import { fakeBoat } from "../../compute-boat/tests/helpers/fake-boat.js";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
@@ -57,6 +60,18 @@ const shared: Array<[command: string, behavior: string]> = [];
 const HALVES = "Report in two parts:";
 let finishReply = Promise.withResolvers<void>();
 
+/** A prompt whose turn asks the real compute host for a run, on a fake vendor. */
+const SURVEY = "Survey the coast";
+const surveys: string[] = [];
+const vendor = { now: Date.now() };
+const boat = fakeBoat({ apiKey: SENTINEL, now: () => vendor.now });
+const boatProvider = createBoatProvider({
+  now: () => vendor.now,
+  sleep: async (ms) => {
+    vendor.now += ms;
+  },
+});
+
 const hook = runtimeHookPhases("approval-recovery-runtime");
 
 beforeAll(async () => {
@@ -66,7 +81,12 @@ beforeAll(async () => {
     throw new Error(`Recovery fixture package build failed (${code}): ${out}\n${err}`);
   scratch = await mkdtemp(resolve(tmpdir(), "odysseus-approval-recovery-"));
   const brain = resolve(scratch, "brain");
-  await hook.phase("fixture-brain", () => createFixtureBrain(repo, brain));
+  await hook.phase("fixture-brain", () =>
+    // A governed turn needs a brain with no dependency link (#6216).
+    createFixtureBrain(repo, brain, { linkDependencies: false }),
+  );
+  await mkdir(resolve(brain, "notes"), { recursive: true });
+  await writeFile(resolve(brain, "notes/survey.md"), "Keep the Bear on the left hand.\n");
   const assets = resolve(scratch, "client");
   await mkdir(assets);
   const bundle = Bun.spawn(
@@ -96,7 +116,8 @@ beforeAll(async () => {
     );
   }
   const backend: AgentBackend = {
-    id: "recovery-scripted",
+    // The host offers compute to its own backends' governed turns only.
+    id: "pi",
     bridgeToolPrefix: "",
     capabilities: {
       resume: true,
@@ -108,7 +129,7 @@ beforeAll(async () => {
       concurrentSessions: true,
       followUp: false,
     },
-    listProfiles: () => [{ id: "recovery-scripted", label: "Local fixture" }],
+    listProfiles: () => [{ id: "pi", label: "Local fixture" }],
     listSessions: async () =>
       [...transcripts.keys()].map((id) => ({
         id,
@@ -127,6 +148,59 @@ beforeAll(async () => {
       const transcript = transcripts.get(sessionId) ?? [];
       transcripts.set(sessionId, transcript);
       transcript.push({ role: "user", content: prompt, toolCalls: [] });
+      if (prompt.startsWith(SURVEY)) {
+        // Like a real backend, the call is saved as the model made it, before
+        // it runs. The host builds the card.
+        const id = `survey-${sequence}`;
+        const input = {
+          provider: "boat-small",
+          argv: ["write", "out/log.txt", "Ithaca in sight"],
+          source: ["notes/survey.md"],
+          artifacts: [{ path: "out/log.txt" }],
+        };
+        const call: SessionHistoryMessage["toolCalls"][number] = {
+          id,
+          name: "brain_compute_run",
+          input,
+        };
+        bridge.emit({ type: "tool_use_start", sessionId, toolUseId: id, toolName: call.name });
+        bridge.emit({
+          type: "tool_use_complete",
+          sessionId,
+          toolUseId: id,
+          toolName: call.name,
+          input,
+        });
+        transcript.push({ role: "assistant", content: "", toolCalls: [call] });
+        if (!bridge.compute)
+          throw new Error("The host offers no compute: this turn is not governed");
+        const result = await bridge.compute({
+          tool: "brain_compute_run",
+          input,
+          toolUseId: id,
+        });
+        call.output = result.ok ? "The survey has begun." : "The survey was refused.";
+        surveys.push(result.ok ? "started" : result.error.code);
+        bridge.emit({
+          type: "tool_result",
+          sessionId,
+          toolUseId: id,
+          output: call.output,
+          isError: !result.ok,
+        });
+        const text = `Completed ${prompt}`;
+        transcript.push({ role: "assistant", content: text, toolCalls: [] });
+        bridge.emit({ type: "text_delta", sessionId, text });
+        bridge.emit({
+          type: "result",
+          sessionId,
+          outcome: "success",
+          durationMs: 0,
+          numTurns: 1,
+          isError: false,
+        });
+        return;
+      }
       const reused = prompt.startsWith(SHARED);
       const toolUseId = reused ? "ship-check" : `wax-${sequence}`;
       const command = reused ? prompt.slice(SHARED.length + 1) : "seal --ears crew";
@@ -175,7 +249,26 @@ beforeAll(async () => {
   };
   app = await hook.phase("host-start", () =>
     createApp({
-      config: testServerConfig({ brain, db: resolve(scratch!, "ui.db") }),
+      config: testServerConfig(
+        { brain, db: resolve(scratch!, "ui.db") },
+        { BRAIN_UI_COMPUTE_KEYS: "boat=BOAT_CI_KEY" },
+      ),
+      computeOverrides: {
+        readConfig: async () => ({ ok: true, config: summary() }),
+        credential: (name) => (name === "BOAT_CI_KEY" ? SENTINEL : undefined),
+        serviceOptions: {
+          registry: {
+            boat: {
+              load: async () => ({ provider: boatProvider, keyEnv: "BRAIN_COMPUTE_BOAT_API_KEY" }),
+            },
+          },
+          fetch: boat.fetch,
+          callTimeoutMs: 5_000,
+          lockWaitMs: 2_000,
+          clock: { now: () => vendor.now },
+        },
+        driver: { initialDelayMs: 5, maxDelayMs: 20 },
+      },
       staticRoot: assets,
       registry: createStaticBackendRegistry([backend], backend.id),
       observability: createRecordingObservability(),
@@ -463,6 +556,44 @@ describe.skipIf(!executablePath)("mounted approval recovery", () => {
         expect((await transcript(page)).text.split("The first part.").length - 1, "ONE_REPLY").toBe(
           1,
         );
+        await endPeer();
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+
+    test(`#6832 a waiting compute run is one call after a reload and holds its result, ${choice}`, async () => {
+      const context = await localContext();
+      const from = surveys.length;
+      try {
+        const page = await context.newPage();
+        await page.goto(origin);
+        await connected(page);
+        await send(page, `${SURVEY}, ${choice}`);
+        const card = page.locator("[data-approval-card]");
+        await card.waitFor();
+        const endPeer = await waitingPeer();
+        const calls = () => page.evaluate("window.__recoveryFixture.calls('brain_compute_run')");
+        for (let i = 0; i < 2; i++) {
+          await page.reload();
+          await connected(page);
+          await page.locator("[data-restored-approval]").waitFor();
+          expect(await calls(), "ONE_CALL_WAITING").toEqual([["pending_approval", null]]);
+          expect(await card.count()).toBe(1);
+        }
+        expect(await card.textContent(), "HOST_CARD").toContain("notes/survey.md");
+        expect(surveys.length, "NOTHING_RUNS_UNASKED").toBe(from);
+        await page.getByRole("button", { name: choice, exact: true }).press("Enter");
+        await page.getByText(`Completed ${SURVEY}, ${choice}`, { exact: true }).waitFor();
+        const output = choice === "Allow" ? "The survey has begun." : "The survey was refused.";
+        expect(surveys.slice(from), "HOST_DECIDES").toEqual([
+          choice === "Allow" ? "started" : "policy_denied",
+        ]);
+        expect(await calls(), "ONE_CALL_DONE").toEqual([["complete", output]]);
+        await page.reload();
+        await connected(page);
+        await page.getByText(`Completed ${SURVEY}, ${choice}`, { exact: true }).waitFor();
+        expect(await calls(), "ONE_CALL_SAVED").toEqual([["complete", output]]);
         await endPeer();
       } finally {
         await context.close();

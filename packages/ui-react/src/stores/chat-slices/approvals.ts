@@ -24,7 +24,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
-import { savedInputMatches } from "../../lib/saved-input.js";
+import { savedCallMatches } from "../../lib/saved-input.js";
 import {
   changeOpenApprovals,
   insertRequestShell,
@@ -632,8 +632,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         const complete = (t: ToolCall) =>
           t.status === "complete" && (t.output !== undefined || t.outputCut || t.isError);
         // Without its turn, a call is this request only if it asks the same.
-        const sameRequest = (t: ToolCall) =>
-          t.name === toolName && savedInputMatches(t.input, input);
+        const sameRequest = (t: ToolCall) => savedCallMatches(t, toolName, input);
         const base = chat.replay?.base.messages ?? [];
         let closed: ToolCall | undefined;
         for (let i = base.length - 1; i >= 0 && !closed; i--) {
