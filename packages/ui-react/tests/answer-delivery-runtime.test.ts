@@ -1,3 +1,5 @@
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath } from "./fixtures/runtime-host";
 import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
@@ -17,7 +19,6 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
  */
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -44,22 +45,7 @@ import { installReceiptWatchdogObserver } from "./fixtures/receipt-watchdog-obse
 import { expectQuestionCall } from "./fixtures/question-call";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Answer delivery runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING answer delivery runtime proof: no Chrome; delivery recovery is unverified locally.",
-  );
+const executablePath = chromePath("answer-delivery-runtime.test.ts");
 
 type Kind = "ask_user" | "ask_user_list" | "ask_user_rank" | "ask_user_form";
 const KINDS: Kind[] = ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"];
@@ -183,16 +169,7 @@ beforeAll(async () => {
     get bridgeToolPrefix() {
       return toolPrefix;
     },
-    capabilities: {
-      resume: true,
-      permissions: false,
-      thinking: false,
-      attachments: false,
-      askUser: true,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: fakeCapabilities({ askUser: true }),
     listProfiles: () => [{ id: "answers-scripted", label: "Local fixture" }],
     listSessions: async () => [],
     getHistory: async (sessionId) => histories.get(sessionId) ?? [],

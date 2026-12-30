@@ -1,3 +1,5 @@
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath, launchRuntimeBrowser } from "./fixtures/runtime-host";
 import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
@@ -19,12 +21,10 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
  */
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import type { Browser, BrowserContext, Page } from "playwright";
 import {
   createRecordingObservability,
   createStaticBackendRegistry,
@@ -36,22 +36,7 @@ import { askUserFormSpec } from "@schlessera/brain-ui-sdk/internal/client";
 import { expectQuestionCall } from "./fixtures/question-call";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Ended question runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING ended question runtime proof: no Chrome; ended-card recovery is unverified locally.",
-  );
+const executablePath = chromePath("ended-question-runtime.test.ts");
 
 type Kind = "ask_user" | "ask_user_list" | "ask_user_rank" | "ask_user_form";
 const KINDS: Kind[] = ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"];
@@ -158,16 +143,7 @@ beforeAll(async () => {
   const backend: AgentBackend = {
     id: "ended-scripted",
     bridgeToolPrefix: "mcp__brain-ui__",
-    capabilities: {
-      resume: true,
-      permissions: false,
-      thinking: false,
-      attachments: false,
-      askUser: true,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: fakeCapabilities({ askUser: true }),
     listProfiles: () => [{ id: "ended-scripted", label: "Local fixture" }],
     listSessions: async () => [],
     getHistory: async (sessionId) => histories.get(sessionId) ?? [],
@@ -305,14 +281,7 @@ beforeAll(async () => {
     websocket: app.websocket,
   });
   origin = `http://127.0.0.1:${server.port}`;
-  browser = await hook.phase("chrome-launch", () =>
-    launchTestBrowser(chromium, {
-      executablePath,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-      timeout: 120_000,
-    }),
-  );
+  browser = await hook.phase("chrome-launch", () => launchRuntimeBrowser(executablePath));
   console.error("[ended-question-browser]", browser.version());
 }, 180_000);
 

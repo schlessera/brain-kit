@@ -1,3 +1,4 @@
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -7,10 +8,7 @@ import { watchdogMs } from "../scripts/test-deadlines";
 const chromePath = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ].find((p) => p && existsSync(p));
 if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("Chrome required for export link policy proof");

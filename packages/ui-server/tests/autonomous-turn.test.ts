@@ -2,13 +2,16 @@ import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
+// First: every hook below removes something a capped case may still use (#6796).
+const test = installSettledCases();
 installFixtureNativeStartupViews();
 const nativeCleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of nativeCleanup.splice(0)) await close();
 });
 import { workerPrivateStateProviders } from "../../host-runtime/src/server/worker-private-state";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -142,6 +145,14 @@ function setup(
   );
   return { db, store, principal, backend, input, budget, brainPath, nativeManager: native.client };
 }
+/**
+ * Race this against a gate that only a running turn opens. A turn that ends
+ * first would leave the gate shut for good: this rejects with the turn's own
+ * error, or names the result it ended with (#6796).
+ */
+async function endedEarly(turn: Promise<unknown>): Promise<never> {
+  throw new Error(`The turn ended before its gate: ${JSON.stringify(await turn)}`);
+}
 const permission = { toolUseId: "tool", toolName: "write", input: { path: "notes/harbor.md" } };
 
 test("pre-aborted autonomous native admission settles cancelled without starting the backend", async () => {
@@ -177,7 +188,7 @@ test("autonomous backend receives an owned immutable input until it drains", asy
   });
   const running = runAutonomousTurn({ ...f, checkpoint() {} }, f.input);
   try {
-    await entered.promise;
+    await Promise.race([entered.promise, endedEarly(running)]);
     expect(inputRoot, "AUTONOMOUS_NATIVE_INPUT_BEFORE_BACKEND").toBeDefined();
     expect(existsSync(inputRoot!)).toBe(true);
     finish.resolve();
@@ -220,7 +231,7 @@ for (const reason of ["cancel", "revoke"] as const)
     );
     void running.catch(() => {});
     try {
-      await entered.promise;
+      await Promise.race([entered.promise, endedEarly(running)]);
       if (reason === "cancel") controller.abort();
       else revokePrincipal(f.db, f.principal.id, Date.now());
       resume.resolve();
@@ -251,9 +262,10 @@ describe("server-selected autonomous turn", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const bothStarted = Promise.withResolvers<void>();
     const f = setup(async (req) => {
       if (req.autonomous) {
-        starts++;
+        if (++starts === 2) bothStarted.resolve();
         await gate;
       } else {
         interactiveStarts++;
@@ -292,11 +304,6 @@ describe("server-selected autonomous turn", () => {
         now + 600_000,
       ),
     ).not.toBeNull();
-    const first = runAutonomousTurn({ ...f, checkpoint: () => {} }, f.input);
-    const second = runAutonomousTurn(
-      { ...f, checkpoint: () => {} },
-      { ...f.input, turnId: "run-2" },
-    );
     const frames: string[] = [],
       ws = {
         send: (data: string) => {
@@ -310,8 +317,14 @@ describe("server-selected autonomous turn", () => {
       maxConcurrentSessions: () => 1,
     });
     host.clients.add(ws, f.principal.id);
+    const first = runAutonomousTurn({ ...f, checkpoint: () => {} }, f.input);
+    const second = runAutonomousTurn(
+      { ...f, checkpoint: () => {} },
+      { ...f.input, turnId: "run-2" },
+    );
     try {
-      while (starts < 2) await Bun.sleep(0);
+      // Each turn on its own: the other may be held at the gate, which opens only below.
+      await Promise.race([bothStarted.promise, endedEarly(first), endedEarly(second)]);
       expect(starts).toBe(2);
       expect(
         f.budget.claim(
@@ -343,7 +356,7 @@ describe("server-selected autonomous turn", () => {
     } finally {
       release();
       await Promise.allSettled([first, second]);
-      host.close();
+      await host.close();
       f.db.close();
     }
   });
@@ -1074,12 +1087,16 @@ test("Activity origin migration preserves populated spans, events, cursors and i
     db.exec(
       "CREATE TABLE _migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL UNIQUE, applied_at INTEGER NOT NULL)",
     );
-    for (const file of readdirSync(migrations)
-      .filter((file) => file.endsWith(".sql") && file < "023_autonomous_activity.sql")
-      .sort()) {
-      db.exec(readFileSync(join(migrations, file), "utf8"));
-      db.query("INSERT INTO _migrations (filename, applied_at) VALUES (?, 1)").run(file);
-    }
+    // One transaction: committing each statement of the old schema took most of
+    // this case on a slow disk (#6796). The upgrade below commits as it ships.
+    db.transaction(() => {
+      for (const file of readdirSync(migrations)
+        .filter((file) => file.endsWith(".sql") && file < "023_autonomous_activity.sql")
+        .sort()) {
+        db.exec(readFileSync(join(migrations, file), "utf8"));
+        db.query("INSERT INTO _migrations (filename, applied_at) VALUES (?, 1)").run(file);
+      }
+    })();
     const old = createActivityStore(db, { writer: "fixture" });
     old.startSpan({
       spanId: "old",
@@ -1301,7 +1318,8 @@ test("an autonomous turn's index outcome commits before the transaction that wri
   });
   // Activity writes resolve only once committed, as the write worker's do;
   // the index flush holds them, as a commit waiting on fsync would.
-  let holding = false;
+  let holding = false,
+    released = false;
   const queued: (() => void)[] = [];
   const writes = Object.create(f.store) as typeof f.store;
   for (const name of ACTIVITY_WRITE_METHODS)
@@ -1317,9 +1335,14 @@ test("an autonomous turn's index outcome commits before the transaction that wri
   const applicationPlanner: ApplicationPlanner = {
     ...real,
     async index() {
-      holding = true;
+      holding = !released;
       throw new Error("maintenance worker timed out");
     },
+  };
+  const release = () => {
+    released = true;
+    holding = false;
+    for (const commit of queued.splice(0)) commit();
   };
   f.backend.id = "pi";
   f.backend.brainApplicationPolicy = () => ({
@@ -1327,9 +1350,10 @@ test("an autonomous turn's index outcome commits before the transaction that wri
     available: ["write"],
     lock: createKeyedLock(),
   });
+  let done = false,
+    running: Promise<unknown> | undefined;
   try {
-    let done = false;
-    const running = runAutonomousTurn(
+    running = runAutonomousTurn(
       { ...f, store: writes, applicationPlanner, checkpoint() {} },
       {
         ...f.input,
@@ -1341,13 +1365,13 @@ test("an autonomous turn's index outcome commits before the transaction that wri
     ).finally(() => {
       done = true;
     });
-    await until(() => holding, "index maintenance hold entered", 2_000);
-    expect(holding).toBe(true);
+    void running.catch(() => {});
+    await until(() => holding || done, "index maintenance hold entered", 2_000);
+    if (!holding) await endedEarly(running);
     await Bun.sleep(100);
     expect(done, "AUTONOMOUS_TERMINAL_WAITS_FOR_INDEX_OUTCOME").toBe(false);
     expect(f.store.getSpan("run:turn")?.outcome ?? null).toBeNull();
-    holding = false;
-    for (const commit of queued.splice(0)) commit();
+    release();
     await running;
     expect(applied).toMatchObject({ ok: true, indexStatus: "pending" });
     const events = f.store.snapshotRun("run")!.events.map((event) => event.eventType);
@@ -1356,6 +1380,9 @@ test("an autonomous turn's index outcome commits before the transaction that wri
     );
     expect(f.store.getSpan("run:turn")!.outcome).not.toBeNull();
   } finally {
+    // A failed check leaves the run held; it ends before its database closes (#6796).
+    release();
+    await running?.catch(() => {});
     f.db.close();
   }
 });
