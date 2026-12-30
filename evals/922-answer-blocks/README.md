@@ -6,10 +6,12 @@ tables, numbered lists, timed lists, quotes and key/value lines a model typed
 and decides whether each becomes an answer block. This set says what the right
 answer to each of its questions is, so that classifiers can be compared on it.
 
-**No model has been measured on this set. Label review: outstanding.** One
-author wrote the texts and the labels together. Until someone who has not seen
-the labels answers the same questions, a score here measures agreement with
-one reader.
+**No model has been measured on this set.** One author wrote the texts and the
+labels together. A reviewer from a different model family then answered the same
+questions without seeing the labels, and all 313 answers matched
+([the record](https://github.com/schlessera/brain-kit/issues/922#issuecomment-8237548602)).
+That checks the labels, not a model. A case that changes needs a new blind
+reading.
 
 ## What is in it
 
