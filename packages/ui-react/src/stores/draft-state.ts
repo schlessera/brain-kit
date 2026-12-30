@@ -426,6 +426,12 @@ export interface DraftStoreState {
     draftId: string,
     sessionId: string | null,
   ): { draftId: string; sessionId: string | null };
+  /**
+   * This page's own message named the draft and has no answer here yet, so
+   * the host may have consumed the draft with it (#6810). What the draft
+   * still holds goes on under its next id once the answer is in.
+   */
+  mayBeConsumed(draftId: string): boolean;
   /** The first id of a draft's line of rotations: what its staged tracks are kept under. */
   originOf(draftId: string): string;
   /** @internal The editable target of an immutable send snapshot. */
@@ -1173,6 +1179,13 @@ export function createDraftStore(
       },
       resolveTarget,
       originOf: (draftId) => own(links().origins, draftId) ?? draftId,
+      mayBeConsumed: (draftId) =>
+        Object.hasOwn(links().consumed, draftId) ||
+        Object.values(get().sends).some(
+          (s) =>
+            s.draftRef?.draftId === draftId && (s.state === "pending" || s.state === "unconfirmed"),
+        ),
+
       sendDraftId: (requestId) => {
         const send = get().sends[requestId];
         return send ? sendTarget(send) : undefined;

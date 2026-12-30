@@ -25,7 +25,11 @@ import {
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import { requireTurnFreeSpace } from "../../ui-server/tests/helpers/turn-free-space.js";
-import type { DraftListResponse, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  Draft,
+  DraftListResponse,
+  SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
@@ -1566,6 +1570,138 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
     } finally {
       await closeContext(created);
     }
+  });
+
+  // The pill of a queued follow-up appears before the page learns that the host
+  // consumed its draft. An image chosen in between is for the next draft (#6810).
+  describe("an image chosen before the page knows its queued follow-up was accepted", () => {
+    type Order = "refusal first" | "acceptance first" | "deleted";
+    async function select(order: Order) {
+      const context = await browser!.newContext({ reducedMotion: "reduce", offline: true });
+      const tag = `(${order})`;
+      const [words, queued] = [`Steer for Ithaca ${tag}`, `Then bind me to the mast ${tag}`];
+      let holding = false;
+      const frames: Array<() => void> = [];
+      const statuses: number[] = [];
+      const forward = () => {
+        holding = false;
+        for (const release of frames.splice(0)) release();
+      };
+      let answered!: () => void;
+      const refused = new Promise<void>((done) => (answered = done));
+      let releaseAnswer!: () => void;
+      const answerHeld = new Promise<void>((done) => (releaseAnswer = done));
+      try {
+        await context.route("**/*", (route) =>
+          new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+        );
+        await context.route("**/api/drafts/*/files", async (route) => {
+          const answer = await route.fetch();
+          statuses.push(answer.status());
+          if (statuses.length === 1) {
+            answered();
+            if (order === "acceptance first") await answerHeld;
+          }
+          await route.fulfill({ response: answer });
+        });
+        await context.routeWebSocket(`${origin.replace("http", "ws")}/**`, (socket) => {
+          const host = socket.connectToServer();
+          host.onMessage((message) => {
+            if (holding) frames.push(() => socket.send(message));
+            else socket.send(message);
+          });
+        });
+        const page = await nativeOnlinePage(context);
+        page.on("dialog", (dialog) => void dialog.dismiss());
+        await page.goto(origin);
+        await until(page, "p?.connected() && p.draftsSupported() === true");
+        await send(page, `Hold: Sail past the Sirens ${tag}`);
+        await until(page, "p.activeSessionId() !== null && p.streaming(p.activeSessionId())");
+        const session = (await probe(page, (p) => p.activeSessionId()))!;
+        const own = (all: DraftListResponse["drafts"]) =>
+          all.filter((draft) => draft.sessionId === session);
+        const pick = () =>
+          page
+            .locator('input[type="file"][accept="image/*"]:not([capture])')
+            .setInputFiles({ name: "sail.png", mimeType: "image/png", buffer: SAIL });
+
+        if (order === "deleted") {
+          await composer(page).fill(words);
+          const [saved] = await hostUntil((all) => own(all)[0]?.preview === words).then(own);
+          holding = true;
+          // Another device deletes it, and this page has not heard.
+          const gone = await fetch(`${origin}/api/drafts/${saved!.draftId}`, {
+            method: "DELETE",
+            headers: { "If-Match": String(saved!.revision), origin },
+          });
+          expect(gone.ok).toBe(true);
+          await pick();
+          await page.getByText("not stored · draft gone").first().waitFor();
+          expect(statuses, "GENUINE_DELETION_REFUSED_ONCE").toEqual([410]);
+          expect(own(await hostDrafts())).toEqual([]);
+          return;
+        }
+
+        holding = true;
+        await send(page, queued);
+        await page.locator('[data-row-half="right"] [data-pill]').first().waitFor();
+        const report = () =>
+          (app!.wsHost.followUpQueueFrame(session)?.followUps ?? []).map((entry) => entry.text);
+        for (let i = 0; report().length === 0 && i < 500; i++) await hostPoll(10);
+        expect(report()).toEqual([queued]);
+        await composer(page).fill(words);
+        await pick();
+        await refused;
+        expect(statuses, "the host consumed the draft the page still shows").toEqual([410]);
+        if (order === "refusal first") {
+          // The page has the refusal: it asks nothing more until it hears of its message.
+          await page.getByText("waiting to upload").first().waitFor();
+          expect(statuses, "WAITS_FOR_ITS_MESSAGE").toEqual([410]);
+          forward();
+        } else {
+          forward();
+          await until(page, `p.queueConfirmed(${JSON.stringify(session)})`);
+          releaseAnswer();
+        }
+        await until(page, "p.draft().images === 1");
+        const [draft, ...others] = await hostUntil(
+          (all) => own(all)[0]?.preview === words && own(all)[0]!.fileCount === 1,
+        ).then(own);
+        expect(others).toEqual([]);
+        const full = (await (
+          await fetch(`${origin}/api/drafts/${draft!.draftId}`, { headers: { origin } })
+        ).json()) as Draft;
+        expect(full.text).toBe(words);
+        expect(
+          full.files!.map((file) => file.name),
+          "ONE_ORIGINAL",
+        ).toEqual(["sail.png"]);
+        expect(statuses, "ONE_UPLOAD_STORED").toEqual([410, 201]);
+        expect(await probe(page, (p) => p.draft())).toEqual({
+          text: words,
+          images: 1,
+          sessionId: session,
+        });
+        const preview = page.locator('[data-file-chip] img, img[alt*="sail"]').first();
+        await preview.waitFor();
+        expect(
+          await preview.evaluate(async (img: HTMLImageElement) => {
+            await img.decode();
+            const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+            const ctx = canvas.getContext("2d")!;
+            ctx.drawImage(img, 0, 0, 1, 1);
+            return [...ctx.getImageData(0, 0, 1, 1).data].map((v) => Math.round(v / 20));
+          }),
+          "its own picture",
+        ).toEqual([10, 6, 2, 13]);
+        expect(report(), "the queued message is unchanged").toEqual([queued]);
+      } finally {
+        releaseAnswer();
+        await closeContext(context);
+      }
+    }
+    for (const order of ["refusal first", "acceptance first", "deleted"] as const)
+      test(order, () => select(order), 120_000);
   });
 
   test("render readiness waits for a finite entrance even when its initial geometry is quiet", async () => {
