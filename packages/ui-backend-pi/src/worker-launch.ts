@@ -45,6 +45,7 @@ import {
   prepareNativeWorkerOutput,
   type PreparedWorkerOutput,
   outputStagingLimit,
+  unconfinedLimitsPlan,
   requireWorkerHostAsync,
   resolveTurnTempLimits,
   restrictedReadPaths,
@@ -69,6 +70,9 @@ import {
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
 import {
   piWebModelAccess,
+  piNativeInference,
+  type PiNativeInference,
+  PiRelayUnsupportedError,
   preparePiHostInference,
   type PiHostInference,
 } from "./host-inference.js";
@@ -227,6 +231,8 @@ interface PiWorkerAdmission {
   envelope: ReturnType<typeof piAutonomousEnvelope> | undefined;
   egress: WorkerSandbox["egress"] | undefined;
   hostInference: PiHostInference | undefined;
+  /** A trusted local turn's own login, for a profile the relay does not carry (#3137). */
+  native: PiNativeInference | undefined;
   /** What the turn's relay refused (#5612 items 25 and 76); a relayed or restricted turn has one. */
   relayRefusals: PiRelayRefusals | undefined;
   /** The relayed turn's model, lent to the host web executor (#3688); never the worker's to name. */
@@ -239,6 +245,8 @@ interface PiWorkerAdmission {
   reservation: Reservation;
   admissionObservation: StateRoomObservation;
   identity: WorkerNoteFacts["identity"];
+  /** The chat this worker runs a turn of (`WorkerLaunch.chatKey`). */
+  chatKey: string;
   hostEnv: PiWorkerHostEnv;
 }
 
@@ -293,6 +301,8 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     throw new BackendRequestError(
       "This turn's provider folders were admitted for a recipient, but it has no inference relay to hold it to.",
     );
+  const unconfined = !env.autonomous && env.workerSandbox?.unconfined === true;
+  let native: PiNativeInference | undefined;
   // Acquired inside the admission scope below, so every later failure releases it.
   let hostInference: PiHostInference | undefined;
   const relayRefusals =
@@ -358,6 +368,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     agentFiles,
     fixedAppend: promptContext?.append(),
     ...(cachedNpmModules ? { cachedNpmModules } : {}),
+    ...(unconfined ? { unconfined } : {}),
     ...(envelope ? { inference: envelope.inference } : {}),
   };
   // Every worker's /tmp is a private tmpfs of exactly this allowance, which
@@ -372,11 +383,13 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
   try {
     let workerHostPromise:
       | Promise<
-          | { ok: true; value: Awaited<ReturnType<typeof requireWorkerHostAsync>> }
+          | { ok: true; value: Awaited<ReturnType<typeof requireWorkerHostAsync>> | undefined }
           | { ok: false; error: unknown }
         >
       | undefined;
-    const startHostProbe = () => {
+    const startHostProbe = async () => {
+      // The server's local admission checked this host and chose to run without its isolation (#3137).
+      if (unconfined) return { ok: true as const, value: undefined };
       const probed = startupTiming?.start("host_probe");
       return requireWorkerHostAsync(backend.brainPath, {
         restricted,
@@ -411,8 +424,27 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
           ? { observe: relayRefusals.observe, forwarding: relayRefusals.forwarding }
           : {}),
         ...(env.workerSignal ? { signal: env.workerSignal } : {}),
+      }).catch(async (error: unknown) => {
+        const direct = env.autonomous ? undefined : env.workerSandbox?.directInference;
+        if (!direct || !(error instanceof PiRelayUnsupportedError)) throw error;
+        await direct();
+        native = piNativeInference({
+          provider: relayedModel.provider,
+          agentDir,
+          environment: subprocessEnv(),
+        });
+        Object.assign(agentFiles, native.files);
+        return undefined;
       });
-      Object.assign(state, { relayed: hostInference.worker });
+    }
+    if (hostInference) {
+      Object.assign(state, {
+        relayed: {
+          ...hostInference.worker,
+          // Nothing mounts the relay's directory into a worker without isolation.
+          ...(unconfined ? { socket: join(egress!.dir, "inference.sock") } : {}),
+        },
+      });
       // The one origin this relay forwards to, whatever the provider folders, and the class of what it
       // sends for the model that runs (#5573): on a resumed session the saved model, not the profile.
       // The host names the turn's Google training recipient from them (#5550). A report that fails
@@ -452,6 +484,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     envelope,
     egress,
     hostInference,
+    native,
     relayRefusals,
     webModel,
     cachedNpmModules,
@@ -460,6 +493,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     reservation,
     admissionObservation: serializedInit.observation,
     identity,
+    chatKey: `pi:${sessionId}`,
     hostEnv: {
       workerSandbox,
       workerProviderMasks,
@@ -539,6 +573,7 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
     envelope,
     egress,
     hostInference,
+    native,
     cachedNpmModules,
     reservation,
     admissionObservation,
@@ -565,7 +600,7 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
       }
     : {
         ...Object.fromEntries(
-          Object.entries(subprocessEnv()).filter(
+          Object.entries(subprocessEnv(native?.credentialEnv)).filter(
             (pair): pair is [string, string] => pair[1] !== undefined,
           ),
         ),
@@ -579,7 +614,7 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
   // through a models.json `$NAME`, so they stay under the ruling that hosts
   // without managed native storage keep today's inference credentials (#2654).
   const credentialEnv = [
-    ...(hostInference ? [] : WORKER_PROVIDER_CREDENTIAL_ENV),
+    ...(native ? native.credentialEnv : hostInference ? [] : WORKER_PROVIDER_CREDENTIAL_ENV),
     ...operatorAdmittedEnvNames(),
   ];
   const providerKeys = workerProviderCredentials(workerEnv, credentialEnv).kept;
@@ -651,20 +686,26 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
         readPaths: [...(sandbox.readPaths ?? piWorkerRuntimeReadPaths()), ...execHelpers],
       };
     const limits = launchLimits({});
+    const unconfined = sandbox.unconfined === true;
     sandboxNote = [
       workerSandboxNote(
         sandbox,
         {
           ...(identity ? { identity } : {}),
-          ...(hostInference ? { egress: true } : {}),
+          ...(hostInference || native ? { egress: true } : {}),
           providerKeys,
           hardTimeoutMs: env.turnBudgetMs,
           limits: [
-            ...workerNoteLimits(limits.status),
-            turnTempLimit(
-              reservation.turnTempBytes,
-              env.caps.turnTemp === true ? "turn_temp" : undefined,
-            ),
+            // Only a mount can bound turn temp, and an isolated worker's limits are not all an unconfined one's.
+            ...(unconfined
+              ? workerNoteLimits(unconfinedLimitsPlan(limits).status)
+              : [
+                  ...workerNoteLimits(limits.status),
+                  turnTempLimit(
+                    reservation.turnTempBytes,
+                    env.caps.turnTemp === true ? "turn_temp" : undefined,
+                  ),
+                ]),
             outputStagingLimit(),
           ],
         },
@@ -677,7 +718,10 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
       workerCommandPolicyNote(env.autonomous ? undefined : sandbox.commandPolicy, confirmPatterns),
       env.autonomous
         ? ""
-        : workerOutwardNote(Boolean(hostInference), sandbox.commandPolicy?.taint?.()),
+        : workerOutwardNote(
+            Boolean(hostInference) && !unconfined,
+            sandbox.commandPolicy?.taint?.(),
+          ),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -732,8 +776,15 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
             },
           }
         : {}),
-      ...(hostInference && egress
-        ? { egress: { proxyDir: egress.dir, directLoopback: true } }
+      ...(admission.chatKey ? { chatKey: admission.chatKey } : {}),
+      ...((hostInference || native) && egress
+        ? {
+            egress: {
+              proxyDir: egress.dir,
+              // Only the relay's forwarder listens inside the worker; an endpoint on this machine is outside it.
+              ...(hostInference ? { directLoopback: true } : {}),
+            },
+          }
         : {}),
     });
     launchedChild = child;

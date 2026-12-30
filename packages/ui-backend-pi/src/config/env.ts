@@ -188,6 +188,13 @@ export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
       "for the inference relay. The worker never receives the value.",
   },
   {
+    source: "pi provider API key for a trusted local turn the relay does not carry",
+    description:
+      "In local mode with a trusted repository, the selected provider's own key " +
+      "variables, or the names its login references, are given to that one worker " +
+      "when the inference relay cannot carry the profile. No other provider's are.",
+  },
+  {
     source: "filtered environment snapshot (`subprocessEnv`)",
     description:
       "At each tool spawn, forwards the SDK agent allowlist plus valid operator " +
@@ -294,6 +301,11 @@ export function operatorAdmittedEnvNames(): string[] {
 export function subprocessEnv(extraNames: readonly string[] = []): NodeJS.ProcessEnv {
   const operatorNames = parseSubprocessEnvExtra(process.env.BRAIN_UI_SUBPROCESS_ENV_EXTRA);
   return filterSubprocessEnv(process.env, "agent", [...operatorNames, ...extraNames]);
+}
+
+/** Inside a worker: where its launcher placed pi's private state. Unset without a launcher. */
+export function workerAgentDir(): string | undefined {
+  return process.env.PI_CODING_AGENT_DIR;
 }
 
 /** Legacy hosts omitting exec retain the ambient wrapper at their compatibility edge. */

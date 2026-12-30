@@ -111,14 +111,6 @@ const DATA_FRAMES: ReadonlySet<ClientMessage["type"]> = new Set([
   "cancel",
   "conversation_stop",
 ]);
-/** Frames that start agent work. */
-const TURN_FRAMES: ReadonlySet<ClientMessage["type"]> = new Set([
-  "chat_message",
-  "draft_save_and_send",
-  "retry_turn",
-  "handoff_prepare",
-  "conversation_start",
-]);
 const VOICE = /^conversation_/u;
 
 /** The refusal of a client frame, or undefined when its handler may run. */
@@ -130,7 +122,8 @@ export function refuseFrame(
   const capability = VOICE.test(type) ? "voice_tasks" : "agent_turns";
   return (
     local.codeRefusal(capability) ??
-    (TURN_FRAMES.has(type)
+    // The summary is written by an autonomous run, which only a restricted worker may do.
+    (type === "handoff_prepare"
       ? new CapabilityUnavailableError(capability, "mode_unsupported")
       : undefined)
   );

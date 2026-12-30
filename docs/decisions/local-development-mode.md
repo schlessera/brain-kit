@@ -65,8 +65,13 @@ stable reason.
   environment and private per-turn temporary directories.
 - Absent in both cases: the native journal, Undo, native checkpoints and native
   hard storage limits. Absent without a sandbox: protected-path mounts, the
-  hidden credential and state directories, process containment, and the turn
-  egress proxy with its host inference relay.
+  hidden credential and state directories, process containment and control of
+  the worker's own connections.
+- Without a sandbox, closing a turn ends the worker's session, every process
+  whose environment names the worker's private directory, and their children. A
+  process that leaves all three is tracked only when the worker has a cgroup.
+- A session's handoff summary is written by an autonomous run, so it is refused
+  in local mode.
 
 **Trust therefore means:** the repository's code and any command the agent runs
 can read and change whatever the developer's account can, including saved
@@ -93,12 +98,21 @@ isolation is exactly what the maintainer's ruling allows after trust.
 
 ### 6. Credentials stay with their profile
 
-With a sandbox, a turn uses the same host inference relay as a hosted turn, and
-the worker holds only placeholders. Without one the relay cannot be the only
-route out, so the selected profile's own saved login or named API key is given
-to that one worker. No other profile's credential and no unrelated server
-variable is passed. Values never appear in
-logs, events, status, the repository, the browser or conversation history.
+Every local turn prefers the relays a hosted turn uses, with a sandbox or
+without one, and its worker then holds only placeholders. The difference is
+reach: without a sandbox a command can still read the developer's own login
+files, because nothing hides them.
+
+One case uses a native login. A pi profile the inference relay does not carry
+receives its own saved login or named API key. A hosted server still refuses
+it. The host gives that one worker the selected provider's entry only. It
+refuses a credential that runs a command, and an endpoint not allowed to receive
+the credential. With a sandbox its requests go through the turn egress proxy.
+Claude always uses the relay, so its billing route does not change.
+
+No other profile's credential and no unrelated server variable is passed.
+Values never appear in logs, events, status, the repository, the browser or
+conversation history.
 
 ### 7. Curated writes, Undo and managed Git
 

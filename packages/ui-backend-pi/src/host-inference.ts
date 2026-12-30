@@ -101,6 +101,17 @@ const CODEX_PLACEHOLDER =
     .map((part) => Buffer.from(part).toString("base64").replace(/=+$/, ""))
     .join(".") + `.${INFERENCE_PLACEHOLDER}`;
 
+/**
+ * The relay does not carry this profile at all: its API, its credential's kind
+ * or its own login implementation. A trusted local turn may then use the
+ * profile's own login (#3137, ruling B); every other turn is refused.
+ */
+export class PiRelayUnsupportedError extends BackendRequestError {}
+function unsupported(reason: string): never {
+  throw new PiRelayUnsupportedError(
+    `This pi turn cannot run on the host inference relay: ${reason}`,
+  );
+}
 function refuse(reason: string): never {
   throw new BackendRequestError(`This pi turn cannot run on the host inference relay: ${reason}`);
 }
@@ -368,7 +379,7 @@ function shapeOf(model: Model<Api>, type: CredentialType, key: string | undefine
       return "anthropic_oauth";
     if (type === "api_key") return "api_key";
   } else if (API_ROUTES[model.api] && type === "api_key") return "api_key";
-  return refuse(
+  return unsupported(
     `${model.provider}/${model.id} uses ${type === "oauth" ? "an OAuth login" : "an API key"} on the ${model.api} API, ` +
       "which the relay does not carry. Use an API key on an Anthropic Messages or OpenAI-compatible model, or the openai-codex or anthropic login.",
   );
@@ -569,6 +580,75 @@ export async function piRelayOrigin(options: {
   }
 }
 
+/** What a worker on its own login receives: the selected provider's credential and settings, and nothing of another's. */
+export interface PiNativeInference {
+  provider: string;
+  /** `auth.json` and `models.json`, each with only this provider's entry. */
+  files: Record<string, string>;
+  /** The variables pi reads this provider's credential from. */
+  credentialEnv: readonly string[];
+}
+
+/**
+ * The profile's own login, for a trusted local turn whose profile the relay
+ * does not carry (#3137, ruling B). It is limited to the selected provider and
+ * to the origins the relay itself would allow, and a credential that runs a
+ * command is refused: the host never causes one to run.
+ */
+export function piNativeInference(options: {
+  provider: string;
+  agentDir: string;
+  environment: Readonly<Record<string, string | undefined>>;
+}): PiNativeInference {
+  const { provider, agentDir } = options;
+  const entryOf = (name: string, pick: (content: Entry) => unknown): Entry | undefined => {
+    const path = join(agentDir, name);
+    if (!existsSync(path)) return undefined;
+    try {
+      return record(pick(JSON.parse(readFileSync(path, "utf8")) as Entry));
+    } catch {
+      return refuse(`pi's ${name} is not valid JSON`);
+    }
+  };
+  const stored = entryOf("auth.json", (content) => content[provider]),
+    configured = entryOf("models.json", (content) => record(content.providers)?.[provider]);
+  const values = [stored?.key, ...credentialSites(configured).flatMap(credentialValues)];
+  if (values.some(isCommand))
+    refuse(`pi's credential for ${provider} runs a command, which a turn never runs`);
+  const authorized = new Set([
+    ...firstPartyOrigins(provider),
+    ...(piCredentialOrigins().get(provider) ?? []),
+  ]);
+  for (const { baseUrl } of credentialSites(configured)) {
+    if (baseUrl === undefined) continue;
+    let origin: string | undefined;
+    try {
+      origin = new URL(String(baseUrl)).origin;
+    } catch {
+      /* Refused below. */
+    }
+    if (!origin || !authorized.has(origin))
+      refuse(
+        `${origin ?? "an endpoint that is not a URL"} may not receive ${provider}'s credential; list it as ${provider}=<origin> in BRAIN_UI_PI_CREDENTIAL_ORIGINS`,
+      );
+  }
+  return {
+    provider,
+    files: {
+      ...(stored ? { "auth.json": JSON.stringify({ [provider]: stored }) } : {}),
+      ...(configured
+        ? { "models.json": JSON.stringify({ providers: { [provider]: configured } }) }
+        : {}),
+    },
+    credentialEnv: [
+      ...new Set([
+        ...(findEnvKeys(provider, options.environment as Record<string, string>) ?? []),
+        ...values.flatMap(templateNames),
+      ]),
+    ],
+  };
+}
+
 export async function preparePiHostInference(options: {
   provider: string;
   modelId: string;
@@ -612,7 +692,7 @@ export async function preparePiHostInference(options: {
     );
   }
   if (configured?.oauth !== undefined)
-    refuse(
+    unsupported(
       `pi's models.json gives ${provider} its own login implementation, which the relay does not carry`,
     );
   const modelsInBrain = existsSync(modelsPath) && inside(brain, realpathSync(modelsPath));
@@ -647,7 +727,9 @@ export async function preparePiHostInference(options: {
     if (!model) refuse(`${provider}/${options.modelId} is not a configured pi model`);
     const routes = routesFor(model);
     if (!routes)
-      refuse(`${provider}/${model.id} uses the ${model.api} API, which the relay does not carry`);
+      unsupported(
+        `${provider}/${model.id} uses the ${model.api} API, which the relay does not carry`,
+      );
     const endpoint = new URL(model.baseUrl);
     // Refused before any credential is read: the configured route must be authorized.
     if (!authorized.has(endpoint.origin)) {

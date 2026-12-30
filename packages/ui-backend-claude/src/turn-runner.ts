@@ -105,7 +105,7 @@ interface ClaimedTurn {
   input: TurnInput;
   abortController: AbortController;
   onHostAbort: () => void;
-  workerHost: Awaited<ReturnType<typeof requireWorkerHostAsync>>;
+  workerHost: Awaited<ReturnType<typeof requireWorkerHostAsync>> | undefined;
   /** Private single-turn handoff consumed by this turn, held only for launch-failure invalidation/re-probe (#4398). */
   hostQualification: WorkerHostQualificationHandoff | undefined;
   profile: InferenceProfile;
@@ -194,7 +194,7 @@ async function startTurn(runner: TurnRunnerState, req: StartTurnRequest): Promis
 
   // Everything up to here preceded the claim before it moved forward; a
   // refusal anywhere in it takes the claim back.
-  let workerHost: Awaited<ReturnType<typeof requireWorkerHostAsync>>;
+  let workerHost: Awaited<ReturnType<typeof requireWorkerHostAsync>> | undefined;
   let hostQualification: WorkerHostQualificationHandoff | undefined;
   let profile: InferenceProfile;
   let turnLock: TurnLockBinding | undefined;
@@ -218,7 +218,10 @@ async function startTurn(runner: TurnRunnerState, req: StartTurnRequest): Promis
             signal: abortController.signal,
             allowOutsideSentinelDirectory: true,
           });
-    if (handedOff) {
+    if (req.workerSandbox?.unconfined && !restricted) {
+      // The server's local admission checked this host and chose to run without its isolation (#3137).
+      invalidateWorkerHostQualification(req.workerHostQualification);
+    } else if (handedOff) {
       workerHost = handedOff;
       hostQualification = req.workerHostQualification;
     } else {

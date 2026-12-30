@@ -6469,3 +6469,9 @@ with `error`, code `CAPABILITY_UNAVAILABLE`, before that message has any effect.
 `message` says why; `requestId` and `sessionId` echo the refused message's own.
 The [protected status](http.md#capability-report-additive-3135) gives the reason
 code and what helps. A hosted server never sends it.
+
+When the repository is trusted, chat turns and voice host tasks run (#3137). A
+turn whose policy or session asks for more than the machine can enforce ends
+with the same `error` before any process starts. It then carries the turn's own
+correlation fields, and `message` also names the rule. `handoff_prepare` is
+always refused.

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Bubblewrap on a machine that has it but grants it no namespaces.
+echo 'bwrap: No permissions to create a new namespace' >&2
+exit 1

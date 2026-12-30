@@ -155,10 +155,22 @@ export function readPiSession(path: string): import("@earendil-works/pi-coding-a
 }
 
 /** Only the server-selected native credential file; never a worker path. */
-export function syncPiAuth(dir: string, original: string | undefined, content: string): void {
-  const parsed: unknown = JSON.parse(content);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    throw new Error("Invalid pi credential state");
+export function syncPiAuth(
+  dir: string,
+  original: string | undefined,
+  content: string,
+  /** The one provider the worker was given (#3137): only its entry is compared and written. */
+  provider?: string,
+): void {
+  const entries = (text: string): Record<string, unknown> => {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      throw new Error("Invalid pi credential state");
+    return parsed as Record<string, unknown>;
+  };
+  const proposed = entries(content);
+  if (provider !== undefined && Object.keys(proposed).some((name) => name !== provider))
+    throw new Error("A pi worker may update only its own provider's credential");
   const fd = openSync(
     join(dir, "auth.json"),
     constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
@@ -169,8 +181,17 @@ export function syncPiAuth(dir: string, original: string | undefined, content: s
     if (!stat.isFile() || stat.nlink !== 1)
       throw new Error("Pi credential state must be an unaliased regular file");
     const current = readFileSync(fd, "utf8");
-    if (current !== (original ?? ""))
-      throw new Error("Pi credential state changed concurrently; no worker state was applied");
+    if (provider === undefined) {
+      if (current !== (original ?? ""))
+        throw new Error("Pi credential state changed concurrently; no worker state was applied");
+    } else {
+      const stored = current ? entries(current) : {},
+        before = original ? entries(original) : {};
+      if (JSON.stringify(stored[provider]) !== JSON.stringify(before[provider]))
+        throw new Error("Pi credential state changed concurrently; no worker state was applied");
+      const { [provider]: _replaced, ...others } = stored;
+      content = JSON.stringify({ ...others, ...proposed }, null, 2);
+    }
     // readFileSync advanced the descriptor; positional write keeps the exact
     // proposed bytes, then trims any old suffix after validation.
     writeSync(fd, content, 0, "utf8");

@@ -292,7 +292,7 @@ export async function openTurnBridge(
       sessionId: () => turn.sessionId ?? null,
       actor: origin,
       brainPath: host.brainPath,
-      shellProxied: () => !!held.turnEgress,
+      shellProxied: () => !!held.turnEgress && !governedHold?.sandbox.unconfined,
       signal: run.abortController.signal,
       stop: (error) =>
         stopTurnForHost(host, turn, run.turnId, run.abortController, "safety_recording", error),
@@ -727,8 +727,9 @@ export async function prepareRelayedEgress(
   });
   // The worker reaches the network only through this proxy, which taints on
   // its first admitted connection: shell commands no longer pass through the
-  // command classifier (#3429).
-  recorder?.setEgressProxied();
+  // command classifier (#3429). An unconfined local worker is not held to the
+  // proxy (#3137): its relays use it, and its own connections go direct.
+  if (!governedHold.sandbox.unconfined) recorder?.setEgressProxied();
   const egress = held.turnEgress,
     hold = governedHold;
   // The same check binds every relay this turn lends its model to (#5547 review F3): pi's web search included.
@@ -975,6 +976,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
             ...governedHold.sandbox,
             ...(commandPolicy ? { commandPolicy } : {}),
             ...(turnEgress ? { egress: turnEgress } : {}),
+            ...(host.governedTurns?.checksWorkerHost
+              ? { directInference: () => refuseUnrelayedGoogleHistory(run, bridge) }
+              : {}),
             ...(worktreeGeneration ? { worktrees: { source: worktreeGeneration.path } } : {}),
             ...(referenceViews ? { references: referenceViews } : {}),
             noteFacts: {

@@ -18,6 +18,7 @@ import {
   WORKER_SCRATCH,
 } from "@schlessera/brain-host-runtime/internal/worker-runtime";
 import type { PiWorkerInference } from "./autonomous-envelope.js";
+import { workerAgentDir } from "./config/env.js";
 import type { PiRelayedInference } from "./host-inference.js";
 import { createBrainAccess } from "./brain-access.js";
 import { createSessionResources } from "./session-resources.js";
@@ -59,6 +60,8 @@ interface Init {
   /** The worker reads its turn's data tree at `WORKER_DATA_ROOT` (#2848). */
   dataTree?: boolean;
   sharedLock?: boolean;
+  /** The worker has no mounts of its own (#3137): `/tmp` is the machine's, not turn temp. */
+  unconfined?: boolean;
   /** Present for an autonomous turn: pi reaches inference only through the relay socket. */
   inference?: PiWorkerInference;
   /** Present for a governed or strict turn on the turn proxy: the host holds the credential (#1665). */
@@ -177,7 +180,8 @@ async function initialize(init: Init): Promise<void> {
   const started = performance.now();
   const timing = (phase: string, durationMs: number) =>
     send({ type: "startup_timing", phase, durationMs });
-  const state = PI_WORKER_STATE;
+  // The launcher sets it to `PI_WORKER_STATE`, or to a private directory in a worker without mounts (#3137).
+  const state = workerAgentDir() ?? PI_WORKER_STATE;
   mkdirSync(state, { recursive: true });
   authPath = join(state, "auth.json");
   originalAuth = init.agentFiles["auth.json"];
@@ -276,7 +280,12 @@ async function initialize(init: Init): Promise<void> {
   };
   const buildToolkit = resources.buildToolkit;
   resources.buildToolkit = (caps) =>
-    bindings.attach(buildToolkit(caps), caps, controller.signal, turnTempPressure(init.env));
+    bindings.attach(
+      buildToolkit(caps),
+      caps,
+      controller.signal,
+      init.unconfined ? undefined : turnTempPressure(init.env),
+    );
   // Capture before SessionManager.inMemory runs so v1/v2 migrations (which
   // mutate header.version to 3 in place) still emit a full snapshot (#6081).
   const initialHeader = init.entries?.[0] as { type?: unknown; version?: unknown } | undefined;

@@ -1750,6 +1750,11 @@ recorded sessions, activity and file reads need no trust. Over the WebSocket a
 refused message gets `error` with code `CAPABILITY_UNAVAILABLE`, the reason's
 `message` and the request's `requestId` and `sessionId`.
 
+In a trusted repository (#3137), `agent_turns` and `voice_tasks` are `available`
+in the [capability report](#capability-report-additive-3135). `worker_isolation`,
+`network_control` and `credential_separation` follow the live worker check: they
+are `unavailable` when this machine cannot isolate an agent.
+
 <a id="internal-queue-poke-additive"></a>
 
 ### Internal Queue poke (additive)

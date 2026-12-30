@@ -46,6 +46,12 @@ try {
   }
   const config = JSON.parse(workerLaunchPayload() ?? "null") as {
     argv: string[];
+    /**
+     * A worker without isolation (#3137): its whole environment and directory,
+     * which bubblewrap would otherwise set. An isolated launch's own `env` is
+     * in this payload too and must never reach bubblewrap itself.
+     */
+    unconfined?: { env: Record<string, string>; cwd: string };
     cgroup?: string;
     maintenanceReservation?: { id: string; directory: string; statePath?: string };
   } | null;
@@ -72,7 +78,12 @@ try {
   // paths and literal argv keep worker PATH/shell input out of this step.
   const env = ["/usr/bin/env", "/bin/env"].find(existsSync);
   if (!env) throw new Error("GNU coreutils env with --default-signal is required");
-  process.execve(env, [env, "--default-signal", "--", ...config.argv], {});
+  if (config.unconfined) process.chdir(config.unconfined.cwd);
+  process.execve(
+    env,
+    [env, "--default-signal", "--", ...config.argv],
+    config.unconfined?.env ?? {},
+  );
 } catch (error) {
   // Refusal itself must never write to a policy-backed diagnostic descriptor.
   for (const fd of [2, 1]) {

@@ -32,8 +32,26 @@ export function localCapabilityProbes(sources: {
   const { local } = sources;
   const turns = () => {
     const refusal = local.codeRefusal();
-    // No turn runs in local mode yet: the reason is the mode, not a missing setting.
-    return unavailable("server", refusal?.reason ?? "mode_unsupported", "each task");
+    // A trusted turn runs with or without isolation; the protections it then has are their own entries (#3137).
+    return refusal
+      ? unavailable("server", refusal.reason, "each task")
+      : ({
+          availability: "available",
+          strength: "application",
+          source: "server",
+          scope: "tool permissions and policy",
+        } as const);
+  };
+  /** What the host's proxy and relays give a turn, only as far as a sandbox holds the turn to them. */
+  const contained = (reason: CapabilityReason, scope: string) => (): CapabilityObservation => {
+    if (local.codeRefusal()) return unavailable("server", reason, scope);
+    const check = sources.workerHost()?.ordinary,
+      base = { source: "worker check", scope };
+    if (!check) return { ...base, availability: "unknown", strength: "unknown" };
+    const observedAt = Date.parse(check.checkedAt);
+    return check.available
+      ? { ...base, availability: "available", strength: "application", observedAt }
+      : { ...unavailable("worker check", reason, scope), observedAt };
   };
   const native = (reason: CapabilityReason, scope: string) => () =>
     unavailable("native storage", reason, scope);
@@ -61,8 +79,10 @@ export function localCapabilityProbes(sources: {
       ...unavailable("server", "disabled_in_local_mode"),
       availability: "disabled",
     }),
-    network_control: () =>
-      unavailable("server", "egress_control_unavailable", "each task's connections"),
-    credential_separation: () => unavailable("server", "native_credentials", "agent accounts"),
+    network_control: contained("egress_control_unavailable", "each task's connections"),
+    credential_separation: contained(
+      "native_credentials",
+      "agent accounts the server's relay carries",
+    ),
   };
 }

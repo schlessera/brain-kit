@@ -115,6 +115,7 @@ import {
   workerFilesystemFilterRefusal,
 } from "./worker-filesystem-filter.js";
 import { workerEnvironmentArgs } from "./worker-environment.js";
+import { launchUnconfinedWorkerSteps, unconfinedLimitsPlan } from "./unconfined-worker.js";
 import {
   holdLiveViewBarriers,
   privateHomeMasks,
@@ -123,7 +124,7 @@ import {
   type HomeBarrierReliance,
 } from "./worker-private-homes.js";
 import {
-  PROVIDER_RELAY_KEYS_NAME,
+  relayedProviderKeyNames,
   PROVIDER_RELAY_SOCKET_NAME,
   WORKER_PROVIDER_RELAY_SOCKET,
 } from "./provider-relay.js";
@@ -244,6 +245,12 @@ export interface WorkerLaunch {
    * read-only, whatever the sandbox profile would otherwise make writable.
    */
   readOnlyBrain?: boolean;
+  /**
+   * The chat this worker runs a turn of. A worker without isolation keeps its
+   * private directories under a name made from it, so that a path the model is
+   * shown stays the same from turn to turn (docs/decisions/provider-history.md).
+   */
+  chatKey?: string;
   /** Host-owned immutable execution view for snapshot consumers. */
   startupView?: WorkerStartupView;
   /** Async-acquired stage and its owned startup reference, consumed by this launch. */
@@ -1010,7 +1017,6 @@ export function workerCommand(
   let relayedKeyNames: string[] = [];
   if (input.egress) {
     const separateIdentity = Boolean(workerIdentityHelper());
-    const serverUid = process.getuid?.();
     const directory = verifyPrivateSocketDirectory(
       input.egress.proxyDir,
       "proxy.sock",
@@ -1041,22 +1047,7 @@ export function workerCommand(
       /* No secret relay: no host secret is reachable. */
     }
     if (providerRelay) {
-      try {
-        const keysPath = join(directory, PROVIDER_RELAY_KEYS_NAME),
-          keysInfo = lstatSync(keysPath);
-        if (
-          keysInfo.isFile() &&
-          keysInfo.uid === serverUid &&
-          (keysInfo.mode & 0o022) === 0 &&
-          keysInfo.size <= 64 * 1024
-        ) {
-          relayedKeyNames = readFileSync(keysPath, "utf8")
-            .split("\n")
-            .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name));
-        }
-      } catch {
-        /* No listed custom keys. */
-      }
+      relayedKeyNames = relayedProviderKeyNames(directory);
     }
   }
   if (
@@ -1936,6 +1927,8 @@ export interface PrepareWorkerSandboxOptions {
   readPaths?: readonly string[];
   maskPaths?: readonly string[];
   maintenance?: import("./maintenance-worker.js").MaintenanceHost;
+  /** A trusted local server's own Git, instead of a maintenance worker (#3137). */
+  scratchGit?: import("./worker-sandbox.js").ScratchGit;
   restricted?: boolean;
   /** Which writable areas this worker gets. Default: all of them. */
   areas?: readonly WorkerAreaName[];
@@ -2013,7 +2006,11 @@ function* prepareWorkerSandboxSteps(
   if (wantsScratch) {
     const end = step("sandbox_scratch");
     try {
-      preparedScratch = yield* resolveScratchMountSteps(brain, options.maintenance);
+      preparedScratch = yield* resolveScratchMountSteps(
+        brain,
+        options.maintenance,
+        options.scratchGit,
+      );
     } catch (error) {
       // A launch refused for private state is the scratch check's verdict, not a read-only scratch (F40).
       if (privateStateRefusalOf(error)) throw error;
@@ -2873,6 +2870,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
   let plan: WorkerLimitsPlan;
   try {
     plan = launchLimits(input);
+    if (input.sandbox?.unconfined) plan = unconfinedLimitsPlan(plan);
   } catch (error) {
     void releaseLaunchInputs().catch(() => {
       /* Native broker keeps the recoverable checkpoint identity. */
@@ -2896,6 +2894,17 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       throw new WorkerHostError(
         `the worker's cgroup could not be created (${reason}); the next turn runs without cgroup limits and says so`,
       );
+    }
+  }
+  // Only the trusted local-mode admission sets the marker (#3137); the launch itself re-checks its shape.
+  if (input.sandbox?.unconfined) {
+    try {
+      return yield* launchUnconfinedWorkerSteps(input, plan, cgroup);
+    } catch (error) {
+      cgroup?.remove();
+      throw error instanceof WorkerHostError
+        ? error
+        : new WorkerHostError(error instanceof Error ? error.message : String(error));
     }
   }
   let pipes: ReturnType<typeof createWorkerPipes> | undefined;

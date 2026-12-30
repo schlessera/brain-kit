@@ -10,6 +10,12 @@ import { mib } from "./worker-state-limits.js";
 export const WORKER_SCRATCH = "/tmp/brain-worker-scratch";
 
 /**
+ * Where a worker's private runtime-state tmpfs is mounted inside its sandbox
+ * (#1625). Only that worker's mount namespace holds it.
+ */
+export const WORKER_STATE = "/tmp/brain-worker-state";
+
+/**
  * Where a strict worker reads its turn's data tree (#2848): the startup
  * documents plus this turn's own committed applications, with the turn's
  * search index at `.brain-index/`. Fixed, so the sandbox note naming it stays

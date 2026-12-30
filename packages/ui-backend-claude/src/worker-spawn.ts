@@ -239,6 +239,7 @@ export function createWorkerSpawn(
     "limits" | "ledger" | "turnTempLimits"
   > & {
     reservation?: () => import("@schlessera/brain-host-runtime/internal").Reservation;
+    /** The chat this worker's turn belongs to (`WorkerLaunch.chatKey`). */ chatKey?: string;
     startupTiming?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["startupTiming"];
     /** Owns a refused end-of-turn cleanup (#2871); defaults to the process's one. */ cleanup?: CleanupReconciler;
     reportCleanup?: (
@@ -317,7 +318,9 @@ export function createWorkerSpawn(
     // answering while a loaded host starts the probe worker (#2790).
     // Never satisfied by the admission/turn-runner handoff (#4398).
     try {
-      await requireWorkerHostAsync(brainPath, launchProbeOptions);
+      // Without isolation there is no envelope to prove (#3137); the restricted one always is.
+      if (restricted || !sandbox?.unconfined)
+        await requireWorkerHostAsync(brainPath, launchProbeOptions);
     } catch (error) {
       recordWorkerHostLaunchProbeFailure(stateOptions.hostQualification, error);
       throw error;
@@ -397,6 +400,7 @@ export function createWorkerSpawn(
               : {}),
           ...ordinary!,
           env: childEnv,
+          ...(stateOptions.chatKey ? { chatKey: stateOptions.chatKey } : {}),
           credentialEnv,
           ...(egress ? { egress } : {}),
           ...(outputLock ? { outputLock } : {}),

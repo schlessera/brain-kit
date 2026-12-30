@@ -320,6 +320,7 @@ import { createHostExecution } from "./brain/host-execution.js";
 import type { UnreadableSubtree, UnreadableSubtreesReport } from "./brain/maintenance-git.js";
 import { ensureIndexDirectory, retireLegacyIndex } from "./brain/index-directory.js";
 import { createGovernedTurns } from "./brain/governed-turn.js";
+import type { GovernedAdmissionRecords } from "./brain/governed-turn-writes.js";
 import { createProviderExposures } from "./brain/provider-exposure.js";
 import type {
   BackendVersionRequirements,
@@ -327,7 +328,11 @@ import type {
   LiveConversationProvider,
   SpeechProvider,
 } from "@schlessera/brain-ui-sdk/server";
-import { createKeyedLock, validateVersionMinimum } from "@schlessera/brain-ui-sdk/server";
+import {
+  createKeyedLock,
+  type KeyedLock,
+  validateVersionMinimum,
+} from "@schlessera/brain-ui-sdk/server";
 import { createCronScheduler } from "./cron/scheduler.js";
 import { createScratchPins } from "./cron/scratch-pins.js";
 import { startScratchPrune } from "./cron/scratch-prune.js";
@@ -347,6 +352,7 @@ import type { AppEnv } from "./app-env.js";
 import { createNativeBrainLeaseManager } from "./brain/native-brain-leases.js";
 import { localCapabilityProbes } from "./capabilities/local.js";
 import { refuseFrame, refuseRequest } from "./local/gate.js";
+import { createLocalTurns } from "./local/turns.js";
 import { resolveLocalMode, untrustedConfig } from "./local/mode.js";
 import { localNativeStandIn } from "./local/native.js";
 import { registerReferenceWrites } from "./brain/reference-writes.js";
@@ -1505,24 +1511,43 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       nativeManager,
       nativeStageDeletionRecorder(activity.store, settingsWrites),
     );
-    const governedTurns = createGovernedTurns({
-      nativeManager,
+    const turnAdmission = {
       brainPath: config.brainPath,
       execution: hostExecution,
       profile: options.workerProfile ?? "governed",
       // Admission records commit atomically on the write worker before the turn goes on (#2850, #6083).
-      admitRecords: (batch) => governedRecords("admitRecords", batch),
+      admitRecords: (batch: GovernedAdmissionRecords) => governedRecords("admitRecords", batch),
       maskPaths: turnMaskPaths,
-      index: (lock) => brain.index(requeueWhenBusy({ lock })),
-      report: (message) => brainLog.emit({ severityText: "WARN", body: message }),
+      index: (lock: KeyedLock) => brain.index(requeueWhenBusy({ lock })),
+      report: (message: string) => brainLog.emit({ severityText: "WARN", body: message }),
       indexCancellation: [closeBegun.signal, shutdown.signal],
       indexReceipt,
-      exposures: createProviderExposures(db, writer),
-      ...(config.providerRecipientOrigins
-        ? { recipientOrigins: config.providerRecipientOrigins }
-        : {}),
-      indexBatch,
-    });
+    };
+    const governedTurns = local
+      ? createLocalTurns({
+          ...turnAdmission,
+          local,
+          checkWorkerHost: () =>
+            probeWorkerHostRecordedAsync(
+              config.brainPath,
+              "ordinary",
+              activity.runtime,
+              "turn",
+              undefined,
+              undefined,
+              probeState,
+              "governed",
+            ),
+        })
+      : createGovernedTurns({
+          ...turnAdmission,
+          nativeManager,
+          exposures: createProviderExposures(db, writer),
+          ...(config.providerRecipientOrigins
+            ? { recipientOrigins: config.providerRecipientOrigins }
+            : {}),
+          indexBatch,
+        });
     disposal.own("governed-turns", () => governedTurns.close());
     // Budget writes commit on the write worker (#2850).
     // Apify (#3162, #3307): one ledger opener for the run service and the turn budgets. Until a run was ever
@@ -2238,7 +2263,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       identitySentinelDirectory,
       scope,
       policyProposals,
-      journal,
+      // Undo restores native checkpoints, so a local turn records none (#3137).
+      ...(local ? {} : { journal }),
       governedTurns,
       ...(referenceWorktrees ? { referenceWorktrees, referenceWorktreeAccess: true } : {}),
       ...(referenceTools ? { referenceTools } : {}),

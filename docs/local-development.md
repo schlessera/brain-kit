@@ -75,6 +75,37 @@ owner of the native or worker requirement in hosted mode.
 | Acquire a managed source or worktree | Native reference pool | No | No | `createReferenceSources`, `packages/ui-server/src/brain/reference-source.ts` |
 | Run unattended work | Hosted mode | No | No | `runAutonomousTurn`, `packages/ui-server/src/inbox/autonomous-turn.ts` |
 
+## Turns in a trusted repository
+
+- **Isolation is decided for each turn.** When this machine passes the worker
+  check, the agent runs in the same sandbox as on a hosted server. When it does
+  not, the agent runs as an ordinary program with your own access to files,
+  processes and the network.
+- **Trust covers everything the agent runs.** Without isolation, a command can
+  read your saved logins. The agent is told not to, but nothing stops it.
+- **Undo is not available** and no change is recorded for it. Commit before a
+  larger task.
+- **Permission cards, command rules, budgets, time limits and Stop** work as on
+  a hosted server.
+- **Stop ends what the turn started.** Without isolation, a program that
+  detaches itself completely can outlive the turn.
+- **A handoff summary** needs an autonomous run, so it is not available.
+
+A turn is refused before anything starts when the repository's policy asks for
+more than this machine can enforce. The message names the rule. The list is in
+[the decision](decisions/local-development-mode.md#5-a-stronger-repository-policy-wins).
+
+### Agent accounts
+
+The server makes model requests itself and gives the agent a placeholder, so
+most accounts work without the agent holding a key. A pi account that this
+route does not carry (for example a Google API key) still works here: the agent
+then receives that one provider's login or key, and can read it.
+
+A custom endpoint may receive a key only when it is listed in
+`BRAIN_UI_PI_CREDENTIAL_ORIGINS`, as `provider=origin` entries separated by
+semicolons. A login that runs a command to get its key is refused.
+
 ## Capabilities
 
 `GET /api/status` lists each capability with its availability, guarantee and
@@ -135,7 +166,8 @@ limit is listed with its strength but never shows LIMITED by itself.
 
 A refused HTTP operation answers `503` with `error: "capability_unavailable"`,
 `capabilityId`, `reason`, `message` and, when there is one, `remedy`. Nothing has
-been changed when it is returned.
+been changed when it is returned. A refused turn ends with a WebSocket `error`
+whose code is `CAPABILITY_UNAVAILABLE`.
 
 ## Observed platforms
 

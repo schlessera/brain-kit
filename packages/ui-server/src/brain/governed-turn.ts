@@ -70,7 +70,8 @@ export interface GovernedTurnHold {
   /**
    * The configured native manager acquired this turn's startup view with its
    * stage operations, so the turn runs on the turn egress proxy (#1665).
-   * Always `true`: admission refuses any other turn (#3314).
+   * Always `true` on a hosted server: admission refuses any other turn
+   * (#3314). Always `false` in trusted local mode, which has no such manager (#3137).
    */
   readonly managedStorage: boolean;
   /** How the turn's private index was made: a clean build, or a reused or updated base (#2833). */
@@ -99,6 +100,12 @@ export interface GovernedTurnRoute {
   readonly inherit?: readonly string[];
 }
 export interface GovernedTurns {
+  /**
+   * `begin` checks the worker host itself and decides what a failed check
+   * means (trusted local mode, #3137). Absent, a failed check refuses the
+   * turn before `begin`.
+   */
+  readonly checksWorkerHost?: true;
   /** `timing` receives each admission step (#3355); a failed step is left unended. */
   begin(
     turnId: string,
@@ -127,6 +134,91 @@ export interface GovernedTurns {
   refresh(lock: KeyedLock, turnId?: string): void;
   /** Stop new deferred refreshes and drain the current worker before state closes. */
   close(): Promise<void>;
+}
+
+/** The admitted policy's command rules as a worker carries them, each with its place in the policy file. */
+export function turnCommandPolicy(
+  policy: TurnGovernancePolicy,
+): NonNullable<WorkerSandbox["commandPolicy"]> {
+  return Object.freeze({
+    hash: policy.hash,
+    outwardAllow: Object.freeze(
+      policy.policy.outward.allow.map((rule, index) =>
+        Object.freeze({
+          ...rule,
+          remotes: Object.freeze([...rule.remotes]),
+          index: policy.outwardRuleIndices[index]!,
+        }),
+      ),
+    ),
+    deny: Object.freeze(
+      policy.policy.commands.deny.map((rule, index) =>
+        Object.freeze({ ...rule, index: policy.commandRuleIndices.deny[index]! }),
+      ),
+    ),
+    confirm: Object.freeze(
+      policy.policy.commands.confirm.map((rule, index) =>
+        Object.freeze({ ...rule, index: policy.commandRuleIndices.confirm[index]! }),
+      ),
+    ),
+  });
+}
+
+/** The deferred index update after a turn: one at a time, a request while it runs joined into one more. */
+export function createIndexRefresh(options: {
+  index: (lock: KeyedLock) => Promise<unknown>;
+  report: (message: string) => void;
+  indexReceipt?: (receipt: IndexUpdateReceipt, turnIds: string[]) => unknown;
+  indexCancellation?: readonly AbortSignal[];
+  /** Called when an update ended and none is waiting. */
+  settled?: () => void;
+}): Pick<GovernedTurns, "refresh" | "close"> {
+  let current: Promise<unknown> | undefined;
+  let again = false;
+  let closing = false;
+  const refreshTurns = new Set<string>();
+  const refresh = (lock: KeyedLock, turnId?: string): void => {
+    if (closing) return;
+    if (turnId) refreshTurns.add(turnId);
+    if (current) {
+      again = true;
+      return;
+    }
+    again = false;
+    const turns = [...refreshTurns];
+    refreshTurns.clear();
+    current = recordIndexUpdate(
+      () => options.index(lock),
+      (receipt) => options.indexReceipt?.(receipt, turns),
+      options.indexCancellation,
+    )
+      .catch((error) => {
+        if (!options.indexCancellation?.some((signal) => signal.aborted && signal.reason === error))
+          options.report(indexFailureLog("governed index refresh failed", error));
+      })
+      .finally(() => {
+        current = undefined;
+        if (again) refresh(lock);
+        else if (!closing) options.settled?.();
+      });
+  };
+  return {
+    refresh,
+    async close() {
+      closing = true;
+      again = false;
+      await current;
+      const turns = [...refreshTurns];
+      refreshTurns.clear();
+      if (turns.length)
+        await recordIndexUpdate(
+          async () => {
+            throw new DOMException("Pending index refresh cancelled by shutdown", "AbortError");
+          },
+          (receipt) => options.indexReceipt?.(receipt, turns),
+        ).catch(() => {});
+    },
+  };
 }
 
 export function createGovernedTurns(options: {
@@ -213,35 +305,7 @@ export function createGovernedTurns(options: {
         prepareNativeWorkerStartupView(options.brainPath, options.nativeManager, signal),
       )
       .catch((error) => options.report(`private index advance failed: ${String(error)}`));
-  let current: Promise<unknown> | undefined;
-  let again = false;
-  let closing = false;
-  const refreshTurns = new Set<string>();
-  const refresh = (lock: KeyedLock, turnId?: string): void => {
-    if (closing) return;
-    if (turnId) refreshTurns.add(turnId);
-    if (current) {
-      again = true;
-      return;
-    }
-    again = false;
-    const turns = [...refreshTurns];
-    refreshTurns.clear();
-    current = recordIndexUpdate(
-      () => options.index(lock),
-      (receipt) => options.indexReceipt?.(receipt, turns),
-      options.indexCancellation,
-    )
-      .catch((error) => {
-        if (!options.indexCancellation?.some((signal) => signal.aborted && signal.reason === error))
-          options.report(indexFailureLog("governed index refresh failed", error));
-      })
-      .finally(() => {
-        current = undefined;
-        if (again) refresh(lock);
-        else if (!closing) advance();
-      });
-  };
+  const indexRefresh = createIndexRefresh({ ...options, settled: advance });
   async function begin(...args: Parameters<GovernedTurns["begin"]>): Promise<GovernedTurnHold> {
     // No gate row or native view exists while qualification admission waits.
     const qualification = await startupReleases.qualify(args[1]);
@@ -535,28 +599,7 @@ export function createGovernedTurns(options: {
           else await hold.assertPeerFolderPlans!(folderPaths);
         });
       }
-      const commandPolicy = Object.freeze({
-        hash: policy.hash,
-        outwardAllow: Object.freeze(
-          policy.policy.outward.allow.map((rule, index) =>
-            Object.freeze({
-              ...rule,
-              remotes: Object.freeze([...rule.remotes]),
-              index: policy.outwardRuleIndices[index]!,
-            }),
-          ),
-        ),
-        deny: Object.freeze(
-          policy.policy.commands.deny.map((rule, index) =>
-            Object.freeze({ ...rule, index: policy.commandRuleIndices.deny[index]! }),
-          ),
-        ),
-        confirm: Object.freeze(
-          policy.policy.commands.confirm.map((rule, index) =>
-            Object.freeze({ ...rule, index: policy.commandRuleIndices.confirm[index]! }),
-          ),
-        ),
-      });
+      const commandPolicy = turnCommandPolicy(policy);
       if (workerProfile(resolved) !== "governed" || maskedFolders.length) {
         releaseSlot?.release();
         releaseSlot = undefined;
@@ -871,7 +914,7 @@ export function createGovernedTurns(options: {
     }
   }
   return {
-    refresh,
+    refresh: indexRefresh.refresh,
     facts(origin = "interactive") {
       const policy = policyReader.load();
       return {
@@ -880,18 +923,7 @@ export function createGovernedTurns(options: {
       };
     },
     async close() {
-      closing = true;
-      again = false;
-      await current;
-      const turns = [...refreshTurns];
-      refreshTurns.clear();
-      if (turns.length)
-        await recordIndexUpdate(
-          async () => {
-            throw new DOMException("Pending index refresh cancelled by shutdown", "AbortError");
-          },
-          (receipt) => options.indexReceipt?.(receipt, turns),
-        ).catch(() => {});
+      await indexRefresh.close();
       await privateIndexes.close();
       await startupReleases.close();
     },

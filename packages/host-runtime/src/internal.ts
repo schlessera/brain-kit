@@ -161,6 +161,7 @@ export type {
 export { restrictedReadPaths } from "./server/worker-launcher.js";
 export { prepareWorkerSandbox, prepareWorkerSandboxAsync } from "./server/worker-launcher.js";
 export {
+  resolveHostScratch,
   resolveWorkspacesMount,
   workerProfile,
   workerSandboxNote,
@@ -352,3 +353,4 @@ export type {
   CleanupReconcilerOptions,
   RetainedCleanup,
 } from "./server/cleanup-reconciler.js";
+export { unconfinedLimitsPlan } from "./server/unconfined-worker.js";

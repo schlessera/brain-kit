@@ -46,10 +46,12 @@ export async function admitWorkerHost(
   try {
     const brainPath = host.brainPath ?? process.cwd();
     const state = { identitySentinelDirectory: host.identitySentinelDirectory };
-    let workerHost: Extract<WorkerHostProbe, { ok: true }>;
+    let workerHost: Extract<WorkerHostProbe, { ok: true }> | undefined;
     // Only hosted Claude turns carry a single-turn handoff for the matching
     // default turn-runner check (#4398); Pi retains its unchanged path.
-    if (backend.id === "claude" && turn) {
+    if (host.governedTurns?.checksWorkerHost) {
+      workerHost = undefined;
+    } else if (backend.id === "claude" && turn) {
       const qualified = await requireWorkerHostRecordedForTurn(
         brainPath,
         "ordinary",

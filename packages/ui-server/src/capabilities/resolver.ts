@@ -149,8 +149,10 @@ export class CapabilityUnavailableError extends Error {
   constructor(
     readonly capabilityId: CapabilityId,
     readonly reason: CapabilityReason,
+    /** What exactly was refused, for the person who asked. The typed refusal does not carry it. */
+    detail?: string,
   ) {
-    super(CAPABILITY_REASONS[reason].message);
+    super([CAPABILITY_REASONS[reason].message, detail].filter(Boolean).join(" "));
     this.name = "CapabilityUnavailableError";
   }
   toRefusal(): CapabilityRefusal {

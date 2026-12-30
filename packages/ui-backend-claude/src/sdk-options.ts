@@ -45,6 +45,7 @@ import {
   WORKER_STATE,
   WORKER_XDG_DIRS,
   outputStagingLimit,
+  unconfinedLimitsPlan,
   turnTempLimit,
 } from "@schlessera/brain-host-runtime/internal";
 import {
@@ -728,9 +729,17 @@ function prepareSandboxNote(
             ? { hardTimeoutFact: TIMEOUT_FACT }
             : { hardTimeoutMs: req.turnBudgetMs }),
           limits: [
-            ...workerNoteLimits(limits.status),
-            workerStateLimit(stateLimits),
-            turnTempLimit(temp.allowanceBytes, turnTempTool ? TURN_TEMP_TOOL_NAME : undefined),
+            // Only a mount can bound state and turn temp, and an isolated worker's limits are not all an unconfined one's.
+            ...(sandbox.unconfined
+              ? workerNoteLimits(unconfinedLimitsPlan(limits).status)
+              : [
+                  ...workerNoteLimits(limits.status),
+                  workerStateLimit(stateLimits),
+                  turnTempLimit(
+                    temp.allowanceBytes,
+                    turnTempTool ? TURN_TEMP_TOOL_NAME : undefined,
+                  ),
+                ]),
             outputStagingLimit(),
           ],
         },
@@ -739,7 +748,10 @@ function prepareSandboxNote(
       workerCommandPolicyNote(req.autonomous ? undefined : sandbox.commandPolicy, confirmPatterns),
       req.autonomous
         ? ""
-        : workerOutwardNote(Boolean(options.hostInference), sandbox.commandPolicy?.taint?.()),
+        : workerOutwardNote(
+            Boolean(options.hostInference) && !sandbox.unconfined,
+            sandbox.commandPolicy?.taint?.(),
+          ),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -1118,6 +1130,7 @@ function assembleClaudeSdkTurn(
       limits: stateLimits,
       turnTempLimits: bridgeReservation?.runtimeTemp ?? turnTempLimits,
       reservation: bridgeReservation?.runtime,
+      chatKey: `claude:${contextId}`,
       startupTiming: req.startupTiming,
       reportCleanup: (notice) => req.bridge.activity?.({ kind: "worker_cleanup", ...notice }),
       ...(options.hostQualification ? { hostQualification: options.hostQualification } : {}),
