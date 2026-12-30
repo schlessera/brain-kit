@@ -3831,6 +3831,14 @@ The peer stays optional for installation and for typechecking the server.
 | `./storage` inventory, attachment operations and facts, plus `./queries` storage references | `>=0.44.0 <1.0.0` |
 | `./host` operations above | `>=0.46.0 <1.0.0` **with the new entry**. The pre-versioning workspace and its test packs carry 0.46.0. Published 0.46.0 lacks the entry and fails this check. |
 
+The range says which installations the server calls. Core separately decides
+which indexes it can read, so a peer older than the CLI that wrote the index
+can answer `incompatible_index`. Published readers through 0.44.0 accept
+layouts up to 15, and 0.45.0 through 0.46.0 accept up to 17. Through 0.43.1
+core opened a root-level `brain.db`. The server points those graph and voice
+readers at `.brain-index/`, never at a leftover root-level copy. Keep the peer
+at the server's version to read every layout the server accepts.
+
 <a id="ui-server-optional-core-peer-breaking-host-migration-697"></a>
 
 ### UI server optional core peer (breaking host migration, #697)

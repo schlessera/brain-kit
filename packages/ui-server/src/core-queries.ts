@@ -1,5 +1,7 @@
 /** Per-app, lazy feature verdicts for the supported optional query entry. */
+import { INDEX_DIR } from "@schlessera/brain-common/internal/index-location";
 import type { Logger } from "@opentelemetry/api-logs";
+import { join } from "node:path";
 import {
   CORE_PACKAGE,
   coreRange,
@@ -94,6 +96,28 @@ function feature<T>(resolved: Resolved, names: readonly (keyof T & string)[]): C
 }
 
 /**
+ * Through 0.43.1 core opened `<brainPath>/brain.db` and used `brainPath` for
+ * nothing else. 0.44.0 moved the index to {@link INDEX_DIR}. Given the brain
+ * root, an older reader would miss the current index or serve a stale
+ * root-level copy, so it gets the index directory as its root. Core still
+ * decides whether it can read the index it finds there.
+ */
+function atIndexLocation<T extends object>(
+  capability: CoreCapability<T>,
+  resolved: Resolved,
+): CoreCapability<T> {
+  if (!capability.ok || !resolved.ok || !Bun.semver.satisfies(resolved.version, "<0.44.0"))
+    return capability;
+  const queries = Object.fromEntries(
+    Object.entries(capability.queries).map(([name, read]: [string, (opts: Root) => unknown]) => [
+      name,
+      (opts: Root) => read({ ...opts, brainPath: join(opts.brainPath, INDEX_DIR) }),
+    ]),
+  );
+  return { ok: true, queries: queries as T };
+}
+
+/**
  * Create an access object. Nothing resolves until a feature is first asked
  * for; the verdict — usable or not — is then kept for the access's lifetime,
  * so a host that installs core restarts the server to pick it up.
@@ -142,8 +166,16 @@ export function createCoreQueryAccess(options: { log?: Logger } = {}): CoreQuery
           "readStorageReferences",
         ]),
       )),
-    graph: () => (graph ??= report("graph", feature<GraphQueries>(entry(), GRAPH_OPERATIONS))),
-    voice: () => (voice ??= report("voice", feature<VoiceQueries>(entry(), VOICE_OPERATIONS))),
+    graph: () =>
+      (graph ??= report(
+        "graph",
+        atIndexLocation(feature<GraphQueries>(entry(), GRAPH_OPERATIONS), entry()),
+      )),
+    voice: () =>
+      (voice ??= report(
+        "voice",
+        atIndexLocation(feature<VoiceQueries>(entry(), VOICE_OPERATIONS), entry()),
+      )),
   };
 }
 

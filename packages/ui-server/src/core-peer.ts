@@ -55,7 +55,7 @@ export function inside(dir: string, file: string): boolean {
 }
 
 export type Resolved =
-  | { ok: true; entry: Record<string, unknown> }
+  | { ok: true; entry: Record<string, unknown>; version: string }
   | { ok: false; reason: CoreRefusal; version?: string };
 
 /** For storage, exclude redirects into the brain even before reading the manifest. */
@@ -92,7 +92,7 @@ export function resolveCore(feature: Feature, brainPath?: string): Resolved {
   try {
     const loaded = loader.load(specifier, entryPath);
     if (loaded && typeof loaded === "object")
-      return { ok: true, entry: loaded as Record<string, unknown> };
+      return { ok: true, entry: loaded as Record<string, unknown>, version };
   } catch {
     // Never return native errors or installation paths to a client.
   }

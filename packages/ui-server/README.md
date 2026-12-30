@@ -113,7 +113,8 @@ inherited, omitted and fetched through the ordinary host.
 
 Install a matching core release for all host operations. The server checks
 the installed package and the functions each feature needs on first use.
-An older core can still serve the features it supports.
+An older core can still serve the features it supports. It reports an index
+layout newer than its own as incompatible, so keep it at the server's version.
 
 ```sh
 bun add @schlessera/brain-ui-server @schlessera/brain

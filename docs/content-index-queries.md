@@ -310,8 +310,10 @@ application route; none of them opens a native handle.
 Install `@schlessera/brain` in the calling application and import the public
 `@schlessera/brain/queries` entry. Use a release that exports the operations you
 need. A CLI elsewhere on the machine cannot supply a missing package entry.
-Pass the brain **root**. Rebuild a root-level legacy index with the installed
-CLI (`brain index --force`) before querying it.
+Pass the brain **root**. Use 0.44.0 or newer, at least as new as the CLI that
+writes the index. Earlier releases open a root-level `brain.db` and miss the
+current index in `.brain-index/`. Rebuild a root-level legacy index with the
+installed CLI (`brain index --force`) before querying it.
 
 The [breaking change](decisions/index-sql-retirement.md) removes four
 exports from `@schlessera/brain-ui-server`. Migrate each caller as follows.

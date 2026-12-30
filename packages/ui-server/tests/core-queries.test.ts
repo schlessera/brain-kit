@@ -3,6 +3,7 @@ import { coreMetadata, storageReferences } from "../src/storage/process";
 import { tempDirs } from "../../../tests/helpers/temp";
 import { inProcessPlanner } from "../src/brain/application";
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { createRequire } from "module";
 import { join } from "path";
 import { createRecordingObservability } from "../src/observability";
@@ -252,6 +253,63 @@ test("the index path checks identity, location, entry and operation before use",
     await expect(inProcessPlanner.index(root, undefined)).rejects.toThrow(reason);
     expect(calls).toBe(0);
   }
+});
+
+// Through 0.43.1 core opened `<brainPath>/brain.db`. 0.44.0 moved it to `.brain-index/` (#2667).
+test("a reader from before 0.44 gets the current index, never the stale root-level copy", async () => {
+  const root = await brainRoot();
+  const { signal } = new AbortController();
+  const note = (title: string) => `---\ntitle: ${title}\ntype: note\n---\nThe voyage of Odysseus.\n`;
+  await Bun.write(join(root, "notes/ithaca.md"), note("Ithaca"));
+  await inProcessPlanner.index(root, signal);
+  const current = new Database(join(root, ".brain-index/brain.db"));
+  current.run("VACUUM INTO ?", [join(root, "brain.db")]);
+  current.close();
+  await Bun.write(join(root, "notes/troy.md"), note("Troy"));
+  await inProcessPlanner.index(root, signal);
+
+  const seen: Record<string, unknown>[] = [];
+  const names = [
+    "readGraphMeta",
+    "readGraphClusters",
+    "readGraphNeighborhood",
+    "readGraphDiscovery",
+    "readGraphMaintenance",
+    "readVoiceVocabulary",
+  ] as const;
+  const older = (opts: Record<string, unknown>) => {
+    seen.push(opts);
+    const db = new Database(join(opts.brainPath as string, "brain.db"), { readonly: true });
+    try {
+      return db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM documents").get()!.n;
+    } finally {
+      db.close();
+    }
+  };
+  const entry = Object.fromEntries(names.map((name) => [name, older]));
+  for (const version of ["0.40.0", "0.41.0", "0.42.1", "0.43.1"]) {
+    const { access: a } = access({ manifest: { ...OK_MANIFEST, version }, entry });
+    const graph = a.graph();
+    const voice = a.voice();
+    if (!graph.ok || !voice.ok) throw new Error(`${version} is inside the supported range`);
+    const queries = { ...graph.queries, ...voice.queries } as unknown as Record<
+      string,
+      (opts: object) => unknown
+    >;
+    expect(Object.keys(queries)).toEqual([...names]);
+    for (const name of names) {
+      expect({
+        version,
+        name,
+        documents: queries[name]!({ brainPath: root, limit: 7 }),
+      }).toEqual({ version, name, documents: 2 });
+      expect(seen.at(-1)).toEqual({ brainPath: join(root, ".brain-index"), limit: 7 });
+    }
+  }
+  // From 0.44.0 core resolves the index directory itself.
+  const { access: a } = access({ manifest: { ...OK_MANIFEST, version: "0.44.0" }, entry });
+  const graph = a.graph();
+  expect(graph.ok && graph.queries.readGraphMeta).toBe(older as never);
 });
 
 test("older graph support never grants scratch protection or storage access", () => {
