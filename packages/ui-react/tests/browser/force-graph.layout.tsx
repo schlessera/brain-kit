@@ -157,17 +157,26 @@ for (const configured of [true, false]) {
         this: Sigma,
       ) {
         if (!preparation) preparation = mark("prepare scene");
-        if (published && !labels) labels = mark("select labels");
         return getGraph.call(this);
+      });
+      // The incoming scene uses Sigma's stage padding to project labels
+      // before setGraph. End selection at its yield, retaining the entire
+      // wait and all intervening tasks in the layout interval.
+      let positioned = false;
+      const padding = Sigma.prototype.getStagePadding;
+      const projection = vi.spyOn(Sigma.prototype, "getStagePadding").mockImplementation(function (
+        this: Sigma,
+      ) {
+        if (positioned && !labels) labels = mark("select labels");
+        return padding.call(this);
       });
       const setGraph = Sigma.prototype.setGraph;
       const publish = vi.spyOn(Sigma.prototype, "setGraph").mockImplementation(function (
         this: Sigma,
         graph,
       ) {
-        const result = measure("publish", () => setGraph.call(this, graph));
         published = graph;
-        return result;
+        return measure("publish", () => setGraph.call(this, graph));
       });
       const postMessage = Worker.prototype.postMessage;
       let reply: Float32Array | undefined;
@@ -193,12 +202,14 @@ for (const configured of [true, false]) {
         .spyOn(Graph.prototype, "updateEachNodeAttributes")
         .mockImplementation(function (this: Graph, ...args) {
           applying = true;
+          positioned = true;
           return measure("apply positions", () => update.apply(this, args));
         });
       const resume = window.scheduler.yield.bind(window.scheduler);
       const yieldTask = vi.spyOn(window.scheduler, "yield").mockImplementation(async () => {
         // Observe both sides. A delay before the first yield belongs to
         // the calling task even if React deferred the passive effect.
+        if (labels && labels.elapsed === undefined) finish(labels);
         mark("yield");
         const first = preparation?.elapsed === undefined ? preparation : undefined;
         if (first) finish(first);
@@ -212,6 +223,7 @@ for (const configured of [true, false]) {
         post.mockRestore();
         assign.mockRestore();
         reads.mockRestore();
+        projection.mockRestore();
         publish.mockRestore();
         yieldTask.mockRestore();
       });
@@ -253,11 +265,10 @@ for (const configured of [true, false]) {
         options,
       ) {
         const sample = mark(observing ? "refresh" : "first refresh");
-        // On update the old label set may already match some new nodes.
-        // Wait for this scene's own synchronous label pass after setGraph.
-        const labelPass = options?.skipIndexation && options.schedule === false;
+        // The opening indexes without drawing, then refreshes synchronously.
+        // A replacement draws synchronously inside setGraph itself.
+        const labelPass = published && getGraph.call(this) === published && !options?.schedule;
         const before = drawing;
-        if (labelPass && labels) finish(labels);
         const draw = labelPass ? mark("draw labels") : undefined;
         if (!observing) {
           observing = true;
@@ -295,6 +306,7 @@ for (const configured of [true, false]) {
         marks.length = tasks.length = 0;
         preparation = labels = undefined;
         published = undefined;
+        positioned = false;
         drawEnd = undefined;
         publish.mockClear();
         post.mockClear();
@@ -342,8 +354,8 @@ for (const configured of [true, false]) {
           )
           .toEqual([]);
         expect(drawEnd).toBeDefined();
-        // A startup render or a previous scene cannot stand in for either
-        // synchronous draw. Only the yield continuations and messages are instants.
+        // A startup render or a previous scene cannot stand in for this
+        // scene's own synchronous draw, including all of label selection.
         let next = 0;
         const requireStep = (name: string, kind: "instant" | "measured") => {
           const index = marks.findIndex((m, i) => i >= next && m.phase === name);
@@ -361,15 +373,19 @@ for (const configured of [true, false]) {
         }
         requireStep("apply positions", "measured");
         requireStep("separation", "instant");
-        requireStep("publish", "measured");
-        if (phase === "opening") requireStep("continuation", "instant");
-        requireStep("render", "measured");
         requireStep("select labels", "measured");
         requireStep("yield", "instant");
         requireStep("continuation", "instant");
+        requireStep("publish", "measured");
+        const publication = next;
+        if (phase === "opening") {
+          requireStep("yield", "instant");
+          requireStep("continuation", "instant");
+        }
         requireStep("draw labels", "measured");
         requireStep("render", "measured");
         expect(marks.filter((m) => m.phase === "draw labels")).toHaveLength(1);
+        expect(marks.slice(publication).filter((m) => m.phase === "render")).toHaveLength(1);
         expect(marks.filter((m) => m.phase === "worker reply")).toHaveLength(configured ? 1 : 0);
         expect(marks.filter((m) => m.phase === "yield")).toHaveLength(yieldTask.mock.calls.length);
         expect(
@@ -515,49 +531,57 @@ function holdJobs(ctx: TestContext) {
 
 test("one camera matrix projects all 500 force label candidates without changing positions", async (ctx) => {
   const { scene, show } = await mountGraph(ctx);
-  const project = vi.spyOn(scene, "graphToViewport");
+  const project = vi.spyOn(scene, "framedGraphToViewport");
   ctx.onTestFinished(() => project.mockRestore());
   show(true);
   await expect.poll(() => scene.getNodeDisplayedLabels().size, sceneWait).toBeGreaterThan(0);
-  const candidates = project.mock.calls.flatMap(([point, override], i) =>
-    override ? [{ point, matrix: override.matrix, position: project.mock.results[i]!.value }] : [],
+  const candidates = project.mock.calls.flatMap(([, override], i) =>
+    override ? [{ matrix: override.matrix, position: project.mock.results[i]!.value }] : [],
   );
   expect(candidates.length).toBeGreaterThanOrEqual(500);
-  const batch = candidates.slice(-500);
+  // Sigma also projects its internal label grid during processing.
+  // Compare the detached pass, which must precede that processing.
+  const batch = candidates.slice(0, 500);
   expect(batch[0]!.matrix).toBeInstanceOf(Float32Array);
   expect(new Set(batch.map((c) => c.matrix)).size).toBe(1);
   project.mockRestore();
   const viewportDimensions = scene.getDimensions();
   expect(batch.map((c) => c.position)).toEqual(
-    batch.map((c) => scene.graphToViewport(c.point, { viewportDimensions })),
+    data.nodes.map(({ id }) => {
+      const { x, y } = scene.getGraph().getNodeAttributes(String(id));
+      return scene.graphToViewport({ x, y }, { viewportDimensions });
+    }),
   );
 });
 
-test("the first label draw reuses the published index and matches a full refresh", async (ctx) => {
+test("the first label draw reuses the published index", async (ctx) => {
   const { scene, show } = await mountGraph(ctx);
   const refresh = vi.spyOn(scene, "refresh");
-  ctx.onTestFinished(() => refresh.mockRestore());
+  const processed: Graph[] = [];
+  const capture = () => {
+    processed.push(scene.getGraph());
+  };
+  scene.on("afterProcess", capture);
+  ctx.onTestFinished(() => {
+    refresh.mockRestore();
+    scene.off("afterProcess", capture);
+  });
   for (const phase of ["opening", "update"]) {
     const previous = scene.getGraph();
     refresh.mockClear();
-    // All ranks tie. Reverse the order to replace the entire forced set.
     show(true, phase === "opening" ? data.nodes : [...data.nodes].reverse());
-    await expect.poll(() => scene.getGraph() !== previous, sceneWait).toBe(true);
-    const draw = () =>
-      refresh.mock.calls.find(
-        ([options]) => options?.skipIndexation && options.schedule === false,
-      )?.[0];
-    await expect.poll(draw, sceneWait).toBeDefined();
+    await expect
+      .poll(() => processed.length && processed.at(-1) !== previous, sceneWait)
+      .toBe(true);
+    await new Promise(requestAnimationFrame);
     const graph = scene.getGraph();
-    const labels = [...scene.getNodeDisplayedLabels()];
-    const nodes = graph.mapNodes((key) => scene.getNodeDisplayData(key));
-    expect(labels.length).toBeGreaterThan(0);
+    expect(processed.filter((g) => g === graph)).toHaveLength(1);
     expect(scene.getNodeDisplayData("0")?.forceLabel).toBe(phase === "opening");
     expect(scene.getNodeDisplayData("499")?.forceLabel).toBe(phase === "update");
-    expect(draw()?.partialGraph?.nodes?.length ?? graph.order, phase).toBeLessThan(graph.order);
-    scene.refresh();
-    expect([...scene.getNodeDisplayedLabels()]).toEqual(labels);
-    expect(graph.mapNodes((key) => scene.getNodeDisplayData(key))).toEqual(nodes);
+    // Only setGraph should populate the full cache. Opening processes
+    // that cache in its second task with an empty partial refresh.
+    expect(refresh.mock.calls.filter(([options]) => !options?.partialGraph)).toHaveLength(1);
+    if (phase === "opening") expect(refresh.mock.calls.at(-1)?.[0]?.partialGraph).toEqual({});
   }
 });
 
@@ -694,10 +718,16 @@ async function interactivePage(ctx: TestContext) {
   };
 }
 
-for (const id of [4, 1]) {
+for (const [id, at] of [
+  [4, "worker"],
+  [1, "worker"],
+  [1, "projection"],
+] as const) {
   test(
     "a pending scene reconciles mouse hover and selection of " +
-      (id === 4 ? "a removed node" : "a survivor"),
+      (id === 4 ? "a removed node" : "a survivor") +
+      " during " +
+      at,
     async (ctx) => {
       const { scene, state, replace } = await interactivePage(ctx);
       const job = holdJobs(ctx);
@@ -705,6 +735,33 @@ for (const id of [4, 1]) {
       const pending = await job(0);
       const old = scene.getGraph();
       expect(old.order).toBe(6);
+      const gate = Promise.withResolvers<void>();
+      const first: boolean[] = [];
+      const capture = () => {
+        if (scene.getGraph() !== old) first.push(!!scene.getNodeDisplayData("1")?.highlighted);
+      };
+      scene.on("afterRender", capture);
+      ctx.onTestFinished(() => {
+        gate.resolve();
+        scene.off("afterRender", capture);
+      });
+      if (at === "projection") {
+        const resume = window.scheduler.yield.bind(window.scheduler);
+        const project = vi.spyOn(scene, "framedGraphToViewport");
+        let held = false;
+        const pause = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
+          if (held || project.mock.calls.length < 4) return resume();
+          held = true;
+          return gate.promise;
+        });
+        ctx.onTestFinished(() => {
+          pause.mockRestore();
+          project.mockRestore();
+        });
+        pending.finish();
+        await expect.poll(() => held, sceneWait).toBe(true);
+        expect(scene.getGraph()).toBe(old);
+      }
       const canvas = scene.getMouseCaptor().container;
       const rect = canvas.getBoundingClientRect();
       const attrs = old.getNodeAttributes(String(id));
@@ -719,8 +776,10 @@ for (const id of [4, 1]) {
         );
       }
       await expect.poll(() => [state().hoveredId, state().selectedId]).toEqual([id, id]);
-      pending.finish();
+      if (at === "worker") pending.finish();
+      else gate.resolve();
       await expect.poll(() => scene.getGraph().order, sceneWait).toBe(4);
+      expect(first[0]).toBe(id === 1);
       const expected = id === 4 ? null : id;
       await expect
         .poll(() => [state().hoveredId, state().selectedId])
@@ -825,6 +884,7 @@ for (const configured of [true, false]) {
       const add = vi.spyOn(Graph.prototype, "addEdgeWithKey");
       const assign = vi.spyOn(Graph.prototype, "updateEachNodeAttributes");
       const scheduled = vi.spyOn(scene, "scheduleRender");
+      const project = vi.spyOn(scene, "framedGraphToViewport");
       const draws: { graph: Graph; width: number; size: number }[] = [];
       const draw = () => {
         const graph = scene.getGraph();
@@ -843,7 +903,12 @@ for (const configured of [true, false]) {
           held = true;
           return gate.promise;
         }
-        if (dragged || add.mock.calls.length !== data.edges.length) return resume();
+        if (
+          dragged ||
+          add.mock.calls.length !== data.edges.length ||
+          project.mock.calls.length < data.nodes.length
+        )
+          return resume();
         // Queue the real camera render just before setGraph. Keep this
         // continuation on the same task so the browser cannot draw first.
         const canvas = scene.getMouseCaptor().container;
@@ -862,6 +927,7 @@ for (const configured of [true, false]) {
         gate.resolve();
         pause.mockRestore();
         scheduled.mockRestore();
+        project.mockRestore();
         assign.mockRestore();
         add.mockRestore();
         scene.off("afterRender", draw);
@@ -902,16 +968,27 @@ for (const configured of [true, false]) {
   }
 }
 
-for (const action of ["replacement", "unmount", "camera movement", "resize"]) {
+for (const action of [
+  "replacement",
+  "unmount",
+  "camera movement",
+  "camera movement after indexing",
+  "resize",
+]) {
   test("a pending first label draw respects " + action, async (ctx) => {
     const { scene, show, host, unmount } = await mountGraph(ctx);
     const gate = Promise.withResolvers<void>();
     const resume = window.scheduler.yield.bind(window.scheduler);
-    const project = vi.spyOn(scene, "graphToViewport");
-    const refresh = vi.spyOn(scene, "refresh");
+    const project = vi.spyOn(scene, "framedGraphToViewport");
+    const draws: Graph[] = [];
+    const capture = () => {
+      if (scene.getGraph().order) draws.push(scene.getGraph());
+    };
+    scene.on("afterRender", capture);
     let held = false;
     const pause = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
       if (held || project.mock.calls.length < data.nodes.length) return resume();
+      if (action === "camera movement after indexing" && !scene.getGraph().order) return resume();
       held = true;
       return gate.promise;
     });
@@ -919,19 +996,21 @@ for (const action of ["replacement", "unmount", "camera movement", "resize"]) {
       gate.resolve();
       pause.mockRestore();
       project.mockRestore();
-      refresh.mockRestore();
+      scene.off("afterRender", capture);
     });
-    const draws = () =>
-      refresh.mock.calls.filter(([o]) => o?.skipIndexation && o.schedule === false);
     show(true);
-    await expect.poll(() => held || draws().length > 0, sceneWait).toBe(true);
-    expect(draws()).toHaveLength(0);
+    await expect.poll(() => held || draws.length > 0, sceneWait).toBe(true);
+    expect(draws).toHaveLength(0);
     expect(held).toBe(true);
     if (action === "replacement") show(false);
     if (action === "unmount") unmount();
-    if (action === "camera movement") {
+    if (action.startsWith("camera movement")) {
+      if (action === "camera movement after indexing")
+        expect(scene.getNodeDisplayData("0")?.forceLabel).toBe(true);
       project.mockClear();
       scene.getCamera().setState({ x: 2 });
+      await new Promise(requestAnimationFrame);
+      expect(draws).toHaveLength(0);
     }
     if (action === "resize") {
       host.style.width = "320px";
@@ -940,21 +1019,73 @@ for (const action of ["replacement", "unmount", "camera movement", "resize"]) {
     gate.resolve();
     await resume();
     if (action === "resize") {
-      await expect.poll(() => draws().length, sceneWait).toBe(1);
+      await expect.poll(() => draws.length, sceneWait).toBe(1);
       expect(scene.getSetting("labelSize")).toBe(11);
       expect(
         scene.getGraph().filterNodes((key) => scene.getNodeDisplayData(key)?.forceLabel),
       ).toHaveLength(24);
-    } else if (action === "camera movement") {
-      await expect.poll(() => draws().length, sceneWait).toBe(1);
+    } else if (action.startsWith("camera movement")) {
+      await expect.poll(() => draws.length, sceneWait).toBe(1);
       expect(project.mock.calls.length).toBeGreaterThanOrEqual(500);
       expect(
         scene.getGraph().filterNodes((key) => scene.getNodeDisplayData(key)?.forceLabel),
       ).toHaveLength(0);
     } else {
-      expect(draws()).toHaveLength(0);
+      expect(draws).toHaveLength(0);
       if (action === "replacement") expect(scene.getGraph().order).toBe(0);
       else expect(host.querySelector("canvas")).toBeNull();
     }
   });
+}
+
+for (const configured of [true, false]) {
+  test(
+    "the first force frame includes the final labels in the " +
+      (configured ? "worker" : "fallback"),
+    async (ctx) => {
+      const { scene, show } = await mountGraph(ctx, configured);
+      const frames: { graph: Graph; labels: string[] }[] = [];
+      const capture = () => {
+        const graph = scene.getGraph();
+        if (graph.order) frames.push({ graph, labels: [...scene.getNodeDisplayedLabels()] });
+      };
+      scene.on("afterRender", capture);
+      ctx.onTestFinished(() => {
+        scene.off("afterRender", capture);
+      });
+      for (const phase of ["opening", "update"]) {
+        frames.length = 0;
+        const previous = scene.getGraph();
+        // Reverse the tied ranks to displace every previously forced label.
+        show(true, phase === "opening" ? data.nodes : [...data.nodes].reverse());
+        const key = phase === "opening" ? "0" : "499";
+        await expect
+          .poll(
+            () => scene.getGraph() !== previous && scene.getNodeDisplayData(key)?.forceLabel,
+            sceneWait,
+          )
+          .toBe(true);
+        await new Promise(requestAnimationFrame);
+        const graph = scene.getGraph();
+        const labels = [...scene.getNodeDisplayedLabels()];
+        expect(labels.length).toBeGreaterThan(0);
+        expect
+          .soft(
+            frames.filter((frame) => frame.graph === graph).map((frame) => frame.labels),
+            phase,
+          )
+          .toEqual([labels]);
+        const nodes = graph.mapNodes((id) => scene.getNodeDisplayData(id));
+        const edges = graph.mapEdges((id) => scene.getEdgeDisplayData(id));
+        expect(nodes.filter((n) => n?.forceLabel).length).toBeLessThan(graph.order);
+        expect(edges.filter((e) => e && !e.hidden)).toHaveLength(data.edges.length);
+        const camera = scene.getCamera().getState();
+        scene.refresh();
+        expect([...scene.getNodeDisplayedLabels()]).toEqual(labels);
+        expect(graph.mapNodes((id) => scene.getNodeDisplayData(id))).toEqual(nodes);
+        expect(graph.mapEdges((id) => scene.getEdgeDisplayData(id))).toEqual(edges);
+        expect(scene.getCamera().getState()).toEqual(camera);
+      }
+    },
+  );
 }
