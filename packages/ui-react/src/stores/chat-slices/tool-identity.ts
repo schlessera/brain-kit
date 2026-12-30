@@ -1,3 +1,4 @@
+import { sameJsonValue } from "../../lib/same-json-value.js";
 import type { ChatMessage, ToolCall } from "../chat-state.js";
 
 // A reconnected answer may still bear a previous turn's stamp. Keep a
@@ -5,12 +6,21 @@ import type { ChatMessage, ToolCall } from "../chat-state.js";
 // These symbols are local correlation only, never JSON or approval authority.
 const inputTurn = Symbol("inputTurn");
 const initialId = Symbol("initialId");
+// Only an unchanged replay copy can have a tentative owner. A live
+// transition creates a new object with its own correlation.
+const provisional = new WeakSet<ToolCall>();
 type Call = ToolCall & { [inputTurn]?: string; [initialId]?: string };
 
 export function toolIdentity(id: string, turnId?: string, previous?: Call) {
   const turn = turnId ?? previous?.[inputTurn];
   const initial = previous && previous.id !== id ? previous.id : previous?.[initialId];
   return { ...(turn && { [inputTurn]: turn }), ...(initial && { [initialId]: initial }) };
+}
+
+// Only for associating a displayed receipt. Never substitute this
+// private correlation for the host binding on a restored card's reply.
+export function receiptTurn(tool: Call, row: ChatMessage) {
+  return tool.approvalTurnId ?? tool[inputTurn] ?? row.turnId ?? row.streamTurnId;
 }
 
 export function withoutToolIdentity(tool: Call): ToolCall {
@@ -30,11 +40,13 @@ export function findTool(
   messages: ChatMessage[],
   id: string | undefined,
   turnId?: string,
-  name?: string,
-  request?: "approval",
+  transition?: Pick<ToolCall, "name" | "input"> & { approval?: boolean },
 ): Location | "stale" | undefined {
+  const request = transition?.approval;
   let candidate: Location | undefined;
+  let candidateBound = false;
   let ambiguous = false;
+  let crossedPrompt = false;
   let laterAnswer = false;
   let historyTurn: string | undefined;
   for (let holder = messages.length - 1; holder >= 0; holder--) {
@@ -46,6 +58,7 @@ export function findTool(
         ? (message.turnId ?? message.streamTurnId ?? historyTurn)
         : undefined;
     if (message.role !== "assistant") {
+      crossedPrompt = true;
       laterAnswer = true;
       continue;
     }
@@ -58,19 +71,45 @@ export function findTool(
         tool[inputTurn] ??
         historyTurn ??
         (tool.status === "streaming" ? undefined : (message.turnId ?? message.streamTurnId));
-      const sameTurn = !turnId || !turn || turn === turnId;
+      // A saved answer without a turn is not a wildcard across a user
+      // prompt. Keep explicit matches for live work above a queued prompt.
+      const sameTurn = !turnId || (turn ? turn === turnId : !crossedPrompt || !message.fromHistory);
       if (tool.id === id || tool[initialId] === id) {
+        // Starting a tool can stamp an entire previously unnamed row.
+        // Its saved result did not thereby become this new call. Require
+        // both a unique live start and different input before skipping it.
+        if (
+          sameTurn &&
+          candidateBound &&
+          !ambiguous &&
+          candidate?.holder === holder &&
+          message.fromHistory &&
+          !tool[inputTurn] &&
+          !tool[initialId] &&
+          tool.status === "complete" &&
+          tool.output !== undefined &&
+          transition &&
+          !sameJsonValue(tool.input, transition.input)
+        )
+          continue;
         if (sameTurn) return tool.id === id ? { holder, index } : "stale";
         // An older turn's ID cannot veto a newer turn's transition.
         // The host can restore a request on a new answer before its
         // tool arrives. Never replace or reopen a closed card.
-        if (request && tool.readOnly && tool.readOnly !== "unlisted") return "stale";
+        if (
+          request &&
+          tool.readOnly &&
+          tool.readOnly !== "unlisted" &&
+          (!candidateBound || ambiguous)
+        )
+          return "stale";
         if (!candidate) return request && laterAnswer ? undefined : "stale";
         continue;
       }
       if (turnId && turn === turnId) laterAnswer = true;
-      if (sameTurn && tool.status === "streaming" && tool.name === name) {
+      if (sameTurn && tool.status === "streaming" && tool.name === transition?.name) {
         if (candidate) ambiguous = true;
+        candidateBound = !!turnId && turn === turnId;
         candidate = { holder, index };
       }
     }
@@ -84,7 +123,12 @@ export function findTool(
  * Carry only correlation, never output or approval state. Use the matched
  * row for turnless chunks and a proven turn for moved or split answers.
  */
-export function restoreToolIdentities(rows: ChatMessage[], previous: ChatMessage[], from = 0) {
+export function restoreToolIdentities(
+  rows: ChatMessage[],
+  previous: ChatMessage[],
+  from = 0,
+  end = rows.length,
+) {
   const aliases = new Map<string, Map<string, Call>>();
   const owners = new Map<string, Map<string, Call>>();
   for (const row of previous) {
@@ -104,21 +148,34 @@ export function restoreToolIdentities(rows: ChatMessage[], previous: ChatMessage
 
   if (!owners.size) return;
   let turn: string | undefined;
-  for (let i = rows.length - 1; i >= from; i--) {
+  for (let i = end - 1; i >= 0; i--) {
     const row = rows[i]!;
-    turn = row.role === "assistant" ? (row.turnId ?? turn) : undefined;
+    // A new chunk can finish the previous chunk's last answer. Revisit
+    // only its unstamped saved steps, never a prompt or retained live tail.
+    if (i < from && (!turn || !row.fromHistory || row.role !== "assistant" || row.turnId)) break;
+    turn =
+      row.role === "assistant" ? (row.turnId ?? (row.fromHistory ? turn : undefined)) : undefined;
     if (!row.toolCalls.length) continue;
     const owner = owners.get(row.id);
     const moved = turn ? aliases.get(turn) : undefined;
-    if (!owner && !moved) continue;
+    if (!owner && !moved && i >= from) continue;
     let changed = false;
     const toolCalls = row.toolCalls.map((tool: Call) => {
+      // An ID match in an incomplete answer can only be provisional.
+      // A later host stamp supersedes it, including any inherited alias.
+      if (i < from && provisional.has(tool) && tool[inputTurn] !== turn) {
+        changed = true;
+        tool = withoutToolIdentity(tool);
+      }
       if (tool[inputTurn] || tool[initialId]) return tool;
       const old = moved?.get(tool.id) ?? owner?.get(tool.id);
       if (!old || old.name !== tool.name || (turn && old[inputTurn] && turn !== old[inputTurn]))
         return tool;
+      if (!turn && old.status === "complete" && !sameJsonValue(old.input, tool.input)) return tool;
       changed = true;
-      return { ...tool, ...toolIdentity(tool.id, turn, old) };
+      const copy = { ...tool, ...toolIdentity(tool.id, turn, old) };
+      if (!turn) provisional.add(copy);
+      return copy;
     });
     if (changed) rows[i] = { ...row, toolCalls };
   }

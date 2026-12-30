@@ -33,10 +33,10 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
     id: string | undefined,
     turnId: string | undefined,
     update: (tool: ToolCall) => ToolCall,
-    name?: string,
+    transition?: Pick<ToolCall, "name" | "input">,
   ) {
     mutateBuffer(key, (chat) => {
-      const call = findTool(chat.messages, id, turnId, name);
+      const call = findTool(chat.messages, id, turnId, transition);
       if (!call || call === "stale") return {};
       const message = chat.messages[call.holder]!;
       if (id !== undefined && message.toolCalls[call.index]!.status !== "streaming") return {};
@@ -208,7 +208,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
           status: "complete",
           startedAt: Date.now(),
         }),
-        toolName,
+        { name: toolName, input },
       ),
 
     setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) =>

@@ -16,7 +16,6 @@ import type { NetworkApprovalOffer, ServerToolResolution } from "@schlessera/bra
 import { POLICY_CHANGE_REVIEW_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type {
   ChatKey,
-  ChatMessage,
   ChatState,
   NetworkApprovalReceipt,
   NetworkTurns,
@@ -25,7 +24,7 @@ import type {
   ToolCall,
 } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { findTool, toolIdentity, withoutToolIdentity } from "./tool-identity.js";
+import { findTool, receiptTurn, toolIdentity, withoutToolIdentity } from "./tool-identity.js";
 
 type ApprovalsSliceSlice = Pick<
   ChatState,
@@ -205,8 +204,48 @@ const NO_GOOGLE_READ_GRANTS = {
   ended: [],
 } as const satisfies ChatState["googleReadGrants"][string];
 
+/**
+ * The card still takes a decision: it is pending, and no restored-card
+ * closure (#1072) has made it read-only.
+ */
+export function awaitsDecision(tool: ToolCall): boolean {
+  return (
+    tool.status === "pending_approval" &&
+    !tool.readOnly &&
+    (!tool.voicePermission || tool.voicePermission.phase === "pending")
+  );
+}
+
 export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice {
-  const { set, get, nextId, mutateBuffer, mutateToolHolder } = ctx;
+  const { set, get, nextId, mutateBuffer } = ctx;
+
+  function updateTool(
+    chat: SessionChat,
+    at: number,
+    index: number,
+    change: (tool: ToolCall) => ToolCall,
+  ) {
+    const row = chat.messages[at]!;
+    const previous = row.toolCalls[index]!;
+    const next = change(previous);
+    if (previous === next) return {};
+    const toolCalls = row.toolCalls.with(index, next);
+    return { messages: ctx.replaceMessage(chat, at, { ...row, toolCalls }) };
+  }
+
+  // Mirror the first actionable match selected by currentApproval and
+  // askForTurn. During rollover even a single row can contain a reused ID.
+  function updatePending(key: ChatKey, id: string, change: (tool: ToolCall) => ToolCall) {
+    mutateBuffer(key, (chat) => {
+      for (const [at, row] of chat.messages.entries()) {
+        const index = row.toolCalls.findIndex((tool) => tool.id === id && awaitsDecision(tool));
+        if (index < 0) continue;
+        return updateTool(chat, at, index, change);
+      }
+      return {};
+    });
+  }
+
   return {
     networkGrants: {},
     setNetworkGrants: (sessionId, grants) =>
@@ -476,23 +515,18 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
       // A Google read card answered here is reconciled too (#5208): an answer the host never took is not claimed.
       for (const k of candidateKeys) {
         const buf = k === null ? state.draft : state.buffers[k];
-        if (
-          !buf?.messages.some((m) =>
-            m.toolCalls.some(
-              (t) =>
-                t.id === msg.toolUseId &&
-                (t.status === "pending_approval" ||
-                  t.approvalSending ||
-                  (t.approvalKind === "google" && t.googleAnswer)),
-            ),
-          )
-        ) {
+        if (!buf) continue;
+        const call = findTool(buf.messages, msg.toolUseId, msg.turnId);
+        if (!call || call === "stale") continue;
+        const target = buf.messages[call.holder]!.toolCalls[call.index]!;
+        if (!(
+          target.status === "pending_approval" ||
+          target.approvalSending ||
+          (target.approvalKind === "google" && target.googleAnswer)
+        ))
           continue;
-        }
-        mutateToolHolder(k, msg.toolUseId, (holder) => ({
-          ...holder,
-          toolCalls: holder.toolCalls.map((t) => {
-            if (t.id !== msg.toolUseId) return t;
+        mutateBuffer(k, (chat) =>
+          updateTool(chat, call.holder, call.index, (t) => {
             if (t.approvalKind === "google" && t.googleAnswer) {
               // An allowing answer chosen here that never left (#5604 item 9): the host's resolution comes again
               // marked, and the card's line says so. A denial is sent unchecked; nothing unmarks a card.
@@ -546,7 +580,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
               ...(msg.outcome === "granted" ? { startedAt: Date.now() } : {}),
             };
           }),
-        }));
+        );
         break;
       }
     },
@@ -638,7 +672,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             ? { restored: true as const, ...(turnId ? { approvalTurnId: turnId } : {}) }
             : {}),
         });
-        const call = findTool(msgs, toolUseId, turnId, toolName, "approval");
+        const call = findTool(msgs, toolUseId, turnId, { name: toolName, input, approval: true });
         if (call === "stale") return {};
         if (call) {
           const target = msgs[call.holder]!;
@@ -691,53 +725,32 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
     applyVoicePermission: (receipt) => {
       const key = receipt.sessionId;
       const chat = get().buffers[key];
-      const owns = (m: ChatMessage, t: ToolCall) =>
-        t.id === receipt.toolUseId &&
-        (t.approvalTurnId ?? m.turnId ?? m.streamTurnId) === receipt.turnId;
-      if (
-        !chat?.messages.some((m) =>
-          m.toolCalls.some((t) => owns(m, t) && t.voicePermission !== receipt),
-        )
-      )
+      if (!chat) return;
+      for (let at = chat.messages.length - 1; at >= 0; at--) {
+        const row = chat.messages[at]!;
+        const index = row.toolCalls.findLastIndex(
+          (tool) => tool.id === receipt.toolUseId && receiptTurn(tool, row) === receipt.turnId,
+        );
+        if (index < 0) continue;
+        if (row.toolCalls[index]!.voicePermission === receipt) return;
+        mutateBuffer(key, (current) =>
+          updateTool(current, at, index, (tool) => ({ ...tool, voicePermission: receipt })),
+        );
         return;
-      mutateBuffer(key, (current) => ({
-        messages: current.messages.map((m) =>
-          !m.toolCalls.some((t) => owns(m, t) && t.voicePermission !== receipt)
-            ? m
-            : {
-                ...m,
-                toolCalls: m.toolCalls.map((t) => {
-                  if (!owns(m, t) || t.voicePermission === receipt) return t;
-                  return { ...t, voicePermission: receipt };
-                }),
-              },
-        ),
-      }));
+      }
     },
 
     markApprovalUnbound: (key, toolUseId) =>
-      mutateToolHolder(key, toolUseId, (holder) => ({
-        ...holder,
-        toolCalls: holder.toolCalls.map((t) =>
-          t.id === toolUseId && t.status === "pending_approval" && !t.approvalUnbound
-            ? { ...t, approvalUnbound: true as const }
-            : t,
-        ),
-      })),
+      updatePending(key, toolUseId, (tool) =>
+        tool.approvalUnbound ? tool : { ...tool, approvalUnbound: true },
+      ),
 
     resolveToolApproval: (key, toolUseId, approved, googleAnswer) =>
-      mutateToolHolder(key, toolUseId, (last) => ({
-        ...last,
-        toolCalls: last.toolCalls.map((t) =>
-          t.id === toolUseId
-            ? {
-                ...t,
-                status: approved ? ("approved" as const) : ("denied" as const),
-                ...(approved ? { startedAt: Date.now() } : {}),
-                ...(googleAnswer ? { googleAnswer } : {}),
-              }
-            : t,
-        ),
+      updatePending(key, toolUseId, (tool) => ({
+        ...tool,
+        status: approved ? "approved" : "denied",
+        ...(approved ? { startedAt: Date.now() } : {}),
+        ...(googleAnswer ? { googleAnswer } : {}),
       })),
 
     closeRestoredApprovals: (key, closures) => {
