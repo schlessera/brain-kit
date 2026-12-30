@@ -50,7 +50,7 @@ function Thumb(p: {
   place: { top: number; left: number };
   onSelect: (number: number) => void;
 }) {
-  const { photo, selected } = p;
+  const { photo, selected, buttonRef } = p;
   const [broken, setBroken] = useState(false);
   const lost = notShown(photo);
   if (lost && broken) setBroken(false);
@@ -59,7 +59,7 @@ function Thumb(p: {
   return (
     // raw-button: kit — A thumbnail is a picture with its number, and a radio of the strip.
     <button
-      ref={p.buttonRef}
+      ref={buttonRef}
       type="button"
       role="radio"
       aria-checked={selected}
