@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,6 +8,7 @@ import {
   deadlineFactor,
   watchdogMs,
 } from "../../../scripts/test-deadlines.js";
+import { OUTER_SANDBOX, procMounts } from "../../../tests/helpers/outer-sandbox.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const CUPS = "/var/snap/cups/common/run/cups.sock";
@@ -49,16 +50,8 @@ test("all worker profiles hide every /var socket while explicit runtime files st
     // each worker's own `--die-with-parent`, every worker under it.
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
+        ...OUTER_SANDBOX,
         "--die-with-parent",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
         "--tmpfs",
         "/run",
         "--tmpfs",
@@ -112,6 +105,14 @@ test("all worker profiles hide every /var socket while explicit runtime files st
     }
     const stdout = out.text(),
       stderr = err.text();
+    // Before the exit code: a worker refused its own /proc fails because of this (#6817).
+    expect(
+      stderr.split("\n").find((line) => line.startsWith("VAR_SOCKET_PROC_MOUNTS ")),
+      `VAR_OUTER_SANDBOX_COVERS_NO_PROC_PATH: ${stderr}`,
+    ).toBe(
+      "VAR_SOCKET_PROC_MOUNTS " +
+        JSON.stringify(procMounts(readFileSync("/proc/self/mountinfo", "utf8"))),
+    );
     expect(code, stderr || stdout).toBe(0);
     const result = JSON.parse(stdout.trim().split("\n").at(-1)!) as {
       control: boolean;

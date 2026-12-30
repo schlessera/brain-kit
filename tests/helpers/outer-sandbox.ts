@@ -17,3 +17,11 @@ export const OUTER_SANDBOX: readonly string[] = [
   "--dev",
   "/dev",
 ];
+
+/** Every mount at or below /proc in one process's `mountinfo`, bottom first. */
+export const procMounts = (mountinfo: string) =>
+  mountinfo
+    .trim()
+    .split("\n")
+    .map((line) => line.split(" ")[4]!)
+    .filter((point) => point === "/proc" || point.startsWith("/proc/"));

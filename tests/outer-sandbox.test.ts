@@ -3,17 +3,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
+import { OUTER_SANDBOX, procMounts } from "./helpers/outer-sandbox";
 import { offlineClaudeSandbox, offlineIsolation, privateTmp } from "./helpers/provider-history";
-
-/** Every mount at or below /proc, with its options, in one process's view. */
-const procMounts = (mountinfo: string) =>
-  mountinfo
-    .trim()
-    .split("\n")
-    .map((line) => line.split(" "))
-    .filter((field) => field[4] === "/proc" || field[4]!.startsWith("/proc/"))
-    .map((field) => field[4]);
 
 async function inside(sandbox: readonly string[], ...command: string[]) {
   const child = Bun.spawn([...sandbox, ...command], { stdout: "pipe", stderr: "pipe" });
