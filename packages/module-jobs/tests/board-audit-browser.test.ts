@@ -16,6 +16,7 @@ import { tempDirs } from "../../../tests/helpers/temp";
 import { ADAPTERS } from "../src/scrape";
 import {
   BROWSER_BOARDS,
+  UNKNOWN_PAY,
   type BoardAudit,
   answers,
   auditRun,
@@ -38,6 +39,9 @@ const executablePath =
 if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("The browser board audit requires real Chrome");
 if (!executablePath) console.warn("Skipping the browser board audit: no Chrome installed");
+
+/** The salary label of the captured Dice card. */
+const DICE_PAY = "USD 80,000.00 - 190,000.00 per year";
 
 const each = BROWSER_BOARDS.map((board) => [board.source, board] as const);
 
@@ -114,6 +118,51 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
       expect(rows.map((row) => [row.salary_min, row.salary_max])).toEqual([[min, max]]);
     },
   );
+
+  const unpaid = [null, null, UNKNOWN_PAY];
+  const written = { builtin: "187K-278K Annually", nodesk: "$40K – $55K", dice: DICE_PAY };
+  // Bounds in EUR cents, then the score, the text and the currency label.
+  const repriced = [
+    ["dice", "CAD $100,000.00 - $120,000.00 per year", [...unpaid, null, null]],
+    ["dice", "CA$100,000 - CA$120,000", [...unpaid, null, null]],
+    ["dice", "$100,000 - $120,000 CAD", [...unpaid, null, null]],
+    ["dice", "EUR 100,000 - 120,000", [...unpaid, null, null]],
+    ["builtin", "187K-278K CAD Annually", [...unpaid, null, null]],
+    ["nodesk", "$40K – $55K AUD", [...unpaid, null, null]],
+    ["dice", "$150,000 plus 10-15% bonus", [...unpaid, "$150,000 plus 10-15% bonus", "USD"]],
+    ["dice", "$50/hr, 6-12 months", [...unpaid, "$50/hr, 6-12 months", "USD"]],
+    [
+      "dice",
+      "US$100,000 - US$120,000",
+      [9_200_000, 11_040_000, 10, "US$100,000 - US$120,000", "USD"],
+    ],
+  ] as const;
+  test.each(repriced)("%s: pay shown as %s (#2494)", async (source, shown, stored) => {
+    const board = BROWSER_BOARDS.find((entry) => entry.source === source)!;
+    const captured = page(Object.values(board.listing)[0]);
+    const listing = captured.replaceAll(written[source], shown);
+    expect(listing).not.toBe(captured);
+    const { rows, result } = await run(board, { listing });
+
+    expect(storedIdentity(rows)).toEqual(expectedRows(board));
+    expect(result.errors).toEqual([]);
+    expect(
+      rows.map((r) => [r.salary_min, r.salary_max, r.paid, r.salary_raw, r.salary_currency]),
+    ).toEqual([[...stored]]);
+  });
+
+  test("dice: a label with no amount leaves the salary to the card's lines (#2494)", async () => {
+    const board = BROWSER_BOARDS.find((entry) => entry.source === "dice")!;
+    const listing = fixture("boards/dice/rendered-card.html").replace(
+      `${DICE_PAY}</p>`,
+      "Depends on Experience</p><p>$100,000 - $120,000</p>",
+    );
+    const { rows } = await run(board, { listing });
+
+    expect(rows.map((row) => [row.salary_raw, row.salary_min, row.salary_max])).toEqual([
+      ["$100,000 - $120,000", 9_200_000, 11_040_000],
+    ]);
+  });
 
   test.each(each)("%s: cards it cannot read are a named failure", async (_, board) => {
     const audited = await run(board, { listing: fixture(board.unreadable) });

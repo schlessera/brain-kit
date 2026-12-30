@@ -12,9 +12,15 @@ import type { RawJob } from "./types.js";
 export const HOURS_PER_YEAR = 2080;
 export const ANNUALIZED_MARKER = "[annualized from hourly]";
 
-const HOURLY_RE = /per\s*hour|per\s*hr\.?|an?\s+hour|hourly|\/\s*(?:hr|hour)\b/i;
-const OTHER_PERIOD_RE =
-  /\b(?:per|an?)\s+(?:day|week|month)\b|\b(?:daily|weekly|monthly)\b|\/\s*(?:day|wk|week|mo|month)\b/i;
+const HOUR = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:hour|hr)\b\.?|\bhourly\b`;
+const YEAR = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:year|yr|annum)\b\.?|\b(?:annually|annual|yearly)\b|p\.a\.`;
+const OTHER = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:day|week|wk|month|mo)\b\.?|\b(?:daily|weekly|monthly)\b`;
+const HOURLY_RE = new RegExp(HOUR, "i");
+const OTHER_PERIOD_RE = new RegExp(OTHER, "i");
+
+/** Amounts of another currency: `CA$`, `€`, or a code beside a bare dollar sign. */
+const OTHER_CURRENCY_RE =
+  /\b(?!USD?\$)[A-Z]{1,3}\$|[€£¥₹₩₽₺₪₫₱฿]|(?<![A-Z])(?:EUR|GBP|CHF|PLN|CZK|SEK|NOK|DKK|CAD|CDN|AUD|NZD|SGD|HKD|TWD|MXN|ARS|CLP|COP|INR|JPY|CNY|KRW|BRL|ZAR|ILS)(?![A-Z])/;
 
 /**
  * Fallback conversion rates to EUR, used only to make salaries in different
@@ -65,29 +71,55 @@ interface ParsedSalaryRange {
   annualizedFromHourly: boolean;
 }
 
-/** "$40K – $55K", "187K-278K", "$60.50 - $75", "$40/hr to $55/hr": two figures and a separator. */
-const RANGE_RE =
-  /(\d[\d,]*(?:\.\d+)?)\s*(k\b)?[^\d]{0,20}?(?:[-–—]|\bto\b)[^\d]{0,20}?(\d[\d,]*(?:\.\d+)?)\s*(k\b)?/i;
+const FIGURE = String.raw`(\d[\d,]*(?:\.\d+)?)(?![.,]?\d)\s*(k\b)?`;
+const DOLLARS = String.raw`((?:USD\s*\$?|US\$|\$)\s*)?`;
+const PERIOD = String.raw`((?:${HOUR}|${YEAR}|${OTHER})?)`;
+const LABEL = String.raw`((?:(?:estimated|annual|hourly|base|target|salary|pay|compensation|wage|rate|range)[\s:]+)*)`;
+/** What may follow a pay range. Any other word makes the figures something else. */
+const END = String.raw`(?=\s*(?:$|[.,;|()+&•·]|[-–—]\s|(?:plus|and|or|doe|depending|based|base|salary|pay|compensation|range)\b))`;
+
+/**
+ * "$40K – $55K", "187K-278K Annually", "$60.50 - $75", "$40/hr to $55/hr".
+ *
+ * The range has to open the text, and only pay wording may touch it. So a
+ * percentage, a length of contract or a bonus is not read as the pay, and
+ * neither is the "401k" after a single figure.
+ */
+const RANGE_RE = new RegExp(
+  String.raw`^\s*${LABEL}${DOLLARS}${FIGURE}\s*${PERIOD}\s*(?:[-–—]|to\b)\s*` +
+    String.raw`${DOLLARS}(?!401\s*\(?k)${FIGURE}\s*(?:USD\b\s*)?${PERIOD}${END}`,
+  "i",
+);
 
 /**
  * Extract a min/max annual salary range from a raw salary string.
  *
- * Returns no values unless two figures are written as a range: a single figure
- * is ambiguous (min, max or a midpoint), and two unrelated ones are not a
- * salary. A daily, weekly or monthly range returns none either, because the
- * bounds are read as annual and nothing says how many units are worked.
+ * Returns no values unless the text opens with two figures written as a pay
+ * range: a single figure is ambiguous (min, max or a midpoint), and two
+ * unrelated ones are not a salary. A daily, weekly or monthly range returns
+ * none either, because the bounds are read as annual and nothing says how many
+ * units are worked. The same goes for a period that is not the range's own.
  */
 export function parseSalaryRange(raw: string): ParsedSalaryRange {
+  const none = { annualizedFromHourly: false };
   const range = RANGE_RE.exec(raw);
-  if (!range || OTHER_PERIOD_RE.test(raw)) return { annualizedFromHourly: false };
+  if (!range) return none;
+  const [, label, dollars, low, lowK, lowPeriod, highDollars, high, highK, highPeriod] = range;
 
-  let min = parseFloat(range[1].replace(/,/g, ""));
-  let max = parseFloat(range[3].replace(/,/g, ""));
+  const period = highPeriod || lowPeriod || (HOURLY_RE.test(label) ? label : "");
+  // Two bare numbers with nothing that says money are not pay.
+  if (!dollars && !highDollars && !lowK && !highK && !period) return none;
+  if (OTHER_PERIOD_RE.test(period)) return none;
+  if (!period && (HOURLY_RE.test(raw) || OTHER_PERIOD_RE.test(raw))) return none;
+
+  let min = parseFloat(low.replace(/,/g, ""));
+  let max = parseFloat(high.replace(/,/g, ""));
   // "$40 - 55K" names the thousands once, for both figures.
-  if (range[2] || (range[4] && min < 1000)) min *= 1000;
-  if (range[4]) max *= 1000;
+  if (lowK || (highK && min < 1000)) min *= 1000;
+  if (highK) max *= 1000;
+  if (max < min) return none;
 
-  const hourly = HOURLY_RE.test(raw);
+  const hourly = HOURLY_RE.test(period);
   if (hourly) {
     min *= HOURS_PER_YEAR;
     max *= HOURS_PER_YEAR;
@@ -96,14 +128,21 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
   return { min, max, annualizedFromHourly: hourly };
 }
 
-/** The salary fields of a job whose board shows its pay as text. */
+/**
+ * The salary fields of a job whose board shows its pay as text, in dollars.
+ *
+ * Text that names another currency gives no fields: stored, it would be
+ * labelled USD, converted at the USD rate and scored.
+ */
 export function salaryFields(
-  raw: string,
-): Pick<RawJob, "salary_raw" | "salary_min" | "salary_max"> {
+  raw: string | undefined,
+): Pick<RawJob, "salary_raw" | "salary_min" | "salary_max" | "salary_currency"> {
+  if (!raw || OTHER_CURRENCY_RE.test(raw)) return {};
   const { min, max, annualizedFromHourly } = parseSalaryRange(raw);
   return {
     salary_raw: annualizedFromHourly ? `${raw} ${ANNUALIZED_MARKER}` : raw,
     salary_min: min,
     salary_max: max,
+    salary_currency: "USD",
   };
 }

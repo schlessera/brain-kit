@@ -13,6 +13,7 @@ import { ALL_SOURCES, RETIRED_SOURCES, SOURCES } from "../src/types";
 import {
   BROWSER_BOARDS,
   HTTP_BOARDS,
+  UNKNOWN_PAY,
   answers,
   auditRun,
   expectedRows,
@@ -243,6 +244,89 @@ describe("a listing with incomplete postings (#6863)", () => {
     expect(result.status).toBe("ok");
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toContain("1 card(s) carried no company");
+  });
+});
+
+describe("simplyhired: the salary of one card (#2494)", () => {
+  const board = HTTP_BOARDS.find((entry) => entry.source === "simplyhired")!;
+  const captured = fixture(Object.values(board.listing)[0]);
+  const PAY = "$115,000 - $180,000 a year";
+  const TITLE = "FDE Backend Platform Engineer - USA";
+  const ID = board.rows[0].source_id;
+  const JOB_LINK = `href="/job/${ID}"`;
+  const BOUNDS = [10_580_000, 16_560_000, 10];
+  const UNPAID = [null, null, UNKNOWN_PAY];
+
+  /** A card with no salary, longer than the window that hid this defect. */
+  const unpaid = (id: string, title = "Principal Raft Engineer", filler = 250) => {
+    const head = `<div data-testid="card"><a href="/job/${id}">${title}</a>`;
+    const company = '<span data-testid="companyName">Phaeacian Harbour</span>';
+    return `${head}${company}<p>${"Oars. ".repeat(filler)}</p></div>`;
+  };
+  const card = (id: string) => captured.replaceAll(ID, id);
+  // The container is a boundary of its own, so it goes where a link is tested.
+  const uncontained = (html: string) => html.replaceAll('"searchSerpJob"', '"removed"');
+
+  async function pay(listing: string) {
+    const { rows, result } = await auditRun(board, answers(board, { listing }), dbPath(), {
+      enrichment: { maxDetailPages: 0 },
+    });
+    expect(result.jobs_found).toBe(rows.length);
+    return rows.map((row) => [row.source_id, row.salary_min, row.salary_max, row.paid]);
+  }
+
+  const skipped = [
+    ["a click-tracking link", uncontained(captured).replace(JOB_LINK, `href="/job/${ID}?clk=1"`)],
+    ["a short title", uncontained(captured).replace(TITLE, "Oars")],
+    ["a link that is not a job link", captured.replace(JOB_LINK, 'href="/promoted/1"')],
+  ] as const;
+  test.each(skipped)("a card skipped for %s keeps its salary to itself", async (_, next) => {
+    expect(await pay(unpaid("aFirst") + next)).toEqual([["aFirst", ...UNPAID]]);
+  });
+
+  test("so does a card listed a second time", async () => {
+    const repeated = uncontained(captured);
+    expect(await pay(repeated + unpaid("aFirst") + repeated)).toEqual([
+      [ID, ...BOUNDS],
+      ["aFirst", ...UNPAID],
+    ]);
+  });
+
+  test("several skipped cards in a row are all left out", async () => {
+    const clicked = uncontained(captured).replace(JOB_LINK, `href="/job/${ID}?clk=1"`);
+    expect(
+      await pay(unpaid("aFirst") + unpaid("aShort", "Oars", 0) + clicked + card("aLast")),
+    ).toEqual([
+      ["aFirst", ...UNPAID],
+      ["aLast", ...BOUNDS],
+    ]);
+  });
+
+  test("a second link to the same job does not cut its card short", async () => {
+    const linked = captured.replace("</h2>", `</h2><a ${JOB_LINK}>Logo</a>`);
+    expect(linked).not.toBe(captured);
+    // Another title, or the second row is a duplicate of the first and unscored.
+    const next = card("aNext").replace(TITLE, "Lead Signal Fire Operator");
+    expect(await pay(linked + next)).toEqual([
+      [ID, ...BOUNDS],
+      ["aNext", ...BOUNDS],
+    ]);
+  });
+
+  const shown = [
+    ["CAD $115,000 - $180,000 a year", null, null],
+    ["$115,000 - $180,000 CAD a year", null, null],
+    ["$5,000 - $10,000 signing bonus", "$5,000 - $10,000 signing bonus", "USD"],
+  ] as const;
+  test.each(shown)("%s gives no bounds", async (text, raw, currency) => {
+    const { rows } = await auditRun(
+      board,
+      answers(board, { listing: captured.replace(PAY, text) }),
+      dbPath(),
+    );
+    expect(storedIdentity(rows)).toEqual(expectedRows(board));
+    expect(rows.map((r) => [r.salary_min, r.salary_max, r.paid])).toEqual([UNPAID]);
+    expect(rows.map((r) => [r.salary_raw, r.salary_currency])).toEqual([[raw, currency]]);
   });
 });
 

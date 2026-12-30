@@ -131,8 +131,7 @@ export abstract class BrowserAdapter extends BaseAdapter {
       location: record.location || "Remote",
       remote_type: record.remote_type || "fully_remote",
       job_type: record.empType?.toLowerCase().includes("contract") ? "contract" : "full_time",
-      ...(record.salary ? salaryFields(record.salary) : {}),
-      salary_currency: record.salary ? "USD" : undefined,
+      ...salaryFields(record.salary),
     };
   }
 }

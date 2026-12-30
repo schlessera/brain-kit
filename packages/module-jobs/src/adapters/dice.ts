@@ -39,7 +39,7 @@ export class DiceAdapter extends BrowserAdapter {
    * behind a `/company-profile/` link, and the salary in `#salary-label`
    * (#2494). The employment type is unlabelled sibling text, so it is recovered
    * by scanning the card's lines AFTER the title line, as is the salary of a
-   * card with no label. The company is not: the first
+   * card whose label has no amount. The company is not: the first
    * unrecognised line of a card that names none is its location (#6863).
    *
    * The card link is RELATIVE, unlike every other board's, and is resolved
@@ -76,9 +76,12 @@ export class DiceAdapter extends BrowserAdapter {
         }
       }
 
-      // Labelled USD when stored, so another currency's range is left out.
+      // Only dollar pay is taken. `salaryFields` leaves out the dollars of
+      // another country. A label with an amount in it is the card's pay either
+      // way, so the lines are not searched for another reading of it.
       const labelled = card?.querySelector("#salary-label")?.textContent?.trim() || "";
-      let salary = /^(?:USD|\$)\s*\d/.test(labelled) ? labelled : "";
+      const priced = /\d\d/.test(labelled);
+      let salary = priced && /\$|\bUSD/.test(labelled) ? labelled : "";
       let empType = "";
       let foundTitle = false;
       for (const line of lines) {
@@ -87,7 +90,7 @@ export class DiceAdapter extends BrowserAdapter {
           continue;
         }
         if (!foundTitle) continue;
-        if (!salary && line.match(/\$[\d,]+/)) {
+        if (!priced && !salary && line.match(/\$[\d,]+/)) {
           salary = line;
           continue;
         }

@@ -293,6 +293,10 @@ left out of `jobs_found`, and the board's `errors` name each missing field with
 its count. A search card with no company is stored as `Unknown` and counted the
 same way. Neither moves the board's status.
 
+A salary range on a card is stored as annual bounds only when the text is
+dollar pay. Another currency gives no salary at all, and figures that may not
+be the pay keep their text with no bounds.
+
 The same judgement is recorded in the jobs database: `ok` and `empty` are logged
 as `completed`, `unparseable` and `not_run` as `failed`, so a board that could
 not be read stops advancing its cursor. The exact `--json` shape is in

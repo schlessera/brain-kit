@@ -292,6 +292,9 @@ export const page = (paths: string): string => paths.split("+").map(fixture).joi
 
 const SCORED = 25;
 
+/** What a row whose pay is unknown gets, so it is not penalized. */
+export const UNKNOWN_PAY = 3;
+
 /** Criteria only a description can meet: no phrase is in any audited title. */
 function describedCriteria(board: BoardAudit) {
   return parseScoringConfig({
@@ -302,6 +305,9 @@ function describedCriteria(board: BoardAudit) {
         keywords: [...new Set(board.rows.map((row) => row.describedBy))],
       },
     ],
+    // EUR 100,000 a year. Unknown pay gives 3 and pay well below it gives 0.
+    compensationBenchmark: 10_000_000,
+    compensationWeight: 10,
   });
 }
 
@@ -332,6 +338,10 @@ export interface StoredRow {
   published_at: string | null;
   salary_min: number | null;
   salary_max: number | null;
+  salary_raw: string | null;
+  salary_currency: string | null;
+  /** What the compensation criterion gave the row. */
+  paid: number | null;
   description_text: string | null;
   described: number;
 }
@@ -372,7 +382,8 @@ export async function auditRun(
       const rows = db
         .query(
           `SELECT source_id, title, company, url, source_url, published_at, description_text,
-                  salary_min, salary_max,
+                  salary_min, salary_max, salary_raw, salary_currency,
+                  json_extract(score_breakdown, '$.compensation') AS paid,
                   json_extract(score_breakdown, '$.described') AS described
            FROM jobs ORDER BY id`,
         )
