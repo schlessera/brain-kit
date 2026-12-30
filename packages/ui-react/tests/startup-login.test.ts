@@ -318,6 +318,20 @@ describe("chat deletion on a verified login", () => {
     expect(draftTexts(), "ONLY_ITS_LOCAL_WORK_GOES").toEqual(["Stop at Pylos."]);
   });
 
+  test("a chat with no work here, deleted after the boot list and before the hello, leaves no row", async () => {
+    bothChats();
+    await firstCheck(async () => {
+      await refresh();
+      reads = [];
+      expect(listed(), "SHOWN_UNTIL_THE_HOST_IS_ASKED").toEqual(["s1", "s2"]);
+      draftFor("s1", "Stop at Pylos.");
+      deleteElsewhere();
+    });
+    expect(reads.length, "ONE_FRESH_READ_FOR_EVERY_CHAT").toBe(1);
+    expect(listed(), "THE_DELETED_CHAT_HAS_NO_ROW").toEqual(["s1"]);
+    expect(draftTexts(), "OTHER_WORK_IS_KEPT").toEqual(["Stop at Pylos."]);
+  });
+
   test("a boot list still on its way does not answer the first check either", async () => {
     let answer = () => {};
     const held = new Promise<void>((resolve) => (answer = resolve));

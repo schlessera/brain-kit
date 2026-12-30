@@ -161,6 +161,8 @@ afterAll(() =>
 type Outcome<T = unknown> = { ok: true; value: T } | { ok: false; error: string };
 type Fixture = {
   connected(): boolean;
+  greeted(): boolean;
+  chatsSettled(): boolean;
   accountKey(): string | null;
   vpn(): string;
   status(): { failed: boolean; pending: boolean } | null;
@@ -1539,51 +1541,83 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       }
     }, 60_000);
 
-  test("a chat with no work here, deleted while the opening list was on its way, leaves no row", async () => {
-    const id = "odysseus-thrinacia";
-    const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
-    const page = await context.newPage();
-    const connecting = Promise.withResolvers<void>();
-    const arriving = Promise.withResolvers<void>();
-    try {
-      added.push(id);
-      host!.app.wsHost.catalog.persistSessionStub(id, "Cattle of the Sun", null, "local-scripted");
-      await host!.app.wsHost.catalog.settled!();
-      await signIn(page);
-      const answered = Promise.withResolvers<string>();
-      let reads = 0;
-      await page.route("**/api/sessions?**", async (route) => {
-        if (reads++) return route.continue();
-        const response = await route.fetch();
-        answered.resolve(await response.text());
-        await arriving.promise;
-        await route.fulfill({ response });
-      });
-      let frames = 0;
-      page.on("websocket", (socket) =>
-        socket.on("framereceived", ({ payload }) => {
-          if (String(payload).includes('"type":"chat_retired"')) frames++;
-        }),
-      );
-      holdUpgrades = connecting.promise;
-      await page.goto(origin);
-      expect(await answered.promise, "THE_OPENING_LIST_NAMES_IT").toContain(id);
-      await removeElsewhere(context, id);
-      connecting.resolve();
-      await until(page, "f.connected()");
-      arriving.resolve();
-      await page.locator('[data-session="odysseus-pylos"]').waitFor();
-      await page.waitForLoadState("networkidle");
-      expect(await page.locator(`[data-session="${id}"]`).count(), "NO_ROW_IS_LEFT").toBe(0);
-      expect(reads, "ONE_MORE_LIST").toBe(2);
-      expect(frames, "NO_FRAME_TOLD_IT").toBe(0);
-    } finally {
-      connecting.resolve();
-      arriving.resolve();
-      holdUpgrades = undefined;
-      await context.close();
-    }
-  }, 60_000);
+  // The opening list is a stale one either way: it still names the deleted chat. The page shows
+  // that row until the host is asked again, so the count waits for that answer. A quiet network
+  // does not stand for it: there is a gap between the two lists.
+  for (const [order, id] of [
+    ["after", "odysseus-thrinacia"],
+    ["before", "odysseus-ismaros"],
+  ] as const)
+    test(`a chat with no work here, deleted while the opening list was on its way, leaves no row when that list arrives ${order} the host's greeting`, async () => {
+      const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      const connecting = Promise.withResolvers<void>();
+      const arriving = Promise.withResolvers<void>();
+      const greeting = Promise.withResolvers<void>();
+      const asking = Promise.withResolvers<void>();
+      const row = page.locator(`[data-session="${id}"]`);
+      const other = page.locator('[data-session="odysseus-pylos"]');
+      try {
+        added.push(id);
+        host!.app.wsHost.catalog.persistSessionStub(
+          id,
+          "Cattle of the Sun",
+          null,
+          "local-scripted",
+        );
+        await host!.app.wsHost.catalog.settled!();
+        await signIn(page);
+        const answered = Promise.withResolvers<string>();
+        let reads = 0;
+        await page.route("**/api/sessions?**", async (route) => {
+          if (reads++) {
+            await asking.promise;
+            return route.continue();
+          }
+          const response = await route.fetch();
+          answered.resolve(await response.text());
+          await arriving.promise;
+          await route.fulfill({ response });
+        });
+        const frames: string[] = [];
+        await page.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
+          const upstream = route.connectToServer();
+          route.onMessage((message) => upstream.send(message));
+          let sent = order === "before" ? greeting.promise : Promise.resolve();
+          upstream.onMessage((message) => {
+            frames.push((JSON.parse(String(message)) as { type: string }).type);
+            sent = sent.then(() => route.send(message));
+          });
+        });
+        holdUpgrades = connecting.promise;
+        await page.goto(origin);
+        expect(await answered.promise, "THE_OPENING_LIST_NAMES_IT").toContain(id);
+        await field(page).fill(KEPT);
+        await removeElsewhere(context, id);
+        connecting.resolve();
+        if (order === "after") await until(page, "f.greeted()");
+        arriving.resolve();
+        await row.waitFor();
+        await other.waitFor();
+        expect(await fixture(page, (f) => f.chatsSettled()), "NOT_YET_ASKED_AGAIN").toBe(false);
+        greeting.resolve();
+        asking.resolve();
+        await until(page, "f.chatsSettled()");
+        expect(await row.count(), "NO_ROW_IS_LEFT").toBe(0);
+        expect(await other.count(), "OTHER_CHATS_STAY").toBe(1);
+        expect(await field(page).inputValue(), "OTHER_WORK_IS_KEPT").toBe(KEPT);
+        expect(reads, "ONE_MORE_LIST").toBe(2);
+        expect(frames, "THE_HOST_GREETED_IT").toContain("server_hello");
+        expect(frames, "NO_FRAME_TOLD_IT").not.toContain("chat_retired");
+      } finally {
+        connecting.resolve();
+        arriving.resolve();
+        greeting.resolve();
+        asking.resolve();
+        holdUpgrades = undefined;
+        await context.close();
+      }
+    }, 60_000);
 
   test("a chat deleted elsewhere after the socket opened and before the page spoke on it closes by its frame", async () => {
     const t = await reopening("odysseus-aeolia");

@@ -923,7 +923,7 @@ describe.skipIf(!executablePath)(
         expect((await state(page)).disclosureOpen, "NO_SECOND_CONSENT_IS_ASKED").toBe(false);
         arriving.resolve();
         await page.locator('[data-session="odysseus-pylos"]').waitFor();
-        await page.waitForLoadState("networkidle");
+        await page.waitForFunction("window.__start.chatsSettled()");
         expect(await page.locator('[data-session="odysseus-thrinacia"]').count()).toBe(0);
         expect(await starts(page), "ONE_RESTART_ONE_START").toHaveLength(2);
         await leave(page);
@@ -940,7 +940,15 @@ describe.skipIf(!executablePath)(
         await restart(["gemini-live"]);
         await brainWith([], "standard", null);
         let frames: ReturnType<typeof receiving> = [];
-        const page = await open(1280, 860, (page) => void (frames = receiving(page)));
+        let unavailable = 0;
+        const page = await open(1280, 860, (page) => {
+          frames = receiving(page);
+          page.on("websocket", (socket) =>
+            socket.on("framereceived", ({ payload }) => {
+              if (String(payload).includes('"code":"DIALOGUE_UNAVAILABLE"')) unavailable++;
+            }),
+          );
+        });
         const historyOwnerId = await live(page);
         const before = counts();
         if (when === "while voice was live") {
@@ -953,7 +961,12 @@ describe.skipIf(!executablePath)(
           await restartUnderPage(["gemini-live"]);
         } else await restartUnderPage(["gemini-live"], () => deleteVoiceChat(historyOwnerId));
         await page.waitForFunction("window.__start.connected()");
-        await page.waitForLoadState("networkidle");
+        // The page has learned about the chat: from its frame, or from its own question.
+        if (when === "while voice was live")
+          await page.waitForFunction(
+            `window.__start.voiceChatRetired(${JSON.stringify(historyOwnerId)})`,
+          );
+        else await until(() => unavailable === 1, "the host's answer about the voice chat");
         expect(await starts(page), "NO_SECOND_START").toHaveLength(1);
         expect(counts(), "NO_PROVIDER_OPENS").toEqual(before);
         expect((await state(page)).micOn, "THE_MICROPHONE_IS_OFF").toBe(false);
