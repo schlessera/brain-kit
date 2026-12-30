@@ -294,25 +294,6 @@ export interface WorkerLimitReport {
   peak?: { memoryBytes?: number; tasks?: number };
 }
 
-/** Several workers' reports as one: each limit once, its events summed. */
-export function mergeLimitReports(reports: readonly WorkerLimitReport[]): WorkerLimitReport {
-  const byLimit = new Map<string, WorkerLimitHit>();
-  for (const hit of reports.flatMap((report) => report.hits)) {
-    const key = `${hit.source}:${hit.limit}`;
-    const seen = byLimit.get(key);
-    byLimit.set(
-      key,
-      seen
-        ? {
-            ...seen,
-            events: seen.events === null || hit.events === null ? null : seen.events + hit.events,
-          }
-        : { ...hit },
-    );
-  }
-  return { hits: [...byLimit.values()], fatal: reports.some((report) => report.fatal) };
-}
-
 /**
  * Turns successive reports into what is new since the last call, so a
  * backend can report each hit once, next to the step that caused it.
@@ -330,7 +311,11 @@ export function createLimitTracker() {
     });
 }
 
-/** The failure message a turn ends with when a limit ended its worker. */
+/**
+ * The failure message a turn ends with when a limit ended its worker.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function limitFailureMessage(hits: readonly WorkerLimitHit[]): string {
   return (
     `The agent worker was stopped by this server's ${describeLimitHits(hits)}. ` +
@@ -371,7 +356,7 @@ export function formatLimit(limit: WorkerLimitName, value: number): string {
   return String(value);
 }
 
-type RlimitName = keyof typeof RLIMIT_ROWS;
+export type RlimitName = keyof typeof RLIMIT_ROWS;
 
 /** Everything a launch and the status need, resolved once from the same inputs. */
 export interface WorkerLimitsPlan {

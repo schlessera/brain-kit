@@ -1,6 +1,5 @@
 import { basename, dirname, extname, join, relative } from "node:path";
 import { realpathSync } from "node:fs";
-import { MAX_ROUTE_BYTES } from "@schlessera/brain-geo/internal";
 import {
   nearestTrackPoint,
   parseTrackGpx,
@@ -12,6 +11,7 @@ import {
   type TrackCoverage,
   type TrackSummary,
   type RoutingMode,
+  MAX_ROUTE_BYTES,
 } from "@schlessera/brain-geo";
 import {
   GeoClient,

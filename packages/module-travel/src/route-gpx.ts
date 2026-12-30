@@ -1,5 +1,5 @@
 // Compatibility entry point: travel retains strict parsing and its existing metric shape.
-export { MAX_ROUTE_BYTES } from "@schlessera/brain-geo/internal";
+export { MAX_ROUTE_BYTES } from "@schlessera/brain-geo";
 export {
   distanceM,
   parseGpx,

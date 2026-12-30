@@ -10,17 +10,17 @@ import {
 import { join } from "node:path";
 import type { AgentSession, SessionManager, FileEntry } from "@earendil-works/pi-coding-agent";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
-import { TURN_TEMP_ROOT } from "@schlessera/brain-ui-sdk/internal";
 import {
+  TURN_TEMP_ROOT,
   createTurnTempPressure,
   WORKER_DATA_ROOT,
   WORKER_INFERENCE_SOCKET,
   WORKER_SCRATCH,
-} from "@schlessera/brain-host-runtime/internal/worker-runtime";
+} from "@schlessera/brain-host-runtime/worker";
 import type { PiWorkerInference } from "./autonomous-envelope.js";
 import { workerAgentDir } from "./config/env.js";
 import type { PiRelayedInference } from "./host-inference.js";
-import { createBrainAccess } from "./brain-access.js";
+import { createBrainAccess, type BrainAccess } from "./brain-access.js";
 import { createSessionResources } from "./session-resources.js";
 import { createSessionRuntime } from "./native-session-runtime.js";
 import { loadPiCore } from "./pi-core.js";
@@ -47,6 +47,8 @@ interface Init {
     "exec" | "brainPath" | "profiles" | "model" | "loadExtensions" | "systemPromptAppend"
   >;
   env: SessionEnv;
+  /** Names, never values, the operator admitted; this process's environment holds what is set of them. */
+  admittedEnv?: string[];
   sessionId: string;
   resume: boolean;
   entries?: FileEntry[];
@@ -76,6 +78,7 @@ sendPipe(process.stdout, {
 // Start loading Pi's headless core modules in parallel while reading `init` from stdin (#6300).
 void loadPiCore().catch(() => {});
 let session: PiSessionLike | undefined;
+let brain: BrainAccess | undefined;
 let initialized = false;
 let manager: SessionManager | undefined;
 const controller = new AbortController();
@@ -251,11 +254,15 @@ async function initialize(init: Init): Promise<void> {
     );
   }
   const bindings = createWorkerToolBindings(rpc, init);
+  brain = createBrainAccess(init.dataTree ? WORKER_DATA_ROOT : init.backend.brainPath, {
+    exec: init.backend.exec,
+    ...(init.admittedEnv ? { admittedEnv: init.admittedEnv } : {}),
+  });
   const resources = createSessionResources({
     backend: init.backend,
     // A strict turn's brain tools read its data tree (#2848); configuration
     // still loads from the frozen view at the brain path.
-    brain: createBrainAccess(init.dataTree ? WORKER_DATA_ROOT : init.backend.brainPath),
+    brain,
     ...bindings.resources,
     loadExtensions: discoversPiExtensions(init.backend),
     // pi settings changes stay in scratch; source settings/extensions remain read-only.
@@ -465,6 +472,7 @@ try {
   });
 } finally {
   await session?.abort();
+  await brain?.close();
   (session as AgentSession | undefined)?.dispose();
   process.exit(0);
 }

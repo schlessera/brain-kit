@@ -107,6 +107,8 @@ export interface AgentBackend {
   /** Stable identity, e.g. "pi" | "claude". Persisted per session (backend_id). */
   id: string;
   capabilities: BackendCapabilities;
+  /** What every bridge tool's name starts with here; "" for bare names, null for no bridge tools. */
+  bridgeToolPrefix: string | null;
   /** Optional resolved admission allowance, for presentation only. */
   stateRoomAllowanceBytes?: number;
   /** Model/endpoint profiles this backend can run. Never exposes keys. */
@@ -122,6 +124,21 @@ export interface AgentBackend {
   getHistory(sessionId: string): Promise<SessionHistoryMessage[]>;
 }
 ```
+
+`bridgeToolPrefix` is the one place a backend says how its runtime spells the
+host's bridge tools (#1371). It is put in front of each canonical name:
+Claude declares `mcp__brain-ui__`, pi declares `""`. Declare the prefix your
+runtime really adds, `""` when it adds none, or `null` when the backend exposes
+no bridge tools. Build tool definitions with `visibleToolName(name, prefix)` and
+the auto-allowed list with `BRIDGE_TOOL_POSTURE.allowedTools(prefix)` from the
+same constant. The registry refuses a backend whose declaration is missing or
+unusable and names the reason; nothing is guessed from the backend's id. The
+host reads its own classifications (what is mail, what taints, what an inbox
+approval covers) and the browser reads its cards from the same declaration, so
+a prefix that differs from what your runtime streams loses both.
+
+Moving from the adapter-id calls: see
+[the migration table](../integration-contract/package-api.md#bridge-tool-naming).
 
 `BackendCapabilities` has a required, honest boolean set — `resume`,
 `permissions`, `thinking`, `attachments`, `askUser`, `costReporting`,
@@ -495,7 +512,7 @@ promises.
   maintenance worker (#5256). Pair them with the
   public contracts (`BRIDGE_TOOL_CONTRACTS`, the input schemas and briefs)
   for the tool definitions, and auto-allow them from
-  `BRIDGE_TOOL_POSTURE.allowedTools(adapter)`, never from a local list. A
+  `BRIDGE_TOOL_POSTURE.allowedTools(prefix)`, never from a local list. A
   `handleTurnTemp` (#1703) uses `TurnTempAccess` bound to the live worker's
   held private tmpfs descriptor and emits `TurnTempPurgeRecord` receipts;
   expose it only on interactive/voice turns. It needs no approval and cannot
@@ -508,9 +525,36 @@ promises.
   host bridge. Its host must derive trust, scope and current authority, and
   require an exact approved session/Action binding for resolution; an
   auto-allowed tool name supplies none of that authority.
+- **Bridge tools in this turn** (#2490). Before a remembered grant or an
+  approval card, ask `bridgeToolAvailabilityRefusal(turn, name)`, with the name
+  stripped of your prefix. A returned text is the tool's error: a voice turn, or
+  one with nothing to answer a card, runs no tool from `VISUAL_BRIDGE_TOOLS` or
+  `INTERACTIVE_BRIDGE_TOOLS`, and no tool runs without its bridge method
+  (`BRIDGE_TOOL_HANDLERS`) or outside the session's capabilities
+  (`bridgeToolOutsideCapabilities`). Pass tools only your backend routes through
+  the bridge as `handlers`.
+- **What the host checks for you** (#2538). Whatever your backend's id, the host
+  checks current authority again on each bridge call that asks the owner, reads
+  records or changes something, refuses visual cards and every approval on a
+  voice turn, and applies the Google note rule to application writes. A refusal
+  is a rejected promise or a `deny`; report it as the tool's error. These checks
+  do not replace your own refusal of a posture you cannot enforce.
+- **Application policy** (#2491). Build `brainApplicationPolicy` with
+  `brainApplicationPolicyFor({ allowed, namesFor, req, lock })`. `allowed` is
+  the allowlist you chose for the request; `namesFor(operation)` gives the names
+  that grant an operation, taken from `BRAIN_APPLICATION_TOOLS` with your prefix
+  and any older alias. Do not list the operations yourself.
+- **Location and state room** (#2492). Resolve the location tool's geocoding
+  service with `resolveReverseGeocodeConfig(env)`, and document its variables
+  from `REVERSE_GEOCODE_ENV_VARS`. If you report `stateRoom` on a `result`,
+  attach it only when `stateRoomEligible(failure)`, from
+  `@schlessera/brain-ui-sdk/protocol`, says so.
 - **Subprocesses.** Read the wrapper with `validateExecWrapper` from
   `EXEC_WRAPPER_ENV` (the killer from `EXEC_KILLER_ENV`), launch through
-  `wrapCommand`, and cancel with `killWrapped`. Build every child environment
+  `wrapCommand` with `execWrapperSpawnOptions(wrapper)` in the spawn options,
+  and cancel with `killWrapped`, which signals the child's process group. Give a
+  runtime's version or startup probe `VERSION_PROBE_TIMEOUT_MS` to answer, as
+  the host does (#2772). Build every child environment
   with `filterSubprocessEnv(env, audience, extraNames)`, taking operator
   additions from `parseSubprocessEnvExtra`; nothing passes unless an audience
   or an explicit name admits it.
@@ -541,10 +585,46 @@ promises.
   helpers with `workerExecHelpers`, plans kept and withheld provider keys with
   `workerProviderCredentials`, explains a refused workspace write with
   `workspaceWriteRefusal` and sets `RTK_WORKER_ENV` in the worker.
+- **The worker's life, on the same package** (#2489). Resolve the turn's mounts
+  with `prepareWorkerSandbox`, check the host with `requireWorkerHost`, stage
+  output with `prepareNativeWorkerOutput` and start the agent with
+  `launchAgentWorker` (each but the third also as `…Async`; the launch limits
+  come from `launchLimits`). `startInferenceRelay` holds the provider credential
+  outside the worker, which gets `INFERENCE_PLACEHOLDER` instead;
+  `inferenceRefusalText` words a refusal. Tell the agent what applies with
+  `workerSandboxNote`, `workerNoteLimits`, `outputStagingLimit`, `turnTempLimit`
+  and `workerOutwardNote`. Gate an outward action with `prepareOutwardPlan`,
+  `commitOutwardPlan` and `observeOutwardPlan`. Bound and promote turn temp with
+  `resolveTurnTempLimits` and `createTurnTempPromoter`. When a worker's exit
+  cannot be confirmed, `workerCleanupUnconfirmed` recognises it. Hand an error
+  that has a `close` to `processCleanupReconciler().retain`, which keeps
+  retrying. Without one nothing can retry: keep the charge and log it, under
+  your backend's id, with `reportStrandedWorkerCleanup`.
+  `createSessionRetirement` and `removeOwnedArtifact` remove a session's native
+  history.
+- **When a launch or a limit fails, on `@schlessera/brain-host-runtime`**
+  (#6814). A host refusal is a `WorkerHostError` or a private-state refusal
+  (`privateStateRefusalOf`); a configured limit is a `WorkerResourceLimitError`,
+  worded by `limitFailureMessage`. When a turn request carries a host
+  qualification, take it with `consumeWorkerHostQualification`, and call
+  `invalidateWorkerHostOnLaunchFailure` if the launch then fails: it discards the
+  qualification and probes the host again at once.
+- **Host-held credentials and outward calls, on `/server`** (#6814).
+  `acquireHostCredentialExclusion` waits for maintenance before you use a
+  provider credential the host also refreshes; release it when the turn ends.
+  `WORKER_PROVIDER_CREDENTIAL_ENV` names the keys to withhold from a worker, and
+  `classifyOutwardCall` with `outwardAdmissionRefusal` applies the host's
+  outward-action rule before dispatch.
+- **Inside the worker, on `@schlessera/brain-host-runtime/worker`** (#2489).
+  The worker's fixed paths (`WORKER_SCRATCH`, `WORKER_DATA_ROOT`,
+  `TURN_TEMP_ROOT`, `WORKER_INFERENCE_SOCKET`), `WORKER_EGRESS_TRANSPORT_ENV`,
+  `createTurnTempPressure` and `NativeFileVersions`, without the host's modules,
+  which would slow every worker's start.
 
 `packages/ui-sdk/tests/backend-conformance.test.ts` builds a backend from
 these public names alone and runs every bridge tool through it; use it as a
-worked example.
+worked example. `packages/host-runtime/tests/fixtures/outside-backend.ts` runs a
+turn in the host's worker the same way.
 
 ## The bridge
 

@@ -18,7 +18,7 @@ import type {
 } from "@schlessera/brain-ui-sdk";
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk";
 import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/server";
-import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
+import type { SessionRetirement } from "@schlessera/brain-host-runtime";
 import {
   listArchivedSessions,
   restoreArchivedSession,

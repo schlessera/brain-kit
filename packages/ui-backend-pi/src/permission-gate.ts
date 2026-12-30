@@ -23,12 +23,8 @@
  */
 
 import {
-  APIFY_TOOL_NAMES,
-  DEPLOYMENT_CAPABILITIES,
-  GITHUB_TOOL_NAMES,
-  GITHUB_TOOL_NAME_LIST,
-  GOOGLE_TOOL_NAMES,
   WEB_TOOL_NAME_LIST,
+  bridgeToolAvailabilityRefusal,
   checkEditedApproval,
   createToolPermissionRequest,
   decideToolPermission,
@@ -38,18 +34,16 @@ import {
   compileWorkerCommandPolicy,
   denyWorkerCommand,
   requestPolicyPermission,
+  commitOutwardPlan,
+  observeOutwardPlan,
+  OUTWARD_VOICE_REFUSAL,
 } from "@schlessera/brain-host-runtime";
 import {
   readAdmissionSafety,
   safetyAdmissionRefusal,
   toolAdmissionSafety,
 } from "@schlessera/brain-ui-sdk/server";
-import {
-  commitOutwardPlan,
-  observeOutwardPlan,
-  OUTWARD_VOICE_REFUSAL,
-} from "@schlessera/brain-host-runtime/internal";
-import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge, PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import type { TurnContext } from "./turn-context.js";
 import { PI_BRAIN_UPDATE_TOOL_NAME } from "./tools.js";
 import { preparePiOutwardPlan, rememberPiAdmission } from "./tool-admission.js";
@@ -63,59 +57,10 @@ interface PermissionGateOptions {
   confirmPatterns: readonly RegExp[];
 }
 
-/** Tools that require an interactive typed grant surface (visual + interactive mutations). */
-const INTERACTIVE_GRANT_SURFACE_TOOLS: ReadonlySet<string> = new Set([
-  "ask_user_list",
-  "ask_user_rank",
-  "ask_user_form",
-  "request_image_mask",
-  "request_image_markup",
-  // Apify (#3162) and GitHub writes (#3798) stay inside interactive typed turns: voice and no-grant turns keep their memberships.
-  "propose_policy_change",
-  "inbox_add",
-  "resolve_action",
-  "complete_share",
-  ...Object.values(APIFY_TOOL_NAMES),
-  GITHUB_TOOL_NAMES.create,
-  GITHUB_TOOL_NAMES.comment,
-  // The secret capture card (#5703) needs someone to read it and type.
-  "request_secret",
-]);
-
-/** Bridge method required by each registered bridge tool. */
-const PI_TOOL_BRIDGE_HANDLERS: Readonly<Record<string, string>> = {
-  ask_user: "askUser",
-  ask_user_list: "askUserList",
-  ask_user_rank: "askUserRank",
-  ask_user_form: "askUserForm",
-  request_image_mask: "requestMask",
-  request_image_markup: "requestImageMarkup",
-  get_current_location: "getLocation",
-  query_activity: "queryActivity",
-  propose_policy_change: "proposePolicyChange",
-  inbox_list: "inboxList",
-  inbox_get: "inboxGet",
-  inbox_add: "inboxAdd",
-  resolve_action: "resolveAction",
-  complete_share: "completeShare",
-  brain_read_base: "readBrainBase",
-  reference_source: "referenceAccess",
-  reference_worktree: "referenceAccess",
-  reference_read: "referenceAccess",
-  brain_compute_health: "compute",
-  brain_compute_plan: "compute",
-  brain_compute_run: "compute",
-  brain_compute_status: "compute",
-  brain_compute_cancel: "compute",
-  brain_compute_collect: "compute",
-  ...Object.fromEntries(Object.values(APIFY_TOOL_NAMES).map((name) => [name, "apify"])),
-  read_attachment: "readAttachment",
-  ...Object.fromEntries(WEB_TOOL_NAME_LIST.map((name) => [name, "webAccess"])),
-  ...Object.fromEntries(GITHUB_TOOL_NAME_LIST.map((name) => [name, "github"])),
-  // Gmail (#4207): the host decides posture per call (ruling 6), so no membership here beyond its handler.
-  ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
-  request_secret: "requestSecret",
-};
+/** The host web tools (#3688) are pi's own; Claude has its provider's. */
+const WEB_HANDLERS: Readonly<Record<string, keyof BackendBridge>> = Object.fromEntries(
+  WEB_TOOL_NAME_LIST.map((name) => [name, "webAccess"]),
+);
 
 const EMPTY_COMPILED_COMMAND_POLICY = compileWorkerCommandPolicy(undefined);
 const compiledCommandPolicies = new WeakMap<
@@ -135,25 +80,7 @@ function compiledCommandPolicy(turn: TurnContext) {
 
 /** Registered bridge tools refuse before remembered grants or permission cards. */
 export function piToolAvailabilityRefusal(turn: TurnContext, name: string): string | undefined {
-  if (turn.autonomous) return undefined;
-  const handler = Object.hasOwn(PI_TOOL_BRIDGE_HANDLERS, name)
-    ? PI_TOOL_BRIDGE_HANDLERS[name]
-    : undefined;
-  // A capability the session did not retain is no member of its roster (#6511).
-  // Each capability's bridge handler has the capability's own name.
-  const capability = DEPLOYMENT_CAPABILITIES.find((candidate) => candidate === handler);
-  if (capability && turn.capabilities && !turn.capabilities.includes(capability))
-    return `Tool "${name}" is not in this session's roster: this deployment had not configured it when the session started.`;
-  if (
-    INTERACTIVE_GRANT_SURFACE_TOOLS.has(name) &&
-    (turn.noGrantSurface || turn.posture === "voice")
-  )
-    return `Tool "${name}" requires an interactive typed grant surface.`;
-  if (
-    handler &&
-    typeof (turn.bridge as unknown as Record<string, unknown> | null)?.[handler] !== "function"
-  )
-    return `Tool "${name}" has no available host handler in this turn.`;
+  return bridgeToolAvailabilityRefusal(turn, name, { handlers: WEB_HANDLERS });
 }
 
 export async function decidePiToolPermission(
@@ -342,7 +269,7 @@ async function decidePiToolPermissionUnchecked(
     observe(effective, "refused");
     return { behavior: "deny", message: note };
   }
-  // pi's readers query the index directly, in the worker or in process: an
+  // pi's readers query the index from the worker or a child it owns: an
   // admitted one runs only once the host indexed every application committed
   // before it. A failed update refuses it rather than serve stale results.
   if (turn.bridge?.awaitIndex) {

@@ -24,11 +24,8 @@ import {
   type BrainApplicationResult,
   type KeyedLock,
 } from "@schlessera/brain-ui-sdk/server";
-import {
-  assertScratchMaskAsync,
-  claudeMaskFilename,
-  piMaskFilename,
-} from "@schlessera/brain-host-runtime/internal";
+import { assertScratchMaskAsync } from "@schlessera/brain-host-runtime/internal";
+import type { MaskFilename } from "../agent/mask-names.js";
 import { createProtectedTargetCheck, protectedPlaces } from "./protected-target.js";
 import { admitHeld, AuthorityHeld, retryHeld, type AuthorityHold } from "./authority-hold.js";
 import type { AppliedEffect, TurnDataTree } from "./turn-data-tree.js";
@@ -152,14 +149,11 @@ function verify(file: File, expected: string | null): void {
       "The image or mask changed while its editor was open; no overwrite was applied.",
     );
 }
-type MaskBackend = "claude" | "pi";
-const maskFilename = (backend: MaskBackend, path: string) =>
-  (backend === "pi" ? piMaskFilename : claudeMaskFilename)(path, path);
 
 export function readMaskBase(
   root: string,
   imagePath: string,
-  backend: MaskBackend = "claude",
+  maskFilename: MaskFilename,
 ): MaskBase {
   root = realpathSync(root);
   if (!/\.(png|jpe?g|webp|gif|avif|heic|bmp|tiff?|svg)$/i.test(imagePath))
@@ -167,7 +161,7 @@ export function readMaskBase(
   const image = open(root, imagePath);
   try {
     if (!image.hash) refuse("missing_image", "The submitted image does not exist.");
-    const mask = open(root, maskFilename(backend, imagePath));
+    const mask = open(root, maskFilename(imagePath, imagePath));
     try {
       verify(image, image.hash);
       verify(mask, mask.hash);
@@ -183,8 +177,8 @@ export function readMaskBase(
 export function createMaskApplication(options: {
   maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
   root: string;
-  /** Trusted host backend identity; never selected by a worker message. */
-  backend?: MaskBackend;
+  /** The turn's backend's own naming rule (#2772); never selected by a worker message. */
+  maskFilename: MaskFilename;
   principalId: string;
   turnId: string;
   signal: AbortSignal;
@@ -280,7 +274,7 @@ export function createMaskApplication(options: {
         !Buffer.from(input.png.subarray(0, 8)).equals(PNG_SIGNATURE)
       )
         refuse("invalid_png", "The submitted mask must have the PNG signature.");
-      if (input.maskPath !== maskFilename(options.backend ?? "claude", input.imagePath))
+      if (input.maskPath !== options.maskFilename(input.imagePath, input.imagePath))
         refuse("invalid_target", "Only the mask filename for the submitted image may be applied.");
       validatePath(input.maskPath);
       // Own the bytes before lock admission; caller mutation cannot change the
@@ -308,7 +302,7 @@ export function createMaskApplication(options: {
           async () => {
             authority(request.principalId, request.turnId);
             validateTarget(input.maskPath);
-            const current = readMaskBase(root, input.imagePath, options.backend);
+            const current = readMaskBase(root, input.imagePath, options.maskFilename);
             if (current.imageHash !== base.imageHash || current.maskHash !== base.maskHash)
               refuse("stale_base", "The image or mask changed while its editor was open.");
             const image = open(root, input.imagePath);

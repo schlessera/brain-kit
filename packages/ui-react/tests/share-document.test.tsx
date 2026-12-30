@@ -17,7 +17,7 @@ import { useChatStore } from "../src/stores/chat-store.js";
 import type { ChatMessage } from "../src/stores/chat-state.js";
 import { BLOCKS, SUGGESTIONS, type AnswerBlockKind } from "./block-fixtures.js";
 
-const SHOW_BLOCK = visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude");
+const SHOW_BLOCK = visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__");
 const identity = {
   renderBlock: (block: Block) =>
     renderBlockHtml(block, block.kind === "track" ? trackDisplayFixture() : undefined),

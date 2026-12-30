@@ -20,7 +20,7 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { makeTempBrain, cleanup, runCli } from "../../core/tests/cli-harness";
 import { createRecordingObservability } from "../src/observability/index";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { FailureReplay } from "../src/ws/turn-failures";
+import { FailureReplay, prefixDigest } from "../src/ws/turn-failures";
 import { createUiDb } from "../src/db/client";
 let root: string;
 const handles: Array<ReturnType<typeof createRawScratchPins>> = [];
@@ -150,6 +150,141 @@ test("the completed-turn history boundary records new assistant links", async ()
     db.close();
   }
 });
+/** An answer whose only link to `file` is the inline block a third backend's tool showed. */
+const shown = (content: string, file: string): SessionHistoryMessage => ({
+  role: "assistant",
+  content,
+  toolCalls: [
+    {
+      id: `show-${file}`,
+      name: "odyssey_show_block",
+      input: { block: { kind: "files", items: [{ path: `.brain/scratch/${file}` }] } },
+    },
+  ],
+});
+const pinned = (file: string) =>
+  JSON.parse(readFileSync(file, "utf8")).sessions as Record<string, string[]>;
+
+test("a turn's end pins through the backend's declared prefix and digests its raw history", async () => {
+  const db = createUiDb(":memory:");
+  const logs = createRecordingObservability();
+  const history = [
+    { role: "user" as const, content: "Chart the voyage.", toolCalls: [] },
+    shown("The first leg.", "aeolia.pdf"),
+  ];
+  const backend = makeFakeBackend({
+    id: "odyssey",
+    bridgeToolPrefix: "odyssey_",
+    histories: { odysseus: history },
+  });
+  const pins = createScratchPins(root, createStaticBackendRegistry([backend]));
+  const catalog = createSessionCatalog(() => db, logs.logger("db"), pins);
+  const boundaries: unknown[] = [];
+  const replay = new FailureReplay(
+    {
+      ...catalog,
+      recordTurnBoundary: (...args) => {
+        boundaries.push(args);
+        return catalog.recordTurnBoundary!(...args);
+      },
+    },
+    logs.logger("turn"),
+  );
+  try {
+    const turn = await replay.begin(
+      backend,
+      "odysseus",
+      "voyage-turn",
+      new AbortController().signal,
+    );
+    history.push(
+      { role: "user", content: "And the next?", toolCalls: [] },
+      shown("The second leg.", "aeaea.pdf"),
+    );
+    const raw = structuredClone(history);
+    await turn.finish("odysseus");
+    expect(pinned(pins.file), "PREFIXED_BLOCK_PINNED").toEqual({
+      '["odyssey","odysseus"]': [".brain/scratch/aeaea.pdf", ".brain/scratch/aeolia.pdf"],
+    });
+    expect(history, "RAW_HISTORY_UNCHANGED").toEqual(raw);
+    expect(boundaries, "BOUNDARY_FROM_RAW_HISTORY").toEqual([
+      [
+        "odysseus",
+        "odyssey",
+        { turnId: "voyage-turn", assistantOrdinal: 1, prefixDigest: prefixDigest(raw, 3) },
+      ],
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+/** A scan paused inside its one history read, which `release` then answers. */
+async function pausedScan(options: { bridgeToolPrefix?: string } = {}) {
+  let release: ((messages: SessionHistoryMessage[]) => void) | undefined;
+  let ended: SessionHistoryMessage[] = [];
+  const backend = makeFakeBackend({
+    id: "odyssey",
+    ...options,
+    sessions: [session("odysseus")],
+    getHistory: () =>
+      release
+        ? Promise.resolve(ended)
+        : new Promise((resolve) => {
+            release = resolve;
+          }),
+  });
+  const pins = createScratchPins(root, createStaticBackendRegistry([backend]));
+  const refresh = pins.refresh(new AbortController().signal);
+  while (!release) await new Promise((resolve) => setTimeout(resolve, 1));
+  return {
+    backend,
+    pins,
+    endWith: (messages: SessionHistoryMessage[]) => void (ended = messages),
+    async finish(messages: SessionHistoryMessage[]) {
+      release!(messages);
+      await refresh;
+      return pinned(pins.file)['["odyssey","odysseus"]'];
+    },
+  };
+}
+
+test("a turn ending during a scan pins through the declared prefix too", async () => {
+  const db = createUiDb(":memory:");
+  const logs = createRecordingObservability();
+  try {
+    const scan = await pausedScan({ bridgeToolPrefix: "odyssey_" });
+    const replay = new FailureReplay(
+      createSessionCatalog(() => db, logs.logger("db"), scan.pins),
+      logs.logger("turn"),
+    );
+    const first = shown("The first leg.", "aeolia.pdf");
+    scan.endWith([first, shown("The second leg.", "aeaea.pdf")]);
+    const turn = await replay.begin(
+      scan.backend,
+      undefined,
+      "voyage-turn",
+      new AbortController().signal,
+    );
+    await turn.finish("odysseus");
+    expect(await scan.finish([first]), "TURN_DURING_SCAN_PINNED").toEqual([
+      ".brain/scratch/aeaea.pdf",
+      ".brain/scratch/aeolia.pdf",
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a turn ending during a scan adds to what the scan found, and replaces none of it", async () => {
+  const scan = await pausedScan();
+  scan.pins.record("odysseus", "odyssey", [answer(".brain/scratch/aeaea.pdf")]);
+  expect(await scan.finish([answer(".brain/scratch/aeolia.pdf")]), "SCAN_LINKS_KEPT").toEqual([
+    ".brain/scratch/aeaea.pdf",
+    ".brain/scratch/aeolia.pdf",
+  ]);
+});
+
 test("Markdown, images, wiki, encoded API, spaces, parentheses and bare paths pin; user text does not", () => {
   const paths = scratchLinks([
     answer(

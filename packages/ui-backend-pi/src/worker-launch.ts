@@ -8,32 +8,13 @@
  */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
-import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/internal";
-import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
 import {
+  workerProviderCredentials,
   processCleanupReconciler,
   type CleanupReconciler,
   workerCleanupUnconfirmed,
   reportStrandedWorkerCleanup,
-} from "@schlessera/brain-host-runtime/internal";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, relative, isAbsolute } from "node:path";
-import {
-  stateRoomCopy,
-  stateRoomWarning,
-  type StateRoomObservation,
-} from "@schlessera/brain-ui-sdk/protocol";
-import { getAgentDir, type FileEntry } from "@earendil-works/pi-coding-agent";
-import type { Model } from "@earendil-works/pi-ai";
-import {
-  safeStartupTiming,
-  BackendRequestError,
-  type compileConfirmPatterns,
-  type ExecWrapperConfig,
-} from "@schlessera/brain-ui-sdk/server";
-import { workerCommandPolicyNote } from "@schlessera/brain-host-runtime";
-import { type sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
-import {
+  workerCommandPolicyNote,
   workerOutwardNote,
   createLimitTracker,
   launchAgentWorkerAsync,
@@ -48,10 +29,8 @@ import {
   unconfinedLimitsPlan,
   requireWorkerHostAsync,
   resolveTurnTempLimits,
-  restrictedReadPaths,
   turnTempLimit,
   workerNoteLimits,
-  WorkerResourceLimitError,
   workerSandboxNote,
   workerSandboxWarnings,
   WORKER_SCRATCH,
@@ -65,7 +44,26 @@ import {
   type InferenceRelayForwarding,
   InferenceRefusalEvidence,
   inferenceRefusalText,
-} from "@schlessera/brain-host-runtime/internal";
+  restrictedReadPaths,
+  WorkerResourceLimitError,
+} from "@schlessera/brain-host-runtime";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join, relative, isAbsolute } from "node:path";
+import {
+  stateRoomCopy,
+  stateRoomWarning,
+  type StateRoomObservation,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { getAgentDir, type FileEntry } from "@earendil-works/pi-coding-agent";
+import type { Model } from "@earendil-works/pi-ai";
+import {
+  safeStartupTiming,
+  BackendRequestError,
+  type compileConfirmPatterns,
+  type ExecWrapperConfig,
+  WORKER_PROVIDER_CREDENTIAL_ENV,
+} from "@schlessera/brain-ui-sdk/server";
+import { type sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
 
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
 import {
@@ -360,6 +358,9 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
       systemPromptAppend: backend.systemPromptAppend,
     },
     env: workerSessionEnv,
+    // The launcher never forwards the setting itself, so a brain command in the
+    // worker needs the names. A restricted envelope holds none of the values.
+    ...(envelope ? {} : { admittedEnv: operatorAdmittedEnvNames() }),
     sessionId,
     resume: Boolean(resumeId),
   };
@@ -379,7 +380,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
   });
   let reservation: Reservation | undefined;
   let serializedInit: ReturnType<typeof checkSessionSize>;
-  let identity: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
+  let identity: import("@schlessera/brain-host-runtime").WorkerNoteFacts["identity"];
   try {
     let workerHostPromise:
       | Promise<
@@ -942,7 +943,7 @@ export function superviseWorker(worker: {
     turnTempBytes: held.turnTempBytes,
     close: () => closeStorage(),
     release: releaseReservation,
-    report: (notice: import("@schlessera/brain-host-runtime/internal").CleanupNotice) =>
+    report: (notice: import("@schlessera/brain-host-runtime").CleanupNotice) =>
       activity?.({ kind: "worker_cleanup", ...notice }),
   };
   const handOff = (error: unknown) =>

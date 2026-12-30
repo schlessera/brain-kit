@@ -1,5 +1,6 @@
 import { CALENDAR_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ChatMessage } from "../stores/chat-state.js";
+import { bridgeToolOf } from "./tool-names.js";
 
 /**
  * The Gmail write tools that spend or grant a chat allowance: the reversible
@@ -55,12 +56,8 @@ export function googleJournalTrigger(messages: readonly ChatMessage[] | undefine
 
 function calendarCard(tool: ChatMessage["toolCalls"][number]) {
   if (tool.approvalKind !== "google") return false;
-  const name = bareName(tool.name);
+  const name = bridgeToolOf(tool);
   return name === CALENDAR_TOOL_NAMES.event || name === CALENDAR_TOOL_NAMES.respond;
-}
-
-function bareName(name: string) {
-  return name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
 }
 
 function completedWrites(
@@ -70,8 +67,8 @@ function completedWrites(
   let count = 0;
   for (const message of messages ?? []) {
     for (const tool of message.toolCalls) {
-      const bare = bareName(tool.name);
-      if (tool.output !== undefined && names.includes(bare)) count++;
+      const name = bridgeToolOf(tool);
+      if (tool.output !== undefined && name !== null && names.includes(name)) count++;
     }
   }
   return count;

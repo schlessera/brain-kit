@@ -12,6 +12,8 @@ export const WORKER_SCRATCH = "/tmp/brain-worker-scratch";
 /**
  * Where a worker's private runtime-state tmpfs is mounted inside its sandbox
  * (#1625). Only that worker's mount namespace holds it.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export const WORKER_STATE = "/tmp/brain-worker-state";
 

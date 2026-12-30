@@ -30,6 +30,17 @@ export function nativeWorkerStartupInput(view: WorkerStartupView) {
     );
   return input as { checkpoint: NativeCheckpoint; manager: NativeClient };
 }
+/**
+ * The immutable native checkpoint a live managed startup view was mounted
+ * from, so a backend can check that a file it opens belongs to that snapshot.
+ * Throws once the view is released, or when no native manager acquired it. It
+ * is a copy, and the manager itself stays with the host.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
+export function nativeStartupCheckpoint(view: WorkerStartupView): NativeCheckpoint {
+  return { ...nativeWorkerStartupInput(view).checkpoint };
+}
 const releasedViews = new WeakSet<WorkerStartupView>();
 /**
  * Whether the configured native manager acquired this live view with its stage

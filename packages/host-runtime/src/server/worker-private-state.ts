@@ -38,20 +38,25 @@ export type WorkerPrivateStateReason =
   | "database_in_brain"
   | "private_state_unverified";
 
+/** Shared by every loaded copy of this SDK in one process (#4301 F12). */
+const REFUSAL_BRAND = Symbol.for("@schlessera/brain-ui-sdk/worker-private-state-refusal");
+
 /**
  * A launch refused before its payload started because host private state is
  * reachable in its namespace (`private_state_exposed`), or because the
  * fallback walk refused (its own reason). Not a `WorkerHostError`: it never
  * reads as an unavailable worker host and never selects strict.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
-/** Shared by every loaded copy of this SDK in one process (#4301 F12). */
-const REFUSAL_BRAND = Symbol.for("@schlessera/brain-ui-sdk/worker-private-state-refusal");
 export class WorkerPrivateStateError extends Error {
   readonly errorClass: WorkerPrivateStateReason;
-  readonly [REFUSAL_BRAND] = true;
+  readonly [REFUSAL_BRAND]: true = true;
   /**
    * For diagnosis only, never in the message (#4301): the sandbox rows on the
    * refused name's path and below it, and what the launch was given.
+   *
+   * @internal
    */
   diagnostic?: ExposureDiagnostic;
   constructor(
@@ -68,6 +73,8 @@ export class WorkerPrivateStateError extends Error {
 /**
  * The refusal carried by this error or by any error in its `cause` chain,
  * including one thrown by another loaded copy of this SDK.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export function privateStateRefusalOf(error: unknown): WorkerPrivateStateError | undefined {
   for (let depth = 0, current = error; depth < 16 && current; depth++) {

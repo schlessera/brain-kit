@@ -231,6 +231,7 @@ function scriptedBackend(
   const failures: Error[] = [];
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,

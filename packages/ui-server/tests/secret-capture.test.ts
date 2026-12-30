@@ -230,6 +230,7 @@ async function fixture(
   const bridge = (await makeBridge(host, turn, {
     promptText: "Odysseus wires the harbour skill",
     backendId,
+    bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
   })) as BackendBridge;
   cleanups.push(() => {
     live.release();

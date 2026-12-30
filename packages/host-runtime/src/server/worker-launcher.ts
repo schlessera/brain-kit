@@ -624,8 +624,14 @@ function transportMounts(
   return argv;
 }
 
+/**
+ * The host cannot run an agent worker; `requirement` names what is missing.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export class WorkerHostError extends BackendRequestError {
-  readonly errorClass = FIRST_PARTY_FAILURE_CLASSES.worker_host_unsupported;
+  readonly errorClass: "worker_host_unsupported" =
+    FIRST_PARTY_FAILURE_CLASSES.worker_host_unsupported;
   /** The probe's named requirement alone, for status reporting (#1632). */
   constructor(readonly requirement: string) {
     super(`Agent worker boundary unavailable: ${requirement}. ${WORKER_HOST_ROUTE}`);
@@ -633,9 +639,13 @@ export class WorkerHostError extends BackendRequestError {
   }
 }
 
-/** A host resource limit ended the worker (#1660); the message names the limit. */
+/**
+ * A host resource limit ended the worker (#1660); the message names the limit.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export class WorkerResourceLimitError extends BackendRequestError {
-  readonly errorClass = FIRST_PARTY_FAILURE_CLASSES.worker_resource_limit;
+  readonly errorClass: "worker_resource_limit" = FIRST_PARTY_FAILURE_CLASSES.worker_resource_limit;
   constructor(readonly hits: WorkerLimitHit[]) {
     super(limitFailureMessage(hits));
     this.name = "WorkerResourceLimitError";
@@ -3988,6 +3998,12 @@ export function egressWorkerReadPaths(): string[] {
   ];
 }
 
+/**
+ * The host paths a restricted worker needs to read to load `entries`: the running
+ * executable, each entry's package and the module directories above it.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function restrictedReadPaths(entries: readonly string[]): string[] {
   const paths = new Set<string>([realpathSync(process.execPath)]);
   for (const entry of entries) {

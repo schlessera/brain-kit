@@ -512,7 +512,7 @@ response-cache directory, so separate brains/processes do not each gain their
 own public allowance. Caches are not content and never make `brain.db`
 authoritative.
 
-SDK `ReverseGeocodeConfig.geo` and `CoastlineConfig.geo` accept the same canonical
+The SDK's `ReverseGeocodeConfig.geo` and the geo library's `CoastlineConfig.geo` accept the same canonical
 input. UI servers accept `BRAIN_GEO_CONFIG_JSON`, or explicit `coastline.geo` in
 `ServerConfig`. JSON settings override legacy `OVERPASS_URL`/`OVERPASS_USER_AGENT`
 service settings; relative response-cache paths resolve from `BRAIN_PATH`.

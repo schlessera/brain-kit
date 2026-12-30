@@ -65,12 +65,12 @@ import {
 } from "@schlessera/brain-ui-sdk/internal";
 // The walker the `turn_temp` bridge tool uses lives in the SDK with that tool
 // (#5256); these names keep their home here for the host's own callers.
+export { turnTempSpace } from "@schlessera/brain-ui-sdk/server";
 export {
   purgeTurnTemp,
   TURN_TEMP_ROOT,
   TURN_TEMP_WALK_LIMIT,
   turnTempPath,
-  turnTempSpace,
   turnTempUsage,
   within,
 } from "@schlessera/brain-ui-sdk/internal";

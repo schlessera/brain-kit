@@ -179,6 +179,7 @@ async function openHarness(
   const bridge: BackendBridge = await makeBridge(host, turn, {
     promptText: "Odysseus charts four islands.",
     backendId: backend.id,
+    bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
     ...(options.recorder ? { recorder: options.recorder } : {}),
     ...(trust ? { trust } : {}),
   });

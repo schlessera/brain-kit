@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk";
-import { WorkerHostError } from "@schlessera/brain-host-runtime/internal";
+import { WorkerHostError } from "@schlessera/brain-host-runtime";
 import { createClaudeBackend } from "../src/backend.js";
 import { backendModule } from "../src/module.js";
 import { SessionTooLargeError } from "../src/worker-state.js";

@@ -1,3 +1,4 @@
+import { hostToolName } from "../agent/host-tool-names.js";
 import { createProviderExposures } from "../brain/provider-exposure.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -160,6 +161,7 @@ export async function makeBridge(
   else if (host.refuseReference)
     bridge.referenceAccess = async (call) => host.refuseReference!(call.tool);
   applyExternalServices(ctx, bridge, transcript, options.governance, options.trainingRecipient);
+  applyGoogleNoteRule(ctx, bridge, transcript);
   // The secret capture card (#5703): the host stores what the owner enters and answers the tool itself.
   if ((ctx.backendId === "claude" || ctx.backendId === "pi") && host.secretStore)
     Object.assign(bridge, createSecretCaptureSlice(ctx));
@@ -171,7 +173,8 @@ export async function makeBridge(
     ),
   );
   guardMaskedRecords(ctx, bridge);
-  if (ctx.backendId === "claude" || ctx.backendId === "pi") applyLiveAuthority(ctx, bridge);
+  // Every backend's worker can call these executors, whatever its name (#2538).
+  applyLiveAuthority(ctx, bridge);
   if (ctx.admissionSafety) bridge.admissionSafety = ctx.admissionSafety;
   retainTurnSessionBinding(bridge, ctx);
   return bridge;
@@ -204,6 +207,7 @@ function applyExternalServices(
     isAuthorized,
     recorder,
   } = ctx;
+  // Withheld, not unguarded: another backend is offered none of these services.
   if (backendId !== "claude" && backendId !== "pi") return;
   // Governed turns only: the budget ledger and the frozen policy are theirs.
   if (host.computeTools && governance) {
@@ -424,21 +428,36 @@ function applyExternalServices(
     if (google)
       bridge.google = (call, sourceToolUseId) => google.call(googleTurn(sourceToolUseId), call);
   }
-  // The Google note rule (#5126): a write this turn would put into the brain is checked against the chat's
-  // Google content results, and a copied mail waits for the owner's card. The turn names the chat and posture.
-  if (host.googleNoteGuard) {
-    const guard = host.googleNoteGuard;
-    const turnFacts = {
-      principalId,
-      sessionId: () => transcript.collectedSessionId ?? turn.sessionId ?? null,
-      posture: work?.posture === "voice" ? ("voice" as const) : ("interactive" as const),
-      requestPermission: (request: Parameters<BackendBridge["requestPermission"]>[0]) =>
-        bridge.requestPermission(request),
-      isCurrent: () => !signal.aborted && isAuthorized(),
-      connectedPrincipals: () => host.clients.principalIds(),
-    };
-    bridge.googleNoteRule = (write) => guard.check(turnFacts, write);
-  }
+}
+
+/**
+ * The Google note rule (#5126): a write this turn would put into the brain is
+ * checked against the chat's Google content results, and a copied mail waits
+ * for the owner's card. The turn names the chat and posture. It binds every
+ * backend, shipped or not (#2538).
+ */
+function applyGoogleNoteRule(
+  ctx: BridgeContext,
+  bridge: BackendBridge,
+  transcript: TurnTranscript,
+): void {
+  const { host, turn, principalId, work, signal, isAuthorized } = ctx;
+  if (!host.googleNoteGuard) return;
+  const guard = host.googleNoteGuard;
+  const turnFacts = {
+    principalId,
+    sessionId: () => transcript.collectedSessionId ?? turn.sessionId ?? null,
+    posture: work?.posture === "voice" ? ("voice" as const) : ("interactive" as const),
+    requestPermission: (request: Parameters<BackendBridge["requestPermission"]>[0]) =>
+      bridge.requestPermission(request),
+    isCurrent: () => !signal.aborted && isAuthorized(),
+    connectedPrincipals: () => host.clients.principalIds(),
+  };
+  bridge.googleNoteRule = (write) =>
+    guard.check(turnFacts, {
+      ...write,
+      toolName: hostToolName(write.toolName, ctx.bridgeToolPrefix),
+    });
 }
 
 /**
@@ -479,6 +498,20 @@ export function applyIndexReads(
 }
 
 /**
+ * Openers that check `drainedReason` before they ask anyone: on a drained turn
+ * each only refuses, and says why the turn ended (#3553).
+ */
+const REFUSES_ONCE_DRAINED: ReadonlySet<string> = new Set([
+  "requestPermission",
+  "askUser",
+  "askUserList",
+  "askUserRank",
+  "askUserForm",
+  "getLocation",
+  "requestMask",
+] satisfies (keyof BackendBridge)[]);
+
+/**
  * A worker may invoke a bridge executor without the runtime's permission
  * hook. Check live server authority on every parent effect, not only at
  * tool admission. Voice retains the same narrower named capabilities.
@@ -486,11 +519,20 @@ export function applyIndexReads(
 export function applyLiveAuthority(
   ctx: Pick<
     BridgeContext,
-    "work" | "afterHolds" | "assertAuthority" | "principalIsAuthorized" | "signal" | "pauseHold"
+    | "host"
+    | "turn"
+    | "turnId"
+    | "work"
+    | "afterHolds"
+    | "assertAuthority"
+    | "principalIsAuthorized"
+    | "signal"
+    | "pauseHold"
   >,
   bridge: BackendBridge,
 ): void {
   const { work, afterHolds, assertAuthority, principalIsAuthorized, signal, pauseHold } = ctx;
+  const drained = () => ctx.host.coordinator.drainedReason(ctx.turn, ctx.turnId) !== undefined;
   for (const name of [
     "requestPermission",
     "askUser",
@@ -530,6 +572,8 @@ export function applyLiveAuthority(
         // Other effects wait out a sibling's pending evidence write as a hold (#4578).
         return await afterHolds(
           () => {
+            if (REFUSES_ONCE_DRAINED.has(name) && drained())
+              return (original as (...input: unknown[]) => unknown)(...args);
             if (isNetworkTaintCard) {
               // Network taint cards allow sibling `recordingPending` writes and check
               // non-pending recording health + authority inside `createPermissions` (#4966).

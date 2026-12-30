@@ -102,6 +102,7 @@ async function fixture(options: { activity?: boolean; authMode?: AuthMode } = {}
   let announcing: Promise<void> | undefined;
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,

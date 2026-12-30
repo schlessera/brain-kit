@@ -54,7 +54,11 @@ const SETPRIV_PATHS = ["/usr/bin/setpriv", "/bin/setpriv"];
 export const UNCONFINED_NPROC_REASON =
   "without a user namespace the kernel counts every process of this account, so the limit is not applied";
 
-/** The plan an unconfined worker really gets. */
+/**
+ * The plan an unconfined worker really gets.
+ *
+ * @experimental Backend toolkit (#3137); may change before 1.0.
+ */
 export function unconfinedLimitsPlan(plan: WorkerLimitsPlan): WorkerLimitsPlan {
   const applied = plan.rlimits.some((entry) => entry.limit === "processes");
   const byRlimit = (entry: { limit: string; source: string }) =>

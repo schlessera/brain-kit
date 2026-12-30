@@ -2,13 +2,11 @@
  * Environment chokepoint — the ONLY file in this package allowed to touch
  * `process.env` (enforced by `scripts/checks/check-env-access.ts`).
  *
- * This package's sole read is data-driven: the brain config names the
- * variable holding the embedding provider's API key (`embeddings.apiKeyEnv`,
- * default GEMINI_API_KEY), so it goes through `readEnvVar()` at call time —
- * never cache the result at module scope. `ENV_VARS` lists the default name;
- * `DYNAMIC_ENV_READS` documents the family. Both are the runtime-
- * introspectable contract the env parity gate diffs against the package's
- * env documentation.
+ * `ENV_VARS` lists the variables read by a fixed name; `DYNAMIC_ENV_READS`
+ * documents the families whose names are data. Those go through
+ * `readEnvVar()` at call time — never cache the result at module scope. Both
+ * are the runtime-introspectable contract the env parity gate diffs against
+ * the package's env documentation.
  */
 
 import { readFileSync, statSync, type BigIntStats } from "fs";
@@ -16,17 +14,21 @@ import { readFileSync, statSync, type BigIntStats } from "fs";
 // The descriptor contract and readEnvVar are shared across every chokepoint
 // via @schlessera/brain-common/internal/env.
 import type { DynamicEnvReadSpec } from "@schlessera/brain-common/internal/env";
-import { envFlag } from "@schlessera/brain-common/internal/env";
 export type { DynamicEnvReadSpec } from "@schlessera/brain-common/internal/env";
 export { readEnvVar } from "@schlessera/brain-common/internal/env";
-import { type ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
+import {
+  REVERSE_GEOCODE_ENV_VARS,
+  resolveReverseGeocodeConfig,
+  type ExecWrapperConfig,
+  type ReverseGeocodeConfig,
+} from "@schlessera/brain-ui-sdk/server";
 import {
   readWebSearchOverride,
   readWebSearchRouting,
   resolveWebSearchConfigPath,
   webSearchProvider,
-  WEB_SEARCH_PROVIDERS,
-} from "@schlessera/brain-ui-sdk/internal";
+  WEB_SEARCH_ENV_NAMES,
+} from "../web-search.js";
 import {
   EXEC_KILLER_ENV,
   EXEC_WRAPPER_ENV,
@@ -95,41 +97,7 @@ export const ENV_VARS: readonly EnvVarSpec[] = [
       "credential is read. A malformed entry refuses every relayed pi turn.",
     required: false,
   },
-  {
-    name: "GEMINI_API_KEY",
-    description:
-      "Default API key gating the brain's embedding provider (default name " +
-      "only — a config `apiKeyEnv` can point elsewhere). Absent key degrades " +
-      "search to FTS-only.",
-    required: false,
-  },
-  {
-    name: "BRAIN_UI_REVERSE_GEOCODE",
-    description:
-      '"0"/"off"/"false" disables reverse geocoding in the location tool ' +
-      "(raw coordinates only).",
-    default: "enabled",
-    required: false,
-  },
-  {
-    name: "NOMINATIM_PUBLIC_SERVICE_ELIGIBLE",
-    description:
-      "Explicit informed public Nominatim eligibility; enabled alone does not qualify. Configure a suitable endpoint for excluded uses.",
-    default: "false",
-    required: false,
-  },
-  {
-    name: "NOMINATIM_URL",
-    description: "Reverse-geocoding endpoint.",
-    default: "https://nominatim.openstreetmap.org",
-    required: false,
-  },
-  {
-    name: "NOMINATIM_USER_AGENT",
-    description: "Identifying User-Agent for Nominatim (usage-policy requirement).",
-    default: "brain-kit-ui/1.0",
-    required: false,
-  },
+  ...REVERSE_GEOCODE_ENV_VARS,
 ];
 
 /** Statically-named environment configuration, resolved at call time. */
@@ -146,12 +114,18 @@ export interface PiBackendEnv {
 
 /** Resolve the statically-named variables. Reads happen here and only here. */
 export function resolveEnv(env: NodeJS.ProcessEnv = process.env): PiBackendEnv {
+  const geocoding = resolveReverseGeocodeConfig(env);
   return {
-    reverseGeocodeEnabled: envFlag(env.BRAIN_UI_REVERSE_GEOCODE, true),
-    nominatimUrl: env.NOMINATIM_URL || "https://nominatim.openstreetmap.org",
-    nominatimUserAgent: env.NOMINATIM_USER_AGENT || "brain-kit-ui/1.0",
-    nominatimPublicServiceEligible: envFlag(env.NOMINATIM_PUBLIC_SERVICE_ELIGIBLE, false),
+    reverseGeocodeEnabled: geocoding.enabled,
+    nominatimUrl: geocoding.url,
+    nominatimUserAgent: geocoding.userAgent,
+    nominatimPublicServiceEligible: geocoding.publicServiceEligible ?? false,
   };
+}
+
+/** The location tool's geocoding service, read at call time. */
+export function reverseGeocodeConfig(): ReverseGeocodeConfig {
+  return resolveReverseGeocodeConfig(process.env);
 }
 
 /**
@@ -175,12 +149,6 @@ export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
       "unusable. Values are never read out.",
   },
   {
-    source: "brain.config `embeddings.apiKeyEnv`",
-    description:
-      "API key presence check for the configured embedding provider, read at " +
-      "call time under whatever name the config declares (default: GEMINI_API_KEY).",
-  },
-  {
     source: "pi provider API key for a restricted autonomous turn",
     description:
       "The selected provider's key from pi's own environment variable, or a " +
@@ -197,7 +165,7 @@ export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
   {
     source: "filtered environment snapshot (`subprocessEnv`)",
     description:
-      "At each tool spawn, forwards the SDK agent allowlist plus valid operator " +
+      "At each tool or brain command spawn, forwards the SDK agent allowlist plus valid operator " +
       "names from BRAIN_UI_SUBPROCESS_ENV_EXTRA and explicitly admitted per-spawn " +
       "names. The control variable itself is never forwarded. This is internal " +
       "transport, not unrestricted inheritance or additional supported configuration.",
@@ -215,13 +183,7 @@ export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
 export function resolveWebSearchEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string | undefined> {
-  const names = [
-    "PI_CODING_AGENT_DIR",
-    "XDG_CONFIG_HOME",
-    "HOME",
-    ...WEB_SEARCH_PROVIDERS.map((p) => p.envVar).filter((n): n is string => Boolean(n)),
-  ];
-  return Object.fromEntries(names.map((name) => [name, env[name]]));
+  return Object.fromEntries(WEB_SEARCH_ENV_NAMES.map((name) => [name, env[name]]));
 }
 
 let enabledWebSearchNamesCache:

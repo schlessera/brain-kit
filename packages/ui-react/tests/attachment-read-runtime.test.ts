@@ -133,6 +133,7 @@ beforeAll(
       });
       const backend: AgentBackend = {
         id: "pi",
+        bridgeToolPrefix: "",
         capabilities: {
           resume: true,
           permissions: false,

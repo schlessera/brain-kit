@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
   QUERY_ACTIVITY_DESCRIPTION,
@@ -39,4 +40,7 @@ export function createActivityQueryTool(handler: ActivityQueryHandler) {
 export { QUERY_ACTIVITY_DESCRIPTION, QUERY_ACTIVITY_INPUT_SCHEMA };
 
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
-export const QUERY_ACTIVITY_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+export const QUERY_ACTIVITY_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(
+  SHARED_TOOL_NAME,
+  BRIDGE_MCP_PREFIX,
+);

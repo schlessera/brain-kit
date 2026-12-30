@@ -310,6 +310,7 @@ test("#6148 the sibling's commit wakes a held host tool before the recheck timer
     const ctx = createBridgeContext(host, turn, {
       promptText: "Check the voyage",
       backendId: "pi",
+      bridgeToolPrefix: "",
     });
     const release = await holdSiblingEvidence(
       writer,

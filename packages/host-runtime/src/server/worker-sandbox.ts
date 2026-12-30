@@ -90,7 +90,11 @@ export {
 };
 export type { AliasScan, ScannedAlias } from "./worker-mount-scan.js";
 
-/** Strict workers write named areas outside their configuration execution view. */
+/**
+ * Strict workers write named areas outside their configuration execution view.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export const WORKER_AREA_ROOT = "/tmp/brain-worker-areas";
 /** Where a worker sees its turn's managed reference worktrees (#2430), one directory per granted worktree. */
 export const WORKER_WORKTREE_ROOT = "/tmp/brain-worktrees";
@@ -114,6 +118,8 @@ export { WORKER_STATE };
  * rule never reads a name there as the worker's own (`nativeWriteOutsideBrain`,
  * `packages/ui-backend-claude/src/note-rule-reach.ts`, #6062). A new fixed
  * mount below `/tmp` goes here.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export const WORKER_TMP_MOUNT_ROOTS: readonly string[] = Object.freeze([
   WORKER_STATE,
@@ -432,7 +438,7 @@ function turnTempPlaces(): string {
 export function workerSandboxNote(
   sandbox: WorkerSandbox,
   facts: WorkerNoteFacts = {},
-  legacyWorkspace = false,
+  legacyWorkspace: boolean = false,
 ): string {
   if (!legacyWorkspace && sandbox.codeChanges === undefined)
     sandbox = { ...sandbox, codeChanges: false };

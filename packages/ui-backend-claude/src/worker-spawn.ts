@@ -1,44 +1,45 @@
 /** Unconditional isolated Claude child; project MCP, tools and descendants inherit it. */
 import { ordinaryWorkerLaunch } from "./worker-launch-command.js";
 import {
-  rewriteWorkerRtk,
   workerCleanupUnconfirmed,
   reportStrandedWorkerCleanup,
-} from "@schlessera/brain-host-runtime/internal";
-import { EventEmitter } from "node:events";
-import { deferredWorkerSpawn } from "./deferred-worker-spawn.js";
-import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
-import { workerExecHelpers } from "@schlessera/brain-host-runtime";
-import {
-  invalidateWorkerHostOnLaunchFailure,
-  invalidateWorkerHostQualification,
-  prepareRecoveredWorkerFiles,
+  workerExecHelpers,
   createTurnTempPromoter,
   launchAgentWorkerAsync,
   prepareNativeWorkerOutput,
   type PreparedWorkerOutput,
-  mergeLimitReports,
-  mib,
-  recordWorkerHostLaunchProbeFailure,
   requireWorkerHostAsync,
   resolveTurnTempLimits,
-  resolveWorkerStateLimits,
   retainWorkerStartupView,
   WORKER_SCRATCH,
-  WORKER_STATE,
   type LaunchedWorker,
   type TurnTempPromotionRecord,
   turnTempLeftovers,
   type TurnTempLeftovers,
-  type WorkerHostQualificationHandoff,
   type WorkerLimitReport,
   type WorkerLimitsPlan,
   type WorkerSandbox,
   type WorkerStateHandle,
   type WorkerStateLimits,
-} from "@schlessera/brain-host-runtime/internal";
+  processCleanupReconciler,
+  processStateLedger,
+  type CleanupReconciler,
+  rewriteWorkerRtk,
+  invalidateWorkerHostOnLaunchFailure,
+  invalidateWorkerHostQualification,
+  prepareRecoveredWorkerFiles,
+  mib,
+  recordWorkerHostLaunchProbeFailure,
+  resolveWorkerStateLimits,
+  WORKER_STATE,
+  type WorkerHostQualificationHandoff,
+} from "@schlessera/brain-host-runtime";
+import { mergeLimitReports } from "./limit-reports.js";
+import { EventEmitter } from "node:events";
+import { deferredWorkerSpawn } from "./deferred-worker-spawn.js";
+import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
   type StateRoomObservation,
@@ -50,11 +51,6 @@ import {
   type KeyedLock,
 } from "@schlessera/brain-ui-sdk/server";
 import { restoreArchivedSession } from "./transcript-archive.js";
-import {
-  processCleanupReconciler,
-  processStateLedger,
-  type CleanupReconciler,
-} from "@schlessera/brain-host-runtime/internal";
 import {
   createClaudeWorkerState,
   validateSessionId,
@@ -238,13 +234,11 @@ export function createWorkerSpawn(
     NonNullable<Parameters<typeof createClaudeWorkerState>[2]>,
     "limits" | "ledger" | "turnTempLimits"
   > & {
-    reservation?: () => import("@schlessera/brain-host-runtime/internal").Reservation;
+    reservation?: () => import("@schlessera/brain-host-runtime").Reservation;
     /** The chat this worker's turn belongs to (`WorkerLaunch.chatKey`). */ chatKey?: string;
     startupTiming?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["startupTiming"];
     /** Owns a refused end-of-turn cleanup (#2871); defaults to the process's one. */ cleanup?: CleanupReconciler;
-    reportCleanup?: (
-      notice: import("@schlessera/brain-host-runtime/internal").CleanupNotice,
-    ) => void;
+    reportCleanup?: (notice: import("@schlessera/brain-host-runtime").CleanupNotice) => void;
     /**
      * Private single-turn qualification handoff (#4398). Never skips or
      * satisfies the launch probe; passed here strictly so launch failures
@@ -254,7 +248,7 @@ export function createWorkerSpawn(
   } = {},
   outputLock?: KeyedLock,
   workerStarted?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["workerStarted"],
-  startupView?: import("@schlessera/brain-host-runtime/internal").WorkerStartupView,
+  startupView?: import("@schlessera/brain-host-runtime").WorkerStartupView,
   persistMemory?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["persistClaudeMemory"],
   /** Host-prepared ordinary transport; selecting it keeps native credentials on the host. */
   egress?: { proxyDir: string },
@@ -277,7 +271,7 @@ export function createWorkerSpawn(
   let liveConfigurationRoot: string | undefined;
   /** The places below `/tmp` the running worker mounts something of the host's at (#6064); none while none runs. */
   let liveTmpMounts: readonly string[] | undefined;
-  let liveFileObserver: import("@schlessera/brain-host-runtime/internal").LaunchedWorker["observeFile"];
+  let liveFileObserver: import("@schlessera/brain-host-runtime").LaunchedWorker["observeFile"];
   let observation: StateRoomObservation | undefined;
   /**
    * The first worker-state refusal or stop (#1625). The runtime only sees a

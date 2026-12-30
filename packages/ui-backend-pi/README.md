@@ -297,10 +297,12 @@ output reads `(no output)`; a nonzero exit retains its trailing `[exit N]` marke
 when the host bridge provides the corresponding seam, and the system-prompt
 brief names them on the same condition.
 
-Read tools call core inside the read-only worker: graph and listing use the
-supported `@schlessera/brain/queries` API, while search/context use the
-lockstep-only `@schlessera/brain/internal` entry. Routed writes require the
-server application route. A missing route visibly refuses. Search
+Read tools run inside the read-only worker, over core's supported surfaces:
+graph and listing use the `@schlessera/brain/queries` API, search and document
+parts run a `brain` command per call, and context uses one `brain mcp` server
+the worker starts on first use and keeps for the turn. Aborting the turn ends a
+running call, and the worker stops every such child before it exits; one call
+may take at most 60 seconds. Routed writes require the server application route. A missing route visibly refuses. Search
 degrades to FTS-only when no embedding key is configured (the same keyless
 behaviour the CLI has).
 
@@ -367,6 +369,12 @@ credential on every request; the executor holds a placeholder, knows only
 that model from Pi's built-in catalog while the call runs, and refuses a
 request for any other model. No live login has been qualified for this path:
 the proof is offline, with a fictional stored login.
+
+This package owns what `web-search.json` means. A host shows and edits it
+through the exported `webSearchSettings` adapter (`configPath`, `status`,
+`update`, `brief`), which never returns a key's value. A saved change reaches
+the next conversation without a restart; a running one keeps the copy its
+executor started with.
 
 ## Extensions (MCP, subagents)
 
@@ -470,11 +478,12 @@ the in-process `brain_search`/`brain_context` wrappers against a keyless FTS
 corpus, the pure `mapPiEvent` adapter, and history normalization (synthetic +
 a real `SessionManager` session file).
 
-## The exec wrapper, and what it does not cover
+## The exec wrapper, and what it covers
 
 `BRAIN_UI_EXEC_WRAPPER` (below) is an absolute path to an executable that the
-`bash` and `grep` tools are launched through:
-`<wrapper> bash --noprofile --norc -c <cmd>` and `<wrapper> grep …`. It is an
+`bash` and `grep` tools and the brain reads are launched through:
+`<wrapper> bash --noprofile --norc -c <cmd>`, `<wrapper> grep …` and
+`<wrapper> bun <brain CLI> …`. It is an
 argv[0], never a command line — no shell parses it — so a host can run the
 agent's children as another user without this package knowing how. Unset,
 spawns are exactly what they were. When it is set, the child leads its own
@@ -490,24 +499,25 @@ profile put on `PATH` belongs on the server's own `PATH`; a variable a profile
 exported is set in the server's environment and admitted through
 `BRAIN_UI_SUBPROCESS_ENV_EXTRA`.
 
-**It does not cover `brain.config.ts`.** `createBrainAccess` calls
-`initContext`, which `await import`s the repository's config — executable
-TypeScript owned by the brain, evaluated in the server process, not in a child.
-No wrapper reaches it. The wrapper bounds what the agent's *tools* can do; it
-does not bound what the brain's own config can do, and anyone who can write
-that file already has the server's privileges. Search, context and writes still
-initialize this config. Graph and listing instead use core's supported
-`@schlessera/brain/queries` results and do not initialize config or providers.
-Moving the remaining operations through the CLI is a different design for this
-package rather than a patch to it.
+**It covers `brain.config.ts` too.** The repository's config is executable
+TypeScript owned by the brain. This package never evaluates it: search, context
+and document parts run core's own `brain` CLI and `brain mcp` as children,
+which load the config under the wrapper with the same filtered environment a
+tool gets. The wrapper's user must therefore be able to read the installed
+packages and the Bun executable. An embedding or reranking key under a custom
+name reaches those children when an operator admits it through
+`BRAIN_UI_SUBPROCESS_ENV_EXTRA`, as it reaches the worker itself. The launcher
+hands the worker the admitted names, never a value or the setting; a restricted
+autonomous worker gets neither. The server
+process may still evaluate the config for its own work; the wrapper does not
+bound that.
 
 Graph and listing open the current index read-only for each call, with one
-snapshot for compatibility and results. A replaced index is read on the next
-call. Incompatible or corrupt indexes request a rebuild, busy indexes request
-a retry, and native database diagnostics never reach these tool errors. Search,
-context and writes retain native handles through the explicitly unsupported
-`@schlessera/brain/internal` entry; this implementation path requires matching
-lockstep versions and is not a supported query API.
+snapshot for compatibility and results, and start no child. A replaced index is
+read on the next call, by every read. A missing, incompatible or corrupt index
+asks for a rebuild and a busy one for a retry; no read tool creates or migrates
+an index. Native database diagnostics never reach the graph, listing and
+context errors.
 
 ## Environment
 
@@ -533,7 +543,6 @@ to touch `process.env`.
 | `BRAIN_UI_PI_CREDENTIAL_ORIGINS` | Exact origins (scheme, host and port) each pi provider's credential may reach through a governed turn's inference relay, besides the origins of that provider's built-in models: `provider=origin[,origin];provider=origin`. Required when pi's models.json points a provider at another origin on a host with managed native storage; otherwise that turn is refused before its credential is read. A malformed entry refuses every relayed pi turn. | — |
 | `BRAIN_UI_REVERSE_GEOCODE` | "0"/"off"/"false" disables reverse geocoding in the location tool (raw coordinates only). | enabled |
 | `BRAIN_UI_SUBPROCESS_ENV_EXTRA` | Comma-separated environment variable names to admit to pi tool subprocesses when an operator integration needs a variable outside the shipped agent allowlist. Names are trimmed; malformed entries are ignored; the control variable itself is never forwarded. | (empty) |
-| `GEMINI_API_KEY` | Default API key gating the brain's embedding provider (default name only — a config `apiKeyEnv` can point elsewhere). Absent key degrades search to FTS-only. | — |
 | `NOMINATIM_PUBLIC_SERVICE_ELIGIBLE` | Explicit informed public Nominatim eligibility; enabled alone does not qualify. Configure a suitable endpoint for excluded uses. | false |
 | `NOMINATIM_URL` | Reverse-geocoding endpoint. | https://nominatim.openstreetmap.org |
 | `NOMINATIM_USER_AGENT` | Identifying User-Agent for Nominatim (usage-policy requirement). | brain-kit-ui/1.0 |
@@ -542,8 +551,7 @@ Reads whose variable *name* is configuration rather than code:
 
 | Name comes from | What the value is used for |
 | --- | --- |
-| brain.config `embeddings.apiKeyEnv` | API key presence check for the configured embedding provider, read at call time under whatever name the config declares (default: GEMINI_API_KEY). |
-| filtered environment snapshot (`subprocessEnv`) | At each tool spawn, forwards the SDK agent allowlist plus valid operator names from BRAIN_UI_SUBPROCESS_ENV_EXTRA and explicitly admitted per-spawn names. The control variable itself is never forwarded. This is internal transport, not unrestricted inheritance or additional supported configuration. |
+| filtered environment snapshot (`subprocessEnv`) | At each tool or brain command spawn, forwards the SDK agent allowlist plus valid operator names from BRAIN_UI_SUBPROCESS_ENV_EXTRA and explicitly admitted per-spawn names. The control variable itself is never forwarded. This is internal transport, not unrestricted inheritance or additional supported configuration. |
 | pi provider API key for a restricted autonomous turn | The selected provider's key from pi's own environment variable, or a `$NAME` reference in `auth.json` or `models.json`, read in the server for the inference relay. The worker never receives the value. |
 | pi provider API key for a trusted local turn the relay does not carry | In local mode with a trusted repository, the selected provider's own key variables, or the names its login references, are given to that one worker when the inference relay cannot carry the profile. No other provider's are. |
 | web-search provider catalog (`WEB_SEARCH_PROVIDERS`) | Presence check for each web-search provider's API key (EXA_API_KEY, PERPLEXITY_API_KEY, BRAVE_API_KEY, …), so a provider configured by environment rather than by `web-search.json` is not reported as unusable. Values are never read out. |

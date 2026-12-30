@@ -354,7 +354,7 @@ const chatTurn = (...calls: ToolCall[]): ChatMessage => ({
 /** A Gmail label change the model asked for in the chat, with its result once `output` is given. */
 const gmailWrite = (output?: string): ToolCall => ({
   id: "gmail-write-1",
-  name: "mcp__brain__brain_google_gmail_modify",
+  name: "mcp__brain-ui__brain_google_gmail_modify",
   input: {},
   inputJson: "{}",
   status: output === undefined ? "streaming" : "complete",

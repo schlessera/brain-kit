@@ -20,6 +20,7 @@ import {
   BackendProfileConfigError,
 } from "@schlessera/brain-ui-sdk/server";
 import type { BackendRuntimeReport } from "@schlessera/brain-ui-sdk/server";
+import { bridgeToolPrefixProblem } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createRequire } from "module";
 
 import type { AgentConfig } from "../config/env.js";
@@ -113,6 +114,8 @@ export interface BackendRegistry {
       {
         id: string;
         capabilities: BackendCapabilities;
+        /** What its bridge tool names carry before the canonical name; null when it exposes none (#1371). */
+        bridgeToolPrefix: string | null;
         stateRoomAllowance?: { bytes: number; observedAt: number };
       }
     >
@@ -145,6 +148,12 @@ function buildSnapshot(
 ): RegistrySnapshot {
   if (backends.length === 0) {
     throw new Error("Backend registry requires at least one backend.");
+  }
+  // Untyped or older backends reach here too: an undeclared prefix would leave
+  // the host guessing which of their calls are bridge tools (#1371).
+  for (const backend of backends) {
+    const problem = bridgeToolPrefixProblem(backend.bridgeToolPrefix);
+    if (problem) throw new Error(`Backend "${backend.id}": bridgeToolPrefix ${problem}.`);
   }
   const byId = new Map(backends.map((backend) => [backend.id, backend]));
   const resolvedDefaultId = byId.has(defaultBackendId) ? defaultBackendId : backends[0].id;
@@ -203,14 +212,17 @@ function unknownBackendError(primary: string): Error {
   );
 }
 
+/** A first-party backend package that is not installed, as opposed to one that failed to load. */
+export class MissingBackendError extends Error {}
+
 function missingBackendError(primary: "claude" | "pi"): Error {
   if (primary === "pi") {
-    return new Error(
+    return new MissingBackendError(
       'AGENT_BACKEND=pi but "@schlessera/brain-backend-pi" is not installed. ' +
         "Add it (with its pi SDK dependencies) or set AGENT_BACKEND=claude.",
     );
   }
-  return new Error(
+  return new MissingBackendError(
     'AGENT_BACKEND=claude but "@schlessera/brain-backend-claude" is not installed. ' +
       "Add it (it carries the Claude Agent SDK) or set AGENT_BACKEND=pi.",
   );
@@ -260,9 +272,9 @@ export async function loadBackendModule(
   }
 }
 
-/** A first-party backend's `/internal` subpath, through the same non-literal import. */
+/** The pi backend's `/internal` subpath, through the same non-literal import. Claude has none (#1401). */
 export async function loadBackendInternal(
-  key: "claude" | "pi",
+  key: "pi",
   importer: (specifier: string) => Promise<unknown> = (specifier) => import(specifier),
 ): Promise<unknown> {
   return await importer(`${firstParty(key)!.specifier}/internal`);
@@ -916,6 +928,7 @@ function makeRegistry(
           {
             id: backend.id,
             capabilities: backend.capabilities,
+            bridgeToolPrefix: backend.bridgeToolPrefix,
             ...(backend.stateRoomAllowanceBytes !== undefined
               ? {
                   stateRoomAllowance: {

@@ -182,8 +182,8 @@ describe("refusals and approvals", () => {
   });
 
   test("names, targets and envelopes are recognised without trusting their shape", () => {
-    expect(apifyToolName("mcp__brain-ui__brain_apify_run")).toBe("brain_apify_run");
-    expect(apifyToolName("brain_apify_unknown")).toBeNull();
+    expect(apifyToolName({ name: "mcp__brain-ui__brain_apify_run" })).toBe("brain_apify_run");
+    expect(apifyToolName({ name: "brain_apify_unknown" })).toBeNull();
     expect(
       apifyApprovalTarget({
         name: "Apify Actor run",
