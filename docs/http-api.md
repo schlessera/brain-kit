@@ -1675,7 +1675,8 @@ photo set is bound by its first photo. An original that was referenced is
 removed seven days after its last reference went; rebinding cancels that.
 Deleting a chat releases the references of its messages, drafts and snapshots
 (since 0.47.0, #6581). At boot this is done once for each chat deleted by an
-earlier version (#6616). A sweep runs at boot and every ten minutes. It marks
+earlier version (#6616). A sweep runs at boot and every ten minutes. It also
+removes a deleted photo's file that could not be removed at once (#6619). It marks
 eligible files in one transaction and only then unlinks them, so a rebind that
 loses the race is refused rather than binding a deleted file. At boot,
 reservations and partial uploads of an earlier process are discarded, a record

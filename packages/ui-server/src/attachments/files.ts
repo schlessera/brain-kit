@@ -207,6 +207,14 @@ export async function publishInSet(
   await rename(received, join(await photoSetDir(root, setId), name));
 }
 
+/**
+ * Remove one of a set's files and leave the directory, even an empty one: for a caller without the set's lock, whose
+ * removal of it could cross a photo that is just arriving.
+ */
+export async function unlinkKeepingSet(root: string, setId: string, name: string): Promise<void> {
+  await rm(join(await photoSetDir(root, setId), name), { force: true });
+}
+
 /** Remove one of a set's files, and the set's directory with its last one. A file that is already gone is fine. */
 export async function unlinkInSet(root: string, setId: string, name: string): Promise<void> {
   try {
