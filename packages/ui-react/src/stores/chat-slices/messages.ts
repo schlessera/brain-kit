@@ -5,9 +5,9 @@
  */
 import type { ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { appendPart, withoutRetry } from "./buffers.js";
+import { appendPart, revokeAttachmentUrls, withoutRetry } from "./buffers.js";
 import { claimPrompt } from "./claimed-prompts.js";
-import { answerAlone } from "./unsaved-failures.js";
+import { answerAlone, timesAsked } from "./unsaved-failures.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -94,6 +94,9 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
               timestamp: Date.now(),
               source: source ?? "typed",
               ...effort,
+              ...(effort?.requestId && (key === null || chat.historyConfirmed)
+                ? { sentBelow: timesAsked(chat.messages, text) }
+                : {}),
               ...(files?.length ? { files } : {}),
               ...(attachmentFiles?.length ? { attachmentFiles } : {}),
               ...(attachments && attachments.length > 0
@@ -113,9 +116,11 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
     },
 
     noteAsked: (key, requestId, turn) =>
-      mutateBuffer(key, ({ messages }) => {
+      mutateBuffer(key, ({ messages, asked }) => {
         const own = messages.find((m) => m.role === "user" && m.requestId === requestId);
-        return own ? { asked: { turn, text: own.content } } : {};
+        if (!own) return {};
+        if (asked) revokeAttachmentUrls([asked.prompt], messages);
+        return { asked: { turn, prompt: own } };
       }),
 
     startAssistantMessage: (key, turnId, requestId) =>

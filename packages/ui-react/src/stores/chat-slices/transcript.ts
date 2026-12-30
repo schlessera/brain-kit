@@ -14,7 +14,7 @@ import type {
 } from "../chat-state.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
+import { appendPart, emptyChat, evictStale, revokeAttachmentUrls, withAsked } from "./buffers.js";
 import { sameAskKind } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
 import {
@@ -905,7 +905,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         }
         if (replace) {
           keepPageApprovals(next, existing.messages);
-          revokeAttachmentUrls(existing.messages, next);
+          revokeAttachmentUrls(existing.messages, withAsked(next, existing));
         }
         const askUser = reconcileAsks(next, existing.messages, existing);
         return { messages: next, askUser, historyPage };
@@ -953,7 +953,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         if (existing) reconcileAsks(drawn.messages, existing.messages);
         if (existing)
           revokeAttachmentUrls(existing.messages, [
-            ...drawn.messages,
+            ...withAsked(drawn.messages, existing),
             ...split!.unsaved.flatMap(({ rows }) => rows),
           ]);
         const restoredApprovals = markRestoredNetworkApprovals(existing?.networkApprovals);
@@ -1051,7 +1051,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           drawn.messages = withRequests(drawn.messages, current.messages, pairs);
           reconcileAsks(drawn.messages, current.messages);
           revokeAttachmentUrls(existing.messages, [
-            ...drawn.messages,
+            ...withAsked(drawn.messages, existing),
             ...unsaved.flatMap(({ rows }) => rows),
           ]);
           return {
@@ -1087,7 +1087,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const before = replaced(replaying);
         const keep = (messages: ChatMessage[]) => {
           const kept = keepUnsaved(messages, before, received, running);
-          revokeAttachmentUrls([...before, ...replaying.messages], kept);
+          revokeAttachmentUrls([...before, ...replaying.messages], withAsked(kept, replaying));
           return kept;
         };
         // Running status cannot make a lagging replay authoritative over

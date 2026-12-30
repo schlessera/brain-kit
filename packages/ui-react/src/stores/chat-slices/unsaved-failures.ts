@@ -53,6 +53,40 @@ const asks = (prompt: ChatMessage, text: string) => {
   return samePrompt(theirs!, mine!) || theirs!.trimmed.includes(mine!.trimmed);
 };
 
+/** How many messages in `rows` can be one with these words. */
+export const timesAsked = (rows: ChatMessage[], text: string) =>
+  rows.filter((row) => row.role === "user" && asks(row, text)).length;
+
+/** Whether a replay took this page's `asked` message away: the host has no more of its kind than before. */
+const isGone = (rows: ChatMessage[], asked: ChatMessage) =>
+  !rows.some((row) => row.role === "user" && row.requestId === asked.requestId) &&
+  timesAsked(rows, asked.content) <= (asked.sentBelow ?? 0);
+
+/** The message that a receipt gave `turn`, when a replay took it away. */
+export const lostPrompt = (chat: SessionChat | null | undefined, turn: string | undefined) =>
+  !!turn && chat?.asked?.turn === turn && isGone(chat.messages, chat.asked.prompt);
+
+/**
+ * The transcript with the message of the turn that failed at `index` once above
+ * it. Until a turn fails, a replay can take its message away, or draw the
+ * host's copy above the page's own. After it, both would stay so for good.
+ */
+export function withItsPrompt(
+  rows: ChatMessage[],
+  index: number,
+  asked: ChatMessage | undefined,
+): ChatMessage[] {
+  const first = index - cardsOf(rows[index - 1], rows[index]).length;
+  if (asked && isGone(rows, asked)) return rows.toSpliced(first, 0, pageOnly(asked));
+  const [host, own] = [rows[first - 2], rows[first - 1]];
+  if (own?.role !== "user" || own.fromHistory || own.sentBelow === undefined) return rows;
+  if (host?.role !== "user" || !host.fromHistory) return rows;
+  const [saved, sent] = turnsIn([host, own]);
+  if (!samePrompt(saved!, sent!)) return rows;
+  if (timesAsked(rows, own.content) <= own.sentBelow + 1) return rows;
+  return rows.toSpliced(first - 2, 2, { ...host, requestId: own.requestId });
+}
+
 /**
  * Whether the row at `index` is an earlier turn's answer that took the words of
  * `turn`: while a replay lacks the turn's own message, they go to the host's
@@ -63,16 +97,17 @@ export function answersAbove(
   rows: ChatMessage[],
   index: number,
   turn: string,
-  asked?: string,
+  asked?: ChatMessage,
 ): boolean {
   if (!rows[index]?.fromHistory) return false;
   const above = rows.findLastIndex((row, at) => at < index && row.role === "user");
   const below = rows.findLastIndex((row) => row.role === "user");
   if (above < 0) return false;
-  if (asked !== undefined && !asks(rows[above]!, asked)) return true;
+  if (asked && isGone(rows, asked)) return true;
+  if (asked && !asks(rows[above]!, asked.content)) return true;
   if (below < index || !rows[below]!.fromHistory) return false;
   const answer = rows.slice(below + 1);
-  if (!answer.length) return asked !== undefined && asks(rows[below]!, asked);
+  if (!answer.length) return !!asked && asks(rows[below]!, asked.content);
   return answer.every((row) => row.fromHistory && [undefined, turn].includes(turnOf(row)));
 }
 
@@ -795,15 +830,16 @@ export function withoutUnsaved(
 }
 
 /**
- * Whether the host's answer has all of the failed row at `i` by itself, though the
- * row is below one of the same turn that a replay filled with a part of that answer.
+ * Whether the host's answer has all of the failed row at `i` by itself, though a
+ * replay put a part of that answer above the row. That part has the row's turn,
+ * or the host gives that turn to the whole answer.
  */
 const repeatsAll = (pair: Turn | undefined, rows: ChatMessage[], i: number) => {
   const [above, row] = [rows[i - 1], rows[i]!];
   return (
     !!above &&
     !!turnOf(row) &&
-    turnOf(above) === turnOf(row) &&
+    [turnOf(above), pair?.turn].includes(turnOf(row)) &&
     !!pair?.text.startsWith(answerText([row])) &&
     toolsOf([row]).every((id) => pair.tools.includes(id))
   );

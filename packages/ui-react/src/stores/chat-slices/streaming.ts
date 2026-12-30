@@ -11,7 +11,7 @@ import { withoutRetry } from "./buffers.js";
 import { takeBack } from "./published-steps.js";
 import { textsOf } from "./transcript.js";
 import { unownedReplyIndex } from "./turn-reply.js";
-import { answersAbove, turnOf } from "./unsaved-failures.js";
+import { answersAbove, turnOf, withItsPrompt } from "./unsaved-failures.js";
 
 type StreamingSliceSlice = Pick<
   ChatState,
@@ -43,7 +43,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         (chat) => {
           const msgs = [...chat.messages];
           let index = -1;
-          const asked = turnId && chat.asked?.turn === turnId ? chat.asked.text : undefined;
+          const asked = turnId && chat.asked?.turn === turnId ? chat.asked.prompt : undefined;
           if (turnId) {
             index = msgs.findLastIndex((m) => m.role === "assistant" && turnOf(m) === turnId);
           }
@@ -96,7 +96,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
           // The buffer streams while its newest message does: a follow-up
           // already running after this message keeps it streaming.
           const streaming = msgs.some((m) => m.role === "assistant" && m.isStreaming);
-          return { messages: msgs, isStreaming: streaming };
+          return { messages: withItsPrompt(msgs, index, asked), isStreaming: streaming };
         },
         true,
       ),

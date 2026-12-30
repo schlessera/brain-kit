@@ -160,6 +160,8 @@ export interface ChatMessage {
   unsureSent?: true;
   /** @internal A failed answer kept below the host's shorter one, which can be another turn's (#577). */
   belowHost?: true;
+  /** @internal How many messages in these words were above it when it was sent here (#1717). */
+  sentBelow?: number;
   /** @internal What the host had of a running answer when a replay last joined the two (#1717). */
   hostRow?: ChatMessage;
   /**
@@ -589,7 +591,7 @@ export interface SessionChat {
    * @internal The newest message of this page that a receipt gave a turn. A replay
    * can take the message away while its turn runs, and the turn can fail then (#1717).
    */
-  asked?: { turn: string; text: string };
+  asked?: { turn: string; prompt: ChatMessage };
   /**
    * @internal This client holds the session's initial transcript (#1328): the host's
    * history for it arrived (an empty one counts), or the buffer is the one
