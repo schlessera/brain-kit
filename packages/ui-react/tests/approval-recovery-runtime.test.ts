@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import { until } from "../../../tests/helpers/until";
 import {
   createRecordingObservability,
   createStaticBackendRegistry,
@@ -48,6 +49,13 @@ let origin = "";
 let sequence = 0;
 const transcripts = new Map<string, SessionHistoryMessage[]>();
 const decisions = new Map<string, string>();
+/** Prompts of turns whose host requests share one tool ID (#6832). */
+const SHARED = "Check the ship:";
+/** Each command such a turn asked about, with the owner's decision. */
+const shared: Array<[command: string, behavior: string]> = [];
+/** A prompt whose reply stops half way until the test lets it finish. */
+const HALVES = "Report in two parts:";
+let finishReply = Promise.withResolvers<void>();
 
 const hook = runtimeHookPhases("approval-recovery-runtime");
 
@@ -119,15 +127,21 @@ beforeAll(async () => {
       const transcript = transcripts.get(sessionId) ?? [];
       transcripts.set(sessionId, transcript);
       transcript.push({ role: "user", content: prompt, toolCalls: [] });
-      const toolUseId = `wax-${sequence}`;
+      const reused = prompt.startsWith(SHARED);
+      const toolUseId = reused ? "ship-check" : `wax-${sequence}`;
+      const command = reused ? prompt.slice(SHARED.length + 1) : "seal --ears crew";
+      // This backend saves such a turn's reply only when it saves the next one.
+      if (reused)
+        bridge.emit({ type: "text_delta", sessionId, text: "Looking over the ship.\n\n" });
       const decision = await bridge.requestPermission({
         toolUseId,
         toolName: "Bash",
-        input: { command: "seal --ears crew" },
+        input: { command },
         kind: "command",
-        description: "Seal the crew's ears with wax.",
+        description: reused ? "Check the ship." : "Seal the crew's ears with wax.",
       });
       decisions.set(toolUseId, decision.behavior);
+      if (reused) shared.push([command, decision.behavior]);
       // The tool ran (or was refused), and every connection hears it.
       bridge.emit({
         type: "tool_result",
@@ -136,8 +150,19 @@ beforeAll(async () => {
         output: decision.behavior === "allow" ? "Ears sealed." : "Denied by user",
         isError: decision.behavior !== "allow",
       });
-      transcript.push({ role: "assistant", content: `Completed ${prompt}`, toolCalls: [] });
-      bridge.emit({ type: "text_delta", sessionId, text: `Completed ${prompt}` });
+      const halves = prompt.startsWith(HALVES);
+      if (halves) {
+        bridge.emit({ type: "text_delta", sessionId, text: "The first part. " });
+        await finishReply.promise;
+      }
+      const text = halves ? "The second part." : `Completed ${prompt}`;
+      if (!reused)
+        transcript.push({
+          role: "assistant",
+          content: halves ? `The first part. ${text}` : text,
+          toolCalls: [],
+        });
+      bridge.emit({ type: "text_delta", sessionId, text });
       bridge.emit({
         type: "result",
         sessionId,
@@ -300,4 +325,148 @@ describe.skipIf(!executablePath)("mounted approval recovery", () => {
       await context.close();
     }
   });
+
+  /** Route the page's sockets so that a test can cut them and hold them off. */
+  async function cuttable(page: Page) {
+    let away = false;
+    let cut = () => {};
+    await page.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
+      if (away) return void route.close({ code: 1006 });
+      const upstream = route.connectToServer();
+      cut = () => {
+        void route.close({ code: 1006 });
+        void upstream.close();
+      };
+      route.onMessage((message) => upstream.send(message));
+      upstream.onMessage((message) => route.send(message));
+    });
+    return {
+      leave: async () => {
+        away = true;
+        cut();
+        await page.waitForFunction("!window.__recoveryFixture.connected()");
+      },
+      back: async () => {
+        away = false;
+        await connected(page);
+      },
+    };
+  }
+
+  async function send(page: Page, text: string) {
+    const composer = page.locator("textarea.bk-composer");
+    await composer.fill(text);
+    await composer.locator("..").locator('[aria-label="Send"]').waitFor();
+    await composer.press("Enter");
+  }
+
+  const localContext = async () => {
+    const context = await browser!.newContext();
+    await context.route("**/*", (route) =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+    );
+    return context;
+  };
+
+  /**
+   * A second chat that is waiting too. With two running chats the host sends
+   * no connect snapshot, so a returning page gets history, then the pending
+   * request, then the status that names the running turn.
+   */
+  async function waitingPeer() {
+    const context = await localContext();
+    const page = await context.newPage();
+    await page.goto(origin);
+    await connected(page);
+    await send(page, "Watch for Charybdis");
+    const card = page.locator("[data-approval-card]").filter({ hasText: "seal --ears" });
+    await card.waitFor();
+    return async () => {
+      await card.getByRole("button", { name: "Deny", exact: true }).press("Enter");
+      await page.getByText("Completed Watch for Charybdis", { exact: true }).waitFor();
+      await context.close();
+    };
+  }
+
+  for (const choice of ["Allow", "Deny"] as const) {
+    test(`#6832 after a disconnect the page shows and answers the current turn's request, ${choice}`, async () => {
+      const context = await localContext();
+      const from = shared.length;
+      try {
+        const page = await context.newPage();
+        const wire = await cuttable(page);
+        await page.goto(origin);
+        await connected(page);
+        await send(page, `${SHARED} count --oars`);
+        const card = page.locator("[data-approval-card]");
+        await card.waitFor();
+        const endPeer = await waitingPeer();
+        await wire.leave();
+
+        // Another page ends that turn and starts the next one, whose request
+        // comes under the same ID.
+        const other = await context.newPage();
+        await other.goto(origin);
+        await connected(other);
+        const theirs = other.locator("[data-approval-card]");
+        await theirs.getByRole("button", { name: "Deny", exact: true }).press("Enter");
+        await other.getByText(`Completed ${SHARED} count --oars`, { exact: true }).waitFor();
+        await send(other, `${SHARED} read --chart`);
+        await theirs.filter({ hasText: "read --chart" }).waitFor();
+        expect(shared.slice(from)).toEqual([["count --oars", "deny"]]);
+
+        await wire.back();
+        await card.filter({ hasText: "read --chart" }).waitFor();
+        expect(await card.count(), "ONE_CURRENT_CARD").toBe(1);
+        const button = page.getByRole("button", { name: choice, exact: true });
+        expect(await button.count(), "ONE_CONTROL").toBe(1);
+        await button.press("Enter");
+        await page.getByText(`Completed ${SHARED} read --chart`, { exact: true }).waitFor();
+        expect(shared.slice(from), "OWN_ANSWER").toEqual([
+          ["count --oars", "deny"],
+          ["read --chart", choice === "Allow" ? "allow" : "deny"],
+        ]);
+        expect(await card.count()).toBe(0);
+        await endPeer();
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+
+    test(`#6832 a reply that follows a restored approval stays one reply, ${choice}`, async () => {
+      const context = await localContext();
+      try {
+        const page = await context.newPage();
+        const wire = await cuttable(page);
+        await page.goto(origin);
+        await connected(page);
+        const prompt = `${HALVES} the Sirens, ${choice}`;
+        finishReply = Promise.withResolvers();
+        await send(page, prompt);
+        await page.locator("[data-approval-card]").waitFor();
+        const endPeer = await waitingPeer();
+        await page.reload();
+        await connected(page);
+        await page.locator("[data-restored-approval]").waitFor();
+        await page.getByRole("button", { name: choice, exact: true }).press("Enter");
+        await page.getByText("The first part.", { exact: false }).first().waitFor();
+        const sessionId = await page.evaluate<string>("window.__recoveryFixture.activeSessionId()");
+        await wire.leave();
+        // The turn ends and is saved while the page is away.
+        finishReply.resolve();
+        await until(
+          () => transcripts.get(sessionId)?.at(-1)?.role === "assistant",
+          "the reply to be saved",
+        );
+        await wire.back();
+        await page.getByText("The second part.", { exact: false }).first().waitFor();
+        expect((await transcript(page)).text.split("The first part.").length - 1, "ONE_REPLY").toBe(
+          1,
+        );
+        await endPeer();
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+  }
 });

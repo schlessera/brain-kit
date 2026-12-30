@@ -290,9 +290,16 @@ export interface ToolCall {
   /**
    * The host turn that raised a restored approval (#1072), from its frame.
    * Only a restored card carries it: it is what a terminal frame or a
-   * recovery envelope is matched against.
+   * recovery envelope is matched against. A live card gets it too once
+   * another request has used its ID (#6832), so that its answer names it.
    */
   approvalTurnId?: string;
+  /**
+   * @internal The turn whose request drew this card (#6832), live or
+   * restored. It tells two requests under one ID apart, also after a
+   * reconnect has cleared `approvalTurnId`, and is never sent.
+   */
+  requestTurnId?: string;
   /**
    * A restored approval the host no longer lists as pending (#1072, D52 §4
    * R3): the card is read-only and says why. Set only while the host
@@ -468,6 +475,8 @@ export interface ToolApprovalMeta {
   revision?: string;
   origin?: string;
   network?: NetworkApprovalOffer;
+  /** The turn the host has named as running on this connection. */
+  runningTurn?: string;
 }
 
 /**

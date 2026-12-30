@@ -1927,3 +1927,463 @@ for (const [label, tool] of [
     }
   });
 }
+
+const chartApproval = (turnId: string) => ({
+  ...waxApproval(turnId),
+  input: { file_path: "chart.md" },
+});
+type Sailing = ReturnType<typeof sailing>;
+/** The approvals the owner can still answer, as input and turn. */
+const answerable = (h: Sailing) =>
+  h.approvals().flatMap((t) => (t.readOnly ? [] : [[t.input.file_path, t.approvalTurnId]]));
+const replies = (socket: Socket) =>
+  socket.sent
+    .map((raw) => JSON.parse(raw) as { type: string; toolUseId?: string; turnId?: string })
+    .filter((f) => f.type === "tool_approval" || f.type === "tool_denial")
+    .map((f) => [f.type, f.toolUseId, f.turnId]);
+const press = (h: Sailing, tool = h.approvals().find((t) => !t.readOnly)!, approved = true) =>
+  replyToToolApproval(h.root, h.sessionId, (f) => h.root.connection.send(f), tool, approved);
+const cardFor = (h: Sailing, file: string) =>
+  h
+    .buffer()
+    .messages.flatMap((m) => m.toolCalls)
+    .find((t) => t.input.file_path === file)!;
+function again(h: Sailing, rows: SessionHistoryMessage[], ...frames: object[]): Socket {
+  const next = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  for (const raw of replyTo(next.resumes().at(-1)!, rows)) next.raw(raw);
+  for (const frame of frames) next.deliver(frame);
+  return next;
+}
+const running = (turnId?: string, status = "thinking") => ({
+  type: "status",
+  sessionId: "s1",
+  ...(turnId ? { turnId } : {}),
+  status,
+});
+/** Turn one drew text and an approval, then the page lost the host. */
+function waitingOnWax(text = "The wax") {
+  const h = sailing();
+  h.history([user("Where?")]);
+  h.status("one");
+  if (text) {
+    h.frame({ type: "text_delta", text }, "one");
+    h.root.connection.flushChatDeltas();
+  }
+  h.socket.deliver(waxApproval("one"));
+  return h;
+}
+
+const savedWax = { id: "wax", name: "Write", input: { file_path: "wax.md" } };
+for (const [label, rows] of [
+  ["only the earlier prompt", [user("Where?")]],
+  ["both prompts", [user("Where?"), user("Next?")]],
+  ["both prompts named", [user("Where?", "one"), user("Next?", "two")]],
+  ["the earlier reply", [user("Where?"), { ...answer("The wax", "one"), toolCalls: [savedWax] }]],
+] as [string, SessionHistoryMessage[]][]) {
+  for (const text of ["The wax", ""]) {
+    for (const approved of [true, false]) {
+      test(`#6832 a reconnect shows the current turn's approval, saved=${label}, text=${!!text}, approved=${approved}`, () => {
+        const h = waitingOnWax(text);
+        const earlier = h.approvals()[0]!;
+        const next = again(h, rows, chartApproval("two"), running("two"));
+        expect(answerable(h), "CURRENT_REQUEST").toEqual([["chart.md", "two"]]);
+        expect(h.approvals().at(-1)!.input.file_path, "CURRENT_LAST").toBe("chart.md");
+        expect(press(h, earlier, approved), "EARLIER_CONTROL").toBe(false);
+        expect(replies(next)).toEqual([]);
+        expect(press(h, undefined, approved)).toBe(true);
+        expect(replies(next), "OWN_TURN").toEqual([
+          [approved ? "tool_approval" : "tool_denial", "wax", "two"],
+        ]);
+        expect(cardFor(h, "chart.md").status, "ANSWERED_CARD").toBe(
+          approved ? "approved" : "denied",
+        );
+        expect(["approved", "denied"]).not.toContain(cardFor(h, "wax.md")?.status);
+        // The answer and its result stay on the card it was given on.
+        next.deliver({
+          type: "tool_result",
+          sessionId: "s1",
+          turnId: "two",
+          toolUseId: "wax",
+          output: "Charted",
+          isError: false,
+        });
+        expect(cardFor(h, "chart.md").output, "OWN_RESULT").toBe("Charted");
+        expect(cardFor(h, "wax.md")?.output).toBeUndefined();
+        // Another reconnect that still lacks turn one brings nothing back.
+        again(h, rows, running("two"));
+        expect(answerable(h), "NOTHING_REOPENS").toEqual([]);
+      });
+    }
+  }
+}
+
+test("#6832 a later turn on one connection replaces an approval left open", () => {
+  const h = waitingOnWax();
+  const earlier = h.approvals()[0]!;
+  h.frame(
+    { type: "result", outcome: "success", durationMs: 0, numTurns: 1, isError: false },
+    "one",
+  );
+  h.status("two");
+  h.socket.deliver(chartApproval("two"));
+  expect(answerable(h), "CURRENT_REQUEST").toEqual([["chart.md", "two"]]);
+  expect(press(h, earlier)).toBe(false);
+  expect(press(h)).toBe(true);
+  expect(replies(h.socket)).toEqual([["tool_approval", "wax", "two"]]);
+});
+
+test("#6832 an identical request of a later turn is not answered by the earlier card", () => {
+  const h = waitingOnWax();
+  const earlier = h.approvals()[0]!;
+  h.status("one", "idle");
+  h.status("two");
+  h.socket.deliver(waxApproval("two"));
+  expect(press(h, earlier), "OTHER_TURN").toBe(false);
+  expect(answerable(h)).toEqual([["wax.md", "two"]]);
+  expect(press(h)).toBe(true);
+  expect(replies(h.socket)).toEqual([["tool_approval", "wax", "two"]]);
+});
+
+for (const named of [true, false]) {
+  for (const outcome of ["granted", "denied", "expired"] as const) {
+    test(`#6832 a settled request sent again leaves the current one alone, outcome=${outcome}, history names it=${named}`, () => {
+      const h = waitingOnWax();
+      if (outcome !== "expired") press(h, undefined, outcome === "granted");
+      h.frame({ type: "tool_resolution", toolUseId: "wax", outcome }, "one");
+      const rows = [
+        user("Where?"),
+        ...(named ? [{ ...answer("The wax", "one"), toolCalls: [savedWax] }] : []),
+      ];
+      const next = again(h, rows, running(undefined, "idle"), running("two"));
+      next.deliver(chartApproval("two"));
+      expect(answerable(h)).toEqual([["chart.md", "two"]]);
+      const current = h.approvals().find((t) => !t.readOnly)!;
+      for (let i = 0; i < 2; i++) next.deliver(waxApproval("one"));
+      expect(answerable(h), "CURRENT_REQUEST").toEqual([["chart.md", "two"]]);
+      next.deliver({
+        type: "tool_resolution",
+        sessionId: "s1",
+        turnId: "one",
+        toolUseId: "wax",
+        outcome,
+      });
+      expect(answerable(h), "OTHER_RESOLUTION").toEqual([["chart.md", "two"]]);
+      expect(press(h, current)).toBe(true);
+      expect(replies(next), "OWN_TURN").toEqual([["tool_approval", "wax", "two"]]);
+      next.deliver(waxApproval("one"));
+      expect(answerable(h), "NOTHING_REOPENS").toEqual([]);
+    });
+  }
+}
+
+test("#6832 a card without its turn never takes the turn of another chat's request", () => {
+  const h = waitingOnWax();
+  h.chat().setMessages("s2", []);
+  const next = again(h, [user("Where?")]);
+  expect(h.approvals()[0]!.approvalTurnId).toBeUndefined();
+  next.deliver({ ...chartApproval("two"), sessionId: "s2" });
+  const card = h.approvals()[0]!;
+  press(h, card);
+  expect(replies(next), "OTHER_CHAT").toEqual([]);
+  // A chat this page never opened keeps no card, but its request still counts.
+  const last = again(h, [user("Where?")]);
+  last.deliver({ ...chartApproval("three"), sessionId: "s3" });
+  press(h, h.approvals()[0]!);
+  expect(replies(last), "UNOPENED_CHAT").toEqual([]);
+});
+
+/** The second turn has begun its reply, so its request is drawn live in it. */
+function liveChart(h: Sailing, input = chartApproval("two").input, ended = true) {
+  if (ended) h.status("one", "idle");
+  h.status("two");
+  h.frame({ type: "text_delta", text: "The chart" }, "two");
+  h.root.connection.flushChatDeltas();
+  h.socket.deliver({ ...chartApproval("two"), input });
+  const card = h.approvals().find((t) => !t.readOnly)!;
+  expect(card.approvalTurnId, "LIVE_CARD").toBeUndefined();
+  return card;
+}
+
+for (const [ended, drawn] of [
+  [true, "live"],
+  [false, "live"],
+  [true, "restored"],
+] as const) {
+  test(`#6832 a late request of an earlier turn leaves the current card its own turn, ended=${ended}, ${drawn}`, () => {
+    const h = waitingOnWax();
+    liveChart(h, undefined, ended);
+    let socket = h.socket;
+    if (drawn === "restored") {
+      socket = again(h, [user("Where?")], chartApproval("two"), running("two"));
+      socket.deliver(running("one", "idle"));
+      expect(answerable(h)).toEqual([["chart.md", "two"]]);
+    }
+    socket.deliver(waxApproval("one"));
+    expect(h.approvals().filter((t) => !t.readOnly)).toHaveLength(1);
+    expect(press(h)).toBe(true);
+    expect(replies(socket), "OWN_TURN").toEqual([["tool_approval", "wax", "two"]]);
+    expect(cardFor(h, "chart.md").status).toBe("approved");
+  });
+}
+
+test("#6832 a live card of a later turn that asks the same is not answered by the earlier one", () => {
+  const h = waitingOnWax();
+  const earlier = h.approvals()[0]!;
+  const current = liveChart(h, waxApproval("two").input);
+  expect(press(h, earlier), "OTHER_TURN").toBe(false);
+  expect(replies(h.socket)).toEqual([]);
+  expect(press(h, current)).toBe(true);
+  expect(replies(h.socket)).toHaveLength(1);
+});
+
+for (const [saved, cut] of [
+  [true, false],
+  [false, false],
+  [false, true],
+]) {
+  test(`#6832 a closed request that named no turn never closes a different one, saved=${saved}, cut=${cut}`, () => {
+    const h = sailing();
+    const rows = [
+      user("Where?"),
+      ...(saved ? [{ ...answer("The wax"), toolCalls: [savedWax] }] : []),
+    ];
+    h.history(rows);
+    const { turnId: _, ...unnamed } = waxApproval("one");
+    h.socket.deliver(unnamed);
+    h.frame({ type: "tool_resolution", toolUseId: "wax", outcome: "expired" });
+    expect(answerable(h)).toEqual([]);
+    // Lost again after the history, before the host sent its requests.
+    if (cut) again(h, rows);
+    again(h, rows, chartApproval("two"), running("two"));
+    expect(answerable(h), "CURRENT_REQUEST").toEqual([["chart.md", "two"]]);
+  });
+}
+
+test("#6832 an answer never marks an unconfirmed card under the same ID", () => {
+  const h = waitingOnWax();
+  const { chat } = h.root.stores;
+  const [row] = h.buffer().messages.slice(-1);
+  const stale = {
+    ...row!,
+    id: "stale",
+    isStreaming: false,
+    toolCalls: [{ ...h.approvals()[0]!, restored: true as const, readOnly: "unlisted" as const }],
+  };
+  chat.setState({
+    buffers: { s1: { ...h.buffer(), messages: [stale, ...h.buffer().messages] } },
+  });
+  h.chat().resolveToolApproval("s1", "wax", true);
+  h.chat().markApprovalUnbound("s1", "wax");
+  expect(h.approvals()[0], "UNCONFIRMED_CARD").toEqual(stale.toolCalls[0]!);
+});
+
+test("#6832 a live card keeps its own turn when another chat uses its ID", () => {
+  const h = waitingOnWax();
+  h.chat().setMessages("s2", []);
+  h.socket.deliver({ ...chartApproval("two"), sessionId: "s2" });
+  expect(press(h)).toBe(true);
+  expect(replies(h.socket), "OWN_TURN").toEqual([["tool_approval", "wax", "one"]]);
+});
+
+test("#6832 unrelated approvals stay answerable beside a replaced one", () => {
+  const h = sailing();
+  h.history([user("Where?")]);
+  const oars = { ...waxApproval("two"), toolUseId: "oars", input: { file_path: "oars.md" } };
+  h.socket.deliver(waxApproval("one"));
+  h.status("one", "idle");
+  h.socket.deliver(oars);
+  h.socket.deliver(chartApproval("two"));
+  h.status("two");
+  expect(answerable(h).sort()).toEqual([
+    ["chart.md", "two"],
+    ["oars.md", "two"],
+  ]);
+  expect(press(h, cardFor(h, "oars.md"), false)).toBe(true);
+  expect(replies(h.socket)).toEqual([["tool_denial", "oars", "two"]]);
+  expect(answerable(h)).toEqual([["chart.md", "two"]]);
+});
+
+const pylos = JSON.stringify({ answers: { "Which harbour first?": "Pylos" } });
+const texts = (h: Sailing) =>
+  h
+    .buffer()
+    .messages.filter((m) => m.role === "assistant")
+    .map((m) => m.content);
+for (const [label, request, tool, output] of [
+  ["answered question", sailRequest, sailTool, pylos],
+  ["deferred question", sailRequest, sailTool, JSON.stringify(ASK_DEFERRED_PAYLOAD)],
+  ["approval", waxApproval("two"), savedWax, "Written"],
+] as const) {
+  for (const requestFirst of [true, false]) {
+    for (const ends of ["idle", "running", "finished before the reconnect"] as const) {
+      test(`#6832 one reply stays one reply after a prompt-only reload, ${label}, request first=${requestFirst}, ${ends}`, () => {
+        const h = sailing();
+        if (requestFirst) {
+          h.status("two");
+          h.socket.deliver(request);
+        }
+        h.history([sailPrompt]);
+        h.socket.deliver(request);
+        h.status("two");
+        if (label === "approval") press(h);
+        h.result(tool.id, output);
+        const finished = ends === "finished before the reconnect";
+        h.frame({ type: "text_delta", text: finished ? "To Pylos then." : "To Py" });
+        h.root.connection.flushChatDeltas();
+        if (finished) h.status("two", "idle");
+        const over = ends !== "running";
+        const saved = {
+          ...answer(over ? "To Pylos then." : "To Pylos", over ? "two" : undefined),
+          toolCalls: [{ ...tool, output }],
+        };
+        const next = again(
+          h,
+          [sailPrompt, saved],
+          over ? running(undefined, "idle") : running("two"),
+        );
+        if (!over) {
+          next.deliver({ type: "text_delta", sessionId: "s1", turnId: "two", text: " then." });
+          h.root.connection.flushChatDeltas();
+        }
+        expect(texts(h), "ONE_REPLY").toEqual(["To Pylos then."]);
+        expect(
+          h.buffer().messages.flatMap((m) => m.toolCalls.map((t) => [t.id, t.output])),
+          "ONE_TOOL",
+        ).toEqual([[tool.id, output]]);
+        expect(h.cards()).toHaveLength(label === "approval" ? 0 : 1);
+        // A second full replay changes nothing.
+        again(
+          h,
+          [sailPrompt, { ...saved, content: "To Pylos then.", turnId: "two" }],
+          running(undefined, "idle"),
+        );
+        expect(texts(h), "ONE_REPLY_AGAIN").toEqual(["To Pylos then."]);
+      });
+    }
+  }
+}
+
+test("#6832 a reply under way keeps its text when only its question is saved", () => {
+  const h = sailing();
+  h.history([sailPrompt]);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  h.result("sail", pylos);
+  h.frame({ type: "text_delta", text: "To Py" });
+  h.root.connection.flushChatDeltas();
+  const step = { ...answer(""), toolCalls: [{ ...sailTool, output: pylos }] };
+  const next = again(h, [sailPrompt, step], running("two"));
+  next.deliver({ type: "text_delta", sessionId: "s1", turnId: "two", text: "los" });
+  h.root.connection.flushChatDeltas();
+  expect(texts(h).join(""), "LIVE_TEXT").toBe("To Pylos");
+  again(h, [sailPrompt, step, answer("To Pylos then.", "two")], running(undefined, "idle"));
+  expect(texts(h).join(""), "SAVED_TEXT").toBe("To Pylos then.");
+  expect(h.cards()).toHaveLength(1);
+});
+
+for (const steps of [1, 2]) {
+  for (const cut of [1, 2, 3, 4]) {
+    if (cut === 4 && steps === 1) continue;
+    test(`#6832 a reply stays one reply when history comes in chunks, steps=${steps}, cut=${cut}`, () => {
+      const earlier = [user("Where?", "one"), answer("Ithaca.", "one")];
+      const h = sailing();
+      h.history([...earlier, sailPrompt]);
+      h.socket.deliver(sailRequest);
+      h.status("two");
+      h.result("sail", pylos);
+      h.frame({ type: "text_delta", text: "To Py" });
+      h.root.connection.flushChatDeltas();
+      const tools = { toolCalls: [{ ...sailTool, output: pylos }] };
+      const rows = [
+        ...earlier,
+        sailPrompt,
+        ...(steps === 1
+          ? [{ ...answer("To Pylos then.", "two"), ...tools }]
+          : [{ ...answer(""), ...tools }, answer("To Pylos then.", "two")]),
+      ];
+      const next = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+      for (const [append, messages] of [
+        [false, rows.slice(0, cut)],
+        [true, rows.slice(cut)],
+      ] as const)
+        next.deliver({
+          type: "session_history",
+          sessionId: "s1",
+          messages,
+          ...(append ? { append } : {}),
+        });
+      next.deliver(running(undefined, "idle"));
+      expect(texts(h).join(""), "ONE_REPLY").toBe("Ithaca.To Pylos then.");
+      expect(h.cards(), "ONE_CARD").toHaveLength(1);
+      expect(h.cards()[0]!.answers).toEqual({ "Which harbour first?": "Pylos" });
+    });
+  }
+}
+
+test("#6832 a restored question joins only its own turn's reply", () => {
+  const h = sailing();
+  h.history([sailPrompt]);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  h.result("sail", pylos);
+  h.status("two", "idle");
+  h.status("three");
+  h.frame({ type: "text_delta", text: "Watch" }, "three");
+  h.root.connection.flushChatDeltas();
+  const saved = {
+    ...answer("To Pylos then.", "two"),
+    toolCalls: [{ ...sailTool, output: pylos }],
+  };
+  const next = again(h, [sailPrompt, saved], running("three"));
+  next.deliver({ type: "text_delta", sessionId: "s1", turnId: "three", text: " the strait." });
+  h.root.connection.flushChatDeltas();
+  expect(texts(h), "TWO_TURNS").toEqual(["To Pylos then.", "Watch the strait."]);
+});
+
+for (const named of [true, false]) {
+  test(`#6832 a restored question stays when only its reply's text is saved, named=${named}`, () => {
+    const h = sailing();
+    h.history([sailPrompt]);
+    h.socket.deliver(sailRequest);
+    h.status("two");
+    h.socket.deliver({ ...sailRequest, requestId: "crew" });
+    h.result("sail", pylos);
+    h.frame({ type: "text_delta", text: "To Py" });
+    h.root.connection.flushChatDeltas();
+    again(h, [sailPrompt, answer("To Pylos", named ? "two" : undefined)], running("two"));
+    expect(texts(h).join(""), "ONE_REPLY").toBe("To Pylos");
+    expect(h.cards().map((e) => e.requestId)).toEqual(["sail", "crew"]);
+  });
+}
+
+test("#6832 an earlier turn's reply saved late does not take the current one", () => {
+  const h = sailing();
+  h.history([user("Where?")]);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  h.result("sail", pylos);
+  h.frame({ type: "text_delta", text: "To Py" });
+  h.root.connection.flushChatDeltas();
+  const rows = [user("Where?"), answer("Ithaca.", "one")];
+  const next = again(h, rows, running("two"));
+  next.deliver({ type: "text_delta", sessionId: "s1", turnId: "two", text: "los" });
+  h.root.connection.flushChatDeltas();
+  expect(texts(h).join("|"), "BOTH_REPLIES").toContain("To Pylos");
+  expect(texts(h)).toContain("Ithaca.");
+});
+
+test("#6832 a running reply saved in steps keeps its live text", () => {
+  const h = sailing();
+  h.history([sailPrompt]);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  h.result("sail", pylos);
+  h.frame({ type: "text_delta", text: "To Pylos" });
+  h.root.connection.flushChatDeltas();
+  const step = { ...answer(""), toolCalls: [{ ...sailTool, output: pylos }] };
+  const next = again(h, [sailPrompt, step, answer("To Py")], running("two"));
+  next.deliver({ type: "text_delta", sessionId: "s1", turnId: "two", text: " then." });
+  h.root.connection.flushChatDeltas();
+  expect(texts(h).join(""), "STEPS").toBe("To Pylos then.");
+  expect(h.cards()).toHaveLength(1);
+});

@@ -291,6 +291,7 @@ export const chatFrameHandlers = {
         ...(msg.revision ? { revision: msg.revision } : {}),
         ...(msg.origin ? { origin: msg.origin } : {}),
         ...(msg.network ? { network: msg.network } : {}),
+        ...(context.runningTurn ? { runningTurn: context.runningTurn } : {}),
       },
     );
   },

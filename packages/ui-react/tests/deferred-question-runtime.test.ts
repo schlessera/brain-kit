@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import { until } from "../../../tests/helpers/until";
 import {
   createRecordingObservability,
   createStaticBackendRegistry,
@@ -71,6 +72,9 @@ const PAIR = "Ask about the harbour and the crew.";
 const UNSAVED = "Set sail.";
 const WITH_APPROVAL = "Check the wax and set sail.";
 const PROMPT_ONLY = "Ask before saving the sailing plan.";
+/** Its reply stops half way until the test lets it finish. */
+const HALVES = `${PROMPT_ONLY} Then report in two parts.`;
+let finishReply = Promise.withResolvers<void>();
 const WITH_TOOL = "Save the sailing plan and ask.";
 /** A message whose turn keeps working until it is stopped. */
 const HOLD = "Hold the ship while I think.";
@@ -266,7 +270,13 @@ beforeAll(async () => {
               { role: "user", content: "Where are we bound?", toolCalls: [], turnId: "t1" },
               { role: "assistant", content: "Ithaca.", toolCalls: [], turnId: "t1" },
             ]
-          : [{ role: "user", content: saved ? WITH_TOOL : PROMPT_ONLY, toolCalls: [] }];
+          : [
+              {
+                role: "user",
+                content: saved ? WITH_TOOL : prompt.split("\n", 1)[0]!,
+                toolCalls: [],
+              },
+            ];
         if (saved)
           history.push({
             role: "assistant",
@@ -295,7 +305,11 @@ beforeAll(async () => {
       settled.push(result);
       const output = JSON.stringify("deferred" in result ? ASK_DEFERRED_PAYLOAD : result);
       bridge.emit({ type: "tool_result", sessionId, toolUseId: requestId, output, isError: false });
-      bridge.emit({ type: "text_delta", sessionId, text: " I will wait for your answer." });
+      if (prompt.includes(HALVES)) {
+        bridge.emit({ type: "text_delta", sessionId, text: " I will wait" });
+        await finishReply.promise;
+        bridge.emit({ type: "text_delta", sessionId, text: " for your answer." });
+      } else bridge.emit({ type: "text_delta", sessionId, text: " I will wait for your answer." });
       histories.set(sessionId, [
         { role: "user", content: prompt.split("\n", 1)[0]!, toolCalls: [] },
         {
@@ -990,6 +1004,60 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       }
     } finally {
       await context.close();
+    }
+  }, 120_000);
+
+  test("#6832 a reply that follows a restored question stays one reply after a disconnect", async () => {
+    finishReply = Promise.withResolvers();
+    const { context, drop, filter } = await newContext(390);
+    // With two running chats no connect snapshot opens a reply, so the
+    // restored question stands in a row of its own.
+    const peer = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      const other = await openPage(peer.context, "light");
+      await page.locator("textarea.bk-composer").fill(HALVES);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      const option = page.getByRole("radio", { name: /Pylos/ });
+      await option.waitFor();
+      await other.locator("textarea.bk-composer").fill(HOLD);
+      await other.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      await other.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+      await page.reload();
+      await page.waitForFunction(
+        "window.__answers?.historyLoads() && window.__answers.activeAsk()",
+      );
+      await option.press("Space");
+      await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("I will wait", { exact: false }).first().waitFor();
+      const session = await page.evaluate<string>("window.__answers.activeSession()");
+      for (let i = 0; i < 2; i++) {
+        const loads = await page.evaluate<number>("window.__answers.historyLoads()");
+        // The turn ends and is saved while the page is away.
+        filter(() => false);
+        finishReply.resolve();
+        await until(() => histories.get(session)?.length === 2, "the reply to be saved");
+        filter();
+        drop();
+        await page.waitForFunction(
+          (before) =>
+            (
+              window as unknown as { __answers: { historyLoads(): number } }
+            ).__answers.historyLoads() > before,
+          loads,
+        );
+        await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
+        expect(
+          await page.evaluate(() => document.body.innerText.split("I will wait").length - 1),
+          "ONE_REPLY",
+        ).toBe(1);
+        expect(
+          await page.evaluate<string[]>("window.__answers.activeCardRequestIds()"),
+        ).toHaveLength(1);
+      }
+    } finally {
+      await context.close();
+      await peer.context.close();
     }
   }, 120_000);
 

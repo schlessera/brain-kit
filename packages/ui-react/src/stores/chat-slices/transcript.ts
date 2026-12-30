@@ -12,7 +12,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
-import { insertRequestShell, promptIdAt, replyTurnAt } from "./turn-reply.js";
+import { insertRequestShell, promptIdAt, replyTurnAt, toolTurnAt } from "./turn-reply.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
@@ -59,7 +59,7 @@ export function carryReplay(buffer: SessionChat): SessionChat["carried"] {
   const asks = rows.flatMap((m) => m.askUserExchanges?.filter((e) => e.turnId) ?? []);
   const tools = rows.flatMap((m, i) =>
     m.toolCalls.flatMap((tool) => {
-      const turnId = tool.approvalTurnId ?? replyTurnAt(rows, i);
+      const turnId = toolTurnAt(rows, i, tool);
       const finished =
         turnId &&
         tool.status === "complete" &&
@@ -330,6 +330,53 @@ function retainOmittedMessage(m: ChatMessage): ChatMessage {
     ...(m.isStreaming ? { turnId: undefined, streamTurnId: m.turnId ?? m.streamTurnId } : {}),
     ...(hasPending ? { toolCalls: m.toolCalls.map(retainOmittedApproval) } : {}),
   };
+}
+
+/**
+ * A request drawn before its reply began stands in a shell of its own, and
+ * the reply's text follows in a second row. The host saves both as one
+ * message. Join the two rows when history brings that message, so the drawn
+ * text is reconciled with it and not kept beside it. A shell whose reply
+ * history does not hold stays as it is.
+ */
+function joinShells<T extends Pick<SessionChat, "messages">>(drawn: T, next: ChatMessage[]): T {
+  const rows = [...drawn.messages];
+  for (let i = 0; i + 1 < rows.length && i < next.length; i++) {
+    const shell = rows[i]!;
+    const reply = rows[i + 1]!;
+    const turn = shell.turnId;
+    if (!shell.turnShell || !turn || reply.role !== "assistant" || reply.turnShell) continue;
+    if ((reply.turnId ?? reply.streamTurnId) !== turn) continue;
+    const saved = next[i]!;
+    const owner = replyTurnAt(next, i);
+    if (saved.role !== "assistant") continue;
+    if (owner && owner !== turn) continue;
+    const before = shell.toolCalls.filter((t) => !reply.toolCalls.some((own) => own.id === t.id));
+    const place = (part: MessagePart, from: ToolCall[]): MessagePart[] => {
+      if (part.kind !== "tool") return [part];
+      const tool = from[part.toolIndex]!;
+      const at = before.indexOf(tool);
+      if (from === reply.toolCalls)
+        return [{ kind: "tool", toolIndex: before.length + part.toolIndex }];
+      return at < 0 ? [] : [{ kind: "tool", toolIndex: at }];
+    };
+    const asks = [
+      ...(shell.askUserExchanges ?? []).filter(
+        (e) => !reply.askUserExchanges?.some((own) => own.requestId === e.requestId),
+      ),
+      ...(reply.askUserExchanges ?? []),
+    ];
+    rows.splice(i, 2, {
+      ...reply,
+      toolCalls: [...before, ...reply.toolCalls],
+      parts: [
+        ...shell.parts.flatMap((part) => place(part, shell.toolCalls)),
+        ...reply.parts.flatMap((part) => place(part, reply.toolCalls)),
+      ],
+      ...(asks.length ? { askUserExchanges: asks } : {}),
+    });
+  }
+  return rows.length === drawn.messages.length ? drawn : { ...drawn, messages: rows };
 }
 
 /**
@@ -1086,12 +1133,15 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         }
         const existing = state.buffers[key];
         const base = existing
-          ? {
-              messages: existing.historyPage
-                ? [...messages.slice(0, existing.historyPage.startIndex), ...existing.messages]
-                : existing.messages,
-              isStreaming: existing.isStreaming,
-            }
+          ? joinShells(
+              {
+                messages: existing.historyPage
+                  ? [...messages.slice(0, existing.historyPage.startIndex), ...existing.messages]
+                  : existing.messages,
+                isStreaming: existing.isStreaming,
+              },
+              messages,
+            )
           : null;
         const drawn = base ? keepDrawnMessages(messages, base) : { messages, isStreaming: false };
         if (existing) reconcileAsks(drawn.messages, existing.messages);
@@ -1157,11 +1207,13 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           const { base, received } = existing.replay;
           const now = existing.messages.at(-1);
           const live = base.messages.at(-1);
-          const current =
+          const all = [...received, ...messages];
+          const current = joinShells(
             now && live && now.id === live.id
               ? { ...base, messages: [...base.messages.slice(0, -1), now] }
-              : base;
-          const all = [...received, ...messages];
+              : base,
+            all,
+          );
           // What earlier chunks reconciled stays as it is (#4747): only this
           // chunk's messages are reconciled, plus the earlier chunk's last
           // message when that chunk held it back as the live answer (it was

@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../chat-state.js";
+import type { ChatMessage, ToolCall } from "../chat-state.js";
 
 /**
  * The reply a turn's frame belongs to when no assistant message carries the
@@ -37,6 +37,52 @@ export function replyTurnAt(rows: readonly ChatMessage[], index: number): string
   }
   return undefined;
 }
+
+/** The turn a call belongs to: its request's own, or else its reply's. */
+export function toolTurnAt(
+  rows: readonly ChatMessage[],
+  index: number,
+  tool: ToolCall,
+): string | undefined {
+  return tool.approvalTurnId ?? tool.requestTurnId ?? replyTurnAt(rows, index);
+}
+
+/** Pending, and not closed for a reason: `unlisted` can still open again. */
+export const isOpenApproval = (tool: ToolCall): boolean =>
+  tool.status === "pending_approval" && (!tool.readOnly || tool.readOnly === "unlisted");
+
+/** `rows` with `change` applied to every open approval under `id`. Rows and
+ * calls it leaves alone keep their identity. */
+export function changeOpenApprovals(
+  rows: ChatMessage[],
+  id: string,
+  change: (tool: ToolCall, row: number) => ToolCall,
+): ChatMessage[] {
+  let changed = false;
+  const next = rows.map((row, at) => {
+    const toolCalls = row.toolCalls.map((t) =>
+      t.id === id && isOpenApproval(t) ? change(t, at) : t,
+    );
+    if (toolCalls.every((t, i) => t === row.toolCalls[i])) return row;
+    changed = true;
+    return { ...row, toolCalls };
+  });
+  return changed ? next : rows;
+}
+
+/**
+ * A reply that names no turn is sent with the turn of the latest request
+ * under its ID. When that request is not the one an open card shows, the card
+ * must not lend it its answer: a card drawn live names its own turn from now
+ * on, and one still unconfirmed since a reconnect takes no answer until the
+ * host sends its request again.
+ */
+export const separateOpenApprovals = (rows: ChatMessage[], id: string): ChatMessage[] =>
+  changeOpenApprovals(rows, id, (t, at) => {
+    if (t.readOnly || t.approvalTurnId) return t;
+    const turn = t.restored ? undefined : toolTurnAt(rows, at, t);
+    return turn ? { ...t, approvalTurnId: turn } : { ...t, restored: true, readOnly: "unlisted" };
+  });
 
 /** The prompt a row answers, by the id a repeated replay keeps. */
 export function promptIdAt(rows: readonly ChatMessage[], index: number): string | undefined {
