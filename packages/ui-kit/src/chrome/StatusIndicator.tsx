@@ -175,7 +175,7 @@ export function StatusIndicator(p: StatusIndicatorProps) {
     trigger,
     tooltip,
     shown,
-    setShown,
+    hide,
     open,
     setOpen,
     position,
@@ -196,9 +196,9 @@ export function StatusIndicator(p: StatusIndicatorProps) {
   useEffect(() => {
     if (empty) {
       setOpen(false);
-      setShown(false);
+      hide();
     }
-  }, [empty, setOpen, setShown]);
+  }, [empty, setOpen, hide]);
 
   // The consumer's handle follows the trigger in and out of the slot.
   useLayoutEffect(() => {
@@ -271,10 +271,7 @@ export function StatusIndicator(p: StatusIndicatorProps) {
           aria-controls={`${id}-details`}
           aria-describedby={shown ? `${id}-tooltip` : undefined}
           {...triggerProps}
-          onPointerEnter={(event) => {
-            retakeScheme();
-            triggerProps.onPointerEnter(event);
-          }}
+          onPointerEnter={retakeScheme}
           onFocus={() => {
             retakeScheme();
             triggerProps.onFocus();
