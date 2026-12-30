@@ -127,6 +127,12 @@ export const FILE_INPUT_TESTS: Readonly<Record<string, readonly RegExp[]>> = {
   "tests/docs-paths.test.ts": [/.+/],
   "tests/decision-citations.test.ts": [/.+/],
   "tests/public-docs.test.ts": [/\.(?:md|ya?ml|tsx?)$/],
+  // Imports in text the type checker never reads, against the recorded exports.
+  "tests/embedded-imports.test.ts": [
+    /\.(?:md|py|sh|mjs|cjs|js)$/,
+    /^api-report\//,
+    /^packages\/ui-react\/tests\/fixtures\/external-speech-client\.ts$/,
+  ],
   "tests/seam-list.test.ts": [
     /^docs\/(?:extending\/README\.md|integration-contract\/package-api\.md)$/,
     /^packages\/[^/]+\/(?:src\/|package\.json$)/,

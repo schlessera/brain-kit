@@ -632,8 +632,7 @@ whose relay never reports keeps its profile's class.
 
 ## Consumer frames without `pong` (breaking before 1.0, #3389)
 
-`@schlessera/brain-ui-sdk/protocol` (and the root and `./client` entries that
-re-export it) exports `ConsumerServerMessage`, defined as
+`@schlessera/brain-ui-sdk/protocol` exports `ConsumerServerMessage`, defined as
 `Exclude<ServerMessage, ServerPong>`: the frames `BrainUiClient` hands its
 consumer. `ServerFrameHandlers` is keyed on `ConsumerServerMessage["type"]`
 and its `onAny` takes a `ConsumerServerMessage`. Before, both were keyed on
@@ -662,9 +661,8 @@ unchanged.
 
 ## Reading a chat deletion's outcome (additive, #3455)
 
-`@schlessera/brain-ui-sdk/protocol` (and the root and `./client` entries that
-re-export it) exports `ChatDeletionNotAdmitted`, the 404 body of
-`GET /api/chat-deletions/:operationId` when nothing is retired under that
+`@schlessera/brain-ui-sdk/protocol` exports `ChatDeletionNotAdmitted`, the 404
+body of `GET /api/chat-deletions/:operationId` when nothing is retired under that
 operation for the caller. In `@schlessera/brain-ui-server`, the chat deletion
 service gains `read(operationId, principalId)`, which returns the caller's
 current receipt or null and never admits or cleans up. Semantics are in the
@@ -674,7 +672,7 @@ current receipt or null and never admits or cleans up. Semantics are in the
 
 ## Explicit chat deletion (additive, #3230)
 
-`@schlessera/brain-ui-sdk/protocol` (and the root and `./client` entries that re-export it) exports `CHAT_DELETION_CAPABILITY`
+`@schlessera/brain-ui-sdk/protocol` exports `CHAT_DELETION_CAPABILITY`
 (`"chatDeletion"`), `ChatDeletionRequest`, `ChatDeletionReceipt`,
 `ChatDeletionStore`, `ChatDeletionOutcome`, `ChatDeletionRetained`,
 `ChatDeletionRefusal` and `ServerChatRetired`, now a member of `ServerMessage`.
@@ -2017,9 +2015,9 @@ reads:
   it, or on a read card that offers no `DENY_ONCE`, is declined as unanswered.
   A mail card's deny declines the write whether or not it carries `userDenied`.
 - A Google request the client cannot read (`UnreadableGoogleApproval`,
-  `packages/ui-sdk/src/protocol.ts`), from `/protocol`, `/client`, `/server`
-  and the root: `{ type: "tool_approval_request", kind: "google", toolUseId,
-  toolName, input, sessionId?, turnId?, revision? }`, what a client keeps of a
+  `packages/ui-sdk/src/protocol.ts`), from `/protocol`:
+  `{ type: "tool_approval_request", kind: "google", toolUseId, toolName,
+  input, sessionId?, turnId?, revision? }`, what a client keeps of a
   `google` request whose `input` parses as neither the read nor the mail
   schema (#5478, additive in 0.46.0). `parseServerMessage` still refuses that
   frame. `BrainUiClientOptions.onUnreadableGoogleApproval(approval)`
@@ -7389,7 +7387,7 @@ authentication epoch; forbidden responses clear it.
 
 ### Storage pressure policy constants (additive, #4539)
 
-`@schlessera/brain-ui-sdk/protocol` (and the package root) exports the pressure
+`@schlessera/brain-ui-sdk/protocol` exports the pressure
 policy from the [storage guidance decision](../decisions/storage-guidance.md) as
 named numeric constants. The host's severity computation reads them, so a client
 drawing threshold ticks, bands or recovery copy stays in step with the severity

@@ -507,11 +507,11 @@ promises.
   `LocationHandlerOptions`), `handleQueryActivity` and `handleShowBlock` run
   one bridge tool each against the turn's `BackendBridge`.
   `handleRequestImageMask` (with `ImageMaskHandlerOptions`) is the one
-  exception to `/server`: it comes from `@schlessera/brain-host-runtime`,
+  handler not on `/server`: it comes from `@schlessera/brain-host-runtime`,
   because a mask beside a scratch draft may be checked in a sandboxed
-  maintenance worker (#5256). Pair them with the
-  public contracts (`BRIDGE_TOOL_CONTRACTS`, the input schemas and briefs)
-  for the tool definitions, and auto-allow them from
+  maintenance worker (#5256). Pair them with the public contracts
+  (`BRIDGE_TOOL_CONTRACTS`, the input schemas and briefs) from
+  `@schlessera/brain-ui-sdk/tool-contracts` for the tool definitions, and auto-allow them from
   `BRIDGE_TOOL_POSTURE.allowedTools(prefix)`, never from a local list. A
   `handleTurnTemp` (#1703) uses `TurnTempAccess` bound to the live worker's
   held private tmpfs descriptor and emits `TurnTempPurgeRecord` receipts;

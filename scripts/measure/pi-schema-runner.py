@@ -53,7 +53,7 @@ def current(bun, replay=None, completed_flat=None):
     links = {str(p.relative_to(ROOT)): str(p.readlink()) for p in sorted((ROOT/"node_modules").rglob("*")) if p.is_symlink()}
     version = subprocess.check_output([str(bun), "--version"], cwd=ROOT).decode().strip()
     if version != "1.4.2": raise RuntimeError("This protocol requires exact Bun1.4.2.")
-    code='import {measurementSchema,PI_SCHEMA_PROMPT,PI_SCHEMA_ARMS} from "./scripts/measure/pi-schema-measurement.ts"; import {toolInputJsonSchema,SHOW_BLOCK_DESCRIPTION} from "@schlessera/brain-ui-sdk/server"; console.log(JSON.stringify({prompt:PI_SCHEMA_PROMPT,description:SHOW_BLOCK_DESCRIPTION,options:PI_SCHEMA_ARMS,parameters:Object.fromEntries(["flat","shared","shared-trimmed"].map(form=>[form,toolInputJsonSchema(measurementSchema(form))]))}));'
+    code='import {measurementSchema,PI_SCHEMA_PROMPT,PI_SCHEMA_ARMS} from "./scripts/measure/pi-schema-measurement.ts"; import {toolInputJsonSchema,SHOW_BLOCK_DESCRIPTION} from "@schlessera/brain-ui-sdk/tool-contracts"; console.log(JSON.stringify({prompt:PI_SCHEMA_PROMPT,description:SHOW_BLOCK_DESCRIPTION,options:PI_SCHEMA_ARMS,parameters:Object.fromEntries(["flat","shared","shared-trimmed"].map(form=>[form,toolInputJsonSchema(measurementSchema(form))]))}));'
     inputs=json.loads(subprocess.check_output([str(bun),"-e",code],cwd=ROOT))
     prefix=None
     if replay is not None:

@@ -382,7 +382,12 @@ describe("affected CI checks", () => {
       workspaces(f.dir),
     );
     expect(plan.tests).toEqual(
-      [...documentGuards, "tests/changeset-gate.test.ts", "tests/release-manifest.test.ts"].sort(),
+      [
+        ...documentGuards,
+        "tests/changeset-gate.test.ts",
+        "tests/embedded-imports.test.ts",
+        "tests/release-manifest.test.ts",
+      ].sort(),
     );
     expect(plan.typecheck).toBe(false);
     expect(plan.pack).toBe(false);
@@ -599,6 +604,9 @@ describe("file-reading invariant inputs", () => {
       "docs/process/evidence/test-wait-review-partition.json",
       ["tests/test-wait-review-partition.test.ts"],
     ],
+    ["scripts/measure/pi-schema-runner.py", ["tests/embedded-imports.test.ts"]],
+    ["docs/extending/speech.md", ["tests/embedded-imports.test.ts"]],
+    ["api-report/ui-sdk.txt", ["tests/embedded-imports.test.ts"]],
     ["README.md", ["tests/release-manifest.test.ts"]],
     ["ROADMAP.md", ["tests/release-manifest.test.ts"]],
     ["CONTRIBUTING.md", ["tests/release-manifest.test.ts"]],
