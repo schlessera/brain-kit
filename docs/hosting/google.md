@@ -439,9 +439,11 @@ is `available` once the server can use the account.
   brain-kit can put every message back as it was, **Undo** in the chat's journal
   takes the messages out of Trash and restores their labels for seven days. It
   cannot restore a message from Spam or one with a label Gmail's tools cannot
-  add. Only `operations: { gmail.trash: allow }` skips the card, and only for
-  mail brain-kit can put back, in a session that has read no untrusted content;
-  any other trash still asks, or is denied under `modes.irreversible: deny`.
+  add, or a trash by thread when Gmail does not name the thread of each message.
+  Only `operations: { gmail.trash: allow }` skips the card, in voice too, and
+  only for mail brain-kit can put back, within the policy's limits, in a session
+  that has read no untrusted content; any other trash still asks, or is denied
+  under `modes.irreversible: deny`.
 - **Send** shows its card every time, with no standing choice, and runs only
   with the card unedited. A send goes from the connected account with
   Gmail's signature off, and the card shows exactly the recipients, subject and

@@ -215,7 +215,7 @@ account.
 | `gmail.search` | `brain_google_gmail_search` | read | — | — |
 | `gmail.thread.get`, `gmail.message.get`, `gmail.draft.get`, `gmail.labels.list` | `brain_google_gmail_read` | read | — | — |
 | `gmail.modify` (archive/unarchive, read/unread, star/unstar, add/remove user labels) | `brain_google_gmail_modify` | reversible | a system label other than INBOX, UNREAD, STARRED | the action (`archive`, `label:<id>`, …) |
-| `gmail.trash` | `brain_google_gmail_trash` | reversible | a message whose pre-read labels its undo cannot all restore (`SPAM`, an unrecognised label, more than one call can add), or a call with no host pre-read, a terminal's included (§7) | — |
+| `gmail.trash` | `brain_google_gmail_trash` | reversible | a message whose pre-read labels its undo cannot all restore (`SPAM`, an unrecognised label, more than one call can add), a trash by thread where a message's own read does not name a requested thread, or a call with no host pre-read, a terminal's included (§7) | — |
 | `gmail.draft.save` (create, reply, update) | `brain_google_gmail_draft` | reversible | updating a draft brain-kit did not create, or whose current fingerprint differs from brain-kit's last recorded post-write fingerprint | `drafts` |
 | `gmail.draft.send` | `brain_google_gmail_send` | irreversible | — | never remembered (§14 Q2) |
 
@@ -895,6 +895,11 @@ The write columns below specify the MCP port's admission targets. Policy
 | Any other principal | refused (§14 Q9) | refused | refused |
 | `brain google … --json` (standalone) | policy | modify and draft create, only where `standalone.reversible: allow` and the operation's mode is `allow` | refused |
 | Core MCP inside a hosted worker | disallowed | disallowed | disallowed |
+
+A reversible trash is the exception in the Reversible column (#6003, §5): it
+follows `modes.irreversible`, so it takes a card, and voice refuses it, unless
+`gmail.trash: allow` admits it in an untainted session. It has no remembered
+approval or session allowance, and standalone always refuses it.
 
 Autonomous Google work (scheduled triage that prepares drafts) is a later issue.
 Schedule envelopes already bind exact tools, bounds and targets

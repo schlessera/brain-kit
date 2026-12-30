@@ -96,8 +96,24 @@ within a week, not hours.
     approval request, which the owner answers on a card. A reversible write
     (labels, drafts) runs without a card only under the policy's `allow`, a
     remembered approval or an allowance the owner granted on screen for the
-    session. A send or a trash shows its exact card every time, with no
-    standing choice, and brain-kit cannot undo a trash. Voice never grants.
+    session. A send shows its exact card every time, with no standing choice,
+    and cannot be undone. A trash also shows its exact card by default and
+    never offers a standing choice; `modes.irreversible: deny` or
+    `gmail.trash: deny` stops it before any request to Google. **One setting
+    skips that card:** `operations: { gmail.trash: allow }` lets the agent
+    trash mail without asking, and it takes precedence over
+    `modes.irreversible: deny`. It covers only mail the host can put back,
+    within the policy's limits, in a session that has read no untrusted
+    content. Any other trash still asks, or is denied under
+    `modes.irreversible: deny`: a message in Spam, one with a label Gmail's
+    tools cannot add, or a trash by thread when Gmail does not name the thread
+    of each message. For seven days the owner can undo a hosted trash the host
+    can put back, from the chat's journal, while every message is still in
+    Trash and the policy does not deny a trash. One whose outcome is unknown
+    has no undo. Voice never grants, and a call that needs a card refuses
+    there; it runs what the policy or an earlier on-screen choice already
+    admits, which includes a trash under `gmail.trash: allow`. The standalone
+    `brain google` never sends or trashes.
     A Google result reaches a model or voice provider only after the owner
     confirms that provider does not train on their data. Disconnect closes
     Google first (new calls refuse and running ones are cancelled, across
