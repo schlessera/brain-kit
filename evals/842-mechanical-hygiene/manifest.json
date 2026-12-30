@@ -1,0 +1,39 @@
+{
+  "id": "842-mechanical-hygiene",
+  "title": "Mechanical hygiene",
+  "purpose": "Exact source maps and destructive edits in mechanical hygiene.",
+  "decision": "docs/decisions/mechanical-hygiene.md",
+  "adoption": "Go for a bounded CLI repair command; no-go for the Jev gate.",
+  "limits": "The result covers mechanical repairs only.",
+  "sets": [
+    {
+      "issue": 842,
+      "harness": "evals/842-mechanical-hygiene/run.ts",
+      "cases": [
+        {
+          "path": "evals/cases/842-decisive.json",
+          "sha256": "30ff618d510aae2f46985c80c4e19a88789708b8aed0f5a39b41a72f38014342"
+        },
+        {
+          "path": "evals/cases/842-mechanical-hygiene.json",
+          "sha256": "41672a52691d4fdaef257ac9b6a9dba98471ffb51388d16c168b207abfe97d67"
+        }
+      ],
+      "tests": ["experiments/lean-mechanical-hygiene-scoring.test.ts"],
+      "records": [
+        {
+          "path": "evals/842-mechanical-hygiene/results-2026-10-11.json",
+          "sha256": "a7fd3b6cc918cf151f12bcc361277b1dcbb705f82215a21f9541ae6a6bc7c59a",
+          "commit": "663700e53b75ab23506c769c11145a32e5a3b7a8"
+        },
+        {
+          "path": "evals/842-mechanical-hygiene/results-haiku-5-5-2026-10-11.json",
+          "sha256": "0ab9af1b350bcb6bde43ab6201b4430b692ba570e80aea010dea7b06c1e52195",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ],
+      "invocation": "bun evals/842-mechanical-hygiene/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
+    }
+  ]
+}
