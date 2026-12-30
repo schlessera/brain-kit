@@ -297,7 +297,9 @@ None of these moves the board's status.
 
 A salary range on a card is stored as annual bounds only when the text is
 dollar pay. Another currency gives no salary at all, and figures that may not
-be the pay keep their text with no bounds.
+be the pay keep their text with no bounds. That includes a range followed by
+words the parser does not know, such as `(signing bonus)`, and two figures for
+different periods.
 
 The same judgement is recorded in the jobs database: `ok` and `empty` are logged
 as `completed`, `unparseable` and `not_run` as `failed`, so a board that could

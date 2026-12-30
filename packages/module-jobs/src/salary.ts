@@ -16,7 +16,11 @@ const HOUR = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:hour|hr)\b\.?|\bhourly
 const YEAR = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:year|yr|annum)\b\.?|\b(?:annually|annual|yearly)\b|p\.a\.`;
 const OTHER = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:day|week|wk|month|mo)\b\.?|\b(?:daily|weekly|monthly)\b`;
 const HOURLY_RE = new RegExp(HOUR, "i");
+const YEARLY_RE = new RegExp(YEAR, "i");
 const OTHER_PERIOD_RE = new RegExp(OTHER, "i");
+/** Pay for a piece of work, which says even less about a year. */
+const PIECE_RE =
+  /(?:\bper|\/)\s*(?:shift|visit|session|night|project|assignment|mile|unit|piece)\b/i;
 
 /** Amounts of another currency: `CA$`, `€`, or a code beside a bare dollar sign. */
 const OTHER_CURRENCY_RE =
@@ -75,7 +79,7 @@ const FIGURE = String.raw`(\d[\d,]*(?:\.\d+)?)(?![.,]?\d)\s*(k\b)?`;
 const DOLLARS = String.raw`((?:USD\s*\$?|US\$|\$)\s*)?`;
 const PERIOD = String.raw`((?:${HOUR}|${YEAR}|${OTHER})?)`;
 const LABEL = String.raw`((?:(?:estimated|annual|hourly|base|target|salary|pay|compensation|wage|rate|range)[\s:]+)*)`;
-/** What may follow a pay range. Any other word makes the figures something else. */
+/** What may touch the end of a pay range. `isPayTail` reads everything after it. */
 const END = String.raw`(?=\s*(?:$|[.,;|()+&•·]|[-–—]\s|(?:plus|and|or|doe|depending|based|base|salary|pay|compensation|range)\b))`;
 
 /**
@@ -91,6 +95,54 @@ const RANGE_RE = new RegExp(
   "i",
 );
 
+/** Whether both texts name a period, and not the same one. */
+function disagree(text: string, period: string): boolean {
+  const units = [HOURLY_RE, YEARLY_RE, OTHER_PERIOD_RE];
+  const named = units.findIndex((unit) => unit.test(text));
+  const own = units.findIndex((unit) => unit.test(period));
+  return named !== -1 && own !== -1 && named !== own;
+}
+
+/** Words that leave the figures before them the pay. */
+const QUALIFIER_RE = new RegExp(
+  String.raw`^(?:${HOUR}|${YEAR}|(?:base|salary|pay|compensation|wages?|rate|range|gross|usd|estimated?|est|approx(?:imately)?|employer|` +
+    String.raw`doe|dependent|depend(?:s|ing)|based|commensurate with|on|upon|experience|location|skills?|qualifications?|level|negotiable|` +
+    String.raw`or|more|higher|above|up|(?:full|part)[- ]?time|remote|hybrid|on-?site)(?![a-z\d]))`,
+  "i",
+);
+
+/** Words that do so only where the range names its own period. */
+const TERMS_RE =
+  /^(?:\d+(?:\s*[-–—]\s*\d+)?\+?[\s-]*(?:(?:hours?|hrs?)(?:\s*(?:per|an?|\/)\s*(?:week|wk|day))?|weeks?|months?|years?)|contract(?:or)?|temp(?:orary)?|to hire|w-?2|1099|c2c|corp[- ]to[- ]corp|not hourly)(?![a-z\d])/i;
+
+/** The start of something paid beside the range, or an extra with its own figure. */
+const ADDITION_RE = new RegExp(
+  String.raw`^(?:[+&]|w\/|(?:plus|and|with|(?:not )?including|excluding|exclusive of|before)\b|` +
+    String.raw`(?:up to\s+)?(?:\$\s*\d[\d,.]*\s*k?|\d[\d.]*(?:\s*[-–—]\s*\d[\d.]*)?\s*%)\s+(?:(?:annual|yearly|target|performance|signing|sign-on)\s+)*(?:bonus|commission|equity)\b)`,
+  "i",
+);
+
+/**
+ * Whether the text after a range leaves it the pay.
+ *
+ * "(signing bonus)", ", referral fee" and "- per shift" say what the figures
+ * are, so every word is read until something is added to the pay. One that is
+ * not known here makes the figures something else: a missed range costs less
+ * than a wrong one.
+ */
+function isPayTail(tail: string, period: string): boolean {
+  let rest = tail;
+  for (;;) {
+    rest = rest.replace(/^[\s.,;|()•·–—-]+/, "");
+    if (!rest || ADDITION_RE.test(rest)) return true;
+    const word = QUALIFIER_RE.exec(rest);
+    if (word && disagree(word[0], period)) return false;
+    const known = word ?? (period ? TERMS_RE.exec(rest) : null);
+    if (!known) return false;
+    rest = rest.slice(known[0].length);
+  }
+}
+
 /**
  * Extract a min/max annual salary range from a raw salary string.
  *
@@ -98,7 +150,8 @@ const RANGE_RE = new RegExp(
  * range: a single figure is ambiguous (min, max or a midpoint), and two
  * unrelated ones are not a salary. A daily, weekly or monthly range returns
  * none either, because the bounds are read as annual and nothing says how many
- * units are worked. The same goes for a period that is not the range's own.
+ * units are worked. The same goes for a period that is not the range's own, and
+ * for two periods that disagree.
  */
 export function parseSalaryRange(raw: string): ParsedSalaryRange {
   const none = { annualizedFromHourly: false };
@@ -110,7 +163,10 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
   // Two bare numbers with nothing that says money are not pay.
   if (!dollars && !highDollars && !lowK && !highK && !period) return none;
   if (OTHER_PERIOD_RE.test(period)) return none;
-  if (!period && (HOURLY_RE.test(raw) || OTHER_PERIOD_RE.test(raw))) return none;
+  if (!period && [HOURLY_RE, OTHER_PERIOD_RE, PIECE_RE].some((unit) => unit.test(raw))) return none;
+  if (!isPayTail(raw.slice(range[0].length), period)) return none;
+  const hourly = HOURLY_RE.test(period);
+  if ([label, lowPeriod, highPeriod].some((named) => disagree(named, period))) return none;
 
   let min = parseFloat(low.replace(/,/g, ""));
   let max = parseFloat(high.replace(/,/g, ""));
@@ -118,8 +174,9 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
   if (lowK || (highK && min < 1000)) min *= 1000;
   if (highK) max *= 1000;
   if (max < min) return none;
+  // No hour is paid like this: one of the figures is for another period.
+  if (hourly && max >= 10_000) return none;
 
-  const hourly = HOURLY_RE.test(period);
   if (hourly) {
     min *= HOURS_PER_YEAR;
     max *= HOURS_PER_YEAR;

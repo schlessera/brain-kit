@@ -669,7 +669,16 @@ describe("simplyhired: the salary of one card (#2494)", () => {
   const shown = [
     ["CAD $115,000 - $180,000 a year", null, null],
     ["$115,000 - $180,000 CAD a year", null, null],
-    ["$5,000 - $10,000 signing bonus", "$5,000 - $10,000 signing bonus", "USD"],
+    ...[
+      "$5,000 - $10,000 signing bonus",
+      "$5,000 - $10,000 (signing bonus)",
+      "$5,000 - $10,000, signing bonus",
+      "$5,000 - $10,000 - signing bonus",
+      "$500 - $600 (per shift)",
+      "$50 - $120 - per shift",
+      "$50/hr - $100/year",
+      "$50/day - $100/hour",
+    ].map((text) => [text, text, "USD"] as const),
   ] as const;
   test.each(shown)("%s gives no bounds", async (text, raw, currency) => {
     const { rows } = await auditRun(
@@ -701,6 +710,13 @@ describe("simplyhired: the salary of one card (#2494)", () => {
     ["$60.5 - $75 an hour", 11_577_280, 14_352_000, `$60.5 - $75 an hour${HOURLY}`],
     ["$40/hr - $55/hr", 7_654_400, 10_524_800, `$40/hr - $55/hr${HOURLY}`],
     ["$40 an hour to $55 an hour", 7_654_400, 10_524_800, `$40 an hour to $55 an hour${HOURLY}`],
+    [
+      "$115K - $180K plus signing bonus",
+      10_580_000,
+      16_560_000,
+      "$115K - $180K plus signing bonus",
+    ],
+    ["$115K - $180K a year (DOE)", 10_580_000, 16_560_000, "$115K - $180K a year (DOE)"],
     ["$5K - $7K a month", null, null, "$5K - $7K a month"],
     ["$10K - $15K signing bonus", null, null, "$10K - $15K signing bonus"],
     ["CA$109K - CA$138K a year", null, null, null],

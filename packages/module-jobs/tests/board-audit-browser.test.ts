@@ -125,6 +125,11 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     ["nodesk", "$40K – $55K AUD", [...unpaid, null, null]],
     ["dice", "$150,000 plus 10-15% bonus", [...unpaid, "$150,000 plus 10-15% bonus", "USD"]],
     ["dice", "$50/hr, 6-12 months", [...unpaid, "$50/hr, 6-12 months", "USD"]],
+    ...(["dice", "builtin", "nodesk"] as const).flatMap((source) =>
+      ["$5,000 - $10,000 (signing bonus)", "$50 - $120 - per shift", "$50/hr - $100/year"].map(
+        (text) => [source, text, [...unpaid, text, "USD"]] as const,
+      ),
+    ),
     ["dice", "$115K - $180K a year", [10_580_000, 16_560_000, 10, "$115K - $180K a year", "USD"]],
     ...(["dice", "builtin", "nodesk"] as const).map(
       (source) =>
