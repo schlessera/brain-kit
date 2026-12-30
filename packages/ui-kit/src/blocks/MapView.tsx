@@ -473,7 +473,127 @@ function fitCallouts(
   return solve(0, fixed) ? boxes : undefined;
 }
 
+type MapPoint = { lat: number; lon: number };
+
+/** What the frame must contain: the pins and `fitPoints`, else the paths. */
+function framePoints(p: MapViewProps, pins: readonly MapPoint[]): MapPoint[] {
+  const own = p.fitPoints?.length ? [...pins, ...p.fitPoints] : [...pins];
+  if (own.length || !Array.isArray(p.paths)) return own;
+  return p.paths.flatMap((path) => (path.coords || []).map(([lon, lat]) => ({ lat, lon })));
+}
+
+function cardBox(p: MapViewProps): CSSProperties {
+  const framed = p.framed !== false;
+  return framed
+    ? {
+        border: `1px solid ${color.line}`,
+        background: color.surface,
+        borderRadius: 14,
+        overflow: "hidden",
+        boxSizing: "border-box",
+        width: "100%",
+        maxWidth: Number(p.maxWidth) || 420,
+        flex: "none",
+      }
+    : { width: "100%", boxSizing: "border-box", flex: "none" };
+}
+
+/** Title, subtitle, meta, source credit and note: whatever the caller gave. */
+function MapFoot(p: MapViewProps) {
+  return (
+    <>
+      {p.title || p.subtitle || p.meta || p.attribution ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 9,
+            // A map with no title still owes its credit, and shows whatever
+            // else the caller gave. The padding drops
+            // when the row carries only the credit: a lone 9px line in a 10px
+            // band reads as an empty row rather than as a footnote.
+            padding: p.title ? "10px 12px" : "6px 12px",
+            borderTop: `1px solid ${color.line}`,
+          }}
+        >
+          {p.title ? <Icon icon={p.icon || "graph"} size={14} color={accent.teal.ink} /> : null}
+          <span style={{ flex: 1, minWidth: 0 }}>
+            {p.title ? (
+              <b
+                style={{ display: "block", font: `600 12.5px/1.35 ${font.body}`, color: color.ink }}
+              >
+                {p.title}
+              </b>
+            ) : null}
+            {p.subtitle ? (
+              <span
+                style={{
+                  display: "block",
+                  marginTop: 2,
+                  font: `400 10.5px/1.45 ${font.body}`,
+                  color: accent.neutral.ink,
+                }}
+              >
+                {p.subtitle}
+              </span>
+            ) : null}
+            {p.attribution ? (
+              // The quietest text in the component, deliberately: a credit is an
+              // obligation to state the source, not an invitation to read it.
+              // `ink-mute` on the card ground is the kit's floor for small text
+              // and is measured in `tests/contrast.test.ts`.
+              <span
+                style={{
+                  display: "block",
+                  marginTop: p.title ? 3 : 0,
+                  font: `400 9px/1.3 ${font.mono}`,
+                  color: color.inkMute,
+                }}
+              >
+                {p.attribution}
+              </span>
+            ) : null}
+          </span>
+          {p.meta ? (
+            <span style={{ flex: "none", font: `500 10px/1 ${font.mono}`, color: accent.teal.ink }}>
+              {p.meta}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {p.note ? (
+        <div
+          style={{
+            padding: "9px 12px 10px",
+            borderTop: `1px solid ${color.line}`,
+            font: `400 11.5px/1.55 ${font.body}`,
+            color: color.inkDim,
+            textWrap: "pretty",
+          }}
+        >
+          {p.note}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * With no position at all there is no map to draw, so only the caller's words
+ * are shown. A stand-in place would be a wrong map.
+ */
 export function MapView(p: MapViewProps) {
+  const placed = p.pins?.length || (p.lat !== undefined && p.lon !== undefined);
+  if (!placed && !framePoints(p, []).length)
+    return (
+      <div style={cardBox(p)}>
+        <MapFoot {...p} />
+      </div>
+    );
+  return <PositionedMap {...p} />;
+}
+
+function PositionedMap(p: MapViewProps) {
   /**
    * THE PROJECTION IS BUILT FOR THE WIDTH THE CARD ACTUALLY IS.
    *
@@ -520,25 +640,18 @@ export function MapView(p: MapViewProps) {
   const H = Math.max(110, Math.min(260, Number(p.height) || 170));
 
   if (p.pins && !Array.isArray(p.pins))
-    warnOnce("MapView: `pins` is not an array; the single-pin fallback will draw instead.");
+    warnOnce("MapView: `pins` is not an array; the single-pin shorthand will draw instead.");
   if (p.paths && !Array.isArray(p.paths))
     warnOnce("MapView: `paths` is not an array; no route will draw.");
 
-  // The fallback is Ithaca: 38.3647, 20.7202, read from the Wikipedia geotag
-  // for Vathy. A made-up coordinate would draw a wrong map with a confidently
-  // wrong scale bar underneath it, which is the one thing this component must
-  // never do — so even the stand-in content is a real place.
+  // The single-pin shorthand needs both coordinates. A missing one draws no pin:
+  // a made-up place would be a wrong map with a confidently wrong scale bar.
   const src = (
     p.pins && p.pins.length
       ? p.pins
-      : [
-          {
-            lat: Number(p.lat ?? 38.3647),
-            lon: Number(p.lon ?? 20.7202),
-            label: p.pinLabel ?? "Vathy",
-            tone: "amber" as Tone,
-          },
-        ]
+      : p.lat !== undefined && p.lon !== undefined
+        ? [{ lat: p.lat, lon: p.lon, label: p.pinLabel, tone: undefined }]
+        : []
   ).map((pin) => ({
     lat: Number(pin.lat),
     lon: Number(pin.lon),
@@ -552,15 +665,12 @@ export function MapView(p: MapViewProps) {
   // THE SPAN RULE lives in `mapViewBounds`, so a container that has to
   // fetch geometry for this drawing can ask what it will cover.
   const accM = Math.max(0, Number(p.accuracyM) || 0);
-  const { mw, me, yTop, yBot, latTop, latBot, midLat } = mapViewBounds(
-    p.fitPoints?.length ? [...src, ...p.fitPoints] : src,
-    {
-      width: W,
-      height: H,
-      spanKm: p.spanKm,
-      accuracyM: accM,
-    },
-  );
+  const { mw, me, yTop, yBot, latTop, latBot, midLat } = mapViewBounds(framePoints(p, src), {
+    width: W,
+    height: H,
+    spanKm: p.spanKm,
+    accuracyM: accM,
+  });
 
   const px = (lon: number) => ((lon - mw) / (me - mw)) * W;
   const py = (lat: number) => ((yTop - mercY(lat)) / (yTop - yBot)) * H;
@@ -654,8 +764,8 @@ export function MapView(p: MapViewProps) {
     H,
     numbered,
     p.coordChip,
-    src[0].lat,
-    src[0].lon,
+    src[0]?.lat,
+    src[0]?.lon,
     placed,
   ]);
   const [callouts, setCallouts] = useState<{
@@ -822,32 +932,11 @@ export function MapView(p: MapViewProps) {
   // A `vector-effect="non-scaling-stroke"` hairline, like the graticule's.
   const ringPx = accM / mPerPx;
   const ring =
-    accM > 0 && ringPx * 2 >= 14 ? { cx: px(src[0].lon), cy: py(src[0].lat), r: ringPx } : null;
+    src[0] && accM > 0 && ringPx * 2 >= 14
+      ? { cx: px(src[0].lon), cy: py(src[0].lat), r: ringPx }
+      : null;
 
-  // The footer's stand-in content. Ithaca is the destination behind every open
-  // loop in this world, and `meta` is what the source's was: how far the pin is
-  // from the person reading the card. 628 km is the great-circle distance from
-  // Ogygia — where the owner of this brain is this morning — to Vathy, computed
-  // from the two coordinates in `fixtures/places.ts` rather than chosen to look
-  // plausible. A component that refuses to draw an invented map should not
-  // caption itself with an invented number either.
-  const title = p.title ?? "Ithaca";
-  const subtitle = p.subtitle ?? "Vathy · the hall, and 108 guests in it";
-  const meta = p.meta ?? "628 km";
-
-  const framed = p.framed !== false;
-  const box: CSSProperties = framed
-    ? {
-        border: `1px solid ${color.line}`,
-        background: color.surface,
-        borderRadius: 14,
-        overflow: "hidden",
-        boxSizing: "border-box",
-        width: "100%",
-        maxWidth: Number(p.maxWidth) || 420,
-        flex: "none",
-      }
-    : { width: "100%", boxSizing: "border-box", flex: "none" };
+  const box = cardBox(p);
   const viewport: CSSProperties = {
     position: "relative",
     width: "100%",
@@ -1158,7 +1247,7 @@ export function MapView(p: MapViewProps) {
             {niceM >= 1000 ? `${niceM / 1000} km` : `${niceM} m`}
           </span>
         </div>
-        {p.coordChip !== false ? (
+        {src[0] && p.coordChip !== false ? (
           <div
             data-map-annotation
             style={{
@@ -1177,78 +1266,7 @@ export function MapView(p: MapViewProps) {
           </div>
         ) : null}
       </div>
-      {title || p.attribution ? (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 9,
-            // A map with geometry and no title still owes its credit, so the
-            // foot row is no longer gated on the title alone. The padding drops
-            // when the row carries only the credit: a lone 9px line in a 10px
-            // band reads as an empty row rather than as a footnote.
-            padding: title ? "10px 12px" : "6px 12px",
-            borderTop: `1px solid ${color.line}`,
-          }}
-        >
-          {title ? <Icon icon={p.icon || "graph"} size={14} color={accent.teal.ink} /> : null}
-          <span style={{ flex: 1, minWidth: 0 }}>
-            {title ? (
-              <b
-                style={{ display: "block", font: `600 12.5px/1.35 ${font.body}`, color: color.ink }}
-              >
-                {title}
-              </b>
-            ) : null}
-            {subtitle ? (
-              <span
-                style={{
-                  display: "block",
-                  marginTop: 2,
-                  font: `400 10.5px/1.45 ${font.body}`,
-                  color: accent.neutral.ink,
-                }}
-              >
-                {subtitle}
-              </span>
-            ) : null}
-            {p.attribution ? (
-              // The quietest text in the component, deliberately: a credit is an
-              // obligation to state the source, not an invitation to read it.
-              // `ink-mute` on the card ground is the kit's floor for small text
-              // and is measured in `tests/contrast.test.ts`.
-              <span
-                style={{
-                  display: "block",
-                  marginTop: title ? 3 : 0,
-                  font: `400 9px/1.3 ${font.mono}`,
-                  color: color.inkMute,
-                }}
-              >
-                {p.attribution}
-              </span>
-            ) : null}
-          </span>
-          {meta ? (
-            <span style={{ flex: "none", font: `500 10px/1 ${font.mono}`, color: accent.teal.ink }}>
-              {meta}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-      {p.note ? (
-        <div
-          style={{
-            padding: "9px 12px 10px",
-            borderTop: `1px solid ${color.line}`,
-            font: `400 11.5px/1.55 ${font.body}`,
-            color: color.inkDim,
-            textWrap: "pretty",
-          }}
-        >
-          {p.note}
-        </div>
-      ) : null}
+      <MapFoot {...p} />
     </div>
   );
 }

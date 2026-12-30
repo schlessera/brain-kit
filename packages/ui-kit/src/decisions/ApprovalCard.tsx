@@ -160,16 +160,12 @@ export function ApprovalCardFrame(p: Omit<ApprovalCardProps, "target"> & { targe
     color: color.inkMute,
   };
 
-  const diff =
-    p.diff ?? "- seats: 40\n+ seats: 24\n- format: talk (45 min)\n+ format: workshop (90 min)";
-  const risk = p.risk ?? "overwrites a field referenced by 2 other docs";
-
   return (
     <div style={box} data-kit-approval-card onKeyDownCapture={guardApprovalActivation}>
       <div style={head}>
         <Icon icon={p.toolIcon || "edit"} size={14} color={accent.amber.ink} />
-        <span style={toolStyle}>{p.tool ?? "Edit"}</span>
-        <span style={targetStyle}>{p.target ?? "talks/lisbon-2026.md"}</span>
+        <span style={toolStyle}>{p.tool}</span>
+        <span style={targetStyle}>{p.target}</span>
         <span style={badgeWrap}>
           <Chip label={p.badge || "Approval needed"} tone="amber" variant="soft" mono={false} />
         </span>
@@ -179,16 +175,16 @@ export function ApprovalCardFrame(p: Omit<ApprovalCardProps, "target"> & { targe
           {p.top}
         </div>
       ) : null}
-      {diff ? (
+      {p.diff ? (
         <div style={diffWrap}>
-          <DiffBlock text={diff} variant="inset" />
+          <DiffBlock text={p.diff} variant="inset" />
         </div>
       ) : null}
       {p.children}
-      {risk ? (
+      {p.risk ? (
         <div style={riskRow}>
           <Icon icon="failed" size={12} color={accent.gold.ink} />
-          {risk}
+          {p.risk}
         </div>
       ) : null}
       <div style={actions} data-kit-approval-actions>

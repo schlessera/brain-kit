@@ -58,10 +58,6 @@ export function TrackMap(p: TrackMapProps) {
             clusterPx={18}
             coordChip={false}
             framed={false}
-            title=""
-            subtitle=""
-            meta=""
-            note=""
             attribution={p.background?.attribution}
             describe={{
               label: "File-provided track with start and end markers; separate lines preserve gaps",

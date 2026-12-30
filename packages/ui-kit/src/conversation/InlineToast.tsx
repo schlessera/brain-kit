@@ -125,14 +125,14 @@ export function InlineToast(p: InlineToastProps) {
           whiteSpace: "normal",
         }}
       >
-        {p.text ?? "Filed"}
-        {(p.target ?? "life/health/appointments.md") ? (
+        {p.text}
+        {p.target ? (
           <span style={{ marginLeft: 6, color: accent.neutral.ink, fontWeight: 400 }}>
-            {p.target ?? "life/health/appointments.md"}
+            {p.target}
           </span>
         ) : null}
       </span>
-      {(p.effect ?? "write_note") ? (
+      {p.effect ? (
         <span
           style={{
             flex: "none",
@@ -143,7 +143,7 @@ export function InlineToast(p: InlineToastProps) {
             color: ink,
           }}
         >
-          {p.effect ?? "write_note"}
+          {p.effect}
         </span>
       ) : null}
       {undoLabel ? (

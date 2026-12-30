@@ -161,21 +161,6 @@ const PROMPTS: Record<AskUserState, string> = {
   dismissed: "Unanswered — the turn ended",
 };
 
-const FALLBACK: AskUserOption[] = [
-  {
-    title: "life/health/appointments.md",
-    subtitle: "Appends to the running list. 2 similar notes went here.",
-    selected: true,
-    mono: false,
-  },
-  {
-    title: "calendar only, drop the note",
-    subtitle: "Nothing to keep once it happened.",
-    mono: false,
-  },
-  { title: "Other", subtitle: "Provide a custom answer.", mono: false, italic: true, dim: true },
-];
-
 export function AskUserCard(p: AskUserCardProps) {
   const state: AskUserState = p.state || "pending";
   const pending = state === "pending";
@@ -188,7 +173,7 @@ export function AskUserCard(p: AskUserCardProps) {
   // Typed goes neutral: the exchange closed, but not through this card.
   // Dismissed goes gold: nobody closed it, and the premise may have rotted.
   const hue = lapsed ? accent.gold.ink : typed ? accent.neutral.ink : base;
-  const options = p.options || FALLBACK;
+  const options = p.options || [];
   const eligible = options.map((o) => Boolean(o.onClick) && !o.disabled);
   const interactive = pending && eligible.includes(true);
   const questionId = `${p.id ?? "ask"}-question`;
@@ -208,19 +193,14 @@ export function AskUserCard(p: AskUserCardProps) {
     if (text.trim()) p.onOtherSubmit?.(text);
   }
   const answers: string[] =
-    answered || typed
-      ? (p.answers ?? [
-          p.answer ??
-            (answered ? "life/health/appointments.md" : "“put it with the other appointments”"),
-        ])
-      : [];
+    answered || typed ? (p.answers ?? (p.answer === undefined ? [] : [p.answer])) : [];
   const answerMeta =
     p.answerMeta ??
     (typed
-      ? "taken from your next message · 2m ago"
+      ? "taken from your next message"
       : multi
-        ? `you chose ${answers.length} · 2m ago`
-        : "you chose this · 2m ago");
+        ? `you chose ${answers.length}`
+        : "you chose this");
   const prompt =
     (answered || typed) && p.recordHead
       ? p.recordHead
@@ -328,7 +308,7 @@ export function AskUserCard(p: AskUserCardProps) {
         </span>
       ) : null}
       <div id={questionId} style={questionStyle}>
-        {p.question ?? "Where should “dentist moved to Thursday” live?"}
+        {p.question}
       </div>
       {pending ? (
         <div

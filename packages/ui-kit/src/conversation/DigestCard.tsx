@@ -42,45 +42,10 @@ export interface DigestCardProps {
   titleSize?: number;
 }
 
-/**
- * THE SOURCE'S FALLBACK, VERBATIM. Nine of wave 3's twenty components keep the
- * design's own stand-in content because it carries no brand; the other eleven
- * had to be replaced under D19 and can no longer be parity-compared on their
- * defaults. Keeping this one as the source wrote it is what lets the DC parity
- * harness compare this component with no arguments on either side.
- */
-const FALLBACK: DigestGroup[] = [
-  {
-    label: "Filed",
-    icon: "filer",
-    tone: "teal",
-    count: "6",
-    items: [
-      { text: "4 shared links, 2 duplicates merged", meta: "23:14" },
-      { text: "Dentist moved to Thursday", meta: "life/health" },
-    ],
-  },
-  {
-    label: "Failed",
-    icon: "failed",
-    tone: "red",
-    count: "1",
-    items: [{ text: "ledger_sync — invoice source unreachable", meta: "3 tries" }],
-  },
-  {
-    label: "Needs you",
-    icon: "approval",
-    tone: "amber",
-    count: "1",
-    items: [{ text: "Seat count in lisbon-2026 contradicts your notes", meta: "blocks 1" }],
-  },
-];
-
 export function DigestCard(p: DigestCardProps) {
   if (p.groups && !Array.isArray(p.groups))
     warnOnce("DigestCard: `groups` is not an array; no sections will render.");
-  const src = p.groups || FALLBACK;
-  const footnote = p.footnote ?? "nothing else needs you · next digest 04:30";
+  const src = p.groups || [];
 
   const box: CSSProperties = {
     border: `1px solid ${color.line}`,
@@ -104,15 +69,15 @@ export function DigestCard(p: DigestCardProps) {
               color: color.ink,
             }}
           >
-            {p.title ?? "While you were away"}
+            {p.title}
           </div>
           <div
             style={{ marginTop: 4, font: `500 10px/1.4 ${font.mono}`, color: accent.neutral.ink }}
           >
-            {p.subtitle ?? "23:00 → 06:40 · 14 runs"}
+            {p.subtitle}
           </div>
         </div>
-        {(p.spend ?? "$0.40") ? (
+        {p.spend ? (
           <span
             style={{
               flex: "none",
@@ -123,7 +88,7 @@ export function DigestCard(p: DigestCardProps) {
               color: color.inkDim,
             }}
           >
-            {p.spend ?? "$0.40"}
+            {p.spend}
           </span>
         ) : null}
       </div>
@@ -198,7 +163,7 @@ export function DigestCard(p: DigestCardProps) {
           );
         })}
       </div>
-      {footnote ? (
+      {p.footnote ? (
         <div
           style={{
             display: "flex",
@@ -211,7 +176,7 @@ export function DigestCard(p: DigestCardProps) {
           }}
         >
           <Icon icon={p.footIcon || "resolved"} size={12} color={accent.teal.ink} />
-          {footnote}
+          {p.footnote}
         </div>
       ) : null}
     </div>

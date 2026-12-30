@@ -596,6 +596,7 @@ describe("the card", () => {
       <MapView
         width={330}
         pins={[{ ...ITHACA, label: "Vathy" }]}
+        meta="628 km"
         note="The fix is the harbour front; the hall is a street back."
       />,
     );

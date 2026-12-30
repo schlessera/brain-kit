@@ -33,13 +33,8 @@ export interface MessageBubbleProps {
 
 const TOOL_ICONS: IconName[] = ["copy", "share", "up", "retry"];
 
-/** The source's fallback quotes a plausible real person. Replaced per D19 with
- * the Odyssey's own question, which the fixtures ask on the search screen. */
-const TEXT = "What did I promise Penelope about the loom?";
-
 export function MessageBubble(p: MessageBubbleProps) {
   const user = (p.role || "user") === "user";
-  const text = p.text ?? TEXT;
   const trace = user ? null : p.trace;
   const showTools = !user && p.actions !== false;
 
@@ -80,7 +75,7 @@ export function MessageBubble(p: MessageBubbleProps) {
         </div>
       ) : null}
       <div style={bubble}>
-        {text}
+        {p.text}
         {p.children ?? null}
       </div>
       {showTools ? (

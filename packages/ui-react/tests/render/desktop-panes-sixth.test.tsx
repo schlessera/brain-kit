@@ -146,7 +146,10 @@ describe("Files rail (sixth pass §3)", () => {
     const view = render(<FilePanel open onClose={() => {}} />);
     await act(flushPromises);
     const rail = view.getByRole("complementary", { name: "Evidence" });
-    expect(rail.querySelector('[data-rail-block="frontmatter"]')!.textContent).toContain("2 keys");
+    // The whole block: the file's own keys, and no grant title or scope line (#2537).
+    expect(rail.querySelector('[data-rail-block="frontmatter"]')!.textContent).toBe(
+      "Frontmatter2 keystitleOldstatushold",
+    );
     const modified = rail.querySelector('[data-rail-block="modified"]')!;
     expect(modified.hasAttribute("data-stale")).toBe(true);
     expect(modified.textContent).toContain("modified 38 days ago · stale past 30");

@@ -199,8 +199,14 @@ export const LiveRegionsAnnounceOnce = meta.story({
         elapsed="1.4s"
       />
       <InlineToast text="Queued" target="3 edits" effect="enqueue" undoLabel="Undo" onUndo={fn()} />
-      <InlineToast text="Snoozed" target="until tomorrow" tone="teal" undoLabel="" />
-      <InlineToast text="Filed" target="omens/" tone="teal" undoLabel="" />
+      <InlineToast
+        text="Snoozed"
+        target="until tomorrow"
+        effect="write_note"
+        tone="teal"
+        undoLabel=""
+      />
+      <InlineToast text="Filed" target="omens/" effect="write_note" tone="teal" undoLabel="" />
     </div>
   ),
   play: async ({ canvasElement }) => {
@@ -259,7 +265,14 @@ export const ReducedMotion = meta.story({
       />
       <StreamingAnswer phase="writing" target="drafting" elapsed="4.1s" />
       <StreamingAnswer phase="searching" target="omens · 1 of 3 tools" elapsed="0.8s" text="" />
-      <InlineToast text="Queued" target="3 edits" pending undoLabel="Undo" onUndo={fn()} />
+      <InlineToast
+        text="Queued"
+        target="3 edits"
+        effect="write_note"
+        pending
+        undoLabel="Undo"
+        onUndo={fn()}
+      />
     </div>
   ),
   play: async ({ canvas }) => {

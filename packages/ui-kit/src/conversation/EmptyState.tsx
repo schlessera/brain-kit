@@ -15,17 +15,15 @@ import type { ButtonTone, EmptyTone, EmptyVariant } from "../types.js";
  * data". `offline` and `first-run` are the same shape because both are states
  * the user can fix.
  *
- * Every variant's copy is a fallback, so a caller can override `title` and
- * `body` without losing the glyph and the tone. The five below are this
- * fixture world's voice and they are NOT the source's: the source's `offline`
- * copy names a real VPN product, which `AGENTS.md` bans outright as personal
- * infrastructure, so this variant could never have shipped verbatim.
+ * A `variant` brings its glyph, its tone and a title naming the state it
+ * stands for. `title` overrides that name. `body` and `meta` are the caller's:
+ * the component cannot know what was filed, searched or held.
  */
 export interface EmptyStateProps {
   variant?: EmptyVariant;
   title?: string;
   body?: string;
-  /** Quiet evidence below the body. Only caught_up has an example default. */
+  /** Quiet evidence below the body. */
   meta?: string;
   primaryLabel?: string;
   primaryIcon?: IconName;
@@ -74,42 +72,31 @@ const MEDALLION_BORDERS: Record<EmptyTone, string> = {
   neutral: token("medallion-border-neutral"),
 };
 
-const VARIANTS: Record<
-  EmptyVariant,
-  { icon: IconName; tone: EmptyTone; title: string; body: string; meta?: string }
-> = {
+const VARIANTS: Record<EmptyVariant, { icon: IconName; tone: EmptyTone; title: string }> = {
   caught_up: {
     icon: "resolved",
     tone: "teal",
     title: "Nothing is waiting on you",
-    body: "Everything that came in overnight has been filed or answered. Brain keeps working and will escalate here if it gets stuck.",
-    meta: "last escalation 4m ago · 41 resolved this week",
   },
   "no-results": {
     icon: "search",
     tone: "neutral",
     title: "Nothing in the corpus about that",
-    body: "Ten years of this voyage are written down. This is not one of the things in them.",
   },
-  // The source's copy for this variant named a real VPN product. Replaced, not
-  // paraphrased: the rule in AGENTS.md is about the category, not the wording.
   offline: {
     icon: "wifi",
     tone: "gold",
     title: "No reach to the host",
-    body: "The brain is on the other side of an ocean. Reads are served from the last index; anything queued keeps running there.",
   },
   "first-run": {
     icon: "install",
     tone: "amber",
     title: "Nothing indexed yet",
-    body: "Point Brain at a folder and it will build the index, then start filing what arrives.",
   },
   quiet: {
     icon: "later",
     tone: "neutral",
     title: "Quiet hours",
-    body: "Escalations are held until 08:00. Anything urgent still lands in Actions.",
   },
 };
 
@@ -121,7 +108,6 @@ export function EmptyState(p: EmptyStateProps) {
   const v = VARIANTS[p.variant || "caught_up"] || VARIANTS.caught_up;
   const tone = p.tone || v.tone;
   const ink = (accent[tone] ?? accent.neutral).ink;
-  const meta = p.meta ?? v.meta;
 
   const box: CSSProperties = {
     display: "flex",
@@ -165,24 +151,26 @@ export function EmptyState(p: EmptyStateProps) {
           outline: "none",
         }}
       >
-        {p.title ?? v.title}
+        {p.title ?? (p.variant ? v.title : "")}
       </div>
-      <div
-        style={{
-          maxWidth: 290,
-          marginTop: 6,
-          font: `400 12.5px/1.65 ${font.body}`,
-          color: accent.neutral.ink,
-          textWrap: "pretty",
-        }}
-      >
-        {p.body ?? v.body}
-      </div>
-      {meta ? (
+      {p.body ? (
+        <div
+          style={{
+            maxWidth: 290,
+            marginTop: 6,
+            font: `400 12.5px/1.65 ${font.body}`,
+            color: accent.neutral.ink,
+            textWrap: "pretty",
+          }}
+        >
+          {p.body}
+        </div>
+      ) : null}
+      {p.meta ? (
         <div
           style={{ marginTop: 10, font: `500 10px/1.4 ${font.mono}`, color: accent.neutral.ink }}
         >
-          {meta}
+          {p.meta}
         </div>
       ) : null}
       {p.primaryLabel ? (

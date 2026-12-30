@@ -39,12 +39,12 @@ const meta = preview.meta({
  */
 export const Default = meta.story({});
 
-/** The actual no-props path, rather than the story's inherited fixture rows. */
+/** A receipt attests facts, so one given no props states none: no rows, no
+ * title and no grant scope that nobody made. */
 export const NoProps = meta.story({
   render: () => <Receipt />,
-  play: async ({ canvas }) => {
-    await expect(canvas.getByText("voyage/aeaea-landing.md")).toBeInTheDocument();
-    await expect(canvas.getByText("Edit")).toBeInTheDocument();
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement).toHaveTextContent("");
   },
 });
 

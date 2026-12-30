@@ -171,6 +171,14 @@ For a static sent-file record, pass `actionIcon=""` and omit `onClick`.
 The row then has no role or tab stop. The chat consumer uses this form for
 validated tracks; its image thumbnails and zoom controls remain separate.
 
+## Omitted data
+
+A component draws nothing for data you leave out: no example name, row, count,
+time or state. An empty string or list does the same. Control words such as
+"Allow" and "Undo", sizes, tones and the title of a chosen `EmptyState` variant
+are defaults; everything that describes your data is yours to pass. The stories
+show each component with its data filled in.
+
 ## Streaming status
 
 `StreamingAnswer` draws only supplied phase, target, elapsed, answer and cost
@@ -501,7 +509,7 @@ send anything; dark and light stories cover every recording state.
 For real pending tool permissions, ApprovalCard accepts `children` for the
 existing renderer's full input/diff, `wrapHeader` for long tool names and
 targets, and `onAlwaysAllow` only when a remembered grant is eligible.
-Pass empty `diff`/`risk` when no such data exists to clear demo defaults.
+Leave out `diff` or `risk` when no such data exists; nothing is drawn for it.
 The optional Always allow control names its `write_policy` effect.
 
 ### Hygiene review presentation

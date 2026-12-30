@@ -1,9 +1,18 @@
 import preview from "#.storybook/preview";
+import { expect } from "storybook/test";
 
 import { digestStats } from "../../fixtures/events.js";
 import { answerStats } from "../../fixtures/search.js";
-import { StatTiles } from "../../src/blocks/StatTiles.js";
+import { StatTiles, type StatTile } from "../../src/blocks/StatTiles.js";
 import { stage, wide } from "../_stage.js";
+
+/** The design's four-tile row, one tile per accent. */
+const FOUR: StatTile[] = [
+  { label: "unfiled", value: "3", icon: "filer", tone: "teal" },
+  { label: "deadlines < 14d", value: "1", icon: "deadline", tone: "gold", meta: "Launch the raft" },
+  { label: "failed runs", value: "1", icon: "failed", tone: "red", meta: "wind service" },
+  { label: "spend today", value: "$1.90", icon: "wallet", tone: "ink", meta: "of $5 cap" },
+];
 
 const meta = preview.meta({
   title: "Blocks/StatTiles",
@@ -20,8 +29,15 @@ const meta = preview.meta({
  */
 export const Default = meta.story({});
 
-/** Exercise the component's no-props example, rather than the story args. */
-export const Fallback = meta.story({ render: () => <StatTiles /> });
+export const Four = Default.extend({ args: { tiles: FOUR } });
+
+/** With no tiles there is nothing to report, so nothing is drawn. */
+export const NoTiles = meta.story({
+  render: () => <StatTiles />,
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement).toHaveTextContent("");
+  },
+});
 
 /** Three, above a structured answer. Three is the shape at a phone width; D22
  * allows a fourth past 1100px. */
@@ -48,5 +64,5 @@ export const UntonedIsInk = Default.extend({
 /** The wider prose measure retains D22's three-column cap. */
 export const Wide = Default.extend({ parameters: wide });
 
-/** D22 allows all four fallback tiles on a row past 1100px. */
-export const DesktopFallback = Fallback.extend({ parameters: { stageWidth: 1280 } });
+/** D22 allows all four tiles on a row past 1100px. */
+export const FourDesktop = Four.extend({ parameters: { stageWidth: 1280 } });

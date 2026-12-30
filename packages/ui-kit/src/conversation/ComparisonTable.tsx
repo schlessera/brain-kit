@@ -51,48 +51,16 @@ export interface ComparisonTableProps {
   labelWidth?: number;
 }
 
-const FALLBACK_COLUMNS: ComparisonColumn[] = [
-  { label: "Pass under Scylla", note: "Circe's advice", tone: "amber", recommended: true },
-  { label: "Pass over Charybdis", note: "the other shore", tone: "red" },
-];
-
-const FALLBACK_ROWS: ComparisonRow[] = [
-  {
-    label: "Losses",
-    cells: [
-      { v: "6 men", tone: "gold" },
-      { v: "all hands", tone: "red" },
-    ],
-  },
-  {
-    label: "Certainty",
-    cells: [
-      { v: "certain", tone: "red" },
-      { v: "three times a day", tone: "gold" },
-    ],
-  },
-  {
-    label: "Ship",
-    cells: [
-      { v: "survives", tone: "teal" },
-      { v: "lost", tone: "red" },
-    ],
-  },
-  { label: "Recoverable", cells: ["no", "no"] },
-];
-
 export function ComparisonTable(p: ComparisonTableProps) {
   if (p.columns && !Array.isArray(p.columns))
     warnOnce("ComparisonTable: `columns` is not an array; no columns will render.");
   if (p.rows && !Array.isArray(p.rows))
     warnOnce("ComparisonTable: `rows` is not an array; no rows will render.");
 
-  const cols = p.columns || FALLBACK_COLUMNS;
-  const src = p.rows || FALLBACK_ROWS;
+  const cols = p.columns || [];
+  const src = p.rows || [];
   const recIdx = cols.findIndex((c) => c.recommended);
   const labelWidth = Number(p.labelWidth) || 82;
-  const footnote =
-    p.footnote ?? "Six men is the price of the ship. The other column has no price, only a chance.";
 
   const box: CSSProperties = {
     border: `1px solid ${color.line}`,
@@ -215,7 +183,7 @@ export function ComparisonTable(p: ComparisonTableProps) {
           })}
         </div>
       ))}
-      {footnote ? (
+      {p.footnote ? (
         <div
           style={{
             display: "flex",
@@ -228,7 +196,7 @@ export function ComparisonTable(p: ComparisonTableProps) {
           }}
         >
           <Icon icon="fyi" size={12} />
-          {footnote}
+          {p.footnote}
         </div>
       ) : null}
     </div>

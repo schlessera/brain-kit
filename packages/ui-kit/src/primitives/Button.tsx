@@ -271,7 +271,7 @@ function ButtonView({ buttonRef, ...p }: ButtonProps) {
     >
       {p.icon ? <Icon icon={p.icon} size={size === "lg" ? 18 : 15} /> : null}
       <span style={labelWrap}>
-        {p.label ?? "Approve this edit"}
+        {p.label}
         {p.subtitle ? <span style={subStyle}>{p.subtitle}</span> : null}
       </span>
       {p.effect ? <span style={effectStyle}>{p.effect}</span> : null}

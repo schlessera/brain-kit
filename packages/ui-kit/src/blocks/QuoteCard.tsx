@@ -41,16 +41,6 @@ const TINTS: Record<QuoteTone, string> = {
 
 export function QuoteCard(p: QuoteCardProps) {
   const tone = p.tone || "teal";
-  // `locator` and `note` carry a fallback AND a presence test in the source:
-  // the component cannot be understood without them, but a caller may still
-  // clear one by passing an empty string.
-  const quote =
-    p.quote ??
-    "“Do not touch the cattle of Helios. Touch them, and you lose the ship and every man on it.”";
-  const source = p.source ?? "knowledge/teiresias-forecast.md";
-  const locator = p.locator ?? "line 12";
-  const note =
-    p.note ?? "The crew had sworn to this sentence, in writing, thirty days before they broke it.";
   const ink = (accent[tone] ?? accent.teal).ink;
   const tint = TINTS[tone] || TINTS.teal;
 
@@ -85,25 +75,27 @@ export function QuoteCard(p: QuoteCardProps) {
 
   return (
     <div style={box}>
-      <div style={quoteStyle}>{quote}</div>
-      <div style={sourceRow}>
-        <Icon icon={p.icon || "file"} size={12} color={ink} />
-        <span
-          style={{
-            flex: 1,
-            minWidth: 0,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {source}
-        </span>
-        {locator ? (
-          <span style={{ flex: "none", color: accent.neutral.ink }}>{locator}</span>
-        ) : null}
-      </div>
-      {note ? (
+      <div style={quoteStyle}>{p.quote}</div>
+      {p.source || p.locator ? (
+        <div style={sourceRow}>
+          <Icon icon={p.icon || "file"} size={12} color={ink} />
+          <span
+            style={{
+              flex: 1,
+              minWidth: 0,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {p.source}
+          </span>
+          {p.locator ? (
+            <span style={{ flex: "none", color: accent.neutral.ink }}>{p.locator}</span>
+          ) : null}
+        </div>
+      ) : null}
+      {p.note ? (
         <div
           style={{
             font: `400 11px/1.6 ${font.body}`,
@@ -111,7 +103,7 @@ export function QuoteCard(p: QuoteCardProps) {
             overflowWrap: "anywhere",
           }}
         >
-          {note}
+          {p.note}
         </div>
       ) : null}
     </div>

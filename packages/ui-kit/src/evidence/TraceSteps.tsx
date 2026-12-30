@@ -56,21 +56,9 @@ const DOTS: Record<TraceState, Tone> = {
   skipped: "neutral",
 };
 
-/** Wave 2 replaced `DataTable`'s and `SearchResultCard`'s brand-carrying
- * fallbacks and missed this one: the source's middle step reads a path naming a
- * plausible real person. Caught by wave 3's package-wide brand grep, and
- * replaced for the same reason as the other two (D19). The consequence is the
- * same as well — this component can no longer be parity-compared on its
- * defaults, because the two sides now render different content by design. */
-const FALLBACK: TraceStep[] = [
-  { state: "done", tool: "brain_search", text: "found both figures" },
-  { state: "done", tool: "Read", text: "knowledge/teiresias-forecast.md" },
-  { state: "paused", tool: "Edit", text: "outside the autonomous envelope — checkpointed" },
-];
-
 export function TraceSteps(p: TraceStepsProps) {
   const rail = (p.variant || "rail") === "rail";
-  const src = p.steps || FALLBACK;
+  const src = p.steps || [];
 
   const box: CSSProperties = rail
     ? {

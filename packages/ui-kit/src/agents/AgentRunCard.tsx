@@ -48,6 +48,13 @@ const STATES: Record<RunState, { dot: Tone; pulse: boolean; meter: Tone }> = {
   stopped: { dot: "neutral", pulse: false, meter: "neutral" },
 };
 
+/** No state given: a still, neutral dot. */
+const UNKNOWN: { dot: Tone; pulse: boolean; meter: Tone } = {
+  dot: "neutral",
+  pulse: false,
+  meter: "neutral",
+};
+
 /** The tool strip's own table. `idle` is the neutral accent — a tool not
  * reached yet is a value in the strip, not muted chrome. */
 const TOOL_INK: Record<RunToolState, string> = {
@@ -65,29 +72,9 @@ const TOOL_MARK: Record<RunToolState, string> = {
   idle: "",
 };
 
-/**
- * Both fallbacks are the source's, verbatim.
- *
- * A runtime fallback is a developer-facing default and a parity anchor, not
- * demo content: it renders only for a consumer who passes no props at all. So
- * D26's test is "would shipping this string name something REAL?", not "is this
- * in-world?" — a real airline or a plausible real person goes, a real city in a
- * task description stays, and this one stays for the same reason the nine wave-3
- * fallbacks mentioning a Lisbon workshop stay. Keeping it is what lets this
- * component be parity-compared on its defaults.
- *
- * The demo world is `stories/` and `fixtures/`, which is where screenshots,
- * website copy and demo videos come from, and which is Odyssey without
- * exception.
- */
-const TASK = "\u201CCompare the three Lisbon venues against last year's notes\u201D";
-const META = "7 steps \u00b7 41k tok \u00b7 1m 12s";
-
 export function AgentRunCard(p: AgentRunCardProps) {
-  const meta = p.meta ?? META;
-  const task = p.task ?? TASK;
-  const st = p.state || "running";
-  const s = STATES[st] || STATES.running;
+  // An omitted state is not "running": a breathing dot claims activity.
+  const s = (p.state && STATES[p.state]) || UNKNOWN;
   const tools = (p.tools || []).map((t) => {
     const state = t.state || "idle";
     return { text: (TOOL_MARK[state] ?? "") + t.label, ink: TOOL_INK[state] || TOOL_INK.idle };
@@ -124,19 +111,17 @@ export function AgentRunCard(p: AgentRunCardProps) {
     <div style={box}>
       <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
         <StatusDot tone={s.dot} pulse={s.pulse} size={7} />
-        <span style={{ font: `600 12.5px/1 ${font.body}`, flex: "none" }}>
-          {p.agent ?? "researcher"}
-        </span>
-        {meta ? (
+        <span style={{ font: `600 12.5px/1 ${font.body}`, flex: "none" }}>{p.agent}</span>
+        {p.meta ? (
           <span
             style={{ marginLeft: "auto", font: `500 10px/1 ${font.mono}`, color: color.inkMute }}
           >
-            {meta}
+            {p.meta}
           </span>
         ) : null}
       </div>
-      {task ? (
-        <div style={{ font: `400 11.5px/1.5 ${font.body}`, color: color.inkMute }}>{task}</div>
+      {p.task ? (
+        <div style={{ font: `400 11.5px/1.5 ${font.body}`, color: color.inkMute }}>{p.task}</div>
       ) : null}
       {showProgress ? (
         <Meter value={progress} tone={s.meter} variant="bar" height={3} gradient />

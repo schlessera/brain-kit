@@ -176,7 +176,7 @@ export function ActionCard(p: ActionCardProps) {
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
   const id = useId();
-  const title = p.title ?? "Write the corrected seat count into talks/lisbon-2026.md?";
+  const title = p.title ?? "";
   const kindLabel = p.kindLabel || k.label;
   const last = useLastLengths(st === "ready", {
     kind: kindLabel.length,

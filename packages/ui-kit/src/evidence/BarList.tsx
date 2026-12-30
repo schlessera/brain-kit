@@ -30,20 +30,11 @@ export interface BarListProps {
   valueWidth?: number;
 }
 
-/** The source's own fallback, verbatim — it names tiers of work rather than
- * anything of anyone's, so there is nothing here to replace. */
-const FALLBACK: BarListRow[] = [
-  { label: "T2 agent runs · 14", pct: 82, value: "$3.60", tone: "purple" },
-  { label: "T1 triage batches · 9", pct: 16, value: "$0.70", tone: "blue" },
-  { label: "retries + redo", pct: 14, value: "$0.60", tone: "gold" },
-  { label: "state compaction", pct: 3, value: "$0.10", tone: "neutral" },
-];
-
 /** The label's line height, which the track and the value align to. */
 const LINE = 1.4;
 
 export function BarList(p: BarListProps) {
-  const src = p.rows || FALLBACK;
+  const src = p.rows || [];
 
   const box: CSSProperties = {
     display: "flex",

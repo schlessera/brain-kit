@@ -219,7 +219,6 @@ function StaleChunkFallback({ view, reload }: { view: ActiveView; reload?: () =>
         tone="amber"
         title={copy.title}
         body={copy.body}
-        meta=""
         minHeight={0}
         pad={0}
         focusTitle={moveFocus && decision !== "auto"}
@@ -297,7 +296,6 @@ function PageErrorFallback({
             ? "It failed again. Reloading the app usually clears this."
             : "An error stopped this page from drawing. The rest of Brain still works."
         }
-        meta=""
         minHeight={0}
         pad={0}
         focusTitle={moveFocus}

@@ -27,9 +27,9 @@ export function GraphBlockCard({ block, isStatic }: { block: GraphBlock; isStati
           edges={block.edges}
           connectFocus={false}
           nodeMaxWidth="42%"
-          label={block.title ?? ""}
-          meta={block.meta ?? ""}
-          legend={block.legend ?? []}
+          label={block.title}
+          meta={block.meta}
+          legend={block.legend}
         />
       </div>
       <ol data-graph-node-list aria-label="Nodes">

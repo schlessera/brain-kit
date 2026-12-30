@@ -79,11 +79,11 @@ export function SearchResultCard(p: SearchResultCardProps) {
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
   const id = useId();
-  const path = p.path ?? "knowledge/scylla.md";
-  const score = p.score ?? "0.94";
-  const before = p.before ?? "…she named her before we were out of the bay: ";
-  const highlight = p.highlight ?? "six heads, six men, one pass";
-  const after = p.after ?? ". Not a fight. Row hard and accept the count…";
+  const path = p.path ?? "";
+  const score = p.score ?? "";
+  const before = p.before ?? "";
+  const highlight = p.highlight ?? "";
+  const after = p.after ?? "";
   const last = useLastLengths(view === "ready", {
     path: path.length,
     score: score.length,
@@ -106,14 +106,7 @@ export function SearchResultCard(p: SearchResultCardProps) {
           p.stateMessage ??
           (view === "empty" ? "No matches" : view === "error" ? "Search index offline" : undefined)
         }
-        detail={
-          p.stateDetail ??
-          (view === "empty"
-            ? "Searched 4,812 docs · try fewer words."
-            : view === "error"
-              ? "Re-index was interrupted at 06:04."
-              : undefined)
-        }
+        detail={p.stateDetail ?? (view === "empty" ? "Try fewer words." : undefined)}
         actionLabel={view === "error" ? (p.stateAction ?? "Re-index") : undefined}
         icon={view === "empty" ? "search" : "failed"}
         radius={12}
@@ -197,9 +190,6 @@ export function SearchResultCard(p: SearchResultCardProps) {
     >
       <div style={head}>
         <Icon icon={p.icon || "file"} size={12} color={accent.teal.ink} />
-        {/* The design's own defaults for this component name a real company and
-            quote its rates. Replaced with this world's, which is the standing
-            rule for fixture content and applies to a runtime fallback too. */}
         <span style={pathStyle} title={loading ? undefined : path}>
           <Ghosted
             loading={loading}
@@ -209,9 +199,6 @@ export function SearchResultCard(p: SearchResultCardProps) {
             {path}
           </Ghosted>
         </span>
-        {/* `score` carries a fallback in the source, so an unset score still
-            renders one — it is content the card cannot be understood without,
-            which is the design's own test for which props get a fallback. */}
         {score ? (
           <span style={scoreStyle}>
             <Ghosted
@@ -266,7 +253,7 @@ export function SearchResultCard(p: SearchResultCardProps) {
           ) : (
             <>
               {before}
-              <mark style={markStyle}>{highlight}</mark>
+              {highlight ? <mark style={markStyle}>{highlight}</mark> : null}
               {after}
             </>
           )}

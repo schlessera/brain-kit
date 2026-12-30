@@ -11,11 +11,9 @@ export function SupportingFiles({ block, isStatic }: { block: FilesBlock; isStat
   return (
     <RelatedFiles
       label="Supporting files"
-      meta=""
       items={block.items.map((item) => ({
         path: item.path,
-        reason: item.reason ?? "",
-        score: "",
+        reason: item.reason,
         ...(!isStatic && openableLocalFilePath(item.path)
           ? {
               onClick: () => {

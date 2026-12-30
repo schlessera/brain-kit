@@ -25,8 +25,17 @@ export const Gallery = meta.story({
       }}
     >
       <FileRow view="loading" kind="file" label="omens.md" />
-      <QueueItemRow view="loading" note="Waiting for the crew to return from the shore." />
-      <SearchResultCard view="loading" snippetLength={120} />
+      <QueueItemRow
+        view="loading"
+        subject="triage · share-9f2"
+        note="Waiting for the crew to return from the shore."
+      />
+      <SearchResultCard
+        view="loading"
+        path="knowledge/scylla.md"
+        score="0.94"
+        snippetLength={120}
+      />
       <ActionCard
         state="loading"
         kind="approval"

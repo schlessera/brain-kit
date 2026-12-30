@@ -3336,6 +3336,35 @@ failed tool output retains a readable original-text fallback. File opening
 uses the current root's authenticated file viewer; unsafe paths have no
 open action.
 
+<a id="omitted-kit-data-2537"></a>
+
+## Omitted kit data renders empty (approved pre-1.0 break, #2537)
+
+A `@schlessera/brain-ui-kit` component draws nothing for a data prop its caller
+leaves out, one prop at a time or with no props at all. An explicit `""` or `[]`
+draws the same as leaving the prop out, except that `AskUserCard` treats an
+empty `answer` as a given answer. Every such prop stays optional, and a render
+with all values passed is unchanged. Control words, placeholders, sizes, tones
+and the title of a state the caller chose are still defaults.
+
+**Breaking behaviour migration.** Pass the values you want drawn:
+
+| Component | No longer supplied |
+| --- | --- |
+| `Receipt` | the grant title, rows and scope line |
+| `AgentRunCard`, `QueueItemRow` | a state: without one the dot is neutral and still |
+| `EmptyState` | `body`, `meta`, and the title when there is no `variant` |
+| `SideRail`, `TabBar` | the destinations; `SideRail` also the connection status and the spend meter |
+| `InlineToast` | `text`, `target` and `effect` |
+| `AskUserCard` | the question, options and answer, and a time in the default `answerMeta` |
+| `MapView` | a position, title, subtitle and meta: without one only the caller's words are drawn |
+| `FileRow`, `QueueItemRow`, `SearchResultCard` | the cause in the error view, and the document count in the empty one |
+| the other list, card, row and text components | their example items and text |
+
+`Meter` without a `value` draws an empty track. A `""` or `[]` passed only to
+suppress a demo value can be removed. See
+[the ruling](../decisions/omitted-kit-data.md).
+
 <a id="streaming-waiting-status-approved-pre-10-break-1144"></a>
 
 ## Streaming waiting status (approved pre-1.0 break, #1144)

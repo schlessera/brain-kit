@@ -76,9 +76,8 @@ export function DigestSummary(p: DigestSummaryProps) {
       <DigestCard
         title="While you were away"
         subtitle={subtitle.join(" · ")}
-        spend={d ? (p.costClause ?? "") : ""}
+        spend={d ? (p.costClause ?? undefined) : undefined}
         groups={groups}
-        footnote=""
       />
       <div className="mt-2 flex justify-end gap-2">
         <Button label="Dismiss" tone="quiet" size="sm" block={false} onClick={p.onDismiss} />

@@ -298,7 +298,12 @@ export const OtherOpen = meta.story({
 /** `otherOpen` on a closed exchange draws nothing: the field belongs to the
  * pending state alone. */
 export const OtherIgnoredOnceAnswered = meta.story({
-  args: { state: "answered", otherOpen: true, answer: askOptions[0].title },
+  args: {
+    state: "answered",
+    otherOpen: true,
+    answer: askOptions[0].title,
+    answerMeta: "you chose this · 2m ago",
+  },
   play: async ({ canvas }) => {
     await expect(canvas.queryByRole("textbox")).toBeNull();
   },
@@ -401,7 +406,7 @@ export const MultiAnswered = meta.story({
     question: followQuestion.question,
     tag: followQuestion.tag,
     answers: followAnswers,
-    answerMeta: undefined,
+    answerMeta: "you chose 2 · 2m ago",
   },
   play: async ({ canvas, canvasElement }) => {
     await expect(canvas.getByText("Answered · 2 chosen")).toBeInTheDocument();

@@ -57,7 +57,6 @@ const SUB_INKS: Record<SubtitleTone, string> = {
 export function ScreenHeader(p: ScreenHeaderProps) {
   const v = p.variant || "title";
   const back = v === "nav" && p.back !== false;
-  const title = p.title ?? "Actions";
 
   const wrap: CSSProperties = {
     flex: "none",
@@ -100,7 +99,7 @@ export function ScreenHeader(p: ScreenHeaderProps) {
               color: color.ink,
             }}
           >
-            {title}
+            {p.title}
           </div>
           {p.subtitle ? (
             <div

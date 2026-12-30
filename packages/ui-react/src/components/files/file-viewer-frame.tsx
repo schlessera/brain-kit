@@ -184,7 +184,6 @@ export function ViewerExpired() {
       tone="neutral"
       title="This file has expired"
       body="It was kept for a while and has since been cleared. Ask again to make a new one."
-      meta=""
       minHeight={240}
     />
   );
@@ -198,7 +197,6 @@ export function ViewerEmpty() {
       tone="neutral"
       title="No file open"
       body="Select a file from the tree to view it."
-      meta=""
       minHeight={240}
     />
   );

@@ -152,8 +152,6 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
         <>
           <Label text="Edges" icon="files" tone="teal" meta={`${neighbours.length} drawn`} />
           <RelatedFiles
-            label=""
-            meta=""
             items={neighbours.map(({ node: other, direction }) => ({
               path: other.title || other.path,
               reason:

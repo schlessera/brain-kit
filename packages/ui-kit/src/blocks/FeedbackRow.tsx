@@ -121,7 +121,7 @@ export function FeedbackRow(p: FeedbackRowProps) {
           color: accent.neutral.ink,
         }}
       >
-        {p.question ?? "Was this filing right?"}
+        {p.question}
       </span>
       {/* See the note at the top: this gap is a hit-target constraint, not
           spacing taste. 18 >= 2 x 8, with 2px to spare. */}

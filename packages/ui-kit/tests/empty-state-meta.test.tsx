@@ -15,7 +15,6 @@ function mount(props: EmptyStateProps) {
   return state;
 }
 
-const activity = "last escalation 4m ago · 41 resolved this week";
 const variants: [EmptyVariant, string][] = [
   ["caught_up", "Nothing is waiting on you"],
   ["no-results", "Nothing in the corpus about that"],
@@ -25,31 +24,28 @@ const variants: [EmptyVariant, string][] = [
 ];
 
 for (const [variant, title] of variants) {
-  test(`${variant}: omitted metadata uses only this variant's default`, () => {
+  test(`${variant}: omitted body and metadata add nothing below the title`, () => {
     const state = mount({ variant });
-    expect(state.querySelector('[role="heading"]')!.textContent).toBe(title);
-    expect(state.children[2]!.textContent!.length, "the state body is not empty").toBeGreaterThan(
-      20,
-    );
-    if (variant === "caught_up") expect(state.children[3]!.textContent).toBe(activity);
-    else expect(state.textContent).not.toContain(activity);
-    expect(state.children).toHaveLength(variant === "caught_up" ? 4 : 3);
+    expect(state.textContent).toBe(title);
+    // The glyph and the title.
+    expect(state.children).toHaveLength(2);
   });
-  test(`${variant}: explicit evidence is retained verbatim`, () => {
+  test(`${variant}: explicit body and evidence are retained verbatim`, () => {
+    const body = "The omens are read at dawn.";
     const meta = "3 omens indexed · no work queued";
-    const state = mount({ variant, meta });
+    const state = mount({ variant, body, meta });
     expect(state.children).toHaveLength(4);
+    expect(state.children[2]!.textContent).toBe(body);
     expect(state.children[3]!.textContent).toBe(meta);
     expect(state.querySelector('[role="heading"]')!.textContent).toBe(title);
   });
-  test(`${variant}: explicit empty metadata suppresses the footer`, () => {
-    const state = mount({ variant, meta: "" });
-    expect(state.children).toHaveLength(3);
-    expect(state.querySelector('[role="heading"]')!.textContent).toBe(title);
+  test(`${variant}: explicit empty body and metadata suppress both lines`, () => {
+    const state = mount({ variant, body: "", meta: "" });
+    expect(state.textContent).toBe(title);
+    expect(state.children).toHaveLength(2);
   });
 }
-test(`default: omitting variant keeps the caught-up presentation`, () => {
+test("without a variant the glyph stands alone and claims no state", () => {
   const state = mount({});
-  expect(state.querySelector('[role="heading"]')!.textContent).toBe("Nothing is waiting on you");
-  expect(state.children[3]!.textContent).toBe(activity);
+  expect(state.textContent).toBe("");
 });

@@ -203,7 +203,7 @@ export function RunRollupReceipt(p: RunRollupReceiptProps) {
         titleIcon="ledger"
         titleTone={failed ? "red" : "teal"}
         rows={rows}
-        footnote={p.failureReason ?? ""}
+        footnote={p.failureReason ?? undefined}
         footIcon={p.failureReason ? "failed" : undefined}
         footTone={p.failureReason ? "red" : undefined}
         keyWidth={66}

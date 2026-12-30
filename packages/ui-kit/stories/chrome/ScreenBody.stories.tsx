@@ -6,8 +6,16 @@ import { ScreenBody } from "../../src/chrome/ScreenBody.js";
 import { ScreenHeader } from "../../src/chrome/ScreenHeader.js";
 import { FilterRow } from "../../src/rows/FilterRow.js";
 import { QueueItemRow } from "../../src/rows/QueueItemRow.js";
-import { TabBar } from "../../src/chrome/TabBar.js";
+import { TabBar, type TabItem } from "../../src/chrome/TabBar.js";
 import { stage } from "../_stage.js";
+
+const TABS: TabItem[] = [
+  { icon: "brain", label: "Chat" },
+  { icon: "resolved", label: "Actions", badge: "6" },
+  { icon: "files", label: "Files" },
+  { icon: "graph", label: "Graph" },
+  { icon: "more", label: "More" },
+];
 
 const meta = preview.meta({
   title: "Chrome/ScreenBody",
@@ -46,7 +54,7 @@ export const Default = meta.story({
           />
         ))}
       </ScreenBody>
-      <TabBar />
+      <TabBar items={TABS} />
     </div>
   ),
 });

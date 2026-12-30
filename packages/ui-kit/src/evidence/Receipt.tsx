@@ -33,14 +33,15 @@ export interface ReceiptRow {
 export interface ReceiptProps {
   /** Unboxed rows inside a surface that already supplies its boundary. */
   bare?: boolean;
-  /** The uppercase mono header. Omit for a bare row list. */
+  /** The uppercase mono header. Omitted, no header is drawn. */
   title?: string;
   titleIcon?: IconName;
   titleTone?: Tone;
+  /** Omitted, no rows are drawn. */
   rows?: ReceiptRow[];
   /** Rendered as an inset `DiffBlock` under the rows. */
   diff?: string;
-  /** The scope line. */
+  /** The scope line. Omitted, no scope is claimed. */
   footnote?: string;
   footIcon?: IconName;
   footTone?: Tone;
@@ -58,15 +59,8 @@ export interface ReceiptProps {
 const KEY_MIN = 40;
 const KEY_MAX = 90;
 
-const FALLBACK: ReceiptRow[] = [
-  { k: "tool", v: "Edit" },
-  { k: "path", v: "voyage/aeaea-landing.md", tone: "teal" },
-];
-
 export function Receipt(p: ReceiptProps) {
-  const rows = p.rows || FALLBACK;
-  const title = p.title ?? "Capability you'd grant";
-  const footnote = p.footnote ?? "this file only · this run only · not a standing grant";
+  const rows = p.rows || [];
   const keyWidth = Math.min(KEY_MAX, Math.max(KEY_MIN, Number(p.keyWidth) || 56));
 
   const box: CSSProperties = {
@@ -124,14 +118,14 @@ export function Receipt(p: ReceiptProps) {
 
   return (
     <div style={box}>
-      {title ? (
+      {p.title ? (
         <div style={head}>
           <Icon
             icon={p.titleIcon ?? "capability"}
             size={12}
             color={valueInk(p.titleTone || "amber", "amber")}
           />
-          {title}
+          {p.title}
         </div>
       ) : null}
       {rows.length ? (
@@ -164,14 +158,14 @@ export function Receipt(p: ReceiptProps) {
           <DiffBlock text={p.diff} variant="inset" />
         </div>
       ) : null}
-      {footnote ? (
+      {p.footnote ? (
         <div style={foot}>
           <Icon
             icon={p.footIcon ?? "scope"}
             size={12}
             color={valueInk(p.footTone || "teal", "teal")}
           />
-          {footnote}
+          {p.footnote}
         </div>
       ) : null}
     </div>

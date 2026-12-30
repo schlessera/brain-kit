@@ -57,20 +57,17 @@ const BARS: Record<Tone, string> = {
 
 export function TrendChart(p: TrendChartProps) {
   if (p.values && !Array.isArray(p.values))
-    warnOnce("TrendChart: `values` is not an array; the fallback series will draw instead.");
+    warnOnce("TrendChart: `values` is not an array; no bars will draw.");
   const tone = p.tone || "purple";
   const ink = (accent[tone] ?? accent.purple).ink;
   const bar = BARS[tone] || BARS.purple;
 
-  // The source's fallback series, verbatim — it carries no brand, so it stays.
-  const vals = (p.values && p.values.length ? p.values : [0.9, 1.4, 0.6, 2.2, 1.1, 0.4, 1.9]).map(
-    Number,
-  );
+  const vals = (p.values || []).map(Number);
   // The `0.0001` floor keeps an all-zero series from dividing by zero; every
   // bar then draws at the 2px minimum rather than at NaN.
   const max = Math.max(...vals, 0.0001);
   const h = Number(p.height) || 62;
-  const ticks = p.ticks || ["Thu", "", "", "Sun", "", "", "Wed"];
+  const ticks = p.ticks || [];
   // Two readings and no third: anything but red is the teal pill.
   const deltaTone = p.deltaTone === "red" ? "red" : "teal";
   const deltaCue = VALUE_CUE[deltaTone];
@@ -99,10 +96,10 @@ export function TrendChart(p: TrendChartProps) {
               color: accent.neutral.ink,
             }}
           >
-            {p.label ?? "Spend · last 7 days"}
+            {p.label}
           </div>
           <div style={{ marginTop: 5, font: `400 22px/1 ${font.display}`, color: color.ink }}>
-            {p.value ?? "$8.50"}
+            {p.value}
           </div>
         </div>
         {p.delta ? (

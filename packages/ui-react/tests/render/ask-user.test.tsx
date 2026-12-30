@@ -794,6 +794,21 @@ describe("ImageMaskResultCard", () => {
     ]);
   });
 
+  test("the receipt states the mask and grants nothing (#2537)", () => {
+    const { container } = render(<ImageMaskResultCard {...payload} />);
+    fireEvent.load(container.querySelector("img[data-mask-overlay]")!);
+    // The whole card, so a title, a footnote or a row the card never passed
+    // cannot join it unnoticed.
+    expect(container.textContent).toBe(
+      [
+        "Mask drawnby you",
+        `region${REGION_NOT_RECORDED}`,
+        "sourceassets/images/house.png",
+        "maskassets/images/house-mask.png · 2 KB",
+      ].join(""),
+    );
+  });
+
   test("the teal fill appears only once the mask PNG has loaded, and a failed load says so", () => {
     const { container, queryByText } = render(<ImageMaskResultCard {...payload} />);
     const overlay = container.querySelector("img[data-mask-overlay]") as HTMLImageElement;

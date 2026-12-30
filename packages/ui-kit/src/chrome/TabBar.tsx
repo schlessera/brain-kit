@@ -84,23 +84,8 @@ export interface TabBarProps {
   active?: number;
 }
 
-/**
- * The same five destinations as the desktop rail, in the same order, with
- * Settings folded into More: six into five does not go, and the one you
- * live in least is the one to fold. Activity is not a slot — it is the
- * all-runs lens of Actions (see `SideRail`). New chat is not a slot either:
- * a tab is a place, and starting a chat is an act.
- */
-const FALLBACK: TabItem[] = [
-  { icon: "brain", label: "Chat" },
-  { icon: "resolved", label: "Actions", badge: "6" },
-  { icon: "files", label: "Files" },
-  { icon: "graph", label: "Graph" },
-  { icon: "more", label: "More" },
-];
-
 export function TabBar(p: TabBarProps) {
-  const src = p.items || FALLBACK;
+  const src = p.items || [];
   const active = Number(p.active ?? 1);
   const eligible = src.map((it) => Boolean(it.onClick));
   const anyInteractive = eligible.includes(true);

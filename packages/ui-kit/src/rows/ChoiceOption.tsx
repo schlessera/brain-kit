@@ -189,7 +189,7 @@ export function ChoiceOption(p: ChoiceOptionProps) {
         </span>
       ) : null}
       <span style={textWrap}>
-        <b style={titleStyle}>{p.title ?? "life/health/appointments.md"}</b>
+        <b style={titleStyle}>{p.title}</b>
         {p.subtitle ? <span style={subStyle}>{p.subtitle}</span> : null}
       </span>
     </div>

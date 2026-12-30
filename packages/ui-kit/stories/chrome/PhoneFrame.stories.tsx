@@ -5,10 +5,18 @@ import { queueItems } from "../../fixtures/actions.js";
 import { Composer } from "../../src/chrome/Composer.js";
 import { ScreenBody } from "../../src/chrome/ScreenBody.js";
 import { ScreenHeader } from "../../src/chrome/ScreenHeader.js";
-import { TabBar } from "../../src/chrome/TabBar.js";
+import { TabBar, type TabItem } from "../../src/chrome/TabBar.js";
 import { QueueItemRow } from "../../src/rows/QueueItemRow.js";
 import { knownContrastGap } from "../_stage.js";
 import { PhoneFrame } from "../_phone.js";
+
+const TABS: TabItem[] = [
+  { icon: "brain", label: "Chat" },
+  { icon: "resolved", label: "Actions", badge: "6" },
+  { icon: "files", label: "Files" },
+  { icon: "graph", label: "Graph" },
+  { icon: "more", label: "More" },
+];
 
 /**
  * **Story furniture, not a shipped component (D16).**
@@ -52,7 +60,7 @@ const meta = preview.meta({
         ))}
       </ScreenBody>
       <Composer variant="plain" hint={undefined} />
-      <TabBar items={undefined} active={1} />
+      <TabBar items={TABS} active={1} />
     </PhoneFrame>
   ),
 });

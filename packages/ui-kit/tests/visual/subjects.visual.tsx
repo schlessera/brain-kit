@@ -275,7 +275,7 @@ test("dense: approval card", async () => {
 
 /* ── Grouped viewport subjects (minimizes outer/frame resize round-trips) ─── */
 for (const [story, name] of [
-  [commandPalette.Fallback, "dense-command-palette-default"],
+  [commandPalette.Unwired, "dense-command-palette-default"],
   [commandPalette.LongReasonDropsUnderLabel, "dense-command-palette-long-reason"],
 ] as const) {
   for (const light of [false, true]) {

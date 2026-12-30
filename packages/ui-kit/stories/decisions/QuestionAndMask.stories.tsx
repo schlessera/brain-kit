@@ -109,6 +109,7 @@ function TheCards() {
         tag={followQuestion.tag}
         question={followQuestion.question}
         answers={followAnswers}
+        answerMeta="you chose 2 · 2m ago"
       />
       <AskUserCard
         {...ask}
@@ -175,7 +176,11 @@ function MaskReceipt() {
           </span>
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <Receipt title="" rows={maskRows} keyWidth={58} />
+          <Receipt
+            rows={maskRows}
+            footnote="this file only · this run only · not a standing grant"
+            keyWidth={58}
+          />
         </div>
       </div>
     </Surface>

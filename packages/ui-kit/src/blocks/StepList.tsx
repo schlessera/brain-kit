@@ -37,39 +37,11 @@ export interface StepListProps {
   pulse?: boolean;
 }
 
-/**
- * THE SOURCE'S FALLBACK, VERBATIM. Nine of wave 3's twenty components keep the
- * design's own stand-in content because it carries no brand; the other eleven
- * had to be replaced under D19 and can no longer be parity-compared on their
- * defaults. Keeping this one as the source wrote it is what lets the DC parity
- * harness compare this component with no arguments on either side.
- */
-const FALLBACK: Step[] = [
-  {
-    title: "Pull the exercise deck from last year",
-    detail: "talks/lisbon-2025 — drop the theory half.",
-    state: "done",
-  },
-  {
-    title: "Cut materials to 24 seats",
-    detail: "Frontmatter still says 40; print run follows it.",
-    state: "current",
-    meta: "blocked on you",
-  },
-  { title: "Confirm power strips with the venue", state: "todo" },
-  { title: "Ship the deck", state: "todo", meta: "Sep 7" },
-];
-
 export function StepList(p: StepListProps) {
   const v = p.variant || "numbered";
   if (p.steps && !Array.isArray(p.steps))
     warnOnce("StepList: `steps` is not an array; no steps will render.");
-  // `p.steps || FALLBACK`, exactly as the source spells it: an EMPTY array is
-  // truthy, so a caller who passes `[]` gets an empty list rather than the
-  // fallback. That distinction is the whole point of a fallback — it stands in
-  // for content the component cannot be understood without, not for a list the
-  // caller deliberately emptied.
-  const src = p.steps || FALLBACK;
+  const src = p.steps || [];
   const last = src.length - 1;
 
   const box: CSSProperties = {

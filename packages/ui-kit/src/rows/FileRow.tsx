@@ -109,7 +109,7 @@ export function FileRow(p: FileRowProps) {
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
   const id = useId();
-  const label = p.label ?? "notes";
+  const label = p.label ?? "";
   const last = useLastLengths(view === "ready", { name: label.length, kind });
   const nameLength = useLoadingValue(loading, ghostLength(last.name, p.label?.length, 14));
   // While loading, the kind is data unless the caller already has it or this
@@ -127,7 +127,7 @@ export function FileRow(p: FileRowProps) {
           p.stateMessage ??
           (view === "empty" ? "Empty folder" : view === "error" ? "Folder unreadable" : undefined)
         }
-        detail={p.stateDetail ?? (view === "error" ? "Permission denied on the host." : undefined)}
+        detail={p.stateDetail}
         actionLabel={view === "error" ? (p.stateAction ?? "Retry") : undefined}
         icon={view === "empty" ? "folder" : "failed"}
         pad={9}
