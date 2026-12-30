@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
-import { withoutUnsaved } from "../src/stores/chat-slices/unsaved-failures.js";
+import { pairTurns, turnsIn, withoutUnsaved } from "../src/stores/chat-slices/unsaved-failures.js";
 import type { ChatMessage } from "../src/stores/chat-state.js";
 
 const VOYAGE = "odysseus-voyage";
@@ -1034,5 +1034,28 @@ describe("a turn runs that the host has not stored yet, after a kept message wit
     const older = [you("Who sails?"), it("Odysseus."), ...held()];
     chat().applyOlderHistory(VOYAGE, [...older, ...answered], true);
     expect(drawn()).toEqual(["Who sails?", "Odysseus.", ...mine, TIDE, "It turns."]);
+  });
+});
+
+describe("the pairs of drawn turns and the host's", () => {
+  const pairs = (drawn: ChatMessage[], saved: ChatMessage[]) =>
+    [...pairTurns(turnsIn(drawn), turnsIn(saved))].map(([at, turn]) => [at, turn.at]);
+
+  test("an equal answer does not make one of two turns with different names", () => {
+    const aye = (turnId: string) => [you(ASK), it("Aye.", { turnId })];
+    expect(pairs(aye("scylla-turn"), aye("their-turn"))).toEqual([]);
+    expect(pairs(aye("scylla-turn"), aye("scylla-turn"))).toEqual([[0, 0]]);
+  });
+
+  test("never cross, also when the host has the turns in another order", () => {
+    const [first, second] = [
+      [you(ASK), it("Aye.")],
+      [you("Row!"), it("Heave.")],
+    ];
+    expect(pairs([...first!, ...second!], [...second!, ...first!])).toHaveLength(1);
+    expect(pairs([...first!, ...second!], [...first!, ...second!])).toEqual([
+      [0, 0],
+      [2, 2],
+    ]);
   });
 });

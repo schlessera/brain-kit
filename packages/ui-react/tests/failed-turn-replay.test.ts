@@ -2017,6 +2017,21 @@ describe("a message sent again in the words of one that failed", () => {
       await page.replays([...log, row("user", "Row!")], [...shown(log), said("Row!"), ...failed()]);
     });
 
+  for (const first of [true, false])
+    test(`goes ${first ? "above" : "below"} one that was sent ${first ? "after" : "before"} it, with another client's answer here`, async () => {
+      const page = await sending(false, []);
+      page.says("theirs", "Heave");
+      Socket.last.deliver({ ...idle, turnId: "theirs" });
+      if (first) page.turn(ASK, "one", {});
+      page.send("Row!", "two");
+      if (!first) page.turn(ASK, "one", {});
+      const all = first ? [...lost(), said("Row!")] : [said("Row!"), ...lost()];
+      for (let n = 0; n < 3; n++) {
+        respond(await page.reconnect(), [row("user", "Row!")]);
+        expect(both(page)).toEqual(all);
+      }
+    });
+
   for (const text of ["", "Aye."])
     test(`takes its own of two rows (${text || "no answer"})`, async () => {
       const page = await again(false);
