@@ -37,7 +37,9 @@ A detail page contains these fields.
   splits. The charts use the verified rescore and retain unresolved warnings.
 
 The explorer stores its selection in `view`, `x`, `y`, `xs` and `ys` URL
-parameters. Export view offers the selected figure, table or view JSON with
+parameters. With X set to None, the selected metric runs horizontally, so
+its better direction points left or right. Export view offers the selected
+figure, table or view JSON with
 its paired observations, exclusions and axis settings. These downloads are
 separate from the page JSON. No download changes evidence or runs a model.
 

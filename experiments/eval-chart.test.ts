@@ -90,3 +90,17 @@ test("provisional status, real values and provenance survive every exported view
     expect([s.vertical.metric?.id, s.horizontal.metric?.id]).not.toContain("pending");
   }
 });
+
+test("metric strips use horizontal directions in chart, export and data table", () => {
+  for (const [id, title] of [
+    ["latency", "lower is better ←"],
+    ["pass", "higher is better →"],
+  ]) {
+    const s = chart([run("1", 40, 2)], "x=none&y=" + id);
+    expect(s.vertical.title).toContain(title);
+    expect(figure(s, false, true)).toContain(title);
+    expect(csv(s)).toContain(title);
+    expect(JSON.stringify(s)).toContain(title);
+    expect(rows(s)[0][4]).toContain(title);
+  }
+});

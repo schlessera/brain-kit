@@ -151,7 +151,7 @@ export function select(data: ChartData, query: URLSearchParams, theme: Theme) {
       log,
       disabled,
       title: o
-        ? [o.label, unit(o), direction(o, axis), log ? "log scale" : "linear"]
+        ? [o.label, unit(o), direction(o, x ? axis : "x"), log ? "log scale" : "linear"]
             .filter(Boolean)
             .join(" · ")
         : "None",

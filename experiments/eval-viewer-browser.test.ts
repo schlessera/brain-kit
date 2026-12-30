@@ -216,6 +216,12 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
         "lower is better ↓",
       );
       expect(page.url()).toContain("ys=log");
+      await page.selectOption("#x", "none");
+      expect(await page.locator(".plot svg").getAttribute("aria-label")).toContain(
+        "lower is better ←",
+      );
+      expect(await page.locator("#data-table thead").textContent()).toContain("lower is better ←");
+      await page.selectOption("#x", "pass");
       await page.click("#swap");
       await page.locator("#explore summary").click();
       for (const format of ["svg", "csv", "json", "png"]) {
