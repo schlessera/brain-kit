@@ -35,8 +35,11 @@ export function useWorkerHostStatus() {
   // Only a trusted local brain runs turns without the ordinary worker (#3137).
   // Everywhere else the last worker check decides alone (#1632): the report is
   // evidence from its own time, and never a reason to hide a refusal.
-  const turnsRun =
-    report?.mode === "local_trusted" &&
-    report.capabilities?.find((entry) => entry.id === "agent_turns")?.availability === "available";
-  return { status, blocked: unavailable && !turnsRun, checking, check };
+  const turns = report?.capabilities?.find((entry) => entry.id === "agent_turns")?.availability;
+  const turnsRun = report?.mode === "local_trusted" && turns === "available";
+  // A local refusal is never about the sandbox: the report has its reason and remedy (#3140).
+  const reported =
+    (report?.mode === "local_trusted" || report?.mode === "local_pre_trust") &&
+    turns === "unavailable";
+  return { status, blocked: unavailable && !turnsRun, reported, checking, check };
 }

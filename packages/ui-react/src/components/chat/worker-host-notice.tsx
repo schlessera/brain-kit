@@ -63,15 +63,15 @@ function RootServerNoticeView() {
 
 /**
  * The host notices: one while the latest probe says the ordinary worker
- * cannot run, one while the server runs as root, and one while the latest
+ * cannot run (a local server's own report says why instead), one while the server runs as root, and one while the latest
  * maintenance run skipped folders the server cannot read (#5700).
  */
 export function WorkerHostNotice() {
-  const { status, blocked, checking, check } = useWorkerHostStatus();
+  const { status, blocked, reported, checking, check } = useWorkerHostStatus();
   const ordinary = status?.ordinary;
   return (
     <>
-      {blocked && ordinary && !ordinary.available ? (
+      {blocked && !reported && ordinary && !ordinary.available ? (
         <WorkerHostNoticeView
           requirement={ordinary.requirement}
           checking={checking}

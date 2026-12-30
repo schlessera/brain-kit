@@ -368,6 +368,42 @@ describe("notices beside a control", () => {
       "The server was not told to trust this repository",
     );
     cleanup();
+    // Local mode needs no sandbox, so its worker check never explains a refusal: the report does (#3140).
+    const folder = {
+      availability: "unavailable",
+      reason: "temporary_folder_unsupported",
+      remedy: "move_temporary_folder",
+    } as const;
+    for (const [answer, why, remedy] of [
+      [
+        report("localPreTrust"),
+        "The server was not told to trust this repository",
+        "Restart the server with this repository trusted.",
+      ],
+      [
+        report("localTrusted", { agent_turns: folder }),
+        "The server's temporary folder is on a filesystem that cannot hold an agent's pipes.",
+        "Restart the server with TMPDIR set to a folder on a Linux filesystem.",
+      ],
+    ] as const) {
+      const local = mount(<WorkerHostNotice />, [answer], DOWN).view;
+      await waitFor(() => expect(local.container.innerHTML).not.toBe(""));
+      const words = local.container.textContent;
+      expect(words, "LOCAL_REFUSAL_SAYS_WHY").toContain(why);
+      expect(words, "LOCAL_REFUSAL_SAYS_REMEDY").toContain(remedy);
+      expect(words, "LOCAL_REFUSAL_BLAMES_NO_HOST").not.toContain("Fix the host");
+      local.getByRole("button", { name: "Details: Chat with an agent" });
+      cleanup();
+    }
+    // A local report that does not say it leaves the worker check to speak.
+    const unsaid = mount(
+      <WorkerHostNotice />,
+      [report("localTrusted", { agent_turns: { availability: "unknown" } })],
+      DOWN,
+    ).view;
+    await waitFor(() => unsaid.getByRole("status"));
+    expect(unsaid.container.textContent, "UNKNOWN_HIDES_NO_REFUSAL").toContain("Fix the host");
+    cleanup();
     // The hosted refusal keeps its own notice and words, once.
     const hosted = mount(
       <WorkerHostNotice />,

@@ -48,7 +48,10 @@ the worker limits sat inside the agent policy as if they were part of it.
 9. **Contextual notices are one sentence, at most one remedy and Details.** They
    show at the chat composer, voice, Undo and a refused source or worktree, and
    only when the report says the capability is unavailable. An
-   agent account that was never set up keeps its existing prompt.
+   agent account that was never set up keeps its existing prompt. A hosted
+   server whose worker check fails keeps its own composer notice and _Fix the
+   host_ link. A local server does not: it needs no sandbox, so there the
+   report's reason and remedy are the answer.
 10. **The report is evidence, not a gate.** No control is disabled because of
     it; the server still refuses. Check again repeats the server's probes and
     grants nothing. While it runs, and after it fails, the previous complete

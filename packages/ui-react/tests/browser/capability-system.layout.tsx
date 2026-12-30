@@ -307,9 +307,20 @@ test("the resource limits link opens System at the limits, and Back returns to t
   expect(host.querySelector("[data-limit-values]"), "LIMITS_ONE_OWNER").toBeNull();
 });
 
-for (const width of [320, 1280])
-  test(`${width}: a chat that cannot run turns says why, still sends, and Details returns`, async () => {
-    const { host } = await shell(width, report("localPreTrust"));
+const FOLDER = report("localTrusted", {
+  agent_turns: {
+    availability: "unavailable",
+    reason: "temporary_folder_unsupported",
+    remedy: "move_temporary_folder",
+  },
+});
+for (const [width, why, answer] of [
+  [320, "before trust", report("localPreTrust")],
+  [1280, "before trust", report("localPreTrust")],
+  [320, "with an unsupported temporary folder", FOLDER],
+] as const)
+  test(`${width}: a chat that cannot run turns ${why} says why, still sends, and Details returns`, async () => {
+    const { host } = await shell(width, answer);
     const notice = () => host.querySelector<HTMLElement>('[data-capability-notice="agent_turns"]');
     await expect.poll(notice).not.toBeNull();
     expect(notice()!.scrollWidth).toBeLessThanOrEqual(notice()!.clientWidth + 1);

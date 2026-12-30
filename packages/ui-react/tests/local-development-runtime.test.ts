@@ -756,6 +756,16 @@ describe("the sample's index", () => {
         expect.unreachable(`FOLDER_REFUSAL_SAYS_WHY: ${await page.locator("main").innerText()}`),
       );
     expect(asked, "FOLDER_REFUSAL_ASKS_NO_MODEL").toEqual([]);
+    // The composer says what Settings says, not that a hosted sandbox is missing.
+    const notice = page.locator('[data-capability-notice="agent_turns"]');
+    await notice
+      .getByText(FOLDER_REMEDY)
+      .waitFor()
+      .catch(async () =>
+        expect.unreachable(`FOLDER_NOTICE_SAYS_REMEDY: ${await page.locator("main").innerText()}`),
+      );
+    await notice.getByRole("button", { name: "Details: Chat with an agent" }).waitFor();
+    expect(await page.locator("[data-worker-host-notice]").count(), "ONE_NOTICE").toBe(0);
     const search = await fetch(new URL("/api/brain/search?q=raft", url));
     expect(await search.text(), "SEARCH_STAYS").toContain("projects/active");
 
