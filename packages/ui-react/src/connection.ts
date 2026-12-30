@@ -2,6 +2,7 @@ import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
 import { takeComposerTextAsAnswer } from "./lib/ask-user-typed.js";
+import { holdAnswerDraft } from "./lib/answer-draft.js";
 import type { ConnectionStatus } from "@schlessera/brain-ui-sdk/client";
 import {
   APPROVAL_RESEND_CAPABILITY,
@@ -177,13 +178,14 @@ export function createWebSocketClient(root: BrainUiServices) {
   });
   const conversation = createConversationClient(root, send, (sessionId, text) =>
     takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
+      const draftId = root.stores.drafts.getState().idFor(sessionId);
+      const giveBack = holdAnswerDraft(root, draftId, sessionId);
       void services.answers.submit(answer).then((result) => {
-        if (result !== "admitted") {
-          const drafts = root.stores.drafts.getState();
-          const id = drafts.idFor(sessionId);
-          const previous = drafts.drafts[id]?.text ?? "";
-          drafts.edit(id, sessionId, { text: [previous, text].filter(Boolean).join("\n\n") });
-        }
+        giveBack(
+          result === "admitted"
+            ? undefined
+            : (current) => [current, text].filter(Boolean).join("\n\n"),
+        );
       });
     }),
   );

@@ -151,6 +151,7 @@ import { useChatCommands } from "./use-chat-commands.js";
 import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
 import { takeComposerTextAsAnswer } from "./ask-user-typed.js";
 import { trackPending, trackReady } from "../../lib/track-uploads.js";
+import { holdAnswerDraft } from "../../lib/answer-draft.js";
 import { trackKey, tracksFor } from "../../lib/draft-tracks.js";
 import { filesFor } from "../../lib/draft-files.js";
 import {
@@ -400,11 +401,9 @@ export const Composer = memo(function Composer({
   // Typing while a Send's snapshot is unacknowledged goes into the draft as
   // always (#4567): a refusal gives the snapshot's text back ahead of it, on
   // its own line (`snapshotsRefused`), so nothing typed is ever dropped.
-  /** Write the view's draft. A function reads the draft as it is now, not as rendered. */
-  const setInput = (value: string | ((current: string) => string)) => {
-    const store = root.stores.drafts.getState();
-    const current = store.drafts[draftId]?.text ?? "";
-    store.edit(draftId, sessionId, { text: typeof value === "function" ? value(current) : value });
+  /** Write the view's draft. */
+  const setInput = (text: string) => {
+    root.stores.drafts.getState().edit(draftId, sessionId, { text });
   };
   // Open other version landed on a version with no live chat (#4567): it is open on its own, and says so.
   const unattachedVersion = useRootStore(
@@ -1437,12 +1436,19 @@ export const Composer = memo(function Composer({
     // Keep an oversized paste in place, including its original whitespace.
     // Avoid a temporary empty draft or inserting it into a different chat.
     const keep = text.length > MAX_ANSWER_CHARS;
+    // As written: only the answer itself is trimmed.
+    const written = readInput();
     takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
+      const giveBack = holdAnswerDraft(root, draftId, sessionId);
       void root.answers.submit(answer).then((result) => {
         // The queue may already have the request by the time admission
-        // runs. Keep unsent text in the draft that supplied it.
-        if (result !== "admitted" && !keep)
-          setInput((current) => [text, current].filter(Boolean).join("\n\n"));
+        // runs. Keep unsent text in the draft that supplied it, ahead of
+        // anything written there since.
+        giveBack(
+          result === "admitted" || keep
+            ? undefined
+            : (current) => [written, current].filter(Boolean).join("\n\n"),
+        );
       });
     });
     if (keep) frameRef.current?.querySelector("textarea")?.focus();

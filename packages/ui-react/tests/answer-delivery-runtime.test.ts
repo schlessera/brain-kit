@@ -833,6 +833,65 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     }
   });
 
+  test("1051: a refused typed answer returns ahead of text typed while its admission waited", async () => {
+    const { context, net } = await newContext();
+    // The device refuses the first answer's write, once its turn comes.
+    await context.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+        const page = window as unknown as { __noRoom?: boolean };
+        const item = args[0] as { submissionId?: string } | null;
+        if (page.__noRoom && item?.submissionId)
+          throw new DOMException("No room in the hold.", "QuotaExceededError");
+        return put.apply(this, args);
+      };
+    });
+    try {
+      const page = await openPage(context);
+      const id = await ask(page, "ask_user");
+      // Another holder of the lock every tab admits under: a real wait.
+      await page.evaluate(async () => {
+        const held = Promise.withResolvers<void>();
+        const taken = Promise.withResolvers<void>();
+        void navigator.locks.request("odysseus-answers:answers:admission", () => {
+          taken.resolve();
+          return held.promise;
+        });
+        await taken.promise;
+        Object.assign(window, { __noRoom: true, __letGo: () => held.resolve() });
+      });
+      const composer = page.locator("textarea.bk-composer");
+      await composer.fill("  Pylos,\n  then Sparta ");
+      await composer.press("Enter");
+      await waitForState(page, id, "saving");
+      expect(await composer.inputValue(), "THE_ANSWER_LEFT_THE_FIELD").toBe("");
+      await page.keyboard.type("Ask Nestor ");
+      await page.evaluate("window.__letGo()");
+      await waitForState(page, id, "notSaved");
+      const both = "  Pylos,\n  then Sparta \n\nAsk Nestor ";
+      await page.waitForFunction(
+        (wrong) =>
+          document.querySelector<HTMLTextAreaElement>("textarea.bk-composer")!.value !== wrong,
+        "Ask Nestor ",
+      );
+      expect(await composer.inputValue(), "BOTH_TEXTS_KEPT").toBe(both);
+      expect(net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response")).toEqual(
+        [],
+      );
+      // The reader is still in the field: more keys and one Enter send it all.
+      await page.evaluate("window.__noRoom = false");
+      await page.keyboard.type("first");
+      await page.keyboard.press("Enter");
+      await waitForState(page, id, "answered");
+      expect(settlements.get(id)).toEqual([
+        { answers: { "Which harbour first?": `${both}first`.trim() } },
+      ]);
+      expect(await composer.inputValue()).toBe("");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("1887: grouped Other draft submits with the sibling answer without Enter", async () => {
     const { context } = await newContext();
     try {

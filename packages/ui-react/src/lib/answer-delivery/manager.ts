@@ -764,7 +764,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         return "notSaved" as const;
       }
       return "saved" as const;
-    });
+      // A lock that fails, say: whatever it was came before the write.
+    }).catch(() => "notSaved" as const);
     saving.delete(input);
     if (outcome === "notSaved") return view("notSaved");
     if (outcome === "count" || outcome === "bytes") return view("full", { full: outcome });
