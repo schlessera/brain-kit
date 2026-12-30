@@ -7,6 +7,7 @@ import { expect } from "bun:test";
 import { join } from "node:path";
 
 import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
+import { CAPTURED, reportedFacts } from "../../ui-react/tests/fixtures/capability-reports";
 import { ISOLATION_RULES, localTurnCases } from "./helpers/local-turns";
 
 const { test, start, repository, requests, localWorkerDirectories } = localTurnCases(
@@ -15,6 +16,14 @@ const { test, start, repository, requests, localWorkerDirectories } = localTurnC
   }),
   "unconfined",
 );
+
+test("the interface's captured report is what this server says (#3139)", async () => {
+  const client = await start(repository());
+  await fetch(new URL("/api/status/worker-host", client.url), { method: "POST" });
+  expect(reportedFacts(CAPTURED.localTrusted), "CAPTURED_FACTS_ARE_THE_SERVERS").toEqual(
+    reportedFacts(await client.report()),
+  );
+}, 60_000);
 
 test.each(ISOLATION_RULES)(
   "a policy with %s refuses the turn before any process or request",

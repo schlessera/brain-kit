@@ -25,7 +25,7 @@ import { SystemTab } from "../../src/components/settings/system-tab.js";
 import { reportTime } from "../../src/lib/capability-copy.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-import { fullHosted, report } from "../fixtures/capability-reports.js";
+import { notLimited, report } from "../fixtures/capability-reports.js";
 
 const roots: BrainUiRoot[] = [];
 /** The chip is the phone's; the rail draws the same fact from 480px. */
@@ -193,7 +193,7 @@ describe("System", () => {
     fireEvent.click(running);
     await act(async () =>
       answer.resolve({
-        ...fullHosted(),
+        ...notLimited(),
         generation: 2,
         identity: report("localTrusted").identity,
       }),
@@ -305,7 +305,7 @@ describe("one report", () => {
       chip: false,
       report: false,
     });
-    await act(async () => after.resolve(fullHosted()));
+    await act(async () => after.resolve(notLimited()));
     await waitFor(() => expect(shown(view.container)).toEqual({ chip: false, report: true }));
     expect(view.container.textContent).toContain("Hosted");
   });
@@ -347,7 +347,7 @@ describe("notices beside a control", () => {
       undo: { reason: "credentials_not_configured", remedy: "configure_profile" },
     });
     const unknown = report("localTrusted", { undo: { availability: "unknown" } });
-    for (const answer of [fullHosted(), unknown, null, accounts]) {
+    for (const answer of [notLimited(), unknown, null, accounts]) {
       const { view, calls } = mount(undo, [answer]);
       await waitFor(() => expect(calls).toHaveLength(1));
       await settle();
@@ -377,6 +377,23 @@ describe("notices beside a control", () => {
     await waitFor(() => hosted.view.getByRole("status"));
     expect(hosted.view.container.textContent).toContain("This server can't run agent turns.");
     expect(hosted.view.container.querySelector("[data-capability-notice]")).toBeNull();
+  });
+
+  test("a hosted refusal shows whatever the report still says, and its recovery clears it", async () => {
+    const host = structuredClone(DOWN);
+    // The report was probed before the refusal, so it still says that turns run.
+    const { root, view } = mount(<WorkerHostNotice />, [report("hosted")], host);
+    await waitFor(() => view.getByRole("status"));
+    expect(view.container.textContent, "CACHED_PASS_HIDES_NO_REFUSAL").toContain(
+      "This server can't run agent turns.",
+    );
+    host.ordinary = {
+      available: true,
+      checkedAt: "2026-07-12T08:01:00.000Z",
+      trigger: "turn",
+    };
+    await reread(root);
+    await waitFor(() => expect(view.container.innerHTML, "RECOVERY_CLEARS_THE_NOTICE").toBe(""));
   });
 
   test("a refused managed worktree explains itself under every spelling of the tool", async () => {

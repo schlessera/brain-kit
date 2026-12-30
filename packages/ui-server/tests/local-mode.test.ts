@@ -27,6 +27,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import { until } from "../../../tests/helpers/until";
+import { CAPTURED, reportedFacts } from "../../ui-react/tests/fixtures/capability-reports";
 import { createApp, type BrainUiApp, type CreateAppOptions } from "../src/app";
 import { createHostBoundary } from "../src/brain/host-boundary";
 import type { ServerConfig } from "../src/config/env";
@@ -362,6 +363,17 @@ describe("an untrusted repository", () => {
       availability: "unavailable",
       reason: "pre_trust",
     });
+    const machine: CapabilityId[] =
+      (await capability("worker_isolation")).availability === "available"
+        ? []
+        : ["worker_isolation", "temporary_storage"];
+    const { capabilityReport } = (await (await get("/api/status")).json()) as {
+      capabilityReport: CapabilityReport;
+    };
+    expect(
+      reportedFacts(CAPTURED.localPreTrust, machine),
+      "CAPTURED_FACTS_ARE_THE_SERVERS",
+    ).toEqual(reportedFacts(capabilityReport, machine));
     // Work that never crosses a route is refused by the boundary itself.
     await app.wsHost.applicationPlanner!.index(repository.brain, undefined).catch(() => {});
 

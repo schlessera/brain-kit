@@ -11,7 +11,7 @@ import {
   reportTime,
   strengthWord,
 } from "../src/lib/capability-copy";
-import { CAPTURED, fullHosted, report } from "./fixtures/capability-reports";
+import { CAPTURED, notLimited, report } from "./fixtures/capability-reports";
 
 const NOW = Date.parse("2026-07-12T08:02:10.000Z");
 const at = "2026-07-12T08:00:00.000Z";
@@ -92,10 +92,10 @@ describe("LIMITED", () => {
     const silent = { ...report("localTrusted"), limited: undefined } as unknown as CapabilityReport;
     expect(limitedChip(silent), "LIMITED_NOT_DERIVED").toBeNull();
     expect(limitedChip(null)).toBeNull();
-    expect(limitedChip(fullHosted())).toBeNull();
-    // And the reverse: the server says so while every row is available.
+    expect(limitedChip(notLimited())).toBeNull();
+    // And the reverse: the server says so while the row it names is available.
     const said = {
-      ...fullHosted(),
+      ...notLimited(),
       limited: { active: true, capabilityIds: ["undo" as const], asOf: null },
     };
     expect(limitedChip(said)!.name).toBe("Limited: 1 feature or protection reduced. Opens System.");

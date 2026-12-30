@@ -85,8 +85,12 @@ established rail.
 single source for LIMITED, and the clearing rules.
 `packages/ui-react/tests/browser/capability-system.layout.tsx` holds focus,
 Back, reach, wrapping at 320px and at 200% text, and that no control is gated.
-The reports they render were captured from the real server in each mode;
-`packages/ui-server/tests/capability-report.test.ts` compares the captured rows
-with the live ones. `packages/ui-kit/tests/visual/side-rail-targets.visual.tsx`
+Three reports were captured from the real server: hosted, untrusted local, and
+trusted local on a host that refuses namespaces. The server's own tests compare
+each with a live answer, row by row, except what the machine decides. Every other
+report in these tests is a capture with a named change, and proves only the
+client's rule. The hosted capture came from a server without network control, a
+delegated cgroup or a reference pool, so it shows LIMITED. A hosted server with
+all of them was not captured: that needs a real native manager. `packages/ui-kit/tests/visual/side-rail-targets.visual.tsx`
 holds the notice's place, its visibility at every scroll position down to 190px
 of height, and that it never covers the focused row.

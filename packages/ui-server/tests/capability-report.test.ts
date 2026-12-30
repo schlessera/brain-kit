@@ -21,7 +21,7 @@ import {
   type CapabilityProbe,
   type CapabilityResolver,
 } from "../src/capabilities/resolver";
-import { CAPTURED } from "../../ui-react/tests/fixtures/capability-reports";
+import { CAPTURED, reportedFacts } from "../../ui-react/tests/fixtures/capability-reports";
 import { createTestApp } from "./helpers/test-app";
 
 const IDS = Object.keys(CAPABILITIES) as CapabilityId[];
@@ -181,6 +181,13 @@ describe("LIMITED", () => {
   });
 });
 
+test.each(Object.entries(CAPTURED))(
+  "the captured %s report is one the server's own rule could give",
+  (_name, captured) => {
+    expect(captured.limited).toEqual(limitedBy(captured.capabilities));
+  },
+);
+
 describe("evidence", () => {
   test("an operation refreshes expired evidence and is refused when the capability is gone", async () => {
     let present = true;
@@ -338,10 +345,17 @@ describe("the protected status", () => {
         status.runtime!.workerHost!.ordinary!.available ? "available" : "unavailable",
       );
       expect(report.limited.capabilityIds).toContain("network_control");
-      // The interface's captured report still lists what this server lists (#3139).
+      // The interface's captured report still says what this server says (#3139).
       const rows = (from: CapabilityReport) =>
         from.capabilities.map(({ id, label, group }) => ({ id, label, group }));
       expect(rows(CAPTURED.hosted), "CAPTURED_REPORT_IS_CURRENT").toEqual(rows(report));
+      const machine: CapabilityId[] =
+        isolation.availability === "available"
+          ? []
+          : ["agent_turns", "voice_tasks", "worker_isolation", "temporary_storage"];
+      expect(reportedFacts(CAPTURED.hosted, machine), "CAPTURED_FACTS_ARE_THE_SERVERS").toEqual(
+        reportedFacts(report, machine),
+      );
       const text = JSON.stringify(report);
       expect(text).not.toContain(t.brainPath);
       expect(text).not.toContain(".sock");

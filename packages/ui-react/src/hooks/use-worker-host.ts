@@ -32,9 +32,11 @@ export function useWorkerHostStatus() {
     wasStreaming.current = streaming;
   }, [read, streaming, unavailable]);
 
-  // The report decides whether turns run at all: a trusted local brain runs
-  // them without the ordinary worker (#3137). A server without one reports the worker alone.
+  // Only a trusted local brain runs turns without the ordinary worker (#3137).
+  // Everywhere else the last worker check decides alone (#1632): the report is
+  // evidence from its own time, and never a reason to hide a refusal.
   const turnsRun =
-    report?.capabilities?.find((entry) => entry.id === "agent_turns")?.availability === "available";
+    report?.mode === "local_trusted" &&
+    report.capabilities?.find((entry) => entry.id === "agent_turns")?.availability === "available";
   return { status, blocked: unavailable && !turnsRun, checking, check };
 }

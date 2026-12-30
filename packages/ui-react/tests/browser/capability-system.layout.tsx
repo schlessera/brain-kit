@@ -14,7 +14,7 @@ import { Composer } from "../../src/components/chat/composer.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
-import { fullHosted, report } from "../fixtures/capability-reports.js";
+import { notLimited, report } from "../fixtures/capability-reports.js";
 import {
   createTestRoot,
   expectNoAxeViolations,
@@ -117,8 +117,7 @@ const PRESENTATIONS = [
   { width: 1280, theme: "dark", text: 200 },
 ] as const;
 const REPORTS = {
-  "full hosted": fullHosted(),
-  "captured hosted": report("hosted"),
+  hosted: report("hosted"),
   "untrusted local": report("localPreTrust"),
   "trusted local without OS controls": report("localTrusted"),
   "missing credentials": report("localTrusted", {
@@ -239,7 +238,7 @@ test("More and This brain carry the tag; a brain that is not limited carries non
     .toBeInTheDocument();
   limited.host.remove();
 
-  const full = await shell(320, fullHosted());
+  const full = await shell(320, notLimited());
   full.ui.getState().openSettings("system");
   await expect.element(heading()).toBeVisible();
   await expect.poll(() => full.host.querySelector("[data-capability-row]")).not.toBeNull();
