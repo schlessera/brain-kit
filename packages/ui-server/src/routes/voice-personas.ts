@@ -7,6 +7,7 @@
 import { Hono, type Context } from "hono";
 import type {
   LivePersonaListResponse,
+  LiveThinkingSetting,
   VoiceLiveSettings,
   VoiceSettingsResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -62,6 +63,9 @@ function fields(body: unknown): LivePersonaWriteFields | null {
  */
 interface LiveDefaultSettings {
   read(): VoiceLiveSettings;
+  saveThinking?: (
+    setting: LiveThinkingSetting,
+  ) => Promise<{ saved: boolean; current: LiveThinkingSetting }>;
   save(
     revision: number,
     defaultProvider: string | null,
@@ -203,6 +207,33 @@ export function createVoicePersonaRoutes(
       const body = read as Record<string, unknown> | null;
       if (!body || typeof body !== "object" || Array.isArray(body))
         return c.json({ error: "VOICE_SETTINGS_INVALID" }, 400);
+      if ("thinking" in body) {
+        const setting = body.thinking;
+        if (
+          !setting ||
+          typeof setting !== "object" ||
+          Array.isArray(setting) ||
+          Object.keys(body).length !== 1 ||
+          !("revision" in setting) ||
+          !("value" in setting)
+        )
+          return c.json({ error: "LIVE_THINKING_INVALID" }, 400);
+        const { revision, value } = setting;
+        if (
+          typeof revision !== "number" ||
+          !Number.isSafeInteger(revision) ||
+          revision < 0 ||
+          !(value === null || value === "low" || value === "medium" || value === "high")
+        )
+          return c.json({ error: "LIVE_THINKING_INVALID" }, 400);
+        if (!live.saveThinking || !live.known("gemini-live-thinking"))
+          return c.json({ error: "LIVE_PROVIDER_UNKNOWN" }, 400);
+        const result = await live.saveThinking({ revision, value });
+        if (!result.saved)
+          return c.json({ error: "LIVE_THINKING_CHANGED", current: result.current }, 409);
+        live.changed?.();
+        return c.json(await settings());
+      }
       if ("defaultProvider" in body || "revision" in body) {
         const { defaultProvider, revision } = body;
         if (

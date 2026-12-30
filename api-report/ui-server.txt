@@ -23,6 +23,7 @@ export "." (./src/index.ts)
   type CreateAppOptions
   ENV_VARS
   type EnvVarDescriptor
+  type GeminiThinkingOptions
   type HostVersionRequirements
   type InMemoryMeterProvider
   LABEL_MAX_CHARS
@@ -66,6 +67,7 @@ export "." (./src/index.ts)
   createBrainClient
   createConsoleLoggerProvider
   createGeminiConversationProvider
+  createGeminiThinkingConversationProvider
   createGptLiveConversationProvider
   createInMemoryMeterProvider
   createLabeller
@@ -1536,6 +1538,11 @@ signatures (every public export and the types it is made of)
             version: number;
         };
     };
+  GeminiThinkingOptions (packages/ui-server/src/voice/gemini-conversation.ts)
+    export interface GeminiThinkingOptions {
+        results: "immediate" | "idle";
+        includeThoughts: boolean;
+    }
   GmailOperation (packages/common/src/google/catalog.ts)
     export type GmailOperation = (typeof GMAIL_OPERATIONS)[number];
   GoogleIrreversibleMode (packages/common/src/google/policy.ts)
@@ -3248,6 +3255,7 @@ signatures (every public export and the types it is made of)
         conversationProvider?: LiveConversationProvider;
         conversationProviders?: LiveConversationProvider[];
         defaultConversationProviderId?: string;
+        liveThinking?: () => import("@schlessera/brain-ui-sdk/protocol").LiveThinkingLevel | null;
     }
   apifyActorGrant (packages/common/src/governance-policy.ts)
     const apifyActorGrant: z.ZodObject<{
@@ -3353,6 +3361,8 @@ signatures (every public export and the types it is made of)
     export function createConsoleLoggerProvider(options?: ConsoleLoggerProviderOptions): LoggerProvider;
   createGeminiConversationProvider (packages/ui-server/src/voice/gemini-conversation.ts)
     export function createGeminiConversationProvider(apiKey: string): LiveConversationProvider;
+  createGeminiThinkingConversationProvider (packages/ui-server/src/voice/gemini-conversation.ts)
+    export function createGeminiThinkingConversationProvider(apiKey: string, options: GeminiThinkingOptions): LiveConversationProvider;
   createGoogleReadGrants (packages/ui-server/src/google/read-grants.ts)
     export function createGoogleReadGrants(db: Database, writer?: SqliteWriter, report?: (message: string) => void, options?: {
         withheldRetryMs?: number;

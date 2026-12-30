@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import {
+  ThinkingLevelSettings,
   LiveServiceSettings,
   type LiveServiceOption,
   type LiveServiceStatus,
@@ -10,6 +11,7 @@ import { conversationService } from "../../voice/conversation-client.js";
 import {
   liveSettingsStore,
   loadLiveSettings,
+  saveThinking,
   saveLiveDefault,
 } from "../../voice/live-settings-save.js";
 
@@ -54,6 +56,29 @@ export function LiveServiceGroup({ active }: { active: boolean }) {
   }, [active, root, remoteSaved, live.pending, live.settings]);
 
   const roster = profiles.length ? profiles : legacy ? [legacy] : [];
+  const thinking = roster.find(
+    (p) => p.providerId === "gemini-live-thinking" && p.disclosure.thinkingLevel,
+  );
+  const usingThinking = useStore(client.state, (s) =>
+    s.active ? s.profile?.disclosure.thinkingLevel : null,
+  );
+  const remoteLevel =
+    thinking?.thinkingSource === "saved" ? thinking.disclosure.thinkingLevel : null;
+  const setting = live.settings?.thinking;
+  const thinkingStatus = live.thinkingStatus;
+  const available = !!thinking;
+  const storedLevel = setting?.value;
+  useEffect(() => {
+    if (
+      active &&
+      available &&
+      storedLevel !== undefined &&
+      !live.thinkingPending &&
+      live.load === "loaded" &&
+      storedLevel !== remoteLevel
+    )
+      void loadLiveSettings(root);
+  }, [active, root, available, storedLevel, remoteLevel, live.thinkingPending, live.load]);
   const services: LiveServiceOption[] = roster.map((p) => ({
     id: p.providerId,
     name: conversationService(p.providerId),
@@ -101,6 +126,24 @@ export function LiveServiceGroup({ active }: { active: boolean }) {
         }}
         onReload={() => void loadLiveSettings(root)}
       />
+      {(thinking || setting?.value) && (
+        <ThinkingLevelSettings
+          checked={live.thinkingPending ?? setting?.value ?? remoteLevel ?? "medium"}
+          saved={setting?.value ?? remoteLevel}
+          inUse={usingThinking}
+          unavailable={!thinking}
+          status={thinkingStatus}
+          readOnly={live.load === "forbidden"}
+          disabled={!setting || live.load !== "loaded"}
+          loading={!connected || live.load === "loading"}
+          loadError={live.load === "failed"}
+          onChoose={(level) => void saveThinking(root, level)}
+          onRetry={() => {
+            if (thinkingStatus?.kind === "failed") void saveThinking(root, thinkingStatus.retry);
+          }}
+          onReload={() => void loadLiveSettings(root)}
+        />
+      )}
     </div>
   );
 }

@@ -417,6 +417,34 @@ captures no audio and reads no history. A client that only reads the legacy
 is effective. See [the wire contract](../integration-contract/wire.md#live-service-selection-additive-3616)
 and [the HTTP route](../http-api.md#live-conversation-service-default).
 
+## Gemini with background thinking
+
+To offer the separate `gemini-live-thinking` service, include the result
+of `createGeminiThinkingConversationProvider(apiKey, { results, includeThoughts })`
+from `@schlessera/brain-ui-server` in `conversationProviders`. The key stays
+on the server. This opts into `gemini-3.8-live-extended-thinking`, which
+[Google lists separately](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-live-extended-thinking).
+It uses the same voice catalogue, Kore fallback and 6,000-byte style limit
+as Gemini Live. It takes its own persona voice entry.
+
+Both options are required. Set `results` to `"immediate"` or `"idle"`.
+The latter holds responses in order until the provider reports IDLE.
+Closing the epoch drops unsent responses. Withdrawing a call drops its
+held responses. The service cannot promise silent delivery of quiet results
+because [function-response scheduling is unsupported](https://ai.google.dev/gemini-api/docs/live-api/thinking).
+The boolean `includeThoughts` asks the model for summaries when true. The
+adapter discards summaries in either mode.
+
+Settings → Voice saves Low, Medium or High separately from the service.
+The initial level is Medium. Change at Start overrides it for one conversation.
+An utterance can end while the field still shows Thinking. A filler can
+show Speaking until playback ends. IDLE ends background thinking.
+
+The [bounded comparison](https://github.com/schlessera/brain-kit/issues/3976)
+has no live result yet. Registration is opt-in. Tool-call arrival, the
+relative merits of the four combinations and a choice of defaults remain
+unverified. Do not infer live reliability from the offline fixtures.
+
 ## Preview a voice
 
 In Settings → Voice, **Hear on** starts with the saved live service. Choose

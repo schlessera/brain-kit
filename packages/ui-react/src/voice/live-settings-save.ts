@@ -6,7 +6,7 @@
 // changes only the next explicit Start.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { VoiceLiveSettings } from "@schlessera/brain-ui-sdk/protocol";
+import type { LiveThinkingLevel, VoiceLiveSettings } from "@schlessera/brain-ui-sdk/protocol";
 import { ApiRequestError } from "../lib/api-client.js";
 import type { BrainUiRoot } from "../root.js";
 
@@ -16,6 +16,10 @@ type LiveSettingsStatus =
   | { kind: "failed"; text: string; retry: string | null };
 
 interface LiveSettingsState {
+  thinkingPending?: LiveThinkingLevel;
+  thinkingStatus?:
+    | { kind: "saving" | "stale" }
+    | { kind: "failed"; text: string; retry: LiveThinkingLevel };
   settings: VoiceLiveSettings | null;
   /** `forbidden`: this principal is not the owner (the server's answer). */
   load: "idle" | "loading" | "loaded" | "forbidden" | "failed";
@@ -48,7 +52,14 @@ function entry(root: BrainUiRoot) {
   // A new auth generation ends what the last one read or queued.
   if (found.queue.epoch !== root.authLock.epoch()) {
     found.queue = { desired: undefined, running: null, epoch: root.authLock.epoch() };
-    found.store.setState({ settings: null, load: "idle", pending: undefined, status: null });
+    found.store.setState({
+      thinkingPending: undefined,
+      thinkingStatus: undefined,
+      settings: null,
+      load: "idle",
+      pending: undefined,
+      status: null,
+    });
   }
   return found;
 }
@@ -145,4 +156,30 @@ async function drain(root: BrainUiRoot, queue: Queue): Promise<void> {
     }
   }
   if (!over()) store.setState({ pending: undefined, status: null });
+}
+
+/** Independent revision. Disable its radio group until the current save settles. */
+export async function saveThinking(root: BrainUiRoot, value: LiveThinkingLevel) {
+  const { store, queue } = entry(root);
+  const state = store.getState();
+  const base = state.settings?.thinking;
+  if (!base || state.load !== "loaded" || state.thinkingPending) return;
+  store.setState({ thinkingPending: value, thinkingStatus: { kind: "saving" } });
+  try {
+    const settings = await root.api.saveLiveThinking({ value, revision: base.revision });
+    if (entry(root).queue === queue)
+      store.setState({ settings, thinkingStatus: undefined, thinkingPending: undefined });
+  } catch (error) {
+    if (entry(root).queue !== queue) return;
+    if (error instanceof ApiRequestError && error.status === 409) {
+      store.setState({ thinkingPending: undefined, thinkingStatus: { kind: "stale" } });
+      await loadLiveSettings(root);
+    } else if (error instanceof ApiRequestError && error.status === 403) {
+      store.setState({ thinkingPending: undefined, thinkingStatus: undefined, load: "forbidden" });
+    } else
+      store.setState({
+        thinkingPending: undefined,
+        thinkingStatus: { kind: "failed", text: "Couldn’t save the thinking level.", retry: value },
+      });
+  }
 }

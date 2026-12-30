@@ -3146,6 +3146,7 @@ export const CONVERSATION_CAPABILITY_KEYS = [
  * relay and the agent backend are named by the host, not by the provider.
  */
 export interface ConversationDisclosure {
+  thinkingLevel?: LiveThinkingLevel;
   /** Voice service and model, e.g. "Example Voice API, example-live-1". */
   voiceService: string;
   /** Plain statements of each destination: audio, transcripts, reviewed facts. */
@@ -3154,6 +3155,7 @@ export interface ConversationDisclosure {
 
 /** Provider-free voice disclosure. Start must echo this exact effective profile. */
 export interface ConversationProfile {
+  thinkingSource?: "host" | "saved";
   /** An isolated, owner-started preview is available on this service. */
   voicePreview?: true;
   providerId: string;
@@ -3331,6 +3333,7 @@ export interface VoiceSettingsResponse extends VoiceLiveSettings {
  * `defaultProvider` with `revision` (#3616), `persona` (#3617), or both.
  */
 export interface VoiceSettingsUpdateRequest {
+  thinking?: LiveThinkingSetting;
   defaultProvider?: string | null;
   revision?: number;
   persona?: { value: string; revision: number };
@@ -3399,6 +3402,7 @@ export interface ConversationInterval {
  * not submitted; `output_transcript` text is generated, not heard.
  */
 export type ConversationWireEvent =
+  | { kind: "interaction_status"; status: "IN_PROGRESS" | "IDLE" }
   | {
       /** Recognition with no evidence linking it to a captured utterance. */
       kind: "unassigned_input_fragment";
@@ -3523,6 +3527,7 @@ export interface ServerLivePersona {
 
 /** Client → Server. Open a conversation, or a new epoch of an existing one. */
 export interface ClientConversationStart {
+  thinkingLevel?: LiveThinkingLevel;
   /** Exact profile explicitly disclosed at Start; absent legacy starts refuse. */
   disclosed?: ConversationProfile;
   /**
@@ -3647,8 +3652,15 @@ export interface ServerLiveSettings {
   conversationProfiles: ConversationProfile[];
 }
 
+export type LiveThinkingLevel = "low" | "medium" | "high";
+export interface LiveThinkingSetting {
+  value: LiveThinkingLevel | null;
+  revision: number;
+}
+
 /** `GET`/`PUT /api/settings/voice` (#3616): the saved live-service default and its revision. */
 export interface VoiceLiveSettings {
+  thinking?: LiveThinkingSetting;
   /** A registered live service id, or null for nothing saved. */
   defaultProvider: string | null;
   revision: number;

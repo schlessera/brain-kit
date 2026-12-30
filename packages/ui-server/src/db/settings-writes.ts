@@ -13,6 +13,8 @@ function operations(db: Database, log?: Logger) {
       expected: string,
       value: { defaultProvider: string | null; smart: boolean },
     ) => settings.saveDictationSettings(db, expected, value),
+    saveLiveThinking: (update: Parameters<typeof settings.saveLiveThinking>[1]) =>
+      settings.saveLiveThinking(db, update),
     saveLiveDefaultProvider: (expected: number, defaultProvider: string | null) =>
       settings.saveLiveDefaultProvider(db, expected, defaultProvider),
     saveLivePersonaSelection: (expected: number, value: string) =>
@@ -80,6 +82,7 @@ export function createSettingsWrites(
     });
   return {
     saveDictationSettings: (...args) => invoke("saveDictationSettings", args),
+    saveLiveThinking: (...args) => invoke("saveLiveThinking", args),
     saveLiveDefaultProvider: (...args) => invoke("saveLiveDefaultProvider", args),
     saveLivePersonaSelection: (...args) => invoke("saveLivePersonaSelection", args),
     setSetting: (...args) => invoke("setSetting", args),

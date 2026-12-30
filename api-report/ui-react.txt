@@ -372,6 +372,8 @@ signatures (every public export and the types it is made of)
         conversationProfiles: ConversationProfile[];
         liveDefault: LiveDefault | null;
         serviceChoice: string | null;
+        thinkingChoice?: LiveThinkingLevel;
+        thinkingInProgress?: boolean;
         personaChoice: ConversationPersonaRef | null;
         livePersona: LivePersonaStatus | null;
         durableAvailable: boolean;
@@ -3096,6 +3098,7 @@ signatures (every public export and the types it is made of)
         saveDictationSettings: (settings: DictationSettings) => Promise<DictationSettings>;
         saveLivePersonaSelection: (value: string, revision: number) => Promise<VoiceSettingsResponse>;
         saveLiveSettings: (update: VoiceLiveSettingsUpdate) => Promise<VoiceLiveSettings>;
+        saveLiveThinking: (thinking: LiveThinkingSetting) => Promise<VoiceSettingsResponse>;
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<SessionRecoveryResult>;
@@ -3256,6 +3259,7 @@ signatures (every public export and the types it is made of)
             attachControls(): () => void;
             choosePersona(ref: import("@schlessera/brain-ui-sdk").ConversationPersonaRef | null): void;
             chooseService(providerId: null | string): void;
+            chooseThinking(level: import("@schlessera/brain-ui-sdk").LiveThinkingLevel): void;
             commit: (own: number) => boolean;
             details(): void;
             discard(): void;
@@ -5270,6 +5274,7 @@ signatures (every public export and the types it is made of)
         saveDictationSettings: (settings: import("@schlessera/brain-ui-sdk").DictationSettings) => Promise<import("@schlessera/brain-ui-sdk").DictationSettings>;
         saveLivePersonaSelection: (value: string, revision: number) => Promise<import("@schlessera/brain-ui-sdk").VoiceSettingsResponse>;
         saveLiveSettings: (update: import("@schlessera/brain-ui-sdk").VoiceLiveSettingsUpdate) => Promise<import("@schlessera/brain-ui-sdk").VoiceLiveSettings>;
+        saveLiveThinking: (thinking: import("@schlessera/brain-ui-sdk").LiveThinkingSetting) => Promise<import("@schlessera/brain-ui-sdk").VoiceSettingsResponse>;
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<import("@schlessera/brain-ui-sdk").SessionRecoveryResult>;

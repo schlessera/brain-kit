@@ -1830,6 +1830,7 @@ export const clientConversationStartSchema = /* @__PURE__ */ lazySchema(() =>
     providerId: id.optional(),
     personaRef: z.lazy(() => conversationPersonaRefSchema).optional(),
     type: z.literal("conversation_start"),
+    thinkingLevel: z.enum(["low", "medium", "high"]).optional(),
     historyOwnerId: id.optional(),
     contextualTasks: z.boolean().optional(),
     requestId: id.optional(),
@@ -3603,6 +3604,7 @@ export const conversationProfileSchema = /* @__PURE__ */ lazySchema(() =>
     providerId: id,
     capabilities: conversationCapabilitiesSchema,
     disclosure: conversationDisclosureSchema,
+    thinkingSource: z.enum(["host", "saved"]).optional(),
     voicePreview: z.literal(true).optional().catch(undefined),
     // Persona support (#3617). A malformed value means "no voice control", never a refused profile.
     voices: z.array(conversationVoiceSchema).max(128).optional().catch(undefined),
@@ -3645,9 +3647,16 @@ export const serverLiveSettingsSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<ServerLiveSettings>;
 
+const thinkingSetting = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    value: z.enum(["low", "medium", "high"]).nullable(),
+    revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  }),
+);
 /** `GET`/`PUT /api/settings/voice` response (#3616). */
 export const voiceLiveSettingsSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
+    thinking: thinkingSetting.optional(),
     defaultProvider: id.nullable(),
     revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   }),
@@ -3729,6 +3738,7 @@ export const livePersonaStatusSchema = /* @__PURE__ */ lazySchema(() =>
 
 export const voiceSettingsResponseSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
+    thinking: thinkingSetting.optional(),
     defaultProvider: id.nullable(),
     revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     persona: z.object({ value: personaId, revision: z.number().int().min(0) }),
@@ -3779,6 +3789,7 @@ const inputFragmentEventSchema = /* @__PURE__ */ lazySchema(() =>
 
 export const conversationWireEventSchema = /* @__PURE__ */ lazySchema(() =>
   z.union([
+    z.object({ kind: z.literal("interaction_status"), status: z.enum(["IN_PROGRESS", "IDLE"]) }),
     z.looseObject({
       kind: z.literal("ready"),
       model: z.string().max(MAX_ID_CHARS).optional(),

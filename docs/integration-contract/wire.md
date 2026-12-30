@@ -4710,6 +4710,28 @@ observation alone draws neither. A client from an earlier minor validates
 `DialogueEvidence` exhaustively and refuses a page that carries one of these
 kinds; the first-party client ships with the host in lockstep.
 
+### Gemini background thinking (additive, #3976)
+
+A registered `gemini-live-thinking` profile names
+`gemini-3.8-live-extended-thinking` in `disclosure.voiceService`.
+`disclosure.thinkingLevel` is `low`, `medium` or `high`. The profile's
+`thinkingSource` is `host` (Medium) or `saved`. Hello and `live_settings`
+advertise the [saved preference](http.md#thinking-level-additive-3976).
+The client may override it for one conversation. `conversation_start.thinkingLevel`
+must match `disclosed.disclosure.thinkingLevel` for this service. A missing,
+unexpected or mismatched level refuses Start with `CONVERSATION_DISCLOSURE`.
+The host pins the choice and repeats it in `conversation_opened.disclosure`
+across epochs. Changing a saved level never retargets a running conversation.
+
+`conversation_event.event` adds `{ kind: "interaction_status", status: "IN_PROGRESS" | "IDLE" }`
+for this service. The status survives filler utterances. `turnComplete` advances
+the output identity only. Thought parts never become wire output. Extended
+setup uses uppercase `generationConfig.thinkingConfig.thinkingLevel`, explicit
+`includeThoughts` and only `NON_BLOCKING` tools. Queued, running, refused and
+terminal responses omit `scheduling`. Quiet delivery cannot be guaranteed.
+[Timing and summary qualification](../extending/speech.md#gemini-with-background-thinking)
+has no live result yet.
+
 ### Live-conversation personas (additive, 0.45.0, #3617)
 
 A persona customizes how a live conversation sounds; it never grants tool,

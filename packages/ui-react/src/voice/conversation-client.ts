@@ -9,6 +9,7 @@ import type {
   ServerConversationOpened,
   ConversationPersonaRef,
   ConversationProfile,
+  LiveThinkingLevel,
   LiveDefault,
   LivePersonaStatus,
   ServerConversationClosed,
@@ -78,11 +79,13 @@ export function recognitionIdentity(f: ConversationRecognition) {
   ]);
 }
 export function conversationService(providerId: string) {
-  return providerId === "gemini-live"
-    ? "Gemini Live"
-    : providerId === "gpt-live"
-      ? "GPT-Live"
-      : providerId;
+  return providerId === "gemini-live-thinking"
+    ? "Gemini (thinking)"
+    : providerId === "gemini-live"
+      ? "Gemini Live"
+      : providerId === "gpt-live"
+        ? "GPT-Live"
+        : providerId;
 }
 
 export interface ConversationClientState {
@@ -120,6 +123,8 @@ export interface ConversationClientState {
   liveDefault: LiveDefault | null;
   /** The one-time pick for this entry's Start (#3616 L1/L2). Never saved. */
   serviceChoice: string | null;
+  thinkingChoice?: LiveThinkingLevel;
+  thinkingInProgress?: boolean;
   /**
    * The persona this entry's Start sends instead of the saved one (#3698): a
    * pick on the Start card while its save is on the way, "Use Standard this
@@ -472,12 +477,16 @@ export function createConversationClient(
   let startedService: string | null = null;
   function liveProfile(): ConversationProfile | null {
     const s = state.getState();
-    if (!s.conversationProfiles.length || !s.liveDefault) return advertisedProfile;
+    const legacy = !s.conversationProfiles.length || !s.liveDefault;
     const id =
       (s.active ? startedService : null) ??
       (s.active ? s.serviceChoice : null) ??
-      s.liveDefault.effective;
-    return s.conversationProfiles.find((p) => p.providerId === id) ?? null;
+      s.liveDefault?.effective;
+    const profile = legacy
+      ? advertisedProfile
+      : (s.conversationProfiles.find((p) => p.providerId === id) ?? null);
+    if (!s.active || !profile?.disclosure.thinkingLevel || !s.thinkingChoice) return profile;
+    return { ...profile, disclosure: { ...profile.disclosure, thinkingLevel: s.thinkingChoice } };
   }
   function applyLiveProfile() {
     const profile = liveProfile();
@@ -1173,6 +1182,8 @@ export function createConversationClient(
     state.setState((s) => ({
       active: false,
       serviceChoice: null,
+      thinkingChoice: undefined,
+      thinkingInProgress: false,
       personaChoice: null,
       text: "",
       disclosureOpen: false,
@@ -1253,6 +1264,9 @@ export function createConversationClient(
     send({
       type: "conversation_start",
       disclosed: advertised,
+      ...(advertised.disclosure.thinkingLevel
+        ? { thinkingLevel: advertised.disclosure.thinkingLevel }
+        : {}),
       ...(s.conversationProfiles.length ? { providerId: advertised.providerId } : {}),
       contextualTasks: true,
       requestId: openingId,
@@ -1628,6 +1642,8 @@ export function createConversationClient(
       conversationProfiles: [],
       liveDefault: null,
       serviceChoice: null,
+      thinkingChoice: undefined,
+      thinkingInProgress: false,
       voiceDraft: null,
       dialogue: {},
       dialogueRestoredThrough: {},
@@ -2239,6 +2255,7 @@ export function createConversationClient(
         agreedDisclosure !== disclosureKey(message, message.agentProviderId ?? entryProfileId);
       state.setState({
         profile: message,
+        thinkingInProgress: false,
         connection: "Connected",
         text: "",
         interaction: "Listening",
@@ -2291,6 +2308,11 @@ export function createConversationClient(
       return;
     }
     if (!ready) return;
+    if (event.kind === "interaction_status") {
+      if (s.profile?.disclosure.thinkingLevel)
+        state.setState({ thinkingInProgress: event.status === "IN_PROGRESS" });
+      return;
+    }
     if (message.retention === "unsaved") {
       stopForStorageFailure();
       if (event.kind === "unassigned_input_fragment") retainRecognition(event, true);
@@ -2648,7 +2670,12 @@ export function createConversationClient(
       entryLifetime++;
       entryProfileId = providers.pinnedId ?? agentProviderId;
       startedService = null;
-      state.setState({ serviceChoice: null, personaChoice: null });
+      state.setState({
+        serviceChoice: null,
+        personaChoice: null,
+        thinkingChoice: undefined,
+        thinkingInProgress: false,
+      });
       state.setState({
         active: true,
         sessionId,
@@ -2687,6 +2714,7 @@ export function createConversationClient(
         return;
       // The service is fixed for this entry from here, whatever is saved later.
       if (state.getState().conversationProfiles.length) startedService = profile.providerId;
+      state.setState({ thinkingChoice: profile.disclosure.thinkingLevel });
       agreedDisclosure = disclosureKey(profile);
       agreedPersona = personaKey();
       agreedEntry = entryLifetime;
@@ -2712,7 +2740,19 @@ export function createConversationClient(
       if (!s.active || startedService !== null || agreedEntry === entryLifetime) return;
       if (providerId !== null && !s.conversationProfiles.some((p) => p.providerId === providerId))
         return;
-      state.setState({ serviceChoice: providerId });
+      state.setState({ serviceChoice: providerId, thinkingChoice: undefined });
+      applyLiveProfile();
+    },
+    chooseThinking(level: LiveThinkingLevel) {
+      const s = state.getState();
+      if (
+        !s.active ||
+        startedService !== null ||
+        agreedEntry === entryLifetime ||
+        !s.conversationProfile?.disclosure.thinkingLevel
+      )
+        return;
+      state.setState({ thinkingChoice: level });
       applyLiveProfile();
     },
     /**

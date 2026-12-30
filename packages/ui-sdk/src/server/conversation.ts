@@ -16,6 +16,7 @@
 
 import { z } from "zod";
 import type {
+  LiveThinkingLevel,
   ConversationAudioFormat,
   ConversationCapabilities,
   ConversationVoice,
@@ -89,6 +90,7 @@ export interface LiveConversationAudioChunk {
  */
 export type LiveConversationEvent = ConversationScope &
   (
+    | { kind: "interaction_status"; status: "IN_PROGRESS" | "IDLE" }
     | {
         kind: "ready";
         model?: string;
@@ -253,6 +255,9 @@ export type ConversationTaskRef = ConversationScope & {
 
 /** @experimental Part of the `LiveConversationProvider` seam. */
 export interface LiveConversationOpenOptions {
+  thinkingLevel?: LiveThinkingLevel;
+  /** Recheck a held result at the actual send boundary. A string replaces its facts. */
+  withheldResult?: () => string | undefined;
   /** Aborted when the host ends this epoch. */
   signal: AbortSignal;
   /** Enabled only when both client and provider support contextual host tasks. */
@@ -446,6 +451,11 @@ const interval = z
 const text = z.string().max(CONVERSATION_LIMITS.maxFragmentChars);
 
 const providerEventSchema = z.discriminatedUnion("kind", [
+  z.object({
+    ...scope,
+    kind: z.literal("interaction_status"),
+    status: z.enum(["IN_PROGRESS", "IDLE"]),
+  }),
   z.object({
     ...scope,
     kind: z.literal("ready"),

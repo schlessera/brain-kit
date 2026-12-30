@@ -2537,6 +2537,19 @@ the file atomically inside the brain and never follow a link out of
 bodies are fixed codes, never persona text. Route paths, request and response
 schemas, revision semantics and error codes are supported HTTP promises.
 
+### Thinking level (additive, #3976)
+
+`GET /api/settings/voice` and successful saves include optional
+`thinking: { value, revision }` when the service is registered or a saved
+level is retained. The value is `low`, `medium`, `high` or null (host Medium).
+The initial revision is zero. `PUT` accepts this field alone under the
+same owner write guard. It compares and advances its own revision in one
+transaction and broadcasts [live settings](wire.md#gemini-background-thinking-additive-3976).
+Invalid input returns 400 `LIVE_THINKING_INVALID`. An unregistered service
+returns 400 `LIVE_PROVIDER_UNKNOWN`. Stale writes return 409
+`LIVE_THINKING_CHANGED` with `current: { value, revision }`.
+The independent persona and default service revisions do not move.
+
 ### Isolated voice preview (additive, #3974)
 
 Full persona reads, create and update accept the optional string `previewPhrase`

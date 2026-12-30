@@ -39,6 +39,7 @@ function liveFieldState(
     | "capture"
     | "connection"
     | "micOn"
+    | "thinkingInProgress"
     | "interaction"
     | "outputRecovery"
   >,
@@ -54,6 +55,7 @@ function liveFieldState(
   if (o.approval) return "L6";
   if (s.capture === "muted") return "L7";
   if (!s.micOn) return "S5";
+  if (s.thinkingInProgress) return "L2";
   if (s.interaction === "Working" || s.interaction === "Answering question")
     return o.hostWork ? "L3" : "L2";
   if (
@@ -157,6 +159,7 @@ export function ConversationField({ backend, onLeave }: { backend: string; onLea
       micOn: state.micOn,
       capture: state.capture,
       interaction: state.interaction,
+      thinkingInProgress: state.thinkingInProgress,
       disclosureOpen: state.disclosureOpen,
       profile: state.profile,
       conversationProfile: state.conversationProfile,

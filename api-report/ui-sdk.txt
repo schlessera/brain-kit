@@ -346,6 +346,8 @@ export "." (./src/index.ts)
   type LivePersonaSummary
   type LivePersonaUpdateRequest
   type LiveProviderSource
+  type LiveThinkingLevel
+  type LiveThinkingSetting
   type LocalAnswer
   type LocalExchange
   MAX_BOOTSTRAP_REQUESTS
@@ -1383,6 +1385,8 @@ export "./client" (./src/client/index.ts)
   type LivePersonaSummary
   type LivePersonaUpdateRequest
   type LiveProviderSource
+  type LiveThinkingLevel
+  type LiveThinkingSetting
   type LivenessEvent
   type LocalAnswer
   type LocalExchange
@@ -2535,6 +2539,8 @@ export "./protocol" (./src/protocol.ts)
   type LivePersonaSummary
   type LivePersonaUpdateRequest
   type LiveProviderSource
+  type LiveThinkingLevel
+  type LiveThinkingSetting
   type LocalAnswer
   type LocalExchange
   MAX_BOOTSTRAP_REQUESTS
@@ -3924,6 +3930,8 @@ export "./server" (./src/server/index.ts)
   type LivePersonaSummary
   type LivePersonaUpdateRequest
   type LiveProviderSource
+  type LiveThinkingLevel
+  type LiveThinkingSetting
   type LocalAnswer
   type LocalExchange
   type LocationFix
@@ -9727,6 +9735,7 @@ signatures (every public export and the types it is made of)
     }
   ClientConversationStart (packages/ui-sdk/src/protocol.ts)
     export interface ClientConversationStart {
+        thinkingLevel?: LiveThinkingLevel;
         disclosed?: ConversationProfile;
         providerId?: string;
         personaRef?: ConversationPersonaRef;
@@ -10226,6 +10235,7 @@ signatures (every public export and the types it is made of)
     export type ConversationDelivery = "pending" | "returned" | "discarded" | "unknown";
   ConversationDisclosure (packages/ui-sdk/src/protocol.ts)
     export interface ConversationDisclosure {
+        thinkingLevel?: LiveThinkingLevel;
         voiceService: string;
         destinations: string[];
     }
@@ -10294,6 +10304,7 @@ signatures (every public export and the types it is made of)
     export type ConversationPlayback = "played" | "discarded" | "unknown";
   ConversationProfile (packages/ui-sdk/src/protocol.ts)
     export interface ConversationProfile {
+        thinkingSource?: "host" | "saved";
         voicePreview?: true;
         providerId: string;
         capabilities: ConversationCapabilities;
@@ -10331,6 +10342,9 @@ signatures (every public export and the types it is made of)
     }
   ConversationWireEvent (packages/ui-sdk/src/protocol.ts)
     export type ConversationWireEvent = {
+        kind: "interaction_status";
+        status: "IN_PROGRESS" | "IDLE";
+    } | {
         kind: "unassigned_input_fragment";
         sequence: number;
         text: string;
@@ -17964,6 +17978,9 @@ signatures (every public export and the types it is made of)
     }
   LiveConversationEvent (packages/ui-sdk/src/server/conversation.ts)
     export type LiveConversationEvent = ConversationScope & ({
+        kind: "interaction_status";
+        status: "IN_PROGRESS" | "IDLE";
+    } | {
         kind: "ready";
         model?: string;
         api?: string;
@@ -18024,6 +18041,8 @@ signatures (every public export and the types it is made of)
     });
   LiveConversationOpenOptions (packages/ui-sdk/src/server/conversation.ts)
     export interface LiveConversationOpenOptions {
+        thinkingLevel?: LiveThinkingLevel;
+        withheldResult?: () => string | undefined;
         signal: AbortSignal;
         contextualTasks?: boolean;
         resync: ConversationResync;
@@ -18145,6 +18164,13 @@ signatures (every public export and the types it is made of)
     }
   LiveProviderSource (packages/ui-sdk/src/protocol.ts)
     export type LiveProviderSource = "change" | "saved" | "host" | "only" | "none";
+  LiveThinkingLevel (packages/ui-sdk/src/protocol.ts)
+    export type LiveThinkingLevel = "low" | "medium" | "high";
+  LiveThinkingSetting (packages/ui-sdk/src/protocol.ts)
+    export interface LiveThinkingSetting {
+        value: LiveThinkingLevel | null;
+        revision: number;
+    }
   LivenessEvent (packages/ui-sdk/src/client/ws-client.ts)
     export type LivenessEvent = {
         type: "probe";
@@ -23053,6 +23079,7 @@ signatures (every public export and the types it is made of)
     }
   VoiceLiveSettings (packages/ui-sdk/src/protocol.ts)
     export interface VoiceLiveSettings {
+        thinking?: LiveThinkingSetting;
         defaultProvider: string | null;
         revision: number;
     }
@@ -23125,6 +23152,7 @@ signatures (every public export and the types it is made of)
     }
   VoiceSettingsUpdateRequest (packages/ui-sdk/src/protocol.ts)
     export interface VoiceSettingsUpdateRequest {
+        thinking?: LiveThinkingSetting;
         defaultProvider?: string | null;
         revision?: number;
         persona?: {

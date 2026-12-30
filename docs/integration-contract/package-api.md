@@ -8153,6 +8153,18 @@ exports their zod schemas. In `@schlessera/brain-ui-react`, the conversation
 client's state gains `livePersona: LivePersonaStatus | null` and its Start
 echoes `livePersona.personaRef`; Settings › Voice gains the Persona group.
 
+## Gemini background thinking (additive, #3976)
+
+`@schlessera/brain-ui-server` exports `createGeminiThinkingConversationProvider`
+and `GeminiThinkingOptions` with required `results: "immediate" | "idle"`
+and `includeThoughts: boolean`. The SDK protocol exports `LiveThinkingLevel`
+and `LiveThinkingSetting` and adds the [thinking fields and event](wire.md#gemini-background-thinking-additive-3976).
+The server seam adds optional `thinkingLevel` and `withheldResult` on open.
+The latter rechecks a completed result just before sending and can supply
+replacement text. Provider events can signal interaction status. The React
+client adds `saveLiveThinking`, a temporary `chooseThinking` action and
+`thinkingChoice` and `thinkingInProgress` in conversation state.
+
 ## Voice previews (additive, #3974)
 
 `@schlessera/brain-ui-sdk/protocol` exports `VoicePreviewRequest`,

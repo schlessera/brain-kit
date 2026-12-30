@@ -2254,6 +2254,9 @@ selected; so are usable files beyond the 20th by name. Standard is built in,
 read-only and has no file. Core excludes `_voice` from the content index, so
 persona text never reaches search or agent context.
 
+Settings may also carry a [separately revisioned thinking level](integration-contract/http.md#thinking-level-additive-3976).
+An owner can save that preference independently of the default live service.
+
 The [isolated preview](integration-contract/http.md#isolated-voice-preview-additive-3974)
 uses a separate owner-only POST. Only an explicit persona save changes
 `previewPhrase` in frontmatter. Omission preserves it and an empty string clears it.

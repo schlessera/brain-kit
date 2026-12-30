@@ -98,6 +98,7 @@ export const conversationCapabilitiesSchema = /* @__PURE__ */ lazySchema(() =>
 
 export const conversationDisclosureSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
+    thinkingLevel: z.enum(["low", "medium", "high"]).optional(),
     voiceService: z.string().min(1).max(500),
     destinations: z.array(z.string().min(1).max(500)).min(1).max(16),
   }),
