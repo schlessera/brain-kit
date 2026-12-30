@@ -2799,8 +2799,8 @@ optional `completions`, the brain's `completions` config block as written, so
 a module command resolves the configured provider instead of reading core's
 process context. First-party modules import this entry and never
 `@schlessera/brain/internal`. Index reads stay behind `ctx.queries` and
-`@schlessera/brain/queries`. The `/internal` entry keeps the same names for
-the first-party packages that still import them.
+`@schlessera/brain/queries`. No shipped package imports the `/internal`
+entry, which keeps the same names for this repository's tests and checks.
 
 <a id="strictest-path-containment-answers-breaking-before-10-0450-3422"></a>
 **Breaking before 1.0: strictest path containment answers (0.45.0, #3422).**
@@ -3394,9 +3394,9 @@ requires `reranker.enabled: true` in canonical `brain.config.ts` or
 provider, `--rerank jev`, MCP `rerank: "jev"` or `BRAIN_RERANK_MODE=jev`.
 The boolean is runtime validated; provider is optional (default `jev`).
 The same setting governs CLI search/context/process, MCP search/context,
-eval and configured library/backend access. First-party `hybridSearch`
-injection (through the unsupported `@schlessera/brain/internal` entry) also
-requires `SearchDeps.rerankerEnabled: true`; provider construction through
+eval and configured library/backend access. Calling the engine's
+`hybridSearch` directly (from the unsupported `@schlessera/brain/internal`
+entry) also requires `SearchDeps.rerankerEnabled: true`; provider construction through
 `resolveReranker` alone does not activate it. `rerankSetup` forwards the flag.
 
 Off uses local lifecycle `heuristic` ordering, or retrieval order for `none`.
@@ -3774,18 +3774,18 @@ unavailable indexes and invalid inputs produce generic errors. Pi throws these
 sanitized errors through its existing tool executor error path, never SQLite
 diagnostics. Query input validation follows the linked API specification.
 
-`@schlessera/brain/internal` is an explicitly unsupported first-party entry,
-with no compatibility guarantee; use the same lockstep package version. Its
-`archiveDocument`, `assembleContext`, `hybridSearch`, `indexAll`, `ingest`,
-`loadVecSupport` and `openDatabase` exports serve pi's remaining search/context
-and write implementation. They may accept native handles and are not supported
-query APIs. This scoped classification added the internal entry and migrated
-pi's imports; the [export curation](#package-entry-points) removed these
-helpers from the ordinary `@schlessera/brain` entry, and moved the other
-helpers pi and the modules share (path safety, scratch, generated regions,
-taxonomy, context and write helpers) to the same internal entry. Modules now
-take theirs from the supported `@schlessera/brain/module` entry
-([package entry points](#package-entry-points)).
+`@schlessera/brain/internal` is an explicitly unsupported entry with no
+compatibility guarantee; use the same lockstep package version. No shipped
+package imports it. This repository's tests, check scripts and packed probes
+do. Its `archiveDocument`, `assembleContext`, `hybridSearch`, `indexAll`,
+`ingest`, `loadVecSupport` and `openDatabase` exports may accept native
+handles and are not supported query APIs.
+
+Pi searches and reads document parts through the `brain` CLI, assembles
+context through `brain mcp`, lists documents and walks the graph through
+`@schlessera/brain/queries`, and sends writes to the host server. Hosts use
+[`@schlessera/brain/host`](#host-operations) and modules use
+`@schlessera/brain/module` ([package entry points](#package-entry-points)).
 
 <a id="host-operations"></a>
 
@@ -4013,8 +4013,8 @@ The built-in name `boat` resolves the separate
 `@schlessera/brain-compute-boat` package, core's optional peer; its exports
 are [their own component](#boat-compute-provider-additive-3106).
 
-The job lifecycle, store and reconciliation are first-party sharing through
-`@schlessera/brain/internal` with no compatibility promise; the CLI and MCP
+The job lifecycle, store and reconciliation carry no compatibility promise.
+Hosts reach them through [`@schlessera/brain/host`](#host-operations); the CLI and MCP
 operations and their JSON shapes are specified with their own component when
 they ship. [The decision](../decisions/external-compute.md) is the contract
 design and [the guide](../extending/compute-providers.md) the authoring

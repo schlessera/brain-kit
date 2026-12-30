@@ -93,9 +93,10 @@ launching a subprocess only. Resolve it and run `brain` or `brain mcp` as a
 child. It exports nothing, and importing it runs the CLI and can exit the
 calling process.
 
-`@schlessera/brain/internal` holds first-party native-handle search/context and
-write helpers. It has no compatibility guarantee and requires the same
-lockstep version; integrations should use the supported query results.
+`@schlessera/brain/internal` holds native-handle search, context and write
+helpers for brain-kit's own tests and checks. No shipped package imports it. It
+has no compatibility guarantee and requires the same lockstep version;
+integrations use the supported entries above and below.
 
 ### Host operations
 
