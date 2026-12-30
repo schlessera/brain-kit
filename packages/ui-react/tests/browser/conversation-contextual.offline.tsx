@@ -1652,14 +1652,14 @@ for (const format of ["png", "pdf"] as const)
           sessionId: SESSION,
           turnId: "raft-projection-turn",
           toolUseId: "watch-block",
-          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
         });
         s.deliver({
           type: "tool_use_complete",
           sessionId: SESSION,
           turnId: "raft-projection-turn",
           toolUseId: "watch-block",
-          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
           input: {},
         });
         s.deliver({
@@ -1830,14 +1830,14 @@ for (const contextual of [false, true])
       sessionId: SESSION,
       turnId: "raft-projection-turn",
       toolUseId: "watch-next",
-      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
     });
     s.deliver({
       type: "tool_use_complete",
       sessionId: SESSION,
       turnId: "raft-projection-turn",
       toolUseId: "watch-next",
-      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
       input: {},
     });
     s.deliver({

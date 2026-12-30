@@ -360,6 +360,8 @@ export interface WorkerHostQualificationConsumeExpectation {
  * once. Returns a shallow copy of the passing probe result only when every
  * bound dimension provably matches; otherwise returns `undefined` so the caller
  * qualifies afresh.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export function consumeWorkerHostQualification(
   handoff: WorkerHostQualificationHandoff | undefined,
@@ -406,6 +408,8 @@ export function consumeWorkerHostQualification(
 /**
  * Permanently invalidates a handoff handle, removes any abort listener and
  * releases its private record so no qualification owner stays behind.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export function invalidateWorkerHostQualification(
   handoff: WorkerHostQualificationHandoff | undefined,
@@ -423,6 +427,8 @@ export function invalidateWorkerHostQualification(
 /**
  * Records a launch-probe refusal on the turn's admitting host status and
  * invalidates the handoff so it cannot survive a failed launch probe.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export function recordWorkerHostLaunchProbeFailure(
   handoff: WorkerHostQualificationHandoff | undefined,
@@ -455,6 +461,8 @@ export interface WorkerHostLaunchFailureOptions {
  * Invalidates the turn's qualification handoff immediately upon a launch
  * failure and runs/records one immediate real re-probe (unless cancelled).
  * Never throws, so the original launch error keeps its exact cause and status.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export async function invalidateWorkerHostOnLaunchFailure(
   handoff: WorkerHostQualificationHandoff | undefined,

@@ -1,4 +1,4 @@
-import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
+import { inferenceRefusalText } from "@schlessera/brain-host-runtime";
 import { FIRST_PARTY_FAILURE_CLASSES, type TurnFailure } from "@schlessera/brain-ui-sdk/protocol";
 import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 

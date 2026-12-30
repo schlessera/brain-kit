@@ -179,6 +179,7 @@ test("cancellation preserves staging while a real backend is held after denial",
     starts = 0;
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
@@ -294,6 +295,7 @@ function holdBackend(f: ReturnType<typeof setup>, cap?: number) {
   const completed = { toolName: "prepare_staging", input: { stagingId: f.stagingId } };
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
@@ -659,6 +661,7 @@ test("expired Queue leases do not recover an actually running backend", async ()
     });
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],

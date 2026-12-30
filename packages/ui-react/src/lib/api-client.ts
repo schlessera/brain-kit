@@ -337,6 +337,11 @@ export interface PricingState {
 /** Backend id + capability flags the client renders behavior from. */
 export interface BackendInfo {
   id: string;
+  /**
+   * The prefix the backend's bridge tools carry, "" for bare names, null for
+   * none. Absent from an older host: tools are then recognized by spelling.
+   */
+  bridgeToolPrefix?: string | null;
   /** Current intrinsic state allowance; absent is unknown, not zero. */
   stateRoomAllowance?: { bytes: number; observedAt: number };
   capabilities: {

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
+import { createWorkerFileObserver } from "@schlessera/brain-host-runtime";
 import * as worker from "@schlessera/brain-host-runtime/internal";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend } from "../src/backend";
@@ -34,7 +35,7 @@ for (const restart of [false, true])
         stderr: child.stderr!,
         exited,
         kill: () => child.kill(),
-        observeFile: worker.createWorkerFileObserver({
+        observeFile: createWorkerFileObserver({
           brain,
           configurationRoot: brain,
           areas: [],

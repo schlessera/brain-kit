@@ -18,6 +18,7 @@ import {
   viewFromCheckpoint,
   type GrepCheckpoint,
 } from "../activity/checkpoint-grep.js";
+import { hostToolName } from "../agent/host-tool-names.js";
 import { createWorkerViewResolver, type WorkerStableView } from "../activity/worker-view.js";
 
 import { isMarkedUntrusted } from "../files/untrusted-marks.js";
@@ -93,6 +94,8 @@ export function createSafetyCollector(
     turnId: string;
     bindingId: string;
     backendId: string;
+    /** The backend's declared prefix; its names are read in host spelling (`hostToolName`). Absent: they already are. */
+    bridgeToolPrefix?: string | null;
     sessionId: () => string | null;
     actor?: "interactive" | "voice";
     brainPath?: string;
@@ -569,8 +572,11 @@ export function createSafetyCollector(
       return { candidates, lost: pendingLosses > 0 };
     },
   });
+  // Every method that takes a tool name translates it first (#1371).
+  const named = (tool: string) => hostToolName(tool, options.bridgeToolPrefix);
   const collector: NonNullable<BackendBridge["inputSafety"]> = {
     forAdmission(toolUseId, tool, root) {
+      tool = named(tool);
       observeName(toolUseId, tool);
       latchFor(toolUseId, tool);
       const cached = views.get(toolUseId);
@@ -624,6 +630,7 @@ export function createSafetyCollector(
     // holds whatever the runtime delivers: cancellation, abort, a result hook
     // the runtime skips, or process death all leave the gap.
     begin(toolUseId, tool, input, context) {
+      tool = named(tool);
       observeName(toolUseId, tool);
       const latch = latchFor(toolUseId, tool);
       if (latch) {
@@ -779,6 +786,7 @@ export function createSafetyCollector(
     // tools, never a record; the turn's end waits for a record under way),
     // and any failure leaves its chat a permanent gap.
     result(toolUseId, tool, output, finalized, segments, outputStatus, context) {
+      tool = named(tool);
       observeName(toolUseId, tool);
       const latch = latchFor(toolUseId, tool);
       if (latch) {
@@ -1171,6 +1179,7 @@ export function createSafetyCollector(
     // new admission and proves nothing. An id the collector cannot track keeps
     // no count, so no refusal discharges it.
     admitting(toolUseId, toolName = "") {
+      toolName = named(toolName);
       observeName(toolUseId, toolName);
       const latch = latchFor(toolUseId, toolName || undefined);
       let call = calls.get(toolUseId);
@@ -1348,6 +1357,7 @@ export function createSafetyCollector(
     // A result the backend could not hand over (a refused or malformed report):
     // its chat keeps a permanent gap. Resolves once that gap is durable.
     lost(toolUseId, tool, cause) {
+      tool = named(tool);
       observeName(toolUseId, tool);
       turnLost = true;
       const latch = latchFor(toolUseId, tool);

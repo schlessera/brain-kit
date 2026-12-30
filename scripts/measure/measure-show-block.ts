@@ -780,7 +780,9 @@ async function schemaCost(credential: LiveCredential): Promise<{
   for (const tool of tools) {
     const contract = BRIDGE_TOOL_CONTRACTS.find((entry) => entry.name === tool.name);
     const brief = contract
-      ? contract.brief(BRIDGE_TOOL_POSTURE.visibleName(contract.name as BridgeToolName, "claude"))
+      ? contract.brief(
+          BRIDGE_TOOL_POSTURE.visibleName(contract.name as BridgeToolName, "mcp__brain-ui__"),
+        )
       : "";
     rows.push({
       name: tool.name,

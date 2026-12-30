@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { MEASURED_RUNTIME } from "../../ui-backend-claude/src/measured-runtime";
 import { assertLoadedSdk } from "../src/server";
+import { loadedSdkIdentity } from "../src/server/loaded-sdk";
 
 const scratch: string[] = [];
 afterEach(() => {
@@ -35,6 +37,17 @@ function fixture(version: unknown = "0.3.999") {
     },
   };
 }
+test("reads the version of the SDK copy at the given path, not the measured constant", () => {
+  const name = "@anthropic-ai/claude-agent-sdk";
+  const dir = mkdtempSync(join(tmpdir(), "sdk-copy-"));
+  scratch.push(dir);
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "0.3.999" }));
+  const entry = join(dir, "sdk.mjs");
+  writeFileSync(entry, "");
+  expect(MEASURED_RUNTIME.agentSdk).not.toBe("0.3.999");
+  expect(loadedSdkIdentity(entry, name)).toEqual({ name, version: "0.3.999" });
+  expect(loadedSdkIdentity(pathToFileURL(entry).href, name).version).toBe("0.3.999");
+});
 test("metadata cache follows resolved loaded copies and recomposes each host minimum", () => {
   const one = fixture("0.3.282");
   const two = fixture("0.3.999");

@@ -18,7 +18,7 @@ import {
   INFERENCE_PLACEHOLDER,
   startInferenceRelay,
   type InferenceRelay,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 import { readEnvVar } from "./config/env.js";
 

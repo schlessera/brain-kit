@@ -296,6 +296,7 @@ describe("a refused always-allow is recorded", () => {
     const { backend, controls } = permissionBackend();
     const grants = new Set(initial);
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),

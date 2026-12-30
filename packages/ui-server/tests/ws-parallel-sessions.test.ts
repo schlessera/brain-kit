@@ -34,6 +34,7 @@ function makeFakeBackend(caps: { concurrentSessions: boolean; followUp: boolean 
 
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities({
       concurrentSessions: caps.concurrentSessions,
       followUp: caps.followUp,

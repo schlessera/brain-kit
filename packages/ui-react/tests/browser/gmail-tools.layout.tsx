@@ -112,7 +112,7 @@ async function mountThread() {
   });
   root.stores.chat.getState().setActiveSession(SESSION);
   registerBuiltinRenderers(root.renderers);
-  const name = visibleToolName(GMAIL_TOOL_NAMES.read, "claude");
+  const name = visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__");
   expect(
     root.renderers.resolve({ id: STORED, name, input: {}, isError: false }, "claude")?.label,
     "the bridge spelling resolves to the Gmail renderer",

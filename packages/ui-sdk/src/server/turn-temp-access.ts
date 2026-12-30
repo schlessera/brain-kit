@@ -118,7 +118,11 @@ export interface TurnTempSpace {
   freeBytes: number;
 }
 
-/** Space in the worker's `/tmp`, read from its own filesystem. */
+/**
+ * Space in the worker's `/tmp`, read from its own filesystem.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function turnTempSpace(root: string, allowanceBytes: number): TurnTempSpace {
   const fs = statfsSync(directoryPath(root));
   return {

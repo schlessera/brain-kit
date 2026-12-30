@@ -13,10 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
-import {
-  createWorkerFileObserver,
-  workerHostBoundary,
-} from "@schlessera/brain-host-runtime/internal";
+import { createWorkerFileObserver } from "@schlessera/brain-host-runtime";
+import { workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeBackend } from "../src/backend";
 import * as workerSpawn from "../src/worker-spawn";

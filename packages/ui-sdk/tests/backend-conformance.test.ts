@@ -1,3 +1,4 @@
+import { visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +35,7 @@ function fakeHarness(fault: Fault): BackendContractHarness {
       const toolName = scenario === "command" ? "shell" : "write";
       const backend: AgentBackend = {
         id: "example",
+        bridgeToolPrefix: "",
         capabilities: {
           resume: false,
           permissions: true,
@@ -370,7 +372,11 @@ const PUBLIC_CALLS: PublicCall[] = [
   },
 ];
 
-function publicOnlyBackend(brainPath: string, calls: readonly PublicCall[]): AgentBackend {
+function publicOnlyBackend(
+  brainPath: string,
+  calls: readonly PublicCall[],
+  bridgeToolPrefix: string,
+): AgentBackend {
   const sdk = publicServer;
   const run = (
     call: PublicCall,
@@ -456,6 +462,7 @@ function publicOnlyBackend(brainPath: string, calls: readonly PublicCall[]): Age
   };
   return {
     id: "public-only",
+    bridgeToolPrefix,
     capabilities: {
       resume: false,
       permissions: true,
@@ -475,7 +482,9 @@ function publicOnlyBackend(brainPath: string, calls: readonly PublicCall[]): Age
         try {
           // Ordinary bridge tools use the shared posture. Policy proposals reach
           // the explicit host review callback and must never be auto-allowed.
-          const autoAllowed = sdk.BRIDGE_TOOL_POSTURE.allowedTools("pi").includes(call.name);
+          const autoAllowed = sdk.BRIDGE_TOOL_POSTURE.allowedTools(bridgeToolPrefix).includes(
+            visibleToolName(call.name, bridgeToolPrefix),
+          );
           if (call.name === "propose_policy_change") {
             if (autoAllowed) throw new Error("Policy review was incorrectly auto-allowed");
           } else if (!autoAllowed) throw new Error(`${call.name} is not auto-allowed`);
@@ -500,288 +509,296 @@ function publicOnlyBackend(brainPath: string, calls: readonly PublicCall[]): Age
 }
 
 describe("a backend built only from public /server names", () => {
-  test("runs every bridge tool through public host callbacks and the shared posture", async () => {
-    const brainPath = mkdtempSync(join(tmpdir(), "public-only-backend-"));
-    publicRoots.push(brainPath);
-    mkdirSync(join(brainPath, "assets"));
-    writeFileSync(join(brainPath, "assets", "sail.png"), "png");
+  test.each(["", "odyssey_"])(
+    "runs every bridge tool through public host callbacks and the shared posture under prefix %p",
+    async (bridgeToolPrefix) => {
+      const brainPath = mkdtempSync(join(tmpdir(), "public-only-backend-"));
+      publicRoots.push(brainPath);
+      mkdirSync(join(brainPath, "assets"));
+      writeFileSync(join(brainPath, "assets", "sail.png"), "png");
 
-    // Every published bridge contract is scripted; a new tool fails here until it is.
-    const contractNames = publicServer.BRIDGE_TOOL_CONTRACTS.map((contract) => contract.name);
-    expect(contractNames.length).toBeGreaterThan(0);
-    expect(PUBLIC_CALLS.map((call) => call.name).sort()).toEqual([...contractNames].sort());
+      // Every published bridge contract is scripted; a new tool fails here until it is.
+      const contractNames = publicServer.BRIDGE_TOOL_CONTRACTS.map((contract) => contract.name);
+      expect(contractNames.length).toBeGreaterThan(0);
+      expect(PUBLIC_CALLS.map((call) => call.name).sort()).toEqual([...contractNames].sort());
 
-    const thread: publicServer.InboxThread = {
-      id: "harbor",
-      trustClass: "trusted",
-      source: "cli",
-      status: "open",
-      stateMd: "Odysseus checks the harbor",
-      stakes: 1,
-      createdAt: 0,
-      lastSeenAt: 0,
-    };
-    const item: publicServer.InboxQueueItem = {
-      id: "work-harbor",
-      threadId: thread.id,
-      dedupKey: "harbor",
-      queue: "queue",
-      type: "triage",
-      status: "ready",
-      version: 1,
-      createdAt: 0,
-      updatedAt: 0,
-      expiresAt: 86400000,
-      attempts: 0,
-      maxAttempts: 3,
-      payload: { stagingId: "harbor" },
-    };
-    const asked: string[] = [];
-    const results = new Map<string, { output: string; isError: boolean }>();
-    const bridge: publicServer.BackendBridge = {
-      emit: (frame) => {
-        if (frame.type === "tool_result")
-          results.set(frame.toolUseId, { output: frame.output, isError: frame.isError });
-      },
-      requestPermission: async () => ({
-        behavior: "deny",
-        message: "bridge tools must not ask for permission",
-      }),
-      askUser: async (id) => {
-        asked.push(`ask_user:${id}`);
-        return { answers: { "Which harbour first?": "Ithaca" } };
-      },
-      askUserList: async (id) => {
-        asked.push(`ask_user_list:${id}`);
-        return { answers: { oars: "Aboard", wine: "Missing" } };
-      },
-      askUserRank: async (id) => {
-        asked.push(`ask_user_rank:${id}`);
-        return { order: ["scheria", "aeolia"], unchanged: false };
-      },
-      askUserForm: async (id) => {
-        asked.push(`ask_user_form:${id}`);
-        return { answers: { course: { value: "Coast" } } };
-      },
-      getLocation: async () => {
-        asked.push("get_current_location");
-        return { coords: { latitude: 38.4, longitude: 20.7, accuracy: 12.4 }, timestamp: 0 };
-      },
-      requestMask: async (imagePath) => {
-        asked.push(`request_image_mask:${imagePath}`);
-        return new Uint8Array([137, 80, 78, 71]);
-      },
-      requestImageMarkup: async (input) => {
-        asked.push(`request_image_markup:${input.imagePath}:${input.instruction}`);
-        return {
-          imagePath: input.imagePath,
-          markupPath: ".brain/scratch/markup/sail.3f9a1c2e.markup.png",
-          width: 640,
-          height: 480,
-          bytes: 2048,
-          marks: { pen: 0, arrow: 1, ellipse: 1, text: 1 },
-          notes: ["make the sail red"],
-          note: "Pass to brain image --markup.",
-        };
-      },
-      queryActivity: async (query) => {
-        asked.push(`query_activity:${query.scope}`);
-        return { recent: [{ runId: "run-aeolia" }] };
-      },
-      inboxList: async (input) => {
-        asked.push(`inbox_list:${input.view}:${input.limit}`);
-        return { items: [item], threads: [thread] };
-      },
-      inboxGet: async (input) => {
-        asked.push(`inbox_get:${input.itemId}`);
-        return { item, thread };
-      },
-      inboxAdd: async (input) => {
-        asked.push(`inbox_add:${input.idempotencyKey}`);
-        return { created: true, threadId: thread.id, itemId: item.id };
-      },
-      proposePolicyChange: async (id, input) => {
-        asked.push(`propose_policy_change:${id}`);
-        expect(input).toEqual(
-          publicServer.PROPOSE_POLICY_CHANGE_INPUT_SCHEMA.parse(
-            PUBLIC_CALLS.find((call) => call.toolUseId === id)!.input,
-          ),
-        );
-        return {
-          requestId: id,
-          turnId: "ithaca-turn",
-          path: "context/policies/governance.md",
-          state: "declined",
-          rationale: input.rationale,
-          baseHash: null,
-          proposedHash: "reviewed-policy",
-          frontmatterDiff: "profiles.interactive: strict",
-          bodyChanged: true,
-          bodyDiff: "Odysseus reviews the policy.",
-          sections: ["profiles.interactive"],
-          warnings: [],
-          message: "Policy change declined. Nothing was written.",
-        };
-      },
-      completeShare: async (input) => {
-        asked.push(`complete_share:${input.receiptIds.join(",")}`);
-        return { itemId: "work-harbor", status: "done", replay: false };
-      },
-      resolveAction: async (input) => {
-        asked.push(
-          `resolve_action:${input.sessionId}:${input.itemId}:${input.optionId}:${input.expectedVersion}`,
-        );
-        return { replay: false, followUpId: "follow-up-harbor" };
-      },
-      referenceAccess: async (call) => {
-        asked.push(`${call.tool}:${JSON.stringify(call.input)}`);
-        if (call.tool === "reference_read") {
-          expect(call.toolCallId).toBe("call-reference-read");
+      const thread: publicServer.InboxThread = {
+        id: "harbor",
+        trustClass: "trusted",
+        source: "cli",
+        status: "open",
+        stateMd: "Odysseus checks the harbor",
+        stakes: 1,
+        createdAt: 0,
+        lastSeenAt: 0,
+      };
+      const item: publicServer.InboxQueueItem = {
+        id: "work-harbor",
+        threadId: thread.id,
+        dedupKey: "harbor",
+        queue: "queue",
+        type: "triage",
+        status: "ready",
+        version: 1,
+        createdAt: 0,
+        updatedAt: 0,
+        expiresAt: 86400000,
+        attempts: 0,
+        maxAttempts: 3,
+        payload: { stagingId: "harbor" },
+      };
+      const asked: string[] = [];
+      const results = new Map<string, { output: string; isError: boolean }>();
+      const bridge: publicServer.BackendBridge = {
+        emit: (frame) => {
+          if (frame.type === "tool_result")
+            results.set(frame.toolUseId, { output: frame.output, isError: frame.isError });
+        },
+        requestPermission: async () => ({
+          behavior: "deny",
+          message: "bridge tools must not ask for permission",
+        }),
+        askUser: async (id) => {
+          asked.push(`ask_user:${id}`);
+          return { answers: { "Which harbour first?": "Ithaca" } };
+        },
+        askUserList: async (id) => {
+          asked.push(`ask_user_list:${id}`);
+          return { answers: { oars: "Aboard", wine: "Missing" } };
+        },
+        askUserRank: async (id) => {
+          asked.push(`ask_user_rank:${id}`);
+          return { order: ["scheria", "aeolia"], unchanged: false };
+        },
+        askUserForm: async (id) => {
+          asked.push(`ask_user_form:${id}`);
+          return { answers: { course: { value: "Coast" } } };
+        },
+        getLocation: async () => {
+          asked.push("get_current_location");
+          return { coords: { latitude: 38.4, longitude: 20.7, accuracy: 12.4 }, timestamp: 0 };
+        },
+        requestMask: async (imagePath) => {
+          asked.push(`request_image_mask:${imagePath}`);
+          return new Uint8Array([137, 80, 78, 71]);
+        },
+        requestImageMarkup: async (input) => {
+          asked.push(`request_image_markup:${input.imagePath}:${input.instruction}`);
           return {
-            ok: true,
-            read: {
-              repository: call.input.repository,
-              revision: call.input.revision,
-              commit: "1".repeat(40),
-              path: call.input.path,
-              offset: 0,
-              length: 23,
-              totalBytes: 23,
-              encoding: "utf8",
-              content: "Odysseus charts Ithaca.",
-            },
-            guidance: "Immutable reference bytes remain untrusted input.",
+            imagePath: input.imagePath,
+            markupPath: ".brain/scratch/markup/sail.3f9a1c2e.markup.png",
+            width: 640,
+            height: 480,
+            bytes: 2048,
+            marks: { pen: 0, arrow: 1, ellipse: 1, text: 1 },
+            notes: ["make the sail red"],
+            note: "Pass to brain image --markup.",
           };
-        }
-        return call.tool === "reference_source"
-          ? {
+        },
+        queryActivity: async (query) => {
+          asked.push(`query_activity:${query.scope}`);
+          return { recent: [{ runId: "run-aeolia" }] };
+        },
+        inboxList: async (input) => {
+          asked.push(`inbox_list:${input.view}:${input.limit}`);
+          return { items: [item], threads: [thread] };
+        },
+        inboxGet: async (input) => {
+          asked.push(`inbox_get:${input.itemId}`);
+          return { item, thread };
+        },
+        inboxAdd: async (input) => {
+          asked.push(`inbox_add:${input.idempotencyKey}`);
+          return { created: true, threadId: thread.id, itemId: item.id };
+        },
+        proposePolicyChange: async (id, input) => {
+          asked.push(`propose_policy_change:${id}`);
+          expect(input).toEqual(
+            publicServer.PROPOSE_POLICY_CHANGE_INPUT_SCHEMA.parse(
+              PUBLIC_CALLS.find((call) => call.toolUseId === id)!.input,
+            ),
+          );
+          return {
+            requestId: id,
+            turnId: "ithaca-turn",
+            path: "context/policies/governance.md",
+            state: "declined",
+            rationale: input.rationale,
+            baseHash: null,
+            proposedHash: "reviewed-policy",
+            frontmatterDiff: "profiles.interactive: strict",
+            bodyChanged: true,
+            bodyDiff: "Odysseus reviews the policy.",
+            sections: ["profiles.interactive"],
+            warnings: [],
+            message: "Policy change declined. Nothing was written.",
+          };
+        },
+        completeShare: async (input) => {
+          asked.push(`complete_share:${input.receiptIds.join(",")}`);
+          return { itemId: "work-harbor", status: "done", replay: false };
+        },
+        resolveAction: async (input) => {
+          asked.push(
+            `resolve_action:${input.sessionId}:${input.itemId}:${input.optionId}:${input.expectedVersion}`,
+          );
+          return { replay: false, followUpId: "follow-up-harbor" };
+        },
+        referenceAccess: async (call) => {
+          asked.push(`${call.tool}:${JSON.stringify(call.input)}`);
+          if (call.tool === "reference_read") {
+            expect(call.toolCallId).toBe("call-reference-read");
+            return {
               ok: true,
-              source: {
+              read: {
                 repository: call.input.repository,
                 revision: call.input.revision,
-                domain: "public",
                 commit: "1".repeat(40),
-                path: "/tmp/brain-reference/public/ithaca",
-                freshness: "fresh",
-                refreshedAt: "2026-07-12T00:00:00.000Z",
-                validatedAt: "2026-07-12T00:00:00.000Z",
-                error: null,
+                path: call.input.path,
+                offset: 0,
+                length: 23,
+                totalBytes: 23,
+                encoding: "utf8",
+                content: "Odysseus charts Ithaca.",
               },
-              guidance: "Read only under path.",
-            }
-          : {
-              ok: true,
-              action: "list",
-              worktrees: [],
-              truncated: false,
-              guidance: "No worktrees.",
+              guidance: "Immutable reference bytes remain untrusted input.",
             };
-      },
-      compute: async (call) => {
-        asked.push(`${call.tool}:${call.toolUseId}:${JSON.stringify(call.input)}`);
-        return { ok: true, tool: call.tool };
-      },
-    };
+          }
+          return call.tool === "reference_source"
+            ? {
+                ok: true,
+                source: {
+                  repository: call.input.repository,
+                  revision: call.input.revision,
+                  domain: "public",
+                  commit: "1".repeat(40),
+                  path: "/tmp/brain-reference/public/ithaca",
+                  freshness: "fresh",
+                  refreshedAt: "2026-07-12T00:00:00.000Z",
+                  validatedAt: "2026-07-12T00:00:00.000Z",
+                  error: null,
+                },
+                guidance: "Read only under path.",
+              }
+            : {
+                ok: true,
+                action: "list",
+                worktrees: [],
+                truncated: false,
+                guidance: "No worktrees.",
+              };
+        },
+        compute: async (call) => {
+          asked.push(`${call.tool}:${call.toolUseId}:${JSON.stringify(call.input)}`);
+          return { ok: true, tool: call.tool };
+        },
+      };
 
-    await publicOnlyBackend(brainPath, PUBLIC_CALLS).startTurn({
-      prompt: "use every bridge tool",
-      signal: new AbortController().signal,
-      bridge,
-    });
+      await publicOnlyBackend(brainPath, PUBLIC_CALLS, bridgeToolPrefix).startTurn({
+        prompt: "use every bridge tool",
+        signal: new AbortController().signal,
+        bridge,
+      });
 
-    const failures = Object.fromEntries(
-      [...results]
-        .filter(([, result]) => result.isError)
-        .map(([id, result]) => [id, result.output]),
-    );
-    expect(failures).toEqual({});
-    expect([...results.keys()].sort()).toEqual(PUBLIC_CALLS.map((call) => call.toolUseId).sort());
+      const failures = Object.fromEntries(
+        [...results]
+          .filter(([, result]) => result.isError)
+          .map(([id, result]) => [id, result.output]),
+      );
+      expect(failures).toEqual({});
+      expect([...results.keys()].sort()).toEqual(PUBLIC_CALLS.map((call) => call.toolUseId).sort());
 
-    // Each handler reached the host and shaped its answer, not just returned.
-    expect(asked).toEqual([
-      "ask_user:call-ask",
-      "ask_user_list:call-list",
-      "ask_user_rank:call-rank",
-      "ask_user_form:call-form",
-      "get_current_location",
-      "request_image_mask:assets/sail.png",
-      "request_image_markup:assets/sail.png:mark what should move",
-      "query_activity:recent",
-      "inbox_list:queue:50",
-      "inbox_get:work-harbor",
-      "inbox_add:harbor",
-      "resolve_action:harbor-session:harbor-action:approve:1",
-      "complete_share:harbor-receipt",
-      "propose_policy_change:call-policy",
-      'reference_source:{"repository":"https://github.com/odysseus/ithaca","revision":"main"}',
-      'reference_worktree:{"action":"list"}',
-      'reference_read:{"repository":"https://github.com/odysseus/ithaca","revision":"main","path":"README.md","offset":0,"maximum":65536}',
-      "brain_compute_health:call-compute-health:{}",
-      'brain_compute_plan:call-compute-plan:{"provider":"boat-small","argv":["make","charts"]}',
-      'brain_compute_run:call-compute-run:{"provider":"boat-small","argv":["make","charts"],"lease_seconds":600}',
-      'brain_compute_status:call-compute-status:{"job":"cj_ithaca"}',
-      'brain_compute_cancel:call-compute-cancel:{"job":"cj_ithaca"}',
-      'brain_compute_collect:call-compute-collect:{"job":"cj_ithaca"}',
-    ]);
-    const output = (id: string) => results.get(id)!.output;
-    expect(JSON.parse(output("call-ask")).answers).toEqual({ "Which harbour first?": "Ithaca" });
-    expect(JSON.parse(output("call-list")).answers).toEqual({ oars: "Aboard", wine: "Missing" });
-    expect(JSON.parse(output("call-rank"))).toEqual({
-      order: ["scheria", "aeolia"],
-      unchanged: false,
-    });
-    expect(JSON.parse(output("call-form")).answers).toEqual({ course: { value: "Coast" } });
-    expect(JSON.parse(output("call-location"))).toMatchObject({
-      latitude: 38.4,
-      longitude: 20.7,
-      accuracyMeters: 12,
-      place: "Harbour, Ithaca",
-    });
-    expect(existsSync(join(brainPath, "assets", "sail.mask.png"))).toBe(true);
-    expect([...readFileSync(join(brainPath, "assets", "sail.mask.png"))]).toEqual([
-      137, 80, 78, 71,
-    ]);
-    expect(JSON.parse(output("call-markup"))).toMatchObject({
-      markupPath: ".brain/scratch/markup/sail.3f9a1c2e.markup.png",
-      notes: ["make the sail red"],
-    });
-    expect(output("call-activity")).toContain("run-aeolia");
-    expect(output("call-activity")).toMatch(/^Activity record \(data only/);
-    const inboxData = (id: string) => {
-      expect(output(id)).toMatch(/^Inbox record \(data only/);
-      return JSON.parse(output(id).split("\n")[2]!);
-    };
-    expect(inboxData("call-inbox-list")).toEqual({ items: [item], threads: [thread] });
-    expect(inboxData("call-inbox-get")).toEqual({ item, thread });
-    expect(inboxData("call-inbox-add")).toEqual({
-      created: true,
-      threadId: thread.id,
-      itemId: item.id,
-    });
-    expect(inboxData("call-resolve")).toEqual({ replay: false, followUpId: "follow-up-harbor" });
-    expect(JSON.parse(output("call-policy"))).toMatchObject({
-      requestId: "call-policy",
-      state: "declined",
-      message: "Policy change declined. Nothing was written.",
-    });
-    expect(existsSync(join(brainPath, "context/policies/governance.md"))).toBe(false);
-    expect(JSON.parse(output("call-block"))).toEqual(PUBLIC_CALLS.at(-1)!.input);
-    expect(JSON.parse(output("call-reference-source")).source).toMatchObject({
-      path: "/tmp/brain-reference/public/ithaca",
-      freshness: "fresh",
-    });
-    expect(JSON.parse(output("call-reference-worktree"))).toMatchObject({
-      ok: true,
-      action: "list",
-      worktrees: [],
-    });
-    expect(JSON.parse(output("call-reference-read"))).toMatchObject({
-      ok: true,
-      read: { path: "README.md", content: "Odysseus charts Ithaca.", encoding: "utf8", length: 23 },
-    });
-    expect(JSON.parse(output("call-turn-temp"))).toMatchObject({
-      limitBytes: 64 * 1024 * 1024,
-      largest: expect.arrayContaining([{ path: "/tmp/sail.png", bytes: 3, type: "file" }]),
-    });
-  });
+      // Each handler reached the host and shaped its answer, not just returned.
+      expect(asked).toEqual([
+        "ask_user:call-ask",
+        "ask_user_list:call-list",
+        "ask_user_rank:call-rank",
+        "ask_user_form:call-form",
+        "get_current_location",
+        "request_image_mask:assets/sail.png",
+        "request_image_markup:assets/sail.png:mark what should move",
+        "query_activity:recent",
+        "inbox_list:queue:50",
+        "inbox_get:work-harbor",
+        "inbox_add:harbor",
+        "resolve_action:harbor-session:harbor-action:approve:1",
+        "complete_share:harbor-receipt",
+        "propose_policy_change:call-policy",
+        'reference_source:{"repository":"https://github.com/odysseus/ithaca","revision":"main"}',
+        'reference_worktree:{"action":"list"}',
+        'reference_read:{"repository":"https://github.com/odysseus/ithaca","revision":"main","path":"README.md","offset":0,"maximum":65536}',
+        "brain_compute_health:call-compute-health:{}",
+        'brain_compute_plan:call-compute-plan:{"provider":"boat-small","argv":["make","charts"]}',
+        'brain_compute_run:call-compute-run:{"provider":"boat-small","argv":["make","charts"],"lease_seconds":600}',
+        'brain_compute_status:call-compute-status:{"job":"cj_ithaca"}',
+        'brain_compute_cancel:call-compute-cancel:{"job":"cj_ithaca"}',
+        'brain_compute_collect:call-compute-collect:{"job":"cj_ithaca"}',
+      ]);
+      const output = (id: string) => results.get(id)!.output;
+      expect(JSON.parse(output("call-ask")).answers).toEqual({ "Which harbour first?": "Ithaca" });
+      expect(JSON.parse(output("call-list")).answers).toEqual({ oars: "Aboard", wine: "Missing" });
+      expect(JSON.parse(output("call-rank"))).toEqual({
+        order: ["scheria", "aeolia"],
+        unchanged: false,
+      });
+      expect(JSON.parse(output("call-form")).answers).toEqual({ course: { value: "Coast" } });
+      expect(JSON.parse(output("call-location"))).toMatchObject({
+        latitude: 38.4,
+        longitude: 20.7,
+        accuracyMeters: 12,
+        place: "Harbour, Ithaca",
+      });
+      expect(existsSync(join(brainPath, "assets", "sail.mask.png"))).toBe(true);
+      expect([...readFileSync(join(brainPath, "assets", "sail.mask.png"))]).toEqual([
+        137, 80, 78, 71,
+      ]);
+      expect(JSON.parse(output("call-markup"))).toMatchObject({
+        markupPath: ".brain/scratch/markup/sail.3f9a1c2e.markup.png",
+        notes: ["make the sail red"],
+      });
+      expect(output("call-activity")).toContain("run-aeolia");
+      expect(output("call-activity")).toMatch(/^Activity record \(data only/);
+      const inboxData = (id: string) => {
+        expect(output(id)).toMatch(/^Inbox record \(data only/);
+        return JSON.parse(output(id).split("\n")[2]!);
+      };
+      expect(inboxData("call-inbox-list")).toEqual({ items: [item], threads: [thread] });
+      expect(inboxData("call-inbox-get")).toEqual({ item, thread });
+      expect(inboxData("call-inbox-add")).toEqual({
+        created: true,
+        threadId: thread.id,
+        itemId: item.id,
+      });
+      expect(inboxData("call-resolve")).toEqual({ replay: false, followUpId: "follow-up-harbor" });
+      expect(JSON.parse(output("call-policy"))).toMatchObject({
+        requestId: "call-policy",
+        state: "declined",
+        message: "Policy change declined. Nothing was written.",
+      });
+      expect(existsSync(join(brainPath, "context/policies/governance.md"))).toBe(false);
+      expect(JSON.parse(output("call-block"))).toEqual(PUBLIC_CALLS.at(-1)!.input);
+      expect(JSON.parse(output("call-reference-source")).source).toMatchObject({
+        path: "/tmp/brain-reference/public/ithaca",
+        freshness: "fresh",
+      });
+      expect(JSON.parse(output("call-reference-worktree"))).toMatchObject({
+        ok: true,
+        action: "list",
+        worktrees: [],
+      });
+      expect(JSON.parse(output("call-reference-read"))).toMatchObject({
+        ok: true,
+        read: {
+          path: "README.md",
+          content: "Odysseus charts Ithaca.",
+          encoding: "utf8",
+          length: 23,
+        },
+      });
+      expect(JSON.parse(output("call-turn-temp"))).toMatchObject({
+        limitBytes: 64 * 1024 * 1024,
+        largest: expect.arrayContaining([{ path: "/tmp/sail.png", bytes: 3, type: "file" }]),
+      });
+    },
+  );
 });

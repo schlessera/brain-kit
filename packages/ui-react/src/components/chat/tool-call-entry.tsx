@@ -35,6 +35,7 @@ import { SpanStatusDot } from "../activity/span-bits.js";
 import { CopyButton, EnclosingCopyControl } from "./copy-button.js";
 import { clockTime } from "../../lib/format-time.js";
 import { apifyToolName, googleSendRefusal, isGoogleReadRequest } from "./tool-predicates.js";
+import { bridgeToolOf } from "../../lib/tool-names.js";
 import { ToolSafetyIndicator } from "./safety-indicator.js";
 import type { ApprovalHandler } from "./google-read-approval.js";
 import type { ChatSlots } from "./chat-slots.js";
@@ -99,10 +100,9 @@ export const ToolCallEntry = memo(function ToolCallEntry(props: ToolCallEntryPro
  * it is drawn as plain text (`PlainInputView`), never read for file paths.
  */
 function googleRow(toolCall: ToolCall): boolean {
-  const bare = toolCall.name.startsWith("mcp__")
-    ? toolCall.name.split("__").at(-1)!
-    : toolCall.name;
-  return toolCall.approvalKind === "google" || bare.startsWith("brain_google_");
+  // Any spelling, known to this app or not: the plain text view is the safe one.
+  const named = toolCall.bridgeTool ?? toolCall.name;
+  return toolCall.approvalKind === "google" || /(^|__)brain_google_/.test(named);
 }
 
 const GITHUB_TOOLS = new Set<string>(Object.values(GITHUB_TOOL_NAMES));
@@ -110,14 +110,15 @@ const GMAIL_TOOLS = new Set<string>(Object.values(GMAIL_TOOL_NAMES));
 
 /**
  * Where a cut result came from, as the reader knows it (#4652), for the row's
- * `ToolResultCut`: the service a tool pack draws, read from the call's bare
- * name under any backend's spelling. Any other tool's note says "This result".
+ * `ToolResultCut`: the service a tool pack draws, read from the bridge tool
+ * the call is. Any other tool's note says "This result".
  */
-function cutSource(name: string): string | undefined {
-  const bare = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
-  if (GITHUB_TOOLS.has(bare)) return "GitHub";
-  if (GMAIL_TOOLS.has(bare)) return "Gmail";
-  return apifyToolName(name) ? "Apify" : undefined;
+function cutSource(tool: ToolCall): string | undefined {
+  const name = bridgeToolOf(tool);
+  if (name === null) return undefined;
+  if (GITHUB_TOOLS.has(name)) return "GitHub";
+  if (GMAIL_TOOLS.has(name)) return "Gmail";
+  return apifyToolName(tool) ? "Apify" : undefined;
 }
 
 function resolveQuietly(
@@ -189,7 +190,7 @@ function ToolCallEntryView({
   const resolved = fallback ? null : root.renderers.resolve(toolCall, backendId);
   const pendingHeavy =
     !fallback &&
-    needsHeavyRenderer(toolCall.name) &&
+    needsHeavyRenderer(toolCall) &&
     (resolved === null || resolved === GENERIC_RENDERER);
   useEffect(() => {
     if (!pendingHeavy) return;
@@ -213,7 +214,7 @@ function ToolCallEntryView({
   const label =
     typeof renderer.label === "function"
       ? renderer.label(toolCall)
-      : (renderer.label ?? getToolLabel(toolCall.name));
+      : (renderer.label ?? getToolLabel(toolCall));
   const isPending = awaitsDecision(toolCall);
   // A visible permission control must stay put during a native touch (#1217).
   // Entrance animation only runs on non-pending details and uses opacity only so targets stay put.
@@ -421,7 +422,7 @@ function ToolCallEntryView({
 
             {toolCall.outputCut && (
               <ToolResultCut
-                source={cutSource(toolCall.name)}
+                source={cutSource(toolCall)}
                 kept={toolCall.output && Output ? "start" : "none"}
               />
             )}

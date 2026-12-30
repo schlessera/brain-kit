@@ -837,6 +837,7 @@ describe("second review pass: identity, resync and retry", () => {
       },
     });
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
@@ -921,6 +922,7 @@ describe("third review pass: failure, metering and teardown", () => {
       },
     });
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
@@ -1163,6 +1165,7 @@ describe("fifth review pass: cancellation and follow-up boundaries", () => {
       },
     });
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
@@ -1442,6 +1445,7 @@ describe("permission authority stays with the host", () => {
       },
     });
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
@@ -1534,6 +1538,7 @@ describe("permission authority stays with the host", () => {
       },
     });
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
@@ -1655,7 +1660,7 @@ test("a new voice conversation uses its independently selected agent profile", a
 
 for (const kind of ["list", "rank", "form"] as const)
   test(`live work preserves the ${kind} card's independent host response`, async () => {
-    const s = setup();
+    const s = setup({ authorized: true });
     const client = await s.connect();
     const conversation = await client.open();
     await client.speak(conversation, "u-card", "Review the voyage supplies");

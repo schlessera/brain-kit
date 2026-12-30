@@ -52,6 +52,20 @@ const sharedToolkitExports = [
   "DEFAULT_CONFIRM_BASH_PATTERNS",
   "hostRefusalMessage",
   "setNativeMessageIdentity",
+  // Claude, the SDK and the host runtime read a Bash input with this (#1372).
+  "bashCommand",
+  // The host and one backend use these (#2772).
+  "execWrapperSpawnOptions",
+  "VERSION_PROBE_TIMEOUT_MS",
+  // Shared helpers the backends used to read from /internal (#6814).
+  "HostCredentialExclusionError",
+  "WORKER_PROVIDER_CREDENTIAL_ENV",
+  "acquireHostCredentialExclusion",
+  "canonicalModelId",
+  "classifyOutwardCall",
+  "isMcpTimingServerName",
+  "outwardAdmissionRefusal",
+  "turnTempSpace",
 ] as const;
 test("ordinary entry points expose the toolkit and exclude single-consumer helpers", () => {
   for (const name of permissionExports) expect(typeof sdk[name], name).toBe("function");
@@ -64,29 +78,57 @@ test("ordinary entry points expose the toolkit and exclude single-consumer helpe
     Object.hasOwn(sdk, "handleRequestImageMask"),
     "SDK /server still exposes handleRequestImageMask",
   ).toBe(false);
-  // Helpers only one backend, or the host and one backend, use stay first-party (#1372, #1374).
+  // Helpers only one backend uses stay first-party (#1372, #1374); mask naming is that backend's own.
   for (const name of [
     "ARCHIVING_UPDATE_REASON",
     "archivesDocument",
-    "bashCommand",
     "SUBPROCESS_ENV",
-    "execWrapperSpawnOptions",
     "GIT_LOCK_KEY",
-    "canonicalModelId",
     "loadedSdkIdentity",
-    "VERSION_PROBE_TIMEOUT_MS",
     "claudeMaskFilename",
     "piMaskFilename",
     "webSearchProvider",
   ]) {
     expect(Object.hasOwn(sdk, name), `SDK exposes internal ${name}`).toBe(false);
   }
+  // The startup input holds the native store's manager client, and only Claude merges limit reports (#6814).
+  for (const name of [
+    "claudeMaskFilename",
+    "piMaskFilename",
+    "nativeWorkerStartupInput",
+    "mergeLimitReports",
+  ])
+    expect(Object.hasOwn(hostRuntime, name), `host runtime exposes ${name}`).toBe(false);
+  expect(typeof claude.claudeMaskFilename).toBe("function");
+  expect(typeof claude.claudeReportedMaskPath).toBe("function");
+  expect(typeof pi.piMaskFilename).toBe("function");
+  expect(typeof pi.piReportedMaskPath).toBe("function");
   expect(typeof claude.createClaudeBackend).toBe("function");
   expect(Object.hasOwn(claude, "VOICE_ALLOWED_TOOLS")).toBe(false);
   expect(Object.hasOwn(claude, "DEFAULT_CONFIRM_BASH_PATTERNS")).toBe(false);
   expect(typeof pi.createPiBackend).toBe("function");
   expect(Object.hasOwn(pi, "DEFAULT_PI_ALLOWED_TOOLS")).toBe(false);
   expect(Object.hasOwn(pi, "TOOL_RISK")).toBe(false);
+});
+
+test("no supported SDK entry exposes the loaded-manifest reader (#1372)", async () => {
+  const manifest = await Bun.file(join(import.meta.dir, "../package.json")).json();
+  const entries = Object.keys(manifest.exports).filter(
+    (key) => key !== "./package.json" && !key.startsWith("./internal"),
+  );
+  expect(entries).toContain("./server");
+  for (const key of entries) {
+    const target = manifest.exports[key];
+    if (typeof target !== "object" || !target.bun) continue;
+    const entry = await import(join(import.meta.dir, "..", target.bun));
+    expect(Object.hasOwn(entry, "loadedSdkIdentity"), key).toBe(false);
+  }
+});
+
+test("bashCommand returns the command as sent and null when there is none", () => {
+  expect(sdk.bashCommand({ command: "  brain sync \n" })).toBe("  brain sync \n");
+  for (const input of [{ command: " \n" }, { command: 7 }, {}, "brain sync", null, undefined])
+    expect(sdk.bashCommand(input), JSON.stringify(input)).toBeNull();
 });
 
 /** A third-party-style backend: the runtime proposes one write; only the SDK toolkit gates dispatch. */
@@ -102,6 +144,7 @@ function scriptedBackend(
   const allowedTools = new Set(["shell"]);
   return {
     id: "scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: false,
       permissions: true,
@@ -223,14 +266,8 @@ test("safe edits execute the snapshotted input once", async () => {
   });
 });
 
-test("the shared policies and environment operation keep one identity across entries", async () => {
-  const claudeInternal = await import("@schlessera/brain-backend-claude/internal");
-  const piInternal = await import("@schlessera/brain-backend-pi/internal");
+test("the shared policy and environment operation are on the server entry", () => {
   expect(sdk.DEFAULT_CONFIRM_BASH_PATTERNS.length).toBeGreaterThan(0);
-  expect(claudeInternal.DEFAULT_CONFIRM_BASH_PATTERNS).toBe(sdk.DEFAULT_CONFIRM_BASH_PATTERNS);
-  expect(claudeInternal.VOICE_ALLOWED_TOOLS.length).toBeGreaterThan(0);
-  expect(piInternal.DEFAULT_PI_ALLOWED_TOOLS.length).toBeGreaterThan(0);
-  expect(piInternal.TOOL_RISK.write_file).toBe("mutate");
   expect(
     sdk.filterSubprocessEnv({ PATH: "/bin", COOKIE_SECRET: "fixture", EXTRA: "allowed" }, "agent", [
       "EXTRA",
@@ -247,7 +284,7 @@ test("the shared policies and environment operation keep one identity across ent
  * runtime shares with at most one backend.
  *
  * Read from parsed declarations, not text (#5312). The rule covers every
- * `/internal` entry in the SDK's manifest: `/internal` and its `/internal/*`
+ * `/internal` entry in the two packages' manifests (#2489): `/internal` and its `/internal/*`
  * siblings carry the same no-promise status, and the record states the rule
  * by importer, not by path. An entry's names follow `export { … }` and
  * `export *` to their declarations. A workspace uses a name when it refers to
@@ -260,13 +297,15 @@ type Origin =
 interface BoundaryInput {
   /** Each internal entry's import specifier, mapped to its repo-relative source file. */
   entries: Record<string, string>;
+  /** The source files of the same packages' ordinary entries. */
+  supported?: readonly string[];
   /** Repo-relative source files of the SDK and of every other workspace (`packages/<name>/src/…`). */
   files: readonly string[];
   read: (path: string) => string | undefined;
 }
 const BACKENDS = ["ui-backend-claude", "ui-backend-pi"];
 
-function toolkitBoundary({ entries, files, read }: BoundaryInput): {
+function toolkitBoundary({ entries, supported = [], files, read }: BoundaryInput): {
   exported: Map<string, Origin | undefined>;
   violations: string[];
 } {
@@ -405,10 +444,17 @@ function toolkitBoundary({ entries, files, read }: BoundaryInput): {
     walk(node);
   };
 
+  // One name is one helper, whichever of the packages' entries it comes from:
+  // the host runtime re-exports some of the SDK's.
   const exported = new Map<string, Origin | undefined>();
+  const sdkNames = new Set<string>();
   for (const entry of Object.values(entries))
-    for (const [name, origin] of exportsOf(entry))
+    for (const [name, origin] of exportsOf(entry)) {
+      if (entry.startsWith("packages/ui-sdk/")) sdkNames.add(name);
       if (!exported.has(name)) exported.set(name, origin);
+    }
+
+  const supportedNames = new Set(supported.flatMap((entry) => [...exportsOf(entry).keys()]));
 
   // Which workspaces use each name, read from their parsed imports.
   const importers = new Map<string, Set<string>>();
@@ -433,8 +479,21 @@ function toolkitBoundary({ entries, files, read }: BoundaryInput): {
         const named = clause?.namedBindings;
         if (named && ts.isNamespaceImport(named)) namespaces.add(named.name.text);
         else if (named)
-          for (const element of named.elements)
-            bindings.set(element.name.text, text(element.propertyName ?? element.name));
+          for (const element of named.elements) {
+            const name = text(element.propertyName ?? element.name);
+            bindings.set(element.name.text, name);
+            // In a backend the import itself counts, even one only passed on.
+            if (BACKENDS.includes(workspace)) record(name, workspace);
+          }
+      } else if (
+        ts.isExportDeclaration(node) &&
+        isEntry(node.moduleSpecifier) &&
+        BACKENDS.includes(workspace)
+      ) {
+        if (node.exportClause && ts.isNamedExports(node.exportClause))
+          for (const element of node.exportClause.elements)
+            record(text(element.propertyName ?? element.name), workspace);
+        else violations.push(`UNATTRIBUTED_IMPORT_OF_INTERNAL_IN_A_BACKEND: ${path}`);
       } else if (
         ts.isImportTypeNode(node) &&
         ts.isLiteralTypeNode(node.argument) &&
@@ -520,14 +579,24 @@ function toolkitBoundary({ entries, files, read }: BoundaryInput): {
   for (const [name, origin] of [...exported].sort(([a], [b]) => a.localeCompare(b))) {
     const users = importers.get(name) ?? new Set<string>();
     const backendUsers = BACKENDS.filter((backend) => users.has(backend));
-    if (backendUsers.length === 2) violations.push(`BOTH_BACKENDS_IMPORT_FROM_INTERNAL: ${name}`);
-    else if (backendUsers.length === 1 && users.size === 1 && !sdkUses(name, origin))
+    // One backend's import is enough here: the other already uses the supported entry.
+    if (supportedNames.has(name))
+      for (const backend of backendUsers)
+        violations.push(`SUPPORTED_NAME_IMPORTED_FROM_INTERNAL: ${name} (${backend})`);
+    else if (backendUsers.length === 2)
+      violations.push(`BOTH_BACKENDS_IMPORT_FROM_INTERNAL: ${name}`);
+    else if (
+      sdkNames.has(name) &&
+      backendUsers.length === 1 &&
+      users.size === 1 &&
+      !sdkUses(name, origin)
+    )
       violations.push(`SINGLE_BACKEND_HELPER_ON_INTERNAL: ${name} (${backendUsers[0]})`);
   }
   return { exported, violations };
 }
 
-test("ui-sdk /internal holds no helper that only backends import", () => {
+test("no /internal entry of the SDK or the host runtime holds a helper both backends import", () => {
   const root = join(import.meta.dir, "../../..");
   const read = (path: string) => {
     try {
@@ -536,21 +605,26 @@ test("ui-sdk /internal holds no helper that only backends import", () => {
       return undefined;
     }
   };
-  const manifest = JSON.parse(read("packages/ui-sdk/package.json")!) as {
-    exports: Record<string, string | { bun?: string }>;
-  };
   const entries: Record<string, string> = {};
-  for (const [key, target] of Object.entries(manifest.exports))
-    if (
-      (key === "./internal" || key.startsWith("./internal/")) &&
-      typeof target === "object" &&
-      target.bun
-    )
-      entries[`@schlessera/brain-ui-sdk${key.slice(1)}`] = posix.join(
-        "packages/ui-sdk",
-        target.bun,
-      );
+  const supported: string[] = [];
+  for (const dir of ["packages/ui-sdk", "packages/host-runtime"]) {
+    const manifest = JSON.parse(read(`${dir}/package.json`)!) as {
+      name: string;
+      exports: Record<string, string | { bun?: string }>;
+    };
+    for (const [key, target] of Object.entries(manifest.exports)) {
+      if (typeof target !== "object" || !target.bun) continue;
+      const file = posix.join(dir, target.bun);
+      if (key === "./internal" || key.startsWith("./internal/"))
+        entries[manifest.name + key.slice(1)] = file;
+      else supported.push(file);
+    }
+  }
   expect(Object.keys(entries).sort(), "INTERNAL_ENTRIES_READ").toEqual([
+    "@schlessera/brain-host-runtime/internal",
+    "@schlessera/brain-host-runtime/internal/egress-host",
+    "@schlessera/brain-host-runtime/internal/native-brain-error",
+    "@schlessera/brain-host-runtime/internal/proc-identity",
     "@schlessera/brain-ui-sdk/internal",
     "@schlessera/brain-ui-sdk/internal/backend",
     "@schlessera/brain-ui-sdk/internal/client",
@@ -559,7 +633,8 @@ test("ui-sdk /internal holds no helper that only backends import", () => {
     "@schlessera/brain-ui-sdk/internal/safety",
   ]);
   const files = [...new Bun.Glob("packages/*/src/**/*.{ts,tsx}").scanSync({ cwd: root })].sort();
-  const { exported, violations } = toolkitBoundary({ entries, files, read });
+  const { exported, violations } = toolkitBoundary({ entries, supported, files, read });
+  expect(supported, "SUPPORTED_ENTRIES_READ").toContain("packages/host-runtime/src/index.ts");
   expect(exported.size, "INTERNAL_EXPORTS_READ").toBeGreaterThan(20);
   expect(violations, "TOOLKIT_BOUNDARY").toEqual([]);
 });
@@ -569,11 +644,13 @@ function boundaryOf(tree: Record<string, string>) {
   const entries = {
     "@schlessera/brain-ui-sdk/internal": "packages/ui-sdk/src/internal.ts",
     "@schlessera/brain-ui-sdk/internal/env": "packages/ui-sdk/src/config/env.ts",
+    "@schlessera/brain-host-runtime/internal": "packages/host-runtime/src/internal.ts",
   };
   const files = Object.keys(tree)
     .filter((path) => /^packages\/[^/]+\/src\//.test(path))
     .sort();
-  return toolkitBoundary({ entries, files, read: (path) => tree[path] }).violations;
+  const supported = ["packages/host-runtime/src/index.ts"].filter((path) => path in tree);
+  return toolkitBoundary({ entries, supported, files, read: (path) => tree[path] }).violations;
 }
 const IMPORT = (names: string, entry = "@schlessera/brain-ui-sdk/internal") =>
   `import { ${names} } from "${entry}";\n`;
@@ -643,6 +720,42 @@ test("a workspace that only re-exports a name is not its user; the SDK's own cal
     "SINGLE_BACKEND_HELPER_ON_INTERNAL: space (ui-backend-claude)",
   ]);
   expect(boundaryOf(tree(true)), "SDK_CALL_SITE_IS_A_USE").toEqual([]);
+});
+
+test("a host-runtime helper both backends import fails, even when they reach it differently", () => {
+  const HOST = "@schlessera/brain-host-runtime/internal";
+  const tree = (pi: string) => ({
+    "packages/ui-sdk/src/internal.ts": `export { space } from "./space.js";\n`,
+    "packages/ui-sdk/src/space.ts": `export const space = 1;\nexport const twice = () => space * 2;\n`,
+    "packages/host-runtime/src/internal.ts": `export { launch } from "./launch.js";\nexport { space } from "@schlessera/brain-ui-sdk/internal";\n`,
+    "packages/host-runtime/src/launch.ts": "export function launch(): void {}\n",
+    "packages/ui-backend-claude/src/a.ts": `${IMPORT("launch, space", HOST)}launch();\nspace;\n`,
+    "packages/ui-backend-pi/src/b.ts": pi,
+  });
+  expect(boundaryOf(tree(`${IMPORT("launch", HOST)}launch();\n`)), "HOST_RUNTIME_READ").toEqual([
+    "BOTH_BACKENDS_IMPORT_FROM_INTERNAL: launch",
+  ]);
+  // The SDK's copy and the host runtime's re-export are one helper.
+  expect(boundaryOf(tree(`${IMPORT("space")}space;\n`)), "ONE_HELPER_TWO_ENTRIES").toEqual([
+    "BOTH_BACKENDS_IMPORT_FROM_INTERNAL: space",
+  ]);
+  // Passing the name on is an import as well.
+  expect(boundaryOf(tree(`export { launch } from "${HOST}";\n`)), "RE_EXPORT_COUNTS").toEqual([
+    "BOTH_BACKENDS_IMPORT_FROM_INTERNAL: launch",
+  ]);
+  expect(boundaryOf(tree(`export * from "${HOST}";\n`)), "STAR_RE_EXPORT_COUNTS").toEqual([
+    "UNATTRIBUTED_IMPORT_OF_INTERNAL_IN_A_BACKEND: packages/ui-backend-pi/src/b.ts",
+  ]);
+  // A name with a supported home is refused from the first backend on.
+  expect(
+    boundaryOf({
+      ...tree("export {};\n"),
+      "packages/host-runtime/src/index.ts": `export { launch } from "./launch.js";\n`,
+    }),
+    "SUPPORTED_HOME_USED",
+  ).toEqual(["SUPPORTED_NAME_IMPORTED_FROM_INTERNAL: launch (ui-backend-claude)"]);
+  // One backend's host-runtime helper is not shared.
+  expect(boundaryOf(tree("export {};\n")), "SINGLE_BACKEND_IS_NOT_SHARED").toEqual([]);
 });
 
 test("the /internal/* sibling entries are covered", () => {

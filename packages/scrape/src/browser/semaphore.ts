@@ -4,6 +4,8 @@
  * Modelled on `@schlessera/brain-render-puppeteer`'s semaphore and kept as a
  * local concrete copy rather than a shared package so the renderer's hardening
  * stays decoupled from the scraper.
+ *
+ * @experimental May change before 1.0 (#6814).
  */
 export class Semaphore {
   private queue: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
@@ -11,7 +13,7 @@ export class Semaphore {
   private readonly maxQueue: number;
   private closed = false;
 
-  constructor(slots: number, maxQueue = Infinity) {
+  constructor(slots: number, maxQueue: number = Infinity) {
     if (!Number.isInteger(slots) || slots < 1) {
       throw new Error("concurrency must be a positive integer");
     }

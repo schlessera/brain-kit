@@ -94,8 +94,8 @@ policies. Request bounds and disposable caches are described under
 
 Core accepts the same object under `brain.config.geo`, with a repo-relative,
 symlink-contained response-cache path. An omitted block keeps `{}` empty.
-SDK compatibility wrappers accept `config.geo`; SDK server re-exports the
-schema/types. UI server accepts explicit `coastline.geo` or
+The SDK's `reverseGeocode` accepts `config.geo`; the schema and types come from
+this package only. UI server accepts explicit `coastline.geo` or
 `BRAIN_GEO_CONFIG_JSON`; relative response-cache paths resolve from `BRAIN_PATH`.
 Its legacy `OVERPASS_*` settings still work when canonical configuration is unset,
 and its privacy switch remains authoritative for requests. The separate permanent
@@ -274,6 +274,9 @@ Identification, reachable operator contact, aggregate pacing/caching, attributio
 and error-reporting links remain the caller's responsibility. Configure an appropriate
 service for workloads the public operator cannot sustain.
 
+`MAX_ROUTE_BYTES` (`@experimental`) is the largest route file the package reads;
+a module that reads route files itself applies the same limit.
+
 ## Coastline, land and roads
 
 `geo.coastline({bbox: [west,south,east,north], widthPx, detail?})` uses the existing
@@ -294,8 +297,8 @@ geometry. Replies are capped at 10,000 ways / 200,000 vertices, including malfor
 entries, as well as the transport's 5 MiB limit. Land is prepared from raw ways;
 drawing simplification does not alter imported-track measurements.
 
-The SDK's existing geometry exports and `fetchCoastline` are compatibility exports
-of this implementation. `fetchCoastline(request, legacyConfig)` retains result-or-empty
+`fetchCoastline`, on `@schlessera/brain-geo/server`, is the compatibility wrapper of
+this implementation. `fetchCoastline(request, legacyConfig)` retains result-or-empty
 behavior and the exact existing return keys. Legacy endpoint/User-Agent/timeout
 settings adapt to canonical geo configuration; optional `geo` supplies canonical
 endpoint/cache settings, and optional `admissionDir` uses the shared runtime path.

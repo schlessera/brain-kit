@@ -98,6 +98,7 @@ export async function startAccountHost(options: {
   const { beforeFetch, afterFetch } = options;
   const scripted: AgentBackend = {
     id: "local-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: false,

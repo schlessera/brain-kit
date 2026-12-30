@@ -426,6 +426,7 @@ test("real adapter and host keep chat progress and a question interactive while 
     },
   });
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
     brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "fake"),
     catalog: createSessionCatalog(() => db),

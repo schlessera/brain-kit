@@ -40,7 +40,7 @@ export function matchAskExchanges(
   parts.forEach((part, index) => {
     if (part.kind !== "tool") return;
     const tool = toolCalls[part.toolIndex];
-    if (tool && isAskExchangeTool(tool.name)) askParts.push({ index, id: tool.id });
+    if (tool && isAskExchangeTool(tool)) askParts.push({ index, id: tool.id });
   });
   const callIds = new Set(askParts.map((p) => p.id));
   const used = new Set<AskUserExchange>();

@@ -273,8 +273,8 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/voice/session` | S | Mint active-provider dictation session | Independent speech clients; preserve SDK VoiceSessionResponse, deprecated token transition and keyterm shapes. |
 | POST | `/api/voice/token` | S | Mint deprecated Deepgram token response | Independent speech clients; preserve SDK VoiceSessionResponse, deprecated token transition and keyterm shapes. |
 | GET | `/api/vpn-check` | I | Probe authenticated reachability and name the account partition | React ConnectionGate probe; mode-independent {vpn:true} is UI transport, not a VPN assertion for integrations. Additive `accountKey` names the device-local account partition ([contract](integration-contract/http.md#account-partition-key-additive-1014)). |
-| GET | `/api/web-search` | I | Read backend web-search settings | Pi settings UI; backend-specific config editor rather than a query API. |
-| PUT | `/api/web-search` | I | Update provider routing/keys and invalidate cache | Pi settings UI; backend-specific config editor rather than a query API. |
+| GET | `/api/web-search` | I | Read backend web-search settings | 503 when pi is configured but its package is missing or does not export `webSearchSettings`. Pi settings UI; backend-specific config editor rather than a query API. |
+| PUT | `/api/web-search` | I | Update provider routing/keys for conversations started afterwards | 503 as for `GET`. Pi settings UI; backend-specific config editor rather than a query API. |
 | GET | `/api/apify` | I | Read Apify provider state, policy and spend | Additively #3580: `actor_approvals: [{ actor_id, actor, approved_at }]` lists remembered Actor approvals, timestamp in Unix milliseconds.  Settings UI (#3159, #3163); live human owners only. Reports `disabled`, `authentication_required`, `configured` or `unavailable`; never a token. Contacts Apify only while the policy enables it. Additively since #3163 also `policy` (the effective `apify` block, each grant's `active`/`expired`/`other_account` status, the policy hash an edit names as its base) and `spend` (`ledger` `absent`/`read`/`unavailable`, today's account-wide and brain ledger scopes, and unsettled runs, never as $0). `?session=&turn=` adds that turn's scope; another account's chat reads as an unknown session's, with nothing spent (#5946, [contract](integration-contract/http.md#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)). Without it, `spend.unresolved` lists only the runs of chats the caller may act on, chosen before its cap of 50; the day, brain and coverage figures still count every run (#5951). `?refresh=1` re-verifies the token and settles open runs first. |
 | POST | `/api/apify/actors/revoke` | I | Revoke one remembered Actor approval | Live human owners only. Strict `{ actor_id }`, immutable alphanumeric id. Returns `{ revoked: true }`; idempotent, scoped to brain, principal and bound account. |
 | POST | `/api/apify/account` | I | Confirm the token's changed Apify account | Settings UI (#3159); live human owners only. Starts a new authority generation; accepts no token. |
@@ -1153,11 +1153,14 @@ Model operations are protected. Roster IDs and discovered membership can evolve;
 clients use IDs as opaque selections and the declared metadata for presentation.
 
 **GET /api/providers.** No inputs. Returns
-`{ providers: ProviderInfo[], backends: Record<string, { id, capabilities, stateRoomAllowance?: { bytes, observedAt } }>, unavailable?: UnavailableProfileInfo[] }`.
+`{ providers: ProviderInfo[], backends: Record<string, { id, capabilities, bridgeToolPrefix: string | null, stateRoomAllowance?: { bytes, observedAt } }>, unavailable?: UnavailableProfileInfo[] }`.
 The optional allowance is current host metadata in bytes with a Unix-millisecond
 observation time. It invalidates older saved-state ratios when the allowance
 changes; it is not measured session usage. See
 [measured conversation state room](integration-contract/wire.md#measured-conversation-state-room-additive-1679).
+`bridgeToolPrefix` (additive, #1371) is what that backend's bridge tool names
+start with, or null when it has none
+([wire contract](integration-contract/wire.md#measured-conversation-state-room-additive-1679)).
 Visible profiles only; hidden profiles still resolve for pinned sessions.
 `providers` lists only profiles that can run now. `unavailable` (additive,
 #1044) lists visible profiles a backend is configured with but cannot run, each

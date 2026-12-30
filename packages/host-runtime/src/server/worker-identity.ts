@@ -66,9 +66,14 @@ function unconfirmedCleanup(error: unknown): unknown {
         { cause: error },
       );
 }
-/** Internal malformed/legacy handoff: retain accounting, but no retry can run. */
+/**
+ * Logs a launch charge that stays held because its unconfirmed cleanup came
+ * without a `close` to retry. It only reports: a failure that can be retried
+ * goes to `processCleanupReconciler().retain` instead. `backend` is the
+ * reporting backend's id.
+ */
 export function reportStrandedWorkerCleanup(
-  backend: "claude" | "pi",
+  backend: string,
   charge: { bytes: number; turnTempBytes: number },
   error: unknown,
 ): void {

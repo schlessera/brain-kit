@@ -35,7 +35,13 @@ function draw(
   backend: "pi" | "claude" = "pi",
   isError = false,
 ) {
-  const tool = { id: "read", name: visibleToolName(read, backend), input, output: record, isError };
+  const tool = {
+    id: "read",
+    name: visibleToolName(read, backend === "claude" ? "mcp__brain-ui__" : ""),
+    input,
+    output: record,
+    isError,
+  };
   const renderer = registry.resolve(tool, backend)!;
   expect(renderer.label).toBe("Google Calendar");
   const Output = renderer.Output!;

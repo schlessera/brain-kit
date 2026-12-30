@@ -50,6 +50,7 @@ function runnerLikeBackend(options: { refuseEveryFollowUp?: boolean; settleLater
   const attempts: FollowUpRequest[] = [];
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities({ followUp: true }),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn(req) {

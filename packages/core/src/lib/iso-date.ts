@@ -1,6 +1,6 @@
 /**
  * Calendar-date check with no runtime dependencies, so the static read
- * definitions (`@schlessera/brain/internal/read-definitions`) load under Node.
+ * definitions (`@schlessera/brain/read-definitions`) load under Node.
  */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
