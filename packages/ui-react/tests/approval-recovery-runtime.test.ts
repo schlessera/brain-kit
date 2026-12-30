@@ -7,11 +7,12 @@ import type { Browser, Page } from "playwright";
 import { until } from "../../../tests/helpers/until";
 import { createRecordingObservability } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
+import { expectRanGoverned } from "../../ui-server/tests/helpers/governed-turn.js";
 import { SENTINEL, summary } from "../../ui-server/tests/helpers/compute-host-fixture.js";
 import { createBoatProvider } from "../../compute-boat/src/provider.js";
 import { fakeBoat } from "../../compute-boat/tests/helpers/fake-boat.js";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
-import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 
 // Approval recovery after a reload (#964, D52 §4), on the real public
 // ChatPage in real Chrome against the real app, with a scripted backend that
@@ -40,6 +41,8 @@ const NEXT_LEG = "Ask before the next leg:";
 /** A prompt whose turn asks the real compute host for a run, on a fake vendor. */
 const SURVEY = "Survey the coast";
 const surveys: string[] = [];
+/** The latest such turn as the host started it. */
+let surveyTurn: StartTurnRequest | undefined;
 /** What the owner answered to each request of a `NEXT_LEG` turn. */
 const legs: Array<{ permission: unknown; answer: unknown }> = [];
 const vendor = { now: Date.now() };
@@ -71,7 +74,8 @@ beforeAll(async () => {
         numTurns: 1,
       })),
     getHistory: async (sessionId) => structuredClone(transcripts.get(sessionId) ?? []),
-    async startTurn({ prompt: contextPrompt, bridge, sessionId: resumed }) {
+    async startTurn(request) {
+      const { prompt: contextPrompt, bridge, sessionId: resumed } = request;
       // Route the fixture command independently of appended host budget context.
       const prompt = contextPrompt.split("\n", 1)[0]!;
       const sessionId = resumed ?? `odysseus-recovery-${++sequence}`;
@@ -131,6 +135,7 @@ beforeAll(async () => {
         return;
       }
       if (prompt.startsWith(SURVEY)) {
+        surveyTurn = request;
         // Like a real backend, the call is saved as the model made it, before
         // it runs. The host builds the card.
         const id = `survey-${sequence}`;
@@ -154,8 +159,7 @@ beforeAll(async () => {
           input,
         });
         transcript.push({ role: "assistant", content: "", toolCalls: [call] });
-        if (!bridge.compute)
-          throw new Error("The host offers no compute: this turn is not governed");
+        if (!bridge.compute) throw new Error("The host offers this turn no compute");
         const result = await bridge.compute({
           tool: "brain_compute_run",
           input,
@@ -619,6 +623,7 @@ describe.skipIf(!executablePath)("mounted approval recovery", () => {
         }
         expect(await card.textContent(), "HOST_CARD").toContain("notes/survey.md");
         expect(surveys.length, "NOTHING_RUNS_UNASKED").toBe(from);
+        expectRanGoverned(surveyTurn, "SURVEY_TURN_GOVERNED");
         await page.getByRole("button", { name: choice, exact: true }).press("Enter");
         await page.getByText(`Completed ${SURVEY}, ${choice}`, { exact: true }).waitFor();
         const output = choice === "Allow" ? "The survey has begun." : "The survey was refused.";
