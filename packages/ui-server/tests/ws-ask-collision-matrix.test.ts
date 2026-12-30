@@ -137,13 +137,15 @@ describe("ask-user id collisions (#2773)", () => {
           const frames = sent.length;
           const emit = spyOn(host.log, "emit");
           try {
-            let refused: unknown;
-            // An overwrite leaves the duplicate pending. Observe rejection
-            // after a microtask so that regression fails without a timeout.
-            void ask(bridges[sameTurn ? 0 : 1]!, duplicate).catch((error: unknown) => {
-              refused = error;
-            });
-            await Promise.resolve();
+            const result = ask(bridges[sameTurn ? 0 : 1]!, duplicate).then(
+              () => undefined,
+              (error: unknown) => error,
+            );
+            // An overwrite leaves the duplicate pending. Catch it immediately,
+            // then await rejection through the host's async authority wrapper.
+            expect(sent.slice(frames), "no duplicate frame at admission").toEqual([]);
+            expect(host.coordinator.pendingAsk("ithaca")).toBe(pending);
+            const refused = await result;
             expect(refused, "duplicate must reject").toBeInstanceOf(Error);
             expect((refused as Error).message).toBe("Duplicate ask-user request id");
             expect(sent.slice(frames), "a refused request sends nothing").toEqual([]);
