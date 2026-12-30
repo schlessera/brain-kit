@@ -462,6 +462,8 @@ afterEach(async () => {
   historyWaiters.clear();
   if (previousFinalization) await previousFinalization.entered;
   await joinOwnedTurns(owned);
+  // A failed assertion between drop and recover leaves the next page without a host.
+  if (app && !server) listen();
 });
 
 afterAll(async () => {
@@ -483,7 +485,7 @@ afterAll(async () => {
 type Probe = {
   backoff: ReturnType<typeof import("./fixtures/reconnect-clock").reconnectClock>;
   connectionAttempts(): number;
-  sinceHello(): number;
+  sinceReady(): number;
   lastCloseCode(): number | null;
   handshakeFailures(): number;
   connected(): boolean;
@@ -1167,12 +1169,13 @@ async function drop(
   // Each cycle here is an independent outage. The SDK clock suite also
   // covers replacement sockets that die immediately after their hello.
   if (await probe(s.page, (p) => p.backoff.snapshot().timers.length > 0))
-    await until(s.page, "p.sinceHello() >= 1000");
+    await until(s.page, "p.sinceReady() >= 1000");
   await probe(s.page, (p) => p.backoff.pause());
   // An abnormal close, which the client retries fast. `stop(true)` alone sends a
   // normal close (1001) from Bun 1.4.4 on.
   for (const socket of [...hostSockets]) socket.terminate();
   server!.stop(true);
+  server = undefined;
   const beforeOffline = await connectivity(s.page);
   await s.context.setOffline(true);
   const deadline = performance.now() + 20_000;
