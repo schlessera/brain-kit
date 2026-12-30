@@ -17,6 +17,7 @@ with their harnesses; their authored cases are kept in
 | Report | Historical evidence | Source issue |
 | --- | --- | --- |
 | [audit-capability-investigation.md](audit-capability-investigation.md) | Audit suggestion and executable repair evidence. | [#841](https://github.com/schlessera/brain-kit/issues/841) |
+| [browser-computer-use-investigation.md](browser-computer-use-investigation.md) | One executor for two native computer-use tools, the support and refusal matrix, and unmeasured model cost. | [#3122](https://github.com/schlessera/brain-kit/issues/3122) |
 | [duplicate-pi-worker-acquisition.md](duplicate-pi-worker-acquisition.md) | Real-worker reachability of the pi pool's duplicate-resume branch and its loser's teardown. | [#2918](https://github.com/schlessera/brain-kit/issues/2918) |
 | [haiku-5-5-current-path-investigation.md](haiku-5-5-current-path-investigation.md) | Haiku 5.5 reruns of every Sonnet-measured #838 current path, plus two effort sweeps. | [#1611](https://github.com/schlessera/brain-kit/issues/1611) |
 | [live-browser-view-investigation.md](live-browser-view-investigation.md) | Streaming a server browser with human takeover: desktop measurements, phone proof outstanding. | [#3121](https://github.com/schlessera/brain-kit/issues/3121) |
