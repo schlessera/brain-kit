@@ -1,5 +1,6 @@
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -25,6 +26,7 @@ import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/nat
 import type {
   AttachmentFile,
   DraftListResponse,
+  DraftSnapshot,
   SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
@@ -457,6 +459,81 @@ describe.skipIf(!executablePath)("mounted per-session drafts", () => {
       );
       expect(colours, "RUNTIME_RESTORED_FRAMES").toEqual(["64 blue", "64 red"]);
       expect(await a.page.locator("textarea.bk-composer").inputValue()).toBe("Hoist it at dawn.");
+    } finally {
+      await a.context.close();
+      for (const d of await hostDrafts())
+        await fetch(`${origin}/api/drafts/${d.draftId}`, {
+          method: "DELETE",
+          headers: { origin, "if-match": String(d.revision) },
+        });
+    }
+  }, 120_000);
+
+  test("Send again of a message whose original the host lost sends nothing and gives it back (#3987)", async () => {
+    const draftId = "odysseus-lost-original";
+    const text = "Which rock did Polyphemus throw?";
+    const { options, theme } = runs[2]!;
+    const a = await device(options, theme);
+    try {
+      await a.page.locator("textarea.bk-composer").fill("The strait is narrow.");
+      await a.page.locator("textarea.bk-composer").press("Enter");
+      await until(a.page, "f.lastAssistant() !== null && f.activeSessionId() !== null");
+      const session = (await fixture(a.page, (f) => f.activeSessionId()))!;
+      const uploaded = await fetch(`${origin}/api/drafts/${draftId}/files`, {
+        method: "POST",
+        headers: { origin, "idempotency-key": "rock", "x-file-name": "rock.png" },
+        body: new Uint8Array(HARBOUR),
+      });
+      const { fileId } = (await uploaded.json()) as AttachmentFile;
+      const lost = { snapshotId: "lost", requestId: "lost", text, fileIds: [fileId] };
+      const saved = await fetch(`${origin}/api/drafts/${draftId}`, {
+        method: "PUT",
+        headers: {
+          origin,
+          "content-type": "application/json",
+          "if-match": "0",
+          "idempotency-key": "lost",
+        },
+        body: JSON.stringify({
+          sessionId: session,
+          text: "",
+          attachmentIds: [],
+          fileIds: [],
+          snapshots: [{ ...lost, state: "dispatched" }],
+        }),
+      });
+      expect(saved.status).toBe(200);
+      await a.page.reload();
+      await until(a.page, "f?.connected() && f.supported() === true");
+      await until(a.page, `(f.resume(${JSON.stringify(session)}), true)`);
+      const bubble = a.page.locator('[data-outgoing-snapshot="lost"]');
+      const again = bubble.getByRole("button", { name: /^Send again/ });
+      await again.waitFor();
+      // What the host's sweep records once the file is gone from its disk.
+      const db = new Database(resolve(scratch!, "ui.db"));
+      db.query("UPDATE attachment_files SET state = 'missing' WHERE file_id = ?").run(fileId);
+      db.close();
+      const before = turns.length;
+      await again.click();
+      await bubble.locator("[data-snapshot-why]").waitFor();
+      expect(await bubble.locator("[data-snapshot-why]").textContent()).toBe(
+        "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.",
+      );
+      const stored = async () => {
+        const res = await fetch(`${origin}/api/drafts/${draftId}`, { headers: { origin } });
+        return ((await res.json()) as { snapshots?: DraftSnapshot[] }).snapshots ?? [];
+      };
+      let saves = await stored();
+      const deadline = performance.now() + watchdogMs(15_000);
+      while (saves[0]?.state !== "returned" && performance.now() < deadline) {
+        await Bun.sleep(20);
+        saves = await stored();
+      }
+      expect(saves, "RUNTIME_RESEND_MISSING").toMatchObject([
+        { ...lost, state: "returned", files: [] },
+      ]);
+      expect(await again.count(), "nothing left to send again").toBe(0);
+      expect(turns.length, "nothing reached the agent").toBe(before);
     } finally {
       await a.context.close();
       for (const d of await hostDrafts())

@@ -525,6 +525,43 @@ test("a held image restored after a reload is sent with its preview; one that ca
   expect(hostRefuses(fixture, msg)).toBeNull();
 });
 
+test("Send again with an original that is gone gives the message back with the reason, once (#3987)", async () => {
+  const fixture = snapshotHost();
+  const stored = await fixture.request("http://fixture.invalid/drafts/draft-ithaca/files", {
+    method: "POST",
+    headers: { "idempotency-key": "k", "x-file-name": "headland.png" },
+    body: await png("headland.png", "#6d597a"),
+  });
+  const { fileId } = (await stored.json()) as { fileId: string };
+  const text = "The view from the headland.";
+  fixture.seed("draft-ithaca", [
+    { snapshotId: "s1", requestId: "r1", text, state: "dispatched", fileIds: [fileId] },
+  ]);
+  const s = await mount(fixture);
+  const buttons = () =>
+    [
+      ...(s
+        .bubbles()[0]
+        ?.querySelectorAll<HTMLElement>('[data-snapshot-actions] [role="button"]') ?? []),
+    ].map((b) => ({ b, name: b.textContent ?? "" }));
+  const again = () => buttons().find(({ name }) => name.startsWith("Send again"))?.b;
+  await expect.poll(() => again() !== undefined, { timeout: 5_000 }).toBe(true);
+  fixture.files.delete(fileId);
+  again()!.click();
+  const why =
+    "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.";
+  await expect
+    .poll(() => s.bubbles()[0]?.querySelector("[data-snapshot-why]")?.textContent, {
+      timeout: 5_000,
+    })
+    .toBe(why);
+  await expect.poll(() => fixture.snapshotsOf("draft-ithaca")[0]?.state).toBe("returned");
+  expect(s.bubbles(), "BROWSER_RESEND_KEPT").toHaveLength(1);
+  expect(again(), "nothing left to send again").toBeUndefined();
+  expect(buttons().map(({ name }) => name)).toContain("Edit");
+  expect(s.messages()).toHaveLength(0);
+});
+
 test("a refused image blocks Send until removed, and a failed one retries under its key", async () => {
   const fixture = snapshotHost();
   const s = await mount(fixture);

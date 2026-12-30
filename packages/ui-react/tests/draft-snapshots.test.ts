@@ -2073,6 +2073,62 @@ describe("sending a restored message with its previews", () => {
     expect(message.attachments as unknown).toEqual([sheet(1), sheet(2)]);
   });
 
+  test("Send again with a missing original sends nothing and gives the message back with the reason", async () => {
+    const { host, crew, open } = restored("dispatched");
+    const page = open();
+    await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+    host.files.delete(crew);
+    expect(page.ui.connection.drafts.resendSnapshot("r1")).toBe(true);
+    await until(() => host.snapshotsOf(DRAFT)[0]?.state === "returned", "the message given back");
+    await settle();
+    expect(page.socket.messages(), "RESEND_MISSING_SENDS").toHaveLength(0);
+    expect(page.socket.combined()).toHaveLength(0);
+    const kept = draftSnapshots(page.drafts().drafts[DRAFT]!);
+    expect(kept.map((s) => [s.snapshotId, s.state])).toEqual([["s1", "returned"]]);
+    expect(kept[0]!.why).toMatchObject({
+      reason:
+        "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.",
+    });
+    expect(host.snapshotsOf(DRAFT)[0]!.fileIds, "every file it named").toEqual([crew, SET_ID]);
+    expect(
+      host.saves.filter((s) => s.status !== 200),
+      "RESEND_MISSING_REFUSED",
+    ).toEqual([]);
+    // Nothing is left that a second tap could send.
+    expect(page.ui.connection.drafts.resendSnapshot("r1")).toBe(false);
+  });
+
+  test("Send again of a message another tab settled sends nothing", async () => {
+    const { host, open } = restored("dispatched");
+    const page = open();
+    await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+    // The host released it: the message was accepted.
+    const row = host.rows.get(DRAFT)!;
+    row.snapshots = [];
+    row.revision++;
+    page.ui.connection.drafts.resendSnapshot("r1");
+    await until(() => page.drafts().sends.r1?.state !== "unconfirmed", "the settled send");
+    await settle();
+    expect(page.drafts().sends.r1?.state ?? "accepted").toBe("accepted");
+    expect(page.socket.messages(), "RESEND_RELEASED_SENDS").toHaveLength(0);
+    expect(draftSnapshots(page.drafts().drafts[DRAFT]!)).toHaveLength(0);
+  });
+
+  test("Send again of a message another tab took back sends nothing and says so", async () => {
+    const { host, open } = restored("dispatched");
+    const page = open();
+    await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+    const row = host.rows.get(DRAFT)!;
+    row.snapshots![0]!.state = "returned";
+    row.revision++;
+    page.ui.connection.drafts.resendSnapshot("r1");
+    const mine = () => draftSnapshots(page.drafts().drafts[DRAFT]!)[0];
+    await until(() => mine()?.state === "returned", "the message another tab took back");
+    await settle();
+    expect(mine()!.why).toMatchObject({ reason: "It was changed on another device." });
+    expect(page.socket.messages(), "RESEND_RETURNED_SENDS").toHaveLength(0);
+  });
+
   test("a read that fails leaves the message paused and says so, and Send tries again", async () => {
     const { net, open } = restored();
     const page = open();

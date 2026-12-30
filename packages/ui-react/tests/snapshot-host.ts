@@ -387,7 +387,11 @@ export function snapshotHost(options: { limit?: number } = {}) {
       const ownFile = (fileId: string) => files.get(fileId)?.draftId === id;
       for (const fileId of [
         ...(body.fileIds ?? []),
-        ...(body.snapshots ?? []).flatMap((s) => s.fileIds),
+        // As on the host, a snapshot whose files stay as they are is not checked again.
+        ...(body.snapshots ?? []).flatMap((s) => {
+          const prior = row?.snapshots?.find((p) => p.snapshotId === s.snapshotId);
+          return prior?.fileIds.join() === s.fileIds.join() ? [] : s.fileIds;
+        }),
       ]) {
         if (!ownFile(fileId)) {
           record(400);

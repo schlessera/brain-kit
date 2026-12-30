@@ -1248,6 +1248,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     send();
   }
 
+  /** The host no longer has the tapped snapshot as it is here: nothing is sent. */
+  function movedElsewhere(draftId: string, snapshotId: string): void {
+    const why = { kind: "failed" as const, reason: "It was changed on another device." };
+    drafts.getState().patchSnapshot(draftId, snapshotId, { why }, true);
+  }
+
   /** Whether every frame of these originals could be made or is known to be impossible. */
   function framesSettled(
     files: readonly AttachmentFile[],
@@ -2111,7 +2117,25 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Restored: its images' previews are made again before the new request goes (#3987).
       if (!prepared && lost && lost.gone === undefined && lost.files.some((f) => !f.file)) {
         const again = () => void this.resendSnapshot(requestId, true);
-        void prepare(draftId, snapshotId, again, again);
+        void prepare(draftId, snapshotId, again, (what) => {
+          if (what === "snapshot") {
+            movedElsewhere(draftId, snapshotId);
+            // One the host has released was accepted: this read settles that too.
+            return reconcile(draftId, drafts.getState().drafts[draftId]!.edit);
+          }
+          // No later Send again can succeed, so it is the reader's again, as when its draft is gone (#6771).
+          drafts.getState().patchSnapshot(draftId, snapshotId, {
+            state: "returned",
+            dispatch: undefined,
+            why: {
+              kind: "failed",
+              reason:
+                "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.",
+            },
+          });
+          drafts.getState().abandonSend(requestId);
+          schedule(draftId, 0);
+        });
         return true;
       }
       // The chat the lost one may have started is no longer waited for here (#6269).
@@ -2226,21 +2250,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       };
       if (!s.files.length) return send();
       void prepare(draftId, snapshotId, send, (what) => {
-        drafts.getState().patchSnapshot(
-          draftId,
-          snapshotId,
-          {
-            why: {
-              kind: "failed",
-              reason:
-                what === "file"
-                  ? "One of its files is no longer stored here. Cancel it to edit or delete it."
-                  : "It was changed on another device.",
-            },
-          },
-          true,
-        );
-        if (what === "snapshot") void refresh();
+        if (what === "snapshot") {
+          movedElsewhere(draftId, snapshotId);
+          return void refresh();
+        }
+        const reason = "One of its files is no longer stored here. Cancel it to edit or delete it.";
+        drafts
+          .getState()
+          .patchSnapshot(draftId, snapshotId, { why: { kind: "failed", reason } }, true);
       });
     },
 

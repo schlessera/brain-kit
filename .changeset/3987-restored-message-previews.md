@@ -4,4 +4,4 @@
 "@schlessera/brain-ui-react": minor
 ---
 
-A message held before a reload is now sent with its image previews. Send reads the stored files again and rebuilds the previews first; if a file can't be read, nothing is sent and the message says why. A message whose preview keeps failing to load no longer retries without end: it returns unsent. Hosts supply the file records in the optional `DraftSnapshot.files` (#3987).
+A message held before a reload is now sent with its image previews. Send reads the stored files again and rebuilds the previews first; if a file can't be read, nothing is sent and the message says why. Send again of a message whose file is no longer stored gives the message back unsent. A message whose preview keeps failing to load no longer retries without end: it returns unsent. Hosts supply the file records in the optional `DraftSnapshot.files` (#3987).
