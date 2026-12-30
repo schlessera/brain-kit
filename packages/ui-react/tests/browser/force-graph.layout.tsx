@@ -2,7 +2,7 @@
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import workerUrl from "@schlessera/brain-ui-react/graph-layout-worker?url";
 import { expect, test, type TestContext, vi } from "vitest";
-import { commands } from "vitest/browser";
+import { commands, page } from "vitest/browser";
 import { Profiler } from "react";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import type { ForceJob } from "../../src/components/graph/lib/force-layout.js";
@@ -38,7 +38,7 @@ const meta = {
   communities: [],
   defaultRoot: { path: "notes/ithaca-0.md", virtual: false },
 };
-async function setup(ctx: TestContext, configured: boolean) {
+async function setup(ctx: TestContext, configured: boolean, fixture = data) {
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;inset:0;display:flex;width:900px;height:700px";
   const style = document.createElement("style");
@@ -47,7 +47,7 @@ async function setup(ctx: TestContext, configured: boolean) {
   document.body.append(host);
   const ui = createBrainUiRoot({
     storage: null,
-    request: async (url) => Response.json(url.endsWith("/meta") ? meta : data),
+    request: async (url) => Response.json(url.endsWith("/meta") ? meta : fixture),
     config: { graphLayoutWorkerUrl: configured ? workerUrl : "" },
   });
   const react = createRoot(host);
@@ -415,3 +415,120 @@ test("unmount cancels WebGL setup before the next layer or any worker", async (c
   expect(contexts).toHaveBeenCalledTimes(1);
   expect(post).not.toHaveBeenCalled();
 });
+
+function ring(count: number) {
+  return {
+    ...data,
+    nodes: data.nodes.slice(0, count),
+    edges: data.edges
+      .slice(0, count)
+      .map(({ source }) => ({ source, target: (source + 1) % count })),
+  };
+}
+
+async function interactivePage(ctx: TestContext) {
+  const { host, ui, react } = await setup(ctx, true, ring(6));
+  const refresh = vi.spyOn(Sigma.prototype, "refresh");
+  ctx.onTestFinished(() => refresh.mockRestore());
+  react.render(
+    <BrainUiProvider root={ui}>
+      <GraphPage />
+    </BrainUiProvider>,
+  );
+  await expect
+    .poll(() => (refresh.mock.contexts[0] as Sigma | undefined)?.getNodeDisplayedLabels().size)
+    .toBeGreaterThan(0);
+  const scene = refresh.mock.contexts[0] as Sigma;
+  refresh.mockRestore();
+  return {
+    host,
+    react,
+    scene,
+    state: ui.stores.graph.getState,
+    replace: (subgraph = ring(4)) => flushSync(() => ui.stores.graph.setState({ subgraph })),
+  };
+}
+
+for (const id of [4, 1]) {
+  test(
+    "a pending scene reconciles mouse hover and selection of " +
+      (id === 4 ? "a removed node" : "a survivor"),
+    async (ctx) => {
+      const { scene, state, replace } = await interactivePage(ctx);
+      const job = holdJobs(ctx);
+      replace();
+      const pending = await job(0);
+      const old = scene.getGraph();
+      expect(old.order).toBe(6);
+      const canvas = scene.getMouseCaptor().container;
+      const rect = canvas.getBoundingClientRect();
+      const attrs = old.getNodeAttributes(String(id));
+      const point = scene.graphToViewport({ x: attrs.x, y: attrs.y });
+      for (const type of ["mousemove", "click"]) {
+        canvas.dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            clientX: rect.left + point.x,
+            clientY: rect.top + point.y,
+          }),
+        );
+      }
+      await expect.poll(() => [state().hoveredId, state().selectedId]).toEqual([id, id]);
+      pending.finish();
+      await expect.poll(() => scene.getGraph().order).toBe(4);
+      const expected = id === 4 ? null : id;
+      await expect
+        .poll(() => [state().hoveredId, state().selectedId])
+        .toEqual([expected, expected]);
+      await expect.poll(() => scene.getNodeDisplayedLabels().size).toBeGreaterThan(0);
+      const graph = scene.getGraph();
+      expect(scene.getEdgeDisplayData(graph.edge("0", "1")!)?.hidden).toBe(false);
+      expect(scene.getEdgeDisplayData(graph.edge("2", "3")!)?.hidden).toBe(id === 1);
+      expect(scene.getNodeDisplayData("1")?.highlighted).toBe(id === 1);
+    },
+  );
+}
+
+test("a failed async build reaches the canvas boundary and Retry publishes a valid replacement", async (ctx) => {
+  const { host, scene, replace } = await interactivePage(ctx);
+  const publish = vi.spyOn(Sigma.prototype, "setGraph");
+  ctx.onTestFinished(() => publish.mockRestore());
+  const invalid = ring(4);
+  invalid.nodes.push(invalid.nodes[0]!);
+  replace(invalid);
+  const alert = () => host.querySelector('[data-lazy-chunk-error="graph-canvas"]');
+  await expect.poll(alert).not.toBeNull();
+  expect(publish).not.toHaveBeenCalled();
+  replace();
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect
+    .poll(() => (publish.mock.contexts.at(-1) as Sigma | undefined)?.getGraph().order)
+    .toBe(4);
+  expect(publish.mock.contexts.at(-1)).not.toBe(scene);
+  expect(alert()).toBeNull();
+});
+
+for (const action of ["supersession", "unmount"]) {
+  test("a force continuation rejecting after " + action + " is cancelled", async (ctx) => {
+    const { host, scene, react, replace } = await interactivePage(ctx);
+    const gate = Promise.withResolvers<void>();
+    const pause = vi.spyOn(window.scheduler, "yield").mockImplementationOnce(() => gate.promise);
+    const publish = vi.spyOn(scene, "setGraph");
+    ctx.onTestFinished(() => {
+      gate.resolve();
+      pause.mockRestore();
+      publish.mockRestore();
+    });
+    replace();
+    await expect.poll(() => pause.mock.calls.length).toBe(1);
+    if (action === "unmount") flushSync(() => react.render(null));
+    else replace(ring(5));
+    gate.reject(new Error("Cancelled scene"));
+    await new Promise(requestAnimationFrame);
+    if (action === "supersession") {
+      await expect.poll(() => scene.getGraph().order).toBe(5);
+      expect(publish).toHaveBeenCalledTimes(1);
+    } else expect(publish).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-lazy-chunk-error]")).toBeNull();
+  });
+}

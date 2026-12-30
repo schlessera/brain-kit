@@ -131,6 +131,22 @@ export interface GraphCanvasProps {
   onHover: (id: number | null) => void;
 }
 
+// Sigma silently drops a missing hover on setGraph. Its reducers and the
+// page must agree about both IDs, including clicks on the outgoing scene.
+function focusForGraph(graph: Graph, ids: Pick<GraphCanvasProps, "selectedId" | "hoveredId">) {
+  const present = (id: number | null) => (id !== null && graph.hasNode(String(id)) ? id : null);
+  const selectedId = present(ids.selectedId);
+  const hoveredId = present(ids.hoveredId);
+  const active = hoveredId ?? selectedId;
+  const neighborsOfActive = new Set<string>();
+  if (active !== null) {
+    const key = String(active);
+    neighborsOfActive.add(key);
+    graph.forEachNeighbor(key, (n) => neighborsOfActive.add(n));
+  }
+  return { selectedId, hoveredId, neighborsOfActive };
+}
+
 function displayNodeSize(
   node: GraphNodePayload,
   sizes: ReadonlyMap<number, number>,
@@ -438,8 +454,8 @@ export default function GraphCanvas({
   });
 
   // Latest callbacks for the event handlers registered once at mount.
-  const callbacksRef = useRef({ onSelect, onHover });
-  callbacksRef.current = { onSelect, onHover };
+  const callbacksRef = useRef({ onSelect, onHover, selectedId, hoveredId });
+  callbacksRef.current = { onSelect, onHover, selectedId, hoveredId };
 
   // First render the page shell, then start WebGL in a separate task.
   useEffect(() => {
@@ -764,8 +780,19 @@ export default function GraphCanvas({
     let frame: number | undefined;
     if (layout === "force" && nodeCount > 2) {
       const controller = new AbortController();
-      void buildForceScene(controller.signal);
-      return () => controller.abort();
+      void buildForceScene(controller.signal).catch((error) => {
+        if (controller.signal.aborted) return;
+        pendingForce.current = false;
+        // Report asynchronous failures through the canvas error boundary,
+        // just as for renderer setup and the synchronous layouts.
+        setForceRevision(() => {
+          throw error;
+        });
+      });
+      return () => {
+        controller.abort();
+        pendingForce.current = false;
+      };
     }
 
     buildGraph(
@@ -876,7 +903,11 @@ export default function GraphCanvas({
       // Run synchronously so Sigma indexes the graph and populates its
       // normalizationFunction before the label effect projects viewport coords.
       if (graph === current) renderer.refresh();
-      else renderer.setGraph(graph);
+      else {
+        // setGraph draws synchronously, before the next label effect.
+        Object.assign(interactionRef.current, focusForGraph(graph, callbacksRef.current));
+        renderer.setGraph(graph);
+      }
       if (animate) {
         const started = performance.now();
         const tick = (now: number) => {
@@ -964,20 +995,11 @@ export default function GraphCanvas({
     if (!renderer) return;
     if (pendingForce.current) return;
     const state = interactionRef.current;
-    state.selectedId = selectedId;
-    state.hoveredId = hoveredId;
-    state.matchIds = matchIds;
-
-    const active = hoveredId ?? selectedId;
-    state.neighborsOfActive = new Set<string>();
-    if (active !== null) {
-      const graph = renderer.getGraph();
-      const key = String(active);
-      if (graph.hasNode(key)) {
-        state.neighborsOfActive.add(key);
-        graph.forEachNeighbor(key, (n) => state.neighborsOfActive.add(n));
-      }
-    }
+    const focus = focusForGraph(renderer.getGraph(), { selectedId, hoveredId });
+    Object.assign(state, focus, { matchIds });
+    if (hoveredId !== focus.hoveredId) callbacksRef.current.onHover(null);
+    if (selectedId !== focus.selectedId) callbacksRef.current.onSelect(null);
+    const active = focus.hoveredId ?? focus.selectedId;
 
     const recomputeLabels = (skipIndexation = true, schedule = true) => {
       const viewport = renderer.getDimensions();
@@ -1008,8 +1030,8 @@ export default function GraphCanvas({
       labelLimit.current = active === null ? graphLabelBudget(viewport, labelSize) : visible.length;
       state.forced = labelSet({
         nodes: visible,
-        selectedId,
-        hoveredId,
+        selectedId: focus.selectedId,
+        hoveredId: focus.hoveredId,
         matchIds,
         viewport,
         labelSize,
