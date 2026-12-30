@@ -2180,11 +2180,12 @@ if (RUN_EXTENDED) {
 // workload; the unique allocation and I/O of every step in reference-efficiency.json.
 if (RUN_EXTENDED) {
   const { runReferenceEfficiency } = await import("./reference-efficiency.js");
+  const { serveRecordedManager } = await import("./manager-requests.js");
   await manager.close();
-  // How long each request waited for the manager's one lock, behind which operation, and then
-  // held it: tells a slow manager from a queue when a client call runs out of time (#4048).
-  const spans: unknown[] = [];
-  const served = await serveNativeBrainManager(config, { trace: (span) => spans.push(span) });
+  // Every request's arrival and end, and how long it waited for the manager's one lock, behind which
+  // operation, and then held it: tells a slow manager from a queue when a client call runs out of
+  // time, also when that call never got the lock (#4048).
+  const served = await serveRecordedManager(config);
   try {
     await runReferenceEfficiency({
       client: createNativeBrainManagerClient({ socketPath: config.socketPath, timeoutMs: 20_000 }),
@@ -2195,15 +2196,18 @@ if (RUN_EXTENDED) {
       sync,
     });
   } finally {
-    await served.close();
-    const load = ["loadavg", "pressure/cpu", "pressure/io"].map((name) => {
-      const path = `/proc/${name}`;
-      return { path, text: existsSync(path) ? readFileSync(path, "utf8").trim() : null };
-    });
-    writeFileSync(
-      join(ARTIFACTS, "reference-efficiency-manager.json"),
-      JSON.stringify({ load, spans }),
-    );
+    try {
+      await served.close();
+    } finally {
+      const load = ["loadavg", "pressure/cpu", "pressure/io"].map((name) => {
+        const path = `/proc/${name}`;
+        return { path, text: existsSync(path) ? readFileSync(path, "utf8").trim() : null };
+      });
+      writeFileSync(
+        join(ARTIFACTS, "reference-efficiency-manager.json"),
+        JSON.stringify({ load, requests: served.requests, spans: served.spans }),
+      );
+    }
   }
   manager = await createNativeBrainManager(config);
 }
