@@ -6,12 +6,13 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 // is checked at 320px and 1280px. Nothing leaves loopback.
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -24,20 +25,7 @@ import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
 import { fakeLiveProvider } from "../../ui-server/tests/helpers/live-conversation.ts";
 import { seedServingDb } from "../../ui-server/tests/helpers/serving-seed.js";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Persona settings runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING persona settings runtime proof: no Chrome; Settings › Voice personas are unverified locally.",
-  );
+const executablePath = chromePath("persona-settings-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
 const SECRET = "persona-settings-runtime-secret-0123456789";
