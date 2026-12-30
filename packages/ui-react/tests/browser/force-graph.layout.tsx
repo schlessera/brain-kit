@@ -303,19 +303,20 @@ for (const configured of [true, false]) {
       expect(PerformanceObserver.supportedEntryTypes).toContain("longtask");
       for (const phase of ["opening", "update"]) {
         const previous = drawnGraph;
-        marks.length = tasks.length = 0;
-        preparation = labels = undefined;
-        published = undefined;
-        positioned = false;
-        drawEnd = undefined;
-        publish.mockClear();
-        post.mockClear();
-        assign.mockClear();
-        yieldTask.mockClear();
-        reply = undefined;
         await new Promise<void>((resolve) =>
           setTimeout(() => {
-            // Start in a fresh task, after the previous phase's equality checks.
+            // The previous scene's passive effects can still read its graph
+            // before this task. Reset the marks alongside observer startup.
+            marks.length = tasks.length = 0;
+            preparation = labels = undefined;
+            published = undefined;
+            positioned = false;
+            drawEnd = undefined;
+            publish.mockClear();
+            post.mockClear();
+            assign.mockClear();
+            yieldTask.mockClear();
+            reply = undefined;
             observer.observe({ type: "longtask" });
             mark(phase);
             if (phase === "opening") {
