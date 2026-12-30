@@ -1236,18 +1236,67 @@ const picture = async (page: Page) => ({
   ),
 });
 
+// Only these tests need real history restoration. Playwright disables it by default.
+const historyBrowser = () =>
+  launchTestBrowser(host.browser.browserType(), {
+    executablePath: executablePath!,
+    headless: true,
+    args: chromeArgs,
+    ignoreDefaultArgs: ["--disable-back-forward-cache"],
+    timeout: watchdogMs(120_000),
+  });
+
+async function keepDrawingHeld(thumbnail: Awaited<ReturnType<typeof holdThumbnail>>) {
+  expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
+  // The document can survive Back, but Playwright handles cannot cross the navigation.
+  await thumbnail.evaluate((t) => {
+    window.addEventListener("draw-thumbnail", () => t.draw(), { once: true });
+  });
+  await thumbnail.dispose();
+}
+
+async function leaveAndReturn(page: Page, original: string) {
+  await page.evaluate(() => {
+    sessionStorage.removeItem("departure");
+    sessionStorage.removeItem("returned");
+    window.addEventListener(
+      "pagehide",
+      (e) => {
+        sessionStorage.setItem(
+          "departure",
+          JSON.stringify({ persisted: e.persisted, urls: photosPage.urls() }),
+        );
+      },
+      { once: true },
+    );
+    window.addEventListener(
+      "pageshow",
+      (e) => sessionStorage.setItem("returned", String(e.persisted)),
+      { once: true },
+    );
+  });
+  await page.goto(host.origin + "/kit.css");
+  const departure = await page.evaluate(
+    async (url) => ({
+      ...JSON.parse(sessionStorage.getItem("departure")!),
+      readable: await fetch(url).then(
+        (r) => r.ok,
+        () => false,
+      ),
+    }),
+    original,
+  );
+  await page.goBack({ waitUntil: "commit" });
+  await page.waitForFunction(() => sessionStorage.getItem("returned") !== null);
+  expect(await page.evaluate(() => sessionStorage.getItem("returned"))).toBe("true");
+  return departure;
+}
+
 describe.skipIf(!executablePath)("back-forward cache", () => {
   test.each(["video", "camera app"])(
     "the preview and camera on return from history after taking a photo with %s (#6834)",
     async (source) => {
-      // Only this case needs real history restoration. Playwright disables it by default.
-      const browser = await launchTestBrowser(host.browser.browserType(), {
-        executablePath: executablePath!,
-        headless: true,
-        args: chromeArgs,
-        ignoreDefaultArgs: ["--disable-back-forward-cache"],
-        timeout: watchdogMs(120_000),
-      });
+      const browser = await historyBrowser();
       try {
         await withPhone(async (scene) => {
           const { page } = scene;
@@ -1261,49 +1310,16 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             await (await chooser).setFiles(await picture(page));
           } else await take(page, 1);
           await line(page).getByText("1 photo · all stored").waitFor();
-          expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
           const last = screen(page).getByRole("button", { name: "Last: photo 1" });
           const original = await last.locator("img").evaluate(decoded);
           expect(original).toStartWith("blob:");
-          // The document can survive Back, but Playwright handles cannot cross the navigation.
-          await thumbnail.evaluate((t) => {
-            window.addEventListener("draw-thumbnail", () => t.draw(), { once: true });
-            window.addEventListener(
-              "pagehide",
-              (e) => {
-                sessionStorage.setItem(
-                  "departure",
-                  JSON.stringify({ persisted: e.persisted, urls: photosPage.urls() }),
-                );
-              },
-              { once: true },
-            );
-            window.addEventListener(
-              "pageshow",
-              (e) => sessionStorage.setItem("returned", String(e.persisted)),
-              { once: true },
-            );
-          });
-          await thumbnail.dispose();
-          await page.goto(host.origin + "/kit.css");
-          const departure = await page.evaluate(
-            async (url) => ({
-              ...JSON.parse(sessionStorage.getItem("departure")!),
-              readable: await fetch(url).then(
-                (r) => r.ok,
-                () => false,
-              ),
-            }),
-            original,
-          );
+          await keepDrawingHeld(thumbnail);
+          const departure = await leaveAndReturn(page, original);
           expect(departure, "REVOKE_ON_REAL_PAGEHIDE").toEqual({
             persisted: true,
             urls: { now: 0, most: 1, revocations: [1] },
             readable: false,
           });
-          await page.goBack({ waitUntil: "commit" });
-          await page.waitForFunction(() => sessionStorage.getItem("returned") !== null);
-          expect(await page.evaluate(() => sessionStorage.getItem("returned"))).toBe("true");
           expect(await page.evaluate(() => photosPage.urls()), "RESTORE_ON_PAGESHOW").toEqual({
             now: 1,
             most: 1,
@@ -1328,6 +1344,80 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           });
           expect(stored(scene)).toEqual([1]);
           expect(readBack(scene)).toEqual([]);
+        }, browser);
+      } finally {
+        await browser.close();
+      }
+    },
+    120_000,
+  );
+
+  test.each(["drawing", "upload"])(
+    "leaving an open review with photo 3's %s held reads no other photo (#6834)",
+    async (held) => {
+      const browser = await historyBrowser();
+      try {
+        await withPhone(async (scene) => {
+          const { page } = scene;
+          page.on("dialog", (dialog) => void dialog.accept());
+          await openCamera(page);
+          await take(page, 1, 2);
+          await line(page).getByText("2 photos · all stored").waitFor();
+          await page.waitForFunction(() => photosPage.thumbnails() === 2);
+          const drawing = held === "drawing" ? await holdThumbnail(page) : null;
+          if (!drawing) scene.hold(/PUT .*\/photos\/3$/);
+          await take(page, 3);
+          if (drawing) {
+            await line(page).getByText("3 photos · all stored").waitFor();
+            await keepDrawingHeld(drawing);
+          } else {
+            await until(() => scene.waiting() === 1, "upload of photo 3");
+            await page.waitForFunction(() => photosPage.thumbnails() === 3);
+          }
+          await screen(page).getByRole("button", { name: "Last: photo 3" }).click();
+          const stage = page.locator(".bk-photo-stage");
+          const pending = stage.locator('img[alt="Photo 3"]');
+          const selected = page.getByRole("radio", { checked: true });
+          const shown = () =>
+            stage.evaluate(async (el) => {
+              const images = [...el.querySelectorAll("img")];
+              await Promise.all(images.map((img) => img.decode()));
+              return images.map((img) => img.alt);
+            });
+          // Opening 3 mounts 2 and 3. Treating 3's temporary absence as deletion
+          // would select 2 and fetch 1. Also return to an earlier selection.
+          for (const number of [3, 2]) {
+            if (number === 2)
+              await page.getByRole("radio", { name: "Photo 2", exact: true }).click();
+            const expected =
+              number === 3 ? ["Photo 2", "Photo 3"] : ["Photo 1", "Photo 2", "Photo 3"];
+            expect(await shown()).toEqual(expected);
+            const original = await pending.evaluate(decoded);
+            if (number === 3) expect(readBack(scene)).toEqual([2]);
+            expect(original).toStartWith("blob:");
+            const before = scene.calls.length;
+            const departure = await leaveAndReturn(page, original);
+            expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, readable: false });
+            expect(await shown()).toEqual(expected);
+            expect(await selected.getAttribute("aria-label")).toBe(`Photo ${number}`);
+            const restored = await pending.evaluate(decoded);
+            expect(restored).toStartWith("blob:");
+            expect(restored).not.toBe(original);
+            expect(readBack(scene, before), "NO_DOWNLOAD_ON_REVIEW_RETURN").toEqual([]);
+          }
+          expect(await cameras(page)).toEqual(["ended"]);
+          expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
+          await page.getByRole("button", { name: "Back to camera" }).click();
+          if (drawing) await page.evaluate(() => dispatchEvent(new Event("draw-thumbnail")));
+          else scene.release();
+          await line(page).getByText("3 photos · all stored").waitFor();
+          await page.waitForFunction(() => photosPage.thumbnails() === 3);
+          expect(await page.evaluate(() => photosPage.urls())).toMatchObject({
+            now: 0,
+            revocations: [1, 1, 1, 1, 1],
+          });
+          expect(stored(scene)).toEqual([1, 2, 3]);
+          expect(readBack(scene)).toEqual([2, 1]);
         }, browser);
       } finally {
         await browser.close();

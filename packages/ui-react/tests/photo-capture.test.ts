@@ -520,6 +520,39 @@ describe("the local photo before its thumbnail is ready (#6834)", () => {
     expect(revoked.mock.calls).toEqual([[original], [restored]]);
   });
 
+  test("late replies cannot show part of a review while the page is away", async () => {
+    const upload = gate();
+    const drawing = gate();
+    let number = 0;
+    const s = scene({
+      thumb: async () => {
+        if (++number === 2) await drawing.wait;
+        return "data:thumb";
+      },
+    });
+    s.host.hold.set("PUT 2", upload);
+    const leave = s.capture.mountView();
+    s.capture.open();
+    await s.press(3);
+    s.capture.review(true);
+    const numbers = () => s.state().photos.map((p) => p.number);
+    expect(numbers()).toEqual([1, 2, 3]);
+    s.capture.stopCamera("leave");
+    upload.open();
+    await turn();
+    expect(s.state().status.state).toBe("stored");
+    expect(numbers(), "NO_PARTIAL_REVIEW").toEqual([]);
+    drawing.open();
+    await turn();
+    expect(numbers(), "WAIT_FOR_PAGESHOW").toEqual([]);
+    s.capture.restorePreviews();
+    expect(numbers()).toEqual([1, 2, 3]);
+    expect(s.state().photos[1]?.thumb).toBe("data:thumb");
+    expect(s.state().camera).toBe("stopped");
+    expect(created).toHaveBeenCalledTimes(3);
+    leave();
+  });
+
   test.each(["discard", "dispose"])(
     "a %s while the page is away prevents restoration",
     async (end) => {

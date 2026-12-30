@@ -97,7 +97,7 @@ export interface PhotoCaptureState {
   bytes: number;
   status: PhotoSetStatus;
   failures: readonly PhotoFailure[];
-  /** Ascending. A photo that is still processed is not in it. */
+  /** Ascending, omitting photos still processing. Empty during a suspended review. */
   photos: readonly CapturedPhoto[];
   last?: { number: number; src?: string };
   full: boolean;
@@ -372,10 +372,11 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const status = statusOf(all);
     const { full, photos: roomFor } = room();
     const latest = all.at(-1);
-    // A reply can arrive between pagehide and pageshow. A local picture without
-    // its temporary URL must not turn into a request to the host in the meantime.
+    // Hide the whole review between pagehide and pageshow, even if a reply
+    // arrives. Hiding just a revoked photo looks like a deletion to the viewer,
+    // which would select its neighbour and download another photo beside it.
     const awaitingPreview = (p: Photo) =>
-      p.step === "processing" || (!previews && Boolean(p.blob || p.drawing));
+      p.step === "processing" || (!previews && (reviewing || Boolean(p.blob || p.drawing)));
     const src = (p: Photo) => p.url ?? photoUrl(setId!, p.number);
     const settled = status.state === "stored" && !moving && !photos.some((p) => p.deleted);
     const failed = status.state === "not-uploaded" || status.state === "not-stored";
