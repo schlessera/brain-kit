@@ -40,6 +40,7 @@ import type {
 import type { createNativeBrainManagerClient } from "../../packages/host-runtime/src/server/native-brain-manager-client.js";
 import { createFixtureWorktrees } from "./reference-worktree-allocation.js";
 import { settledWorktreeRelease } from "./reference-worktree-release.js";
+import { samplePool, type PoolPeak } from "./pool-sampling.js";
 import { poolIo, poolIoDelta, type PoolIo } from "./pool-io.js";
 
 const MIB = 1024 ** 2;
@@ -232,7 +233,7 @@ export async function runReferenceEfficiency(context: EfficiencyContext): Promis
     schema: 1,
     basis:
       "chargedBytes: pool accounting basis (btrfs-space-info-disk-used+simple-quota-owner); ownerBytes: simple-quota first-owner charge per root; census: btrfs filesystem du extent sharing; " +
-      "io: since the previous step, after sync: pool loop device block counters (/proc/diskstats) and this process with its reaped children (/proc/self/io); peak: pool status sampled every 50 ms",
+      "io: since the previous step, after sync: pool loop device block counters (/proc/diskstats) and this process with its reaped children (/proc/self/io); peak: pool status sampled 50 ms after each answer",
     workload: W,
     environment: {
       kernel: command(["uname", "-r"]).trim(),
@@ -301,29 +302,13 @@ export async function runReferenceEfficiency(context: EfficiencyContext): Promis
     const value = await work();
     return [value, Math.round(performance.now() - began)];
   };
-  /** Timed work with the pool's peak combined charge and reservations sampled every 50 ms while it runs. */
-  const sampled = async <T>(
-    work: () => Promise<T>,
-  ): Promise<[T, number, { chargedBytes: number; pendingBytes: number }]> => {
-    const peak = { chargedBytes: 0, pendingBytes: 0 };
-    let running = true;
-    const sampling = (async () => {
-      while (running) {
-        const value = (await client.poolStatus().catch(() => null))?.accounting;
-        if (value) {
-          peak.chargedBytes = Math.max(peak.chargedBytes, value.chargedBytes);
-          peak.pendingBytes = Math.max(peak.pendingBytes, value.pendingBytes);
-        }
-        await Bun.sleep(50);
-      }
-    })();
-    try {
-      const [value, ms] = await timed(work);
-      return [value, ms, peak];
-    } finally {
-      running = false;
-      await sampling;
-    }
+  /** Timed work with the pool's peak combined charge and reservations sampled while it runs. */
+  const sampled = async <T>(work: () => Promise<T>): Promise<[T, number, PoolPeak]> => {
+    const { value, peak } = await samplePool(
+      () => client.poolStatus(),
+      () => timed(work),
+    );
+    return [...value, peak];
   };
   const owner = (step: Step, id: string) =>
     step.roots.find((root) => root.id === id)?.ownerBytes ?? null;
@@ -907,21 +892,11 @@ export async function runReferenceEfficiency(context: EfficiencyContext): Promis
     push();
     advance();
     const before = await sourceRoots();
-    let peak = 0;
-    const sample = setInterval(() => {
-      client.poolStatus().then(
-        (value) => {
-          peak = Math.max(peak, value.accounting?.pendingBytes ?? 0);
-        },
-        () => {},
-      );
-    }, 50);
-    const [readers, concurrentMs] = await timed(() =>
+    const [readers, concurrentMs, concurrentPeak] = await sampled(() =>
       Promise.all(Array.from({ length: 4 }, () => request())),
     );
-    clearInterval(sample);
     const joined = await measure("concurrent-refresh", concurrentMs, [], {
-      peakPendingBytes: peak,
+      peakPendingBytes: concurrentPeak.pendingBytes,
     });
     const added = (await sourceRoots()).filter((id) => !before.includes(id));
     expect(

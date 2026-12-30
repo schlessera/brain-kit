@@ -55,7 +55,9 @@ try {
   if (sharedGit && !appOnly) {
     stage("git-consumer:start");
     const { captureSharedGitMaintenance } = await import("../shared-git-maintenance.native.js");
-    await captureSharedGitMaintenance(brain, profile === "strict" ? "strict" : warm ? "warm" : "fresh");
+    const gitPhase = profile === "strict" ? "strict" : warm ? "warm" : "fresh";
+    // "fresh" runs this only as the standalone composition's first phase.
+    await captureSharedGitMaintenance(brain, gitPhase, gitPhase === "fresh" ? "absent" : "prepared");
     stage("git-consumer:done");
   }
   if (profile === "governed" && !warm && !appOnly && defaultIdentityPhase(process.argv.slice(2)) !== "fresh") {

@@ -33,6 +33,7 @@ import {
   runMaintenanceWorker as realRunMaintenanceWorker,
   type MaintenanceResult,
 } from "../src/server/maintenance-worker";
+import { OUTER_SANDBOX } from "../../../tests/helpers/outer-sandbox.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const roots: string[] = [];
@@ -92,15 +93,7 @@ async function inWorker(
   // production launcher, independent of host /tmp, /var or home masks.
   const child = Bun.spawn(
     [
-      "bwrap",
-      "--unshare-net",
-      "--bind",
-      "/",
-      "/",
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
+      ...OUTER_SANDBOX,
       "--tmpfs",
       "/opt",
       "--bind",

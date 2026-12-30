@@ -1,12 +1,15 @@
 /** Runtime consumer proof for freshly created documented shared Git metadata. */
 import { expect } from "bun:test";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createNativeBrainManagerClient } from "../src/server/native-brain-manager-client.js";
 import { createHostBoundary } from "../../ui-server/src/brain/host-boundary.js";
+import { watchGitMaskTarget, type GitMaskTargetBefore } from "./helpers/git-mask-target.js";
 
 export async function captureSharedGitMaintenance(
   brain: string,
   phase: "fresh" | "warm" | "strict",
+  /** Whether an earlier phase already ran a maintenance operation on this brain. */
+  targetBefore: GitMaskTargetBefore,
 ) {
   const boundary = createHostBoundary({
     brainPath: brain,
@@ -27,32 +30,8 @@ export async function captureSharedGitMaintenance(
     });
   const ref = `refs/heads/odysseus-shared-${phase}`,
     content = `Odysseus shared Git ${phase}.\n`;
-  const moduleState = () => {
-    const path = `${brain}/.git/modules`,
-      info = lstatSync(path, { throwIfNoEntry: false });
-    if (!info) return { present: false as const };
-    expect(
-      info.isDirectory() && !info.isSymbolicLink(),
-      "GIT_MASK_ORIGINAL_INPUT_IS_DIRECTORY",
-    ).toBe(true);
-    const members = readdirSync(path).sort();
-    expect(members, "GIT_MASK_ORIGINAL_FIXTURE_INPUT_EMPTY").toEqual([]);
-    return {
-      present: true as const,
-      type: "directory",
-      dev: String(info.dev),
-      ino: String(info.ino),
-      uid: info.uid,
-      gid: info.gid,
-      mode: (info.mode & 0o7777).toString(8),
-      members,
-    };
-  };
-  const moduleBefore = moduleState();
-  // createApp's documented protection resolver creates missing directories;
-  // warm/strict may therefore begin with an original read-only input.
-  if (phase === "fresh")
-    expect(moduleBefore, "GIT_MASK_SCAFFOLD_ORIGINALLY_ABSENT").toEqual({ present: false });
+  // Boundary preparation above creates nothing; the first run below does.
+  const modules = watchGitMaskTarget(brain, targetBefore, { uid: 21001, gid: 21001, mode: "2755" });
   const result = await run(`
     const fs = require("node:fs"), root=process.env.BRAIN_ROOT;
     process.umask(0o002);
@@ -113,7 +92,7 @@ export async function captureSharedGitMaintenance(
     symlink: "EROFS",
   });
   expect(["EROFS", "EXDEV"]).toContain(actual.scaffoldDenials.hardlink);
-  expect(moduleState(), "GIT_MASK_SCAFFOLD_NOT_PUBLISHED").toEqual(moduleBefore);
+  modules.check("GIT_MASK_SCAFFOLD_NOT_PUBLISHED");
   const persisted = await run(`
     for(const args of [["cat-file","blob",${JSON.stringify(actual.blob)}],["show",":shared-git-proof.md"],["show",${JSON.stringify(ref + ":shared-git-proof.md")}]]) {
       const p=Bun.spawnSync(["git",...args],{stdout:"pipe",stderr:"pipe"});
@@ -126,7 +105,7 @@ export async function captureSharedGitMaintenance(
   expect(persisted.stdout, "SHARED_GIT_PUBLISHED_OBJECT_INDEX_REF_REOPENED").toBe(
     "SHARED_GIT_OBJECT_INDEX_REF_REOPENED\n",
   );
-  expect(moduleState(), "GIT_MASK_SCAFFOLD_ORIGIN_SURVIVES_REOPEN").toEqual(moduleBefore);
+  modules.check("GIT_MASK_SCAFFOLD_ORIGIN_SURVIVES_REOPEN");
   const version = await boundary.run({
     argv: [`${brain}/node_modules/.bin/brain`, "--version"],
     env: { PATH: "/usr/local/bin:/usr/bin:/bin" },
@@ -141,8 +120,7 @@ export async function captureSharedGitMaintenance(
   expect(version.stdout.trim().replace(/^v/, ""), "SHARED_GIT_ACTUAL_INSTALLED_CLI_VERSION").toBe(
     expected,
   );
-  const moduleAfter = moduleState();
-  expect(moduleAfter, "GIT_MASK_SCAFFOLD_ORIGIN_SURVIVES_CLI_VERSION").toEqual(moduleBefore);
+  const moduleAfter = modules.check("GIT_MASK_SCAFFOLD_ORIGIN_SURVIVES_CLI_VERSION");
   console.log(
     JSON.stringify({
       actualDocumentedSharedGitConsumer: {
@@ -150,7 +128,7 @@ export async function captureSharedGitMaintenance(
         ...actual,
         published: true,
         cliVersion: version.stdout.trim(),
-        moduleBefore,
+        moduleBefore: modules.initial,
         moduleAfter,
       },
     }),

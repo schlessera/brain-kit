@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
 
 const ROOT = join(import.meta.dir, "..");
 const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
@@ -28,15 +29,7 @@ async function runProbe(scenario: string): Promise<any> {
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...OUTER_SANDBOX,
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),
