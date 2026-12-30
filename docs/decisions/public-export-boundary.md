@@ -1,5 +1,8 @@
 # The public export boundary
 
+> **2026-12-30:** lint refuses private entries in extension source, except
+> `brain-common`'s exported ones ([the ruling](extension-import-gate.md)).
+
 > **2026-12-30:** the names one extension shares with a home package or the
 > host are public too ([the ruling](extension-public-imports.md)).
 

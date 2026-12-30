@@ -139,6 +139,7 @@ somebody already learn the hard way?*
 | [sdk-geo-aliases-removed.md](sdk-geo-aliases-removed.md) | Why the SDK server entry stopped repeating geo names, and which geo uses the SDK keeps. |
 | [bash-command-toolkit.md](bash-command-toolkit.md) | Why `bashCommand` joined the backend toolkit while the loaded-manifest reader stays private to the SDK. |
 | [extension-public-imports.md](extension-public-imports.md) | Which helpers a single extension borrowed are public on their owning package, which moved, and why the native startup input stays private. |
+| [extension-import-gate.md](extension-import-gate.md) | Why lint refuses another package's private entries in module and backend source, and why `brain-common` is the only exception. |
 | [confirm-patterns.md](confirm-patterns.md) | Why a nonempty confirmation-pattern list with no valid regex rejects backend initialization, while explicit empty lists and mixed valid/invalid lists retain their meaning. |
 | [runtime-budget-reminders.md](runtime-budget-reminders.md) | Why the host no longer hands the Claude runtime a USD budget, and why the runtime's token countdown is pinned off for every session created since #5696 while older sessions keep their system prompt. |
 | [hosted-runtime-surface.md](hosted-runtime-surface.md) | Why a new hosted Claude session leaves out six CLI built-ins and the runtime's bundled skills and workflows that no hosted surface uses, while an older session keeps what it was created with, and what a resumed session sees when the owner changes its guidance. |
