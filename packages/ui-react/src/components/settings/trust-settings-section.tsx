@@ -1103,7 +1103,7 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
           )}
         </div>
       )}
-      <AgentPolicyGroup active={active && read !== null} refreshKey={policyRefresh} />
+      <AgentPolicyGroup active={active && read !== null} refreshKey={policyRefresh} place="trust" />
     </section>
   );
 }

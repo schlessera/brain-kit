@@ -90,12 +90,12 @@ export function useHandoffBlockedReason(sessionId: string | null): string | unde
   const unavailable = useProviderStore((s) => s.unavailable);
   const pinnedId = useProviderStore((s) => s.pinnedId);
   const connected = useConnectionStore((s) => s.wsStatus === "connected");
-  const { status } = useWorkerHostStatus();
+  const { blocked } = useWorkerHostStatus();
   const blockedProfile =
     unavailable.find((profile) => profile.id === pinnedId && profile.backendId === backendId) ??
     unavailable.find((profile) => profile.backendId === backendId);
   const sourceAvailable = providers.some((profile) => profile.backendId === backendId);
-  return !connected || status?.ordinary?.available === false
+  return !connected || blocked
     ? "needs the host"
     : !sourceAvailable
       ? blockedProfile

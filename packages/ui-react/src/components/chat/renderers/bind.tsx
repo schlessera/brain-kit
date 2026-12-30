@@ -32,13 +32,13 @@ import { LEGACY_MCP_PREFIX } from "../../../lib/tool-names.js";
 import { cachedToolPayload } from "./payload-cache.js";
 
 /** The canonical name, and each spelling a transcript carries that says by itself which tool it is. */
-export function boundToolNames(contract: ToolComponentContract): string[] {
-  return [
-    contract.name,
-    visibleToolName(contract.name, BRIDGE_MCP_PREFIX),
-    visibleToolName(contract.name, LEGACY_MCP_PREFIX),
-  ];
-}
+export const spelledToolNames = (name: string): string[] => [
+  name,
+  visibleToolName(name, BRIDGE_MCP_PREFIX),
+  visibleToolName(name, LEGACY_MCP_PREFIX),
+];
+export const boundToolNames = (contract: ToolComponentContract): string[] =>
+  spelledToolNames(contract.name);
 
 interface BindOptions<Contract extends ToolComponentContract> {
   icon?: ToolRenderer["icon"];

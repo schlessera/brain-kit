@@ -60,6 +60,7 @@ export const TARGET_NAMES = Object.keys(TARGET_PALETTE_LABELS) as TargetName[];
 export const PALETTE_ROWS = [
   ...Object.values(TARGET_PALETTE_LABELS).flatMap((label) => (label ? [label] : [])),
   "Storage",
+  "System",
   "Start hygiene review",
 ];
 

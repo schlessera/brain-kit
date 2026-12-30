@@ -107,6 +107,12 @@ export function DesktopPaletteBody({
       tone: "neutral",
       action: () => root.stores.ui.getState().openSettings("storage"),
     },
+    {
+      icon: "health",
+      label: "System",
+      tone: "neutral",
+      action: () => root.stores.ui.getState().openSettings("system"),
+    },
     { icon: "graph", label: "Graph", tone: "purple", action: routes.graph },
     {
       icon: "compose",

@@ -713,11 +713,17 @@ test("read-only settings use the admission cache's last valid/default facts and 
   await expect.poll(() => host.textContent).toContain("Enforcing the last valid version");
   expect(host.textContent).toContain(hash);
   expect(host.querySelectorAll("textarea,input,select")).toHaveLength(0);
-  await page
-    .getByRole("button", { name: "Enforcing limits and protected paths", exact: true })
-    .click();
-  expect(host.textContent).toContain("Only reported enforcing limits are shown");
+  await page.getByRole("button", { name: "Protected paths", exact: true }).click();
+  expect(host.querySelector('[aria-label="Protected paths"]')).not.toBeNull();
+  // System is the one place that lists resource limits (#3139).
+  expect(
+    host.querySelector('[aria-label="Enforcing worker limits"]'),
+    "LIMITS_ONE_OWNER",
+  ).toBeNull();
   expect(host.textContent).not.toContain("512000000");
+  await expect
+    .element(page.getByRole("button", { name: "Resource limits are in System", exact: true }))
+    .toBeVisible();
   await page.getByRole("button", { name: "Open governance policy", exact: true }).click();
   await expect
     .poll(() => ui!.stores.file.getState().currentPath)

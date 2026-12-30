@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type {
   CapabilityEntry,
   CapabilityId,
+  CapabilityReport,
   SystemStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -20,6 +21,7 @@ import {
   type CapabilityProbe,
   type CapabilityResolver,
 } from "../src/capabilities/resolver";
+import { CAPTURED } from "../../ui-react/tests/fixtures/capability-reports";
 import { createTestApp } from "./helpers/test-app";
 
 const IDS = Object.keys(CAPABILITIES) as CapabilityId[];
@@ -311,6 +313,10 @@ describe("the protected status", () => {
         status.runtime!.workerHost!.ordinary!.available ? "available" : "unavailable",
       );
       expect(report.limited.capabilityIds).toContain("network_control");
+      // The interface's captured report still lists what this server lists (#3139).
+      const rows = (from: CapabilityReport) =>
+        from.capabilities.map(({ id, label, group }) => ({ id, label, group }));
+      expect(rows(CAPTURED.hosted), "CAPTURED_REPORT_IS_CURRENT").toEqual(rows(report));
       const text = JSON.stringify(report);
       expect(text).not.toContain(t.brainPath);
       expect(text).not.toContain(".sock");

@@ -11,6 +11,7 @@ import {
   type LivePersonaSummary,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
+import { CapabilityNotice } from "../capability/capability-notice.js";
 import { ApiRequestError } from "../../lib/api-client.js";
 import { conversationService } from "../../voice/conversation-client.js";
 import { liveServiceView } from "../../voice/live-service.js";
@@ -350,6 +351,7 @@ export function ConversationStartCard({
       <div className="sr-only" aria-live="polite" aria-atomic="true" data-start-announcement="">
         {notice?.text}
       </div>
+      <CapabilityNotice id="voice_tasks" text="Voice can't start tasks here." className="mb-2" />
       <StartCard
         startRef={start}
         service={service}

@@ -6,7 +6,12 @@ import { afterEach, expect, inject, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import "../../src/styles.css";
 import { scrollForReach } from "../../../ui-react/tests/browser/hit-reach.js";
-import { SideRail, type RailAct, type RailItem } from "../../src/desktop/SideRail.js";
+import {
+  SideRail,
+  type RailAct,
+  type RailItem,
+  type RailNotice,
+} from "../../src/desktop/SideRail.js";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -43,6 +48,7 @@ function pointerScene() {
 interface Extras {
   acts: RailAct[];
   onOpenPalette: () => void;
+  notice?: RailNotice;
 }
 async function mount(
   width: number,
@@ -596,3 +602,38 @@ for (const theme of ["dark", "light"])
         ).toBeLessThanOrEqual(innerWidth);
       });
   }
+
+for (const theme of ["dark", "light"])
+  for (const expanded of [false, true])
+    if (railTheme(expanded) === theme)
+      test(`rail notice: ${theme}, ${expanded ? "expanded" : "collapsed"}`, async () => {
+        const mode = pointerScene();
+        const pressed = vi.fn(),
+          palette = vi.fn();
+        // Short enough that the middle scrolls: the notice stays pinned and whole.
+        const { tabs, callbacks } = await mount(900, 280, expanded, theme, false, {
+          acts: [],
+          onOpenPalette: palette,
+          notice: {
+            label: "Limited",
+            name: "Limited: 3 features or protections reduced. Opens System.",
+            onClick: pressed,
+          },
+        });
+        const notice = host!.querySelector<HTMLElement>("[data-rail-notice]")!;
+        const all = host!.querySelector<HTMLElement>('button[aria-keyshortcuts="Meta+K"]')!;
+        const r = notice.getBoundingClientRect(),
+          below = all.getBoundingClientRect();
+        const floor = mode === "fine" ? 36 : 44;
+        expect(r.height, "RAIL_NOTICE_HEIGHT").toBeGreaterThanOrEqual(floor);
+        if (mode !== "fine") expect(r.width, "RAIL_NOTICE_WIDTH").toBeGreaterThanOrEqual(44);
+        expect(below.top - r.bottom, "RAIL_NOTICE_GAP").toBeGreaterThanOrEqual(3);
+        expect(r.bottom, "RAIL_NOTICE_PINNED").toBeLessThanOrEqual(280);
+        expect(notice.scrollWidth, "RAIL_NOTICE_FITS").toBeLessThanOrEqual(notice.clientWidth);
+        expect(notice.closest(".bk-side-rail-middle"), "RAIL_NOTICE_OUTSIDE_SCROLLER").toBeNull();
+        await press(notice, mode);
+        await expect.poll(() => pressed.mock.calls.length).toBe(1);
+        expect(palette).not.toHaveBeenCalled();
+        for (const callback of callbacks) expect(callback).not.toHaveBeenCalled();
+        expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+      });

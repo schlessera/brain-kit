@@ -48,6 +48,7 @@ import { useMaskStore, type MaskRequest } from "../../stores/mask-store.js";
 import { useMarkupStore, type MarkupRequest } from "../../stores/markup-store.js";
 import { useSecretRequestStore, type SecretRequest } from "../../stores/secret-request-store.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LimitedChip } from "../capability/limited-chip.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { UnconfirmedSends } from "./unconfirmed-sends.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
@@ -64,6 +65,15 @@ import {
 import { NetworkGrantsBar } from "./network-grants-bar.js";
 const POLICY_DISC_STYLE = { position: "absolute", left: 16, top: 10, zIndex: 10 } as const;
 const DISC_ROW_STYLE = { position: "absolute", right: 16, top: 10, zIndex: 10 } as const;
+// In the discs' band, centred between them and under both, so a pill that
+// opens draws over it rather than under it.
+const LIMITED_STYLE = {
+  position: "absolute",
+  left: "50%",
+  top: 10,
+  transform: "translateX(-50%)",
+  zIndex: 9,
+} as const;
 const SCROLL_BTN_STYLE = {
   position: "absolute",
   bottom: 10,
@@ -1946,6 +1956,7 @@ export function ChatPage() {
                     onShow={revealInput}
                     style={POLICY_DISC_STYLE}
                   />
+                  <LimitedChip style={LIMITED_STYLE} />
                   {!hasMessages && !hasVoicePermission && restoring ? (
                     <div className="h-full overflow-y-auto pt-14">
                       <div className="px-4 md:px-6">

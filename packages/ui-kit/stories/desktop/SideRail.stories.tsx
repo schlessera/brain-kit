@@ -341,6 +341,43 @@ export const ThreeTabStops = WithActs.extend({
   },
 });
 
+const NOTICE_NAME = "Limited: 3 features or protections reduced. Opens System.";
+
+/**
+ * A standing fact about the server (#3139), pinned above All commands so it
+ * shows on every destination. It is not a destination or an act: it takes its
+ * own tab stop before All commands, claims no selection and never moves.
+ */
+export const WithNotice = WithActs.extend({
+  args: { notice: { label: "Limited", name: NOTICE_NAME, onClick: fn() } },
+  play: async ({ canvas, args, userEvent }) => {
+    const notice = await canvas.findByRole("button", { name: NOTICE_NAME });
+    await expect(notice).toHaveTextContent("Limited");
+    await expect(notice.closest('[role="tablist"], [role="toolbar"]')).toBeNull();
+    await expect(notice).not.toHaveAttribute("aria-selected");
+    await expect(notice.getAnimations({ subtree: true })).toEqual([]);
+
+    notice.focus();
+    await userEvent.tab();
+    await expect(document.activeElement).toBe(
+      await canvas.findByRole("button", { name: "All commands" }),
+    );
+    await userEvent.click(notice);
+    await expect(args.notice?.onClick).toHaveBeenCalledTimes(1);
+    for (const item of args.items ?? []) await expect(item.onClick).not.toHaveBeenCalled();
+  },
+});
+
+/** 60px. The word stays, under its glyph, because a glyph alone says nothing. */
+export const CollapsedWithNotice = WithNotice.extend({
+  args: { expanded: false },
+  play: async ({ canvas }) => {
+    const notice = await canvas.findByRole("button", { name: NOTICE_NAME });
+    await expect(notice).toHaveTextContent("Limited");
+    await expect(notice.scrollWidth).toBeLessThanOrEqual(notice.clientWidth);
+  },
+});
+
 /**
  * ↑↓ / Home / End walk the acts and wrap inside the toolbar; they never cross
  * the divider into the destinations. Arrows move and do not invoke; ⏎ and

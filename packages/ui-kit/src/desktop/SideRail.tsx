@@ -63,7 +63,8 @@ import { accent, color, font, token } from "../var-tokens.js";
  * `Acts` with its own roving stop. ↑↓ / Home / End stay inside it and never
  * cross the divider into the tablist. All commands is the third stop. A rail
  * given neither acts nor the callback is the one stop it always was; the
- * wordmark and the spend meter are not controls and are never stops.
+ * wordmark and the spend meter are not controls and are never stops. A
+ * `notice` is one more plain button, before All commands.
  */
 export interface RailItem {
   icon: IconName;
@@ -101,8 +102,24 @@ export interface RailAct {
   onClick?: () => void;
 }
 
+/**
+ * A standing fact about the server, such as `Limited` (#3139). It is neither
+ * a destination nor an act: never amber-active, outside both roving groups,
+ * and pinned at the bottom of the rail so it shows on every destination. It
+ * is static at rest and in every state; nothing about it moves.
+ */
+export interface RailNotice {
+  /** The visible word, drawn in capitals. Short enough for the 44px column. */
+  label: string;
+  /** The accessible name: the whole fact and where the press leads. */
+  name: string;
+  onClick: () => void;
+}
+
 export interface SideRailProps {
   items?: RailItem[];
+  /** One standing notice, pinned above All commands at both widths. */
+  notice?: RailNotice;
   /**
    * The acts under the destinations (D52 §1): at most four. Collapsed, only
    * the acts with no effect, cost or reason are drawn.
@@ -406,6 +423,42 @@ export function SideRail(p: SideRailProps) {
           borderTop: `1px solid ${color.line}`,
         }}
       >
+        {p.notice ? (
+          <button
+            type="button"
+            className="bk-row bk-side-rail-notice"
+            data-rail-notice=""
+            aria-label={p.notice.name}
+            onClick={p.notice.onClick}
+            style={{
+              ...BUTTON_RESET,
+              display: "flex",
+              flexDirection: expanded ? "row" : "column",
+              alignItems: "center",
+              justifyContent: expanded ? "flex-start" : "center",
+              gap: expanded ? 11 : 3,
+              padding: expanded ? "8px 11px" : "6px 0",
+              borderRadius: 10,
+              border: `1px solid ${token("chip-border-amber")}`,
+              cursor: "pointer",
+              color: accent.amber.ink,
+              ...({ "--hv-bg": token("chip-tint-amber") } as CSSProperties),
+            }}
+          >
+            <Icon icon="attention" size={expanded ? 15 : 14} />
+            <span
+              style={{
+                minWidth: 0,
+                overflowWrap: "anywhere",
+                textTransform: "uppercase",
+                letterSpacing: expanded ? ".07em" : 0,
+                font: `600 ${expanded ? 10 : 8.5}px/1.2 ${font.mono}`,
+              }}
+            >
+              {p.notice.label}
+            </span>
+          </button>
+        ) : null}
         {expanded && showSpend ? (
           <Meter
             variant="row"

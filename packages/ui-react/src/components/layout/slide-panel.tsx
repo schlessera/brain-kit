@@ -18,6 +18,7 @@ export function SlidePanel({
   destination = false,
   panelRef,
   returnFocus,
+  headerExtra,
   children,
 }: {
   open: boolean;
@@ -39,6 +40,8 @@ export function SlidePanel({
    */
   panelRef?: Ref<HTMLElement>;
   returnFocus?: boolean;
+  /** One control in a drawer's header, before Close. */
+  headerExtra?: ReactNode;
   children: ReactNode;
 }) {
   // A pane is no dialog, so Escape and Android back reach it through the
@@ -76,6 +79,7 @@ export function SlidePanel({
       onClose={onClose}
       surfaceRef={panelRef}
       returnFocus={returnFocus}
+      headerExtra={headerExtra}
     >
       <div className="flex-1 overflow-y-auto">{children}</div>
     </Overlay>

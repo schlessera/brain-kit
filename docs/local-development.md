@@ -12,10 +12,10 @@ brain-kit, and a local run is not evidence that hosted containment works.
 
 ## Settings
 
-| Variable | Values | Meaning |
-| --- | --- | --- |
-| `BRAIN_UI_MODE` | `hosted` (default), `local` | Which guarantees the host must provide. Any other value refuses to boot. |
-| `BRAIN_UI_LOCAL_TRUST` | absolute path of the brain | Allows that repository's code to run, for this server process. Local mode only; must be the configured brain. |
+| Variable               | Values                      | Meaning                                                                                                       |
+| ---------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `BRAIN_UI_MODE`        | `hosted` (default), `local` | Which guarantees the host must provide. Any other value refuses to boot.                                      |
+| `BRAIN_UI_LOCAL_TRUST` | absolute path of the brain  | Allows that repository's code to run, for this server process. Local mode only; must be the configured brain. |
 
 Local mode refuses to boot with an unset or non-loopback `HOST`, `TRUST_PROXY`, a
 non-loopback allowed or public origin, a native manager socket, or no `DB_PATH`
@@ -28,52 +28,52 @@ to its path: replace it and the server stops running its code until a restart.
 
 ## Modes
 
-| | Hosted | Local, before trust | Local, trusted |
-| --- | --- | --- | --- |
-| Native manager | Required | Not used | Not used |
-| Repository code | Runs in isolated workers | Never runs | May run with the developer's access |
-| Agent turns | Yes | No | Interactive and voice host tasks |
-| Unattended work | By policy | No | No |
+|                 | Hosted                   | Local, before trust | Local, trusted                      |
+| --------------- | ------------------------ | ------------------- | ----------------------------------- |
+| Native manager  | Required                 | Not used            | Not used                            |
+| Repository code | Runs in isolated workers | Never runs          | May run with the developer's access |
+| Agent turns     | Yes                      | No                  | Interactive and voice host tasks    |
+| Unattended work | By policy                | No                  | No                                  |
 
 ## What works on each platform
 
 "Live" means the server decides by checking the machine, not by its name. An
 entry is evidence only where [Observed platforms](#observed-platforms) says so.
 
-| Capability | Linux, ext4 | Linux without namespaces | WSL2, Linux filesystem | WSL2, Windows-mounted | Hosted, native |
-| --- | --- | --- | --- | --- | --- |
-| Sign-in, Settings, status | Yes | Yes | Yes | Yes | Yes |
-| Browse files as data | Yes | Yes | Yes | Yes, unproven | Yes |
-| Recorded sessions | Yes | Yes | Yes | Yes, unproven | Yes |
-| Search, graph, modules, briefing | Trusted | Trusted | Trusted | Trusted, unproven | Yes |
-| Chat turns | Trusted | Trusted, no isolation | Trusted, live | Trusted, unproven | Yes |
-| Voice host tasks | Trusted | Trusted, no isolation | Trusted, live | Trusted, unproven | Yes |
-| Turn journal and Undo | No | No | No | No | Yes |
-| Managed sources, worktrees | No | No | No | No | Yes |
-| Schedules, queue, cron | No | No | No | No | By policy |
-| Worker isolation | Live | None | Live | Live | Kernel |
-| Network control | Live, with isolation | None | Live | Live | Application proxy in a kernel boundary |
-| Memory, CPU and process limits | Live | Live | Live | Live | Kernel |
-| Storage limits | None | None | None | None | Kernel, by quota |
+| Capability                       | Linux, ext4          | Linux without namespaces | WSL2, Linux filesystem | WSL2, Windows-mounted | Hosted, native                         |
+| -------------------------------- | -------------------- | ------------------------ | ---------------------- | --------------------- | -------------------------------------- |
+| Sign-in, Settings, status        | Yes                  | Yes                      | Yes                    | Yes                   | Yes                                    |
+| Browse files as data             | Yes                  | Yes                      | Yes                    | Yes, unproven         | Yes                                    |
+| Recorded sessions                | Yes                  | Yes                      | Yes                    | Yes, unproven         | Yes                                    |
+| Search, graph, modules, briefing | Trusted              | Trusted                  | Trusted                | Trusted, unproven     | Yes                                    |
+| Chat turns                       | Trusted              | Trusted, no isolation    | Trusted, live          | Trusted, unproven     | Yes                                    |
+| Voice host tasks                 | Trusted              | Trusted, no isolation    | Trusted, live          | Trusted, unproven     | Yes                                    |
+| Turn journal and Undo            | No                   | No                       | No                     | No                    | Yes                                    |
+| Managed sources, worktrees       | No                   | No                       | No                     | No                    | Yes                                    |
+| Schedules, queue, cron           | No                   | No                       | No                     | No                    | By policy                              |
+| Worker isolation                 | Live                 | None                     | Live                   | Live                  | Kernel                                 |
+| Network control                  | Live, with isolation | None                     | Live                   | Live                  | Application proxy in a kernel boundary |
+| Memory, CPU and process limits   | Live                 | Live                     | Live                   | Live                  | Kernel                                 |
+| Storage limits                   | None                 | None                     | None                   | None                  | Kernel, by quota                       |
 
 ## Operations and what each requires
 
 An operation checks its own row before any effect. Symbols name the current
 owner of the native or worker requirement in hosted mode.
 
-| Operation | Requires | Before trust | Trusted | Hosted owner |
-| --- | --- | --- | --- | --- |
-| Boot | Explicit mode, loopback, state outside the brain | Yes | Yes | `createApp`, `packages/ui-server/src/app.ts` |
-| Sign in, status, recheck | Nothing further | Yes | Yes | `createStatusRoutes`, `packages/ui-server/src/routes/health.ts` |
-| Browse and read files | Safe path inside the brain | Yes | Yes | `createFilesRoutes`, `packages/ui-server/src/routes/files.ts` |
-| Read recorded sessions | Operational state | Yes | Yes | `createSessionRoutes`, `packages/ui-server/src/routes/sessions.ts` |
-| Evaluate configuration or run the CLI | Trust | No | Yes | `createHostBoundary`, `packages/ui-server/src/brain/host-boundary.ts` |
-| Start a turn | Trust, policy that allows it, credentials | No | Yes | `createGovernedTurns`, `packages/ui-server/src/brain/governed-turn.ts` |
-| Launch a worker | Live worker host, or trusted reduced isolation | No | Yes | `launchAgentWorkerAsync`, `packages/host-runtime/src/server/worker-launcher.ts` |
-| Record and undo a turn | Native checkpoint | No | No | `createTurnJournal`, `packages/ui-server/src/brain/turn-journal.ts` |
-| Edit the governance policy in Settings | Native journal | No | No | `createTrustSettings`, `packages/ui-server/src/brain/trust-settings.ts` |
-| Acquire a managed source or worktree | Native reference pool | No | No | `createReferenceSources`, `packages/ui-server/src/brain/reference-source.ts` |
-| Run unattended work | Hosted mode | No | No | `runAutonomousTurn`, `packages/ui-server/src/inbox/autonomous-turn.ts` |
+| Operation                              | Requires                                         | Before trust | Trusted | Hosted owner                                                                    |
+| -------------------------------------- | ------------------------------------------------ | ------------ | ------- | ------------------------------------------------------------------------------- |
+| Boot                                   | Explicit mode, loopback, state outside the brain | Yes          | Yes     | `createApp`, `packages/ui-server/src/app.ts`                                    |
+| Sign in, status, recheck               | Nothing further                                  | Yes          | Yes     | `createStatusRoutes`, `packages/ui-server/src/routes/health.ts`                 |
+| Browse and read files                  | Safe path inside the brain                       | Yes          | Yes     | `createFilesRoutes`, `packages/ui-server/src/routes/files.ts`                   |
+| Read recorded sessions                 | Operational state                                | Yes          | Yes     | `createSessionRoutes`, `packages/ui-server/src/routes/sessions.ts`              |
+| Evaluate configuration or run the CLI  | Trust                                            | No           | Yes     | `createHostBoundary`, `packages/ui-server/src/brain/host-boundary.ts`           |
+| Start a turn                           | Trust, policy that allows it, credentials        | No           | Yes     | `createGovernedTurns`, `packages/ui-server/src/brain/governed-turn.ts`          |
+| Launch a worker                        | Live worker host, or trusted reduced isolation   | No           | Yes     | `launchAgentWorkerAsync`, `packages/host-runtime/src/server/worker-launcher.ts` |
+| Record and undo a turn                 | Native checkpoint                                | No           | No      | `createTurnJournal`, `packages/ui-server/src/brain/turn-journal.ts`             |
+| Edit the governance policy in Settings | Native journal                                   | No           | No      | `createTrustSettings`, `packages/ui-server/src/brain/trust-settings.ts`         |
+| Acquire a managed source or worktree   | Native reference pool                            | No           | No      | `createReferenceSources`, `packages/ui-server/src/brain/reference-source.ts`    |
+| Run unattended work                    | Hosted mode                                      | No           | No      | `runAutonomousTurn`, `packages/ui-server/src/inbox/autonomous-turn.ts`          |
 
 ## Turns in a trusted repository
 
@@ -120,24 +120,24 @@ semicolons. A login that runs a command to get its key is refused.
 evidence. "Baseline" is the guarantee the mode is measured against when the
 server decides whether to show LIMITED.
 
-| Id | Group | Label | Baseline | Fresh for |
-| --- | --- | --- | --- | --- |
-| `browse` | can do | Browse files and past sessions | — | 5 minutes |
-| `repository_code` | can do | Use search, modules and the brain's configuration | — | 1 minute |
-| `agent_turns` | can do | Chat with an agent | — | 1 minute |
-| `voice_tasks` | can do | Ask for work in a live conversation | — | 1 minute |
-| `undo` | can do | Undo agent changes | — | 5 minutes |
-| `managed_sources` | can do | Use managed sources | — | 5 minutes |
-| `managed_worktrees` | can do | Use managed worktrees | — | 5 minutes |
-| `unattended` | can do | Run scheduled and queued work | — | 5 minutes |
-| `worker_isolation` | protection | Agent isolation | kernel | 1 minute |
-| `network_control` | protection | Network control | application | 1 minute |
-| `credential_separation` | protection | Credential separation | application | 1 minute |
-| `resource_limits` | limit | Memory, CPU and process limits for a task | — | 1 minute |
-| `process_limits` | limit | Limits on each process | — | 1 minute |
-| `temporary_storage` | limit | Temporary storage limit | — | 1 minute |
-| `storage_limits` | limit | Disk limits | — | 5 minutes |
-| `spending_limits` | limit | Spending limits | — | 5 minutes |
+| Id                      | Group      | Label                                             | Baseline    | Fresh for |
+| ----------------------- | ---------- | ------------------------------------------------- | ----------- | --------- |
+| `browse`                | can do     | Browse files and past sessions                    | —           | 5 minutes |
+| `repository_code`       | can do     | Use search, modules and the brain's configuration | —           | 1 minute  |
+| `agent_turns`           | can do     | Chat with an agent                                | —           | 1 minute  |
+| `voice_tasks`           | can do     | Ask for work in a live conversation               | —           | 1 minute  |
+| `undo`                  | can do     | Undo agent changes                                | —           | 5 minutes |
+| `managed_sources`       | can do     | Use managed sources                               | —           | 5 minutes |
+| `managed_worktrees`     | can do     | Use managed worktrees                             | —           | 5 minutes |
+| `unattended`            | can do     | Run scheduled and queued work                     | —           | 5 minutes |
+| `worker_isolation`      | protection | Agent isolation                                   | kernel      | 1 minute  |
+| `network_control`       | protection | Network control                                   | application | 1 minute  |
+| `credential_separation` | protection | Credential separation                             | application | 1 minute  |
+| `resource_limits`       | limit      | Memory, CPU and process limits for a task         | —           | 1 minute  |
+| `process_limits`        | limit      | Limits on each process                            | —           | 1 minute  |
+| `temporary_storage`     | limit      | Temporary storage limit                           | —           | 1 minute  |
+| `storage_limits`        | limit      | Disk limits                                       | —           | 5 minutes |
+| `spending_limits`       | limit      | Spending limits                                   | —           | 5 minutes |
 
 A probe has two seconds. One that takes longer is `unknown` with the reason
 `probe_timeout`; it is not retried until the next read after its window or a
@@ -147,30 +147,43 @@ and brain identity have no window: each operation reads them.
 Unattended work is `disabled` in local mode, so it does not show LIMITED. A
 limit is listed with its strength but never shows LIMITED by itself.
 
+### Where the interface shows it
+
+**Settings > System** lists every row above with its availability, protection
+and evidence, the reason, and one remedy. It is also where resource limits are
+listed. **LIMITED** appears in the phone header, or near the bottom of the
+desktop rail, while the server's `limited` summary is active; it opens System.
+A chat, a voice conversation, Undo and a refused source or worktree each say
+in one sentence what is missing, with **Details** leading to its row.
+
+Nothing in the interface turns a protection on or off. **Check again** repeats
+the server's checks; it does not trust a repository or change the mode
+([decision](decisions/system-capabilities-page.md)).
+
 ### Reasons and remedies
 
-| Reason | What it means | Remedy |
-| --- | --- | --- |
-| `snapshot_unavailable` | This filesystem cannot take the checkpoints that Undo needs. | `use_git_history`: Use the repository's own Git history. |
-| `reference_pool_unavailable` | Managed sources need native storage. | `use_selected_repository`: Work in the repository you opened. |
-| `worktree_allocation_unavailable` | Managed worktrees need native storage. | `use_selected_repository` |
-| `namespaces_unavailable` | This machine does not let the server isolate an agent. | `see_isolation_guide`: Read how to enable it. |
-| `cgroups_unavailable` | The server cannot set memory, CPU and process limits for a whole task. | `see_isolation_guide` |
-| `rlimits_partial` | Some limits on each process do not apply. | `see_isolation_guide` |
-| `temporary_storage_unlimited` | Nothing limits how much temporary space a turn can use. | `watch_disk_space` |
-| `quota_unavailable` | Nothing limits how much disk a turn can use. | `watch_disk_space`: Keep enough free space. |
-| `egress_control_unavailable` | Agents can reach any address without being recorded. | `see_isolation_guide` |
-| `stronger_policy` | This repository's policy asks for a protection this machine does not have. | `use_hosted`: Run this repository on a hosted server. |
-| `pre_trust` | The server was not told to trust this repository, so its code does not run. | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`. |
-| `identity_changed` | The brain directory was replaced after the server started. | `restart_with_trust` |
-| `credentials_not_configured` | No agent account is set up. | `configure_profile`: Set up an account in Settings. |
-| `native_credentials` | An agent can read its account's credentials. | `see_isolation_guide` |
-| `disabled_in_local_mode` | Local mode does not run work without you. | — |
-| `turned_off` | Turned off in the server's settings. | — |
-| `estimated` | Spending is estimated from reported usage, so a limit can be passed. | — |
-| `mode_unsupported` | This action is not available in local mode. | — |
-| `probe_timeout` | The check did not finish in time. | `check_again`: Check again. |
-| `probe_failed` | The check could not be completed. | `check_again` |
+| Reason                            | What it means                                                               | Remedy                                                        |
+| --------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `snapshot_unavailable`            | This filesystem cannot take the checkpoints that Undo needs.                | `use_git_history`: Use the repository's own Git history.      |
+| `reference_pool_unavailable`      | Managed sources need native storage.                                        | `use_selected_repository`: Work in the repository you opened. |
+| `worktree_allocation_unavailable` | Managed worktrees need native storage.                                      | `use_selected_repository`                                     |
+| `namespaces_unavailable`          | This machine does not let the server isolate an agent.                      | `see_isolation_guide`: Read how to enable it.                 |
+| `cgroups_unavailable`             | The server cannot set memory, CPU and process limits for a whole task.      | `see_isolation_guide`                                         |
+| `rlimits_partial`                 | Some limits on each process do not apply.                                   | `see_isolation_guide`                                         |
+| `temporary_storage_unlimited`     | Nothing limits how much temporary space a turn can use.                     | `watch_disk_space`                                            |
+| `quota_unavailable`               | Nothing limits how much disk a turn can use.                                | `watch_disk_space`: Keep enough free space.                   |
+| `egress_control_unavailable`      | Agents can reach any address without being recorded.                        | `see_isolation_guide`                                         |
+| `stronger_policy`                 | This repository's policy asks for a protection this machine does not have.  | `use_hosted`: Run this repository on a hosted server.         |
+| `pre_trust`                       | The server was not told to trust this repository, so its code does not run. | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`.    |
+| `identity_changed`                | The brain directory was replaced after the server started.                  | `restart_with_trust`                                          |
+| `credentials_not_configured`      | No agent account is set up.                                                 | `configure_profile`: Set up an account in Settings.           |
+| `native_credentials`              | An agent can read its account's credentials.                                | `see_isolation_guide`                                         |
+| `disabled_in_local_mode`          | Local mode does not run work without you.                                   | —                                                             |
+| `turned_off`                      | Turned off in the server's settings.                                        | —                                                             |
+| `estimated`                       | Spending is estimated from reported usage, so a limit can be passed.        | —                                                             |
+| `mode_unsupported`                | This action is not available in local mode.                                 | —                                                             |
+| `probe_timeout`                   | The check did not finish in time.                                           | `check_again`: Check again.                                   |
+| `probe_failed`                    | The check could not be completed.                                           | `check_again`                                                 |
 
 A refused HTTP operation answers `503` with `error: "capability_unavailable"`,
 `capabilityId`, `reason`, `message` and, when there is one, `remedy`. Nothing has
@@ -182,8 +195,8 @@ whose code is `CAPABILITY_UNAVAILABLE`.
 Only a dated observation is evidence. Everything else above is the intended
 behaviour, still to be proven on that platform.
 
-| Date | System | Brain filesystem | Namespaces | Resource limits | What was observed |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1 | ext4 | User and process namespaces work unprivileged | cgroup v2 with cpu, memory and pids controllers | Host features only |
+| Date       | System                                            | Brain filesystem | Namespaces                                    | Resource limits                                 | What was observed  |
+| ---------- | ------------------------------------------------- | ---------------- | --------------------------------------------- | ----------------------------------------------- | ------------------ |
+| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1 | ext4             | User and process namespaces work unprivileged | cgroup v2 with cpu, memory and pids controllers | Host features only |
 
 WSL2, on either filesystem, has not been observed.

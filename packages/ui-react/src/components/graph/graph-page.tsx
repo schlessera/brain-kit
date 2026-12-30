@@ -11,6 +11,7 @@ import {
 } from "../../stores/graph-store.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
+import { LimitedChip } from "../capability/limited-chip.js";
 import { LazyFilePanel, LazySettingsPanel } from "../layout/lazy-panels.js";
 import { GraphCanvas } from "./graph-canvas-lazy.js";
 import { GraphControls, LAPTOP_QUERY, WIDE_QUERY } from "./graph-controls.js";
@@ -81,8 +82,9 @@ export function GraphPage() {
 
       {/* Below laptop: the mode tabs in the header */}
       {!laptop && (
-        <header className="flex items-center gap-2 border-b border-border px-3 py-2 md:px-4">
+        <header className="flex items-center gap-2 border-b border-border px-3 py-2 flex-wrap md:flex-nowrap md:px-4">
           <h1 className="hidden font-display text-base text-foreground md:block">Graph</h1>
+          <LimitedChip />
           <nav
             aria-label="Graph modes"
             className="flex flex-1 justify-center gap-1 md:justify-start md:pl-4"

@@ -37,6 +37,7 @@ import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart, openModal } from "../../lib/destination-start.js";
 import { STALE_AFTER_DAYS, ageInDays, formatAge } from "./staleness.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LimitedChip } from "../capability/limited-chip.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { forgetFileEntry, hasFileEntry, takeFileEntryTarget } from "../../lib/file-entry-focus.js";
@@ -196,6 +197,7 @@ export function FilePanel({ open, onClose }: { open: boolean; onClose: () => voi
       size="lg"
       title="Files"
       data-panel="Files"
+      headerExtra={<LimitedChip />}
       onClose={dismiss}
       surfaceRef={panelRef}
       returnFocus={hasFileEntry(root) ? returnTarget : undefined}

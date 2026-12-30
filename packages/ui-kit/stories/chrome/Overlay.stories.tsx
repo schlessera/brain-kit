@@ -16,6 +16,7 @@ type TitleOverlayProps = Pick<
   | "placement"
   | "role"
   | "closedBy"
+  | "headerExtra"
 >;
 function Scene(p: TitleOverlayProps) {
   const [open, setOpen] = useState(p.open);
@@ -71,6 +72,22 @@ export const DialogTop = meta.story({
 });
 export const Fullscreen = meta.story({ args: { ...defaults, variant: "fullscreen" } });
 export const Panel = meta.story({ args: { ...defaults, variant: "panel" } });
+/** One control beside the title, before Close in reading and tab order. */
+export const PanelHeaderExtra = meta.story({
+  args: {
+    ...defaults,
+    variant: "panel",
+    headerExtra: <Button label="Tides" size="sm" block={false} onClick={fn()} />,
+  },
+  play: async ({ canvas }) => {
+    const extra = await canvas.findByRole("button", { name: "Tides" });
+    const close = await canvas.findByRole("button", { name: /close/i });
+    await expect(extra.parentElement).toBe(close.parentElement);
+    await expect(
+      extra.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  },
+});
 export const Destination = meta.story({
   args: { ...defaults, variant: "panel", modal: false },
   render: (args) => (

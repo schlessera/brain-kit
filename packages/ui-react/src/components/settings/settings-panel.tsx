@@ -17,12 +17,14 @@ import {
   Laptop,
   Mic,
   Puzzle,
+  Server,
   SlidersHorizontal,
   UserRound,
   Workflow,
 } from "../icons.js";
 import { useUIStore, type SettingsTab } from "../../stores/ui-store.js";
 import { SlidePanel } from "../layout/slide-panel.js";
+import { useLimited } from "../capability/limited-chip.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { cn } from "../../lib/utils.js";
 import { usePrincipalStore } from "../../stores/principal-store.js";
@@ -74,6 +76,10 @@ const StorageTab = eagerLazyChunk(() =>
   import("./storage-tab.js").then((m) => ({ default: m.StorageTab })),
 );
 
+const SystemTab = eagerLazyChunk(() =>
+  import("./system-tab.js").then((m) => ({ default: m.SystemTab })),
+);
+
 const TAB_CHUNKS: Partial<Record<SettingsTab, { preload(): Promise<void> }>> = {
   models: ModelsTab,
   voice: VoiceTab,
@@ -83,6 +89,7 @@ const TAB_CHUNKS: Partial<Record<SettingsTab, { preload(): Promise<void> }>> = {
   skills: SkillsTab,
   modules: ModulesTab,
   storage: StorageTab,
+  system: SystemTab,
 };
 
 /**
@@ -157,6 +164,15 @@ const SECTIONS: Array<{
     width: "wide",
   },
   {
+    id: "system",
+    label: "System",
+    meta: "capabilities",
+    group: "This brain",
+    icon: "health",
+    glyph: Server,
+    width: "wide",
+  },
+  {
     id: "security",
     label: "Security",
     meta: "passkeys",
@@ -183,6 +199,7 @@ const SettingsTabButton = memo(function SettingsTabButton({
   section,
   label,
   meta,
+  limited,
   group,
   icon,
   glyph: Glyph,
@@ -199,6 +216,8 @@ const SettingsTabButton = memo(function SettingsTabButton({
   section: SettingsTab;
   label: string;
   meta: string;
+  /** The server's LIMITED fact in words (#3139); it replaces the meta with the tag. */
+  limited?: string;
   group: string;
   icon: IconName;
   glyph: typeof KeyRound;
@@ -218,7 +237,7 @@ const SettingsTabButton = memo(function SettingsTabButton({
       type="button"
       id={`${id}-tab-${section}`}
       role="tab"
-      aria-label={label}
+      aria-label={limited ? `${label}, limited` : label}
       aria-selected={selected}
       aria-controls={`${id}-panel-${section}`}
       aria-describedby={pane ? `${id}-group-${group.replaceAll(" ", "-")}` : undefined}
@@ -255,14 +274,23 @@ const SettingsTabButton = memo(function SettingsTabButton({
       >
         {label}
       </span>
-      {pane && (
+      {limited ? (
+        <span
+          aria-hidden
+          data-limited-tag=""
+          className="shrink-0 font-[family-name:var(--font-mono)] text-[10px] font-semibold"
+          style={TAB_ACTIVE_LABEL_STYLE}
+        >
+          LIMITED
+        </span>
+      ) : pane ? (
         <span
           aria-hidden
           className="shrink-0 font-[family-name:var(--font-mono)] text-[10px] text-muted-foreground"
         >
           {meta}
         </span>
-      )}
+      ) : null}
     </button>
   );
 });
@@ -339,6 +367,7 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
   const tab = useUIStore((s) => s.settingsTab);
   const setTab = useUIStore((s) => s.setSettingsTab);
   const root = useBrainUiRoot();
+  const limited = useLimited();
   // Subscribe to auth lock phase and connection account so sign-out/lock or account switches swap to a clean session.
   useStore(root.authLock.state, (s) => s.phase);
   useStore(root.stores.connection, (s) => s.accountKey);
@@ -507,6 +536,7 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
         section={section}
         label={label}
         meta={meta}
+        limited={section === "system" ? limited?.name : undefined}
         group={group}
         icon={icon}
         glyph={glyph}
@@ -714,6 +744,8 @@ const SectionBody = memo(function SectionBody({
         <ModulesTab active={open} session={moduleSession} />
       ) : tab === "storage" ? (
         <StorageTab active={open} />
+      ) : tab === "system" ? (
+        <SystemTab active={open} />
       ) : tab === "security" ? (
         <PasskeyTab active={open} />
       ) : (

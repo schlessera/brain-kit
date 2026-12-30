@@ -1,15 +1,9 @@
 import { Button, Callout, UnreadableFoldersNotice } from "@schlessera/brain-ui-kit";
 
 import { useWorkerHostStatus } from "../../hooks/use-worker-host.js";
+import { ROOT_SERVER_DOCS_URL, WORKER_HOST_DOCS_URL } from "../../lib/host-docs.js";
+import { CapabilityNotice } from "../capability/capability-notice.js";
 import { ProseLink } from "./prose-link.js";
-
-/** The hosting guide's section on what a container needs for agent workers. */
-export const WORKER_HOST_DOCS_URL =
-  "https://github.com/schlessera/brain-kit/blob/main/docs/hosting/agent-workers.md#running-the-server-in-a-docker-container";
-
-/** The hosting guide's section on running the server as root (#1638). */
-export const ROOT_SERVER_DOCS_URL =
-  "https://github.com/schlessera/brain-kit/blob/main/docs/hosting/agent-workers.md#running-the-server-as-root";
 
 interface WorkerHostNoticeViewProps {
   /** The probe's named requirement, as a refused turn names it. */
@@ -73,15 +67,21 @@ function RootServerNoticeView() {
  * maintenance run skipped folders the server cannot read (#5700).
  */
 export function WorkerHostNotice() {
-  const { status, checking, check } = useWorkerHostStatus();
+  const { status, blocked, checking, check } = useWorkerHostStatus();
   const ordinary = status?.ordinary;
   return (
     <>
-      {ordinary && !ordinary.available && (
+      {blocked && ordinary && !ordinary.available ? (
         <WorkerHostNoticeView
           requirement={ordinary.requirement}
           checking={checking}
           onCheck={check}
+        />
+      ) : (
+        <CapabilityNotice
+          id="agent_turns"
+          text="Agent turns aren't available here."
+          className="mb-2"
         />
       )}
       {status?.rootServer && <RootServerNoticeView />}

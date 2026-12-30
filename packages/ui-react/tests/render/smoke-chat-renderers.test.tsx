@@ -368,7 +368,9 @@ test("capture recovery preserves the saved note and retries indexing without res
 describe("SessionDrawer recovery", () => {
   test("shows partial histories with a warning and clears it after retry", async () => {
     let calls = 0;
-    globalThis.fetch = (async (_input: RequestInfo | URL) => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      // The drawer's LIMITED chip reads the server's status (#3139).
+      if (String(input).endsWith("/api/status")) return Response.json({ healthy: true });
       calls++;
       return Response.json({
         sessions: [{ id: "saved", title: "Saved conversation", createdAt: 1, lastActiveAt: 2 }],

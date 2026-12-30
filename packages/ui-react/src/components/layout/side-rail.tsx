@@ -6,6 +6,8 @@ import { useChatStore, pendingApprovals } from "../../stores/chat-store.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
+import { useSystemLink } from "../../hooks/use-system-link.js";
+import { LIMITED_LINK, useLimited } from "../capability/limited-chip.js";
 import { useDesktopRoutes } from "./desktop-routes.js";
 
 /**
@@ -59,6 +61,9 @@ export function SideRail() {
   const expanded = useMediaQuery("(min-width: 900px)");
   const finePointer = useFinePointer();
   const routes = useDesktopRoutes();
+  // The server's own LIMITED fact (#3139); absent, the rail draws nothing for it.
+  const limited = useLimited();
+  const system = useSystemLink(LIMITED_LINK, "heading", "[data-rail-notice]");
 
   const items: RailItem[] = routes.destinations.map((d) => ({
     icon: d.icon,
@@ -111,7 +116,12 @@ export function SideRail() {
   }, []);
 
   return (
-    <nav data-bk-keep-live="" aria-label="Primary" className="hidden tablet:flex shrink-0">
+    <nav
+      {...system.holder}
+      data-bk-keep-live=""
+      aria-label="Primary"
+      className="hidden tablet:flex shrink-0"
+    >
       <KitSideRail
         items={items}
         acts={acts}
@@ -122,6 +132,9 @@ export function SideRail() {
         }
         statusTone={wsStatus === "connected" ? "teal" : wsStatus === "connecting" ? "amber" : "red"}
         spendPct={null}
+        notice={
+          limited ? { label: "Limited", name: limited.name, onClick: system.open } : undefined
+        }
         onOpenPalette={() => setPaletteOpen(true)}
       />
     </nav>

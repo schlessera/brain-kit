@@ -1335,7 +1335,7 @@ signatures (every public export and the types it is made of)
             message: string;
             success: boolean;
         }>;
-        checkWorkerHost: () => Promise<WorkerHostStatus>;
+        checkWorkerHost: (signal?: AbortSignal) => Promise<WorkerHostStatus>;
         codeChangePreview: (sessionId: string, turnId: string, checkout: string, signal?: AbortSignal) => Promise<{
             diff?: string;
             inline: boolean;
@@ -3158,8 +3158,9 @@ signatures (every public export and the types it is made of)
         skillsList: () => Promise<{
             skills: SkillEntry[];
         }>;
-        status: () => Promise<{
+        status: (signal?: AbortSignal) => Promise<{
             activeSession: boolean;
+            capabilityReport?: CapabilityReport;
             contentRenderers?: ContentRendererDeclaration[];
             cronJobs: Array<{
                 lastRunAt: null | number;
@@ -3508,7 +3509,7 @@ signatures (every public export and the types it is made of)
             message: string;
             success: boolean;
         }>;
-        checkWorkerHost: () => Promise<import("@schlessera/brain-ui-sdk").WorkerHostStatus>;
+        checkWorkerHost: (signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").WorkerHostStatus>;
         codeChangePreview: (sessionId: string, turnId: string, checkout: string, signal?: AbortSignal) => Promise<{
             diff?: string;
             inline: boolean;
@@ -5331,8 +5332,9 @@ signatures (every public export and the types it is made of)
         skillsList: () => Promise<{
             skills: import("./lib/api-client.js").SkillEntry[];
         }>;
-        status: () => Promise<{
+        status: (signal?: AbortSignal) => Promise<{
             activeSession: boolean;
+            capabilityReport?: import("@schlessera/brain-ui-sdk").CapabilityReport;
             contentRenderers?: import("@schlessera/brain-ui-sdk").ContentRendererDeclaration[];
             cronJobs: Array<{
                 lastRunAt: null | number;
