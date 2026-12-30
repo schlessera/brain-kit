@@ -34,6 +34,7 @@ import {
   isSessionTitleRequest,
   nativeModelReply,
 } from "../../../ui-backend-claude/tests/helpers/native-model-reply";
+import { git } from "../../../core/tests/git-fixture";
 import { createApp, type BrainUiApp, type CreateAppOptions } from "../../src/app";
 import { fakeLiveProvider, SILENCE } from "./live-conversation";
 import { testServerConfig } from "./test-config";
@@ -46,6 +47,15 @@ const CLAUDE_LOGIN = `sk-ant-oat01-${"o".repeat(95)}AA`,
   PI_KEY = "odysseus-pi-anthropic-key",
   GOOGLE_KEY = "odysseus-pi-google-key",
   OTHER_KEY = "odysseus-unrelated-key";
+
+/** A host tool the model calls, by the end of its name: each backend prefixes it differently. */
+interface HostToolCall {
+  tool: string;
+  input: Record<string, unknown>;
+}
+const offered = (raw: string, tool: string): string =>
+  (JSON.parse(raw) as { tools: { name: string }[] }).tools.find(({ name }) => name.endsWith(tool))
+    ?.name ?? `${tool} was not offered`;
 
 /** The registrars `offlineClaudeSuite` gives: the CLI starts only inside its isolation (#6477). */
 type Registrars = ReturnType<typeof offlineClaudeSuite>;
@@ -62,7 +72,7 @@ export function localTurnCases(
   /** Every inference request, title helpers aside, with the answer it got. */
   let requests: (Exchange & { credential: string | null })[] = [];
   /** What the model does next, one entry per request; it answers plainly when there is none. */
-  let script: string[] = [];
+  let script: (string | HostToolCall)[] = [];
   let answered = 0;
   let model: ReturnType<typeof Bun.serve>;
 
@@ -93,13 +103,15 @@ export function localTurnCases(
         if (!google && !pathname.endsWith("/v1/messages"))
           return new Response(null, { status: 404 });
         if (isSessionTitleRequest(JSON.parse(raw))) return nativeModelReply();
-        const command = script.shift(),
+        const step = script.shift(),
           pi = !raw.includes('"name":"Bash"'),
           id = `toolu_ithaca_${++answered}`,
           call =
-            command === undefined
+            step === undefined
               ? undefined
-              : { id, name: pi ? "bash" : "Bash", input: { command } };
+              : typeof step === "string"
+                ? { id, name: pi ? "bash" : "Bash", input: { command: step } }
+                : { id, name: offered(raw, step.tool), input: step.input };
         requests.push({
           turn: requests.length + 1,
           path: pathname,
@@ -250,6 +262,7 @@ export function localTurnCases(
     let sent = 0;
     const client = {
       app,
+      url: server.url,
       frames,
       send: (message: Record<string, unknown>) => socket.send(JSON.stringify(message)),
       /** The first frame of these types after `from`. */
@@ -263,10 +276,14 @@ export function localTurnCases(
         return found()!;
       },
       /** One chat turn, to its result or its refusal. */
-      async turn(text: string, more: Record<string, unknown> = {}): Promise<Frame> {
+      async turn(
+        text: string,
+        more: Record<string, unknown> = {},
+        ends = ["result", "error"],
+      ): Promise<Frame> {
         const from = frames.length;
         client.send({ type: "chat_message", text, requestId: `voyage-${++sent}`, ...more });
-        return client.next(["result", "error"], from);
+        return client.next(ends, from);
       },
       async report() {
         const response = await fetch(new URL("/api/status", server.url));
@@ -405,6 +422,65 @@ export function localTurnCases(
       succeeded(await client.turn("Who mends the sails?", { providerId: "pi-google" }));
       expect(requests.map((request) => request.credential)).toEqual([GOOGLE_KEY]);
     }, 60_000);
+
+    test.each(BACKENDS)(
+      "%s: refuses managed sources and worktrees by name, and works in the chosen repository (#3138)",
+      async (backend) => {
+        const place = repository();
+        git(place.brain, "config", "user.name", "Telemachus");
+        git(place.brain, "config", "user.email", "telemachus@ithaca.invalid");
+        git(place.brain, "add", ".");
+        git(place.brain, "commit", "-qm", "The voyage so far");
+        // The developer's own work beside it: a dirty worktree and an unknown repository.
+        const own = join(place.brain, "../argos-wt");
+        git(place.brain, "worktree", "add", "-q", own, "-b", "argos");
+        writeFileSync(join(own, "projects/_index.md"), "Unsaved work.\n");
+        const unknown = join(place.brain, "workspaces/argos");
+        mkdirSync(unknown, { recursive: true });
+        Bun.spawnSync(["git", "init", "-q", unknown]);
+        writeFileSync(join(unknown, "keel.txt"), "Half built.\n");
+        const fetched: string[] = [];
+        const upstream = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch(request) {
+            fetched.push(request.url);
+            return new Response(null, { status: 404 });
+          },
+        });
+        try {
+          const client = await start(place);
+          const source = { repository: `${upstream.url.origin}/argos.git`, revision: "main" };
+          script = [
+            { tool: "reference_source", input: source },
+            { tool: "reference_worktree", input: { action: "request", ...source } },
+            `echo 'Elpenor mends the sails.' > projects/crew.md && git add projects/crew.md && git commit -qm 'Name the sailmaker' && echo committed`,
+          ];
+          // pi also reports a refused host tool as an error, and the turn goes on.
+          succeeded(await client.turn("Fetch the ship's plans", piModel(backend), ["result"]));
+          const results = requests.map((request) => JSON.stringify(body(request).messages.at(-1)));
+          expect(results[1]).toContain("Managed sources need native storage.");
+          expect(results[2]).toContain("Managed worktrees need native storage.");
+          for (const refused of results.slice(1, 3)) {
+            expect(refused).toContain("Work in the repository you opened.");
+            expect(refused).not.toMatch(/\\"ok\\":\s*true/u);
+          }
+          expect(results[3]).toContain("committed");
+          expect(git(place.brain, "log", "-1", "--format=%s")).toBe("Name the sailmaker");
+          const files = await fetch(
+            new URL("/api/files/content?path=projects/crew.md", client.url),
+          );
+          expect(files.status).toBe(200);
+        } finally {
+          upstream.stop(true);
+        }
+        expect(fetched).toEqual([]);
+        expect(git(place.brain, "worktree", "list").split("\n")).toHaveLength(2);
+        expect(readFileSync(join(own, "projects/_index.md"), "utf8")).toBe("Unsaved work.\n");
+        expect(readFileSync(join(unknown, "keel.txt"), "utf8")).toBe("Half built.\n");
+      },
+      120_000,
+    );
 
     test("the report says what the worker really has", async () => {
       const client = await start(repository());

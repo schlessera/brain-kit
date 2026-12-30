@@ -124,7 +124,10 @@ conversation history.
 - The chosen repository is the only repository local mode works with. Managed
   source acquisition, workspaces and worktrees are refused before a fetch,
   copy or allocation. There is no portable allocator and no automatic clone,
-  fetch or clean-up.
+  fetch or clean-up. The agent's tools for them stay listed and answer with that
+  refusal, so the agent says what is missing instead of cloning in their place.
+- What an earlier hosted run recorded about managed sources and worktrees is
+  neither read for work nor recovered, changed or deleted.
 
 ### 8. Unattended work stays off
 
@@ -186,6 +189,9 @@ Answers to [the checklist](proportionate-containment.md#checklist-for-a-new-or-c
 - **Full copies in place of native checkpoints.**
   [native-brain-storage.md](native-brain-storage.md) already rejects them; the
   cost and the false claim of equivalence are the same here.
+- **A portable allocator for managed sources and worktrees.** It would need its
+  own ownership, capacity, restart and clean-up rules, and could still not give
+  snapshot isolation, shared-extent accounting or write-time quotas.
 - **Always run local turns without a sandbox.** Simpler, but it discards a
   protection many Linux machines have.
 - **Refuse trusted turns without a sandbox.** Safer, but the maintainer chose

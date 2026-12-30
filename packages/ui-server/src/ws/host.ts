@@ -157,6 +157,8 @@ export interface WsHostOptions {
   referenceWorktreeAccess?: boolean;
   /** @internal The agent tools over reference source and worktrees (#2432); used only with `referenceWorktreeAccess`. */
   referenceTools?: import("../brain/reference-tools.js").ReferenceTools;
+  /** @internal A server that can never have managed sources or worktrees answers their tools itself (#3138). */
+  refuseReference?: typeof import("../local/references.js").refuseReference;
   /** @internal Hosted external compute (#3108). */
   computeTools?: import("../brain/compute-host.js").ComputeHost;
   /**
@@ -419,6 +421,8 @@ export class WsHost {
   readonly referenceWorktreeAccess: boolean;
   /** @internal The agent tools over reference source and worktrees (#2432), present only with `referenceWorktreeAccess`. */
   readonly referenceTools?: import("../brain/reference-tools.js").ReferenceTools;
+  /** @internal The answer to every reference tool on a server without them (#3138). */
+  readonly refuseReference?: WsHostOptions["refuseReference"];
   /** @internal Hosted external compute (#3108). */
   readonly computeTools?: import("../brain/compute-host.js").ComputeHost;
   /** @internal The per-deployment capabilities the operator configured (#6503). */
@@ -575,6 +579,7 @@ export class WsHost {
       options.referenceWorktrees && options.referenceWorktreeAccess,
     );
     if (this.referenceWorktreeAccess) this.referenceTools = options.referenceTools;
+    this.refuseReference = options.refuseReference;
     this.computeTools = options.computeTools;
     this.configuredCapabilities = options.configuredCapabilities;
     this.apify = options.apify;

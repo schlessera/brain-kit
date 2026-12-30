@@ -95,6 +95,14 @@ A turn is refused before anything starts when the repository's policy asks for
 more than this machine can enforce. The message names the rule. The list is in
 [the decision](decisions/local-development-mode.md#5-a-stronger-repository-policy-wins).
 
+### Repositories
+
+Local mode works in the repository you opened. An agent there can use Git as it
+would in a terminal. Managed sources and managed worktrees need native storage:
+the agent's request is refused before anything is fetched or created, and its
+answer says to work in the opened repository. Your own worktrees, other
+repositories and unsaved changes are never cleaned up.
+
 ### Agent accounts
 
 The server makes model requests itself and gives the agent a placeholder, so

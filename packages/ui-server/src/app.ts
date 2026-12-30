@@ -355,6 +355,7 @@ import { refuseFrame, refuseRequest } from "./local/gate.js";
 import { createLocalTurns } from "./local/turns.js";
 import { resolveLocalMode, untrustedConfig } from "./local/mode.js";
 import { localNativeStandIn } from "./local/native.js";
+import { refuseReference } from "./local/references.js";
 import { registerReferenceWrites } from "./brain/reference-writes.js";
 import { createReferenceSources } from "./brain/reference-source.js";
 import { createGitHubReferenceAccess } from "./brain/github-reference-access.js";
@@ -1108,10 +1109,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     registerReferenceWrites(db, writer);
     reconciled(hostExecution.attach(db, writer));
     // Shared reference source (#2429) runs only where the native manager owns a reference pool.
-    const referencePoolConfigured = await nativeManager.poolStatus().then(
-      () => true,
-      () => false,
-    );
+    // A local server has no manager to ask (#3138); what an earlier hosted run recorded stays as it is.
+    const referencePoolConfigured =
+      !local &&
+      (await nativeManager.poolStatus().then(
+        () => true,
+        () => false,
+      ));
     const referenceCredentials = referenceCredentialValues();
     const referenceTransport = createReferenceTransport({
       brainPath: config.brainPath,
@@ -2268,6 +2272,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       governedTurns,
       ...(referenceWorktrees ? { referenceWorktrees, referenceWorktreeAccess: true } : {}),
       ...(referenceTools ? { referenceTools } : {}),
+      ...(local ? { refuseReference } : {}),
       apify: apifyHost,
       githubTools,
       google,

@@ -3,6 +3,7 @@
  * repository can and cannot make the server do, over real HTTP and a real
  * WebSocket, and what trusting it changes.
  */
+import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -418,9 +419,59 @@ describe("a trusted repository", () => {
         expect.objectContaining({ capabilityId: id, reason }),
       ]);
     }
+    // The owner's own Git sync is ordinary work in the chosen repository (#3138).
+    const sync = await get("/api/brain/sync", { method: "POST" });
+    expect(sync.status).toBe(200);
+    const stream = await sync.text();
+    expect(stream).toContain('"type":"done"');
+    expect(stream).toContain('"success":true');
     for (const id of ["undo", "managed_sources", "managed_worktrees"] as const)
       expect((await capability(id)).availability).toBe("unavailable");
     expect(await capability("unattended")).toMatchObject({ availability: "disabled" });
+  });
+
+  test("keeps what a hosted run recorded about managed worktrees, and touches none of it (#3138)", async () => {
+    const repository = hostileRepository("retained");
+    await (await trusted(repository)).app.close();
+    running.length = 0;
+    const root = join(repository.db, "../reference/argos");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "keel.txt"), "Half built.\n");
+    const rows = () => {
+      const db = new Database(repository.db, { readonly: true });
+      try {
+        return [
+          db.query("SELECT * FROM reference_roots").all(),
+          db.query("SELECT * FROM reference_worktrees").all(),
+        ];
+      } finally {
+        db.close();
+      }
+    };
+    const db = new Database(repository.db);
+    // A worktree still being made, and one whose use ended long ago: a hosted start would settle both.
+    db.run(
+      "INSERT INTO reference_roots VALUES ('argos-root', 'public', 'https://ithaca.invalid/argos', 'main', 'staging', 1)",
+    );
+    for (const [id, state] of [
+      ["argos-new", "creating"],
+      ["argos-old", "active"],
+    ])
+      db.run(
+        `INSERT INTO reference_worktrees (id, principal_id, domain, repository, revision, source_root, allowance, state, created_at, accessed_at)
+         VALUES (?, 'owner', 'public', 'https://ithaca.invalid/argos', 'main', 'argos-root', 1, ?, 1, 1)`,
+        [id!, state!],
+      );
+    db.close();
+    const before = rows();
+    expect(before[1]).toHaveLength(2);
+    const { app, get, capability } = await trusted(repository);
+    expect((await capability("managed_worktrees")).availability).toBe("unavailable");
+    expect((await get("/api/files/tree?path=projects")).status).toBe(200);
+    await app.close();
+    running.length = 0;
+    expect(rows()).toEqual(before);
+    expect(readFileSync(join(root, "keel.txt"), "utf8")).toBe("Half built.\n");
   });
 
   test("loses that trust when another directory takes its place", async () => {

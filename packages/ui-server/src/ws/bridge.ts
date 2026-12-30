@@ -157,6 +157,8 @@ export async function makeBridge(
   if (host.referenceTools)
     bridge.referenceAccess = (call) =>
       host.referenceTools!.call(ctx.turnId, ctx.principalId, call, ctx.signal);
+  else if (host.refuseReference)
+    bridge.referenceAccess = async (call) => host.refuseReference!(call.tool);
   applyExternalServices(ctx, bridge, transcript, options.governance, options.trainingRecipient);
   // The secret capture card (#5703): the host stores what the owner enters and answers the tool itself.
   if ((ctx.backendId === "claude" || ctx.backendId === "pi") && host.secretStore)

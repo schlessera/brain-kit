@@ -1593,6 +1593,9 @@ backends, with `code` one of `unavailable`, `unauthorized`, `missing`,
 its code, as is a stale source's `error`. Each Git command of a request waits
 up to 30 seconds for the host's maintenance budget; a request still refused
 then is `busy` with retry guidance, and nothing ran (additive, 0.45.0, #4079).
+A local development server has neither service (#3138): every valid call is
+`unavailable`, its message names what needs native storage and what to do
+instead, and nothing is fetched, allocated or looked up.
 
 `source` is `{ repository, revision, domain, commit, path, freshness,
 refreshedAt, validatedAt, error }`. `freshness` is `fresh` or `stale`; a stale
