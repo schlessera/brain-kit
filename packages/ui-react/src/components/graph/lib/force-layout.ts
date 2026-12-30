@@ -7,6 +7,7 @@ import iterate from "graphology-layout-forceatlas2/iterate.js";
 // Both loops stop between indivisible operations. Leave room for a
 // slower next iteration or collision batch and for input on a busy frame.
 export const FORCE_SLICE_MS = 4;
+const FRAME_MS = 1000 / 60;
 
 export interface ForceJob {
   nodes: Float32Array<ArrayBuffer>;
@@ -54,6 +55,24 @@ export function yieldTask() {
   return scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
+// A single cold iterate can take a full frame. Yield continuations can
+// otherwise run back to back even then. Give a pending paint a chance before
+// posting the next task. Hidden tabs may never receive the frame callback.
+async function waitForPaint(signal: AbortSignal) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const frame = requestAnimationFrame(() => resolve());
+  const timer = setTimeout(resolve, FRAME_MS);
+  const abort = () => resolve();
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await promise;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+  }
+}
+
 /** The canvas builds a detached graph of unweighted links. Only the iteration
  * loop crosses the worker boundary. A failed transfer must start over from the
  * pristine graph, never from detached buffers or partially advanced speeds. */
@@ -79,12 +98,21 @@ export async function layoutForceGraph(
   for (let i = 0; i < iterations;) {
     await yieldTask();
     if (signal.aborted) return;
-    const until = performance.now() + FORCE_SLICE_MS;
+    const start = performance.now();
+    const until = start + FORCE_SLICE_MS;
     const limit = Math.min(iterations, i + 10);
     do {
       iterate(settings, nodes, edges);
       i++;
     } while (i < limit && performance.now() < until);
+    if (
+      i < iterations &&
+      typeof requestAnimationFrame === "function" &&
+      performance.now() - start >= FRAME_MS
+    ) {
+      await waitForPaint(signal);
+      if (signal.aborted) return;
+    }
   }
   assignLayoutChanges(graph, nodes);
   return "fallback";

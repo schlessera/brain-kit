@@ -124,3 +124,72 @@ test("the fallback yields before starting another iteration when a slice is spen
     else Reflect.deleteProperty(performance, "now");
   }
 });
+
+for (const outcome of ["paint", "hidden", "abort"]) {
+  test("a slow fallback slice leaves a frame before the next task: " + outcome, async () => {
+    const clock = Object.getOwnPropertyDescriptor(performance, "now");
+    const globals = ["scheduler", "requestAnimationFrame", "cancelAnimationFrame"].map(
+      (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+    );
+    const controller = new AbortController();
+    const graph = fixture();
+    const before = coordinates(graph);
+    const order: string[] = [];
+    let first = true;
+    try {
+      // Only the first iteration exceeds a frame. A hidden tab never calls
+      // the frame callback, so layout must also advance on the timer.
+      Object.defineProperty(globalThis, "scheduler", {
+        configurable: true,
+        value: {
+          yield: async () => {
+            order.push("task");
+          },
+        },
+      });
+      Object.defineProperty(globalThis, "requestAnimationFrame", {
+        configurable: true,
+        value: (paint: FrameRequestCallback) => {
+          order.push("request");
+          if (outcome === "paint") queueMicrotask(() => paint(20));
+          if (outcome === "abort") queueMicrotask(() => controller.abort());
+          return 23;
+        },
+      });
+      Object.defineProperty(globalThis, "cancelAnimationFrame", {
+        configurable: true,
+        value: (handle: number) => order.push("cancel " + handle),
+      });
+      Object.defineProperty(performance, "now", {
+        configurable: true,
+        value: () => {
+          if (!first) return 20;
+          first = false;
+          return 0;
+        },
+      });
+      const path = await layoutForceGraph(graph, "", controller.signal);
+      expect(order.slice(0, 3)).toEqual(["task", "request", "cancel 23"]);
+      if (outcome === "abort") {
+        expect(path).toBeUndefined();
+        expect(order).toHaveLength(3);
+        expect(coordinates(graph)).toEqual(before);
+      } else {
+        expect(path).toBe("fallback");
+        expect(order.slice(3)).toEqual(Array(15).fill("task"));
+        expect(
+          new Bun.CryptoHasher("sha256")
+            .update(new Float32Array(coordinates(graph).flat()))
+            .digest("hex"),
+        ).toBe(golden);
+      }
+    } finally {
+      for (const [key, descriptor] of globals) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+      if (clock) Object.defineProperty(performance, "now", clock);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+}
