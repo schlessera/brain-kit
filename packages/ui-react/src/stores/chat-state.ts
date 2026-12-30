@@ -187,6 +187,8 @@ export interface LocalExchangeState {
 export interface MessageAttachment {
   previewUrl: string;
   mediaType: string;
+  /** The original among the message's `attachmentFiles` this picture was made of, when known (#3988). */
+  fileId?: string;
 }
 
 export interface ToolCall {

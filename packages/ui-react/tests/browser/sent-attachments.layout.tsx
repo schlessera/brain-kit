@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AttachmentFile } from "@schlessera/brain-ui-sdk/protocol";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -367,3 +368,308 @@ for (const width of [320, 1280])
       });
     });
   }
+
+/**
+ * A sent image as one attachment (#3988): paired with its preview by the
+ * original's id alone, one press to the viewer, and the original inside it.
+ * The real root, store and MessageBubble; the host is a fixture that answers
+ * the original's route. No key, no network.
+ */
+describe("a sent image and its original", () => {
+  const id = (n: number) => `00000000-0000-4000-8000-0000000001${n.toString().padStart(2, "0")}`;
+  const image = (n: number, name: string, bytes: number, mediaType = "image/jpeg") => ({
+    fileId: id(n),
+    name,
+    path: `.brain-ui/attachments/${id(n)}/${name}`,
+    sha256: String(n).repeat(64),
+    mediaType,
+    bytes,
+    kind: "image" as const,
+    reader: "image" as const,
+  });
+  const RAFT = image(1, "raft-at-ithaca.jpg", 2_516_582);
+  const TWIN = image(2, "raft-at-ithaca.jpg", 1_153_434);
+  const SKETCH = image(3, "sail-sketch.heic", 3_145_728, "image/heic");
+  const MAST = image(4, "mast.svg", 2_048, "image/svg+xml");
+  const NOTES = { ...ORIGINALS[0], fileId: id(5), name: "ithaca-harbour-notes.pdf" };
+  const SESSION = "odysseus-raft";
+  const missing = () =>
+    Response.json({ error: "ATTACHMENT_NOT_FOUND", message: "none" }, { status: 404 });
+
+  const picture = (color: string) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 60;
+    canvas.height = 80;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 60, 80);
+    return canvas.toDataURL("image/png");
+  };
+  const frame = (color: string, fileId?: string) => ({
+    previewUrl: picture(color),
+    mediaType: "image/png",
+    ...(fileId ? { fileId } : {}),
+  });
+
+  interface Send {
+    attachments?: ReturnType<typeof frame>[];
+    files: (typeof RAFT | typeof NOTES)[];
+  }
+  /** `answer` is the host's for the original's route. */
+  async function scene(
+    { attachments, files }: Send,
+    { width = 320, theme = "dark", answer = missing as () => Response, empty = false } = {},
+  ) {
+    outer ??= await commands.formViewport(width, 900);
+    await page.viewport(width, 900);
+    document.documentElement.dataset.theme = theme;
+    const asked: string[] = [];
+    root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        asked.push(String(url));
+        return answer();
+      },
+    });
+    const chat = root.stores.chat.getState();
+    chat.setActiveSession(SESSION);
+    if (!empty)
+      chat.addUserMessage(
+        SESSION,
+        "Where should the raft be moored?",
+        undefined,
+        attachments,
+        undefined,
+        undefined,
+        files as unknown as AttachmentFile[],
+      );
+    host = document.createElement("div");
+    host.style.cssText = `width:${Math.min(width, 720)}px;background:var(--bk-color-canvas);color:var(--bk-color-ink)`;
+    document.body.append(host);
+    renderer = createRoot(host);
+    const show = () =>
+      flushSync(() =>
+        renderer!.render(
+          <BrainUiProvider root={root!}>
+            <MessageBubble
+              message={{
+                ...root!.stores.chat
+                  .getState()
+                  .buffers[SESSION]!.messages.find((m) => m.role === "user")!,
+                timestamp,
+              }}
+              onToolApproval={noop}
+              onAskUserSubmit={noop}
+              onAskUserCancel={noop}
+              onAskUserListSubmit={noop}
+            />
+          </BrainUiProvider>,
+        ),
+      );
+    if (!empty) show();
+    return { asked, show };
+  }
+  const rows = () => [...host!.querySelectorAll<HTMLElement>("[data-kit-attachment-row]")];
+  const pictures = () =>
+    rows().map((row) => row.querySelector<HTMLImageElement>("img")?.src ?? null);
+  /** Pictures outside any row: the ones whose original is not known. */
+  const loose = () =>
+    [...host!.querySelectorAll<HTMLImageElement>("img")].filter(
+      (img) => !img.closest("[data-kit-attachment-row]"),
+    );
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"], dialog[open]');
+  const acts = () =>
+    [...(dialog()?.querySelectorAll<HTMLElement>('[role="button"]') ?? [])]
+      .map((b) => b.textContent!)
+      .filter((text) => text.endsWith("original"));
+  const act = (name: string) =>
+    [...dialog()!.querySelectorAll<HTMLElement>('[role="button"]')].find(
+      (b) => b.textContent === name,
+    )!;
+
+  for (const width of [320, 1280])
+    for (const theme of ["dark", "light"])
+      test(`${theme} ${width}: each is one row in the order sent, paired by id and not by name`, async () => {
+        const [first, second] = [frame("#2a6f97", TWIN.fileId), frame("#8a6a3f", RAFT.fileId)];
+        const { asked } = await scene(
+          // The frames come in another order than the files, and one has no original.
+          { attachments: [first, frame("#444"), second], files: [RAFT, NOTES, TWIN, SKETCH] },
+          { width, theme },
+        );
+        expect(rows().map((row) => row.querySelector("b")!.textContent)).toEqual([
+          RAFT.name,
+          NOTES.name,
+          TWIN.name,
+          SKETCH.name,
+        ]);
+        expect(pictures(), "PAIRED_BY_ID").toEqual([
+          second.previewUrl,
+          null,
+          first.previewUrl,
+          null,
+        ]);
+        expect(loose(), "ONE_DISPLAY_EACH").toHaveLength(1);
+        expect(host!.textContent).not.toMatch(/\d images?\b/);
+        expect(rows()[0]!.textContent).toContain("Image \u00b7 2.4 MB \u00b7 sent \u00b7 1 of 2");
+        expect(rows()[2]!.textContent).toContain("Image \u00b7 1.1 MB \u00b7 sent \u00b7 2 of 2");
+        expect(rows()[3]!.textContent).toContain("preview not available");
+        expect(host!.textContent, "a preview is no reading").not.toMatch(/\bread\b/);
+        const thumb = rows()[0]!.querySelector("img")!.getBoundingClientRect();
+        expect(thumb.width).toBe(width < 768 ? 64 : 96);
+        for (const row of [rows()[0]!, rows()[2]!, rows()[3]!]) {
+          expect(row.getAttribute("role")).toBe("button");
+          expect(row.querySelectorAll("button,a,[role=button],[tabindex]")).toHaveLength(0);
+          expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+          const icon = row.querySelector(
+            ".bk-attach-large > svg:last-child, .bk-attach-large > :last-child",
+          )!;
+          expect(icon.getBoundingClientRect().left, "ACTION_MARK_ENDS_THE_LINE").toBeGreaterThan(
+            row.querySelector("b")!.getBoundingClientRect().left,
+          );
+        }
+        for (const line of host!.querySelectorAll<HTMLElement>("[data-kit-attachment-row] b"))
+          expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth + 1);
+        expect(asked.filter((url) => url.includes("/attachments/"))).toEqual([]);
+        await expect.poll(() => getComputedStyle(rows()[0]!.closest(".py-4")!).opacity).toBe("1");
+        await commands.formViewport(width, Math.ceil(host!.scrollHeight) + 32);
+        await page.viewport(width, Math.ceil(host!.scrollHeight) + 32);
+        await page.screenshot({
+          element: host!,
+          path: `../../.vitest-attachments/sent-attachments/sent-image-${theme}-${width}.png`,
+        });
+      });
+
+  test("the row opens its preview and asks for nothing; the original opens and downloads from there", async () => {
+    const { asked } = await scene(
+      { attachments: [frame("#2a6f97", RAFT.fileId)], files: [RAFT] },
+      { answer: () => new Response("raft", { headers: { "content-type": "image/jpeg" } }) },
+    );
+    const row = page.getByRole("button", {
+      name: "raft-at-ithaca.jpg, Image, 2.4 MB, sent. Open preview.",
+      exact: true,
+    });
+    (row.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .poll(acts, { message: "ORIGINAL_IN_VIEWER" })
+      .toEqual(["Open original", "Download original"]);
+    const original = () => asked.filter((url) => url.includes("/attachments/"));
+    expect(original(), "OPENING_READS_NOTHING").toEqual([]);
+    for (const name of ["Open original", "Download original"]) {
+      const box = act(name).getBoundingClientRect();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.right).toBeLessThanOrEqual(320);
+    }
+
+    const tab = { opener: window as unknown, location: { replace: vi.fn() }, close: vi.fn() };
+    const opened = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const saved: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved.push(this.download);
+    });
+    try {
+      act("Open original").click();
+      await expect
+        .poll(() => tab.location.replace.mock.calls.flat())
+        .toEqual([expect.stringMatching(new RegExp(`/attachments/${RAFT.fileId}$`))]);
+      expect(tab.opener).toBeNull();
+      act("Download original").click();
+      await expect.poll(() => saved).toEqual(["raft-at-ithaca.jpg"]);
+    } finally {
+      opened.mockRestore();
+      click.mockRestore();
+    }
+    expect(original()).toHaveLength(2);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(dialog).toBeNull();
+    expect(document.activeElement, "FOCUS_RETURNS_TO_THE_ROW").toBe(rows()[0]);
+  });
+
+  test.each([
+    ["gone", missing, "original no longer available"],
+    [
+      "forbidden",
+      () => Response.json({ error: "x" }, { status: 403 }),
+      "original not shared with you",
+    ],
+  ] as const)(
+    "an original that is %s keeps its preview and loses its actions",
+    async (_, answer, note) => {
+      await scene({ attachments: [frame("#2a6f97", RAFT.fileId)], files: [RAFT] }, { answer });
+      rows()[0]!.click();
+      await expect.poll(acts).toHaveLength(2);
+      act("Download original").click();
+      await expect.poll(acts, { message: "NO_ACTION_WITHOUT_THE_ORIGINAL" }).toEqual([]);
+      expect(dialog()!.querySelector('[role="group"] [role="status"]')!.textContent).toBe(note);
+      expect(dialog()!.querySelector('[aria-label="Share image"]')).toBeNull();
+      expect(document.body.innerHTML, "NO_ADDRESS").not.toContain(`/attachments/${RAFT.fileId}`);
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(dialog).toBeNull();
+      expect(rows()[0]!.textContent).toContain(note);
+      expect(pictures()[0]).not.toBeNull();
+      expect(rows()[0]!.getAttribute("role"), "the preview still opens").toBe("button");
+    },
+  );
+
+  test("a failure that says nothing of the original keeps the way to it", async () => {
+    await scene(
+      { attachments: [frame("#2a6f97", RAFT.fileId)], files: [RAFT] },
+      { answer: () => new Response("", { status: 503 }) },
+    );
+    rows()[0]!.click();
+    await expect.poll(acts).toHaveLength(2);
+    act("Download original").click();
+    await expect
+      .poll(() => dialog()!.querySelector('[role="group"] [role="status"]')!.textContent)
+      .toBe("Couldn't get the original. Try again.");
+    expect(acts()).toHaveLength(2);
+  });
+
+  test("a saved message keeps the pairs of this page; after a reload the originals stand alone and claim no failure", async () => {
+    const files = [RAFT, MAST];
+    const own = frame("#2a6f97", RAFT.fileId);
+    const { show } = await scene({ attachments: [own], files });
+    const history = () =>
+      root!.connection.handleServerMessage({
+        type: "session_history",
+        sessionId: SESSION,
+        messages: [
+          {
+            role: "user",
+            content: "Where should the raft be moored?",
+            toolCalls: [],
+            attachmentCount: 1,
+            attachmentFiles: files as unknown as AttachmentFile[],
+          },
+        ],
+      });
+    // Another chat and back: the message is the page's own still.
+    root!.stores.chat.getState().setActiveSession("odysseus-other");
+    root!.stores.chat.getState().setActiveSession(SESSION);
+    show();
+    expect(pictures()).toEqual([own.previewUrl, null]);
+    expect(loose()).toHaveLength(0);
+
+    history();
+    show();
+    expect(pictures(), "HISTORY_KEEPS_THE_PAIR").toEqual([own.previewUrl, null]);
+    expect(loose()).toHaveLength(0);
+
+    // A reload: a new page that has only history.
+    flushSync(() => renderer!.unmount());
+    root!.dispose();
+    host!.remove();
+    const reloaded = await scene({ files: [] }, { empty: true });
+    history();
+    reloaded.show();
+    expect(rows()).toHaveLength(2);
+    expect(host!.textContent, "HISTORY_CLAIMS_NO_FAILURE").not.toContain("not available");
+    expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual([
+      "raft-at-ithaca.jpg, Image, 2.4 MB, sent. Open original.",
+      // The host gives an SVG only as a download.
+      "mast.svg, Image, 2 KB, sent. Download original.",
+    ]);
+  });
+});

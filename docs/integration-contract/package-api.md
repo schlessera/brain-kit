@@ -1035,6 +1035,20 @@ callback; `note` says why they are missing or what went wrong, and is
 announced when it changes. It takes no address: access, addresses and the
 viewer are the caller's. This ships in a minor.
 
+## Sent images and their originals in the transcript (additive, 0.47.0, #3988)
+
+`@schlessera/brain-ui-react`'s `MessageAttachment` gains optional `fileId`: the
+original among the message's `attachmentFiles` that this picture was made of.
+The client sets it from the frame it sends. The transcript draws a picture and
+an original with the same `fileId` as one row; a picture without one, or whose
+original is not in the message, keeps its own thumbnail. A caller that builds
+messages itself may leave it out. `ZoomViewer` gains optional `detail`, a line
+between its toolbar and its stage.
+
+Drawing the row or opening its preview makes no request. "Open original" and
+"Download original" ask `GET /api/attachments/:fileId` at the press, so the
+host decides each time; no route or wire field changes. This ships in a minor.
+
 ## UI-kit GitHub components and untrusted text (additive, 0.45.0, #3800)
 
 `@schlessera/brain-ui-kit` exports the presentational GitHub components and a

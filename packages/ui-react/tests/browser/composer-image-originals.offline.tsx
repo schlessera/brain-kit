@@ -309,6 +309,10 @@ test("a picked image uploads its exact original to the neutral route, and the se
     sent.attachments?.map((a) => a.previewUrl.slice(0, 16)),
     "the sent row keeps its picture",
   ).toEqual(["data:image/jpeg;"]);
+  expect(
+    sent.attachments?.map((a) => a.fileId),
+    "SENT_ROW_KNOWS_ITS_ORIGINAL",
+  ).toEqual([fileId]);
   expect(sent.attachmentFiles?.map((f) => f.fileId)).toEqual([fileId]);
 });
 
@@ -603,6 +607,13 @@ test("on a host without the snapshot list the composer's own send carries the or
     await bytesOf(new Blob([fixture.storedBytes(fileId)! as Uint8Array<ArrayBuffer>])),
   ).toEqual(await bytesOf(ram));
   expect(msg.attachments?.map((a) => a.fileId)).toEqual([fileId]);
+  expect(
+    s.root.stores.chat
+      .getState()
+      .buffers[SESSION]?.messages.find((m) => m.role === "user")
+      ?.attachments?.map((a) => a.fileId),
+    "OWN_SEND_ROW_KNOWS_ITS_ORIGINAL",
+  ).toEqual([fileId]);
   expect(
     fixture.saves.every((x) => !x.body.snapshots?.length),
     "no snapshot on this host",

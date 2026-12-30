@@ -1,4 +1,5 @@
 import { useBrainUiRoot } from "../../root-context.js";
+import { OriginalFileActions, type OriginalFileActionsProps } from "@schlessera/brain-ui-kit";
 import { useState } from "react";
 import { ShareMenu } from "../share/share-menu.js";
 import { ZoomViewer } from "../viewer/zoom-viewer.js";
@@ -18,6 +19,8 @@ export function ImageViewer({
   filename,
   mime,
   bytes,
+  original,
+  shareSrc = src,
   onClose,
 }: {
   src: string;
@@ -25,6 +28,10 @@ export function ImageViewer({
   filename: string;
   mime?: string;
   bytes?: number;
+  /** The file this picture was made of, when it is a preview of one (#3988). */
+  original?: OriginalFileActionsProps;
+  /** What the share menu shares. Null is nothing, with no menu. */
+  shareSrc?: string | null;
   onClose: () => void;
 }) {
   const root = useBrainUiRoot();
@@ -38,13 +45,16 @@ export function ImageViewer({
       refitKey={loaded ? src : null}
       maxFitScale={1}
       label={`Image viewer: ${filename}`}
+      detail={original ? <OriginalFileActions {...original} /> : undefined}
       actions={
-        <ShareMenu
-          // Keyed by the image: a prepared share is dropped when another one shows.
-          key={src}
-          options={buildImageShareOptions(root, src, filename, { mime, bytes })}
-          title="Share image"
-        />
+        shareSrc === null ? undefined : (
+          <ShareMenu
+            // Keyed by the image: a prepared share is dropped when another one shows.
+            key={shareSrc}
+            options={buildImageShareOptions(root, shareSrc, filename, { mime, bytes })}
+            title="Share image"
+          />
+        )
       }
     >
       {/* Not lazy: this only mounts once the reader has opened the viewer. */}

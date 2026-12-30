@@ -344,7 +344,11 @@ export function framesFor(
   legacy: readonly Pick<PendingAttachment, "bytes">[] = [],
 ): {
   attachments: ChatImageAttachment[];
-  previews: { previewUrl: string; mediaType: ChatImageAttachment["mediaType"] }[];
+  previews: {
+    previewUrl: string;
+    mediaType: ChatImageAttachment["mediaType"];
+    fileId?: string;
+  }[];
 } | null {
   const attachments: ChatImageAttachment[] = [];
   for (const inline of chooseFrames(files, (file) => frameOf(root, file), legacy).values()) {
@@ -356,6 +360,7 @@ export function framesFor(
     previews: attachments.filter(isPicture).map((a) => ({
       previewUrl: `data:${a.mediaType};base64,${a.data}`,
       mediaType: a.mediaType,
+      ...(a.fileId ? { fileId: a.fileId } : {}),
     })),
   };
 }

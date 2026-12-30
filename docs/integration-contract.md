@@ -146,6 +146,13 @@ and `OriginalFileActions` is the original in a viewer's head. They are
 presentational; no tool, wire or storage contract changes with them.
 See [the package API](integration-contract/package-api.md#ui-kit-sent-image-row-and-its-original-additive-0470-4015).
 
+## Sent images and their originals in the transcript (additive, 0.47.0, #3988)
+
+`MessageAttachment` in `@schlessera/brain-ui-react` takes the `fileId` of its
+original and `ZoomViewer` a `detail` line. No route, wire or storage contract
+changes with them. See
+[the package API](integration-contract/package-api.md#sent-images-and-their-originals-in-the-transcript-additive-0470-3988).
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 A tainted interactive `Network` card may offer "Always allow this host"

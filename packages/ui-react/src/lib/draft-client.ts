@@ -111,6 +111,7 @@ function framePreviews(
     .map((frame) => ({
       previewUrl: `data:${frame.mediaType};base64,${frame.data}`,
       mediaType: frame.mediaType,
+      ...(frame.fileId ? { fileId: frame.fileId } : {}),
     }));
 }
 

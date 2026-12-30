@@ -426,7 +426,11 @@ describe("the draft client", () => {
       .buffers[SESSION]!.messages.find((m) => m.role === "user")!;
     expect(row.attachmentFiles).toEqual(files);
     expect(row.attachments).toEqual([
-      { previewUrl: "data:image/jpeg;base64,BBBB", mediaType: "image/jpeg" },
+      {
+        previewUrl: "data:image/jpeg;base64,BBBB",
+        fileId: permitImage.fileId,
+        mediaType: "image/jpeg",
+      },
     ]);
   });
 

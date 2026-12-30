@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-react": minor
+---
+
+A sent image is one row in the transcript instead of a thumbnail beside a file row. The row opens the preview, and "Open original" and "Download original" are in the viewer. The two are matched by the original's id only, so two images with the same name stay apart. An image without its original, or an original without its preview, keeps its own display (#3988).

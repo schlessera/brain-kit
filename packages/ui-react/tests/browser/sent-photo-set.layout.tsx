@@ -236,7 +236,9 @@ describe("the row", () => {
     const files = [permitImage, photoSetFile(37)];
     const sender = client(() => photoList(files[1]!, range(1, 37)));
     send(sender, files, 4);
-    expect(document.querySelectorAll('img[alt="Attached image"]')).toHaveLength(1);
+    // Its frame names it, so it is one row with its picture (#3988).
+    expect(document.querySelectorAll("[data-sent-image] img")).toHaveLength(1);
+    expect(document.querySelectorAll('img[alt="Attached image"]')).toHaveLength(0);
     sender.close();
     const reader = client(() => photoList(files[1]!, range(1, 37)));
     reader.replay(files, 3, 1);
