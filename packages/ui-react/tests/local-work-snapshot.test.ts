@@ -1637,7 +1637,7 @@ describe("files the page closed on (#3155)", () => {
     });
 
     // Only this device knows that the chat took the draft: its bind has not reached the host.
-    for (const outcome of ["kept", "deleted"] as const)
+    for (const outcome of ["kept", "deleted", "sent in another tab"] as const)
       test(`notes of a draft that waits for the check of its chat stay out of the new chat: ${outcome}`, async () => {
         const list = Promise.withResolvers<Response>();
         const r = createBrainUiRoot({ storage: null, request: async () => list.promise });
@@ -1682,11 +1682,182 @@ describe("files the page closed on (#3155)", () => {
           principalKey: "odysseus",
           capabilities: { chatDeletion: true },
         });
+        if (outcome !== "kept") data.delete(draftKey(RAFT.draftId));
         list.resolve(Response.json({ sessions: [{ id: "odysseus-ithaca" }] }));
         for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+        if (outcome !== "kept") {
+          expect(lost(), "ENDS_WITH_ITS_DRAFT").toEqual({ uploads: [], photos: [] });
+          return;
+        }
         expect(r.stores.drafts.getState().drafts[RAFT.draftId]?.text).toBe("Will it float?");
         expect(lost()).toEqual(both);
       });
+  });
+
+  describe("of a new chat's draft that another device put in a chat, deleted since", () => {
+    const ITHACA_ID = "odysseus-ithaca";
+    const PYRE = { draftId: "draft-pyre", sessionId: null, names: ["pyre.pdf"] };
+    const photos = [RAFT, PYRE].map(({ draftId }, i) => ({
+      draftId,
+      sessionId: null,
+      numbers: [i + 3],
+    }));
+    const bothOf = ({ work }: Page) => {
+      const r = work.restore.getState();
+      return { uploads: r.uploads ?? [], photos: r.photos ?? [] };
+    };
+    const KEPT = { uploads: [PYRE, AEAEA], photos: [photos[1]!] };
+    const hostCopy = (sessionId: string, text = "Row, do not float.") => ({
+      draftId: RAFT.draftId,
+      sessionId,
+      text,
+      attachments: [],
+      files: [],
+      revision: 1,
+      updatedAt: 1,
+    });
+    const seed = (more: object = {}) => ({
+      ...stored(RAFT.draftId, "Will it float?", more),
+      ...stored(PYRE.draftId, "Bury Elpenor."),
+      [`${SCOPE}/context`]: {
+        ...context(null, RAFT.draftId, [RAFT, PYRE, AEAEA])[`${SCOPE}/context`],
+        photos,
+      },
+      // The other tab has not followed the draft: its view is as it was written.
+      [`${SCOPE}/context/telemachus`]: {
+        ...context(null, "", [RAFT, PYRE, AEAEA])[`${SCOPE}/context`],
+        photos,
+      },
+    });
+    const ended = async (page: Page) => {
+      expect(bothOf(page), "ENDS_WITH_ITS_CHAT").toEqual(KEPT);
+      const { drafts, fresh } = page.r.stores.drafts.getState();
+      expect(drafts[RAFT.draftId]).toBeUndefined();
+      expect(drafts[PYRE.draftId]?.text, "unrelated work stays").toBe("Bury Elpenor.");
+      expect(fresh, "NO_DEAD_ID").not.toBe(RAFT.draftId);
+      await until(() => !page.data.has(draftKey(RAFT.draftId)));
+      await page.work.snapshotNow();
+      expect(JSON.stringify([...page.data.values()]), "ON_DISK").not.toContain(RAFT.draftId);
+      expect(JSON.stringify([...page.data.values()])).not.toContain("raft.pdf");
+      const next = await reopen(page);
+      expect(bothOf(next), "AFTER_RELOAD").toEqual(KEPT);
+      expect(next.r.stores.drafts.getState().drafts[PYRE.draftId]?.text).toBe("Bury Elpenor.");
+    };
+    const remove = (page: Page) => {
+      page.r.localWork = page.work;
+      page.r.stores.deletions.retire({ sessionId: ITHACA_ID, historyOwnerIds: [] });
+    };
+
+    for (const open of [true, false])
+      test(`${open ? "open" : "left"}: its notes go with it, and the others stay`, async () => {
+        const page = await harness(seed());
+        const drafts = () => page.r.stores.drafts.getState();
+        if (!open) drafts().newChat();
+        drafts().restore(hostCopy(ITHACA_ID));
+        expect(drafts().drafts[RAFT.draftId]!.conflict?.other.sessionId).toBe(ITHACA_ID);
+        expect(drafts().fresh === RAFT.draftId).toBe(open);
+        remove(page);
+        await ended(page);
+      });
+
+    test("under the ids it had before, in another tab's view", async () => {
+      const page = await harness(seed());
+      const drafts = () => page.r.stores.drafts.getState();
+      // Its id is used up on the host, twice: the words go on under another one.
+      drafts().hostGone(RAFT.draftId);
+      const between = drafts().fresh;
+      drafts().hostGone(between);
+      const moved = drafts().fresh;
+      expect(notes(page)[0]!.draftId, "the note follows").toBe(moved);
+      await page.work.snapshotNow();
+      drafts().restore({ ...hostCopy(ITHACA_ID), draftId: moved });
+      expect(drafts().drafts[moved]!.conflict).not.toBeNull();
+      remove(page);
+      for (const id of [RAFT.draftId, between, moved])
+        drafts().edit(id, null, { text: "A late transcript." });
+      expect(JSON.stringify(drafts().drafts), "LATE_WORK").not.toContain("A late transcript.");
+      await ended(page);
+    });
+
+    test("deleted while its login was away", async () => {
+      const page = await harness(seed());
+      const drafts = () => page.r.stores.drafts.getState();
+      drafts().restore(hostCopy(ITHACA_ID));
+      drafts().switchLogin("odysseus", "penelope", { account: "odysseus", all: true });
+      remove(page);
+      expect(bothOf(page), "ENDS_WITH_ITS_CHAT").toEqual(KEPT);
+      drafts().switchLogin("penelope", "odysseus", { account: null });
+      await ended(page);
+    });
+
+    test("deleted before this page could read what is stored", async () => {
+      const page = await harness(
+        seed({ bind: { sessionId: ITHACA_ID, requestId: "launch" } }),
+        {},
+        (r) => r.stores.deletions.retire({ sessionId: ITHACA_ID, historyOwnerIds: [] }),
+      );
+      await ended(page);
+    });
+
+    test("nothing that was still being made for it lands in the new chat", async () => {
+      const page = await harness(seed());
+      const drafts = () => page.r.stores.drafts.getState();
+      drafts().restore(hostCopy(ITHACA_ID));
+      remove(page);
+      drafts().edit(RAFT.draftId, null, { text: "A late transcript." });
+      expect(JSON.stringify(drafts().drafts), "LATE_WORK").not.toContain("A late transcript.");
+      drafts().edit(drafts().fresh, null, { text: "Ask Circe." });
+      expect(drafts().drafts[drafts().fresh]?.text, "the new chat works on").toBe("Ask Circe.");
+      await ended(page);
+    });
+
+    test("a version another tab wrote meanwhile is not taken with it", async () => {
+      const page = await harness(seed());
+      page.r.stores.drafts.getState().restore(hostCopy(ITHACA_ID));
+      const theirs = {
+        ...(page.data.get(draftKey(RAFT.draftId)) as object),
+        text: "Telemachus wrote this.",
+        deviceRevision: 7,
+      };
+      page.data.set(draftKey(RAFT.draftId), theirs);
+      remove(page);
+      await page.work.snapshotNow();
+      expect(JSON.stringify([...page.data.values()])).toContain("Telemachus wrote this.");
+      expect(bothOf(page)).toEqual(KEPT);
+    });
+
+    test("a conflict in another chat changes nothing", async () => {
+      const page = await harness(seed());
+      const { drafts } = page.r.stores;
+      drafts.getState().restore(hostCopy("odysseus-aeaea"));
+      remove(page);
+      await page.work.snapshotNow();
+      expect(bothOf(page)).toEqual({ uploads: [RAFT, PYRE, AEAEA], photos });
+      expect(drafts.getState().drafts[RAFT.draftId]?.text).toBe("Will it float?");
+      expect(drafts.getState().fresh).toBe(RAFT.draftId);
+    });
+  });
+
+  test("a new chat's note does not move to the next new chat when its message is accepted", async () => {
+    const page = await harness({
+      ...stored(RAFT.draftId, "Will it float?"),
+      ...context(null, RAFT.draftId, [RAFT, AEAEA]),
+    });
+    const drafts = page.r.stores.drafts.getState();
+    drafts.beginSend(
+      {
+        requestId: "launch",
+        draftId: RAFT.draftId,
+        sessionId: null,
+        text: "Will it float?",
+        attachments: [],
+      } as unknown as Parameters<typeof drafts.beginSend>[0],
+      "Will it float?",
+    );
+    drafts.accepted("launch", "odysseus-ithaca");
+    drafts.newChat();
+    expect(page.r.stores.drafts.getState().drafts).toEqual({});
+    expect(notes(page), "ENDS_WITH_ITS_DRAFT").toEqual([AEAEA]);
   });
 
   test("deleting a chat takes the notes of its unsent draft from another tab's saved view", async () => {

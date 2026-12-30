@@ -130,8 +130,11 @@ export interface LocalWorkStatus {
 }
 
 export interface LocalWork {
-  /** @internal Remove a retired chat's bound copies in this account only. */
-  retire?(sessionId: string): void;
+  /**
+   * @internal Remove a retired chat's bound copies in this account only, and what is kept for
+   * `drafts`: the ids its drafts had in the draft store.
+   */
+  retire?(sessionId: string, drafts?: ReadonlySet<string>): void;
   /**
    * @internal The login is about to change: what it typed last is written as
    * it stands, and nothing more is until the host names the new account.
@@ -550,26 +553,29 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     navigate: boolean;
   } | null = null;
 
-  function retire(sessionId: string) {
+  /** Lets go of what the page before this one lost for these. */
+  function forgetLost(lost: (note: { draftId: string; sessionId: string | null }) => boolean) {
+    const { uploads, photos } = restore.getState();
+    if (uploads?.some(lost) || photos?.some(lost))
+      restore.setState({
+        uploads: uploads?.filter((note) => !lost(note)),
+        photos: photos?.filter((note) => !lost(note)),
+      });
+  }
+  function retire(sessionId: string, drafts: ReadonlySet<string> = new Set()) {
     deferredContext?.keys.delete(sessionId);
     if (!deferredContext?.keys.size) deferredContext = null;
     // A draft of a new chat can belong to the deleted one too, and its notes name no chat.
-    const gone = new Set<string>();
+    const gone = new Set(drafts);
     for (const [id, keys] of deferredDrafts)
       if (keys.includes(sessionId)) {
         deferredDrafts.delete(id);
         gone.add(id);
       }
-    const other = (lost: { draftId: string; sessionId: string | null }) =>
-      lost.sessionId !== sessionId && !gone.has(lost.draftId);
     const handle = partition ?? (held() ? partitions.open(accountPartition(held()!)) : null);
     if (!handle) return;
-    const r = restore.getState();
-    restore.setState({
-      scroll: r.scroll?.sessionId === sessionId ? null : r.scroll,
-      uploads: r.uploads?.filter(other),
-      photos: r.photos?.filter(other),
-    });
+    if (restore.getState().scroll?.sessionId === sessionId) restore.setState({ scroll: null });
+    forgetLost((note) => note.sessionId === sessionId || gone.has(note.draftId));
     // A snapshot which already captured the old draft finishes first. Use
     // the same cross-tab lock and read the actual committed rows inside it.
     void lockWork(`brain-ui:work:${held()}:${scope}`, () =>
@@ -582,7 +588,11 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         for (const { key, value } of rows) {
           if (key.startsWith(`${scope}/draft/`)) {
             const d = parseDraft(value);
-            if (!d || !retiredDraft(d)) continue;
+            // Without a sign of the chat in the record: only what this page wrote or read, never
+            // another tab's own version.
+            const ours =
+              gone.has(d?.draftId ?? "") && draftVersion(value) === versions.get(d!.draftId);
+            if (!d || !(retiredDraft(d) || ours)) continue;
             changes.push({ delete: key });
             written.delete(d.draftId);
             committed.delete(d.draftId);
@@ -1224,7 +1234,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           draftId !== fresh &&
           !deferredDrafts.has(draftId)
         ) {
-          if (before[draftId]) continue;
+          if (before[note.draftId] || before[draftId]) continue;
           if (!drafts[fresh]) draftId = fresh;
         }
         const placed = draftId === note.draftId ? note : { ...note, draftId };
@@ -1336,7 +1346,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         navigate,
       };
     }
-    if (ctx) ctx = filterContext(ctx, unavailable);
+    if (ctx)
+      ctx = filterContext(
+        ctx,
+        unavailable,
+        new Set(kept.filter(retiredDraft).map((d) => d.draftId)),
+      );
     // Shared navigation is only a fallback. A cold tab resumes its own
     // committed view unless the reader already navigated or started typing.
     let restoredSession = false;
@@ -1537,6 +1552,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
             currentKeys.some((key, index) => keys[index] !== key)
           ) {
             deferredDrafts.delete(id);
+            // Deleted or sent in another tab meanwhile, or its chat was deleted.
+            if (!d || retiredDraft(d)) forgetLost((note) => note.draftId === id);
             return;
           }
           if (keys.some(unavailable)) return;

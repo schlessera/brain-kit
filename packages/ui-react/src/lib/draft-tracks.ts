@@ -240,14 +240,19 @@ export function moveTracks(root: BrainUiServices, from: string, to: string): voi
   changed(reg);
 }
 
-export function retireTracks(root: BrainUiServices, sessionId: string) {
+export function retireTracks(
+  root: BrainUiServices,
+  sessionId: string,
+  drafts: ReadonlySet<string> = new Set(),
+) {
   const reg = registries.get(root.stores);
   if (!reg) return;
-  const key = trackKey(sessionId, "");
+  const keys = [trackKey(sessionId, ""), ...[...drafts].map((id) => trackKey(null, id))];
   let gone = false;
-  for (const entries of [reg.entries, ...reg.parked.values()]) {
-    entries.get(key)?.uploads.dispose();
-    gone = entries.delete(key) || gone;
-  }
+  for (const entries of [reg.entries, ...reg.parked.values()])
+    for (const key of keys) {
+      entries.get(key)?.uploads.dispose();
+      gone = entries.delete(key) || gone;
+    }
   if (gone) changed(reg);
 }

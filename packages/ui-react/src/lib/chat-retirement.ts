@@ -14,6 +14,8 @@ export function purgeChat(
   confirmed: boolean,
   /** The open view is this chat's: its session, or a voice chat that has none yet. */
   active: boolean,
+  /** The ids its drafts had: a new chat's draft can be the chat's by another device's save. */
+  gone: ReadonlySet<string> = new Set(),
 ) {
   const { chat, trackers, followUp, handoff, attachmentReads, sessions, deletions } = root.stores;
   const without = <T>(map: Record<string, T>) => {
@@ -82,7 +84,7 @@ export function purgeChat(
   trackers.getState().retire(key);
   followUp.getState().retire(key);
   attachmentReads.setState((s) => ({ reads: without(s.reads), loaded: without(s.loaded) }));
-  retireFiles(root, key);
+  retireFiles(root, key, gone);
   retirePhotos(root, key);
-  retireTracks(root, key);
+  retireTracks(root, key, gone);
 }

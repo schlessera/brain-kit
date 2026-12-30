@@ -2071,8 +2071,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           advanceSnapshots(d.draftId);
         }
     },
-    retire(key: string) {
-      for (const id of drafts.getState().retire(key)) {
+    /** Returns every id the chat's drafts had. */
+    retire(key: string): ReadonlySet<string> {
+      const gone = new Set(drafts.getState().retire(key));
+      for (const id of gone) {
         deferredReads.delete(id);
         bumpHost(id);
         deviceSeq.set(id, (deviceSeq.get(id) ?? 0) + 1);
@@ -2083,6 +2085,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       }
       // Only this device tied these to the chat. The host's copies are not part of it.
       releaseReads(key);
+      return gone;
     },
     /** Whether a host has named a login here: a later socket may be another one's. */
     named: () => named,

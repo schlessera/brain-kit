@@ -445,7 +445,10 @@ export interface DraftStoreState {
   originOf(draftId: string): string;
   /** @internal The editable target of an immutable send snapshot. */
   sendDraftId(requestId: string): string | undefined;
-  /** Forget one session's editable drafts, links and held sends. */
+  /**
+   * Forget one session's editable drafts, links and held sends. Returns every id those drafts had,
+   * parked ones included: whatever else is kept under one of them ends too.
+   */
   retire(sessionId: string): string[];
   /**
    * Another login: park the previous one's unbound work (`all`: every draft,
@@ -1254,7 +1257,12 @@ export function createDraftStore(
         delete next.parked[login];
         next.sends = { ...next.sends, ...work.sends };
         next.orphans = [...next.orphans, ...work.orphans];
-        if (!hasContent(next.drafts[next.fresh])) next.fresh = work.fresh;
+        const shown = work.drafts[work.fresh];
+        if (
+          !hasContent(next.drafts[next.fresh]) &&
+          !(shown && options.known && draftSessionIds(shown).some(options.known))
+        )
+          next.fresh = work.fresh;
         for (const parked of Object.values(work.drafts)) {
           // Its chat, or the voice chat its words came from, can be gone by now.
           if (options.known && draftSessionIds(parked).some(options.known)) {
@@ -1396,6 +1404,10 @@ export function createDraftStore(
           release(d.attachments, []);
           delete drafts[d.draftId];
         }
+        // Another login's leave when their login is back: `unpark` checks them.
+        for (const { drafts: away } of Object.values(s.parked))
+          for (const d of Object.values(away))
+            if (draftSessionIds(d).includes(sessionId)) ids.add(d.draftId);
         let targets = s.links.sendTargets;
         for (const send of Object.values(sends)) {
           if (
@@ -1409,6 +1421,14 @@ export function createDraftStore(
           targets = minus(targets, send.requestId);
         }
         const l = s.links;
+        const former = new Set(ids);
+        for (const id of [...Object.keys(l.successors), ...Object.keys(l.deviceRedirects)])
+          if (ids.has(follow(id).id)) former.add(id);
+        for (const id of Object.keys(l.retired)) if (l.retired[id] === sessionId) former.add(id);
+        for (const id of ids) if (Object.hasOwn(l.origins, id)) former.add(l.origins[id]!);
+        // The next words in the new-chat view are no part of the draft it showed. Voice work of
+        // that view is found by where its line of ids began.
+        const next = ids.has(s.fresh) ? mintDraftId() : null;
         const keepLinks = (links: Readonly<Record<string, string>>) =>
           Object.fromEntries(
             Object.entries(links).filter(
@@ -1418,21 +1438,32 @@ export function createDraftStore(
         set({
           drafts,
           sends,
+          ...(next ? { fresh: next } : {}),
           orphans: s.orphans.filter((o) => !ids.has(o.draftId)),
           links: {
             ...l,
             sendTargets: targets,
             minted: minus(l.minted, sessionId),
             deviceViews: minus(l.deviceViews, sessionId),
-            retired: keepLinks(l.retired),
+            // Work still being made for one of them is the closed chat's: it is refused with it.
+            retired: {
+              ...keepLinks(l.retired),
+              ...Object.fromEntries([...former].map((id) => [id, sessionId])),
+            },
             deviceRedirects: keepLinks(l.deviceRedirects),
             successors: keepLinks(l.successors),
-            origins: keepLinks(l.origins),
+            origins: {
+              ...keepLinks(l.origins),
+              ...(next ? { [next]: own(l.origins, s.fresh) ?? s.fresh } : {}),
+            },
           },
           ...(s.outgoingFull?.sessionId === sessionId ? { outgoingFull: null } : {}),
           ...(s.versionSwitch && ids.has(s.versionSwitch.draftId) ? { versionSwitch: null } : {}),
         });
-        return [...ids];
+        // The new-chat view keeps its queues where its line began: a repeated retirement ends none.
+        const after = get();
+        const live = new Set([...Object.keys(drafts), after.fresh].map(after.originOf));
+        return [...former].filter((id) => next !== null || !live.has(id));
       },
       switchLogin(previous, next, { account, all = false, orphans = [] }) {
         const s = get();

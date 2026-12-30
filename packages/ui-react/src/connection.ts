@@ -282,9 +282,12 @@ export function createWebSocketClient(root: BrainUiServices) {
       if (!confirmed) return purgeChat(root, key, local, false, active);
       retries.retire(key);
       services.answers.retire(key);
-      services.drafts.retire(key);
-      purgeChat(root, key, local, true, active);
-      root.localWork?.retire?.(key);
+      const { closedKey, closedView } = root.stores.deletions.getState();
+      const gone = services.drafts.retire(key);
+      // The new-chat view can get another id here, but nobody left the closed chat's.
+      if (closedView) root.stores.deletions.setState({ closedKey, closedView });
+      purgeChat(root, key, local, true, active, gone);
+      root.localWork?.retire?.(key, gone);
     },
     refresh(switched) {
       const { sessions, handoff } = root.stores;

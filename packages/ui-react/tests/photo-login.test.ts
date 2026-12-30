@@ -560,6 +560,39 @@ describe("photos of a chat that may be deleted", () => {
       }
     });
 
+  test("whose new chat's draft another device put in it: they go, another new chat's stay", async () => {
+    const page = boot();
+    await page.signIn("odysseus");
+    page.holdCall("PUT photos/1");
+    const other = page.drafts().fresh;
+    await page.photograph(null, 1);
+    page.drafts().edit(other, null, { text: "Bury Elpenor." });
+    page.drafts().newChat();
+    const id = page.drafts().fresh;
+    await page.photograph(null, 2);
+    page.drafts().edit(id, null, { text: "Will it float?" });
+    const { conflictWith } = page.drafts();
+    conflictWith(
+      id,
+      {
+        draftId: id,
+        sessionId: SESSION,
+        text: "Row, do not float.",
+        attachments: [],
+        files: [],
+        revision: 9,
+        updatedAt: 1,
+      },
+      true,
+    );
+    expect(unstoredPhotos(page.ui).map((p) => p.draftId)).toEqual([other, id]);
+    page.ui.stores.deletions.retire({ sessionId: SESSION, historyOwnerIds: [] });
+    expect(page.drafts().fresh).not.toBe(id);
+    expect(unstoredPhotos(page.ui), "ENDS_WITH_ITS_CHAT").toEqual([
+      { draftId: other, sessionId: null, numbers: [1] },
+    ]);
+  });
+
   test("deleted while another login was here: they do not come back", async () => {
     const page = boot({ chatDeletion: false });
     await page.signIn("odysseus");

@@ -326,6 +326,59 @@ for (const kind of KINDS)
       expect(page.uploads).toHaveLength(before);
     });
 
+    for (const where of ["open", "left", "away"] as const)
+      test(`ends with a chat that took its new chat's draft: ${where}`, async () => {
+        // Only a host that cannot check a chat lets a draft with one wait for its login.
+        const page = boot({ chatDeletion: where !== "away" });
+        await page.signIn("odysseus");
+        const drafts = () => page.ui.stores.drafts.getState();
+        const other = drafts().fresh;
+        page.choose(kind, trackKey(null, other), names[1]!);
+        drafts().edit(other, null, { text: "Bury Elpenor." });
+        drafts().newChat();
+        const id = drafts().fresh;
+        const key = trackKey(null, id);
+        page.choose(kind, key, names[0]!);
+        drafts().edit(id, null, { text: "Will it float?" });
+        act(() =>
+          drafts().restore({
+            draftId: id,
+            sessionId: CHAT,
+            text: "Row, do not float.",
+            attachments: [],
+            files: [],
+            revision: 1,
+            updatedAt: 1,
+          }),
+        );
+        expect(drafts().drafts[id]!.conflict?.other.sessionId).toBe(CHAT);
+        if (where === "left") drafts().newChat();
+        if (where === "away") await page.signIn("penelope");
+        page.ui.stores.deletions.setState({ closedKey: CHAT, closedView: "unconfirmed" });
+        const retire = () =>
+          act(() => page.ui.stores.deletions.retire({ sessionId: CHAT, historyOwnerIds: [] }));
+        retire();
+        expect(page.ui.stores.deletions.getState().closedView, "the reader is still told").toBe(
+          "other",
+        );
+        if (where === "away") await page.signIn("odysseus");
+        expect(drafts().drafts[id]).toBeUndefined();
+        expect(drafts().fresh, "NO_DEAD_ID").not.toBe(id);
+        const before = page.uploads.length;
+        expect(page.names(kind, key), "ENDS_WITH_ITS_CHAT").toEqual([]);
+        page.clear(kind, trackKey(null, other));
+        expect(asksToLeave(), "nothing of it is left to lose").toBe(false);
+        // The new chat goes on, and the same news again ends nothing of it.
+        const now = trackKey(null, drafts().originOf(drafts().fresh));
+        if (where === "open") expect(now, "voice work of this view finds it").toBe(key);
+        page.choose(kind, now, names[1]!);
+        retire();
+        expect(page.names(kind, now), "NEW_WORK_STAYS").toEqual([names[1]!]);
+        await settle();
+        expect(page.uploads.slice(before).map((u) => u.name)).toEqual([names[1]!]);
+        expect(drafts().drafts[other]?.text).toBe("Bury Elpenor.");
+      });
+
     test("joins what the same person chose in that chat meanwhile", async () => {
       const page = boot({ chatDeletion: false });
       await page.signIn("odysseus");

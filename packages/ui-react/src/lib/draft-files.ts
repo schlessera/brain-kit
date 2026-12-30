@@ -209,12 +209,21 @@ export function dropSnapshotUploads(root: BrainUiServices, snapshotId: string): 
   for (const entry of reg.entries.values()) entry.queue.dropSnapshot(snapshotId);
 }
 
-export function retireFiles(root: BrainUiServices, sessionId: string) {
+/** Its chat was deleted, and with it the drafts that had the ids in `gone`: their uploads end. */
+export function retireFiles(
+  root: BrainUiServices,
+  sessionId: string,
+  gone: ReadonlySet<string> = new Set(),
+) {
   const reg = registries.get(root.stores);
   if (!reg) return;
   for (const entries of [reg.entries, ...reg.parked.values()])
     for (const [key, entry] of entries)
-      if (entry.sessionId === sessionId || key === `session:${sessionId}`) {
+      if (
+        entry.sessionId === sessionId ||
+        key === `session:${sessionId}` ||
+        (key.startsWith("draft:") && gone.has(key.slice(6)))
+      ) {
         entry.queue.dispose();
         entries.delete(key);
       }
