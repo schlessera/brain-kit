@@ -14,6 +14,7 @@ import type {
 } from "../chat-state.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
+import { restoreToolIdentities } from "./tool-identity.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
 import { sameAskKind } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
@@ -890,6 +891,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           : [...messages, ...existing.messages];
         if (replace) {
           keepPageApprovals(next, existing.messages);
+          restoreToolIdentities(next, existing.messages);
           revokeAttachmentUrls(existing.messages, next);
         }
         const askUser = reconcileAsks(next, existing.messages, existing);
@@ -929,6 +931,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             }
           : null;
         const drawn = base ? keepDrawnMessages(messages, base) : { messages, isStreaming: false };
+        if (existing) restoreToolIdentities(drawn.messages, existing.messages);
         if (existing) reconcileAsks(drawn.messages, existing.messages);
         if (existing) revokeAttachmentUrls(existing.messages, drawn.messages);
         const restoredApprovals = markRestoredNetworkApprovals(existing?.networkApprovals);
@@ -1009,6 +1012,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
           const kept = existing.messages.slice(0, held ? boundary : received.length);
           const drawn = keepDrawnMessages(all, current, true, kept);
+          restoreToolIdentities(drawn.messages, current.messages, kept.length);
           reconcileAsks(drawn.messages, current.messages);
           revokeAttachmentUrls(existing.messages, drawn.messages);
           return {
@@ -1061,6 +1065,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           return { replay: undefined };
         }
         const drawn = keepDrawnMessages(received, existing, false);
+        restoreToolIdentities(drawn.messages, existing.messages);
         reconcileAsks(drawn.messages, existing.messages);
         revokeAttachmentUrls(existing.messages, drawn.messages);
         return { ...drawn, replay: undefined };

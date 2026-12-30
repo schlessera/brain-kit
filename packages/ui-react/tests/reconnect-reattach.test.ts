@@ -128,6 +128,256 @@ function emptyResume() {
   return { root, socket };
 }
 
+describe("tool IDs across turns and reconnects", () => {
+  function turn(socket: Socket, turnId: string, sessionId = "s1") {
+    const scope = { sessionId, turnId };
+    const call = (toolUseId: string) => ({ ...scope, toolUseId, toolName: "Read" });
+    return {
+      start: (id: string) => socket.deliver({ type: "tool_use_start", ...call(id) }),
+      input: (toolUseId: string, partialJson: string) =>
+        socket.deliver({ type: "tool_input_delta", ...scope, toolUseId, partialJson }),
+      complete: (id: string) =>
+        socket.deliver({ type: "tool_use_complete", ...call(id), input: { path: turnId } }),
+      request: (id: string) =>
+        socket.deliver({ type: "tool_approval_request", ...call(id), input: { path: turnId } }),
+      result: (toolUseId: string, output: string) =>
+        socket.deliver({ type: "tool_result", ...scope, toolUseId, output, isError: false }),
+      idle: () => socket.deliver({ type: "status", ...scope, status: "idle" }),
+    };
+  }
+  const calls = (root: BrainUiRoot) => buffer(root).messages.flatMap((m) => m.toolCalls);
+
+  for (const reused of ["final", "original"] as const) {
+    test(`a provider can finalize a new call with the ${reused} ID from an earlier turn`, () => {
+      const { root, socket } = running("", true);
+      const first = turn(socket, "t1");
+      first.start("wax");
+      const id = reused === "final" ? "wax" : "seal";
+      first.complete(id);
+      first.result(id, "Troy");
+      first.idle();
+
+      const second = turn(socket, "t2");
+      second.start("temporary");
+      second.input("temporary", "Ithaca");
+      second.complete("wax");
+      second.result("wax", "Home");
+      expect(calls(root).map((t) => [t.id, t.status, t.input.path, t.output])).toEqual([
+        [id, "complete", "t1", "Troy"],
+        ["wax", "complete", "t2", "Home"],
+      ]);
+      expect(calls(root)[1]!.inputJson).toBe("Ithaca");
+    });
+  }
+
+  for (const replacement of ["approval", "history", "restored approval"] as const) {
+    test(`a late result cannot overwrite a reused ID after ${replacement}`, () => {
+      const { root, socket } = running("", true);
+      const first = turn(socket, "t1");
+      first.start("wax");
+      first.complete("wax");
+      first.result("wax", "Troy");
+      first.idle();
+      const second = turn(socket, "t2");
+      second.start("wax");
+      second.complete("wax");
+      if (replacement !== "approval") {
+        second.idle();
+        socket.deliver({
+          type: "session_history",
+          sessionId: "s1",
+          messages: ["t1", "t2"].flatMap((turnId) => [
+            history("")[0]!,
+            {
+              role: "assistant",
+              turnId,
+              content: "",
+              toolCalls: [{ id: "wax", name: "Read", input: { path: turnId }, output: turnId }],
+            },
+          ]),
+        });
+        expect(calls(root).map((t) => t.output)).toEqual(["t1", "t2"]);
+      }
+      if (replacement !== "history") {
+        second.request("wax");
+        second.request("wax");
+      }
+      const card = calls(root).at(-1)!;
+      expect(card.status).toBe(replacement === "history" ? "complete" : "pending_approval");
+      if (replacement === "restored approval") expect(card.approvalTurnId).toBe("t2");
+      first.result("wax", "Late");
+      expect(calls(root).at(-1)).toEqual(card);
+      expect(calls(root)[0]!.output).toBe(replacement === "approval" ? "Troy" : "t1");
+      second.result("wax", "Home");
+      expect(calls(root).at(-1)).toMatchObject({ status: "complete", output: "Home" });
+    });
+  }
+
+  test("rollover before history keeps the call's turn on an earlier answer", () => {
+    const { root, socket } = running("", true);
+    const first = turn(socket, "t1");
+    first.start("wax");
+    first.complete("wax");
+    first.result("wax", "Troy");
+    const second = turn(socket, "t2");
+    second.start("wax");
+    second.complete("wax");
+    second.request("wax");
+    first.result("wax", "Late");
+    expect(buffer(root).messages.at(-1)!.turnId).toBe("t1");
+    expect(calls(root).map((t) => [t.status, t.input.path, t.output])).toEqual([
+      ["complete", "t1", "Troy"],
+      ["pending_approval", "t2", undefined],
+    ]);
+    second.result("wax", "Home");
+    expect(calls(root).map((t) => t.output)).toEqual(["Troy", "Home"]);
+  });
+
+  test("a new approval without a start does not replace an earlier turn's card", () => {
+    const { root, socket } = running("", true);
+    const first = turn(socket, "t1");
+    first.start("wax");
+    first.complete("wax");
+    first.result("wax", "Troy");
+    first.idle();
+    socket.deliver({ type: "text_delta", sessionId: "s1", turnId: "t2", text: SIRENS });
+    turn(socket, "t2").request("wax");
+    first.request("wax");
+    first.result("wax", "Late");
+    expect(calls(root).map((t) => [t.status, t.input.path, t.output])).toEqual([
+      ["complete", "t1", "Troy"],
+      ["pending_approval", "t2", undefined],
+    ]);
+  });
+
+  test("an approval without a matching ID leaves two same-name calls streaming", () => {
+    const { root, socket } = running("", true);
+    const live = turn(socket, "t1");
+    live.start("wax");
+    live.start("wax2");
+    live.request("seal");
+    live.input("wax", "Ithaca");
+    live.input("wax2", "Troy");
+    root.connection.flushChatDeltas();
+    expect(calls(root).map((t) => [t.id, t.status, t.inputJson])).toEqual([
+      ["wax", "streaming", "Ithaca"],
+      ["wax2", "streaming", "Troy"],
+      ["seal", "pending_approval", JSON.stringify({ path: "t1" }, null, 2)],
+    ]);
+  });
+
+  for (const split of [false, true]) {
+    test(`a cold background replay isolates results with a turn on the ${split ? "next chunk" : "tool row"}`, () => {
+      const { root, socket } = running("", true);
+      const frame = { type: "session_history", sessionId: "s2" };
+      const row = {
+        role: "assistant",
+        content: "",
+        turnId: split ? undefined : "t2",
+        toolCalls: [{ id: "wax", name: "Read", input: {}, output: "Ithaca" }],
+      };
+      socket.deliver({ ...frame, messages: [history("")[0]!, row] });
+      if (split)
+        socket.deliver({
+          ...frame,
+          append: true,
+          messages: [{ role: "assistant", turnId: "t2", content: SIRENS, toolCalls: [] }],
+        });
+      turn(socket, "t1", "s2").result("wax", "Late");
+      const card = () => root.stores.chat.getState().buffers.s2!.messages[1]!.toolCalls[0]!;
+      expect(card().output).toBe("Ithaca");
+      turn(socket, "t2", "s2").result("wax", "Home");
+      expect(card().output).toBe("Home");
+      expect(calls(root)).toEqual([]);
+    });
+  }
+
+  test("replaying a different turn under the same ID does not inherit a retired ID", () => {
+    const { root, socket } = running("", true);
+    const first = turn(socket, "t1");
+    first.start("temporary");
+    first.complete("wax");
+    first.idle();
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [
+        history("")[0]!,
+        {
+          role: "assistant",
+          turnId: "t2",
+          content: "",
+          toolCalls: [{ id: "wax", name: "Read", input: {}, output: "Ithaca" }],
+        },
+      ],
+    });
+    const second = turn(socket, "t2");
+    second.start("wax2");
+    second.complete("temporary");
+    second.result("temporary", "Home");
+    expect(calls(root).map((t) => [t.id, t.output])).toEqual([
+      ["wax", "Ithaca"],
+      ["temporary", "Home"],
+    ]);
+  });
+
+  for (const replacement of [
+    "approval",
+    "approval transition",
+    "replay",
+    "chunk",
+    "shifted replay",
+  ] as const) {
+    test(`a duplicate original ID after ${replacement} cannot consume a second Read`, () => {
+      const { root, socket } = running("", true);
+      const live = turn(socket, "t1");
+      live.start("temporary");
+      if (replacement === "approval transition") live.request("wax");
+      else live.complete("wax");
+      if (replacement === "replay" || replacement === "chunk" || replacement === "shifted replay") {
+        const chunk = replacement === "chunk";
+        const prompt = history("")[0]!;
+        if (chunk) socket.deliver({ type: "session_history", sessionId: "s1", messages: [prompt] });
+        socket.deliver({
+          type: "session_history",
+          sessionId: "s1",
+          append: chunk,
+          messages: [
+            ...(replacement === "shifted replay"
+              ? [prompt, { ...history("Troy")[1]!, turnId: "t0" }]
+              : []),
+            ...(chunk ? [] : [prompt]),
+            {
+              role: "assistant",
+              turnId: chunk ? undefined : "t1",
+              content: SIRENS,
+              toolCalls: [{ id: "wax", name: "Read", input: { path: "t1" }, output: "Troy" }],
+            },
+          ],
+        });
+      }
+      socket.deliver({
+        type: "status",
+        status: "thinking",
+        sessionId: "s1",
+        turnId: "t1",
+        retry: { attempt: 1 },
+      });
+      live.start("wax2");
+      if (replacement === "approval") live.request("wax");
+      live.complete("temporary");
+      live.result("temporary", "Late");
+      expect(buffer(root).messages.at(-1)!.nestedResults).toBeUndefined();
+      live.input("wax2", "Ithaca");
+      root.connection.flushChatDeltas();
+      expect(calls(root).map((t) => t.id)).toEqual(["wax", "wax2"]);
+      expect(calls(root)[1]).toMatchObject({ status: "streaming", inputJson: "Ithaca" });
+      live.complete("wax2");
+      expect(calls(root)[1]!.status).toBe("complete");
+    });
+  }
+});
+
 for (const shows of ["network use", "nothing"] as const) {
   test(`a chat without messages that shows ${shows} asks again on a reconnect (#6570)`, () => {
     globalThis.WebSocket = Socket as unknown as typeof WebSocket;

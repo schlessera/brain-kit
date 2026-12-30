@@ -25,6 +25,7 @@ import type {
   ToolCall,
 } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
+import { findTool, toolIdentity, withoutToolIdentity } from "./tool-identity.js";
 
 type ApprovalsSliceSlice = Pick<
   ChatState,
@@ -616,6 +617,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
 
         const msgs = [...chat.messages];
         const request = (previous: ToolCall | undefined, restored: boolean): ToolCall => ({
+          ...toolIdentity(toolUseId, turnId, previous),
           id: toolUseId,
           name: toolName,
           input,
@@ -636,18 +638,15 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             ? { restored: true as const, ...(turnId ? { approvalTurnId: turnId } : {}) }
             : {}),
         });
-        const holder = msgs.findLastIndex(
-          (m) => m.role === "assistant" && m.toolCalls.some((t) => t.id === toolUseId),
-        );
-        if (holder !== -1) {
-          const target = msgs[holder]!;
-          msgs[holder] = {
+        const call = findTool(msgs, toolUseId, turnId, toolName, "approval");
+        if (call === "stale") return {};
+        if (call) {
+          const target = msgs[call.holder]!;
+          const tool = target.toolCalls[call.index]!;
+          if (tool.readOnly && tool.readOnly !== "unlisted") return {};
+          msgs[call.holder] = {
             ...target,
-            toolCalls: target.toolCalls.map((t) =>
-              t.id !== toolUseId || (t.readOnly && t.readOnly !== "unlisted")
-                ? t
-                : request(t, !target.isStreaming),
-            ),
+            toolCalls: target.toolCalls.with(call.index, request(tool, !target.isStreaming)),
           };
           return { messages: msgs };
         }
@@ -681,19 +680,11 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           return { messages: msgs };
         }
         const last = msgs[index]!;
-        const existingIdx = last.toolCalls.findIndex(
-          (t) => t.name === toolName && t.status === "streaming",
-        );
-        const tools = [...last.toolCalls];
-        const toolCall = request(undefined, !last.isStreaming);
-        let parts = last.parts;
-        if (existingIdx >= 0) {
-          tools[existingIdx] = toolCall;
-        } else {
-          parts = [...parts, { kind: "tool", toolIndex: tools.length }];
-          tools.push(toolCall);
-        }
-        msgs[index] = { ...last, toolCalls: tools, parts };
+        msgs[index] = {
+          ...last,
+          toolCalls: [...last.toolCalls, request(undefined, !last.isStreaming)],
+          parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
+        };
         return { messages: msgs };
       }),
 
@@ -838,7 +829,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
                 if (!m.toolCalls.some((t) => t.restored && t.readOnly !== "revoked")) return m;
                 const toolCalls = m.toolCalls.map((t) => {
                   if (!t.restored || t.readOnly === "revoked") return t;
-                  const { approvalTurnId: _turn, ...rest } = t;
+                  const { approvalTurnId: _turn, ...rest } = withoutToolIdentity(t);
                   return { ...rest, id: `revoked-${nextId()}`, readOnly: "revoked" as const };
                 });
                 if (!m.turnShell) return { ...m, toolCalls };

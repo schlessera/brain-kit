@@ -562,6 +562,8 @@ describe("revocation", () => {
       expect(tool.readOnly).toBe("revoked");
       expect(["tool-wax", "tool-oar"]).not.toContain(tool.id);
       expect(tool.approvalTurnId).toBeUndefined();
+      const values = Reflect.ownKeys(tool).map((key) => Reflect.get(tool, key));
+      expect(values).not.toContain(sessionId === A ? "turn-2" : "turn-7");
       const shell = r.stores.chat.getState().buffers[sessionId]!.messages.find((m) => m.turnShell);
       expect(shell?.turnId).toBeUndefined();
     }

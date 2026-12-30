@@ -3,51 +3,10 @@
  * thinking and tool calls, and the per-message annotations a turn adds
  * while it runs.
  */
-import type { ChatKey, ChatMessage, ChatState, SessionChat, ToolCall } from "../chat-state.js";
+import type { ChatKey, ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, withoutRetry } from "./buffers.js";
-
-// A reconnected answer may still bear a previous turn's stamp. Keep the
-// tool's own start on the live call through immutable updates, out of JSON.
-const inputTurn = Symbol("inputTurn");
-const initialId = Symbol("initialId");
-type LiveTool = ToolCall & { [inputTurn]?: string; [initialId]?: string };
-
-function sameTurn(tool: LiveTool, turnId?: string) {
-  return !turnId || !tool[inputTurn] || tool[inputTurn] === turnId;
-}
-
-// A diagnostic can end a bubble before its queued input lands. Find the
-// call itself, even when text has already opened the next bubble. The usual
-// case stops at the last tool. An already known ID never falls back by name.
-function streamingCall(
-  messages: ChatMessage[],
-  id: string | undefined,
-  turnId?: string,
-  name?: string,
-) {
-  let candidate: { holder: number; index: number } | undefined;
-  let ambiguous = false;
-  for (let holder = messages.length - 1; holder >= 0; holder--) {
-    const message = messages[holder]!;
-    if (message.role !== "assistant") continue;
-    const tools = message.toolCalls;
-    // Direct store callers can still append to the last call.
-    if (id === undefined) return tools.length ? { holder, index: tools.length - 1 } : undefined;
-    for (let index = tools.length - 1; index >= 0; index--) {
-      const tool: LiveTool = tools[index]!;
-      const live = tool.status === "streaming" && sameTurn(tool, turnId);
-      if (tool.id === id || tool[initialId] === id) return live ? { holder, index } : undefined;
-      // Some providers finalize the ID on completion. Only a single
-      // streaming call in this turn can own such a transition.
-      if (live && tool.name === name) {
-        if (candidate) ambiguous = true;
-        candidate = { holder, index };
-      }
-    }
-  }
-  return ambiguous ? undefined : candidate;
-}
+import { findTool, toolIdentity } from "./tool-identity.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -68,7 +27,7 @@ type MessagesSliceSlice = Pick<
 >;
 
 export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
-  const { set, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant } = ctx;
+  const { set, nextId, mutateBuffer, mutateLastAssistant } = ctx;
   function updateCall(
     key: ChatKey,
     id: string | undefined,
@@ -77,9 +36,10 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
     name?: string,
   ) {
     mutateBuffer(key, (chat) => {
-      const call = streamingCall(chat.messages, id, turnId, name);
-      if (!call) return {};
+      const call = findTool(chat.messages, id, turnId, name);
+      if (!call || call === "stale") return {};
       const message = chat.messages[call.holder]!;
+      if (id !== undefined && message.toolCalls[call.index]!.status !== "streaming") return {};
       const toolCalls = [...message.toolCalls];
       toolCalls[call.index] = update(toolCalls[call.index]!);
       return { messages: ctx.replaceMessage(chat, call.holder, { ...message, toolCalls }) };
@@ -221,7 +181,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
             name: toolName,
             input: {},
             inputJson: "",
-            ...(turnId ? { [inputTurn]: turnId } : {}),
+            ...toolIdentity(toolUseId, turnId),
             status: "streaming",
             startedAt: Date.now(),
           },
@@ -231,6 +191,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
     appendToolInput: (key, partialJson, toolUseId, turnId) =>
       updateCall(key, toolUseId, turnId, (tool) => ({
         ...tool,
+        ...toolIdentity(tool.id, turnId, tool),
         inputJson: tool.inputJson + partialJson,
       })),
 
@@ -241,7 +202,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         turnId,
         (tool) => ({
           ...tool,
-          ...(tool.id !== toolUseId ? { [initialId]: tool.id } : {}),
+          ...toolIdentity(toolUseId, turnId, tool),
           id: toolUseId,
           input,
           status: "complete",
@@ -251,26 +212,28 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       ),
 
     setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) =>
-      mutateToolHolder(key, toolUseId, (last) => {
-        const index = last.toolCalls.findLastIndex((t) => t.id === toolUseId);
-        if (index >= 0 && !sameTurn(last.toolCalls[index]!, turnId)) return last;
-        if (index < 0) return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
-        return {
-          ...last,
-          toolCalls: last.toolCalls.map((t, i) =>
-            i === index
-              ? {
-                  ...t,
-                  output,
-                  isError,
-                  ...(policyChange ? { policyChange } : {}),
-                  ...(hostStop ? { hostStop } : {}),
-                  status: "complete" as const,
-                  endedAt: Date.now(),
-                }
-              : t,
-          ),
-        };
+      mutateBuffer(key, (chat) => {
+        const call = findTool(chat.messages, toolUseId, turnId);
+        if (call === "stale") return {};
+        const holder = call?.holder ?? chat.messages.findLastIndex((m) => m.role === "assistant");
+        if (holder < 0) return {};
+        const message = chat.messages[holder]!;
+        if (!call) {
+          const nestedResults = (message.nestedResults ?? 0) + 1;
+          return { messages: ctx.replaceMessage(chat, holder, { ...message, nestedResults }) };
+        }
+        const tool = message.toolCalls[call.index]!;
+        const toolCalls = message.toolCalls.with(call.index, {
+          ...tool,
+          ...toolIdentity(toolUseId, turnId, tool),
+          output,
+          isError,
+          ...(policyChange ? { policyChange } : {}),
+          ...(hostStop ? { hostStop } : {}),
+          status: "complete",
+          endedAt: Date.now(),
+        });
+        return { messages: ctx.replaceMessage(chat, holder, { ...message, toolCalls }) };
       }),
   };
 }
