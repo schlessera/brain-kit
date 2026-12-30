@@ -38,10 +38,8 @@ function claimed(rows: ChatMessage[], claim: MessageClaim): Turn | undefined {
   const free = turns.filter(
     (turn) => turn.prompt.fromHistory && !turn.prompt.requestId && samePrompt(turn, own!),
   );
-  // An answer drawn without its message can be below a row that had its own by then.
-  const before = new Set(
-    turnsIn([...(claim.below ?? [])]).flatMap(({ prompt, text }) => (text ? [prompt.id] : [])),
-  );
+  // An answer drawn without its message can be below a row that was there when this was sent.
+  const before = new Set(claim.below?.map(({ id }) => id));
   const named = claim.turnId
     ? free.find(
         ({ turn, prompt, rows }) =>

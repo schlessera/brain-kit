@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { claimPrompt } from "../src/stores/chat-slices/claimed-prompts.js";
 import { pairTurns, turnsIn, withoutUnsaved } from "../src/stores/chat-slices/unsaved-failures.js";
 import type { ChatMessage } from "../src/stores/chat-state.js";
 
@@ -1075,4 +1076,16 @@ describe("the pairs of drawn turns and the host's", () => {
       [2, 2],
     ]);
   });
+});
+
+// The page does not know here what was drawn when the message was sent.
+test("a card names no message for a late receipt, and a failure on its row does", () => {
+  const card = { fromHistory: undefined, turnShell: true as const, turnId: "two" };
+  const claims = (more: Partial<ChatMessage>) => {
+    const rows = [you(ASK), it("", { ...card, ...more }), you("And the tide?")];
+    const claim = { requestId: "second", text: ASK, turnId: "two", failed: true };
+    return claimPrompt(rows, claim, () => it(""))?.messages.map((row) => row.requestId);
+  };
+  expect(claims({})).toBeUndefined();
+  expect(claims({ failure: NO_CREW, failureReceived: true })?.[0]).toBe("second");
 });

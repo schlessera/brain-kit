@@ -51,6 +51,8 @@ export interface Turn {
   trimmed: string;
   turn: string | undefined;
   text: string;
+  /** The ids of the tools it asked for. */
+  tools: string[];
   /** This page waits for its receipt, and draws it apart from the transcript. More for a later one. */
   waits?: number;
 }
@@ -68,6 +70,7 @@ export function turnsIn(rows: ChatMessage[]): Turn[] {
       rows: answer,
       turn: answer.map(turnOf).find(Boolean),
       text: answerText(answer),
+      tools: toolsOf(answer),
     };
   });
 }
@@ -94,6 +97,7 @@ function answersAlone(rows: ChatMessage[], turns: Turn[]): Turn[] {
           trimmed: "",
           turn,
           text: answerText(answer),
+          tools: toolsOf(answer),
         });
       at += answer.length;
     }
@@ -128,6 +132,9 @@ const answerText = (rows: ChatMessage[]) =>
     .join("")
     .replace(/\s+/g, "");
 
+const toolsOf = (rows: ChatMessage[]) =>
+  rows.flatMap(({ toolCalls }) => toolCalls.map(({ id }) => id));
+
 export const sameTurn = (a: Turn, b: Turn) => !!a.turn && a.turn === b.turn;
 /** Two names are two turns, also under the same words (#577). Without both names it is unknown. */
 export const otherTurn = (a: Turn, b: Turn) => !!a.turn && !!b.turn && a.turn !== b.turn;
@@ -137,16 +144,40 @@ export function sameAnswer(saved: Turn, drawn: Turn): boolean {
   if (otherTurn(saved, drawn)) return false;
   if (saved.text && drawn.text)
     return saved.text.startsWith(drawn.text) || drawn.text.startsWith(saved.text);
-  const tools = new Set(saved.rows.flatMap((row) => row.toolCalls.map((tool) => tool.id)));
-  return drawn.rows.some((row) => row.toolCalls.some((tool) => tools.has(tool.id)));
+  return sameTools(saved, drawn);
 }
+
+const sameTools = (saved: Turn, drawn: Turn) => drawn.tools.some((id) => saved.tools.includes(id));
+
+/**
+ * Whether the drawn answer is all that the host has. One that only starts alike
+ * can be any turn's that began so, as when a failed message is sent again.
+ * Two that asked for other tools are two answers, though they say the same.
+ */
+const wholeAnswer = (saved: Turn, drawn: Turn) =>
+  !!saved.text &&
+  saved.text === drawn.text &&
+  (!saved.tools.length || !drawn.tools.length || sameTools(saved, drawn));
 
 // How much a pair says, each step outweighing any number of the next. The turn's
 // own id comes first, then a message that came from the host's history or an
-// answer both show, then the number of messages both have.
+// answer both show, then the number of messages both have, then whether that
+// answer is the same to its end.
 const NAMED = 1e12;
 const PROVEN = 1e6;
 const WORDS = 10;
+const WHOLE = 5;
+
+/** What the two answers say. */
+const likeness = (saved: Turn, drawn: Turn) =>
+  sameAnswer(saved, drawn) ? PROVEN + (wholeAnswer(saved, drawn) ? WHOLE : 0) : 0;
+
+/**
+ * Whether the drawn answer is the host's only so far, as it is still being
+ * written. It takes none from an earlier turn that ended with the same.
+ */
+const sameSoFar = (saved: Turn, drawn: Turn) =>
+  wholeAnswer(saved, drawn) && drawn.rows.some((row) => row.isStreaming);
 
 /** The last turn received so far, and the name of the running one when it can be that turn. */
 interface Newest {
@@ -154,6 +185,8 @@ interface Newest {
   running?: string;
   sent?: readonly Unreceipted[];
   drawn: Turn[];
+  /** Those of `drawn` that have no message. */
+  alone: Turn[];
 }
 
 /** A message of this page that the host has given no receipt for yet. */
@@ -213,15 +246,15 @@ const unreceipted = (saved: Turn, sent: readonly Unreceipted[] = [], answer?: Ch
  * its message: the same answer, or words this page has sent. `certain` has the names.
  */
 function evidenceAlone(saved: Turn, drawn: Turn, newest: Newest): number {
-  const answered = sameAnswer(saved, drawn);
+  const answered = likeness(saved, drawn);
   if (otherTurn(saved, drawn) || (saved.text && drawn.text && !answered)) return 0;
-  if (!unreceipted(saved, newest.sent, drawn.prompt)) return answered ? PROVEN : 0;
+  if (!unreceipted(saved, newest.sent, drawn.prompt)) return answered;
   // More than a turn in the same words that failed before it, and less than one
   // that was sent after it.
   const after = newest.drawn.some(
     (one) => one.at > drawn.at && one.prompt.role === "user" && samePrompt(saved, one),
   );
-  return (answered ? PROVEN : 0) + WORDS + (after ? -1 : 3);
+  return answered + WORDS + (after ? -1 : 3);
 }
 
 /**
@@ -230,10 +263,9 @@ function evidenceAlone(saved: Turn, drawn: Turn, newest: Newest): number {
  */
 const ranHere = ({ prompt, turn }: Turn) => !!prompt.unsureSent && turn === prompt.unsureTurn;
 
-/** Whether the answer of the host's `saved` turn is drawn as another client's, and not as that of `drawn`. */
-const answersOther = (saved: Turn, drawn: Turn, turns: Turn[]) =>
-  !sameAnswer(saved, drawn) &&
-  turns.some((one) => one !== drawn && one.prompt.role !== "user" && sameAnswer(saved, one));
+/** Whether the answer of the host's `saved` turn is one of those drawn `alone`, sooner than that of `drawn`. */
+const answersOther = (saved: Turn, drawn: Turn, alone: Turn[]) =>
+  alone.some((one) => likeness(saved, one) > likeness(saved, drawn));
 
 /** What says that the host's `saved` turn is the `drawn` one, or 0. */
 function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
@@ -244,7 +276,7 @@ function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
   const named = sameTurn(saved, drawn);
   const last = saved === newest.last;
   if (otherTurn(saved, drawn) || (!named && !samePrompt(saved, drawn))) return 0;
-  if (answersOther(saved, drawn, newest.drawn)) return 0;
+  if (answersOther(saved, drawn, newest.alone)) return 0;
   const failed = drawn.rows.some(failedHere);
   // The host names a turn's answer once it ends. Until then only its status
   // says that the newest one is not the turn that failed here.
@@ -273,9 +305,10 @@ function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
   if (older) score -= 2 * WORDS;
   // Of two equal prompts, the host has the one whose turn it is known to have run.
   if (worked) score += 1;
-  if (sameAnswer(saved, drawn)) score += PROVEN;
+  const alike = likeness(saved, drawn);
+  if (alike) score += alike;
   else if (saved.text && drawn.text) score -= 3;
-  if (saved.rows.length) score += failed ? 0 : 1;
+  if (saved.rows.length) score += failed || sameSoFar(saved, drawn) ? 0 : 1;
   // What is below the last prompt received so far may still arrive. Such a
   // prompt is sooner of a turn that did not fail: a refused one is not stored.
   else if (last) score += failed ? 0 : 2;
@@ -329,6 +362,10 @@ export function pairTurns(
     !!one.prompt.fromHistory &&
     samePrompt(other, one) &&
     sameAnswer(other, one) &&
+    // The answer of one that failed here can only start as the host's does. Below
+    // a turn's whole answer there can be that of one without its message.
+    (!one.rows.some(failedHere) ||
+      one.rows.some((_, n) => answerText(one.rows.slice(0, n + 1)) === other.text)) &&
     !!pairs.set(one.at, other);
   const start = drawn.findIndex((one, i) => !repeats(one, saved[i]));
   if (start < 0 && !alone.length) return pairs;
@@ -346,6 +383,7 @@ export function pairTurns(
     running: unstored ? undefined : running?.turn,
     sent: running?.sent,
     drawn,
+    alone: alone.filter(({ prompt }) => prompt.role !== "user"),
   };
   let [from, after] = [0, 0];
   for (const [i, j] of [...certain(drawn, saved), [drawn.length, saved.length] as const]) {
@@ -488,6 +526,8 @@ export function withoutUnsaved(
     const turn = drawn.find(({ at }) => at === i)!;
     return saved.some((one) => samePrompt(one, turn) && answersOther(one, turn, alone));
   };
+  /** The host's row is of a turn that is drawn already. */
+  const taken = (row: ChatMessage) => [...pairs.values()].some((turn) => turn.rows.includes(row));
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     // Cards drawn for a turn before its first word are a row above that word.
@@ -512,7 +552,7 @@ export function withoutUnsaved(
       // Or it is a later step of an answer the history does hold.
       const own = pairs.get(asked);
       const step = own?.text.startsWith(answerText(answerRows(rows, asked, i)));
-      const seen = step || history.slice(end).some((saved) => continues(saved, row));
+      const seen = step || history.some((one) => continues(one, row) && !taken(one));
       if (named || (row.content && seen)) rest.push(row);
       else setAside(end === history.length - 1 && !owned ? end + 1 : end, row);
       continue;
