@@ -99,9 +99,7 @@ for (const width of [320, 1280])
 
 describe("only a preview that is loading moves", () => {
   const moving = () =>
-    document
-      .getAnimations()
-      .map((a) => ((a.effect as KeyframeEffect).target as Element).className);
+    document.getAnimations().map((a) => ((a.effect as KeyframeEffect).target as Element).className);
 
   test("and stands still with reduced motion", async () => {
     await at(320);

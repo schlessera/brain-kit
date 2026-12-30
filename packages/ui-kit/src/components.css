@@ -1854,6 +1854,8 @@ html:has(dialog.bk-overlay[open]:modal) { overflow: hidden; }
   /* The markup editor (#3983): a zoom from a control (+, −, Fit, arrow-key
    * pan) eases; a pinch, a wheel and a drag follow the pointer directly. */
   .bk-markup-view[data-ease] { transition: transform 160ms ease-out; }
+  /* A sent image's preview while it loads (#4015). */
+  .bk-preview-thumb-ring { animation: bk-action-spin 1.2s linear infinite; }
   /* The capture screen (#6583) answers a press with a flash of the picture and
    * of the shutter. The reduce block has what replaces it. */
   .bk-capture-picture[data-flash] { filter: brightness(1.5) contrast(.8); }
@@ -3560,13 +3562,10 @@ button.bk-cal-row { cursor: pointer; }
   border-top-color: var(--bk-color-ink);
   border-radius: 50%;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .bk-preview-thumb-ring { animation: bk-action-spin 1.2s linear infinite; }
-}
 .bk-attach-text { flex-basis: 0; }
 /* With large text or little room, the words go under the picture instead of into a sliver beside it. */
 .bk-attach-large { flex-wrap: wrap; }
-.bk-attach-large > .bk-attach-text { flex-basis: 120px; }
+.bk-attach-large > .bk-attach-text { flex-basis: 100px; }
 
 .bk-original {
   display: flex;

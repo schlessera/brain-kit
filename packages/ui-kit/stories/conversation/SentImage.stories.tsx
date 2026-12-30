@@ -296,9 +296,7 @@ export const OriginalOnly = meta.story({
   args: { items: [{ row: { kind: "image", label: RAFT, meta: FACTS }, original: true }] },
   play: async () => {
     await expect(document.body.textContent).not.toContain("not available");
-    await expect(
-      button(`${RAFT}, Image, 2.4 MB, 3024 \u00d7 4032. Open original.`),
-    ).toBeTruthy();
+    await expect(button(`${RAFT}, Image, 2.4 MB, 3024 \u00d7 4032. Open original.`)).toBeTruthy();
   },
 });
 
@@ -372,7 +370,8 @@ export const Mixed = meta.story({
 });
 export const MixedDesktop = Mixed.extend({ name: "11 Mixed, desktop", ...desktop });
 
-const LONG = "the-raft-odysseus-built-on-ogygia-before-the-storm-off-the-coast-of-the-phaeacians.jpg";
+const LONG =
+  "the-raft-odysseus-built-on-ogygia-before-the-storm-off-the-coast-of-the-phaeacians.jpg";
 const long: Item = { ...raft, row: { ...raft.row, label: LONG } };
 
 /** The whole name shows, in the row and in the viewer. */
