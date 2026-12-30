@@ -3,7 +3,7 @@
  * constructor, the shared mutators, the buffer bound and the attachment
  * preview URLs a dropped message releases.
  */
-import { replyTurnAt } from "./turn-reply.js";
+import { replyTurnAt, supersededRow } from "./turn-reply.js";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatKey, ChatMessage, ChatState, MessagePart, SessionChat } from "../chat-state.js";
 
@@ -187,7 +187,11 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
         if (
           owner
             ? owner !== turnId
-            : row.fromHistory && (tool.output !== undefined || tool.outputCut || tool.isError)
+            : row.fromHistory &&
+              (tool.output !== undefined ||
+                tool.outputCut ||
+                tool.isError ||
+                supersededRow(chat.messages, index, toolUseId, turnId))
         )
           return {};
       }

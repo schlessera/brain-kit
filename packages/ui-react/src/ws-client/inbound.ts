@@ -1,3 +1,4 @@
+import { carryReplay } from "../stores/chat-slices/transcript.js";
 import type {
   ClientMessage,
   ConsumerServerMessage,
@@ -618,13 +619,14 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     resetTurns(): void {
       endedTurns.clear();
       // A connect greeting may send status before re-announcing cards.
-      // It cannot settle an interrupted replay from the previous socket.
+      // It cannot settle an interrupted replay from the previous socket,
+      // whose drafts and closures the next one still has to give back.
       const chat = root.stores.chat;
       const buffers = { ...chat.getState().buffers };
       let interrupted = false;
       for (const [id, buffer] of Object.entries(buffers)) {
         if (!buffer.replay) continue;
-        buffers[id] = { ...buffer, replay: undefined };
+        buffers[id] = { ...buffer, replay: undefined, carried: carryReplay(buffer) };
         interrupted = true;
       }
       if (interrupted) chat.setState({ buffers });

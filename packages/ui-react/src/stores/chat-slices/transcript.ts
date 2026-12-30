@@ -12,13 +12,80 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
-import { insertRequestShell, replyTurnAt } from "./turn-reply.js";
+import { insertRequestShell, promptIdAt, replyTurnAt } from "./turn-reply.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
-import { keepAskDraft, sameAskKind } from "../../lib/ask-exchanges.js";
+import { keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
+import { savedInputMatches } from "../../lib/saved-input.js";
 import { drawAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
+
+/** Two known outcomes of one question agree. A withheld answer is not known. */
+function sameOutcome(a: AskUserExchange, b: AskUserExchange): boolean {
+  if (!isSettledExchange(a) || !isSettledExchange(b)) return true;
+  if (a.answerWithheld || b.answerWithheld) return true;
+  return (
+    !!a.cancelled === !!b.cancelled &&
+    (!!a.cancelled ||
+      savedInputMatches([a.answers, a.order, a.formAnswers], [b.answers, b.order, b.formAnswers]))
+  );
+}
+
+/** A later chunk can name the turn of a saved step an earlier chunk gave to
+ * another turn's question. Put the step's own question back. */
+function releaseMisplacedAsks(rows: ChatMessage[], received: ChatMessage[]): void {
+  for (const [i, saved] of received.entries()) {
+    const row = rows[i];
+    if (!row?.fromHistory || !row.askUserExchanges || !saved.askUserExchanges) continue;
+    const turn = replyTurnAt(rows, i);
+    const misplaced = (e: AskUserExchange) => !!turn && !!e.turnId && e.turnId !== turn;
+    if (!row.askUserExchanges.some(misplaced)) continue;
+    rows[i] = {
+      ...row,
+      askUserExchanges: row.askUserExchanges.map((e) =>
+        misplaced(e)
+          ? (saved.askUserExchanges!.find((own) => own.requestId === e.requestId) ?? e)
+          : e,
+      ),
+    };
+  }
+}
+
+/** The outcomes and drafts only this page holds, before a new socket drops an
+ * unsettled replay (#6832). The host may cut any number of them in a row. */
+export function carryReplay(buffer: SessionChat): SessionChat["carried"] {
+  const rows = buffer.replay?.base.messages ?? [];
+  const asks = rows.flatMap((m) => m.askUserExchanges?.filter((e) => e.turnId) ?? []);
+  const tools = rows.flatMap((m, i) =>
+    m.toolCalls.flatMap((tool) => {
+      const turnId = tool.approvalTurnId ?? replyTurnAt(rows, i);
+      const finished =
+        turnId &&
+        tool.status === "complete" &&
+        (tool.output !== undefined || tool.outputCut || tool.isError);
+      return (tool.readOnly && tool.readOnly !== "unlisted") || finished ? [{ tool, turnId }] : [];
+    }),
+  );
+  const { carried } = buffer;
+  return {
+    asks: [
+      ...asks,
+      ...(carried?.asks.filter(
+        (old) =>
+          !asks.some(
+            (e) => e.requestId === old.requestId && e.turnId === old.turnId && sameAskKind(e, old),
+          ),
+      ) ?? []),
+    ],
+    tools: [
+      ...tools,
+      ...(carried?.tools.filter(
+        (old) => !tools.some((t) => t.tool.id === old.tool.id && t.turnId === old.turnId),
+      ) ?? []),
+    ],
+  };
+}
 
 /**
  * A request re-sent after a cold resume can precede its tool's page. Until
@@ -45,6 +112,36 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
 
   const lastPrompt = rows.findLastIndex((m) => m.role === "user");
   const temporary = new Map<AskUserExchange, number>();
+  const atHome = (i: number, owner?: ChatMessage) =>
+    !!owner && promptIdAt(rows, i) === promptIdAt(previous, previous.indexOf(owner));
+  /** Whether a step that names no turn can hold this request. Another card
+   * already drawn on the step, a different question or outcome, or a step
+   * under the request's own prompt all say it is an earlier or later use. */
+  const ownStep = (
+    i: number,
+    saved: AskUserExchange,
+    live: AskUserExchange,
+    owner?: ChatMessage,
+  ) => {
+    const { requestId } = live;
+    if (owner?.id === rows[i]!.id) return true;
+    if (!sameQuestion(saved, live) || !sameOutcome(saved, live)) return false;
+    const repeats = previous.find((m) => m.id === rows[i]!.id);
+    if (repeats?.askUserExchanges?.some((e) => e.requestId === requestId && e !== live))
+      return false;
+    // A finished call is not proof that the request still pending here
+    // finished. The host asks again if it did not.
+    if (!isSettledExchange(live)) return !!page || !isSettledExchange(saved);
+    return (
+      atHome(i, owner) ||
+      !rows.some(
+        (m, at) =>
+          at !== i &&
+          atHome(at, owner) &&
+          m.toolCalls.some((t) => t.id === requestId && isAskExchangeTool(t)),
+      )
+    );
+  };
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (!row.askUserExchanges) continue;
@@ -71,10 +168,17 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
       const binding = saved.turnId ?? turn;
       if (binding && live.turnId && binding !== live.turnId) return saved;
       const owner = owners.get(live);
+      if (!binding && !ownStep(i, saved, live, owner)) return saved;
       // An earlier answer must not take the new request's turn. A deferred
       // question can still be waiting on an older page, past later prompts.
       const repeated = owner?.id === row.id;
-      if (!binding && !repeated && i < lastPrompt && (isSettledExchange(saved) || !live.deferred))
+      if (
+        !binding &&
+        !repeated &&
+        !(isSettledExchange(live) && atHome(i, owner)) &&
+        i < lastPrompt &&
+        (isSettledExchange(saved) || !live.deferred)
+      )
         return saved;
       known.delete(saved.requestId);
       const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
@@ -1022,6 +1126,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ...drawn,
                 historyPage,
                 replay: { base, received: messages },
+                ...(existing?.carried ? { carried: existing.carried } : {}),
                 historyConfirmed: true as const,
               }
             : {
@@ -1070,6 +1175,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
           const kept = existing.messages.slice(0, held ? boundary : received.length);
           const drawn = keepDrawnMessages(all, current, true, kept);
+          releaseMisplacedAsks(drawn.messages, received);
           reconcileAsks(drawn.messages, current.messages);
           revokeAttachmentUrls(existing.messages, drawn.messages);
           return {
@@ -1103,11 +1209,13 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         // Settle the provisional suffix once, before the first card. A later
         // request can still need its draft from the pre-replay transcript.
         const requests = keepRunning === "requests";
-        if (existing.replay.requests) return requests ? {} : { replay: undefined };
+        if (existing.replay.requests)
+          return requests ? {} : { replay: undefined, carried: undefined };
         const replay = requests ? { ...existing.replay, requests: true as const } : undefined;
+        const settled = requests ? { replay } : { replay, carried: undefined };
         // Running status cannot make a lagging replay authoritative over
         // the live answer and its already drawn prefix.
-        if (keepRunning && existing.isStreaming) return { replay };
+        if (keepRunning && existing.isStreaming) return settled;
         const { base, received } = existing.replay;
         const now = existing.messages.at(-1);
         const live = base.messages.at(-1);
@@ -1125,12 +1233,12 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
               .slice(0, received.length)
               .every((m, i) => m.id === base.messages[i]!.id))
         ) {
-          return { replay };
+          return settled;
         }
         const drawn = keepDrawnMessages(received, existing, false);
         reconcileAsks(drawn.messages, existing.messages);
         revokeAttachmentUrls(existing.messages, drawn.messages);
-        return { ...drawn, replay };
+        return { ...drawn, ...settled };
       }),
   };
 }

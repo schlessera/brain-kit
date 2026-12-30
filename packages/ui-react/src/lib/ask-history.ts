@@ -136,6 +136,20 @@ function questionResult(exchange: AskUserExchange, tc: AskResult): AskUserExchan
   return exchange;
 }
 
+/** The reason this app sends with a dismissal. */
+export const ASK_DISMISS_REASON = "User dismissed";
+
+/** A dismissed ask's result carries the reason its client sent, or the host's
+ * own words when it sent none. Any other failure says only that it ended. */
+export function askWasDismissed(output: string): boolean {
+  return output.includes(ASK_DISMISS_REASON) || output.includes("User cancelled the question");
+}
+
+/** The host refused a second call that reused a pending question's id (#2773). */
+export function askDuplicateRefused(output: string): boolean {
+  return output.includes("Duplicate ask-user request id");
+}
+
 /** The host can return an answer submitted on a different device before
  * the tool itself is saved. Use the same decoders as a full replay. */
 export function receivedAskResult(card: AskUserExchange, output: string) {

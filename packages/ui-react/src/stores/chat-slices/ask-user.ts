@@ -3,12 +3,12 @@
  * answers, dismissal and reopening, and the delivery state of each answer.
  */
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
-import { insertRequestShell, replyTurnAt, requestReplyIndex } from "./turn-reply.js";
+import { insertRequestShell, replyTurnAt, requestReplyIndex, supersededRow } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { deliveryFor, deliveryKey, withDelivery } from "../../lib/answer-delivery/types.js";
-import { currentAsk, keepAskDraft, sameAskKind } from "../../lib/ask-exchanges.js";
-import { receivedAskResult } from "../../lib/ask-history.js";
+import { currentAsk, keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
+import { askDuplicateRefused, askWasDismissed, receivedAskResult } from "../../lib/ask-history.js";
 import { joinAskAnswers } from "../../lib/ask-answer-join.js";
 
 /** The exchange has an outcome: answered (in any of the four shapes) or dismissed. */
@@ -66,9 +66,11 @@ function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange): void {
  *   revive an answered or dismissed question;
  * - a pending card keeps its payload and whatever the user is drafting in it,
  *   and learns its turn if it did not know it;
- * - a request claiming a different turn than the card already holds is a
+ * - a request claiming a different turn than a live card already holds is a
  *   contradiction, not an update, and is ignored. The host's receipt is what
- *   decides which binding is real.
+ *   decides which binding is real;
+ * - a card history saved for another turn, or one that asked something else,
+ *   is an earlier use of the id. It stays, without an editor.
  */
 function addExchange(
   chat: SessionChat,
@@ -77,39 +79,9 @@ function addExchange(
 ): Partial<Pick<SessionChat, "messages" | "askUser">> {
   // Only a new host confirmation can restore an awaiting draft. A saved
   // deferral by itself says nothing about whether an answer is still due.
-  const prior =
-    exchange.turnId && chat.replay
-      ? chat.replay.base.messages
-          .flatMap((m) => m.askUserExchanges ?? [])
-          .findLast(
-            (e) =>
-              e.requestId === exchange.requestId &&
-              e.turnId === exchange.turnId &&
-              sameAskKind(e, exchange),
-          )
-      : null;
+  const prior = priorAsk(chat, exchange);
   const lastPrompt = chat.messages.findLastIndex((m) => m.role === "user");
-  // Only one occurrence of the id can be pending. A superseded unanswered
-  // history card must not submit through the new question's controls.
-  const messages = chat.messages.map((row, i) => {
-    if (
-      awaiting ||
-      !exchange.turnId ||
-      i >= lastPrompt ||
-      !row.askUserExchanges ||
-      replyTurnAt(chat.messages, i) === exchange.turnId
-    )
-      return row;
-    const stale = (e: AskUserExchange) =>
-      e.requestId === exchange.requestId && !e.turnId && !e.awaiting && !isSettledExchange(e);
-    if (!row.askUserExchanges.some(stale)) return row;
-    return {
-      ...row,
-      askUserExchanges: row.askUserExchanges.map((e): AskUserExchange =>
-        stale(e) ? { ...e, cancelled: true, terminal: true } : e,
-      ),
-    };
-  });
+  const messages = [...chat.messages];
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
     const index =
@@ -122,7 +94,21 @@ function addExchange(
     // A live card that already learned its turn still rejects contradictions.
     const owner = existing.turnId ?? replyTurnAt(chat.messages, i);
     if (exchange.turnId && existing.turnId !== exchange.turnId) {
-      if (owner && owner !== exchange.turnId && (!existing.turnId || isSettledExchange(existing)))
+      if (
+        owner &&
+        owner !== exchange.turnId &&
+        (!existing.turnId || message.fromHistory || isSettledExchange(existing))
+      )
+        continue;
+      // Its prompt may not be saved yet, so an earlier reply can still end
+      // the transcript. A call that finished or asked something else is that
+      // reply's: the host only asks again while a question is pending.
+      if (
+        !owner &&
+        (isSettledExchange(existing) ||
+          (existing.terminal && !awaiting) ||
+          !sameQuestion(existing, exchange))
+      )
         continue;
       // Only a deferred question may cross a later prompt. An unanswered
       // tool on an earlier unnamed step cannot supply the new payload.
@@ -131,15 +117,22 @@ function addExchange(
     }
     if (isSettledExchange(existing)) return {};
     if (existing.turnId && exchange.turnId && existing.turnId !== exchange.turnId) return {};
-    const merged: AskUserExchange =
-      awaiting && prior?.awaiting && !isSettledExchange(prior)
-        ? prior
-        : existing.turnId || !exchange.turnId
-          ? existing
-          : { ...existing, turnId: exchange.turnId };
+    const learns = !existing.turnId && !!exchange.turnId;
+    // A replay cut before this request left its draft or outcome behind.
+    const restored =
+      prior &&
+      (awaiting && prior.awaiting ? true : learns && (isSettledExchange(prior) || !prior.deferred));
+    let merged: AskUserExchange = existing;
+    if (restored) merged = prior;
+    else if (learns) {
+      merged = { ...existing, turnId: exchange.turnId };
+      if (prior) keepAskDraft(prior, merged);
+    }
     const exchanges = [...message.askUserExchanges!];
     exchanges[index] = merged;
     messages[i] = { ...message, askUserExchanges: exchanges };
+    retireOthers(messages, merged);
+    if (isSettledExchange(merged)) return { messages };
     const slot = chat.askUser;
     const askUser =
       !slot || slot.requestId === merged.requestId || isSettledExchange(slot) ? merged : slot;
@@ -149,6 +142,7 @@ function addExchange(
   // same index. Only the matching re-announcement can recover its draft.
   if (prior && isSettledExchange(prior)) {
     drawAsk(messages, prior);
+    retireOthers(messages, prior);
     return { messages };
   }
   if (prior && (!prior.deferred || (awaiting && prior.awaiting))) exchange = prior;
@@ -159,7 +153,39 @@ function addExchange(
   if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
     drawAsk(msgs, exchange);
   else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
+  retireOthers(msgs, exchange);
   return { messages: msgs, askUser: exchange };
+}
+
+/** The same request as this page held it before the history that replaced it,
+ * including a replay a disconnect cut before the request came again. */
+function priorAsk(chat: SessionChat, exchange: AskUserExchange): AskUserExchange | undefined {
+  if (!exchange.turnId) return undefined;
+  const same = (e: AskUserExchange) =>
+    e.requestId === exchange.requestId && e.turnId === exchange.turnId && sameAskKind(e, exchange);
+  return (
+    chat.replay?.base.messages.flatMap((m) => m.askUserExchanges ?? []).findLast(same) ??
+    chat.carried?.asks.find(same)
+  );
+}
+
+/** Only one occurrence of an id can be pending at the host. An unanswered
+ * earlier one must not submit through the new question's controls. */
+function retireOthers(rows: ChatMessage[], current: AskUserExchange): void {
+  if (!current.turnId) return;
+  const stale = (e: AskUserExchange) =>
+    e !== current && e.requestId === current.requestId && !isSettledExchange(e);
+  for (const [i, row] of rows.entries()) {
+    if (!row.askUserExchanges?.some(stale)) continue;
+    rows[i] = {
+      ...row,
+      askUserExchanges: row.askUserExchanges.map((e) => {
+        if (!stale(e)) return e;
+        const { awaiting: _a, ...rest } = e;
+        return keepAskDraft(e, { ...rest, cancelled: true, terminal: true });
+      }),
+    };
+  }
 }
 
 /** An awaiting exchange a later turn or ask ended: Send as message only (#3356, #5691). */
@@ -167,7 +193,7 @@ function endedAwaiting(exchange: AskUserExchange, keepTurnId?: string): AskUserE
   if (!exchange.awaiting || isSettledExchange(exchange)) return exchange;
   if (keepTurnId !== undefined && exchange.turnId === keepTurnId) return exchange;
   const { awaiting: _a, ...rest } = exchange;
-  return { ...rest, cancelled: true, terminal: true };
+  return keepAskDraft(exchange, { ...rest, cancelled: true, terminal: true });
 }
 
 function endAwaiting(message: ChatMessage, keepTurnId?: string): ChatMessage {
@@ -267,13 +293,14 @@ function updateExchange(
   return { messages, askUser: chat.askUser?.requestId === requestId ? next : chat.askUser };
 }
 
-/** A successful tool result can be another client's answer. It is not a
+/** A tool result can be another client's answer or dismissal. It is not a
  * delivery receipt. Keep any local submission, including its typed flag. */
 export function settleReceivedAsk(
   chat: SessionChat,
   requestId: string,
   output: string,
   turnId?: string,
+  isError = false,
 ) {
   const current = currentAsk(chat, requestId);
   const card = current.exchange;
@@ -282,9 +309,23 @@ export function settleReceivedAsk(
     card.awaiting ||
     card.terminal ||
     isSettledExchange(card) ||
-    (turnId && current.turnId && current.turnId !== turnId)
+    (turnId &&
+      (current.turnId
+        ? current.turnId !== turnId
+        : supersededRow(chat.messages, current.at, requestId, turnId)))
   )
     return {};
+  if (isError) {
+    // The refusal of a second call with this id says nothing about the first.
+    if (askDuplicateRefused(output)) return {};
+    return updateExchange(chat, requestId, (e) =>
+      keepAskDraft(e, {
+        ...e,
+        cancelled: true,
+        ...(askWasDismissed(output) ? {} : { failed: true as const }),
+      }),
+    );
+  }
   const result = receivedAskResult(card, output);
   if (!result.answers && !result.order && !result.formAnswers) return {};
   return updateExchange(chat, requestId, () => result);
@@ -406,10 +447,10 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           // learns why, when the host says so (#3356).
           if (exchange.terminal)
             return endedBy && exchange.endedBy !== endedBy ? { ...exchange, endedBy } : exchange;
-          if (exchange.answers || exchange.order || exchange.formAnswers || exchange.cancelled)
-            return exchange;
+          if (isSettledExchange(exchange) && !exchange.failed) return exchange;
+          const { failed: _f, ...open } = exchange;
           return keepAskDraft(exchange, {
-            ...exchange,
+            ...open,
             cancelled: true,
             terminal: true,
             ...(endedBy ? { endedBy } : {}),

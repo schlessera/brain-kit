@@ -38,6 +38,31 @@ export function replyTurnAt(rows: readonly ChatMessage[], index: number): string
   return undefined;
 }
 
+/** The prompt a row answers, by the id a repeated replay keeps. */
+export function promptIdAt(rows: readonly ChatMessage[], index: number): string | undefined {
+  for (let i = index - 1; i >= 0; i--) if (rows[i]!.role === "user") return rows[i]!.id;
+  return undefined;
+}
+
+/** A saved row that names no turn, with a later saved prompt after it, or a
+ * later card for the same request: a frame that names a turn is not its own.
+ * A follow-up only this page has drawn yet can sit below a running reply. */
+export function supersededRow(
+  rows: readonly ChatMessage[],
+  index: number,
+  requestId: string,
+  turnId: string,
+): boolean {
+  if (!rows[index]?.fromHistory) return false;
+  return rows
+    .slice(index + 1)
+    .some(
+      (m) =>
+        (m.role === "user" && m.fromHistory) ||
+        m.askUserExchanges?.some((e) => e.requestId === requestId && e.turnId === turnId),
+    );
+}
+
 /** Resent questions and approvals can precede their turn's first saved row.
  * Only a streaming reply can belong to that turn without naming it yet. */
 export function requestReplyIndex(

@@ -628,6 +628,145 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
     }
   }, 120_000);
 
+  test("#6832 a cut after a newly saved prompt keeps the mounted selection", async () => {
+    const wire = await newContext(390);
+    const peer = await newContext(390);
+    try {
+      const page = await openPage(wire.context, "light");
+      const other = await openPage(peer.context, "light");
+      await page.locator("textarea.bk-composer").fill(UNSAVED);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      const option = page.getByRole("radio", { name: /Pylos/ });
+      await option.waitFor();
+      // With two running chats, connecting sends no snapshot of this one.
+      await other.locator("textarea.bk-composer").fill(HOLD);
+      await other.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      await other.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+      await page.reload();
+      await page.waitForFunction(
+        "window.__answers?.historySettles() > 0 && window.__answers.activeAsk()",
+      );
+      await option.press("Space");
+      const { sessionId, requestId, turnId } = wire.down.find(
+        (f) => f.type === "ask_user_request",
+      )!;
+      // The prompt replaces the card's temporary row. Lose the socket before
+      // the host re-sends the question.
+      histories.get(sessionId!)!.push({ role: "user", content: UNSAVED, toolCalls: [] });
+      const settled = await page.evaluate<number>("window.__answers.historySettles()");
+      let cut = false;
+      wire.filter((frame) => {
+        if (cut) return false;
+        if (frame.type === "session_history") cut = true;
+        return true;
+      });
+      const n = await page.evaluate<number>("window.__answers.resume()");
+      await page.waitForFunction(`window.__answers.historyLoads() > ${n}`);
+      wire.filter();
+      wire.drop();
+      await page.waitForFunction(
+        `window.__answers.historySettles() > ${settled} && window.__answers.activeAsk()`,
+      );
+      await option.waitFor();
+      expect(await option.count(), "ONE_EDITOR_AFTER_CUT").toBe(1);
+      expect(await option.getAttribute("aria-checked"), "SAVED_PROMPT_CUT_PICK").toBe("true");
+      await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
+      expect(
+        wire.up
+          .filter((f) => f.type === "ask_user_response")
+          .map((f) => [f.sessionId, f.requestId, f.turnId]),
+      ).toEqual([[sessionId, requestId, turnId]]);
+      expect(settlements.get(requestId!)).toEqual([{ answers: { [QUESTION_TEXT]: "Pylos" } }]);
+    } finally {
+      await wire.context.close();
+      await peer.context.close();
+    }
+  }, 120_000);
+
+  test("#6832 a later question ends a deferred one, which keeps its choice and yields focus", async () => {
+    const { context, up, waitForQuestionTurn } = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      await page.locator("textarea.bk-composer").fill("Ask me where to sail");
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      await page.locator("[data-ask-awaiting]").waitFor();
+      await waitForQuestionTurn(page);
+      await page.getByRole("radio", { name: /Pylos/ }).press("Space");
+      await page.locator("textarea.bk-composer").fill(REUSE);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      const ended = page.locator("[data-ask-ended]");
+      await ended.waitFor();
+      const live = page.locator("[data-ask-waiting]:not([data-ask-ended])");
+      await live.waitFor();
+      expect(
+        await ended.getByRole("radio", { name: /Pylos/ }).getAttribute("aria-checked"),
+        "ENDED_DRAFT_PICK",
+      ).toBe("true");
+      expect(await page.locator("[data-ask-waiting]").count(), "ONE_WAITING_CARD").toBe(1);
+      // Focus goes to the question the host waits for, not to the ended one.
+      await page.evaluate("window.__answers.pressChat()");
+      await page.waitForFunction("document.activeElement?.closest('[data-ask-waiting]')");
+      expect(
+        await page.evaluate<boolean>("!!document.activeElement?.closest('[data-ask-ended]')"),
+        "FOCUS_ON_LIVE_QUESTION",
+      ).toBe(false);
+      await live.getByRole("radio", { name: /Ithaca/ }).press("Space");
+      // The ended card's Submit keeps its answer here and sends nothing.
+      await ended.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      const kept = page.locator('[data-answer-delivery="closed"]');
+      await kept.waitFor();
+      expect(await kept.getByRole("button", { name: "Send as message" }).count()).toBe(1);
+      expect(up.filter((f) => f.type === "ask_user_response")).toEqual([]);
+      await live.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("Course recorded.", { exact: false }).first().waitFor();
+      expect(up.filter((f) => f.type === "ask_user_response").map((f) => f.requestId)).toEqual([
+        "toolu_harbour_again",
+      ]);
+      expect(settlements.get("toolu_harbour_again")!.at(-1)).toEqual({
+        answers: { [QUESTION_TEXT]: "Ithaca" },
+      });
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+
+  test("#6832 an earlier turn's unanswered question with the same ID has no editor", async () => {
+    const { context, up, down } = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      await page.locator("textarea.bk-composer").fill(REUSE);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      const option = page.getByRole("radio", { name: /Pylos/ });
+      await option.waitFor();
+      const { sessionId, requestId, turnId } = down.find((f) => f.type === "ask_user_request")!;
+      // The current prompt is not saved yet, only the turn before it.
+      histories.set(sessionId!, [
+        { role: "user", content: "Where did we land?", toolCalls: [], turnId: "earlier" },
+        {
+          role: "assistant",
+          content: "An earlier landing.",
+          turnId: "earlier",
+          toolCalls: [{ id: requestId!, name: TOOL, input: { questions: QUESTIONS } }],
+        },
+      ]);
+      for (let i = 0; i < 2; i++) {
+        await resumeQuestion(page);
+        await page.getByText("An earlier landing.", { exact: false }).first().waitFor();
+        expect(await option.count(), "ONE_EDITOR_FOR_ID").toBe(1);
+        expect(await page.locator("[data-ask-waiting]").count(), "ONE_WAITING_FOR_ID").toBe(1);
+      }
+      await option.press("Space");
+      await page.getByRole("button", { name: "Submit", exact: true }).press("Enter");
+      await page.getByText("Course recorded.", { exact: false }).first().waitFor();
+      expect(up.filter((f) => f.type === "ask_user_response").map((f) => f.turnId)).toEqual([
+        turnId,
+      ]);
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+
   for (const received of [true, false]) {
     test(`#6832 an earlier delivery cannot cover a newer saved answer, received=${received}`, async () => {
       const wire = await newContext(390);

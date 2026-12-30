@@ -368,6 +368,12 @@ export interface AskUserExchange {
   notes?: Record<string, string>;
   cancelled?: boolean;
   /**
+   * @internal The ask's tool failed for a reason that is not a dismissal: it
+   * takes no answer now, and its turn's end still makes it an ended question
+   * (#3356), with its draft.
+   */
+  failed?: true;
+  /**
    * The replayed history withheld this exchange's answer (#4652): its tool
    * call came back marked `outputCut`, with no output. The question was
    * answered, but what was chosen is not known here. The answer field of the
@@ -554,6 +560,15 @@ export interface SessionChat {
     received: ChatMessage[];
     /** History is settled. Keep the prior drafts until all requests arrive. */
     requests?: true;
+  };
+  /**
+   * @internal What replays cut off by a disconnect (#6832) had not yet given
+   * back: the question drafts and dismissals, and the closed or finished
+   * approvals, each with its turn. The next replay that settles drops it.
+   */
+  carried?: {
+    asks: AskUserExchange[];
+    tools: { tool: ToolCall; turnId?: string }[];
   };
   /**
    * @internal This client holds the session's initial transcript (#1328): the host's

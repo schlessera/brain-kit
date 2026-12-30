@@ -89,6 +89,8 @@ Object.assign(window, {
         throw new Error("Could not resume the active chat");
       return historyLoads[sessionId] ?? 0;
     },
+    // The Chat destination pressed from the keyboard while Chat is shown.
+    pressChat: () => root.stores.ui.getState().pressDestination("chat", { keyboard: true }),
     activeAskOnTool: () => {
       const { activeSessionId: id, buffers } = root.stores.chat.getState();
       const chat = id ? buffers[id] : undefined;

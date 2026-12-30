@@ -1633,3 +1633,297 @@ test("#6832 a live request never moves onto a different turn's earlier saved ste
   });
   expect(h.approvals()).toHaveLength(1);
 });
+
+const askTool = (kind: Kind, input: Record<string, unknown> = INPUT[kind], output?: string) => ({
+  id: "sail",
+  name: TOOL[kind],
+  input,
+  ...(output === undefined ? {} : { output }),
+});
+const resultOf = (kind: Kind) => {
+  const { kind: _, ...payload } = selections[kind];
+  return JSON.stringify(payload);
+};
+/** The same kind of question under the same ID, about something else. */
+const OTHER: Record<Kind, Record<string, unknown>> = {
+  ask_user: {
+    questions: [{ ...(INPUT.ask_user.questions as object[])[0], question: "Which port next?" }],
+  },
+  ask_user_list: { ...INPUT.ask_user_list, prompt: "Which sails are mended?" },
+  ask_user_rank: { ...INPUT.ask_user_rank, prompt: "Rank the crossings" },
+  ask_user_form: { ...INPUT.ask_user_form, prompt: "Plan the landing" },
+};
+const editors = (h: ReturnType<typeof sailing>) =>
+  h.cards().filter((e) => !e.answers && !e.order && !e.formAnswers && !e.cancelled && !e.terminal);
+
+for (const cutOutput of [false, true]) {
+  for (const named of [true, false]) {
+    test(`#6832 a later chunk cannot leave the first turn's answer on the next question, cut=${cutOutput}, named=${named}`, async () => {
+      const h = await firstAnswer(true);
+      const saved = {
+        ...answer("Where next?"),
+        toolCalls: [
+          {
+            ...sailTool,
+            ...(cutOutput
+              ? { outputCut: true as const }
+              : { output: JSON.stringify({ answers: { "Which harbour first?": "Scheria" } }) }),
+          },
+        ],
+      };
+      for (let i = 0; i < 2; i++) {
+        h.history([
+          named ? firstTrip[0]! : user("Where?"),
+          named ? firstTrip[1]! : completed,
+          sailPrompt,
+          saved,
+        ]);
+        h.socket.deliver({
+          type: "session_history",
+          sessionId: "s1",
+          append: true,
+          messages: [answer("Scheria it is.", "two")],
+        });
+        const [first, second] = h.cards();
+        expect(h.cards()).toHaveLength(2);
+        expect(first!.answers).toEqual({ "Which harbour first?": "Pylos" });
+        expect(second!.turnId, "CHUNKED_OWNER").not.toBe("one");
+        expect(second, "CHUNKED_ANSWER").toMatchObject(
+          cutOutput ? { answerWithheld: true } : { answers: { "Which harbour first?": "Scheria" } },
+        );
+        h.status("two", "idle");
+        h.info();
+      }
+    });
+  }
+}
+
+test("#6832 a page chunk that names the turn corrects an answer given to its question early", async () => {
+  const h = await firstAnswer(true);
+  // The bounded first reply does not carry its own tool.
+  h.history([
+    user("Where?"),
+    answer("Ithaca."),
+    sailPrompt,
+    { ...answer("Next?"), toolCalls: [sailTool] },
+  ]);
+  h.socket.deliver({
+    type: "session_history",
+    sessionId: "s1",
+    append: true,
+    messages: [answer("Waiting.", "two")],
+  });
+  expect(h.cards(), "NAMED_AFTER_BINDING").toHaveLength(1);
+  expect(h.cards()[0]!.answers, "NAMED_AFTER_BINDING").toBeUndefined();
+  h.socket.deliver(sailRequest);
+  expect(h.buffer().askUser).toMatchObject({ requestId: "sail", turnId: "two" });
+});
+
+for (const kind of KINDS) {
+  const request = requestFrame(kind, "sail", "two");
+  const other = { ...request, ...OTHER[kind] };
+  test(`#6832 a completed unnamed ${kind} never hides a new one before its prompt is saved`, () => {
+    const h = sailing();
+    const rows = [
+      user("Where?"),
+      { ...answer("Ithaca."), toolCalls: [askTool(kind, INPUT[kind], resultOf(kind))] },
+    ];
+    let draft: unknown;
+    for (let i = 0; i < 3; i++) {
+      h.resume(rows, request);
+      expect(h.buffer().askUser, "UNSAVED_NEW_QUESTION").toMatchObject({ turnId: "two" });
+      expect(h.cards(), "UNSAVED_NEW_QUESTION").toHaveLength(2);
+      expect(h.cards()[0]!.turnId).toBeUndefined();
+      expect(h.buffer().messages.at(-1)!.askUserExchanges![0]).toBe(h.buffer().askUser!);
+      draft ??= h.buffer().askUser;
+      expect(h.buffer().askUser, "UNSAVED_DRAFT").toBe(draft as never);
+      h.info();
+    }
+  });
+  for (const named of [true, false]) {
+    test(`#6832 an unanswered earlier ${kind} loses its editor to the new question, named=${named}`, () => {
+      const h = sailing();
+      const rows = [
+        user("Where?"),
+        { ...answer("Ithaca.", named ? "one" : undefined), toolCalls: [askTool(kind)] },
+      ];
+      for (let i = 0; i < 2; i++) {
+        h.resume(rows, other);
+        expect(editors(h), "ONE_EDITOR").toHaveLength(1);
+        expect(editors(h)[0]).toBe(h.buffer().askUser!);
+        expect(JSON.stringify(h.buffer().askUser), "OWN_QUESTION").toContain(
+          JSON.stringify(Object.values(OTHER[kind])[0]).slice(1, -1),
+        );
+        expect(h.buffer().askUser!.turnId).toBe("two");
+        h.info();
+      }
+    });
+  }
+  test(`#6832 an earlier ${kind} this page once saw pending gives way to the new question`, () => {
+    const h = sailing();
+    const rows = [user("Where?"), { ...answer("Ithaca.", "one"), toolCalls: [askTool(kind)] }];
+    for (const [turnId, pending] of [
+      ["one", { ...request, turnId: "one" }],
+      ["two", other],
+    ] as const) {
+      // Its end was missed offline, and the new prompt is not saved yet.
+      const next = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+      for (const raw of replyTo(next.resumes().at(-1)!, rows)) next.raw(raw);
+      next.deliver(pending);
+      expect(h.buffer().askUser?.turnId, "PENDING_TURN").toBe(turnId);
+    }
+    expect(editors(h), "ONE_EDITOR").toHaveLength(1);
+  });
+  for (const saved of [false, true]) {
+    test(`#6832 another client's dismissal closes ${kind}, saved=${saved}`, () => {
+      const h = sailing();
+      h.resume(
+        saved ? [sailPrompt, { ...namedStep, toolCalls: [askTool(kind)] }] : [sailPrompt],
+        request,
+      );
+      const dismiss = (turnId: string) =>
+        h.frame(
+          { type: "tool_result", toolUseId: "sail", output: "User dismissed", isError: true },
+          turnId,
+        );
+      dismiss("one");
+      expect(h.buffer().askUser?.turnId, "OTHER_TURN_KEEPS").toBe("two");
+      dismiss("two");
+      expect(h.buffer().askUser, "PEER_DISMISSAL").toBeNull();
+      h.socket.deliver(request);
+      expect(h.buffer().askUser, "PEER_DISMISSAL").toBeNull();
+      expect(h.cards()).toMatchObject([{ cancelled: true }]);
+      expect(takeComposerTextAsAnswer(h.chat(), "s1", "Ithaca", () => {})).toBe(false);
+      h.status("two", "idle");
+      expect(h.cards()[0]!.terminal, "DISMISSED_NOT_ENDED").toBeUndefined();
+    });
+  }
+}
+
+test("#6832 a refused duplicate and a turn's end keep the question's own state", () => {
+  const h = sailing();
+  h.resume([sailPrompt], sailRequest);
+  const fail = (output: string) =>
+    h.frame({ type: "tool_result", toolUseId: "sail", output, isError: true });
+  fail("Duplicate ask-user request id");
+  expect(h.buffer().askUser, "DUPLICATE_REFUSED").toMatchObject({ requestId: "sail" });
+  fail("Turn timed out");
+  expect(h.buffer().askUser).toBeNull();
+  h.frame({
+    type: "result",
+    outcome: "cancelled",
+    outcomeDetail: "host_timeout",
+    durationMs: 0,
+    numTurns: 1,
+    isError: true,
+  });
+  expect(h.cards(), "ENDED_KEEPS_EDITOR").toMatchObject([{ terminal: true }]);
+});
+
+for (const kind of KINDS) {
+  for (const twice of [false, true]) {
+    test(`#6832 a history cut before its requests keeps the ${kind} draft, twice=${twice}`, () => {
+      const h = sailing();
+      const request = requestFrame(kind, "sail", "two");
+      const prior = [user("Where?"), answer("Ithaca.", "one")];
+      h.resume(prior, request, waxApproval("two"));
+      const draft = h.buffer().askUser!;
+      let last = h.socket;
+      for (let i = 0; i < (twice ? 2 : 1); i++) {
+        last = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+        for (const raw of replyTo(last.resumes().at(-1)!, [...prior, sailPrompt])) last.raw(raw);
+      }
+      last = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+      for (const raw of replyTo(last.resumes().at(-1)!, [
+        ...prior,
+        sailPrompt,
+        { ...answer("Before we sail"), toolCalls: [askTool(kind)] },
+      ]))
+        last.raw(raw);
+      last.deliver(waxApproval("two"));
+      last.deliver(request);
+      expect(h.buffer().askUser && draftOwner(h.buffer().askUser!), "CUT_DRAFT").toBe(draft);
+      expect(h.cards()).toHaveLength(1);
+    });
+  }
+}
+
+for (const closure of ["answered", "ended", "revoked"] as const) {
+  test(`#6832 a history cut before its requests keeps the dismissal and the ${closure} approval`, () => {
+    const h = sailing();
+    const prior = [user("Where?"), answer("Ithaca.", "one")];
+    h.resume(prior, waxApproval("two"), sailRequest);
+    h.chat().cancelAskUser(h.sessionId, "sail");
+    h.chat().closeRestoredApprovals(h.sessionId, [{ toolUseId: "wax", closure }]);
+    const drawn = h.approvals()[0]!;
+    for (let i = 0; i < 2; i++) {
+      const cut = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+      for (const raw of replyTo(cut.resumes().at(-1)!, [...prior, sailPrompt])) cut.raw(raw);
+    }
+    for (let i = 0; i < 2; i++) {
+      const next = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+      for (const raw of replyTo(next.resumes().at(-1)!, [...prior, sailPrompt])) next.raw(raw);
+      next.deliver(waxApproval("two"));
+      next.deliver(sailRequest);
+      next.deliver({ type: "status", sessionId: "s1", turnId: "two", status: "thinking" });
+      expect(h.buffer().askUser, "CUT_DISMISSAL").toBeNull();
+      expect(h.cards()).toMatchObject([{ cancelled: true }]);
+      expect(h.approvals(), "CUT_CLOSURE").toMatchObject([{ readOnly: closure }]);
+      expect(
+        replyToToolApproval(h.root, "s1", (f) => h.root.connection.send(f), drawn, false),
+      ).toBe(false);
+    }
+  });
+}
+
+for (const approved of [true, false]) {
+  test(`#6832 an earlier decided approval without a result leaves the next turn's own, approved=${approved}`, () => {
+    const h = sailing();
+    h.history([user("Where?")]);
+    h.socket.deliver(waxApproval("one"));
+    h.status("one");
+    h.chat().resolveToolApproval(h.sessionId, "wax", approved);
+    h.status("one", "idle");
+    h.chat().addUserMessage(h.sessionId, "Set sail", "typed");
+    h.status("two");
+    h.frame({ type: "text_delta", text: "The wax" });
+    h.root.connection.flushChatDeltas();
+    h.socket.deliver(waxApproval("two"));
+    expect(h.approvals(), "AFTER_DECIDED").toHaveLength(1);
+    expect(h.buffer().messages.at(-1)!.toolCalls[0]).toBe(h.approvals()[0]!);
+    expect(h.buffer().messages[1]!.toolCalls[0]!.status).toBe(approved ? "approved" : "denied");
+  });
+}
+
+test("#6832 a new result never lands on an earlier unnamed question", () => {
+  const h = sailing();
+  h.resume([user("Where?"), { ...answer("Ithaca."), toolCalls: [sailTool] }, sailPrompt], {
+    ...sailRequest,
+    ...OTHER.ask_user,
+  });
+  h.result("sail", JSON.stringify({ answers: { "Which port next?": "Pylos" } }));
+  expect(h.buffer().messages[1]!.toolCalls[0]!.output, "EARLIER_UNANSWERED_ROW").toBeUndefined();
+  expect(h.cards().at(-1)).toMatchObject({ answers: { "Which port next?": "Pylos" } });
+  expect(h.cards()[0]!.answers).toBeUndefined();
+});
+
+for (const [label, tool] of [
+  ["another tool", { id: "wax", name: "Read", input: { file_path: "wax.md" } }],
+  ["another file", { id: "wax", name: "Write", input: { file_path: "oars.md" } }],
+] as const) {
+  test(`#6832 an unfinished historical row for ${label} is not replaced by a new approval`, () => {
+    const h = sailing();
+    const rows = [user("Where?"), { ...answer("Ithaca."), toolCalls: [tool] }];
+    for (let i = 0; i < 2; i++) {
+      h.resume([...rows], waxApproval("two"));
+      expect(h.buffer().messages[1]!.toolCalls[0], "UNFINISHED_ROW").toMatchObject({
+        name: tool.name,
+        input: tool.input,
+        status: "complete",
+      });
+      expect(h.approvals(), "UNFINISHED_ROW").toMatchObject([{ approvalTurnId: "two" }]);
+      expect(h.buffer().messages.at(-1)!.toolCalls[0]).toBe(h.approvals()[0]!);
+      h.info();
+    }
+  });
+}

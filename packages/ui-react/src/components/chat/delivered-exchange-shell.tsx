@@ -2,13 +2,10 @@ import { useState, type ComponentType } from "react";
 import type { AskUserAnnotation, AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { AskDraftOwner } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot } from "../../root-context.js";
-import { currentAsk, draftOwner } from "../../lib/ask-exchanges.js";
+import { cardDelivery, currentAsk, draftOwner } from "../../lib/ask-exchanges.js";
 import { activeChat, useChatStore, type AskUserExchange } from "../../stores/chat-store.js";
-import {
-  deliveryFor,
-  isRefusedAdmission,
-  type AnswerPayload,
-} from "../../lib/answer-delivery/types.js";
+import { isSettledExchange } from "../../stores/chat-state.js";
+import { isRefusedAdmission, type AnswerPayload } from "../../lib/answer-delivery/types.js";
 import type { AskUserCard } from "./ask-user-card.js";
 import type { AskUserRankExchangeCard } from "./ask-user-rank-card.js";
 import type { AskUserListExchangeCard } from "./ask-user-list-card.js";
@@ -65,8 +62,7 @@ export function DeliveredExchangeShell({
   });
   const delivery = useChatStore((s) => {
     if (turnId === null) return undefined;
-    return deliveryFor(s.deliveries, {
-      requestId: exchange.requestId,
+    return cardDelivery(activeChat(s), s.deliveries, exchange, {
       sessionId: s.activeSessionId,
       turnId,
     });
@@ -130,7 +126,14 @@ export function DeliveredExchangeShell({
       : undefined;
   const lapsedNote = exchange.terminal ? `no longer waiting · the turn ${endedBy}` : undefined;
   const shown = delivery && delivery.state !== "saving" && !isRefusedAdmission(delivery.state);
-  const base = ended ? { ...exchange, cancelled: undefined } : exchange;
+  // An ended question that is dismissed here, or belongs to an earlier use of
+  // the id, keeps no controls: they would address the host's current question.
+  const closed = exchange.terminal === true && !delivery;
+  const base = ended
+    ? { ...exchange, cancelled: undefined }
+    : closed && !isSettledExchange(exchange)
+      ? { ...exchange, cancelled: true }
+      : exchange;
   const ex = shown ? withSubmittedAnswer(base, delivery) : base;
   const record = shown && delivery.state !== "answered" ? UNCONFIRMED_RECORD : undefined;
   const { AskCard, FormCard, RankCard, ListCard } = cards;
@@ -207,23 +210,27 @@ export function DeliveredExchangeShell({
       onReask={onAskUserReask}
     />
   );
-  const waiting =
+  const open =
     (!delivery || isRefusedAdmission(delivery.state)) &&
+    !exchange.terminal &&
     !exchange.cancelled &&
     exchange.answers === undefined &&
     exchange.order === undefined &&
     exchange.formAnswers === undefined;
+  // An earlier use of the id is never the chat's waiting question.
+  const waiting = open && turnId !== null;
   return (
     <div
       data-ask-waiting={waiting && cardReady ? "" : undefined}
       data-ask-ended={ended ? "" : undefined}
       data-ask-awaiting={awaiting ? "" : undefined}
     >
-      {/* A saved deferral can mount as ended before the host re-confirms it.
-          Mount its editor again to read the confirmed draft. */}
+      {/* A saved deferral can mount as ended before the host re-confirms it,
+          and a confirmed one can end. Mount its editor again to read the
+          draft, which an ended question keeps for Send as message (#3356). */}
       <AskDraftOwner.Provider
         key={ended && exchange.deferred ? "ended" : "active"}
-        value={waiting && exchange.turnId && !ended ? draftOwner(exchange) : null}
+        value={(open || ended) && exchange.turnId ? draftOwner(exchange) : null}
       >
         {card}
       </AskDraftOwner.Provider>

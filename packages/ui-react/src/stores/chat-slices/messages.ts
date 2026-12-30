@@ -230,8 +230,9 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         },
         turnId,
       );
-      if (!isError && output && !isAskDeferredOutput(output))
-        mutateBuffer(key, (chat) => settleReceivedAsk(chat, toolUseId, output, turnId));
+      // The host's stop ends a question with its turn, not with this result.
+      if (hostStop || (!isError && (!output || isAskDeferredOutput(output)))) return;
+      mutateBuffer(key, (chat) => settleReceivedAsk(chat, toolUseId, output, turnId, isError));
     },
   };
 }

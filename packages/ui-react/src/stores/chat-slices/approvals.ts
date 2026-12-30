@@ -24,6 +24,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
+import { savedInputMatches } from "../../lib/saved-input.js";
 import { insertRequestShell, replyTurnAt, requestReplyIndex } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
 
@@ -630,6 +631,10 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             return (t.readOnly && t.readOnly !== "unlisted") || (owner && complete(t));
           });
         }
+        closed ??= chat.carried?.tools.find(
+          ({ tool, turnId: owner }) =>
+            tool.id === toolUseId && (!turnId || !owner || turnId === owner),
+        )?.tool;
         const request = (previous: ToolCall | undefined, restored: boolean): ToolCall =>
           closed ?? {
             id: toolUseId,
@@ -658,11 +663,20 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           if (m.role !== "assistant") return false;
           return m.toolCalls.some((t) => {
             if (t.id !== toolUseId) return false;
-            if (!turnId || (t.status !== "complete" && !t.readOnly)) return true;
+            if (!turnId) return true;
+            const waiting = t.status === "pending_approval" && !t.readOnly;
             const owner = t.approvalTurnId ?? replyTurnAt(msgs, i);
+            // Only a card still waiting for its own turn contradicts this
+            // request. One already decided is an earlier use of the id.
+            if (owner) return owner === turnId || waiting;
+            // A saved call can end the transcript before the next prompt is
+            // saved. Without its turn, it must be the call being approved.
+            if (m.fromHistory && !(t.name === toolName && savedInputMatches(t.input, input)))
+              return false;
+            if (waiting || t.status === "streaming") return true;
             // An unnamed completed result is already accounted for, even
             // when the next user prompt has not been saved yet.
-            return owner ? owner === turnId : i > lastPrompt && !complete(t);
+            return i > lastPrompt && !complete(t);
           });
         });
         if (holder !== -1) {

@@ -2,4 +2,4 @@
 "@schlessera/brain-ui-react": patch
 ---
 
-Keep a question or approval on its own turn when reconnecting before the chat has saved that turn. A choice made while waiting stays selected as the prompt and tool appear.
+Keep a question or approval on its own turn when reconnecting before the chat has saved that turn. A choice made while waiting stays selected as the prompt and tool appear. Dismissals, closed approvals and drafts survive a replay that a disconnect interrupts. A question that ends keeps its draft for Send as message and no longer takes focus from the question still waiting.
