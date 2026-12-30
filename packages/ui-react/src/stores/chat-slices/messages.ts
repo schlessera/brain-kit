@@ -7,6 +7,7 @@ import type { ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, withoutRetry } from "./buffers.js";
 import { claimPrompt } from "./claimed-prompts.js";
+import { answerAlone } from "./unsaved-failures.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -75,12 +76,13 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
     // createIfMissing: a user-initiated send must never be dropped, even when
     // the active session's buffer hasn't been materialized yet (cold start
     // racing the history replay).
-    addUserMessage: (key, text, source, attachments, effort, files, attachmentFiles) =>
+    addUserMessage: (key, text, source, attachments, effort, files, attachmentFiles, turnId) =>
       mutateBuffer(
         key,
         (chat) => ({
-          messages: [
-            ...chat.messages,
+          messages: chat.messages.toSpliced(
+            answerAlone(chat.messages, turnId) ?? chat.messages.length,
+            0,
             {
               id: nextId(),
               role: "user",
@@ -97,7 +99,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
                 ? { attachments, attachmentCount: attachments.length }
                 : {}),
             },
-          ],
+          ),
         }),
         true,
       ),

@@ -10,6 +10,7 @@ import type { ChatSliceContext } from "./buffers.js";
 import { withoutRetry } from "./buffers.js";
 import { textsOf } from "./transcript.js";
 import { unownedReplyIndex } from "./turn-reply.js";
+import { turnOf } from "./unsaved-failures.js";
 
 type StreamingSliceSlice = Pick<
   ChatState,
@@ -46,6 +47,9 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
           }
           // The composer opens the turn's message before the turn has an id.
           if (index === -1) index = unownedReplyIndex(msgs, turnId, (m) => m.turnId);
+          // A finished answer of the host's that has no name can be an earlier turn's.
+          const reply = msgs[index];
+          if (reply?.fromHistory && !reply.isStreaming && turnOf(reply) !== turnId) index = -1;
           if (index === -1) {
             msgs.push({
               id: nextId(),

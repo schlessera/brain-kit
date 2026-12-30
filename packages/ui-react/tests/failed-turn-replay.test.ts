@@ -1458,6 +1458,616 @@ for (const [clockName, by] of [
     });
   });
 
+describe("a message sent again in the words of one that failed", () => {
+  const unnamed = row("user", ASK);
+  /** The first failed, the second went out, and the socket went before its receipt. */
+  async function again(incremental: boolean, partial = "", log = LOG) {
+    const page = await sending(incremental, log);
+    page.turn(ASK, "one", { partial });
+    page.send(ASK, "two");
+    return page;
+  }
+  type Page = Awaited<ReturnType<typeof again>>;
+  /** The second turn's end, on the page: its error with its request, or a result without one. */
+  const ends = {
+    error: (page: Page) => Socket.last.deliver(page.error("two", "two")),
+    result: () =>
+      Socket.last.deliver({
+        type: "result",
+        sessionId: VOYAGE,
+        turnId: "two",
+        outcome: "error",
+        isError: true,
+        durationMs: 1,
+        numTurns: 1,
+        failure: { errorClass: "overloaded", message: "No wind" },
+      }),
+    answer: () =>
+      Socket.last.deliver({
+        type: "result",
+        sessionId: VOYAGE,
+        turnId: "two",
+        outcome: "success",
+        isError: false,
+        durationMs: 1,
+        numTurns: 1,
+      }),
+  };
+  const both = (page: Page) =>
+    page.drawn().map(([text, failure]): Shown => [text, failure && "failed"]);
+  const lost = (text = ""): Shown[] => [said(ASK), [text, "failed"]];
+
+  for (const log of [LOG, []])
+    for (const incremental of log.length ? [true, false] : [false])
+      for (const end of ["error", "result"] as const)
+        for (const first of ["", "The oars"])
+          for (const text of ["", "Heave"])
+            for (const name of ["two", undefined])
+              for (const early of [true, false]) {
+                const how = `${end}, ${first || "no text"} and ${text || "no text"}, ${name ?? "no name"}, ${early ? "stored" : "not stored"} at the return, ${incremental ? "partial" : "whole"}${log.length ? "" : ", new chat"}`;
+                test(`keeps its own failure (${how})`, async () => {
+                  const page = await again(incremental, first, log);
+                  respond(await page.reconnect(), early ? [...log, unnamed] : log, thinking("two"));
+                  if (text) page.says("two", text);
+                  ends[end](page);
+                  Socket.last.deliver({ ...idle, turnId: "two" });
+                  const rows = [...log, unnamed, ...(text ? [row("assistant", text, name)] : [])];
+                  const all = [...shown(log), ...lost(first), ...lost(text)];
+                  for (let n = 0; n < 3; n++) {
+                    respond(n ? await page.reconnect() : Socket.last, rows);
+                    expect(both(page)).toEqual(all);
+                  }
+                  expect(page.requests()).toEqual(end === "error" ? ["one", "two"] : ["one"]);
+                  // What the host has next goes below, and moves neither.
+                  respond(await page.reconnect(), [...rows, ...LATER]);
+                  expect(both(page)).toEqual([...all, ...shown(LATER)]);
+                  expect(Socket.last.sent.join(), "nothing is sent again").not.toContain("Scylla");
+                });
+              }
+
+  for (const incremental of [true, false])
+    for (const first of ["", "The oars"])
+      for (const name of ["two", undefined])
+        for (const seen of ["nothing", "its answer", "its message and answer"])
+          test(`keeps its answer free of the first one's failure (${first || "no text"}, ${name ?? "no name"}, the page saw ${seen}, ${incremental ? "partial" : "whole"})`, async () => {
+            const page = await again(incremental, first);
+            const rows = [...LOG, unnamed, row("assistant", "Aye.", name)];
+            if (seen !== "nothing") {
+              const early = seen === "its answer" ? LOG : [...LOG, unnamed];
+              respond(await page.reconnect(), early, thinking("two"));
+              page.says("two", "Aye.");
+              ends.answer();
+              Socket.last.deliver({ ...idle, turnId: "two" });
+            }
+            const all = [...shown(LOG), ...lost(first), said(ASK), said("Aye.")];
+            for (let n = 0; n < 3; n++) {
+              respond(await page.reconnect(), rows);
+              expect(both(page)).toEqual(all);
+              expect(page.requests()).toEqual(["one"]);
+            }
+            page.starts("two", "two");
+            expect(both(page)).toEqual(all);
+            expect(page.requests()).toEqual(["one", "two"]);
+          });
+
+  // The page has the turn's text before anything says which message it answers.
+  for (const first of [true, false])
+    for (const kind of ["message", "follow-up"])
+      for (const by of ["error", "receipt"])
+        for (const held of ["nothing", "its message", "its message and answer"])
+          test(`stays above an answer drawn before its ${by} (${kind}, ${first ? "after a failed one" : "alone"}, the host has ${held})`, async () => {
+            const page = await sending(false);
+            if (first) page.turn(ASK, "one", {});
+            if (kind === "message") page.send(ASK, "two");
+            else {
+              page.root.stores.followUp
+                .getState()
+                .addLocal(VOYAGE, { requestId: "two", text: ASK, source: "typed", queuedAt: 1 });
+              page.begin(ASK, "two");
+            }
+            respond(await page.reconnect(), LOG, thinking("two"));
+            page.says("two", "Heave");
+            page.says("two", " ho");
+            if (by === "receipt") page.starts("two", "two");
+            ends.error(page);
+            Socket.last.deliver({ ...idle, turnId: "two" });
+            const all = [...shown(LOG), ...(first ? lost() : []), ...lost("Heave ho")];
+            expect(both(page)).toEqual(all);
+            expect(page.root.stores.chat.getState().buffers[VOYAGE]!.isStreaming).toBe(false);
+            const rows = [...LOG];
+            if (held !== "nothing") rows.push(unnamed);
+            if (held === "its message and answer") rows.push(row("assistant", "Heave ho", "two"));
+            for (let n = 0; n < 3; n++) {
+              respond(n ? await page.reconnect() : Socket.last, rows);
+              expect(both(page)).toEqual(all);
+              expect(page.requests()).toEqual(first ? ["one", "two"] : ["two"]);
+            }
+            expect(Socket.last.sent.join(), "nothing is sent again").not.toContain("Scylla");
+          });
+
+  describe("beside an earlier answer without a name", () => {
+    const answered = [...LOG, unnamed, row("assistant", "Aye.")];
+    for (const end of ["error", "result"] as const)
+      for (const text of ["", "Heave"])
+        for (const words of [ASK, "Row!"])
+          test(`leaves that answer without a failure (${end}, ${text || "no text"}, ${words})`, async () => {
+            const page = await sending(false, answered);
+            page.send(words, "two");
+            respond(await page.reconnect(), answered, thinking("two"));
+            if (text) page.says("two", text);
+            ends[end](page);
+            Socket.last.deliver({ ...idle, turnId: "two" });
+            const own = end === "error" ? [said(words)] : [];
+            const all = [...shown(answered), ...own, [text, "failed"]] as Shown[];
+            expect(both(page)).toEqual(all);
+            for (let n = 0; n < 3; n++) {
+              respond(await page.reconnect(), answered);
+              expect(both(page)).toEqual(all);
+            }
+            expect(page.requests()).toEqual(end === "error" ? ["two"] : []);
+          });
+  });
+
+  // The same text twice: the host's words for the first are in its history by then.
+  for (const named of [true, false])
+    test(`keeps its answer when that repeats what the failed one said (${named ? "named" : "no name"})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "one", { partial: "Heave" });
+      respond(await page.reconnect(), [...LOG, unnamed]);
+      page.send(ASK, "two");
+      respond(await page.reconnect(), [...LOG, unnamed], thinking("two"));
+      page.says("two", "Heave");
+      ends.answer();
+      Socket.last.deliver({ ...idle, turnId: "two" });
+      const rows = [...LOG, unnamed, unnamed, row("assistant", "Heave", named ? "two" : undefined)];
+      for (let n = 0; n < 3; n++) {
+        respond(await page.reconnect(), rows);
+        expect(both(page)).toEqual([...shown(LOG), ...lost("Heave"), said(ASK), said("Heave")]);
+      }
+    });
+
+  // Nothing says whose message it answers, but the host's next one has another turn.
+  for (const words of [ASK, "Row!"])
+    for (const answer of ["", "Aye."])
+      test(`stays below a failure that has no message here (${words}, ${answer || "no answer"})`, async () => {
+        const page = await sending(false);
+        page.send(ASK, "one");
+        respond(await page.reconnect(), LOG, thinking("one"));
+        page.says("one", "The oars");
+        Socket.last.deliver({ ...page.error("one") }, { ...idle, turnId: "one" });
+        page.turn(words, "two", answer ? { answer } : {});
+        const rows = [...LOG, row("user", words), ...(answer ? [row("assistant", answer)] : [])];
+        const next: Shown[] = [said(words), answer ? said(answer) : ["", "failed"]];
+        for (let n = 0; n < 3; n++) {
+          respond(await page.reconnect(), rows);
+          expect(both(page)).toEqual([...shown(LOG), ["The oars", "failed"], ...next]);
+        }
+      });
+
+  // Each row of the host's is drawn once, and the failure below the message it is of.
+  describe("beside one that was lost", () => {
+    const aye = row("assistant", "Aye.");
+    const heave: Shown = ["Heave", "failed"];
+    const cases: {
+      name: string;
+      log?: SessionHistoryMessage[];
+      run: (page: Page) => Promise<unknown>;
+      rows: SessionHistoryMessage[];
+      all: Shown[];
+      requests: string[];
+    }[] = [
+      {
+        name: "whose message the host has already",
+        run: async (page) => {
+          page.send(ASK, "one");
+          respond(await page.reconnect(), [...LOG, unnamed]);
+          page.turn(ASK, "two", { partial: "Heave" });
+        },
+        rows: [unnamed, unnamed],
+        all: [said(ASK), said(ASK), heave],
+        requests: ["two"],
+      },
+      {
+        name: "both of whose messages the host has, one already",
+        run: async (page) => {
+          page.send(ASK, "one");
+          page.send(ASK, "other");
+          respond(await page.reconnect(), [...LOG, unnamed]);
+          page.turn(ASK, "two", {});
+        },
+        rows: [unnamed, unnamed],
+        all: [said(ASK), said(ASK), ["", "failed"]],
+        requests: ["two"],
+      },
+      {
+        name: "that failed below its own message",
+        log: [],
+        run: async (page) => {
+          page.send(ASK, "one");
+          respond(await page.reconnect(), [], thinking("one"));
+          page.says("one", "Heave");
+          Socket.last.deliver(page.error("one"), { ...idle, turnId: "one" });
+        },
+        rows: [unnamed, row("assistant", "Heave")],
+        all: [said(ASK), heave],
+        requests: [],
+      },
+      {
+        name: "that failed without a word, with more below it",
+        run: async (page) => {
+          page.send(ASK, "two");
+          respond(await page.reconnect(), LOG, thinking("two"));
+          ends.result();
+          Socket.last.deliver({ ...idle, turnId: "two" });
+        },
+        rows: [unnamed, ...LATER],
+        all: [said(ASK), ["", "failed"], ...shown(LATER)],
+        requests: [],
+      },
+      {
+        name: "whose words are others, after the host answered the failed one",
+        run: async (page) => {
+          page.turn(ASK, "one", {});
+          page.send("Row!", "two");
+        },
+        rows: [unnamed, aye],
+        all: [said(ASK), ["Aye.", "failed"]],
+        requests: ["one"],
+      },
+      {
+        name: "when another client's failure was drawn before it was sent",
+        run: async (page) => {
+          page.says("theirs", "Heave");
+          Socket.last.deliver(page.error("theirs"), { ...idle, turnId: "theirs" });
+          page.send(ASK, "two");
+        },
+        rows: [unnamed, aye],
+        all: [heave, said(ASK), said("Aye.")],
+        requests: [],
+      },
+    ];
+    /** The page misses the start of the second turn, which then fails without its request. */
+    const unnamedEnd = async (page: Page, held: SessionHistoryMessage[], text = "") => {
+      respond(await page.reconnect(), held, thinking("two"));
+      if (text) page.says("two", text);
+      ends.result();
+      Socket.last.deliver({ ...idle, turnId: "two" });
+    };
+    const refused: Shown = ["", "failed"];
+    const unseen: typeof cases = [
+      {
+        name: "when the later of two in the same words is stored",
+        run: async (page) => {
+          page.send("Row!", "zero");
+          respond(await page.reconnect(), LOG);
+          page.turn(ASK, "one", { partial: "Heave" });
+          page.send("Row!", "two");
+        },
+        rows: [row("user", "Row!")],
+        all: [said(ASK), heave, said("Row!")],
+        requests: ["one"],
+      },
+      {
+        name: "whose failure came before a message sent twice",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, LOG);
+          page.turn("Row!", "three", { answer: "Aye." });
+          page.send("Row!", "four");
+        },
+        rows: [row("user", "Row!"), aye, row("user", "Row!")],
+        all: [refused, said("Row!"), said("Aye."), said("Row!")],
+        requests: ["three"],
+      },
+      {
+        name: "whose text is not the answer that the host has",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, LOG, "Heave");
+          page.turn("Row!", "three", {});
+          page.send(ASK, "four");
+        },
+        rows: [unnamed, aye],
+        all: [heave, said("Row!"), refused, said(ASK), said("Aye.")],
+        requests: ["three"],
+      },
+      {
+        name: "before one that failed, and after it",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, LOG);
+          page.turn(ASK, "three", {});
+          page.send(ASK, "four");
+        },
+        rows: [unnamed],
+        all: [refused, said(ASK), refused],
+        requests: ["three"],
+      },
+      {
+        name: "that said something, below the only message of the chat",
+        log: [],
+        run: async (page) => {
+          page.send(ASK, "one");
+          respond(await page.reconnect(), []);
+          page.send(ASK, "two");
+          await unnamedEnd(page, [], "Heave");
+        },
+        rows: [unnamed],
+        all: [said(ASK), heave],
+        requests: [],
+      },
+      {
+        name: "when the host has its message, its text and the next one",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, LOG, "Heave");
+          page.turn(ASK, "three", {});
+        },
+        rows: [unnamed, row("assistant", "Heave"), unnamed],
+        all: [said(ASK), heave, said(ASK), refused],
+        requests: ["three"],
+      },
+      {
+        name: "when the host has another client's turn in its words",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, LOG);
+        },
+        rows: theirs(),
+        all: [refused, ...shown(theirs())],
+        requests: [],
+      },
+      {
+        // Nothing says that this text is of the turn that failed, so it stays as the host has it.
+        name: "right below a text that the host had before the failure",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, [...LOG, unnamed, row("assistant", "Heave")]);
+        },
+        rows: [unnamed, row("assistant", "Heave")],
+        all: [said(ASK), said("Heave"), refused],
+        requests: [],
+      },
+      {
+        name: "whose failure came before the message that the host has",
+        run: async (page) => {
+          page.send("Row!", "two");
+          await unnamedEnd(page, LOG);
+          page.send(ASK, "three");
+        },
+        rows: [unnamed],
+        all: [refused, said(ASK)],
+        requests: [],
+      },
+      {
+        // Which of the three the host has is open. It has one, and draws no fourth.
+        name: "when others say the same and the host has one of them",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, LOG, "Heave");
+          page.turn(ASK, "three", { partial: "Heave" });
+          page.turn(ASK, "four", {});
+          page.turn(ASK, "five", { partial: "Heave" });
+        },
+        rows: [unnamed, row("assistant", "Heave")],
+        all: [said(ASK), heave, said(ASK), refused, said(ASK), heave],
+        requests: ["three", "four", "five"],
+      },
+      {
+        name: "whose text the host has under the name of its turn",
+        run: async (page) => {
+          page.send(ASK, "two");
+          await unnamedEnd(page, [...LOG, unnamed, row("assistant", "Heave", "two")]);
+        },
+        rows: [unnamed, row("assistant", "Heave", "two")],
+        all: [said(ASK), heave],
+        requests: [],
+      },
+      {
+        name: "whose failure came before two in the same words, both lost",
+        run: async (page) => {
+          page.send("Row!", "two");
+          await unnamedEnd(page, LOG);
+          page.send(ASK, "three");
+          respond(await page.reconnect(), [...LOG, unnamed], thinking("three"));
+          page.says("three", "Aye.");
+          Socket.last.deliver({ ...idle, turnId: "three" });
+          page.send(ASK, "four");
+          respond(await page.reconnect(), [...LOG, unnamed, aye], thinking("four"));
+          Socket.last.deliver(page.error("four", "four"), { ...idle, turnId: "four" });
+        },
+        rows: [unnamed, aye, unnamed],
+        all: [refused, said(ASK), said("Aye."), said(ASK), refused],
+        requests: ["four"],
+      },
+      {
+        name: "when the first of a new chat is stored and failed without an answer",
+        log: [],
+        run: async (page) => {
+          page.turn(ASK, "one", {});
+          page.send(ASK, "two");
+          respond(await page.reconnect(), [unnamed, unnamed], thinking("two"));
+          page.says("two", "Heave");
+          ends.error(page);
+          Socket.last.deliver({ ...idle, turnId: "two" });
+        },
+        rows: [unnamed, unnamed, row("assistant", "Heave")],
+        all: [said(ASK), refused, said(ASK), heave],
+        requests: ["one", "two"],
+      },
+    ];
+    for (const { name, log = LOG, run, rows, all, requests } of [...cases, ...unseen])
+      test(name, async () => {
+        const page = await sending(false, log);
+        await run(page);
+        for (let n = 0; n < 3; n++) {
+          respond(await page.reconnect(), [...log, ...rows]);
+          expect(both(page)).toEqual([...shown(log), ...all]);
+          expect(page.requests()).toEqual(requests);
+        }
+      });
+  });
+
+  // The page saw the answer come from another turn than the one that failed.
+  for (const text of ["", "Heave"])
+    for (const name of ["theirs", undefined])
+      test(`gives its failure to no answer of another client's (${text || "no text"}, ${name ?? "no name"})`, async () => {
+        const page = await sending(false);
+        page.says("first", text);
+        Socket.last.deliver(page.error("first"), { ...idle, turnId: "first" });
+        const asked = row("user", "And the tide?");
+        respond(await page.reconnect(), [...LOG, asked], thinking("theirs"));
+        page.says("theirs", "It turns.");
+        Socket.last.deliver({ ...idle, turnId: "theirs" });
+        const rows = [...LOG, asked, row("assistant", "It turns.", name)];
+        for (let n = 0; n < 3; n++) {
+          respond(await page.reconnect(), rows);
+          expect(both(page)).toEqual([
+            ...shown(LOG),
+            [text, "failed"],
+            said("And the tide?"),
+            said("It turns."),
+          ]);
+        }
+      });
+
+  for (const answer of ["Aye.", "Heave"])
+    test(`keeps its message when the host has another client's in the same words (${answer})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "one", { partial: "Heave" });
+      respond(await page.reconnect(), LOG);
+      page.says("theirs", answer.slice(0, 2));
+      respond(await page.reconnect(), [...LOG, unnamed], thinking("theirs"));
+      page.says("theirs", answer.slice(2));
+      Socket.last.deliver({ ...idle, turnId: "theirs" });
+      const rows = [...LOG, unnamed, row("assistant", answer)];
+      for (let n = 0; n < 3; n++) {
+        respond(await page.reconnect(), rows);
+        expect(both(page)).toEqual([...shown(LOG), ...lost("Heave"), said(ASK), said(answer)]);
+        expect(page.requests()).toEqual(["one"]);
+      }
+    });
+
+  test("keeps its message when the host has its row for another client's by then", async () => {
+    const page = await sending(false);
+    page.turn(ASK, "one", { partial: "Heave" });
+    respond(await page.reconnect(), [...LOG, unnamed]);
+    page.says("theirs", "Aye.");
+    Socket.last.deliver({ ...idle, turnId: "theirs" });
+    for (let n = 0; n < 3; n++) {
+      respond(await page.reconnect(), [...LOG, unnamed, row("assistant", "Aye.")]);
+      expect(both(page)).toEqual([...shown(LOG), ...lost("Heave"), said(ASK), said("Aye.")]);
+      expect(page.requests()).toEqual(["one"]);
+    }
+  });
+
+  test("keeps its failure on its own message when a later answer is the same", async () => {
+    const page = await sending(false);
+    page.turn("Row!", "one", {});
+    respond(await page.reconnect(), [...LOG, row("user", "Row!")]);
+    page.turn(ASK, "two", { answer: "Aye." });
+    const rows = [row("user", "Row!"), row("assistant", "Aye."), unnamed, row("assistant", "Aye.")];
+    const all = [said("Row!"), ["Aye.", "failed"], said(ASK), said("Aye.")] as Shown[];
+    for (let n = 0; n < 3; n++) {
+      respond(await page.reconnect(), [...LOG, ...rows]);
+      expect(both(page)).toEqual([...shown(LOG), ...all]);
+    }
+  });
+
+  test("goes with its message when the host drops that, whatever another client is told", async () => {
+    const page = await sending(false);
+    respond(await page.reconnect(), [...LOG, unnamed], thinking("two"));
+    ends.result();
+    Socket.last.deliver({ ...idle, turnId: "two" });
+    expect(both(page)).toEqual([...shown(LOG), ...lost()]);
+    page.says("other", "Aye.");
+    Socket.last.deliver({ ...idle, turnId: "other" });
+    const rows = [...LOG, row("user", "Row!"), row("assistant", "Aye.")];
+    for (let n = 0; n < 3; n++) {
+      respond(await page.reconnect(), rows);
+      expect(both(page)).toEqual(shown(rows));
+    }
+  });
+
+  test("fails the answer at hand when the host names no turn", async () => {
+    const page = await sending(false);
+    page.send(ASK, "two");
+    const { turnId: _name, ...running } = thinking("two");
+    const rows = [...LOG, unnamed, row("assistant", "Heave")];
+    respond(await page.reconnect(), rows, running);
+    Socket.last.deliver({
+      type: "result",
+      sessionId: VOYAGE,
+      outcome: "error",
+      isError: true,
+      durationMs: 1,
+      numTurns: 1,
+      failure: { errorClass: "overloaded", message: "No wind" },
+    });
+    expect(both(page)).toEqual([...shown(LOG), said(ASK), ["Heave", "failed"]]);
+  });
+
+  // Where the failed one goes follows from what was drawn when each was sent.
+  for (const log of [[], LOG])
+    test(`stays above one that failed after it was sent (${log.length} rows above)`, async () => {
+      const page = await sending(false, log);
+      page.send("Row!", "lost");
+      respond(await page.reconnect(), log);
+      page.turn(ASK, "refused", {});
+      await page.replays([...log, row("user", "Row!")], [...shown(log), said("Row!"), ...failed()]);
+    });
+
+  for (const text of ["", "Aye."])
+    test(`takes its own of two rows (${text || "no answer"})`, async () => {
+      const page = await again(false);
+      const rows = [...LOG, unnamed, unnamed, ...(text ? [row("assistant", text)] : [])];
+      respond(await page.reconnect(), rows);
+      const all = [...shown(LOG), ...lost(), said(ASK), ...(text ? [said(text)] : [])];
+      expect(both(page)).toEqual(all);
+      await page.replays(rows, page.drawn(), 2);
+    });
+
+  test("is kept after it is sent once more, with the failure of each", async () => {
+    const page = await again(false);
+    respond(await page.reconnect(), [...LOG, unnamed], thinking("two"));
+    ends.result();
+    Socket.last.deliver({ ...idle, turnId: "two" });
+    expect(page.root.connection.drafts.resend("two")).toBe(true);
+    page.starts("three", "two");
+    respond(Socket.last, [...LOG, unnamed], thinking("three"));
+    expect(both(page).slice(0, LOG.length + 4)).toEqual([...shown(LOG), ...lost(), ...lost()]);
+  });
+
+  // The page waits for no message of its own, so the host's one is the failed one's.
+  for (const partial of ["", "The oars"])
+    test(`is not made up when only the first was sent (${partial || "no text"})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "one", { partial });
+      const rows = [...LOG, unnamed, ...(partial ? [row("assistant", partial)] : [])];
+      respond(await page.reconnect(), rows, thinking("theirs"));
+      respond(Socket.last, rows);
+      await page.replays(rows, [...shown(LOG), ...failed(partial)]);
+      expect(page.requests()).toEqual(["one"]);
+    });
+
+  test("leaves the first one's answer to it when the host has that one", async () => {
+    const page = await again(false, "The oars");
+    const rows = [...LOG, unnamed, row("assistant", "The oars bite.")];
+    respond(await page.reconnect(), rows);
+    expect(both(page)).toEqual([...shown(LOG), ...lost("The oars bite.")]);
+    expect(page.drafts().sends.two?.state).toBe("unconfirmed");
+  });
+
+  test("another client's answer in the same words has no failure of this page's", async () => {
+    const page = await sending(false);
+    page.turn(ASK, "one", {});
+    page.says("theirs", "She is near.");
+    Socket.last.deliver({ ...idle, turnId: "theirs" });
+    const rows = [...LOG, unnamed, row("assistant", "She is near.")];
+    await page.replays(rows, [...shown(LOG), ...failed(), ...shown(rows.slice(LOG.length))]);
+  });
+});
+
 describe("a first message that was refused in a new chat", () => {
   /** The first is refused, the second makes the session, and its turn takes a follow-up. */
   async function started(follow: string[], stored: string, first = ASK) {

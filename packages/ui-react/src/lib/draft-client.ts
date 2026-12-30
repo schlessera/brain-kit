@@ -1507,6 +1507,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       { requestId, ...thinking },
       send.files?.length ? send.files : undefined,
       files?.length ? files : undefined,
+      turn?.turnId,
     );
     if (!(buffer?.isStreaming ?? false)) c.startAssistantMessage(key, undefined, requestId);
   }

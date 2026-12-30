@@ -1,5 +1,5 @@
 import type { ChatMessage, MessageClaim } from "../chat-state.js";
-import { pairTurns, samePrompt, type Turn, turnsIn } from "./unsaved-failures.js";
+import { pairTurns, samePrompt, type Turn, turnOf, turnsIn } from "./unsaved-failures.js";
 
 /**
  * Where the first of the `turns` is that can be a message sent below the rows
@@ -31,7 +31,17 @@ function claimed(rows: ChatMessage[], claim: MessageClaim): Turn | undefined {
   const free = turns.filter(
     (turn) => turn.prompt.fromHistory && !turn.prompt.requestId && samePrompt(turn, own!),
   );
-  const named = claim.turnId ? free.find(({ turn }) => turn === claim.turnId) : undefined;
+  // An answer drawn without its message can be below a row that had its own by then.
+  const before = new Set(
+    turnsIn([...(claim.below ?? [])]).flatMap(({ prompt, text }) => (text ? [prompt.id] : [])),
+  );
+  const named = claim.turnId
+    ? free.find(
+        ({ turn, prompt, rows }) =>
+          turn === claim.turnId &&
+          (rows.some((row) => row.fromHistory && turnOf(row) === turn) || !before.has(prompt.id)),
+      )
+    : undefined;
   if (named) return named;
   const start = claim.below && earlier(turns, claim.below);
   // Its turn is the newest, so nothing of another turn comes after it.
