@@ -4104,6 +4104,21 @@ describe("a failed message when the next one waits for an approval", () => {
           }
         });
 
+    test("is drawn on the one row of another client's answer that says more", async () => {
+      const log = [...LOG, row("user", ROW), ...split(both)];
+      const page = await sending(false, log);
+      await returns(page, log, []);
+      page.says("two", "With the ");
+      Socket.last.deliver({ ...stops["a result"], sessionId: VOYAGE, turnId: "two" });
+      const host = [...log, row("user", TIDE), ...split(["With the ebb."])];
+      const drawn = shown(host);
+      drawn[drawn.length - 1]![1] = "failed";
+      for (let n = 0; n < 3; n++) {
+        respond(await page.reconnect(), host);
+        expect(words(page), `replay ${n + 1}`).toEqual(drawn);
+      }
+    });
+
     const tool = (id: string): SessionHistoryMessage => ({
       ...row("assistant", ""),
       toolCalls: [{ id, name: "Bash", input: { command: id }, output: "ok" }] as never,
