@@ -58,6 +58,18 @@ reporting, require the fault gate to reject them, and verify retained original
 causes, stacks, populated approval state, host observations and failure PNGs.
 Their artifacts live under `paint-history/fault-evidence/`; they follow all ten
 original paint-history pairs.
+
+An approval capture records failed local HTTP responses in `failed_responses`
+on the failure artifact. Each entry identifies the method, fixture route,
+status and phase when the browser received the response (`observed_at`).
+The enclosing `decision` and `detected_at` identify which run failed and
+where it reported the fault. Unrecognized paths become `unknown fixture route`.
+The response record omits query strings, headers and bodies.
+Two concurrent controls request missing fixture resources during page load
+and check that the Allow and Deny histories each retain their own 404 before
+the click. Their evidence is in `fault-evidence/http-allow/` and
+`fault-evidence/http-deny/` under `paint-history/`.
+
 Run captures in a checkout whose build outputs are idle: the complete test suite
 also rebuilds those outputs, so simultaneous tests need a separate checkout.
 

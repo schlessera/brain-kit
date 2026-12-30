@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { Browser } from "playwright";
 import { inspectPng, launchCaptureBrowser } from "./browser.ts";
 import type { Catalogue } from "./catalogue.ts";
 import { APPROVAL_CONTENT } from "./fixture-data.ts";
@@ -8,11 +9,13 @@ import { captureRuntime } from "./runtime.ts";
 
 type Cause = { name: string; message: string; stack?: string };
 type Failure = {
+  decision: string;
   detected_at: string;
+  failed_responses?: unknown[];
   faults: string[];
-  browserState?: { errors?: Array<{ chain: Cause[] }>; text?: string };
+  browserState?: { approvals?: string[]; errors?: Array<{ chain: Cause[] }>; text?: string };
   consoleErrors?: Array<Array<{ chain?: Cause[] }>>;
-  hostEvidence?: { files?: Array<{ path: string }> };
+  hostEvidence?: { events?: Array<{ span_id: string }>; files?: Array<{ path: string }> };
 };
 
 /** Real native faults must remain failures and retain their original causes. */
@@ -28,6 +31,77 @@ export async function checkFaultEvidence(
     "fault evidence needs a nonempty actual approval input",
   );
   const recipe = catalogue.harness_requirements.find((entry) => entry.id === "approval-roundtrip")!;
+  const run = (browser: Browser, directory: string) =>
+    captureRuntime(
+      browser,
+      root,
+      cache,
+      catalogue,
+      recipe,
+      directory,
+      recipe.theme,
+      undefined,
+      clientBundlePath,
+    );
+
+  // Ask for a fixture session before its turn exists. A native subresource holds
+  // load open until the 404 arrives, well before save checks the browser faults.
+  const missing = await Promise.all(
+    (
+      [
+        ["allow", "/api/sessions/odysseus-approval-1/network-grants"],
+        ["deny", "/api/sessions/odysseus-approval-2/google/read-grants"],
+      ] as const
+    ).map(async ([decision, route]) => {
+      const directory = resolve(output, "fault-evidence", `http-${decision}`);
+      await mkdir(directory, { recursive: true });
+      const browser = await launchCaptureBrowser();
+      const newContext = browser.newContext.bind(browser);
+      let first = true;
+      browser.newContext = async (options) => {
+        const context = await newContext(options);
+        const current = first ? "allow" : "deny";
+        first = false;
+        if (current === decision) {
+          await context.addInitScript((route) => {
+            document.addEventListener("DOMContentLoaded", () => {
+              const image = new Image();
+              image.src = route + "?probe=odysseus-query-marker";
+              document.head.append(image);
+            });
+          }, route);
+        }
+        return context;
+      };
+      try {
+        await assert.rejects(run(browser, directory), /404/);
+        const text = await readFile(resolve(directory, "approval-roundtrip-failure.json"), "utf8");
+        inspectPng(await readFile(resolve(directory, "approval-roundtrip-failure.png")));
+        return { decision, route, text };
+      } finally {
+        await browser.close();
+      }
+    }),
+  );
+  for (const { decision, route, text } of missing) {
+    const data = JSON.parse(text) as Failure;
+    assert.equal(data.decision, decision);
+    assert.equal(data.detected_at, "before-decision capture");
+    assert.equal(data.browserState?.approvals?.length, 1, "expected the pending approval card");
+    assert.deepEqual(
+      data.hostEvidence?.events?.map((event) => event.span_id),
+      decision === "allow" ? [] : ["raft-write-1"],
+      "the failed capture must stop before the decision",
+    );
+    assert.deepEqual(data.consoleErrors, [[]], "expected a native error without arguments");
+    assert.deepEqual(
+      data.failed_responses,
+      [{ method: "GET", route, status: 404, observed_at: "load" }],
+      `${decision}: missing or misattributed fixture response`,
+    );
+    assert(!text.includes("odysseus-query-marker"), "fixture query reached the artifact");
+  }
+
   return Promise.all(
     (["window", "console"] as const).map(async (mode) => {
       const directory = resolve(output, "fault-evidence", mode);
@@ -59,17 +133,7 @@ export async function checkFaultEvidence(
       try {
         let failure: Error | undefined;
         try {
-          await captureRuntime(
-            browser,
-            root,
-            cache,
-            catalogue,
-            recipe,
-            directory,
-            recipe.theme,
-            undefined,
-            clientBundlePath,
-          );
+          await run(browser, directory);
         } catch (error) {
           failure = error as Error;
         }

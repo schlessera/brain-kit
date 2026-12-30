@@ -12,6 +12,32 @@ import { refreshRuntimeLinkPaint } from "./runtime-paint.ts";
 
 type Harness = Catalogue["harness_requirements"][number];
 
+// Never copy an arbitrary URL, draft identifier or query into the artifact.
+function approvalRoute(path: string): string {
+  if (
+    [
+      "/",
+      "/client.js",
+      "/kit.css",
+      "/app.css",
+      "/api/bootstrap",
+      "/api/status",
+      "/api/sessions",
+      "/api/drafts",
+      "/api/google/status",
+      "/api/activity/digest",
+      "/api/activity/inbox",
+      "/api/activity/runs",
+    ].includes(path) ||
+    /^\/api\/sessions\/odysseus-approval-[12]\/(?:attachment-reads|profile|network-grants|google\/(?:read-grants|inverses))$/.test(
+      path,
+    )
+  )
+    return path;
+  if (/^\/api\/drafts\/[^/]+\/profile$/.test(path)) return "/api/drafts/:draft/profile";
+  return "unknown fixture route";
+}
+
 export async function captureRuntime(
   browser: Browser,
   root: string,
@@ -95,6 +121,29 @@ export async function captureRuntime(
         theme,
       );
       let phase = "load";
+      const failedResponses: Array<{
+        method: string;
+        route: string;
+        status: number;
+        observed_at: string;
+      }> = [];
+      if (decision !== "search") {
+        page.on("response", (response) => {
+          const status = response.status();
+          if (status < 400) return;
+          const url = new URL(response.url());
+          if (url.origin !== origin) return;
+          const method = response.request().method();
+          failedResponses.push({
+            method: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(method)
+              ? method
+              : "other",
+            route: approvalRoute(url.pathname),
+            status,
+            observed_at: phase,
+          });
+        });
+      }
       try {
         await page.goto(origin, { waitUntil: "load" });
         await page.evaluate((theme) => {
@@ -141,6 +190,10 @@ export async function captureRuntime(
           if (pixels.width !== viewport.width || (!fullPage && pixels.height !== viewport.height))
             throw new Error("Runtime PNG dimensions differ");
           if (faults.length) throw new Error(faults.join("; "));
+          if (failedResponses.length) {
+            const { method, route, status } = failedResponses[0]!;
+            throw new Error(`Fixture ${method} ${route} returned HTTP ${status}`);
+          }
           const file = filename(name);
           await writeFile(resolve(output, file), bytes);
           files.push({ file, bytes: bytes.length, sha256: pixels.sha256 });
@@ -172,6 +225,7 @@ export async function captureRuntime(
               window as unknown as { __captureFixture?: { connected(): boolean } }
             ).__captureFixture?.connected(),
           );
+          phase = "request approval";
           const composer = page.locator("textarea");
           await composer.fill("Write a raft-supplies note for Odysseus.");
           await composer.press("Enter");
@@ -272,6 +326,7 @@ export async function captureRuntime(
             {
               decision,
               detected_at: phase,
+              ...(failedResponses.length ? { failed_responses: failedResponses } : {}),
               message: (error as Error).message,
               stack: (error as Error).stack,
               faults,
