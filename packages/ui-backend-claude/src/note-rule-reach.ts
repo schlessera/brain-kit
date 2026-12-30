@@ -63,9 +63,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import {
   TURN_TEMP_ROOT,
-  WORKER_TMP_MOUNT_ROOTS,
   type TurnTempPromotionGate,
-} from "@schlessera/brain-host-runtime/internal";
+  WORKER_TMP_MOUNT_ROOTS,
+} from "@schlessera/brain-host-runtime";
 import { NATIVE_WRITE_TOOLS } from "./tool-availability.js";
 
 /** Claude's native writers and the input key naming the file each writes. */

@@ -20,7 +20,6 @@ export function createPolicyProposal(
     principalId,
     signal,
     work,
-    backendId,
     maskGuard,
     toolName,
     principalIsAuthorized,
@@ -46,10 +45,7 @@ export function createPolicyProposal(
           approve: async (review) => {
             const decision = await self().requestPermission({
               toolUseId: requestId,
-              toolName:
-                backendId === "claude"
-                  ? `mcp__brain-ui__${PROPOSE_POLICY_CHANGE_TOOL_NAME}`
-                  : PROPOSE_POLICY_CHANGE_TOOL_NAME,
+              toolName: toolName(PROPOSE_POLICY_CHANGE_TOOL_NAME),
               input: { ...input, policyReview: review },
               kind: "policy",
               description: review.message,

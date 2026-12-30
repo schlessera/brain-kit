@@ -1,7 +1,6 @@
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { AccountInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk/server";
-import { VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/internal";
+import { subscriptionAuthAction, VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/server";
 
 import type { BackendLogFn, TurnTimers } from "./options.js";
 import { directFastRouteRefusal, type ClaudeSdkTurn } from "./sdk-options.js";

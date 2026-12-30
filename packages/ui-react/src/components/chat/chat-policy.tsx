@@ -354,13 +354,13 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       const tool =
         typeof renderer?.label === "function"
           ? renderer.label(call)
-          : (renderer?.label ?? getToolLabel(call.name));
+          : (renderer?.label ?? getToolLabel(call));
       const path = typeof call.input?.path === "string" ? call.input.path : null;
       const argument = [renderer?.summary?.(call) ?? null, path].filter(Boolean).join(" ");
       return { tool, argument: argument || undefined };
     } catch {
       // A renderer that fails here fails in the chat too, where its boundary says so.
-      return { tool: getToolLabel(call.name) };
+      return { tool: getToolLabel(call) };
     }
   };
   // Each turn's number in the transcript, for the rows of inputs per turn.

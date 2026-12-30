@@ -76,6 +76,7 @@ function setup(
   });
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities({ autonomous, restrictedAutonomous: autonomous }),
     startTurn,
     listProfiles: () => [],
@@ -1189,6 +1190,7 @@ for (const adapter of ["claude", "pi"] as const)
       req.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
     });
     f.backend.id = adapter;
+    f.backend.bridgeToolPrefix = adapter === "claude" ? "mcp__brain-ui__" : "";
     const now = Date.now(),
       inbox = createInboxStore(f.db);
     try {

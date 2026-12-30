@@ -47,12 +47,8 @@
  * and costs only bytes. How MANY bytes is the point of `BLEED_ACROSS` and
  * `BLEED_DOWN` being two numbers rather than one — see their comment.
  */
-import {
-  detailFor,
-  fetchCoastline,
-  type BBox,
-  type MapDetail,
-} from "@schlessera/brain-ui-sdk/server";
+import { detailFor, type BBox, type MapDetail } from "@schlessera/brain-geo";
+import { fetchCoastline } from "@schlessera/brain-geo/server";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 

@@ -201,6 +201,7 @@ const TRACK = Buffer.from(
 function scriptedBackend(): AgentBackend {
   return {
     id: "continuity-scripted",
+    bridgeToolPrefix: "",
     capabilities: fakeCapabilities({ attachments: true }),
     listProfiles: () => [{ id: "continuity-scripted", label: "Local fixture" }],
     listSessions: async () =>

@@ -138,6 +138,7 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "ended-scripted",
+    bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: fakeCapabilities({ askUser: true }),
     listProfiles: () => [{ id: "ended-scripted", label: "Local fixture" }],
     listSessions: async () => [],

@@ -75,6 +75,7 @@ beforeAll(async () => {
   if (!executablePath) return;
   const backend: AgentBackend = {
     id: "drafts-scripted",
+    bridgeToolPrefix: "",
     capabilities: fakeCapabilities({ attachments: true }),
     listProfiles: () => [{ id: "drafts-scripted", label: "Local fixture" }],
     listSessions: async () =>

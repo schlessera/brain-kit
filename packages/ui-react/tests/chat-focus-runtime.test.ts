@@ -27,6 +27,7 @@ beforeAll(async () => {
   if (!executablePath) return;
   const backend: AgentBackend = {
     id: "focus-scripted",
+    bridgeToolPrefix: "",
     capabilities: fakeCapabilities({
       resume: false,
       permissions: true,

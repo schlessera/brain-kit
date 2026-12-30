@@ -519,6 +519,15 @@ as a credential, so it cannot enable a provider. `buildSystemPromptAppend`
 accepts `webTools: true`, which adds the brief's line on what the web tools
 do not offer. This ships in a minor.
 
+## Pi web-search settings adapter (additive, #1374)
+
+`@schlessera/brain-backend-pi` exports `webSearchSettings`, the experimental
+adapter a host uses to show and edit pi's web-search configuration. The two
+`/api/web-search` routes load it, and answer 503 when pi is configured without
+a package that exports it. See
+[the package component](integration-contract/package-api.md#pi-web-search-settings-adapter-additive-1374).
+This ships in a minor.
+
 ## Retained voice history belongs to its account (additive, 0.45.0, #3963)
 
 Another owner login continues a chat's retained dialogue by voice, reads it

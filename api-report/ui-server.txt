@@ -85,7 +85,6 @@ export "./internal" (./src/internal.ts)
   type SessionCatalog
   buildKeyterms
   createSessionCatalog
-  createUiDb
 
 export "./package.json" (./package.json) [asset]
 
@@ -299,6 +298,7 @@ signatures (every public export and the types it is made of)
         getBackendsInfo(): Promise<Record<string, {
             id: string;
             capabilities: BackendCapabilities;
+            bridgeToolPrefix: string | null;
             stateRoomAllowance?: {
                 bytes: number;
                 observedAt: number;
@@ -2115,17 +2115,6 @@ signatures (every public export and the types it is made of)
     }
   ModelDiscoverySource (packages/ui-server/src/agent/backend.ts)
     export type ModelDiscoverySource = BackendModelSource;
-  NativeCheckpoint (packages/host-runtime/src/server/native-brain-manager-protocol.ts)
-    export interface NativeCheckpoint {
-        id: string;
-        sourceUuid: string;
-        path: string;
-        fsid: string;
-        rootId: string;
-        uuid: string;
-        transaction: string;
-        readOnly: true;
-    }
   NativeCheckpointFile (packages/host-runtime/src/server/native-brain-manager-client.ts)
     export interface NativeCheckpointFile {
         workerUid: number;

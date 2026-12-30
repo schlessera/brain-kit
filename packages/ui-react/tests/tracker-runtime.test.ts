@@ -38,6 +38,7 @@ beforeAll(async () => {
   if (!executablePath) return;
   backend = {
     id: "trackers-scripted",
+    bridgeToolPrefix: "",
     capabilities: fakeCapabilities(),
     listProfiles: () => [{ id: "trackers-scripted", label: "Local fixture" }],
     listSessions: async () =>

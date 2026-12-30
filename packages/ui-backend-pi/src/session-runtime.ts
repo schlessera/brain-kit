@@ -1,4 +1,4 @@
-import { NativeFileVersions } from "@schlessera/brain-host-runtime/internal";
+import { NativeFileVersions } from "@schlessera/brain-host-runtime";
 import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
 import type { TurnContext } from "./turn-context.js";
 import { openPiWorkerSession, type InitializationTimers } from "./worker-session.js";

@@ -24,6 +24,7 @@ import type { WebModelAccess } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
 import { piWebModelAccess } from "../../ui-backend-pi/src/host-inference.js";
 import * as piInternal from "../../ui-backend-pi/src/internal.js";
+import { webSearchSettings } from "../../ui-backend-pi/src/web-search-settings.js";
 import { piRelayRefusals } from "../../ui-backend-pi/src/worker-launch.js";
 import type { GoogleToolsTurn } from "../src/google/host.js";
 import * as training from "../src/google/training.js";
@@ -249,6 +250,7 @@ afterEach(async () => {
 function startBroker(extra: Partial<Parameters<typeof createHostWebTools>[0]> = {}): WebBroker {
   return (broker = createHostWebTools({
     module: piInternal,
+    settings: webSearchSettings,
     root: stateRoot,
     hostConfigPath: () => hostConfig,
     env: {},

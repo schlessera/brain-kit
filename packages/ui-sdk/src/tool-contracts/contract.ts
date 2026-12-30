@@ -20,18 +20,19 @@
 import { z } from "zod";
 import { unwrapSchema } from "../lazy-schema.js";
 
-/** The backends that expose these tools, and how each one names them. */
-export type ToolAdapter = "claude" | "pi";
-
 /**
- * The Claude backend registers the bridge tools in an in-process MCP server
- * called `brain-ui`, so Claude sees them prefixed. pi registers plain names.
+ * The prefix the Claude backend declares: it registers the bridge tools in an
+ * in-process MCP server called `brain-ui`, so Claude sees them under it.
  */
 export const BRIDGE_MCP_PREFIX = "mcp__brain-ui__";
 
-/** The name a given adapter's model sees for a contract's tool. */
-export function visibleToolName(name: string, adapter: ToolAdapter): string {
-  return adapter === "claude" ? `${BRIDGE_MCP_PREFIX}${name}` : name;
+/**
+ * The name a backend's model sees for a bridge tool: the prefix that backend
+ * declares (`AgentBackend.bridgeToolPrefix`) before the canonical name. An
+ * empty prefix means bare names. `bridgeToolNameFor` reads the result back.
+ */
+export function visibleToolName(name: string, prefix: string): string {
+  return `${prefix}${name}`;
 }
 
 /**

@@ -80,6 +80,13 @@ Object.assign(window, {
       const buffer = state.activeSessionId ? state.buffers[state.activeSessionId] : state.draft;
       return (buffer?.messages ?? []).flatMap((m) => m.askUserExchanges ?? []).map((e) => e.requestId);
     },
+    // The turn each of those cards answers to, null while the host has not raised it.
+    activeCardTurns: () => {
+      const state = root.stores.chat.getState();
+      const buffer = state.activeSessionId ? state.buffers[state.activeSessionId] : state.draft;
+      return (buffer?.messages ?? []).flatMap((m) => m.askUserExchanges ?? []).map((e) => e.turnId ?? null);
+    },
+    rosterKnown: () => Object.keys(root.stores.provider.getState().backends).length > 0,
     held: () => root.answers.held(),
     activeSession: () => root.stores.chat.getState().activeSessionId,
     principalReadWaiting: () => principalReadWaiting,

@@ -39,6 +39,7 @@ let registered: Record<string, unknown> | undefined;
 
 const backend: AgentBackend = {
   id: "local-scripted",
+  bridgeToolPrefix: "",
   capabilities: fakeCapabilities(),
   listProfiles: () => [{ id: "local-scripted", label: "Local fixture" }],
   listSessions: async () => [],

@@ -27,6 +27,7 @@ beforeAll(async () => {
   if (!executablePath) return;
   const backend: AgentBackend = {
     id: "recovery-scripted",
+    bridgeToolPrefix: "",
     capabilities: fakeCapabilities({ permissions: true }),
     listProfiles: () => [{ id: "recovery-scripted", label: "Local fixture" }],
     listSessions: async () =>

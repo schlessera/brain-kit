@@ -203,7 +203,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
   /** Durable decision options for a captured intent, admitted by the current envelope. */
   function decision(
     item: InboxQueueItem,
-    backendId: string,
+    bridgeToolPrefix: string | null,
     escalation: AutonomousEscalation,
   ): { action: InboxActionItem; allowed: InboxOperation[] } {
     const at = now(),
@@ -212,7 +212,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
     let title: string, detail: string;
     if (escalation.kind === "permission") {
       const { toolName, input } = escalation.request;
-      const proposal = inboxOperationFor(backendId, toolName, input);
+      const proposal = inboxOperationFor(bridgeToolPrefix, toolName, input);
       if (proposal) {
         allowed.push(proposal);
         options.push({
@@ -366,17 +366,23 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
     if (
       !chosen ||
       !usable(principalId) ||
-      (approved && !inboxOperationAllowed(chosen.backend.id, approved))
+      (approved && !inboxOperationAllowed(chosen.backend.bridgeToolPrefix, approved))
     ) {
       settle(true);
       reconcileInboxBudgets(db, now());
       return;
     }
-    const backendId = chosen.backend.id;
+    const backendId = chosen.backend.id,
+      prefix = chosen.backend.bridgeToolPrefix;
     const reads = READ_TOOLS[backendId] ?? [];
     const allowedTools = approved
       ? [...reads, approved.toolName]
-      : [...reads, ...PROPOSAL_OPERATIONS.map((op) => applicationToolName(backendId, op))];
+      : [
+          ...reads,
+          ...(prefix === null
+            ? []
+            : PROPOSAL_OPERATIONS.map((op) => applicationToolName(prefix, op))),
+        ];
     let result: Awaited<ReturnType<typeof runAutonomousTurn>> | null = null;
     try {
       result = await runAutonomousTurn(
@@ -396,7 +402,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
           indexBatch: deps.indexBatch,
           checkpoint: (escalation) => {
             const current = store.getItem(item.id)!;
-            const { action, allowed } = decision(item, backendId, escalation);
+            const { action, allowed } = decision(item, prefix, escalation);
             escalateInbox(db, {
               itemId: item.id,
               expectedVersion: current.version,

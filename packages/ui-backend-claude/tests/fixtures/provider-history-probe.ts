@@ -8,14 +8,8 @@ import { availableParallelism, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { openDatabase } from "@schlessera/brain/internal";
-import {
-  INFERENCE_PLACEHOLDER,
-  launchLimits,
-  processStateLedger,
-  resolveTurnTempLimits,
-  restrictedReadPaths,
-  startInferenceRelay,
-} from "@schlessera/brain-host-runtime/internal";
+import { restrictedReadPaths } from "@schlessera/brain-host-runtime";
+import { INFERENCE_PLACEHOLDER, launchLimits, processStateLedger, resolveTurnTempLimits, startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
 import {
   createKeyedLock,
   sessionPromptContext,

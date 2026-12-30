@@ -15,6 +15,8 @@ import type {
   PricingRoute,
   CompletedAutonomousToolCall,
 } from "@schlessera/brain-ui-sdk/server";
+import { visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { hostToolFrame } from "../agent/host-tool-names.js";
 import { createInboxBridgeTools } from "./bridge-tools.js";
 import { createInboxIntake } from "./intake.js";
 import { createInboxResolver } from "./resolve.js";
@@ -284,6 +286,9 @@ async function executeAutonomousTurn(
   workerHostQualification?: WorkerHostQualificationHandoff,
 ): Promise<AutonomousTurnResult> {
   const principalId = input.principalId;
+  /** What this backend's bridge tools carry before their canonical name (#1371). */
+  const prefix = deps.backend.bridgeToolPrefix;
+  const hosted = (name: string) => visibleToolName(name, prefix ?? "");
   const brainPath = deps.brainPath ?? process.cwd();
   // Literal folders and types both mask folders; types are translated below.
   const masksFolders =
@@ -415,7 +420,7 @@ async function executeAutonomousTurn(
           : (frame.outcome ?? (frame.isError ? "error" : "success"));
       frame = { ...frame, outcome, isError: outcome === "error" };
     }
-    recorder.observeFrame(frame);
+    recorder.observeFrame(hostToolFrame(frame, prefix));
     deps.emit?.({ ...frame, turnId: input.turnId } as ServerMessage);
   };
   const modeFor = (systemPromptAppend: string) =>
@@ -499,7 +504,7 @@ async function executeAutonomousTurn(
     origin: { threadId: origin.thread_id },
     membership: "restricted",
     allowedReads: (["inbox_list", "inbox_get"] as const).filter((name) =>
-      input.allowedTools.includes(deps.backend.id === "claude" ? `mcp__brain-ui__${name}` : name),
+      input.allowedTools.includes(hosted(name)),
     ),
     isCurrent: () => !closed && !controller.signal.aborted && checkPrincipal(),
     sessionId: () => undefined,
@@ -608,13 +613,13 @@ async function executeAutonomousTurn(
         ? {
             providerMasks: {
               guard: maskGuard,
-              tool: (operation) => applicationToolName(deps.backend.id, operation),
+              tool: (operation) => applicationToolName(prefix ?? "", operation),
             },
           }
         : {}),
       isAuthorized: current,
       approve: async (proposal, destructive) => {
-        const toolName = applicationToolName(deps.backend.id, proposal.operation);
+        const toolName = applicationToolName(prefix ?? "", proposal.operation);
         const proposed = JSON.parse(JSON.stringify(proposal)) as Record<string, unknown>;
         // One exact approved operation, applied once, still inside the
         // current envelope. Anything else is put to the user and not applied.
@@ -624,7 +629,7 @@ async function executeAutonomousTurn(
           approved &&
           approved.toolName === toolName &&
           canonical(approved.input) === canonical(proposed) &&
-          inboxOperationAllowed(deps.backend.id, approved) &&
+          inboxOperationAllowed(prefix, approved) &&
           current()
         ) {
           consumed = true;
@@ -673,8 +678,7 @@ async function executeAutonomousTurn(
         maskGuard
           ? {
               guard: maskGuard,
-              tool:
-                deps.backend.id === "claude" ? "mcp__brain-ui__brain_read_base" : "brain_read_base",
+              tool: hosted("brain_read_base"),
             }
           : undefined,
       );

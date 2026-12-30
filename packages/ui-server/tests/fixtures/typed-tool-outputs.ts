@@ -25,8 +25,8 @@ export const GMAIL_READ = {
 };
 
 /** The names the history records, as the Claude bridge spells them. */
-export const GITHUB_READ_NAME = visibleToolName(GITHUB_TOOL_NAMES.read, "claude");
-export const GMAIL_READ_NAME = visibleToolName(GMAIL_TOOL_NAMES.read, "claude");
+export const GITHUB_READ_NAME = visibleToolName(GITHUB_TOOL_NAMES.read, "mcp__brain-ui__");
+export const GMAIL_READ_NAME = visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__");
 
 const FETCHED = "2026-07-12T09:00:00Z";
 

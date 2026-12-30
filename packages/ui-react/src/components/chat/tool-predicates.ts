@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   defineToolComponentContract,
   parseToolPayload,
-  visibleToolName,
   type ToolCallView,
 } from "@schlessera/brain-ui-sdk/client";
 import {
@@ -14,13 +13,14 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ToolCall } from "../../stores/chat-store.js";
 import { googleReadInput } from "../../lib/tool-approval.js";
+import { bridgeToolOf, type NamedTool } from "../../lib/tool-names.js";
 
 const APIFY_NAMES = new Set<string>(Object.values(APIFY_TOOL_NAMES));
 
-/** The bare Apify operation tool name, whichever backend spelling carried it. */
-export function apifyToolName(name: string): string | null {
-  const bare = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
-  return APIFY_NAMES.has(bare) ? bare : null;
+/** The canonical Apify operation tool a call is, or null. */
+export function apifyToolName(tool: NamedTool): string | null {
+  const name = bridgeToolOf(tool);
+  return name !== null && APIFY_NAMES.has(name) ? name : null;
 }
 
 let sendRecipientRefusalContract: ReturnType<typeof buildSendRecipientRefusalContract> | null =
@@ -49,13 +49,7 @@ function buildSendRecipientRefusalContract() {
 
 /** Display-only copy from an existing refusal code; never changes stored output. */
 export function googleSendRefusal(tool: ToolCallView): string | null {
-  if (
-    ![
-      visibleToolName(GMAIL_TOOL_NAMES.send, "pi"),
-      visibleToolName(GMAIL_TOOL_NAMES.send, "claude"),
-    ].includes(tool.name)
-  )
-    return null;
+  if (bridgeToolOf(tool) !== GMAIL_TOOL_NAMES.send) return null;
   sendRecipientRefusalContract ??= buildSendRecipientRefusalContract();
   const result = parseToolPayload(sendRecipientRefusalContract, tool.output);
   return result ? GOOGLE_SEND_RECIPIENT_REFUSAL : null;

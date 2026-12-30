@@ -651,6 +651,7 @@ test("restored resolution replay mints no second follow-up and a fixture dispatc
     writes = 0;
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],

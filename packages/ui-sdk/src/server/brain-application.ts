@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { StartTurnRequest } from "./backend.js";
 import type { KeyedLock } from "./keyed-lock.js";
 
 /** Exact effects, never command replay. Hashes are SHA-256 of UTF-8 bytes. */
@@ -106,3 +107,33 @@ export const BRAIN_APPLICATION_DESCRIPTIONS = Object.freeze({
   staged:
     "Apply only named Markdown files and their exact proposed content, each with its SHA-256 base (null means create). Never executes a command.",
 });
+
+/**
+ * The application policy of one request, for `AgentBackend.brainApplicationPolicy`.
+ * Every operation in {@link BRAIN_APPLICATION_TOOLS} is considered. It runs
+ * without asking when `allowed` holds one of the names `namesFor` gives it, and
+ * a request that nothing can answer, or an autonomous one, is offered only those
+ * operations. `allowed` is the backend's own choice for this request, its voice
+ * and profile lists included.
+ *
+ * @experimental Backend toolkit; may change before 1.0.
+ */
+export function brainApplicationPolicyFor(options: {
+  allowed: ReadonlySet<string>;
+  /** The backend's tool names that grant an operation. */
+  namesFor: (operation: BrainApplicationOperation) => readonly string[];
+  req: Pick<StartTurnRequest, "autonomous" | "noGrantSurface" | "enforceAllowedTools">;
+  lock: BrainApplicationPolicy["lock"];
+}): BrainApplicationPolicy {
+  const { allowed, namesFor, req, lock } = options;
+  const operations = Object.keys(BRAIN_APPLICATION_TOOLS) as BrainApplicationOperation[];
+  const autoAllowed = operations.filter((operation) =>
+    namesFor(operation).some((name) => allowed.has(name)),
+  );
+  return {
+    autoAllowed,
+    enforceAllowedTools: req.enforceAllowedTools,
+    available: req.noGrantSurface || req.autonomous ? autoAllowed : operations,
+    lock,
+  };
+}
