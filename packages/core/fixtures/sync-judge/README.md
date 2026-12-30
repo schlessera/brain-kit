@@ -8,7 +8,7 @@ measured by `scripts/measure/measure-sync-judge.ts`.
 | --- | --- | --- | --- |
 | `files.jsonl` | tuning | 40 | 20 artifact, 20 track |
 | `pairs.jsonl` | tuning | 58 | 14 same-fact, 14 ours-supersedes, 15 theirs-supersedes, 15 distinct |
-| `files-held-out.jsonl` | held-out | 64, 4 ambiguous | 30 artifact, 30 track |
+| `files-held-out.jsonl` | held-out | 64, 6 ambiguous | 28 artifact, 30 track |
 | `pairs-held-out.jsonl` | held-out | 86, 6 ambiguous | 20 of each |
 
 The acting thresholds were set on the tuning split, so a model scored on it is
@@ -44,8 +44,13 @@ The labels follow the criteria the judge itself is given (`FILE_CRITERIA`,
 texts that disagree are `distinct` unless one of them says which is right, and
 a date stamp alone does not.
 
-**Label review: outstanding.** One author wrote the cases and the labels.
-Nobody else has reviewed them yet, and a comparison needs that review first.
+**Label review.** The author wrote the cases and the labels. A reviewer from a
+different model family then labelled every row without seeing the labels
+([the record](https://github.com/schlessera/brain-kit/issues/921#issuecomment-8237547804)).
+All 80 scored pairs and the 58 scored files stand. The review made
+`held-file-03`, a backup copy, and `held-file-13`, a diff, ambiguous: nothing in
+them says that their text is kept anywhere else. A row that changes later needs
+a new blind reading before a comparison uses it.
 
 ## What the held-out split can show
 
@@ -54,9 +59,9 @@ accepted decisions are wrong:
 
 | Coverage | files | pairs |
 | --- | --- | --- |
-| 100% | 7 of 60 | 9 of 80 |
-| 75% | 5 of 45 | 7 of 60 |
-| 50% | 4 of 30 | 5 of 40 |
+| 100% | 6 of 58 | 9 of 80 |
+| 75% | 5 of 44 | 7 of 60 |
+| 50% | 3 of 29 | 5 of 40 |
 | 25% | 2 of 15 | 3 of 20 |
 
 Repeats multiply both numbers. They do not add independent items.

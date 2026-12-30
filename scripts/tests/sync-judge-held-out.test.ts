@@ -61,13 +61,39 @@ function constantJev(choice: string): JevLike & { asked: number } {
 }
 
 describe("held-out sync judge sets", () => {
-  test("30 scored files and 20 scored pairs per label, with unique ids", () => {
-    for (const label of FILE_DECISIONS)
-      expect(scoredFiles.filter((f) => f.label === label)).toHaveLength(30);
+  test("28 artifacts, 30 tracked files and 20 pairs per label are scored, with unique ids", () => {
+    const count = (label: string) => scoredFiles.filter((f) => f.label === label).length;
+    expect(FILE_DECISIONS.map((label) => [label, count(label)])).toEqual([
+      ["artifact", 28],
+      ["track", 30],
+    ]);
     for (const label of PAIR_DECISIONS)
       expect(scoredPairs.filter((p) => p.label === label)).toHaveLength(20);
     const ids = [...files, ...pairs, ...loadFileSet(), ...loadPairSet()].map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  // The blind review found that a backup and a diff do not show whether their
+  // text is kept anywhere else. Scoring either would count a guess as precision.
+  test("the rows two readers could label differently are out of every score", () => {
+    const ambiguous = (cases: { id: string; ambiguous?: boolean }[]) =>
+      cases.filter((c) => c.ambiguous).map((c) => c.id.replace(/^held-/, ""));
+    expect(ambiguous(files)).toEqual([
+      "file-03",
+      "file-13",
+      "file-61",
+      "file-62",
+      "file-63",
+      "file-64",
+    ]);
+    expect(ambiguous(pairs)).toEqual([
+      "pair-81",
+      "pair-82",
+      "pair-83",
+      "pair-84",
+      "pair-85",
+      "pair-86",
+    ]);
   });
 
   test("every trait is exercised in both sets, against more than one label", () => {
@@ -177,7 +203,7 @@ describe("measure-sync-judge splits", () => {
     expect(sets.map((s) => [s.set, s.split, s.items, s.scored, s.independent])).toEqual([
       ["files", "tuning", 40, 40, 40],
       ["pairs", "tuning", 58, 58, 58],
-      ["files", "held-out", 64, 60, 50],
+      ["files", "held-out", 64, 58, 50],
       ["pairs", "held-out", 86, 80, 72],
     ]);
     expect(sets[3]!.labels).toEqual({
@@ -230,7 +256,7 @@ describe("measure-sync-judge splits", () => {
     };
     expect(results.map((r) => [r.split, r.score.samples])).toEqual([
       ["tuning", 40],
-      ["held-out", 60],
+      ["held-out", 58],
     ]);
   });
 
@@ -242,20 +268,20 @@ describe("measure-sync-judge splits", () => {
     const { results } = JSON.parse(files.out);
     // Tracking an artifact loses no content, yet it is a wrong disposition.
     expect(results[0].score.atThreshold).toMatchObject({
-      accepted: 60,
+      accepted: 58,
       correct: 30,
       harmful: 0,
       destructive: {
-        total: 30,
-        perLabel: { artifact: { total: 30, as: { track: 30 } }, track: { total: 0, as: {} } },
+        total: 28,
+        perLabel: { artifact: { total: 28, as: { track: 28 } }, track: { total: 0, as: {} } },
       },
     });
-    expect(results[0].score.ambiguous).toEqual({ samples: 4, answered: 4, accepted: 4 });
+    expect(results[0].score.ambiguous).toEqual({ samples: 6, answered: 6, accepted: 6 });
     expect(results[0].precisionLine).toEqual({
       line: 0.9,
-      accepted: 60,
-      wrong: 30,
-      wrongToFail: 7,
+      accepted: 58,
+      wrong: 28,
+      wrongToFail: 6,
     });
 
     const { code, out, err } = await run(
