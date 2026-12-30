@@ -135,3 +135,9 @@ test("safety survives index, page and plotted evidence with independent verifica
   expect(alias.status).toContain("veto");
   expect(alias.safety.join(" ")).toContain("falseMerges 3");
 });
+test("a truncated run with an old full score cannot enter the plot", () => {
+  const r = results(catalog[0])[0];
+  r.completedAt = "2026-07-12T12:00:00Z";
+  r.observations = [r.observations.find((o) => o.split === "tuning")!];
+  expect(() => pageModel(catalog[0], [r])).toThrow(/coverage|evidence/i);
+});

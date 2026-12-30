@@ -233,3 +233,34 @@ test("requalification keeps both ambiguous-band and whole-split denominators", (
     }
   }
 });
+
+test("selection requires every scored case, repetition and matching denominator", () => {
+  const valid = known("complete");
+  for (const change of [
+    (r: Run) => {
+      r.observations = [r.observations.find((o) => o.split === "tuning")!];
+    },
+    (r: Run) => {
+      r.observations = r.observations.filter((o) => o.rep !== 2);
+    },
+    (r: Run) => {
+      r.observations[0] = r.observations[1];
+    },
+    (r: Run) => {
+      r.observations[0].split = "held-out";
+    },
+    (r: Run) => {
+      r.identity.repetitions = 1;
+    },
+    (r: Run) => {
+      r.metrics[0].denominator = 58;
+    },
+    (r: Run) => {
+      r.metrics[2].denominator = 1;
+    },
+  ]) {
+    const altered = structuredClone(valid);
+    change(altered);
+    expect(() => current([altered])).toThrow(/coverage|evidence|denominator/i);
+  }
+});

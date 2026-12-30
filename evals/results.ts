@@ -78,6 +78,7 @@ const schema = z
     stop: text.nullable(),
     metrics: z.array(metric).min(1),
     observations: z.array(observation),
+    coverage: digest,
     outcomes: z.strictObject({
       invalid: count.nullable(),
       abstentions: count.nullable(),
@@ -96,11 +97,56 @@ const schema = z
       error("Incomplete evidence");
     if (run.observations.some((o) => o.pending) && !run.outcomes.pending)
       error("Pending evidence omitted");
+    if (run.status === "complete" && run.coverage !== coverage(run))
+      error("Incomplete evidence or altered coverage");
     if (run.status === "complete" && run.metrics.every((m) => m.value === null))
       error("No recorded metrics");
   });
 export type Run = z.infer<typeof schema>;
 
+// Keep the verified grid and its metric denominators bound together when a
+// normalized run crosses a JSON boundary on the way to selection or display.
+function coverage(
+  run: Pick<Run, "identity" | "observations" | "metrics" | "outcomes" | "evidence">,
+) {
+  const { issue, arm, caseSet, split, repetitions } = run.identity;
+  return sha256(
+    canonical([
+      issue,
+      arm,
+      caseSet,
+      split,
+      repetitions,
+      run.evidence,
+      run.observations,
+      run.metrics,
+      run.outcomes,
+    ]),
+  );
+}
+function checkedRun(data: Omit<Run, "coverage">, expected: Map<string | null, string | null>): Run {
+  if (data.status === "complete") {
+    const byRep = Map.groupBy(data.observations, (o) => o.rep);
+    const references = new Set(data.observations.map((o) => o.reference));
+    if (
+      !expected.size ||
+      byRep.size !== data.identity.repetitions ||
+      references.size !== data.observations.length
+    )
+      throw Error("Incomplete repetition coverage");
+    for (let i = 0; i < byRep.size; i++) {
+      const rows = byRep.get(i);
+      if (
+        !rows ||
+        rows.length !== expected.size ||
+        new Set(rows.map((o) => o.caseId)).size !== expected.size ||
+        rows.some((o) => expected.get(o.caseId) !== o.split)
+      )
+        throw Error("Case or split coverage mismatch");
+    }
+  }
+  return validate({ ...data, coverage: coverage(data) });
+}
 export function validate(data: unknown): Run {
   return schema.parse(data);
 }
@@ -567,6 +613,18 @@ function observe(r: Raw, splits: Map<string, string>) {
   };
 }
 
+// Use the original pinned control for the scored inventory. Some scenarios
+// intentionally exclude reviewed fixture cases or add a regression corpus.
+function controlInventory(set: SetInfo, splits: Map<string, string>) {
+  const first = JSON.parse(verifiedBytes(set.records[0]).toString());
+  const control = arms(set.issue, first)[0];
+  const expected = new Map<string | null, string | null>();
+  for (const row of control.rows) {
+    const { caseId, split, rep } = observe(row, splits);
+    if (rep === 0) expected.set(caseId, split);
+  }
+  return expected;
+}
 export function importResult(
   home: Scenario,
   set: SetInfo,
@@ -583,6 +641,7 @@ export function importResult(
       for (const item of cases)
         if (item.split && !splits.has(item.id)) splits.set(item.id, item.split);
   }
+  const inventory = controlInventory(set, splits);
   const source =
     d.sourceCommit ?? d.sourceSha ?? d.commit ?? d.base ?? d.measurement?.base ?? d.source;
   const rerun = file.path.includes("results-haiku-");
@@ -670,34 +729,61 @@ export function importResult(
     };
     if (typeof identity.parameters.floor === "object" && identity.parameters.floor !== null)
       identity.parameters.floor = canonical(identity.parameters.floor);
-    return validate({
-      schemaVersion: 1,
-      id: sha256(
-        canonical([
-          file.sha256,
-          issue,
-          arm,
-          ...(verification ? ["verificationRerun"] : []),
-          ...(pin ? [pin.sha256] : []),
-        ]),
-      ),
-      identity,
-      kind: reused
-        ? "reused"
-        : (measured && !rerun && !verification) || (issue === 3452 && arm === "balanced")
-          ? "shipped"
-          : "comparison",
-      mode: file.path.includes("-offline-") ? "offline" : "live",
-      date: verification?.date ?? date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
-      dateSource: verification?.date || date ? "record" : "filename",
-      completedAt: null,
-      evidence: { ...file, bytes: bytes.length, ...(pin ? { review: pin } : {}) },
-      status: stopped ? "partial" : "complete",
-      stop: stopped ? "Stopped or incomplete source" : null,
-      metrics: measures(issue, verification ? { ...summary, unanimous: undefined } : summary),
-      observations,
-      outcomes: outcomes(issue, summary, rows, d),
-    });
+    const expected = verification
+      ? new Map([...inventory].filter(([, split]) => split === "held-out"))
+      : inventory;
+    const scores = measures(issue, verification ? { ...summary, unanimous: undefined } : summary);
+    if (!stopped) {
+      const held = observations.filter((o) => o.split === "held-out").length;
+      const n = summary.n ?? summary.runs ?? summary.observations ?? summary.heldOut;
+      if (issue === 4090) {
+        if (
+          summary.n !== d.report.calls.heldOut * identity.repetitions ||
+          summary.bandCalls !== d.report.heuristics.heldOut.band.calls * identity.repetitions
+        )
+          throw Error("Invalid extraction denominator");
+      } else if (issue !== 849 && n !== held)
+        throw Error("Invalid held-out denominator #" + issue + " " + arm + " " + n + " vs " + held);
+      if (
+        issue === 849 &&
+        summary.total !==
+          rows
+            .filter((r) => splits.get(r.id) === "held-out")
+            .reduce((n, r) => n + Object.keys(r.fields).length, 0)
+      )
+        throw Error("Invalid field denominator");
+    }
+    return checkedRun(
+      {
+        schemaVersion: 1,
+        id: sha256(
+          canonical([
+            file.sha256,
+            issue,
+            arm,
+            ...(verification ? ["verificationRerun"] : []),
+            ...(pin ? [pin.sha256] : []),
+          ]),
+        ),
+        identity,
+        kind: reused
+          ? "reused"
+          : (measured && !rerun && !verification) || (issue === 3452 && arm === "balanced")
+            ? "shipped"
+            : "comparison",
+        mode: file.path.includes("-offline-") ? "offline" : "live",
+        date: verification?.date ?? date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
+        dateSource: verification?.date || date ? "record" : "filename",
+        completedAt: null,
+        evidence: { ...file, bytes: bytes.length, ...(pin ? { review: pin } : {}) },
+        status: stopped ? "partial" : "complete",
+        stop: stopped ? "Stopped or incomplete source" : null,
+        metrics: scores,
+        observations,
+        outcomes: outcomes(issue, summary, rows, d),
+      },
+      expected,
+    );
   });
 }
 export function results(s: Scenario) {
