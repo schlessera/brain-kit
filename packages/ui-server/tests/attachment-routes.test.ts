@@ -327,3 +327,60 @@ test("the pool refuses honestly at capacity and the read-back route verifies the
   expect([changed.status, body.includes("z")]).toEqual([409, false]);
   expect(JSON.parse(body)).toMatchObject({ error: "ATTACHMENT_CHANGED" });
 });
+
+test("an SVG is served as a download, and its picture by the preview route alone (#3986)", async () => {
+  const { t, call, upload, save } = await boot();
+  const mast =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><script>x()</script><rect width="64" height="64" fill="#c00"/></svg>';
+  const file = attachmentFileSchema.parse(
+    await (await upload("draft-ithaca", "mast", mast, "mast.svg", "text/plain")).json(),
+  ) as AttachmentFile;
+  expect(file).toMatchObject({ kind: "image", reader: "image", mediaType: "image/svg+xml" });
+  const preview = (id: string) => call(`/api/attachments/${id}/preview`);
+  // Before the draft's first save binds it, its uploader reads the picture and not the original.
+  expect((await call(`/api/attachments/${file.fileId}`)).status).toBe(404);
+  expect((await preview(file.fileId)).status, "SVG_PREVIEW_UNBOUND").toBe(200);
+
+  const broken = (await (
+    await upload("draft-ithaca", "sail", mast.replace("</svg>", ""), "sail.svg")
+  ).json()) as AttachmentFile;
+  const png = (await (
+    await upload("draft-ithaca", "deck", PNG, "deck.png")
+  ).json()) as AttachmentFile;
+  const text = { sessionId: null, text: "The mast", attachmentIds: [] };
+  await save("draft-ithaca", 0, "bind", {
+    ...text,
+    fileIds: [file.fileId, broken.fileId, png.fileId],
+  });
+  const original = await call(`/api/attachments/${file.fileId}`);
+  expect(original.headers.get("content-type"), "SVG_NEVER_INLINE").toBe("application/octet-stream");
+  expect(original.headers.get("content-disposition")).toStartWith("attachment;");
+  expect(await original.text()).toBe(mast);
+
+  const picture = await preview(file.fileId);
+  expect(picture.headers.get("content-type")).toBe("image/png");
+  expect(picture.headers.get("content-security-policy")).toContain("default-src 'none'");
+  expect([...new Uint8Array(await picture.arrayBuffer()).subarray(0, 4)]).toEqual([
+    0x89, 0x50, 0x4e, 0x47,
+  ]);
+  expect(onDisk(t, file).toString(), "the original is untouched").toBe(mast);
+  for (const id of [broken.fileId, png.fileId]) {
+    const refused = await preview(id);
+    expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([
+      422,
+      "ATTACHMENT_NO_PREVIEW",
+    ]);
+  }
+
+  // Unbound again, it reads as absent on both routes.
+  await save("draft-ithaca", 1, "drop", { ...text, fileIds: [] });
+  expect((await preview(file.fileId)).status, "SVG_PREVIEW_RELEASED").toBe(404);
+  // Changed on disk, none of it is drawn.
+  const kept = (await (
+    await upload("draft-ithaca", "keel", `${mast}\n`, "keel.svg")
+  ).json()) as AttachmentFile;
+  const path = join(t.brainPath, kept.path);
+  chmodSync(path, 0o644);
+  writeFileSync(path, mast.replace("#c00", "#00c") + "\n");
+  expect((await preview(kept.fileId)).status, "SVG_PREVIEW_DIGEST").toBe(409);
+});

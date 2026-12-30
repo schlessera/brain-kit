@@ -16,6 +16,7 @@ import {
   type ReadAttachmentInput,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { AwaitableDraftStore } from "../drafts/store.js";
+import { SVG_MEDIA } from "./detect.js";
 import { cutUtf8 } from "./extract-protocol.js";
 import type { Extractor } from "./extract.js";
 import { readVerified } from "./files.js";
@@ -103,7 +104,8 @@ export function createAttachmentReader(extractor: Extractor) {
     const hidden = ctx.masked?.(attachmentPath(row.file_id, row.stored_name));
     if (hidden) return refused(id, hidden, row);
     const base = { id, name: row.stored_name, kind: row.kind } as const;
-    const textual = row.reader === "text" || row.reader === "track";
+    // An SVG is an image whose source is text (#3986).
+    const textual = row.reader === "text" || row.reader === "track" || row.media_type === SVG_MEDIA;
     const docx = row.reader === "docx";
     if (input.pages && row.reader !== "pdf")
       return refused(

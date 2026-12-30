@@ -7,10 +7,12 @@ import {
   ATTACHMENT_MAX_FILE_BYTES,
   SHARE_MAX_CONCURRENT_INTAKE,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { SVG_RASTER_LIMITS } from "@schlessera/brain-geo/internal";
 import type { AppEnv } from "../app-env.js";
 import { DraftAuthError, DraftError, type AwaitableDraftStore } from "../drafts/store.js";
 import { sanitizeFileName } from "../share/staging.js";
-import { detectKind } from "./detect.js";
+import { detectKind, SVG_MEDIA } from "./detect.js";
+import { createExtractor, type Extractor, type SvgResult } from "./extract.js";
 import { attachmentRoot, readVerified } from "./files.js";
 import {
   attachmentNotFound,
@@ -109,12 +111,38 @@ interface AttachmentRoutesDeps {
    */
   readable(fileId: string, principalId: string): boolean;
   log?: Logger;
+  /** Draws SVG previews. Its own slots, so previews never hold up a turn's reads. */
+  extractor?: Extractor;
+}
+
+/** Why an SVG has no preview. Each is final for these bytes, so a client keeps the original alone. */
+function noPreview(result: Exclude<SvgResult, { outcome: "image" }>): string {
+  if (result.outcome === "failed")
+    return result.reason === "timeout" || result.reason === "resource_limit"
+      ? "This SVG takes too much time or memory to draw."
+      : "This SVG could not be drawn.";
+  if (result.outcome !== "not_drawn") return "This SVG could not be drawn.";
+  switch (result.reason) {
+    case "too_large":
+      return "This SVG is too large or too complex to draw.";
+    case "entities":
+      return "This SVG defines XML entities, which are not expanded here.";
+    case "external_reference":
+      return "This SVG refers to something outside itself, which is not loaded.";
+    case "unsupported_content":
+      return "This SVG has text or content that can't be drawn faithfully here.";
+    case "empty":
+      return "This SVG draws nothing.";
+    case "malformed":
+      return "This file is not a valid SVG.";
+  }
 }
 
 export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv> {
   const { brainRoot, store } = deps;
   const app = new Hono<AppEnv>();
   const intake = { inFlight: 0 };
+  const extractor = deps.extractor ?? createExtractor();
 
   const run =
     (handler: (c: Context<AppEnv>, principalId: string) => Promise<Response>) =>
@@ -264,12 +292,21 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
   };
 
   /** The stored original the caller may read. Anyone else is told what an unknown id is told. */
-  const readableRow = async (fileId: string, principalId: string): Promise<AttachmentRow> => {
+  const readableRow = async (
+    fileId: string,
+    principalId: string,
+    // An upload no draft has bound yet. It is readable to its uploader alone.
+    { unbound = false } = {},
+  ): Promise<AttachmentRow> => {
     if (!FILE_ID.test(fileId)) throw attachmentNotFound();
     await store.settled?.();
     const row = store.attachments([fileId]).get(fileId);
     // A live reference keeps an original; an unreferenced file reads as absent.
-    if (!row || row.state !== "stored" || !store.attachmentReferenced(fileId))
+    if (
+      !row ||
+      row.state !== "stored" ||
+      !(store.attachmentReferenced(fileId) || (unbound && !row.ever_referenced))
+    )
       throw attachmentNotFound();
     // Only its uploader's account, or one that may act on a chat naming it, reads it; anyone else is told it is
     // unknown, before a byte is read or its digest is checked (#5948).
@@ -288,8 +325,38 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         if (read.reason === "missing") throw attachmentNotFound();
         return originalChanged(c);
       }
-      const preview = row.kind === "image" && row.reader === "image";
+      // An SVG can carry script, so it is only ever a download; its picture is the preview route's.
+      const preview =
+        row.kind === "image" && row.reader === "image" && row.media_type !== SVG_MEDIA;
       return originalResponse(read.bytes, row.stored_name, preview ? row.media_type : null);
+    }),
+  );
+
+  // The picture of an SVG original (#3986), drawn anew by a bounded child for each request.
+  app.get(
+    "/attachments/:fileId/preview",
+    run(async (c, principalId) => {
+      const row = await readableRow(c.req.param("fileId") ?? "", principalId, { unbound: true });
+      const refuse = (message: string) =>
+        new DraftError(422, { error: "ATTACHMENT_NO_PREVIEW", message });
+      if (row.media_type !== SVG_MEDIA || row.kind !== "image")
+        throw refuse("Only an SVG original has a preview of its own.");
+      if (row.bytes > SVG_RASTER_LIMITS.bytes)
+        throw refuse(noPreview({ outcome: "not_drawn", reason: "too_large" }));
+      const read = await readVerified(brainRoot, row);
+      if (!read.ok) {
+        if (read.reason === "missing") throw attachmentNotFound();
+        return originalChanged(c);
+      }
+      const drawn = await extractor.draw(read.bytes, c.req.raw.signal);
+      if (drawn.outcome === "unavailable" || drawn.outcome === "cancelled")
+        return c.json({ error: "busy" }, 503);
+      if (drawn.outcome !== "image") throw refuse(noPreview(drawn));
+      return originalResponse(
+        Buffer.from(drawn.png, "base64"),
+        `${row.stored_name}.png`,
+        "image/png",
+      );
     }),
   );
 

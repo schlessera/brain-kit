@@ -311,6 +311,96 @@ test("a picked image uploads its exact original to the neutral route, and the se
   expect(sent.attachmentFiles?.map((f) => f.fileId)).toEqual([fileId]);
 });
 
+/** A 24-bit BMP of one colour, as a scanner or a drawing program writes it. */
+function bmp(name: string, edge = 64) {
+  const row = Math.ceil((edge * 3) / 4) * 4;
+  const view = new DataView(new ArrayBuffer(54 + row * edge));
+  view.setUint16(0, 0x424d);
+  view.setUint32(2, view.byteLength, true);
+  view.setUint32(10, 54, true);
+  view.setUint32(14, 40, true);
+  view.setInt32(18, edge, true);
+  view.setInt32(22, edge, true);
+  view.setUint16(26, 1, true);
+  view.setUint16(28, 24, true);
+  for (let y = 0; y < edge; y++)
+    for (let x = 0; x < edge; x++) view.setUint8(54 + y * row + x * 3 + 2, 200);
+  return new File([view.buffer], name, { type: "" });
+}
+/** The colour at the middle of a frame the model is sent. */
+async function middle(frame: { data: string; mediaType: string }) {
+  const img = new Image();
+  img.src = `data:${frame.mediaType};base64,${frame.data}`;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d")!;
+  ctx.drawImage(img, img.naturalWidth / 2, img.naturalHeight / 2, 1, 1, 0, 0, 1, 1);
+  return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+}
+
+test("an SVG and a BMP keep their exact bytes, and each sends one frame that names it", async () => {
+  const fixture = snapshotHost();
+  fixture.drawSvg(await png("drawn.png", "#0000ff", 512));
+  const s = await mount(fixture);
+  await userEvent.fill(s.field(), "The mast, drawn and scanned.");
+  const mast = new File(
+    ['<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 0V24"/></svg>'],
+    "mast.svg",
+    { type: "image/svg+xml" },
+  );
+  const scan = bmp("mast-scan.bmp");
+  pickFiles(s, [mast, scan]);
+  await expect
+    .poll(() => s.thumbnail("mast.svg") && s.thumbnail("mast-scan.bmp") && s.saved(), {
+      timeout: 5_000,
+    })
+    .toBe(true);
+  const files = s.draft()!.files!.map((f) => f.file);
+  const byName = (name: string) => files.find((f) => f.name === name)!.fileId;
+  for (const file of [mast, scan])
+    expect(
+      await bytesOf(new Blob([fixture.storedBytes(byName(file.name))! as Uint8Array<ArrayBuffer>])),
+      "SVG_BMP_ORIGINAL_EXACT",
+    ).toEqual(await bytesOf(file));
+  s.sendButton().click();
+  await expect.poll(() => s.messages().length, { timeout: 5_000 }).toBe(1);
+  const msg = s.messages()[0]!;
+  expect(
+    msg.attachments!.map((a) => [a.fileId, a.mediaType]),
+    "SVG_BMP_FRAME_ONCE",
+  ).toEqual(files.map((f) => [f.fileId, "image/jpeg"]));
+  const frame = (name: string) => msg.attachments!.find((a) => a.fileId === byName(name))!;
+  // The SVG's frame is the host's picture, never this page's own drawing of it.
+  const [, , blue] = await middle(frame("mast.svg"));
+  expect(blue, "SVG_FRAME_FROM_HOST").toBeGreaterThan(200);
+  const [red] = await middle(frame("mast-scan.bmp"));
+  expect(red).toBeGreaterThan(180);
+  expect(msg.attachmentRefs!.map((r) => r.fileId)).toEqual(files.map((f) => f.fileId));
+  expect(hostRefuses(fixture, msg)).toBeNull();
+});
+
+test("an SVG the host can't draw is sent as its original, and says so", async () => {
+  const fixture = snapshotHost();
+  const s = await mount(fixture);
+  await userEvent.fill(s.field(), "Can you open this one?");
+  pickFiles(s, [
+    new File(['<svg xmlns="http://www.w3.org/2000/svg"><image href="/x"/></svg>'], "sail.svg"),
+    await png("harbour.png", "#2a6f97"),
+  ]);
+  await expect.poll(() => s.status("sail.svg"), { timeout: 5_000 }).toMatch(/ · not shown inline$/);
+  await expect.poll(() => !!s.thumbnail("harbour.png") && s.saved(), { timeout: 5_000 }).toBe(true);
+  s.sendButton().click();
+  await expect.poll(() => s.messages().length, { timeout: 5_000 }).toBe(1);
+  const msg = s.messages()[0]!;
+  expect(msg.attachmentRefs).toHaveLength(2);
+  expect(msg.attachments, "SVG_NOT_DRAWN_NO_FRAME").toHaveLength(1);
+  expect(
+    fixture.calls.filter((c) => c.endsWith("/preview")),
+    "asked once: the answer is final",
+  ).toHaveLength(1);
+});
+
 test("past the frame budget an image is sent as its original only, with the §8.4 copy", async () => {
   const fixture = snapshotHost();
   const s = await mount(fixture);

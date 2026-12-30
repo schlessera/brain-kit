@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, hosted compute abandonment, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 257 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, hosted compute abandonment, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 258 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -96,6 +96,7 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/markup/:requestId` | S | Upload one drawn markup layer for an open `markup_request` | Markup editor (#3975); only the request's own principal and turn, inclusive 52,428,800-byte layer cap, streaming body bound; preserve the general frame and mask limits. |
 | POST | `/api/drafts/:draftId/files` | S | Store one composer file as a durable, read-only original | Composer file attachments (#3153); preserve streaming admission, idempotency receipts, draft and pool bounds and the no-execution boundary. |
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
+| GET | `/api/attachments/:fileId/preview` | S | Draw one SVG original as a PNG | SVG and BMP previews (#3986); preserve the original's account rule and digest check, and that no script, entity or outside reference of the SVG is used. |
 | POST | `/api/drafts/:draftId/photo-set` | S | Create the draft's photo set, or answer the one it has | Photo sets (#6581); preserve one set per draft and that a set without a photo changes no draft. |
 | GET | `/api/attachments/:setId/photos` | S | List a photo set's stored photos, contact sheets and deleted numbers | Photo sets (#6581); preserve the account rule of the set's attachment. |
 | GET | `/api/attachments/:setId/photos/:number` | S | Read back one photo after checking its digest | Photo sets (#6581); preserve the account rule, digest checking and the download headers. |
@@ -290,7 +291,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 257 declared endpoints are mounted regardless of backend, renderer or
+All 258 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -1401,8 +1402,15 @@ The host reserves pool room, streams the bytes to a partial directory while
 counting and hashing them, detects the kind from the stored bytes and
 publishes the file read-only at `.brain-ui/attachments/<fileId>/<name>` by one
 atomic rename. Detection is by signature first (`%PDF-`; JPEG, PNG, GIF,
-WebP; HEIC/HEIF; ZIP, gzip, 7z, RAR), then strict UTF-8 text, then the shared
-track parser for text up to 20 MiB. Anything else is `binary`. A ZIP whose
+WebP; HEIC/HEIF; ZIP, gzip, 7z, RAR; BMP), then strict UTF-8 text, then an SVG
+root element, then the shared
+track parser for text up to 20 MiB. Anything else is `binary`. A BMP (since
+0.47.0, #3986) is `kind: "image"`, with `reader: "image"` when it is
+uncompressed, at most 16,384 pixels on a side and 40,000,000 in all, and has
+every row it states; any other BMP has `reader: "none"`. A UTF-8 text whose
+first element is `svg` in the SVG namespace is `kind: "image"`, `reader:
+"image"`, `mediaType: "image/svg+xml"` (since 0.47.0, #3986; `text` before);
+that says nothing about whether it can be drawn. A ZIP whose
 central directory names both `[Content_Types].xml` and `word/document.xml` is
 a Word document (`kind: "document"`, `reader: "docx"`, since 0.46.0, #5702);
 detection reads at most 4,096 directory entries and 1 MiB of directory, never
@@ -1520,9 +1528,29 @@ pruned. The track `GET /api/tracks` resolves from an original, and the
 [file routes](#file-content) reading it by its path, follow the same rule. Answers carry
 `Content-Security-Policy: default-src 'none'`, `X-Content-Type-Options:
 nosniff`, and `Content-Disposition: attachment` for every kind except an image
-preview. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
+preview. An SVG is always a download, because it can carry script. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
 file; `409 ATTACHMENT_CHANGED` when the bytes no longer match, with none of
 them served.
+
+### `GET /api/attachments/:fileId/preview`
+
+Additive, 0.47.0, #3986. `200` with an SVG original drawn as an `image/png` on
+white, its longest edge 512 to 1,568 pixels. It reads where `GET
+/api/attachments/:fileId` reads, with the same digest check and headers, and
+also for the uploader before the first save binds the upload. Each request
+draws it anew and stores nothing.
+
+A child process draws it under the bounds of the attachment reader (30 seconds,
+20 seconds of CPU, 1 GiB, two at a time) and is killed when the client leaves.
+It accepts up to 5,000,000 bytes, 50,000 elements and 256 levels, and gives at
+most 8,000,000 bytes of PNG. Scripts and handlers do nothing. Text is set in
+the bundled IBM Plex Sans.
+
+`422 ATTACHMENT_NO_PREVIEW` is final for these bytes, with the reason in
+`message`: malformed XML, an internal DTD subset, a reference to anything but a
+fragment or an embedded PNG, JPEG, GIF or WebP, text the bundled font has no
+letter for, HTML content, nothing to draw, a limit reached, or an original that
+is not an SVG. `503` means the drawing could not start; try again.
 
 <a id="photo-sets-additive-0470-6581"></a>
 

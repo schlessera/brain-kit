@@ -21,7 +21,8 @@ import type {
  *   left out.
  * - Originals: one per upload, minted for one draft (lineage), the same
  *   `fileId` for a repeated `Idempotency-Key`. PNG and JPEG signatures make
- *   an `image` (the bytes decide, as the host's detection), and
+ *   an `image` (the bytes decide, as the host's detection), as do BMP and SVG
+ *   ones, and `drawSvg` answers an SVG's `/preview`; and
  *   `GET /api/attachments/:fileId` serves a referenced original's exact bytes. References are kept per file
  *   (`draft`, `outgoing`, `message`), and a file whose last reference goes
  *   is stamped `unreferencedSince`; nothing here ever unlinks a file.
@@ -82,6 +83,8 @@ export function snapshotHost(options: { limit?: number } = {}) {
   const now = () => ++clock;
   let uploadGate: Promise<void> | null = null;
   let saveGate: Promise<void> | null = null;
+  /** The host's picture of an SVG, or null for one it can't draw (#3986). */
+  let svgPreview: Blob | null = null;
   let failNext: "refuse" | "fail" | null = null;
   /** Each stored original's exact bytes, as `GET /api/attachments/:fileId` serves them. */
   const stored = new Map<string, Uint8Array>();
@@ -90,7 +93,11 @@ export function snapshotHost(options: { limit?: number } = {}) {
       ? "image/png"
       : b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
         ? "image/jpeg"
-        : null;
+        : b[0] === 0x42 && b[1] === 0x4d
+          ? "image/bmp"
+          : new TextDecoder().decode(b.subarray(0, 4)) === "<svg"
+            ? "image/svg+xml"
+            : null;
   const json = (body: unknown, status = 200) => Response.json(body, { status });
 
   function setRefs(kind: "draft" | "outgoing", draftId: string, ids: readonly string[]) {
@@ -197,6 +204,15 @@ export function snapshotHost(options: { limit?: number } = {}) {
         },
         pending: [],
       });
+    }
+    const drawn = /\/attachments\/([^/]+)\/preview$/.exec(path);
+    if (drawn && method === "GET") {
+      // An upload its draft's save has not bound yet is readable here.
+      if (!stored.has(decodeURIComponent(drawn[1]!)))
+        return json({ error: "ATTACHMENT_NOT_FOUND", message: "" }, 404);
+      return svgPreview
+        ? new Response(svgPreview, { status: 200, headers: { "Content-Type": "image/png" } })
+        : json({ error: "ATTACHMENT_NO_PREVIEW", message: "" }, 422);
     }
     const original = /\/attachments\/([^/]+)$/.exec(path);
     if (original && method === "GET") {
@@ -578,6 +594,10 @@ export function snapshotHost(options: { limit?: number } = {}) {
         };
       });
       return release;
+    },
+    /** What the host draws of every SVG from now on. */
+    drawSvg(picture: Blob | null) {
+      svgPreview = picture;
     },
     refuseNextUpload() {
       failNext = "refuse";

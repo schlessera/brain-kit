@@ -4439,7 +4439,8 @@ export type AttachmentErrorCode =
   | "ATTACHMENT_CAPACITY"
   | "ATTACHMENT_INVALID"
   | "ATTACHMENT_KEY_REUSED"
-  | "ATTACHMENT_NOT_FOUND";
+  | "ATTACHMENT_NOT_FOUND"
+  | "ATTACHMENT_NO_PREVIEW";
 
 /** A composer-file route's failure body. Nothing was stored. */
 export type AttachmentErrorResponse =
@@ -4452,7 +4453,9 @@ export type AttachmentErrorResponse =
   | { error: "ATTACHMENT_CAPACITY"; message: string; limit: number; bound: "pool" | "drafts" }
   | { error: "ATTACHMENT_INVALID"; message: string }
   | { error: "ATTACHMENT_KEY_REUSED"; message: string }
-  | { error: "ATTACHMENT_NOT_FOUND"; message: string };
+  | { error: "ATTACHMENT_NOT_FOUND"; message: string }
+  /** No picture can be made of this original; asking again answers the same (#3986). */
+  | { error: "ATTACHMENT_NO_PREVIEW"; message: string };
 
 export interface SharedFileMeta {
   /** Bounded, visible incoming display name; separate from the sanitized stored name. */

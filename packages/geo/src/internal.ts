@@ -4,3 +4,9 @@
  * version. See docs/decisions/public-export-boundary.md.
  */
 export { MAX_ROUTE_BYTES } from "./limits.js";
+export {
+  rasterizeSvg,
+  SVG_RASTER_LIMITS,
+  type SvgRaster,
+  type SvgRasterRefusal,
+} from "./server/svg-raster.js";

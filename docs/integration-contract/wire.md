@@ -3544,7 +3544,12 @@ D52's tab-only track path.
   `MAX_IMAGES_PER_MESSAGE` and `MAX_TOTAL_IMAGE_BYTES` allow; past them, or
   when no frame can be made, the original is sent without one. After a
   reload the frame is made again from `GET /api/attachments/:fileId`. The
-  frame's shape and the host's rules are unchanged. Legacy draft images of an
+  frame's shape and the host's rules are unchanged. Since 0.47.0 (#3986) a BMP
+  and an SVG are such originals: a BMP's frame is made from its bytes, and an
+  SVG's from the PNG the host draws of it
+  ([`GET /api/attachments/:fileId/preview`](../http-api.md#get-apiattachmentsfileidpreview)).
+  One the host can't draw is sent without a frame. A host before 0.47.0 stores
+  an SVG as `text` and a BMP as `binary`. Legacy draft images of an
   existing draft, and a host without `composerFiles`, keep the inline-only
   path.
 
