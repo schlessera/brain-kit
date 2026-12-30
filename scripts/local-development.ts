@@ -130,7 +130,7 @@ function createSample(brain: string): void {
   );
   writeFileSync(
     join(draft, ".gitignore"),
-    "/node_modules\n/brain.db*\n/.brain/\n/.brain-ui/\n/.brain-cache/\n",
+    "/node_modules\n/.brain-index/\n/.brain/\n/.brain-ui/\n/.brain-cache/\n",
   );
   git(draft, "init", "-q");
   git(draft, "config", "user.name", "Odysseus");
@@ -142,15 +142,19 @@ function createSample(brain: string): void {
 
 /** Search and the graph read the index, which `brain index` makes. It runs only once the sample is trusted. */
 function indexSample(brain: string): void {
-  if (existsSync(join(brain, "brain.db"))) return;
+  const index = join(brain, ".brain-index");
+  if (existsSync(join(index, "brain.db"))) return;
   const child = Bun.spawnSync([join(brain, "node_modules/.bin/brain"), "index"], {
     cwd: brain,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, BRAIN_ROOT: brain },
     stdout: "pipe",
     stderr: "pipe",
   });
-  if (child.exitCode !== 0)
+  if (child.exitCode !== 0) {
+    // A partly made index would pass for a finished one at the next start.
+    rmSync(index, { recursive: true, force: true });
     throw new Error(`The sample brain could not be indexed: ${child.stderr.toString().trim()}`);
+  }
 }
 
 /** Brings the packages' `dist` up to date: the browser resolves it, and the styles exist only there. */

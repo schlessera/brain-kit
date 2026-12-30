@@ -207,7 +207,7 @@ export function localTurnCases(
     };
     write("projects/_index.md", "# The voyage home\n\nThe crew keeps its list here.\n");
     write("AGENTS.md", "Penelope keeps the house. Keep notes in projects/.\n");
-    write(".gitignore", "/.brain/\n/brain.db*\n");
+    write(".gitignore", "/.brain/\n/.brain-index/\n");
     write(
       "node_modules/.bin/brain",
       `#!/bin/sh\necho cli >> '${ran}'\necho '{"results":[]}'\n`,

@@ -434,6 +434,25 @@ describe("what it refuses to guess", () => {
       expect(existsSync(elsewhere.ran)).toBe(false);
       await page.close();
 
+      // The disposable index is where `brain index` puts it, and never the repository's.
+      expect(existsSync(join(brain, ".brain-index/brain.db")), "SAMPLE_INDEX_EXISTS").toBe(true);
+      const untracked = Bun.spawnSync(["git", "-C", brain, "status", "--porcelain", "-uall"]);
+      expect(untracked.stdout.toString(), "SAMPLE_INDEX_IS_IGNORED").toBe("?? notes/sails.md\n");
+
+      // Trusted again, the finished index is kept: its own `brain index` is not run a second time.
+      const cli = join(brain, "node_modules/.bin/brain"),
+        ran = join(elsewhere.state, "brain-calls");
+      writeFileSync(cli, readFileSync(cli, "utf8").replace("\n", `\necho "$*" >> '${ran}'\n`));
+      const trusted = start(["--sample", "--state", state, "--trust"], env);
+      expect((await report(await trusted.url())).mode).toBe("local_trusted");
+      const calls = existsSync(ran) ? readFileSync(ran, "utf8").trim().split("\n") : [];
+      expect(
+        calls.filter((call) => /^index\b/u.test(call)),
+        "SAMPLE_INDEX_IS_MADE_ONCE",
+      ).toEqual([]);
+      trusted.child.kill("SIGTERM");
+      expect(await trusted.exit(), trusted.output()).toBe(0);
+
       // Started again without --trust, the same repository is data again.
       const again = start(["--sample", "--state", state], env);
       const later = await report(await again.url());
