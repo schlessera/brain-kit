@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { discover, repo, sha256, verifiedBytes, type Scenario } from "../catalog";
+import { discover, evidence, repo, sha256, verifiedBytes, type Scenario } from "../catalog";
 import { canonical, results, groupKey, current, eligible, type Run } from "../results";
 import { escape as h, options, label, unit, type DisplayRun } from "./chart";
 import { scanText } from "../../scripts/checks/check-leakage";
@@ -69,26 +69,23 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
       id: r.id,
       reason: r.kind === "reused" ? "Reused evidence" : (r.stop ?? r.status),
     }));
-  const provenance = s.sets
-    .flatMap((set) => set.records)
-    .map((file) => {
-      const run = runs.find((r) => r.evidence.path === file.path);
-      if (!run) throw Error("Missing file provenance: " + file.path);
-      const raw = JSON.parse(verifiedBytes(file).toString());
-      return {
-        judge:
-          raw.semanticJudge ?? raw.summaryJudge?.judge ?? run.identity.parameters.judges ?? null,
-        rubric: raw.summaryJudge?.rubric ?? null,
-        limits: [
-          ...(raw.measurementLimits ?? []),
-          ...(raw.usageNote ? [raw.usageNote] : []),
-        ] as string[],
-        ...run.evidence,
-        ...(file.review ? { review: file.review } : {}),
-        show: "git show " + file.commit + ":" + file.path,
-        raw: "raw/" + run.id + ".json",
-      };
-    });
+  const provenance = s.sets.flatMap(evidence).map((file) => {
+    const run = runs.find((r) => r.evidence.path === file.path);
+    if (!run) throw Error("Missing file provenance: " + file.path);
+    const raw = JSON.parse(verifiedBytes(file).toString());
+    return {
+      judge: raw.semanticJudge ?? raw.summaryJudge?.judge ?? run.identity.parameters.judges ?? null,
+      rubric: raw.summaryJudge?.rubric ?? null,
+      limits: [
+        ...(raw.measurementLimits ?? []),
+        ...(raw.usageNote ? [raw.usageNote] : []),
+      ] as string[],
+      ...run.evidence,
+      ...(file.review ? { review: file.review } : {}),
+      show: "git show " + file.commit + ":" + file.path,
+      raw: "raw/" + run.id + ".json",
+    };
+  });
   return {
     schemaVersion: 1,
     id: s.id,

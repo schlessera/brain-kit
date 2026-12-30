@@ -80,6 +80,8 @@ export function expand(input: Plan, external: string | null = null) {
   const fixtureSha = sha256(canonical(set.cases));
   const sources = [
     "evals/matrix.ts",
+    "evals/receipt.ts",
+    "evals/measurement.ts",
     "evals/catalog.ts",
     "bun.lock",
     "package.json",
@@ -225,100 +227,12 @@ function ledgerWrite(ledger: string, entry: z.infer<typeof charge>, admit?: () =
   }
 }
 
-const nullableCount = z.number().int().nonnegative().nullable();
-const unit = z.number().min(0).max(1);
-export const answerMap = z.record(
-  label,
-  z.discriminatedUnion("type", [
-    z.strictObject({
-      type: z.literal("choice"),
-      choice: label,
-      confidence: unit,
-      probabilities: z.record(label, unit),
-    }),
-    z.strictObject({ type: z.literal("noul"), noul: unit }),
-  ]),
-);
-const sample = z.strictObject({
-  client: z.enum(["core", "server"]),
-  question: z.enum(["choice", "noul", "bundle"]),
-  caseId: label,
-  requestSha: z.string().regex(/^[a-f0-9]{64}$/),
-  answers: answerMap.nullable(),
-  attempts: z.array(
-    z.strictObject({
-      inputTokens: nullableCount,
-      outputTokens: nullableCount,
-      answeredModel: label.nullable(),
-      status: nullableCount,
-    }),
-  ),
-  outcome: label,
-  answeredModel: label.nullable(),
-  physicalRequests: z.number().int().nonnegative(),
-  inputTokens: nullableCount,
-  outputTokens: nullableCount,
-  latencyMs: z.number().nonnegative(),
-});
-export type Sample = z.infer<typeof sample>;
-const receipt = z.strictObject({
-  samples: z.array(sample),
-  current: z
-    .strictObject({
-      source: label,
-      controls: z.array(label).min(1),
-      cases: z.array(label).min(1),
-      calls: z.array(
-        z.strictObject({
-          models: z.array(label),
-          inputTokens: nullableCount,
-          outputTokens: nullableCount,
-          latencyMs: z.number().nonnegative(),
-          outcome: label,
-        }),
-      ),
-      rows: z.array(z.record(z.string(), z.any())),
-      summary: z.record(z.string(), z.unknown()).nullable(),
-      reviewPending: nullableCount,
-    })
-    .optional(),
-  scores: z
-    .array(
-      z.strictObject({
-        name: label,
-        denominator: z.number().int().positive(),
-        correct: nullableCount,
-        accepted: nullableCount,
-        unsafe: nullableCount,
-        unavailable: nullableCount,
-      }),
-    )
-    .optional(),
-  recorded: z
-    .array(
-      z.strictObject({
-        runId: label,
-        arm: label,
-        source: label,
-        review: label.optional(),
-        caseSet: label,
-        rep: z.number().int().nonnegative(),
-        references: z.array(label),
-        metrics: z.record(label, z.number().nullable()),
-        pending: nullableCount,
-      }),
-    )
-    .optional(),
-  observedEffort: label.nullable(),
-  reason: label.nullable(),
-  runIds: z.array(label),
-  status: z.enum(["complete", "partial", "unavailable"]),
-});
-export type Receipt = z.infer<typeof receipt>;
+import { validateReceipt, measurements, type Receipt } from "./receipt";
+export { answerMap, type Receipt, type Sample } from "./receipt";
 export function incomplete(reason: string, status: "partial" | "unavailable" = "partial"): Receipt {
   return { status, reason, samples: [], observedEffort: null, runIds: [] };
 }
-function summarize(cell: Cell, r: Receipt) {
+function summarize(cell: Cell, r: Receipt, completedAt: string | null = null) {
   const physicalRequests = r.samples.reduce((n, s) => n + s.physicalRequests, 0);
   const retries = r.samples.reduce((n, s) => n + Math.max(s.physicalRequests - 1, 0), 0);
   const calls = r.current?.calls ?? r.samples;
@@ -339,6 +253,7 @@ function summarize(cell: Cell, r: Receipt) {
       : null;
   return {
     cell,
+    completedAt,
     ...r,
     physicalRequests: r.current ? null : physicalRequests,
     retries: r.current ? null : retries,
@@ -353,21 +268,6 @@ export type Dispatch = {
   (cell: Cell, dir: string, signal: AbortSignal): Promise<Receipt>;
   dependencies?: () => string;
 };
-function validateReceipt(value: unknown) {
-  const r = receipt.parse(value);
-  if (
-    r.status === "complete" &&
-    (r.reason !== null ||
-      (!r.samples.length && !r.runIds.length && !r.current) ||
-      (r.current &&
-        (!r.current.calls.length ||
-          r.current.rows.length !== r.current.cases.length ||
-          r.current.calls.some((call) => call.outcome !== "answered"))) ||
-      r.samples.some((s) => s.outcome !== "answered" || !s.physicalRequests))
-  )
-    throw Error("Invalid completion");
-  return r;
-}
 export async function matrix(
   input: Plan,
   dir: string,
@@ -404,10 +304,11 @@ export async function matrix(
           row.id !== cell.id ||
           row.mode !== mode ||
           r.status !== "complete" ||
-          row.sha256 !== sha256(canonical([cell, r, mode]))
+          !z.iso.datetime().safeParse(row.completedAt).success ||
+          row.sha256 !== sha256(canonical([cell, r, mode, row.completedAt]))
         )
           throw Error("Resume identity mismatch");
-        output[index] = summarize(cell, r);
+        output[index] = summarize(cell, r, row.completedAt);
         continue;
       }
       if (signal.aborted || stop) {
@@ -428,15 +329,17 @@ export async function matrix(
         stop ??= result.reason ?? "incomplete";
         halted.abort();
       }
+      const completedAt = result.status === "complete" ? new Date().toISOString() : null;
       const stored = canonical({
+        completedAt,
         id: cell.id,
         mode,
         result,
-        sha256: sha256(canonical([cell, result, mode])),
+        sha256: sha256(canonical([cell, result, mode, completedAt])),
       });
       writeFileSync(join(scratch, "receipt.json"), stored, { flag: "wx" });
       if (result.status === "complete") writeFileSync(saved, stored, { flag: "wx" });
-      output[index] = summarize(cell, result);
+      output[index] = summarize(cell, result, completedAt);
     }
   }
   const width =
@@ -446,17 +349,33 @@ export async function matrix(
       ? 1
       : input.concurrency;
   await Promise.all(Array.from({ length: Math.min(cells.length, width) }, worker));
+  const complete = output.every((row) => row.status === "complete");
   const report = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     mode,
-    complete: output.every((row) => row.status === "complete"),
+    complete,
+    completedAt: complete
+      ? output
+          .map((row) => row.completedAt!)
+          .sort()
+          .at(-1)!
+      : null,
     rows: output,
   };
   const json = canonical(report);
   const file = join(dir, "report-" + sha256(json) + ".json");
   if (!existsSync(file)) writeFileSync(file, json, { flag: "wx" });
   else if (readFileSync(file, "utf8") !== json) throw Error("Conflicting report");
-  return { file, report };
+  const artifacts: string[] = [];
+  if (mode === "scenario" && complete)
+    for (const entry of measurements(report)) {
+      const bytes = canonical(entry);
+      const path = join(dir, "measurement-" + sha256(bytes) + ".json");
+      if (!existsSync(path)) writeFileSync(path, bytes, { flag: "wx" });
+      else if (readFileSync(path, "utf8") !== bytes) throw Error("Conflicting measurement");
+      artifacts.push(path);
+    }
+  return { file, report, artifacts };
 }
 
 export function replay(): Dispatch {
@@ -529,6 +448,8 @@ if (import.meta.main) {
             plan,
             mode === "scenario-stub" ? null : { env: process.env, send: fetch },
           );
-  const { file, report } = await matrix(plan, out, mode, dispatch, abort.signal);
-  console.log(JSON.stringify({ file, complete: report.complete, rows: report.rows.length }));
+  const { file, report, artifacts } = await matrix(plan, out, mode, dispatch, abort.signal);
+  console.log(
+    JSON.stringify({ file, artifacts, complete: report.complete, rows: report.rows.length }),
+  );
 }

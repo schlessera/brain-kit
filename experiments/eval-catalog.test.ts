@@ -14,7 +14,7 @@ test("each retained scenario owns a manifest", () => {
   ).toEqual([]);
 });
 
-import { archivedBytes, discover, indexMarkdown, sha256 } from "../evals/catalog";
+import { archivedBytes, discover, evidence, indexMarkdown, sha256 } from "../evals/catalog";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -22,12 +22,13 @@ test("the index and inventory cover all original cases and results including req
   const catalog = discover();
   expect(indexMarkdown(catalog)).toBe(readFileSync(join(root, "evals/INDEX.md"), "utf8"));
   const sets = catalog.flatMap((x) => x.sets);
-  const records = sets.flatMap((x) => x.records);
+  const records = sets.flatMap(evidence);
   const reviews = records.flatMap((r) => (r.review ? [r.review.path] : []));
   const cases = new Set(sets.flatMap((x) => x.cases.map((c) => c.path)));
   for (const f of new Bun.Glob("evals/*/*.json").scanSync({ cwd: root })) {
     if (f.endsWith("/manifest.json")) continue;
-    if (f.includes("/results-")) expect(records.filter((r) => r.path === f)).toHaveLength(1);
+    if (f.includes("/results-") || f.includes("/measurement-"))
+      expect(records.filter((r) => r.path === f)).toHaveLength(1);
     else if (f.includes("/review-")) expect(reviews.filter((path) => path === f)).toHaveLength(1);
     else expect(cases.has(f)).toBe(true);
   }

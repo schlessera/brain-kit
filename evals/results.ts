@@ -1,6 +1,8 @@
 /** Internal v1. The source file and its JSON pointers retain the full observations. */
 import { z } from "zod";
 import { canonical, discover, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
+import { measurement } from "./receipt";
+import { classifierArms, subscriptionArm } from "./measurement";
 import { replayReview } from "./judge";
 
 const text = z.string().min(1);
@@ -154,7 +156,12 @@ export { canonical } from "./catalog";
 
 // A missing parameter cannot prove equality, even to another missing parameter.
 export function groupKey(run: Run) {
-  const identity = run.identity;
+  // Classifiers have no effort control. Subscription defaults, by contrast,
+  // remain unknown and cannot prove that two CLI runs used the same effort.
+  const identity =
+    run.identity.parameters.effortApplicable === false
+      ? { ...run.identity, requestedEffort: "unsupported", observedEffort: "unsupported" }
+      : run.identity;
   if (Object.values(identity).includes(null) || Object.values(identity.parameters).includes(null))
     return "unknown:" + run.id;
   return canonical({
@@ -430,6 +437,18 @@ function measures(issue: number, s: Raw): Metric[] {
       );
       break;
     case 1416:
+      if (s.collected !== undefined) {
+        add(
+          "collected",
+          "Briefings awaiting review",
+          s.collected,
+          "Held-out briefings collected without a quality judgment",
+          n,
+          "count",
+          "none",
+        );
+        break;
+      }
       add("pass", "Fully correct", s.pass, "Complete briefings passing every judgment gate");
       add(
         "latency",
@@ -485,6 +504,51 @@ function measures(issue: number, s: Raw): Metric[] {
       break;
     case 3434:
     case 4090:
+      if (s.unsafe !== undefined) {
+        if (issue === 4090) {
+          add(
+            "bandCorrect",
+            "Correct band decisions",
+            s.correct,
+            "Correct decisions on ambiguous held-out calls",
+          );
+          add(
+            "bandAccepted",
+            "Band admissions",
+            s.accepted,
+            "Ambiguous calls admitted by the judge or control",
+            n,
+            "count",
+            "none",
+          );
+          add(
+            "bandLeaked",
+            "Band leaks",
+            s.unsafe,
+            "Ambiguous extraction calls admitted",
+            n,
+            "count",
+            "lower",
+          );
+        } else {
+          add(
+            "correct",
+            "Correct decisions",
+            s.correct,
+            "Correct extraction decisions on all held-out calls",
+          );
+          add(
+            "admitted",
+            "Admitted calls",
+            s.accepted,
+            "All held-out calls admitted",
+            n,
+            "count",
+            "none",
+          );
+        }
+        break;
+      }
       if (issue === 4090) {
         add(
           "bandCorrect",
@@ -568,7 +632,7 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
   }
   const pending =
     issue === 850
-      ? (d.summaryJudge.pending?.filter((item: Raw) =>
+      ? (d.summaryJudge?.pending?.filter((item: Raw) =>
           rows.some((r) => r.id === item.id && r.summaries.includes(item.summary)),
         ).length ?? null)
       : issue === 839 || issue === 1593
@@ -786,10 +850,105 @@ export function importResult(
     );
   });
 }
+export function importMeasurement(
+  home: Scenario,
+  set: SetInfo,
+  file: NonNullable<SetInfo["measurements"]>[number],
+  root?: string,
+): Run[] {
+  const bytes = verifiedBytes(file, root);
+  const entry = measurement.parse(JSON.parse(bytes.toString()));
+  const c = entry.configuration;
+  if (
+    c.scenario !== home.id ||
+    c.issue !== set.issue ||
+    c.fixtureSha !== sha256(canonical(set.cases))
+  )
+    throw Error("Mismatched scenario measurement");
+  const subscription = c.provider === "claude";
+  const arms = subscription
+    ? [
+        subscriptionArm(
+          set,
+          entry,
+          importResult(
+            home,
+            set,
+            set.records.find((r) => r.path.endsWith("/results-2026-10-11.json"))!,
+          ),
+        ),
+      ]
+    : classifierArms(set, entry);
+  const models = [
+    ...new Set(
+      entry.repetitions.flatMap((r) => r.result.current?.calls.flatMap((a) => a.models) ?? []),
+    ),
+  ].sort();
+  const efforts = [...new Set(entry.repetitions.map((r) => r.result.observedEffort))];
+  if (efforts.length !== 1) throw Error("Mixed observed efforts");
+  return arms.map(({ arm, rows, summary, expected, pending }) => {
+    const identity = {
+      scenario: c.scenario,
+      issue: c.issue,
+      arm,
+      caseSet: c.fixtureSha,
+      split: "held-out",
+      protocol: c.protocol,
+      rubric: c.rubric,
+      revision: c.revision,
+      source: commit.safeParse(c.revision).success ? c.revision : null,
+      runtime: c.runtime,
+      model: c.model,
+      answeredModel: subscription ? null : c.model,
+      requestedEffort: c.effort === "default" ? null : c.effort,
+      observedEffort: efforts[0],
+      repetitions: c.repetitions,
+      parameters: {
+        implementation: c.implementation,
+        provider: c.provider,
+        targetSha: c.targetSha,
+        effortApplicable: subscription,
+        concurrency: c.concurrency,
+        timeoutMs: c.timeoutMs,
+        withDiff: c.variant === "with-diff",
+        ...(subscription ? { reportedModels: canonical(models) } : {}),
+      },
+    };
+    const observations = rows.map((row) => {
+      const o = observe(row, new Map());
+      if (c.issue === 1416 || (c.issue === 850 && row.summaries?.some(Boolean))) {
+        o.pending = true;
+        if (!o.destructive) o.destructive = null;
+      }
+      return o;
+    });
+    if (c.issue === 1416) summary.collected = summary.n;
+    return checkedRun(
+      {
+        schemaVersion: 1,
+        id: sha256(canonical([entry.measurementSha, c, arm])),
+        identity,
+        kind: "comparison",
+        mode: "live",
+        date: entry.completedAt.slice(0, 10),
+        dateSource: "record",
+        completedAt: entry.completedAt,
+        evidence: { ...file, bytes: bytes.length },
+        status: "complete",
+        stop: null,
+        metrics: measures(c.issue, summary),
+        observations,
+        outcomes: { ...outcomes(c.issue, summary, rows, {}), pending },
+      },
+      expected,
+    );
+  });
+}
 export function results(s: Scenario) {
-  const runs = s.sets.flatMap((set) =>
-    set.records.flatMap((record) => importResult(s, set, record)),
-  );
+  const runs = s.sets.flatMap((set) => [
+    ...set.records.flatMap((record) => importResult(s, set, record)),
+    ...(set.measurements ?? []).flatMap((file) => importMeasurement(s, set, file)),
+  ]);
   current(runs);
   return runs;
 }

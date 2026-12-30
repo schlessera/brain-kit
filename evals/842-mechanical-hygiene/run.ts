@@ -335,7 +335,11 @@ async function main() {
         stopped: null,
       };
   const save = () => {
-    if (batch) return batch.save(results.rows.filter((r: Row) => r.arm === "current"));
+    if (batch)
+      return batch.save(
+        results.rows.filter((r: Row) => r.arm === "current"),
+        results.summary?.find((s: { arm: string }) => s.arm === "current"),
+      );
     const { rows, ...rest } = results;
     writeFileSync(
       resultPath,

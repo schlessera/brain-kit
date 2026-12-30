@@ -85,6 +85,36 @@ to their evidence. Selection rejects conflicting IDs and compares completion ins
 then lexical IDs within the full identity. Legacy records without completion
 times remain inspectable without a fabricated current pointer.
 
+### Registering a new measurement
+
+A complete `--live-scenario` comparison writes a private v2 report with
+UTC completion times and a separate `measurement-<sha256>.json` v1 file
+per target and effort. The latter groups all repetitions, hashes the
+private target settings and measurement name, and omits raw CLI traces.
+Each completion time is recorded once with the cell receipt. Resume
+retains that time. The latest repetition sets the arm completion time.
+Interrupted comparisons, wire probes, stubs and replay create no such files.
+
+Review the structured files for leakage, provenance and score coverage
+before retaining any. Keep the plan, ledger, private report and diagnostic
+files outside Git. Put each approved measurement beside the scenario and
+commit the bytes, then add its repository-relative `path`, full recording
+`commit` and `sha256` to the case set's optional `measurements` array.
+Keep the original `records` and compatible measurements. Regenerate the
+index and run `bun evals/results.ts` before using the viewer. Registration
+does not change the implementation fingerprint. The loader checks pins,
+case sets, repetitions, provider receipts and denominators before selection.
+
+Supply the measured source commit as the plan's full 40-digit `revision`
+for compatible comparisons. A label alone leaves the commit unknown. The
+measurement name distinguishes independent runs, outside the grouping key.
+Classifier effort is unsupported. Effective subscription effort and a
+unique CLI responder remain unknown, so those run identities stay separate.
+Each policy preset is its own arm. The extraction and policy adapters retain
+both the requests actually dispatched and their scenario scoring denominators.
+Unjudged briefings have a collection count only. Pending summary judgments
+cannot certify full correctness.
+
 ## Model matrix
 
 Use an external output directory. With a plan like this in an external JSON

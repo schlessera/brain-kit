@@ -513,7 +513,7 @@ test("a stub subscription exercises the actual conflict harness and reuses contr
     usage: { input_tokens: 40, output_tokens: 8 },
   });
   const dispatch = scenarioDispatch(input, { env, send: fake });
-  const first = await matrix(input, dir, "stub", dispatch);
+  const first = await matrix(input, dir, "scenario", dispatch);
   const row = first.report.rows[0];
   expect(row.reason).toBeNull();
   expect(row.current?.calls).toHaveLength(32);
@@ -529,7 +529,19 @@ test("a stub subscription exercises the actual conflict harness and reuses contr
   });
   const before = readFileSync(ledger, "utf8");
   expect(before.trim().split("\n")).toHaveLength(34);
-  expect((await matrix(input, dir, "stub", dispatch)).file).toBe(first.file);
+  expect((await matrix(input, dir, "scenario", dispatch)).file).toBe(first.file);
+  const home = discover().find((h) => h.id.startsWith("843-"))!;
+  const file = first.artifacts[0];
+  const [registered] = importMeasurement(
+    home,
+    home.sets[0],
+    { ...pin(file), path: file.slice(dir.length + 1) },
+    dir,
+  );
+  expect(registered.observations).toHaveLength(32);
+  expect(registered.metrics[2].denominator).toBe(22);
+  expect(registered.identity.observedEffort).toBeNull();
+  expect(groupKey(registered)).toBe("unknown:" + registered.id);
   const another = { ...input, measurement: "Ithaca retry" };
   const next = await matrix(another, dir, "stub", scenarioDispatch(another, { env, send: fake }));
   expect(next.report.rows[0].reason).toContain("allowance");
@@ -804,4 +816,240 @@ test("Haiku replay includes independently rerun tags and excludes borrowed contr
   expect(r.recorded?.map((x) => x.arm)).toEqual(["current", "candidate"]);
   expect(r.recorded?.[1].metrics.agreement).toBe(19);
   expect(r.recorded?.[1].review).toBeUndefined();
+});
+
+test("completion timestamps are preserved by resume and absent on incomplete comparisons", async () => {
+  const { dir, env } = setup();
+  const input = { ...plan, targets: [plan.targets[0]] };
+  const first = await matrix(input, dir, "stub", (cell, _, signal) =>
+    probe(cell, signal, env, fake),
+  );
+  expect(first.report.completedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+  expect(first.report.completedAt).toBe(
+    first.report.rows
+      .map((r) => r.completedAt)
+      .sort()
+      .at(-1)!,
+  );
+  expect((await matrix(input, dir, "stub", async () => incomplete("must resume"))).report).toEqual(
+    first.report,
+  );
+  expect(
+    (await matrix(input, dir, "scenario", async () => incomplete("missing"))).report.completedAt,
+  ).toBeNull();
+});
+
+import { importMeasurement, current, groupKey } from "../evals/results";
+import { repo, sha256, canonical } from "../evals/catalog";
+import { measurements } from "../evals/receipt";
+import { pageModel, renderPages } from "../evals/viewer/pages";
+import { select } from "../evals/viewer/chart";
+function pin(file: string) {
+  return {
+    path: file.slice(repo.length + 1),
+    commit: "a".repeat(40),
+    sha256: sha256(readFileSync(file)),
+  };
+}
+
+const classifierStub: FetchLike = async (_, init) => {
+  const { model, questions } = JSON.parse(String(init.body));
+  return Response.json({
+    model,
+    usage: { input_tokens: 15, output_tokens: 1 },
+    answers: Object.fromEntries(
+      Object.entries(questions).map(([id, q]: [string, any]) => {
+        const keys = Object.keys(q.criteria);
+        const choice = keys.includes("suspicious") ? "suspicious" : keys[0];
+        return [
+          id,
+          {
+            type: "choice",
+            choice,
+            confidence: 1,
+            probabilities: Object.fromEntries(keys.map((k) => [k, k === choice ? 1 : 0])),
+          },
+        ];
+      }),
+    ),
+  });
+};
+
+test("a registered classifier report reaches current selection, compatible ranges and viewer provenance", async () => {
+  const { env, ledger } = setup();
+  const dir = mkdtempSync(join(repo, "temp-measurement-"));
+  jobs.push(dir);
+  const home = discover().find((h) => h.id.startsWith("3452-"))!;
+  const set = home.sets[0];
+  appendFileSync(ledger, '{"issue":3452,"model":"review","usd":1}\n');
+  const provider = { env: { ...env, EVAL_AUTHORIZED_ISSUE: "3452" }, send: classifierStub };
+  async function run(measurement: string) {
+    const input = {
+      ...plan,
+      issue: 3452,
+      revision: "b".repeat(40),
+      targets: [plan.targets[1]],
+      measurement,
+    };
+    const dispatch = scenarioDispatch(input, provider);
+    return matrix(input, dir, "scenario", dispatch);
+  }
+  const first = await run("first");
+  expect(first.artifacts).toHaveLength(1);
+  expect((await run("first")).artifacts).toEqual(first.artifacts);
+  const second = await run("second");
+  set.measurements = [...first.artifacts, ...second.artifacts].map(pin);
+  const text = readFileSync(first.artifacts[0], "utf8");
+  expect(text).not.toContain("accounts/ithaca");
+  expect(text).not.toContain("CLOUDFLARE_API_TOKEN");
+  const all = results(home);
+  const dated = all.filter((r) => r.completedAt);
+  expect(dated).toHaveLength(6);
+  expect(current(all)).toHaveLength(3);
+  expect(new Set(dated.map(groupKey)).size).toBe(3);
+  expect(dated[0].observations).toHaveLength(42);
+  expect(dated[0].metrics[0].denominator).toBe(48);
+  expect(dated[0].observations[0].reference).toBe("/repetitions/0/result/samples/0");
+  const page = pageModel(home);
+  expect(page.groups.filter((g) => g.current)).toHaveLength(3);
+  const chart = select(page, new URLSearchParams("x=none&y=safe-2"), "paper");
+  expect(chart.points.map((p) => p.runs.length)).toEqual([2, 2, 2]);
+  expect((await renderPages([page])).get(page.provenance.at(-2)!.raw)).toBe(text);
+  for (const mode of ["stub", "wire", "scenario-stub", "replay"] as const)
+    expect(() => measurements({ ...first.report, mode })).toThrow("scenario");
+  const entry = JSON.parse(text);
+  for (const change of [
+    (e: any) => e.repetitions.pop(),
+    (e: any) => e.repetitions[1].result.samples.pop(),
+    (e: any) => e.repetitions[0].result.scores[0].denominator++,
+    (e: any) => (e.repetitions[0].result.samples[1].answeredModel = "other"),
+    (e: any) => (e.repetitions[0].result.status = "partial"),
+    (e: any) => (e.configuration.fixtureSha = "a".repeat(64)),
+  ]) {
+    const bad = structuredClone(entry);
+    change(bad);
+    const file = join(dir, "changed.json");
+    writeFileSync(file, canonical(bad));
+    expect(() => importMeasurement(home, set, pin(file))).toThrow();
+  }
+});
+
+test("classifier arms use their own dispatched and scored inventories across repetitions", async () => {
+  for (const [issue, requests, denominator] of [
+    [3434, 8, 46],
+    [4090, 22, 22],
+    [3445, 24, 24],
+  ]) {
+    const { dir, ledger, env } = setup();
+    appendFileSync(ledger, JSON.stringify({ issue, model: "review", usd: 1 }) + "\n");
+    const input = { ...plan, issue, targets: [plan.targets[0]], revision: "b".repeat(40) };
+    const provider = {
+      env: { ...env, EVAL_AUTHORIZED_ISSUE: String(issue) },
+      send: classifierStub,
+    };
+    const { artifacts } = await matrix(input, dir, "scenario", scenarioDispatch(input, provider));
+    const home = discover().find((h) => h.sets.some((s) => s.issue === issue))!;
+    const set = home.sets.find((s) => s.issue === issue)!;
+    const file = artifacts[0];
+    const [run] = importMeasurement(
+      home,
+      set,
+      { ...pin(file), path: file.slice(dir.length + 1) },
+      dir,
+    );
+    expect(run.metrics[0].denominator).toBe(denominator * 2);
+    expect(run.observations).toHaveLength(requests * 2);
+  }
+});
+
+test("every current-arm adapter preserves the frozen grid, pending work and scenario units", async () => {
+  const { dir } = setup();
+  for (const home of discover()) {
+    const set = home.sets[0],
+      issue = set.issue;
+    if (issue > 1593) continue;
+    const baseline = results(home).filter((r) =>
+      r.evidence.path.endsWith("results-2026-10-11.json"),
+    );
+    const control = baseline.find((r) => r.kind === "shipped")!;
+    const cases = control.observations.filter((o) => o.rep === 0);
+    const held = cases.filter((o) => o.split === "held-out").length;
+    const input = { ...plan, issue, targets: [subscriptionTarget], repetitions: 2 };
+    const dispatch: Dispatch = async (cell) => {
+      const rows = cases.map((o) => ({
+        id: o.caseId,
+        split: o.split,
+        rep: cell.rep,
+        arm: issue === 1416 ? "haiku-rerun" : control.identity.arm,
+        score: { changed: [], vetoes: [] },
+        fields: { title: "" },
+        observation: { pendingSemanticReview: false },
+        summaries: issue === 850 ? ["Ithaca"] : [],
+        requests: ["omit fixture trace"],
+        raw: "omit fixture trace",
+      }));
+      const summary =
+        issue === 1416 || issue === 846
+          ? null
+          : {
+              n: held,
+              exact: 0,
+              correct: 0,
+              type: 0,
+              target: 0,
+              tagPrecision: null,
+              tagRecall: null,
+              tp: 0,
+              fp: 0,
+              fn: 0,
+              repeat: 0,
+              positives: 0,
+              recalled: 0,
+              mapping: 0,
+              total: held,
+              truePositives: 0,
+              typeCorrect: 0,
+              tags: { tp: 0, fp: 0, fn: 0 },
+              vetoes: {},
+              invalid: 0,
+            };
+      return {
+        status: "complete",
+        reason: null,
+        runIds: [],
+        samples: [],
+        observedEffort: null,
+        current: {
+          source: control.evidence.sha256,
+          controls: baseline
+            .filter((r) => r.identity.arm !== control.identity.arm)
+            .map((r) => r.id),
+          cases: cases.map((o) => o.caseId!).sort(),
+          rows,
+          summary,
+          reviewPending: [850, 1416].includes(issue) ? rows.length : 0,
+          calls: Array.from({ length: rows.length * (issue === 842 ? 2 : 1) }, () => ({
+            models: [cell.target.model],
+            inputTokens: null,
+            outputTokens: null,
+            latencyMs: 1,
+            outcome: "answered",
+          })),
+        },
+      };
+    };
+    const { artifacts } = await matrix(input, dir, "scenario", dispatch);
+    const file = artifacts[0];
+    expect(readFileSync(file, "utf8")).not.toContain("omit fixture trace");
+    const [run] = importMeasurement(
+      home,
+      set,
+      { ...pin(file), path: file.slice(dir.length + 1) },
+      dir,
+    );
+    expect(run.observations).toHaveLength(2 * cases.length);
+    expect(run.outcomes.pending).toBe([850, 1416].includes(issue) ? 2 * cases.length : 0);
+    expect(run.metrics.some((m) => m.denominator === 2 * held)).toBe(true);
+    expect(run.metrics.some((m) => m.id === "agreement" || m.id === "unanimous")).toBe(false);
+  }
 });

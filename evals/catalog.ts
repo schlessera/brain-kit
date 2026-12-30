@@ -40,6 +40,7 @@ const manifest = z.strictObject({
         cases: z.array(input).min(1),
         tests: z.array(path).min(1),
         records: z.array(recorded),
+        measurements: z.array(result).optional(),
       }),
     )
     .min(1),
@@ -81,6 +82,12 @@ export function discover(root = repo): Scenario[] {
           check(set.harness, dir, ".ts");
           for (const test of set.tests) check(test, "experiments/", ".test.ts");
           for (const item of set.cases) verifiedBytes(item, root);
+          for (const item of set.measurements ?? []) {
+            check(item.path, dir + "measurement-", ".json");
+            if (paths.has(item.path)) throw Error("Duplicate measurement " + item.path);
+            paths.add(item.path);
+            verifiedBytes(item, root);
+          }
           for (const item of set.records) {
             check(item.path, dir + "results-", ".json");
             if (paths.has(item.path)) throw Error(`Duplicate record ${item.path}`);
@@ -102,6 +109,9 @@ export function discover(root = repo): Scenario[] {
     .sort((a, b) => a.sets[0].issue - b.sets[0].issue);
 }
 
+export function evidence(set: Scenario["sets"][number]): z.infer<typeof recorded>[] {
+  return [...set.records, ...(set.measurements ?? [])];
+}
 export function indexMarkdown(entries: Scenario[]) {
   return [
     "# Scenario index",
@@ -112,7 +122,7 @@ export function indexMarkdown(entries: Scenario[]) {
     "| --- | --- | ---: | --- |",
     ...entries.map(
       (s) =>
-        `| [${s.title}](${s.id}/README.md) | ${s.sets.map((x) => "#" + x.issue).join(", ")} | ${s.sets.flatMap((x) => x.records).length} | [Manifest](${s.id}/manifest.json) · [Decision](../${s.decision}) |`,
+        `| [${s.title}](${s.id}/README.md) | ${s.sets.map((x) => "#" + x.issue).join(", ")} | ${s.sets.flatMap(evidence).length} | [Manifest](${s.id}/manifest.json) · [Decision](../${s.decision}) |`,
     ),
     "",
   ].join("\n");
@@ -148,7 +158,7 @@ if (import.meta.main) {
   const entries = discover();
   if (Bun.argv[2] === "--archive") {
     const file = entries
-      .flatMap((s) => s.sets.flatMap((t) => t.records))
+      .flatMap((s) => s.sets.flatMap(evidence))
       .find((r) => r.path === Bun.argv[3]);
     if (!file) throw Error("Expected a manifest result path");
     archivedBytes(file, Bun.argv[4]);
