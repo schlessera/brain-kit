@@ -107,6 +107,13 @@ does not change the implementation fingerprint. The loader checks pins,
 case sets, repetitions, provider receipts and denominators before selection.
 Classifier imports rebuild requests in session order, validate answer shapes,
 reconcile individual HTTP attempts and re-score at the frozen settings.
+Current-arm imports refuse the same invalid, leaked or failed rows as the
+runner. They rebuild each row's checks from its recorded answer, changed
+files and the pinned fixture, then repeat the scenario's own scorer. A
+submitted summary or pending count that differs is refused. The scorer runs
+once more over all pooled rows, which also yields agreement for two or more
+repetitions. A check that needs the deleted disposable tree stays as
+recorded and may not contradict the rest of its row.
 A missing input, a gate fallback and an ordinary decision remain distinct.
 
 Supply the measured source commit as the plan's full 40-digit `revision`
@@ -120,8 +127,7 @@ Unjudged briefings have a collection count only. Pending summary judgments
 cannot certify full correctness.
 For #850 the raw type uses the recorded pre-gate choice or the reported
 type. Distinct nonempty summaries within each case share one pending
-review across repetitions and retain all source pointers. For #849 the
-loader requires the scenario's exact fields per domain and re-scores them.
+review across repetitions and retain all source pointers.
 
 ## Model matrix
 

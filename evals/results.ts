@@ -2,7 +2,8 @@
 import { z } from "zod";
 import { canonical, discover, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
 import { measurement } from "./receipt";
-import { classifierArms, fieldResults, subscriptionArm } from "./measurement";
+import { classifierArms, subscriptionArm } from "./measurement";
+import { fieldResults } from "./subscription-score";
 import { replayReview } from "./judge";
 
 const text = z.string().min(1);
@@ -913,7 +914,6 @@ export function importMeasurement(
       }
       return o;
     });
-    if (c.issue === 1416) summary.collected = summary.n;
     return checkedRun(
       {
         schemaVersion: 1,

@@ -15,7 +15,7 @@ import {
 } from "../../packages/core/src/lib/jev";
 import { metrics, type Label, type Row } from "./score";
 
-type Case = {
+export type Case = {
   id: string;
   split: string;
   canonicalIdentity: string | null;
@@ -401,7 +401,7 @@ function prediction(raw: any, floor: number): Label {
     ? "unknown"
     : merged(raw.judgments.map((j: any) => (j.confidence < floor ? "unknown" : j.label)));
 }
-function wrongTarget(c: Case, answer: any) {
+export function wrongTarget(c: Case, answer: any) {
   const raw = c.documents[c.canonicalIdentity!] ?? "",
     body = raw.slice(frontmatterLength(raw));
   const literals = topLevelBlocks(body)

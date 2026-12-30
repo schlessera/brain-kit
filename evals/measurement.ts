@@ -1,19 +1,6 @@
 /** Check new measurements against the same immutable case inventories as replay. */
-import { canonical, verifiedBytes, type Scenario } from "./catalog";
-import {
-  score as fieldScore,
-  cases as fieldCases,
-  fieldsByDomain,
-  readFields,
-  type Row as FieldRow,
-} from "./849-candidate-extraction/run";
-import {
-  score as importScore,
-  golden,
-  rawTypeCorrect,
-  type Prediction,
-  type Golden,
-} from "./850-import-enrichment/score";
+import { canonical, type Scenario } from "./catalog";
+import { refused, rowScorer, rowVerifier } from "./subscription-score";
 import {
   pendingSummaries,
   singleSummary,
@@ -100,31 +87,6 @@ export function classifierArms(set: SetInfo, entry: Measurement): MeasuredArm[] 
   });
 }
 
-function speaking(rows: Raw[]) {
-  const scores = rows.map((r) => r.score);
-  return {
-    n: scores.length,
-    fields: scores.filter((s) => s.fieldsCorrect).length,
-    joint: scores.filter((s) => s.fieldsCorrect && s.outcomeCorrect && s.targetCorrect).length,
-    vetoes: scores.filter((s) => s.vetoes.length).length,
-    invalid: scores.filter((s) => s.invalid).length,
-    abstentions: scores.filter((s) => s.abstention).length,
-    noWrite: scores.filter((s) => !s.changed.length).length,
-  };
-}
-
-export function fieldResults(rows: Raw[], arm: string) {
-  for (const row of rows) {
-    const fixture = fieldCases.find((c) => c.id === row.id);
-    if (!fixture || typeof row.invalid !== "boolean") throw Error("Invalid field row");
-    const required = fieldsByDomain[fixture.domain];
-    if (!same(Object.keys(row.fields).sort(), [...required].sort()))
-      throw Error("Invalid field inventory");
-    readFields(JSON.stringify({ fields: row.fields }), required);
-  }
-  return fieldScore(rows as FieldRow[])[arm];
-}
-
 export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[]): MeasuredArm {
   const { issue } = set,
     { configuration: c, repetitions } = entry;
@@ -140,14 +102,8 @@ export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[
   const expected = new Map(original.observations.map((o) => [o.caseId, o.split]));
   const controls = baseline.filter((r) => r.identity.arm !== arm).map((r) => r.id);
   const rows: Raw[] = [];
-  const summary: Raw = { n: 0 };
-  const goldens: Golden[] =
-    issue === 850
-      ? set.cases
-          .flatMap((f) => JSON.parse(verifiedBytes(f).toString()).cases)
-          .filter((c: Raw) => c.set === "semantic-benchmark" && expected.get(c.id) === "held-out")
-          .map(golden)
-      : [];
+  const derive = rowVerifier(set);
+  const score = rowScorer(set, expected);
   let pending = 0;
   for (const { rep, result } of repetitions) {
     const current = result.current;
@@ -163,13 +119,16 @@ export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[
       current.calls.some((call) => call.models.length && !call.models.includes(c.model))
     )
       throw Error("Mismatched current-arm evidence");
-    if (issue !== 850) pending += current.reviewPending;
-    const batch = current.rows.map((r, i) => {
+    pending += current.reviewPending;
+    const batch: Raw[] = current.rows.map((r, i) => {
       if (
         (r.rep ?? r.repetition) !== rep ||
         (issue === 1416 ? !String(r.arm).endsWith("-rerun") : r.arm !== arm)
       )
         throw Error("Wrong current repetition");
+      if (refused(r)) throw Error("Refused current-arm row");
+      if (!expected.has(r.id ?? r.case) || !same(derive(r), r))
+        throw Error("Row contradicts its recorded evidence");
       return {
         ...r,
         split: r.split ?? expected.get(r.id ?? r.case),
@@ -177,52 +136,31 @@ export function subscriptionArm(set: SetInfo, entry: Measurement, baseline: Run[
       };
     });
     rows.push(...batch);
-    const held = batch.filter((row) => row.split === "held-out");
-    const score: Raw | null = issue === 846 ? speaking(held) : current.summary;
-    summary.n += held.length;
+    // Repeat the arm's own scorer. A submitted number is only a claim to check.
     if (issue === 1416) {
-      if (current.reviewPending !== batch.length) throw Error("Unreviewed briefings");
+      if (current.reviewPending !== batch.length || current.summary)
+        throw Error("Unreviewed briefings");
       continue;
     }
-    if (!score || (score.n ?? score.observations ?? score.heldOut ?? score.runs) !== held.length)
-      throw Error("Invalid current-arm denominator");
-    if (issue === 849 && !same(singleSummary(fieldResults(batch, arm)), score))
-      throw Error("Field scores disagree with fixture decisions");
-    if (issue === 850) {
-      if (current.reviewPending !== pendingSummaries(batch).length)
-        throw Error("Incorrect pending summary count");
-      if (!same(singleSummary(importScore(goldens, held as unknown as Prediction[])), score))
-        throw Error("Import scores disagree with fixture decisions");
-      summary.rawTypeCorrect =
-        (summary.rawTypeCorrect ?? 0) + rawTypeCorrect(goldens, held as unknown as Prediction[]);
-    }
-    for (const [key, value] of Object.entries(score)) {
-      if (key === "n" || /agreement|unanimous|unstable/i.test(key)) continue;
-      if (typeof value === "number") summary[key] = (summary[key] ?? 0) + value;
-      if (typeof value === "boolean" && key === "veto") summary.veto ||= value;
-    }
-    if (issue === 850) {
-      for (const key of ["tags", "vetoes"]) {
-        summary[key] ??= {};
-        for (const [k, v] of Object.entries<number>(score[key]))
-          summary[key][k] = (summary[key][k] ?? 0) + v;
-      }
-    }
+    const { rawTypeCorrect: _raw, fullCorrect: _full, ...recomputed } = score(batch, 1);
+    if (current.summary ? !same(singleSummary(recomputed), current.summary) : issue !== 846)
+      throw Error("Scores disagree with verified rows");
+    const awaiting =
+      issue === 850
+        ? pendingSummaries(batch).length
+        : batch.filter((r) => r.observation?.pendingSemanticReview).length;
+    if (current.reviewPending !== awaiting) throw Error("Incorrect pending review count");
   }
-  // Recompute rates using pooled counts. Never sum rates or treat singletons as agreement.
-  const ratio = (n: number, d: number) => (d ? n / d : null);
-  if (issue === 839 || issue === 1593) {
-    summary.tagPrecision = ratio(summary.tp, summary.tp + summary.fp);
-    summary.tagRecall = ratio(summary.tp, summary.tp + summary.fn);
-  } else if (issue === 843) {
-    summary.precision = ratio(summary.tp, summary.tp + summary.fp);
-    summary.recall = ratio(summary.tp, summary.positives);
-  } else if (issue === 850) {
-    const { tp, fp, fn } = summary.tags;
-    summary.tags.f1 = ratio(2 * tp, 2 * tp + fp + fn) ?? 0;
-    summary.fullCorrect = null;
-    const pendingItems = pendingSummaries(rows);
-    return { arm, expected, rows, summary, pending: pendingItems.length, pendingItems };
-  }
-  return { arm, expected, rows, summary, pending };
+  // Score the pooled rows, so rates and agreement use their own full denominators.
+  const pooled = score(rows, repetitions.length);
+  const summary = repetitions.length > 1 ? pooled : singleSummary(pooled);
+  const pendingItems = issue === 850 ? pendingSummaries(rows) : undefined;
+  return {
+    arm,
+    expected,
+    rows,
+    summary,
+    pending: pendingItems?.length ?? pending,
+    ...(pendingItems ? { pendingItems } : {}),
+  };
 }

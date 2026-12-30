@@ -124,6 +124,9 @@ export function expand(input: Plan, external: string | null = null) {
         }),
       ).sort(),
       "evals/isolation.ts",
+      "evals/subscription-score.ts",
+      "evals/1593-routing-only-capture/route.ts",
+      ...["843-canonical-conflicts", "844-tag-aliases"].map((id) => "evals/" + id + "/run.ts"),
       "evals/subscription.ts",
       ...Array.from(new Bun.Glob("evals/" + home.id + "/*.ts").scanSync({ cwd: repo })).sort(),
       ...Array.from(

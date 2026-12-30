@@ -1,7 +1,10 @@
 import { appendFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { canonical, sha256 } from "../evals/catalog";
-import type { Run } from "../evals/results";
+import { canonical, sha256, verifiedBytes, type Scenario } from "../evals/catalog";
+import type { Cell, Receipt } from "../evals/matrix";
+import { pendingSummaries, singleSummary } from "../evals/receipt";
+import { importResult, type Run } from "../evals/results";
+import { rowScorer, rowVerifier } from "../evals/subscription-score";
 // Simulate the import boundary for synthetic runs before testing selection.
 export function fixtureRun({ coverage: _coverage, ...data }: Run): Run {
   return { ...data, coverage: sha256(canonical(data)) };
@@ -39,4 +42,57 @@ export function subscriptionStub(dir: string, ledger: string, model: string, iss
   const stub = (result: unknown) =>
     script((Array.isArray(result) ? result : [result]).map((event) => emit(event)));
   return { env, script, stub, emit };
+}
+
+/** Replay one archived Sonnet repetition as if a harness had just measured it. No model is called. */
+export function recordedArm(home: Scenario) {
+  const set = home.sets[0];
+  const { review: _review, ...file } = set.records.find((r) =>
+    r.path.endsWith("/results-2026-10-11.json"),
+  )!;
+  const runs = importResult(home, set, file);
+  const control = runs.find((r) => r.kind === "shipped")!;
+  const data = JSON.parse(verifiedBytes(file).toString());
+  const split = new Map(control.observations.map((o) => [o.caseId, o.split]));
+  const derive = rowVerifier(set);
+  const score = rowScorer(set, split);
+  const briefing = set.issue === 1416;
+  const archived = (data.rows ?? data.runs ?? data.results)
+    .filter((r: any) => r.arm === control.identity.arm)
+    .map(({ summaryQuality: _quality, ...row }: any) => ({
+      // A fresh row has no semantic review yet.
+      ...derive(row),
+      ...(briefing ? { arm: "haiku-rerun" } : {}),
+    }));
+  const measured = ({ rep, target }: Cell): Receipt => {
+    const rows = archived.filter((r: any) => (r.rep ?? r.repetition) === rep);
+    const { rawTypeCorrect: _raw, fullCorrect: _full, ...summary } = score(rows, 1);
+    return {
+      status: "complete",
+      reason: null,
+      runIds: [],
+      samples: [],
+      observedEffort: null,
+      current: {
+        source: control.evidence.sha256,
+        controls: runs.filter((r) => r.identity.arm !== control.identity.arm).map((r) => r.id),
+        cases: ([...split.keys()] as string[]).sort(),
+        rows,
+        summary: briefing || set.issue === 846 ? null : singleSummary(summary),
+        reviewPending: briefing
+          ? rows.length
+          : set.issue === 850
+            ? pendingSummaries(rows).length
+            : rows.filter((r: any) => r.observation?.pendingSemanticReview).length,
+        calls: Array.from({ length: rows.length * (set.issue === 842 ? 2 : 1) }, () => ({
+          models: [target.model],
+          inputTokens: null,
+          outputTokens: null,
+          latencyMs: 1,
+          outcome: "answered",
+        })),
+      },
+    };
+  };
+  return { set, control, archived, derive, score, measured };
 }

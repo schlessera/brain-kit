@@ -13,6 +13,7 @@ import {
 import { dirname, join, relative } from "node:path";
 import { repo, sha256, verifiedBytes, type Scenario } from "./catalog";
 import { confine, confined } from "./isolation";
+import { refused } from "./subscription-score";
 import { pendingSummaries, singleSummary } from "./receipt";
 export { singleSummary } from "./receipt";
 import { canonical, importResult } from "./results";
@@ -291,19 +292,7 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
         )
       )
         return fail("Incomplete current arm");
-      if (
-        rows.some(
-          (r) =>
-            r.invalid ||
-            r.leak ||
-            r.error ||
-            r.verdict === "invalid" ||
-            r.observation?.invalid ||
-            r.score?.invalid ||
-            r.access?.length,
-        )
-      )
-        return fail("Invalid current-arm response");
+      if (rows.some(refused)) return fail("Invalid current-arm response");
       current.reviewPending =
         cell.issue === 1416
           ? rows.length
