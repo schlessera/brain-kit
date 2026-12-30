@@ -31,10 +31,20 @@ A detail page contains these fields.
   include tuning and held-out examples. Scores use their stated split.
 - `provenance` gives the immutable commit, repo path, checksum, byte count,
   git command and a local raw JSON link per source. `/raw/<run-id>.json`
-  uses the first arm's ID for the entire original structured file. Where a
+  uses the first arm's ID for the structured file. It holds the original bytes
+  unless `withheld` is above zero. Then each tool input reads `[withheld]` and
+  the git command and checksum still identify the original. `limits` lists every
+  limitation, exclusion and isolation finding that the file records about itself.
+  `observedModels` names models recorded for a whole file. Where a
   separate review applies, `review` identifies its judge, path and SHA-256.
   `/raw/<review-sha256>.json` holds its verdicts, remaining keys and rescored
   splits. The charts use the verified rescore and retain unresolved warnings.
+
+A page or raw copy with an absolute host path stops the build. Relative paths
+and URLs stay.
+
+An excluded run keeps its own values and denominators in the table and CSV.
+Only the plot omits it.
 
 Safety disclosures include the ambiguous-band leak count and its own
 denominator. They remain outside the axis selectors. The import candidate

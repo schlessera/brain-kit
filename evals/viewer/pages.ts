@@ -4,8 +4,46 @@ import { discover, evidence, repo, sha256, verifiedBytes, type Scenario } from "
 import { canonical, results, groupKey, current, eligible, type Run } from "../results";
 import { escape as h, options, label, losses, unit, type DisplayRun } from "./chart";
 import { scanText } from "../../scripts/checks/check-leakage";
+import { screen } from "../exposure";
 
 const pendingLabel = (n: number) => n + (n === 1 ? " review pending" : " reviews pending");
+/** Every limitation a record states about itself, in its own words and counts. */
+export function limitations(raw: Record<string, unknown>) {
+  const words = (key: string) => {
+    const text = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+    return text[0].toUpperCase() + text.slice(1);
+  };
+  const facts = (value: object): string[] =>
+    Object.entries(value).flatMap(([key, v]) => {
+      const name = words(key).toLowerCase();
+      if (v === null || v === undefined) return [];
+      if (typeof v !== "object") return [name + " " + v];
+      if (!Array.isArray(v)) return facts(v).map((fact) => name + " " + fact);
+      if (!v.length) return [name + " none"];
+      return [name + " " + (v.some((x) => typeof x === "object") ? v.length : v.join(", "))];
+    });
+  return Object.entries(raw).flatMap(([key, value]) => {
+    if (/(?:limits|note|notes)$/i.test(key)) {
+      if (typeof value === "string") return [value];
+      if (Array.isArray(value)) return value.map(String);
+    }
+    if (!/^(?:discarded|excluded|isolation)|notes$/.test(key) || value === null) return [];
+    const text =
+      typeof value !== "object"
+        ? String(value)
+        : Array.isArray(value)
+          ? value.length + " recorded"
+          : facts(value!).join(" · ");
+    return [words(key) + ": " + text];
+  });
+}
+/** The published copy of one record. A tool input stays in Git, behind its recorded command. */
+export function publish(path: string, bytes: Buffer) {
+  const { value, found } = screen(JSON.parse(bytes.toString()));
+  const host = found.find((f) => f.kind === "path");
+  if (host) throw Error("Host path in " + path + " at " + host.at);
+  return { text: found.length ? canonical(value) : bytes.toString(), withheld: found.length };
+}
 export function pageModel(s: Scenario, source: Run[] = results(s)) {
   if (!readFileSync(join(repo, s.decision), "utf8").includes(s.adoption))
     throw Error("Decision excerpt drift: " + s.id);
@@ -69,14 +107,13 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
   const provenance = s.sets.flatMap(evidence).map((file) => {
     const run = runs.find((r) => r.evidence.path === file.path);
     if (!run) throw Error("Missing file provenance: " + file.path);
-    const raw = JSON.parse(verifiedBytes(file).toString());
+    const bytes = verifiedBytes(file);
+    const raw = JSON.parse(bytes.toString());
     return {
       judge: raw.semanticJudge ?? raw.summaryJudge?.judge ?? run.identity.parameters.judges ?? null,
       rubric: raw.summaryJudge?.rubric ?? null,
-      limits: [
-        ...(raw.measurementLimits ?? []),
-        ...(raw.usageNote ? [raw.usageNote] : []),
-      ] as string[],
+      limits: limitations(raw),
+      withheld: publish(file.path, bytes).withheld,
       ...run.evidence,
       ...(file.review ? { review: file.review } : {}),
       show: "git show " + file.commit + ":" + file.path,
@@ -238,6 +275,13 @@ function detail(pages: Page[], p: Page, index: number) {
      (
        f,
      ) => `<article><a href="../${f.raw}">${h(f.path)}</a> · ${f.bytes} bytes<code>${h(f.show)}</code>
+ ${f.withheld ? `<p>This copy withholds ${f.withheld} tool ${f.withheld === 1 ? "input" : "inputs"}. The command above shows the original, SHA-256 ${f.sha256}.</p>` : ""}
+ ${Object.entries(f.observedModels ?? {})
+   .map(
+     ([field, models]) =>
+       `<p>Models observed in the file · ${h(field)} · ${h(models.join(", "))}. No single run is attributed.</p>`,
+   )
+   .join("")}
  ${f.review ? `<a href="../raw/${f.review.sha256}.json">Cross-family review · ${h(f.review.judge)}</a> · ${h(f.review.path)} · SHA-256 ${f.review.sha256}` : ""}</article>`,
    )
    .join("")}</section>
@@ -267,11 +311,19 @@ export async function renderPages(pages: Page[]) {
   if (!bundle.success) throw new AggregateError(bundle.logs, "Viewer bundle failed");
   put("explore.js", await bundle.outputs[0].text());
   pages.forEach((p, i) => {
+    // Pending reviews point into their own evidence file, for example /repetitions/0.
+    const stated = JSON.stringify(p, (key, v) => (key === "references" ? undefined : v));
+    const exposed = screen(JSON.parse(stated)).found[0];
+    if (exposed) throw Error("Private " + exposed.kind + " in " + p.id + " at " + exposed.at);
     put(p.id + "/index.html", detail(pages, p, i));
     put(p.id + ".json", canonical(p));
     for (const f of p.provenance) {
-      put(f.raw, verifiedBytes(f).toString());
-      if (f.review) put("raw/" + f.review.sha256 + ".json", verifiedBytes(f.review).toString());
+      put(f.raw, publish(f.path, verifiedBytes(f)).text);
+      if (f.review) {
+        const review = publish(f.review.path, verifiedBytes(f.review));
+        if (review.withheld) throw Error("Tool input in " + f.review.path);
+        put("raw/" + f.review.sha256 + ".json", review.text);
+      }
     }
   });
   return files;
