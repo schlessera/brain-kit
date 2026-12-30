@@ -15,6 +15,11 @@ beforeAll(registerDom);
 afterAll(unregisterDom);
 
 const roots: BrainUiRoot[] = [];
+/**
+ * The notice reads the server's status and draws again once that is answered
+ * (#3139). These tests end before that, and React would draw without a DOM.
+ */
+const unanswered = () => new Promise<Response>(() => {});
 afterEach(() => {
   cleanup();
   for (const root of roots.splice(0)) root.dispose();
@@ -45,7 +50,7 @@ function mount(
   const root = createBrainUiRoot({
     storage,
     storagePrefix: "long-chat-test",
-    request: async () => new Response(null, { status: 404 }),
+    request: unanswered,
   });
   roots.push(root);
   root.stores.chat.setState({ activeSessionId: SESSION });
@@ -189,7 +194,7 @@ test("while a turn runs past the cache lifetime, the notice stays the size varia
 test("with the saved-state warning also due, one notice shows: the long-chat one, mentioning saved state", () => {
   const root = createBrainUiRoot({
     storage: null,
-    request: async () => new Response(null, { status: 404 }),
+    request: unanswered,
   });
   roots.push(root);
   root.stores.chat.setState({ activeSessionId: SESSION });
