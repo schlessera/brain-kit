@@ -2316,6 +2316,47 @@ describe("a failed message when the next one waits for an approval", () => {
                 });
               }
 
+  test("stays above it when the backend's tool prefix arrives within the replay (#1345)", async () => {
+    const name = "crew__get_current_location";
+    const page = await sending(false, []);
+    const { chat, provider } = page.root.stores;
+    page.send(ASK, "first");
+    page.starts("first", "first");
+    const tool = { sessionId: VOYAGE, turnId: "first", toolUseId: "look" };
+    Socket.last.deliver(
+      { ...tool, type: "tool_use_start", toolName: name },
+      { ...tool, type: "tool_use_complete", input: {} },
+      page.error("first", "first"),
+      { ...idle, turnId: "first" },
+    );
+    page.send(TIDE, "second");
+    const log = [row("user", TIDE)];
+    const next = await page.reconnect();
+    const raw = reply(next, log);
+    next.deliver(info);
+    for (const data of raw) next.raw(data);
+    chat.setState({ backendIds: { [VOYAGE]: "odyssey" } });
+    provider.setState({ backends: { odyssey: { bridgeToolPrefix: "crew__" } } } as never);
+    next.deliver(card("row"), thinking("two"));
+    const all = [...lost(ASK), said(TIDE)];
+    const tools = () =>
+      messages(page).flatMap(({ toolCalls }) =>
+        toolCalls.map(({ id, bridgeTool }) => [id, bridgeTool]),
+      );
+    const drawn = () =>
+      messages(page)
+        .filter((m) => m.role === "user" || m.content || m.failure)
+        .map((m): Shown => [m.content, m.failure && "failed"]);
+    for (let n = 0; n < 3; n++) {
+      expect(drawn()).toEqual(all);
+      expect(tools()).toEqual([
+        ["look", "get_current_location"],
+        ["row", undefined],
+      ]);
+      await returns(page, log, [card("row")]);
+    }
+  });
+
   // The host has no row for the message that waits: only its error says which one it was.
   for (const first of [true, false])
     for (const second of [TIDE, ASK])
