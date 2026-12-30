@@ -151,3 +151,17 @@ export type {
   WorkerStartupView,
   WorkerStateLimits,
 } from "./server/host-types.js";
+/** Payloads of internal HTTP routes (#2533). */
+export type {
+  GraphNodePayload,
+  GraphEdgePayload,
+  GraphBrokenLink,
+  GraphCommunityPayload,
+  GraphMetaResponse,
+  GraphSubgraphResponse,
+  GraphMaintenanceResponse,
+  FileEntry,
+  FileTreeResponse,
+  FileResolveResponse,
+  WikilinkMapResponse,
+} from "./internal-http.js";

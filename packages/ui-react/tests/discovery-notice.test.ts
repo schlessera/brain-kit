@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createBrainUiRoot } from "../src/root.js";
-import type { GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/internal/client";
 const base: GraphSubgraphResponse = {
   nodes: [
     {

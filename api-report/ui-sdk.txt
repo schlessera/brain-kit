@@ -55,6 +55,23 @@ export "./client" (./src/client/index.ts)
   registerContentRenderers
   registerToolRenderers
 
+export "./http" (./src/http.ts)
+  type BrainSearchResponse
+  type BrainSearchResult
+  type BrainStats
+  type BrainStatsHistory
+  type BrainStatsTrend
+  type BrainStatsTrendWindow
+  type BrainStatsTrends
+  type PiAuthProviderStatus
+  type PiLoginFlow
+  type PricingState
+  type SkillDetail
+  type SkillEntry
+  type SkillInstallOutcome
+  type WebSearchConfig
+  type WebSearchProvider
+
 export "./internal" (./src/internal.ts)
   BRAIN_INTERACTION_GUIDANCE
   type ClassificationAnswers
@@ -67,7 +84,17 @@ export "./internal" (./src/internal.ts)
   type EgressOperationHandle
   type EgressOperationTerminal
   type EgressRefusal
+  type FileEntry
+  type FileResolveResponse
+  type FileTreeResponse
   GIT_LOCK_KEY
+  type GraphBrokenLink
+  type GraphCommunityPayload
+  type GraphEdgePayload
+  type GraphMaintenanceResponse
+  type GraphMetaResponse
+  type GraphNodePayload
+  type GraphSubgraphResponse
   HOST_GIT_CREDENTIAL_ENV
   HOST_ONLY_ENV_PREFIXES
   HOST_ONLY_SECRET_ENV
@@ -103,6 +130,7 @@ export "./internal" (./src/internal.ts)
   WEB_TOOL_UNAVAILABLE_FEATURES
   WORKER_AREAS
   type WebToolUnavailableFeature
+  type WikilinkMapResponse
   type WorkerArea
   type WorkerAreaName
   type WorkerCommandPolicy
@@ -220,9 +248,20 @@ export "./internal/backend" (./src/server/backend.ts)
   isCompletedAutonomousToolCall
 
 export "./internal/client" (./src/internal-client.ts)
+  type FileEntry
+  type FileResolveResponse
+  type FileTreeResponse
   type FrontmatterBlock
+  type GraphBrokenLink
+  type GraphCommunityPayload
+  type GraphEdgePayload
+  type GraphMaintenanceResponse
+  type GraphMetaResponse
+  type GraphNodePayload
+  type GraphSubgraphResponse
   type LinkEdit
   type NetworkTurnEntry
+  type WikilinkMapResponse
   askUserFormPayload
   askUserFormSpec
   bindStoredShare
@@ -436,8 +475,6 @@ export "./protocol" (./src/protocol.ts)
   type BootstrapRequest
   type BootstrapResponse
   type BootstrapSection
-  type BrainSearchResult
-  type BrainStats
   type BudgetObservation
   type BudgetScope
   CACHE_LIFETIME_FALLBACK_MS
@@ -570,9 +607,6 @@ export "./protocol" (./src/protocol.ts)
   FOLLOW_UP_WITHDRAWN_REASON
   type FileContentKind
   type FileContentResponse
-  type FileEntry
-  type FileResolveResponse
-  type FileTreeResponse
   type FirstRequestCacheUsage
   type FollowUpPosition
   type FollowUpRefusalCode
@@ -599,13 +633,6 @@ export "./protocol" (./src/protocol.ts)
   type GoogleUndoUnknownChange
   type GovernedStatus
   type GovernedUnavailableReason
-  type GraphBrokenLink
-  type GraphCommunityPayload
-  type GraphEdgePayload
-  type GraphMaintenanceResponse
-  type GraphMetaResponse
-  type GraphNodePayload
-  type GraphSubgraphResponse
   HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
@@ -991,7 +1018,6 @@ export "./protocol" (./src/protocol.ts)
   type VoiceSettingsResponse
   type VoiceSettingsUpdateRequest
   type VoiceTokenResponse
-  type WikilinkMapResponse
   type WorkerHostCheck
   type WorkerHostStatus
   type WorkerLimitName
@@ -5429,24 +5455,107 @@ signatures (every public export and the types it is made of)
     export interface BrainReadBaseWhole extends Totals {
         content: string;
     }
-  BrainSearchResult (packages/ui-sdk/src/protocol.ts)
+  BrainSearchResponse (packages/ui-sdk/src/http.ts)
+    export interface BrainSearchResponse {
+        results: BrainSearchResult[];
+        warnings: string[];
+    }
+  BrainSearchResult (packages/ui-sdk/src/http.ts)
     export interface BrainSearchResult {
         path: string;
         title: string;
         type: string;
         relevance: string;
+        tags: string | null;
         score: number;
         snippet: string;
     }
-  BrainStats (packages/ui-sdk/src/protocol.ts)
+  BrainStats (packages/ui-sdk/src/http.ts)
     export interface BrainStats {
+        trends?: BrainStatsTrends;
         documents: number;
         byType: Record<string, number>;
         byStatus: Record<string, number>;
+        byRelevance: Record<string, number>;
         tags: number;
         links: number;
         brokenLinks: number;
         chunks: number;
+        embeddings: number | null;
+        health: {
+            brokenLinkRate: number | null;
+            embeddingCoverage: number | null;
+            stale: number;
+            orphans: number;
+            untagged: number;
+            thresholds: {
+                coverageFloor: number;
+                brokenLinkCeiling: number;
+            };
+        };
+        size: {
+            corpus: {
+                bytes: number;
+                files: number;
+            } | null;
+            db: {
+                bytes: number | null;
+                tables: Record<string, number>;
+                vectorSlots: {
+                    live: number | null;
+                    allocated: number | null;
+                };
+            };
+            freeBytes: number | null;
+        };
+    }
+  BrainStatsHistory (packages/ui-sdk/src/http.ts)
+    export interface BrainStatsHistory {
+        trends?: BrainStatsTrends;
+        dates: string[];
+        documents: (number | null)[];
+        health: {
+            brokenLinkRate: (number | null)[];
+            embeddingCoverage: (number | null)[];
+            stale: (number | null)[];
+            orphans: (number | null)[];
+            untagged: (number | null)[];
+        };
+    }
+  BrainStatsTrend (packages/ui-sdk/src/http.ts)
+    export interface BrainStatsTrend {
+        metric: "embeddingCoverage" | "brokenLinks" | "orphans";
+        state: "warning" | "measured-no-warning" | "insufficient" | "stale" | "incomparable";
+        baseline: BrainStatsTrendWindow;
+        recent: BrainStatsTrendWindow;
+        latestAt: string | null;
+        change: number | null;
+        countChange: number | null;
+        relativeChange: number | null;
+        rule: {
+            minimumSamples: number;
+            maximumAgeHours: number;
+            minimumChange: number;
+            minimumCountChange: number | null;
+            minimumRelativeChange: number | null;
+            currentThreshold: number | null;
+        };
+        message: string;
+    }
+  BrainStatsTrendWindow (packages/ui-sdk/src/http.ts)
+    export interface BrainStatsTrendWindow {
+        start: string;
+        end: string;
+        dates: string[];
+        samples: number;
+        median: number | null;
+        countMedian: number | null;
+        versions: string[];
+    }
+  BrainStatsTrends (packages/ui-sdk/src/http.ts)
+    export interface BrainStatsTrends {
+        evaluatedAt: string;
+        verdicts: BrainStatsTrend[];
     }
   BrainUiClient (packages/ui-sdk/src/client/ws-client.ts)
     export class BrainUiClient {
@@ -7832,26 +7941,6 @@ signatures (every public export and the types it is made of)
         mime?: string;
         content?: string;
         htmlSha256?: string;
-    }
-  FileEntry (packages/ui-sdk/src/protocol.ts)
-    export interface FileEntry {
-        name: string;
-        path: string;
-        type: "dir" | "file";
-        size?: number;
-        mtime?: number;
-    }
-  FileResolveResponse (packages/ui-sdk/src/protocol.ts)
-    export interface FileResolveResponse {
-        path: string;
-        ancestors: string[];
-        exists: boolean;
-        type?: "dir" | "file";
-    }
-  FileTreeResponse (packages/ui-sdk/src/protocol.ts)
-    export interface FileTreeResponse {
-        path: string;
-        entries: FileEntry[];
     }
   FirstPartyFailureClass (packages/ui-sdk/src/failure-classes.ts)
     type FirstPartyFailureClass = "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "verification_required" | "billing_error" | "subscription_required" | "host_refused" | "auth_failure" | "settings_conflict" | "sharing_configuration" | "session_roster_incompatible" | "fast_output_unavailable" | "rate_limit" | "overloaded" | "server_error" | "invalid_request" | "model_not_found" | "max_output_tokens" | "cloud_credential_error" | "worker_host_unsupported" | "session_too_large" | "worker_resource_limit" | "worker_state_busy" | "worker_state_exceeded" | "worker_state_save_refused" | "journal_capacity" | "journal_unavailable" | "code_receipt_malformed" | "private_state_unverified" | "private_state_exposed" | "OperationalStateAliasVerificationUnavailable" | "budget_exceeded" | "budget_unavailable" | "input_safety_unavailable" | "safety_recording_unavailable" | "safety_recording_paused" | "safety_recording_chat_full" | "safety_recording_brain_full" | "unknown";
@@ -14148,72 +14237,6 @@ signatures (every public export and the types it is made of)
     });
   GovernedUnavailableReason (packages/ui-sdk/src/protocol.ts)
     export type GovernedUnavailableReason = "server_cwd_in_brain" | "database_in_brain" | "private_state_in_brain" | "private_state_unverified" | "private_state_exposed" | "worker_host_unavailable";
-  GraphBrokenLink (packages/ui-sdk/src/protocol.ts)
-    export interface GraphBrokenLink {
-        sourcePath: string;
-        target: string;
-    }
-  GraphCommunityPayload (packages/ui-sdk/src/protocol.ts)
-    export interface GraphCommunityPayload {
-        community: number;
-        size: number;
-        label: string | null;
-        topTerms: string[];
-    }
-  GraphEdgePayload (packages/ui-sdk/src/protocol.ts)
-    export interface GraphEdgePayload {
-        source: number;
-        target: number;
-    }
-  GraphMaintenanceResponse (packages/ui-sdk/src/protocol.ts)
-    export interface GraphMaintenanceResponse {
-        orphans: GraphNodePayload[];
-        unreachable: GraphNodePayload[];
-        brokenLinks: GraphBrokenLink[];
-        stale: (GraphNodePayload & {
-            updated: string;
-        })[];
-        staleDays: number;
-    }
-  GraphMetaResponse (packages/ui-sdk/src/protocol.ts)
-    export interface GraphMetaResponse {
-        available: boolean;
-        reason?: "schema" | "not_computed";
-        schemaVersion: number;
-        computedAt: string | null;
-        stale: boolean;
-        nodeCount: number;
-        edgeCount: number;
-        communities: GraphCommunityPayload[];
-        defaultRoot: {
-            path: string;
-            virtual: boolean;
-        } | null;
-        layoutSkipped?: boolean;
-    }
-  GraphNodePayload (packages/ui-sdk/src/protocol.ts)
-    export interface GraphNodePayload {
-        id: number;
-        path: string;
-        title: string;
-        type: string;
-        inDegree: number;
-        outDegree: number;
-        community?: number;
-        pagerank?: number;
-        x?: number;
-        y?: number;
-        distance?: number;
-        virtual?: boolean;
-    }
-  GraphSubgraphResponse (packages/ui-sdk/src/protocol.ts)
-    export interface GraphSubgraphResponse {
-        nodes: GraphNodePayload[];
-        edges: GraphEdgePayload[];
-        truncated: boolean;
-        reachableCount?: number;
-        unreachableCount?: number;
-    }
   HANDOFF_ATTACHMENTS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_ATTACHMENTS_CAPABILITY: "handoffAttachments";
   HANDOFF_DRAFT_MESSAGES (packages/ui-sdk/src/protocol.ts)
@@ -15750,6 +15773,26 @@ signatures (every public export and the types it is made of)
             sheets: number[];
         };
     }
+  PiAuthProviderStatus (packages/ui-sdk/src/http.ts)
+    export interface PiAuthProviderStatus {
+        providerId: string;
+        name: string;
+        configured: boolean;
+        source?: string;
+        oauth: boolean;
+    }
+  PiLoginFlow (packages/ui-sdk/src/http.ts)
+    export interface PiLoginFlow {
+        id: string;
+        providerId: string;
+        status: "pending" | "success" | "error" | "cancelled";
+        userCode?: string;
+        verificationUri?: string;
+        intervalSeconds?: number;
+        expiresInSeconds?: number;
+        error?: string;
+        startedAt: number;
+    }
   PlaceFrame (packages/ui-sdk/src/places.ts)
     export interface PlaceFrame {
         bbox: [
@@ -15820,6 +15863,14 @@ signatures (every public export and the types it is made of)
     }
   PricingRoute (packages/ui-sdk/src/protocol.ts)
     export type PricingRoute = "openrouter" | "direct";
+  PricingState (packages/ui-sdk/src/http.ts)
+    export interface PricingState {
+        enabled: boolean;
+        fetchedAt: number | null;
+        stale: boolean;
+        source: "remote" | "snapshot";
+        error?: string;
+    }
   ProfileUnavailableReason (packages/ui-sdk/src/protocol.ts)
     export type ProfileUnavailableReason = (typeof PROFILE_UNAVAILABLE_REASONS)[number];
   PromptPrefixFingerprint (packages/ui-sdk/src/protocol.ts)
@@ -18824,6 +18875,26 @@ signatures (every public export and the types it is made of)
     export type ShowBlockInput = z.infer<typeof SHOW_BLOCK_INPUT_SCHEMA>;
   ShowBlockPayload (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type ShowBlockPayload = z.infer<typeof SHOW_BLOCK_PAYLOAD_SCHEMA>;
+  SkillDetail (packages/ui-sdk/src/http.ts)
+    export interface SkillDetail extends SkillEntry {
+        content: string;
+        extraFiles: string[];
+    }
+  SkillEntry (packages/ui-sdk/src/http.ts)
+    export interface SkillEntry {
+        name: string;
+        description: string;
+        source: "builtin" | "custom";
+        enabled: boolean;
+        warning?: string;
+    }
+  SkillInstallOutcome (packages/ui-sdk/src/http.ts)
+    export interface SkillInstallOutcome {
+        name: string;
+        status: "installed" | "replaced" | "skipped";
+        reason?: string;
+        files?: number;
+    }
   SourceCheckInput (packages/ui-sdk/src/tool-contracts/web.ts)
     export type SourceCheckInput = z.infer<typeof SOURCE_CHECK_INPUT_SCHEMA>;
   SpeechCapabilities (packages/ui-sdk/src/protocol.ts)
@@ -20245,8 +20316,34 @@ signatures (every public export and the types it is made of)
             paid: boolean;
         }>;
     }
+  WebSearchConfig (packages/ui-sdk/src/http.ts)
+    export interface WebSearchConfig {
+        configured: boolean;
+        order: string[];
+        overriddenBy: string | null;
+        appliesTo: string[];
+        providers: WebSearchProvider[];
+        unavailable?: Array<{
+            id: string;
+            label: string;
+            kind: "deferred" | "excluded";
+        }>;
+    }
   WebSearchInput (packages/ui-sdk/src/tool-contracts/web.ts)
     export type WebSearchInput = z.infer<typeof WEB_SEARCH_INPUT_SCHEMA>;
+  WebSearchProvider (packages/ui-sdk/src/http.ts)
+    export interface WebSearchProvider {
+        id: string;
+        label: string;
+        enabled: boolean;
+        hasKeyField: boolean;
+        keyConfigured: boolean;
+        keyFromEnv: boolean;
+        keyIsCommand?: boolean;
+        keyless: boolean;
+        costNote: string;
+        blurb: string;
+    }
   WebSocketClose (packages/ui-sdk/src/client/ws-client.ts)
     export interface WebSocketClose {
         code: number;
@@ -20293,12 +20390,6 @@ signatures (every public export and the types it is made of)
     };
   WebToolProvider (packages/ui-sdk/src/tool-contracts/web.ts)
     export type WebToolProvider = (typeof WEB_TOOL_PROVIDERS)[number];
-  WikilinkMapResponse (packages/ui-sdk/src/protocol.ts)
-    export interface WikilinkMapResponse {
-        generatedAt: number;
-        count: number;
-        slugs: Record<string, string>;
-    }
   WorkerHostCheck (packages/ui-sdk/src/protocol.ts)
     export type WorkerHostCheck = {
         checkedAt: string;

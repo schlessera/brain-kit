@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { createPiAuthRoutes, type PiLoginFlowView } from "../src/routes/pi-auth";
+import type { PiLoginFlow } from "@schlessera/brain-ui-sdk/http";
+import { createPiAuthRoutes } from "../src/routes/pi-auth";
 import { resolveServerConfig } from "../src/config/env";
 
 const PROFILES = JSON.stringify([
@@ -11,7 +12,7 @@ const agentFor = (env: Record<string, string> = {}) =>
 
 /** Scripted stand-in for the lazily-loaded pi module. */
 function makeFakeModule() {
-  const flow: PiLoginFlowView = {
+  const flow: PiLoginFlow = {
     id: "flow-1",
     providerId: "openai-codex",
     status: "pending",

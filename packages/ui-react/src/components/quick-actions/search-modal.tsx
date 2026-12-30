@@ -5,7 +5,7 @@ import { SlidePanel } from "../layout/slide-panel.js";
 import { Kbd } from "../layout/kbd.js";
 import { useFileStore } from "../../stores/file-store.js";
 import { useUIStore } from "../../stores/ui-store.js";
-import type { BrainSearchHit } from "../../lib/api-client.js";
+import type { BrainSearchResult } from "@schlessera/brain-ui-sdk/http";
 import { useBrainUiRoot } from "../../root-context.js";
 import { watchSignIn } from "../../lib/auth-lock.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
@@ -25,7 +25,7 @@ export function SearchPanel({ open, onClose }: { open: boolean; onClose: () => v
   const [query, setQuery] = useState("");
   const [state, setState] = useState<State>("idle");
   const [resultQuery, setResultQuery] = useState("");
-  const [results, setResults] = useState<BrainSearchHit[]>([]);
+  const [results, setResults] = useState<BrainSearchResult[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState(0);
@@ -146,7 +146,7 @@ export function SearchPanel({ open, onClose }: { open: boolean; onClose: () => v
     return cancelSearch;
   }, [open, trimmed, runSearch, cancelSearch]);
 
-  function handleOpenResult(hit: BrainSearchHit) {
+  function handleOpenResult(hit: BrainSearchResult) {
     // The file panel takes the same right-hand slot, so hand the screen over
     // rather than stacking two sheets.
     if (resultQuery !== trimmed || state !== "done" || !openableSearchPath(hit.path)) return;

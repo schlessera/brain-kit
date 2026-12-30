@@ -2,6 +2,18 @@ import {
   safetyFuturePreparedSchema,
   safetyFutureResultSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
+import type {
+  BrainSearchResponse,
+  BrainStats,
+  BrainStatsHistory,
+  PiAuthProviderStatus,
+  PiLoginFlow,
+  PricingState,
+  SkillDetail,
+  SkillEntry,
+  SkillInstallOutcome,
+  WebSearchConfig,
+} from "@schlessera/brain-ui-sdk/http";
 import type { SafetyFuturePrepare, SafetyFutureCommit } from "@schlessera/brain-ui-sdk/protocol";
 import type { TrustSettingsRead, TrustOperation, TrustChange } from "./trust-settings.js";
 import type {
@@ -192,104 +204,6 @@ import type {
   PublicKeyCredentialRequestOptionsJSON,
 } from "@simplewebauthn/browser";
 
-/**
- * `brain stats --json`, passed through by `GET /api/brain/stats` — the corpus
- * half of /stats (`docs/integration-contract.md`, "brain stats --json").
- * Restated rather than imported: this package may not depend on the CLI's.
- * A figure that could not be measured is `null`, never `0`.
- */
-export interface CorpusStats {
-  /** Verdicts computed by core from recorded observations, never classified here. */
-  trends?: CorpusStatsTrends;
-  documents: number;
-  byType: Record<string, number>;
-  byStatus: Record<string, number>;
-  byRelevance: Record<string, number>;
-  tags: number;
-  links: number;
-  brokenLinks: number;
-  chunks: number;
-  /** Stored vectors; `0` with no vector table, `null` when one could not be counted. */
-  embeddings: number | null;
-  health: {
-    brokenLinkRate: number | null;
-    /** `null` when the brain neither embeds nor holds vectors, has no eligible chunks, or the count failed. */
-    embeddingCoverage: number | null;
-    stale: number;
-    orphans: number;
-    untagged: number;
-    thresholds: { coverageFloor: number; brokenLinkCeiling: number };
-  };
-  size: {
-    corpus: { bytes: number; files: number } | null;
-    db: {
-      bytes: number | null;
-      tables: Record<string, number>;
-      vectorSlots: { live: number | null; allocated: number | null };
-    };
-    freeBytes: number | null;
-  };
-}
-
-/**
- * `brain stats --history --json`, passed through by
- * `GET /api/brain/stats/history` (additive in 0.40.0): the daily snapshots,
- * oldest first, one array per field, so `dates[i]` names `documents[i]`. A
- * slot is `null` where that snapshot has no figure, never `0`. Only the
- * fields the PWA draws are typed; the rest pass through.
- */
-export interface CorpusStatsHistory {
-  trends?: CorpusStatsTrends;
-  dates: string[];
-  documents: (number | null)[];
-  health: {
-    brokenLinkRate: (number | null)[];
-    embeddingCoverage: (number | null)[];
-    stale: (number | null)[];
-    orphans: (number | null)[];
-    untagged: (number | null)[];
-  };
-}
-
-/** Mirrors the additive core trend contract; the UI has no dependency on core. */
-export interface CorpusStatsTrends {
-  evaluatedAt: string;
-  verdicts: CorpusStatsTrend[];
-}
-export interface CorpusStatsTrend {
-  metric: "embeddingCoverage" | "brokenLinks" | "orphans";
-  state: "warning" | "measured-no-warning" | "insufficient" | "stale" | "incomparable";
-  baseline: CorpusTrendWindow;
-  recent: CorpusTrendWindow;
-  latestAt: string | null;
-  change: number | null;
-  countChange: number | null;
-  relativeChange: number | null;
-  rule: {
-    minimumSamples: number;
-    maximumAgeHours: number;
-    minimumChange: number;
-    minimumCountChange: number | null;
-    minimumRelativeChange: number | null;
-    currentThreshold: number | null;
-  };
-  message: string;
-}
-export interface CorpusTrendWindow {
-  start: string;
-  end: string;
-  dates: string[];
-  samples: number;
-  median: number | null;
-  countMedian: number | null;
-  versions: string[];
-}
-
-/**
- * One hit from `brain search`. `snippet` carries the CLI's FTS highlight
- * markers (`>>>term<<<`) — render it through `renderSnippet()` in the search
- * panel rather than printing it raw.
- */
 /** `GET /api/geo/coastline`: `[lon, lat]` polylines by tier, plus closed land rings. */
 export interface CoastlineGeometry {
   coastline: [number, number][][];
@@ -300,38 +214,6 @@ export interface CoastlineGeometry {
   partial: boolean;
   toleranceM: number;
   attribution: string;
-}
-
-export interface BrainSearchHit {
-  path: string;
-  title: string;
-  type: string;
-  relevance: string;
-  score: number;
-  snippet: string;
-}
-
-export interface BrainSearchResponse {
-  results: BrainSearchHit[];
-  /** Degraded-mode notices, e.g. vector search unavailable so results are FTS-only. */
-  warnings: string[];
-}
-
-/**
- * Pricing-table freshness (GET /api/models/pricing) — mirrors the server
- * pricing service's state. The route is additive: an older server 404s, and
- * callers treat the rejection as "no freshness signal, show nothing".
- */
-export interface PricingState {
-  enabled: boolean;
-  /** When a refresh last succeeded (either source); null when none ever has. */
-  fetchedAt: number | null;
-  /** The current table is older than the TTL (or was never fetched). */
-  stale: boolean;
-  /** What the table is served from: remote data (cache included) or the bundled snapshot. */
-  source: "remote" | "snapshot";
-  /** Last refresh failure, if the current table is served despite one. */
-  error?: string;
 }
 
 /** Backend id + capability flags the client renders behavior from. */
@@ -369,98 +251,6 @@ export interface MintedAgent {
   label: string;
   expiresAt: number;
   cookie: string;
-}
-
-/** Auth status of one configured pi provider (mirror of the server view). */
-export interface PiAuthProviderStatus {
-  providerId: string;
-  /** Human label for the credential, e.g. "OpenAI (ChatGPT Plus/Pro)". */
-  name: string;
-  configured: boolean;
-  source?: string;
-  /** Whether this provider can be signed in through the UI. */
-  oauth: boolean;
-}
-
-/** One OAuth device-code login flow (mirror of the server view). */
-export interface PiLoginFlow {
-  id: string;
-  providerId: string;
-  status: "pending" | "success" | "error" | "cancelled";
-  userCode?: string;
-  verificationUri?: string;
-  intervalSeconds?: number;
-  expiresInSeconds?: number;
-  error?: string;
-  startedAt: number;
-}
-
-/** One managed skill row (mirror of the server view). */
-export interface SkillEntry {
-  name: string;
-  description: string;
-  /** "builtin" = shipped by brain-kit/modules (read-only); "custom" = the user's. */
-  source: "builtin" | "custom";
-  enabled: boolean;
-  warning?: string;
-}
-
-/** One skill with its SKILL.md content. */
-export interface SkillDetail extends SkillEntry {
-  content: string;
-  extraFiles: string[];
-}
-
-/** Per-skill result of an archive/GitHub install. */
-export interface SkillInstallOutcome {
-  name: string;
-  status: "installed" | "replaced" | "skipped";
-  reason?: string;
-  files?: number;
-}
-
-/** One toggleable web-search provider (mirror of the server view). */
-export interface WebSearchProvider {
-  id: string;
-  label: string;
-  /** In the active chain. */
-  enabled: boolean;
-  /** Whether this provider accepts an API key. */
-  hasKeyField: boolean;
-  /** True when a key for it is stored server-side (values never travel). */
-  keyConfigured: boolean;
-  /** Its key comes from the environment instead — not editable here. */
-  keyFromEnv: boolean;
-  /** The stored key is a credential command, which the host never runs (#3686). */
-  keyIsCommand?: boolean;
-  /** True when the provider works without any credential. */
-  keyless: boolean;
-  /** Qualitative cost note, e.g. "Free tier, rate-limited". */
-  costNote: string;
-  /** What the provider is good at. */
-  blurb: string;
-}
-
-/** Web-search configuration for the pi backend's web extension. */
-export interface WebSearchConfig {
-  /** False when the pi backend is not configured — hide the card. */
-  configured: boolean;
-  /** The enabled chain, cheapest first. Empty = the extension chooses. */
-  order: string[];
-  /**
-   * Set when a single-provider selection in the config file is overriding the
-   * chain (a pre-toggle config, or pi's own /curator command). Until it is
-   * cleared, the chain below is not what actually runs.
-   */
-  overriddenBy: string | null;
-  /**
-   * Labels of the models these providers reach (the pi profiles). Claude
-   * models use Anthropic's own built-in web search and ignore all of this.
-   */
-  appliesTo: string[];
-  providers: WebSearchProvider[];
-  /** What the host's web tools do not offer, whatever the config says (#3686). */
-  unavailable?: Array<{ id: string; label: string; kind: "deferred" | "excluded" }>;
 }
 
 /**
@@ -1000,10 +790,10 @@ export function createBrainApi(
       return classifySessionRecoveryResponse(res.status, body);
     },
 
-    brainStats: () => fetchJson<CorpusStats>("/brain/stats"),
+    brainStats: () => fetchJson<BrainStats>("/brain/stats"),
 
     /** The corpus figures over time, for the /stats trends. An older server 404s. */
-    brainStatsHistory: () => fetchJson<CorpusStatsHistory>("/brain/stats/history"),
+    brainStatsHistory: () => fetchJson<BrainStatsHistory>("/brain/stats/history"),
 
     /** Complete SSE terminal result; a lost stream rejects without retrying the POST. */
     brainSync: async (): Promise<{ success: boolean; message: string }> => {

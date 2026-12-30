@@ -3,7 +3,7 @@ import { IconButton, Overlay, TextButton } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
 import { memo, useEffect, useRef, useState } from "react";
 import { Loader2, Search, SlidersHorizontal, X } from "../icons.js";
-import type { BrainSearchHit } from "../../lib/api-client.js";
+import type { BrainSearchResult } from "@schlessera/brain-ui-sdk/http";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import {
   useGraphStore,
@@ -293,7 +293,7 @@ function NotePicker({
   const api = root.api;
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(false);
-  const [results, setResults] = useState<BrainSearchHit[]>([]);
+  const [results, setResults] = useState<BrainSearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);

@@ -5,6 +5,12 @@ import { stat } from "node:fs/promises";
 import { posix } from "node:path";
 import { Hono, type Context } from "hono";
 import type { Database } from "bun:sqlite";
+import type { FileContentResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  FileResolveResponse,
+  FileTreeResponse,
+  WikilinkMapResponse,
+} from "@schlessera/brain-ui-sdk/internal";
 import type { AppEnv } from "../app-env.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { isHumanOwner, type Principal } from "../db/principals.js";
@@ -359,7 +365,7 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
       const path = c.req.query("path") ?? "";
       try {
         const entries = await listDirectory(path, brainRoot);
-        return c.json({ path, entries });
+        return c.json({ path, entries } satisfies FileTreeResponse);
       } catch (err) {
         const { body, status } = errorResponse(err, log);
         return c.json(body, status);
@@ -392,7 +398,7 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
           );
         }
         const result = await readFileContent(path, brainRoot, admit);
-        return c.json({ path, ...result });
+        return c.json({ path, ...result } satisfies FileContentResponse);
       } catch (err) {
         const { body, status } = errorResponse(err, log);
         return c.json(body, status);
@@ -447,7 +453,7 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
           brainRoot,
           admission(c, deps.attachmentReadable),
         );
-        return c.json({ path, ...result });
+        return c.json({ path, ...result } satisfies FileResolveResponse);
       } catch (err) {
         const { body, status } = errorResponse(err, log);
         return c.json(body, status);
@@ -474,7 +480,7 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
           generatedAt: wikilinkCache!.generatedAt,
           count: Object.keys(wikilinkCache!.map).length,
           slugs: wikilinkCache!.map,
-        });
+        } satisfies WikilinkMapResponse);
       } catch (err) {
         const { body, status } = errorResponse(err, log);
         return c.json(body, status);

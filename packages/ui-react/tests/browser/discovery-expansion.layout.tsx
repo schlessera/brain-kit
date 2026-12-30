@@ -3,7 +3,10 @@ import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import Sigma from "sigma";
-import type { GraphMetaResponse, GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  GraphMetaResponse,
+  GraphSubgraphResponse,
+} from "@schlessera/brain-ui-sdk/internal/client";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import snapshot from "../fixtures/discovery-odyssey.json";
 import metaSnapshot from "../fixtures/discovery-odyssey-meta.json";

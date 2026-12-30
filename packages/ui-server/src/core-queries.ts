@@ -27,7 +27,7 @@ import type {
   GraphMaintenanceResponse,
   GraphMetaResponse,
   GraphSubgraphResponse,
-} from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/internal";
 
 /** The package that owns the content index. */
 export const CORE_PACKAGE = "@schlessera/brain";

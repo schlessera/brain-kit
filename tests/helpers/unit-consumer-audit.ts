@@ -204,6 +204,8 @@ function finalizeAuditRecords(
     "packages/ui-react/tests/block-contract.test-d.ts",
     // Type-only handler-map assertions (#3389), checked by the root `tsc --noEmit`.
     "packages/ui-react/tests/handler-map-frames.test-d.ts",
+    // Type-only wire-payload assertions (#2533), checked by the root `tsc --noEmit`.
+    "packages/ui-react/tests/http-types.test-d.ts",
     "packages/ui-server/tests/maintenance-temp-shared-uid-proof.ts",
   ];
   return records

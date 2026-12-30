@@ -3,13 +3,13 @@
 // health rung fires and each receipt row is non-empty; a test that needs a
 // quieter brain overrides what it covers.
 import type { ActivityRuntimeStats } from "@schlessera/brain-ui-sdk/protocol";
-import type { CorpusStats, CorpusStatsHistory } from "../src/lib/api-client.js";
+import type { BrainStats, BrainStatsHistory } from "@schlessera/brain-ui-sdk/http";
 
 const DAY = 86_400_000;
 /** 22 Sep 2026, 12:00 UTC. */
 export const NOW = Date.UTC(2026, 8, 22, 12);
 
-export function corpusStats(over: Partial<CorpusStats> = {}): CorpusStats {
+export function corpusStats(over: Partial<BrainStats> = {}): BrainStats {
   return {
     documents: 412,
     byType: {
@@ -155,7 +155,7 @@ export function emptyRuntime(): ActivityRuntimeStats {
  * document a day and the orphans falling. Coverage was not measured in the
  * first snapshot, so that series starts with a null.
  */
-export function statsHistory(n: number): CorpusStatsHistory {
+export function statsHistory(n: number): BrainStatsHistory {
   const idx = Array.from({ length: n }, (_, i) => i);
   return {
     dates: idx.map((i) => new Date(NOW - (n - 1 - i) * DAY).toISOString().slice(0, 10)),

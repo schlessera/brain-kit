@@ -162,6 +162,7 @@ export const PACK_TABLE: Record<string, PackRow> = {
     node: [
       "@schlessera/brain-ui-sdk",
       "@schlessera/brain-ui-sdk/protocol",
+      "@schlessera/brain-ui-sdk/http",
       "@schlessera/brain-ui-sdk/tool-contracts",
       "@schlessera/brain-ui-sdk/schemas",
       "@schlessera/brain-ui-sdk/server",

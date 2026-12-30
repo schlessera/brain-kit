@@ -5,12 +5,12 @@ import type {
   ModelCatalogResponse,
   PasskeySummary,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { PrincipalSummary } from "../../lib/api-client.js";
 import type {
   PiAuthProviderStatus,
-  PrincipalSummary,
   SkillEntry,
   WebSearchConfig,
-} from "../../lib/api-client.js";
+} from "@schlessera/brain-ui-sdk/http";
 import type { BrainUiRoot } from "../../root.js";
 import {
   createModuleSettingsSession,

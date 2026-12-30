@@ -1,4 +1,4 @@
-import type { GraphNodePayload, GraphEdgePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphNodePayload, GraphEdgePayload } from "@schlessera/brain-ui-sdk/internal/client";
 
 // Scene units only: presentation controls never feed the packing calculation.
 export const DISCOVERY_PACKING = {

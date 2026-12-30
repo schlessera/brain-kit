@@ -2,7 +2,10 @@ import type { CSSProperties } from "react";
 import { Button, IconButton, ListRow, Tray } from "@schlessera/brain-ui-kit";
 import { Fragment, Suspense, useEffect, useMemo, useState, useRef } from "react";
 import { List, Loader2, TriangleAlert, X } from "../icons.js";
-import type { GraphMaintenanceResponse, GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  GraphMaintenanceResponse,
+  GraphNodePayload,
+} from "@schlessera/brain-ui-sdk/internal/client";
 
 import { useGraphStore } from "../../stores/graph-store.js";
 import { useUIStore } from "../../stores/ui-store.js";

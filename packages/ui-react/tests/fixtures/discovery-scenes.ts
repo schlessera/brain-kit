@@ -1,4 +1,4 @@
-import type { GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/internal/client";
 import snapshot from "./discovery-odyssey.json";
 import { discoveryLayout } from "../../src/lib/discovery-layout.js";
 

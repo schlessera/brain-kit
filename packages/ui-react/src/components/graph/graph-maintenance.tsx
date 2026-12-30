@@ -1,7 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Tray } from "@schlessera/brain-ui-kit";
-import type { GraphNodePayload, GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  GraphNodePayload,
+  GraphSubgraphResponse,
+} from "@schlessera/brain-ui-sdk/internal/client";
 
 import { useGraphStore } from "../../stores/graph-store.js";
 import { useUIStore } from "../../stores/ui-store.js";

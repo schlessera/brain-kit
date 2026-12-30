@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/internal/client";
 import { graphNodeSizes } from "../src/components/graph/lib/node-size-scale.js";
 
 const node = (id: number, degree: number, pagerank?: number): GraphNodePayload => ({

@@ -16,7 +16,7 @@ import {
   radialLayout,
   topLevelDir,
 } from "../src/lib/graph-helpers.js";
-import type { GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/internal/client";
 
 function node(id: number, overrides: Partial<GraphSubgraphResponse["nodes"][number]> = {}) {
   return {

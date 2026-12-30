@@ -3000,11 +3000,11 @@ deprecated alias.
 
 | Removed from | Names | Import them from |
 | --- | --- | --- |
-| `@schlessera/brain-ui-sdk` | every protocol name (677) | `@schlessera/brain-ui-sdk/protocol` |
-| `@schlessera/brain-ui-sdk/client` | every protocol name (677) | `@schlessera/brain-ui-sdk/protocol` |
-| `@schlessera/brain-ui-sdk/client` | every tool-contract name (486) | `@schlessera/brain-ui-sdk/tool-contracts` |
-| `@schlessera/brain-ui-sdk/server` | every protocol name except the four below (673) | `@schlessera/brain-ui-sdk/protocol` |
-| `@schlessera/brain-ui-sdk/server` | every tool-contract name (486) | `@schlessera/brain-ui-sdk/tool-contracts` |
+| `@schlessera/brain-ui-sdk` | every protocol name | `@schlessera/brain-ui-sdk/protocol` |
+| `@schlessera/brain-ui-sdk/client` | every protocol name | `@schlessera/brain-ui-sdk/protocol` |
+| `@schlessera/brain-ui-sdk/client` | every tool-contract name | `@schlessera/brain-ui-sdk/tool-contracts` |
+| `@schlessera/brain-ui-sdk/server` | every protocol name except the four below | `@schlessera/brain-ui-sdk/protocol` |
+| `@schlessera/brain-ui-sdk/server` | every tool-contract name | `@schlessera/brain-ui-sdk/tool-contracts` |
 
 The export lists of those two entries in
 [`api-report/ui-sdk.txt`](../../api-report/ui-sdk.txt) name each one. The eleven
@@ -3024,6 +3024,52 @@ import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { ASK_USER_CONTRACT } from "@schlessera/brain-ui-sdk/tool-contracts";
 ```
+
+<a id="http-payload-types-2533"></a>
+
+### HTTP payload types have one home (#2533)
+
+`@schlessera/brain-ui-sdk/http` declares the HTTP payloads the server sends and
+the public client returns. It has types only. No response body changes.
+
+| Type | Payload of |
+| --- | --- |
+| `BrainSearchResponse`, `BrainSearchResult` | `GET /api/brain/search` |
+| `BrainStats`, with `BrainStatsTrends`, `BrainStatsTrend` and `BrainStatsTrendWindow` | `GET /api/brain/stats` |
+| `BrainStatsHistory` | `GET /api/brain/stats/history` |
+| `PricingState` | `BrainApi.pricingState()` |
+| `PiAuthProviderStatus`, `PiLoginFlow` | the `BrainApi` pi sign-in methods |
+| `SkillEntry`, `SkillDetail`, `SkillInstallOutcome` | the `BrainApi` skill methods |
+| `WebSearchConfig`, `WebSearchProvider` | the `BrainApi` web-search methods |
+
+The routes behind the last four rows stay internal; their types are supported
+because `BrainApi` returns them.
+
+**Breaking import migration.** These names left `@schlessera/brain-ui-sdk/protocol`:
+
+| Name | Now |
+| --- | --- |
+| `BrainSearchResult` | `@schlessera/brain-ui-sdk/http`; gains `tags: string \| null`, which the route always sent |
+| `BrainStats` | `@schlessera/brain-ui-sdk/http`; gains `trends?`, `byRelevance`, `embeddings`, `health` and `size`, which the route always sent |
+| `GraphNodePayload`, `GraphEdgePayload`, `GraphBrokenLink`, `GraphCommunityPayload`, `GraphMetaResponse`, `GraphSubgraphResponse`, `GraphMaintenanceResponse` | internal: only the paired UI reads `/api/graph/*` |
+| `FileEntry`, `FileTreeResponse`, `FileResolveResponse`, `WikilinkMapResponse` | internal: only the paired UI reads `/api/files/tree`, `/resolve` and `/wikilinks` |
+
+```ts
+// Before
+import type { BrainStats } from "@schlessera/brain-ui-sdk/protocol";
+// After
+import type { BrainStats } from "@schlessera/brain-ui-sdk/http";
+```
+
+The internal names have no supported replacement. First-party packages import
+them from `/internal` or `/internal/client`, which promise no compatibility.
+A client that read those internal routes should declare the fields it uses.
+
+Every other protocol name stays, including `FileContentResponse`,
+`FileContentKind` and the file-size limits (`GET /api/files/content` is
+supported), the Activity run, rollup and statistics types (supported routes),
+and `ActivityDigest`, `ActionDigestState`, `ActionDigestSummary`,
+`ActionDigestEntry` and `ActivityIntent` (`BrainApi` returns them).
 
 <a id="interactive-main-model-identity-additive-2037"></a>
 

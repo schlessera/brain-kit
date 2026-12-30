@@ -1,4 +1,4 @@
-import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/internal/client";
 import type { SizeBy } from "../../../lib/graph-helpers.js";
 
 const MIN_RADIUS = 4;

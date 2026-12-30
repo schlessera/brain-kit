@@ -1,11 +1,13 @@
 import { createStore } from "zustand/vanilla";
 import {
   FILE_PREVIEW_LIMIT_BYTES,
-  type FileEntry,
   type FileContentResponse,
-  type FileResolveResponse,
-  type WikilinkMapResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  FileEntry,
+  FileResolveResponse,
+  WikilinkMapResponse,
+} from "@schlessera/brain-ui-sdk/internal/client";
 import type { StoreEnvironment } from "./store-environment.js";
 import { fileHasRenderer, type FileRendererDeclarations } from "../lib/file-renderers.js";
 import { ApiRequestError, requestJson } from "../lib/api-client.js";

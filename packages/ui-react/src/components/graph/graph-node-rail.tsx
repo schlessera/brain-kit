@@ -1,5 +1,5 @@
 import { memo, useId, useMemo, useRef } from "react";
-import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/internal/client";
 import {
   ContactCard,
   Label,

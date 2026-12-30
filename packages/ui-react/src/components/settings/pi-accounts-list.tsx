@@ -1,5 +1,5 @@
 import { Button, Callout, ListRow, StatusDot } from "@schlessera/brain-ui-kit";
-import type { PiAuthProviderStatus, PiLoginFlow } from "../../lib/api-client.js";
+import type { PiAuthProviderStatus, PiLoginFlow } from "@schlessera/brain-ui-sdk/http";
 
 /**
  * Provider accounts, rendered from props (S7, the `settings` directory).

@@ -37,6 +37,7 @@ export function assertPublishArtifacts(packageDir: string, packageName: string):
   if (packageName === "@schlessera/brain-ui-sdk") {
     for (const entry of [
       "protocol.js",
+      "http.js",
       "schemas.js",
       "server/index.js",
       // React-free tool contracts, imported by server bundles and browsers alike.

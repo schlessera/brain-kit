@@ -23,7 +23,7 @@ import { PushSwitch } from "../../src/components/activity/push-switch.js";
 import { LoginForm } from "../../src/components/connectivity/login-form.js";
 import { PasskeyList } from "../../src/components/settings/passkey-list.js";
 import type { PasskeySummary } from "@schlessera/brain-ui-sdk/protocol";
-import type { SkillEntry } from "../../src/lib/api-client.js";
+import type { SkillEntry } from "@schlessera/brain-ui-sdk/http";
 import { ApifyView } from "../../src/components/settings/apify-view.js";
 import type { ApifySettingsRead } from "@schlessera/brain-ui-sdk/protocol";
 import { SkillEditor, SkillsList } from "../../src/components/settings/skills-list.js";

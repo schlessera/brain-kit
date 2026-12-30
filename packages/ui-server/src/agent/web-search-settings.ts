@@ -5,32 +5,14 @@
  * checked against them in `tests/web-search-routes.test.ts`.
  */
 
+import type { WebSearchConfig } from "@schlessera/brain-ui-sdk/http";
 import { loadBackendModule, MissingBackendError } from "./backend.js";
 
 type JsonRecord = Record<string, unknown>;
 type EnvRecord = Readonly<Record<string, string | undefined>>;
 
-/** One toggleable provider, as the Settings UI renders it. */
-interface WebSearchProviderView {
-  id: string;
-  label: string;
-  enabled: boolean;
-  hasKeyField: boolean;
-  keyConfigured: boolean;
-  keyFromEnv: boolean;
-  /** A stored `!command` key: the host web executor never runs one (#3686). */
-  keyIsCommand: boolean;
-  keyless: boolean;
-  costNote: string;
-  blurb: string;
-}
-
 /** What the config file says, in the shape `GET /api/web-search` answers with. */
-export interface WebSearchStatusView {
-  order: string[];
-  overriddenBy: string | null;
-  providers: WebSearchProviderView[];
-}
+type WebSearchStatusView = Pick<WebSearchConfig, "order" | "overriddenBy" | "providers">;
 
 /** Structural mirror of the pi package's `WebSearchSettings`. */
 export interface WebSearchSettingsMirror {

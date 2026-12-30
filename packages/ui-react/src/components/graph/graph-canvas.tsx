@@ -24,7 +24,7 @@ import type {
   GraphEdgePayload,
   GraphNodePayload,
   GraphSubgraphResponse,
-} from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/internal/client";
 import {
   graphLabelSize,
   graphLabelBudget,

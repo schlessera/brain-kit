@@ -9,7 +9,7 @@ import {
   computeMetrics,
   type TermIndex,
 } from "@schlessera/brain/internal/graph";
-import type { GraphBrokenLink, GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphBrokenLink, GraphNodePayload } from "@schlessera/brain-ui-sdk/internal/client";
 import { demoDocuments, documentByPath, resolveWikilink } from "./corpus.ts";
 import { referenceNow, type DemoDocument } from "./odyssey.ts";
 

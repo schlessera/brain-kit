@@ -1,5 +1,9 @@
 # The public export boundary
 
+> **2026-12-30:** HTTP payload types have one home: `/http` when a supported
+> route or signature carries them, else `/internal`
+> ([the ruling](http-payload-types.md)).
+
 > **2026-12-30:** protocol and tool-contract names have one entry each in the
 > UI SDK ([the ruling](sdk-protocol-entries.md)).
 

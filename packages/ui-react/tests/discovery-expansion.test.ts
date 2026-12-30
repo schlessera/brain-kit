@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import type { GraphMetaResponse, GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  GraphMetaResponse,
+  GraphSubgraphResponse,
+} from "@schlessera/brain-ui-sdk/internal/client";
 import { createBrainUiRoot } from "../src/root.js";
 import {
   discoveryExpansionAction,

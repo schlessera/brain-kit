@@ -15,38 +15,17 @@
  */
 
 import { Hono } from "hono";
+import type { PiAuthProviderStatus, PiLoginFlow } from "@schlessera/brain-ui-sdk/http";
 import type { AgentConfig } from "../config/env.js";
 import { loadBackendDescriptor, loadBackendModule } from "../agent/backend.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireJson } from "../middleware/origin.js";
 
-/** Structural mirror of the pi package's PiLoginFlow (primitives only). */
-export interface PiLoginFlowView {
-  id: string;
-  providerId: string;
-  status: "pending" | "success" | "error" | "cancelled";
-  userCode?: string;
-  verificationUri?: string;
-  intervalSeconds?: number;
-  expiresInSeconds?: number;
-  error?: string;
-  startedAt: number;
-}
-
-/** Structural mirror of the pi package's PiAuthProviderStatus. */
-interface PiAuthProviderStatusView {
-  providerId: string;
-  name: string;
-  configured: boolean;
-  source?: string;
-  oauth: boolean;
-}
-
 /** Structural mirror of the pi package's PiAuth service. */
 interface PiAuthMirror {
-  status(providerIds: string[]): Promise<PiAuthProviderStatusView[]>;
-  startLogin(providerId: string): Promise<PiLoginFlowView>;
-  getFlow(id: string): PiLoginFlowView | null;
+  status(providerIds: string[]): Promise<PiAuthProviderStatus[]>;
+  startLogin(providerId: string): Promise<PiLoginFlow>;
+  getFlow(id: string): PiLoginFlow | null;
   cancelFlow(id: string): void;
   logout(providerId: string): Promise<void>;
 }

@@ -22,7 +22,7 @@ import { Hono } from "hono";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireJson } from "../middleware/origin.js";
 import { WEB_TOOL_UNAVAILABLE_FEATURES } from "@schlessera/brain-ui-sdk/internal";
-import type { WebToolUnavailableFeature } from "@schlessera/brain-ui-sdk/internal";
+import type { WebSearchConfig } from "@schlessera/brain-ui-sdk/http";
 import type { AgentConfig } from "../config/env.js";
 import { resolveWebSearchEnv } from "../config/env.js";
 import { loadBackendDescriptor } from "../agent/backend.js";
@@ -30,21 +30,7 @@ import {
   loadWebSearchSettings,
   WebSearchSettingsUnavailable,
   type WebSearchSettingsMirror,
-  type WebSearchStatusView,
 } from "../agent/web-search-settings.js";
-
-interface WebSearchConfigView extends WebSearchStatusView {
-  /** False when the pi backend is not configured — the client hides the card. */
-  configured: boolean;
-  /**
-   * Labels of the models these providers actually reach — the pi profiles.
-   * Claude models use the Agent SDK's own Anthropic-hosted WebSearch, which
-   * has no provider setting, so the card has to say who it is talking about.
-   */
-  appliesTo: string[];
-  /** What the host web tools do not offer, whatever the config says (#3686). */
-  unavailable: readonly WebToolUnavailableFeature[];
-}
 
 interface WebSearchRoutesDeps {
   agent: AgentConfig;
@@ -121,11 +107,11 @@ export function createWebSearchRoutes(deps: WebSearchRoutesDeps): Hono {
     }
   };
 
-  const view = async ({ settings, env, path }: Loaded): Promise<WebSearchConfigView> => ({
+  const view = async ({ settings, env, path }: Loaded): Promise<WebSearchConfig> => ({
     configured: true,
     ...settings.status(readConfig(path), env),
     appliesTo: await appliesTo(),
-    unavailable: WEB_TOOL_UNAVAILABLE_FEATURES,
+    unavailable: [...WEB_TOOL_UNAVAILABLE_FEATURES],
   });
 
   return new Hono()
@@ -140,7 +126,7 @@ export function createWebSearchRoutes(deps: WebSearchRoutesDeps): Hono {
           appliesTo: [],
           providers: [],
           unavailable: [],
-        });
+        } satisfies WebSearchConfig);
       }
       const loaded = await load();
       if ("unavailable" in loaded) return c.json({ error: loaded.unavailable }, 503);

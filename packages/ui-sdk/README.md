@@ -7,6 +7,7 @@ nothing else does: no HTTP framework, no UI, no model vendor.
 ```
 @schlessera/brain-ui-sdk            → ENV_VARS and module-settings descriptors
 @schlessera/brain-ui-sdk/protocol   → the wire protocol: frames, types, constants
+@schlessera/brain-ui-sdk/http       → HTTP payload types the server and client share
 @schlessera/brain-ui-sdk/tool-contracts → bridge tool names, schemas and prompt briefs
 @schlessera/brain-ui-sdk/schemas    → zod runtime schemas + parseClientMessage
 @schlessera/brain-ui-sdk/server     → AgentBackend / SpeechProvider seams, transcript store

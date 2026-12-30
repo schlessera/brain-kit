@@ -9,6 +9,7 @@ import {
 } from "../brain/host-boundary.js";
 import type { Logger } from "@opentelemetry/api-logs";
 import { subprocessEnv } from "../config/env.js";
+import type { BrainSearchResponse } from "@schlessera/brain-ui-sdk/http";
 import type { ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 import { buildKeyterms, writeCache, type KeytermSettings } from "../voice/keyterm-builder.js";
 import { realpathSync } from "fs";
@@ -262,7 +263,7 @@ export function createBrainRoutes(deps: BrainRoutesDeps): Hono<AppEnv> {
             mode: c.req.query("mode"),
             signal: c.req.raw.signal,
           });
-          return c.json({ results, warnings });
+          return c.json({ results, warnings } satisfies BrainSearchResponse);
         } catch (err) {
           return c.json(
             { error: err instanceof Error ? err.message : "Search failed" },

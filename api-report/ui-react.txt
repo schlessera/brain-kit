@@ -207,20 +207,6 @@ signatures (every public export and the types it is made of)
         entityTags?: boolean;
         fileLinks?: boolean;
     }
-  BrainSearchHit (packages/ui-react/src/lib/api-client.ts)
-    export interface BrainSearchHit {
-        path: string;
-        title: string;
-        type: string;
-        relevance: string;
-        score: number;
-        snippet: string;
-    }
-  BrainSearchResponse (packages/ui-react/src/lib/api-client.ts)
-    export interface BrainSearchResponse {
-        results: BrainSearchHit[];
-        warnings: string[];
-    }
   BrainUiConfig (packages/ui-react/src/config.ts)
     export interface BrainUiConfig {
         appName: string;
@@ -417,93 +403,6 @@ signatures (every public export and the types it is made of)
         moved?: true;
         contextual: boolean;
     };
-  CorpusStats (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStats {
-        trends?: CorpusStatsTrends;
-        documents: number;
-        byType: Record<string, number>;
-        byStatus: Record<string, number>;
-        byRelevance: Record<string, number>;
-        tags: number;
-        links: number;
-        brokenLinks: number;
-        chunks: number;
-        embeddings: number | null;
-        health: {
-            brokenLinkRate: number | null;
-            embeddingCoverage: number | null;
-            stale: number;
-            orphans: number;
-            untagged: number;
-            thresholds: {
-                coverageFloor: number;
-                brokenLinkCeiling: number;
-            };
-        };
-        size: {
-            corpus: {
-                bytes: number;
-                files: number;
-            } | null;
-            db: {
-                bytes: number | null;
-                tables: Record<string, number>;
-                vectorSlots: {
-                    live: number | null;
-                    allocated: number | null;
-                };
-            };
-            freeBytes: number | null;
-        };
-    }
-  CorpusStatsHistory (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStatsHistory {
-        trends?: CorpusStatsTrends;
-        dates: string[];
-        documents: (number | null)[];
-        health: {
-            brokenLinkRate: (number | null)[];
-            embeddingCoverage: (number | null)[];
-            stale: (number | null)[];
-            orphans: (number | null)[];
-            untagged: (number | null)[];
-        };
-    }
-  CorpusStatsTrend (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStatsTrend {
-        metric: "embeddingCoverage" | "brokenLinks" | "orphans";
-        state: "warning" | "measured-no-warning" | "insufficient" | "stale" | "incomparable";
-        baseline: CorpusTrendWindow;
-        recent: CorpusTrendWindow;
-        latestAt: string | null;
-        change: number | null;
-        countChange: number | null;
-        relativeChange: number | null;
-        rule: {
-            minimumSamples: number;
-            maximumAgeHours: number;
-            minimumChange: number;
-            minimumCountChange: number | null;
-            minimumRelativeChange: number | null;
-            currentThreshold: number | null;
-        };
-        message: string;
-    }
-  CorpusStatsTrends (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStatsTrends {
-        evaluatedAt: string;
-        verdicts: CorpusStatsTrend[];
-    }
-  CorpusTrendWindow (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusTrendWindow {
-        start: string;
-        end: string;
-        dates: string[];
-        samples: number;
-        median: number | null;
-        countMedian: number | null;
-        versions: string[];
-    }
   DeliveryState (packages/ui-react/src/lib/answer-delivery/types.ts)
     export type DeliveryState = "saving" | "queued" | "awaiting" | "answered" | "closed" | "expired" | "cancelled" | "update" | "full" | "notSaved" | "signedOut";
   Fetched (packages/ui-react/src/lib/stats/compose-stats.ts)
@@ -696,34 +595,6 @@ signatures (every public export and the types it is made of)
         readOnly?: RestoredApprovalClosure;
         rule?: NetworkRuleFlow;
     }
-  PiAuthProviderStatus (packages/ui-react/src/lib/api-client.ts)
-    export interface PiAuthProviderStatus {
-        providerId: string;
-        name: string;
-        configured: boolean;
-        source?: string;
-        oauth: boolean;
-    }
-  PiLoginFlow (packages/ui-react/src/lib/api-client.ts)
-    export interface PiLoginFlow {
-        id: string;
-        providerId: string;
-        status: "pending" | "success" | "error" | "cancelled";
-        userCode?: string;
-        verificationUri?: string;
-        intervalSeconds?: number;
-        expiresInSeconds?: number;
-        error?: string;
-        startedAt: number;
-    }
-  PricingState (packages/ui-react/src/lib/api-client.ts)
-    export interface PricingState {
-        enabled: boolean;
-        fetchedAt: number | null;
-        stale: boolean;
-        source: "remote" | "snapshot";
-        error?: string;
-    }
   PrincipalSummary (packages/ui-react/src/lib/api-client.ts)
     export interface PrincipalSummary {
         id: string;
@@ -863,26 +734,6 @@ signatures (every public export and the types it is made of)
         <T>(selector: (state: S) => T): T;
         getState(): S;
         subscribe(listener: (state: S, previous: S) => void): () => void;
-    }
-  SkillDetail (packages/ui-react/src/lib/api-client.ts)
-    export interface SkillDetail extends SkillEntry {
-        content: string;
-        extraFiles: string[];
-    }
-  SkillEntry (packages/ui-react/src/lib/api-client.ts)
-    export interface SkillEntry {
-        name: string;
-        description: string;
-        source: "builtin" | "custom";
-        enabled: boolean;
-        warning?: string;
-    }
-  SkillInstallOutcome (packages/ui-react/src/lib/api-client.ts)
-    export interface SkillInstallOutcome {
-        name: string;
-        status: "installed" | "replaced" | "skipped";
-        reason?: string;
-        files?: number;
     }
   SoftwareIdentity (packages/ui-react/src/lib/stats/software.ts)
     export interface SoftwareIdentity {
@@ -1177,32 +1028,6 @@ signatures (every public export and the types it is made of)
         readonly draining: boolean;
         readonly reviewText: string;
     }
-  WebSearchConfig (packages/ui-react/src/lib/api-client.ts)
-    export interface WebSearchConfig {
-        configured: boolean;
-        order: string[];
-        overriddenBy: string | null;
-        appliesTo: string[];
-        providers: WebSearchProvider[];
-        unavailable?: Array<{
-            id: string;
-            label: string;
-            kind: "deferred" | "excluded";
-        }>;
-    }
-  WebSearchProvider (packages/ui-react/src/lib/api-client.ts)
-    export interface WebSearchProvider {
-        id: string;
-        label: string;
-        enabled: boolean;
-        hasKeyField: boolean;
-        keyConfigured: boolean;
-        keyFromEnv: boolean;
-        keyIsCommand?: boolean;
-        keyless: boolean;
-        costNote: string;
-        blurb: string;
-    }
   ZoomViewer (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
     export function ZoomViewer({ children, onClose, actions, refitKey, maxFitScale = 2.5, minScale = MIN_SCALE, label = "Zoomed view", }: ZoomViewerProps): import("react").ReactPortal;
   ZoomViewerProps (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
@@ -1329,8 +1154,8 @@ signatures (every public export and the types it is made of)
             tag?: string;
             type?: string;
         }) => Promise<BrainSearchResponse>;
-        brainStats: () => Promise<CorpusStats>;
-        brainStatsHistory: () => Promise<CorpusStatsHistory>;
+        brainStats: () => Promise<BrainStats>;
+        brainStatsHistory: () => Promise<BrainStatsHistory>;
         brainSync: () => Promise<{
             message: string;
             success: boolean;
@@ -3501,9 +3326,9 @@ signatures (every public export and the types it is made of)
             signal?: AbortSignal;
             tag?: string;
             type?: string;
-        }) => Promise<import("./lib/api-client.js").BrainSearchResponse>;
-        brainStats: () => Promise<import("./lib/api-client.js").CorpusStats>;
-        brainStatsHistory: () => Promise<import("./lib/api-client.js").CorpusStatsHistory>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/http").BrainSearchResponse>;
+        brainStats: () => Promise<import("@schlessera/brain-ui-sdk/http").BrainStats>;
+        brainStatsHistory: () => Promise<import("@schlessera/brain-ui-sdk/http").BrainStatsHistory>;
         brainSync: () => Promise<{
             message: string;
             success: boolean;
@@ -3632,16 +3457,16 @@ signatures (every public export and the types it is made of)
             ok: boolean;
         }>;
         piAuthFlow: (id: string) => Promise<{
-            flow: import("./lib/api-client.js").PiLoginFlow;
+            flow: import("@schlessera/brain-ui-sdk/http").PiLoginFlow;
         }>;
         piAuthLogout: (providerId: string) => Promise<{
             ok: boolean;
         }>;
         piAuthProviders: () => Promise<{
-            providers: import("./lib/api-client.js").PiAuthProviderStatus[];
+            providers: import("@schlessera/brain-ui-sdk/http").PiAuthProviderStatus[];
         }>;
         piAuthStart: (providerId: string) => Promise<{
-            flow: import("./lib/api-client.js").PiLoginFlow;
+            flow: import("@schlessera/brain-ui-sdk/http").PiLoginFlow;
         }>;
         policyProposal: (turnId: string, requestId: string, sessionId: null | string, signal?: AbortSignal) => Promise<{
             baseHash: null | string;
@@ -3658,7 +3483,7 @@ signatures (every public export and the types it is made of)
             turnId: string;
             warnings: string[];
         }>;
-        pricingState: () => Promise<import("./lib/api-client.js").PricingState>;
+        pricingState: () => Promise<import("@schlessera/brain-ui-sdk/http").PricingState>;
         principalMint: (label: string, ttlDays: number) => Promise<import("./lib/api-client.js").MintedAgent>;
         principalRevoke: (id: string) => Promise<{
             ok: true;
@@ -5304,16 +5129,16 @@ signatures (every public export and the types it is made of)
         setHiddenModels: (hidden: string[]) => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
         setThinkingOverrides: (thinking: Record<string, import("@schlessera/brain-ui-sdk/protocol").ThinkingLevel>) => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
         skillCreate: (name: string, content: string) => Promise<{
-            skill: import("./lib/api-client.js").SkillEntry;
+            skill: import("@schlessera/brain-ui-sdk/http").SkillEntry;
             warning?: string;
         }>;
-        skillGet: (name: string) => Promise<import("./lib/api-client.js").SkillDetail>;
+        skillGet: (name: string) => Promise<import("@schlessera/brain-ui-sdk/http").SkillDetail>;
         skillInstallGitHub: (source: string, overwrite: boolean, ref?: string) => Promise<{
-            outcomes: import("./lib/api-client.js").SkillInstallOutcome[];
+            outcomes: import("@schlessera/brain-ui-sdk/http").SkillInstallOutcome[];
             warning?: string;
         }>;
         skillInstallZip: (file: File, overwrite: boolean) => Promise<{
-            outcomes: import("./lib/api-client.js").SkillInstallOutcome[];
+            outcomes: import("@schlessera/brain-ui-sdk/http").SkillInstallOutcome[];
             warning?: string;
         }>;
         skillRemove: (name: string) => Promise<{
@@ -5321,15 +5146,15 @@ signatures (every public export and the types it is made of)
             warning?: string;
         }>;
         skillSetEnabled: (name: string, enabled: boolean) => Promise<{
-            skill: import("./lib/api-client.js").SkillEntry;
+            skill: import("@schlessera/brain-ui-sdk/http").SkillEntry;
             warning?: string;
         }>;
         skillUpdate: (name: string, content: string) => Promise<{
-            skill: import("./lib/api-client.js").SkillEntry;
+            skill: import("@schlessera/brain-ui-sdk/http").SkillEntry;
             warning?: string;
         }>;
         skillsList: () => Promise<{
-            skills: import("./lib/api-client.js").SkillEntry[];
+            skills: import("@schlessera/brain-ui-sdk/http").SkillEntry[];
         }>;
         status: () => Promise<{
             activeSession: boolean;
@@ -5388,12 +5213,12 @@ signatures (every public export and the types it is made of)
         vpnCheck: () => Promise<{
             vpn: boolean;
         }>;
-        webSearchConfig: () => Promise<import("./lib/api-client.js").WebSearchConfig>;
+        webSearchConfig: () => Promise<import("@schlessera/brain-ui-sdk/http").WebSearchConfig>;
         webSearchUpdate: (update: {
             apiKeys?: Record<string, null | string>;
             clearOverride?: boolean;
             enabled?: Record<string, boolean>;
-        }) => Promise<import("./lib/api-client.js").WebSearchConfig>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/http").WebSearchConfig>;
     };
   useBrainConfig (packages/ui-react/src/root-context.tsx)
     export function useBrainConfig(): import("./config.js").BrainUiConfig;

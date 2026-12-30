@@ -1,4 +1,4 @@
-import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/internal/client";
 import { communityColor } from "../../lib/graph-helpers.js";
 import { NodeCard } from "./node-card.js";
 import { useGraphTheme } from "./use-graph-theme.js";

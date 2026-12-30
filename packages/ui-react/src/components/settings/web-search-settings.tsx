@@ -1,6 +1,6 @@
 import { Callout } from "@schlessera/brain-ui-kit";
 import { useEffect, useRef, useState } from "react";
-import type { WebSearchConfig } from "../../lib/api-client.js";
+import type { WebSearchConfig } from "@schlessera/brain-ui-sdk/http";
 import { useBrainUiRoot } from "../../root-context.js";
 import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { WebSearchChain } from "./web-search-chain.js";

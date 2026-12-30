@@ -2,6 +2,7 @@
  * @schlessera/brain-ui-sdk — the chat-UI contract layer.
  *
  * - ./protocol       : the wire protocol (compatibility contract)
+ * - ./http           : HTTP payload types shared by server and client
  * - ./tool-contracts : names, schemas and briefs of the bridge tools
  * - ./server         : AgentBackend / SpeechProvider seams + transcript store
  * - ./client         : tool-renderer + AsrClient registries (React peer)

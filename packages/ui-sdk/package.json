@@ -35,6 +35,11 @@
       "types": "./dist/protocol.d.ts",
       "default": "./dist/protocol.js"
     },
+    "./http": {
+      "bun": "./src/http.ts",
+      "types": "./dist/http.d.ts",
+      "default": "./dist/http.js"
+    },
     "./schemas": {
       "bun": "./src/schemas.ts",
       "types": "./dist/schemas.d.ts",

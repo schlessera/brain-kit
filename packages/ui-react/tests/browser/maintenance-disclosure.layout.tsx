@@ -5,7 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { MaintenanceBody } from "../../src/components/graph/graph-maintenance.js";
-import type { GraphMaintenanceResponse, GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  GraphMaintenanceResponse,
+  GraphNodePayload,
+} from "@schlessera/brain-ui-sdk/internal/client";
 
 const note = (id: number, title: string): GraphNodePayload => ({
   id,
