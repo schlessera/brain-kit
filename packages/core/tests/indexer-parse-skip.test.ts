@@ -18,7 +18,7 @@ import { indexAll } from "../src/lib/indexer";
 import * as links from "../src/lib/indexer/links";
 import { buildTaxonomy, type Taxonomy } from "../src/lib/taxonomy";
 import { countExecutions } from "./statement-counter";
-import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { cleanup, makeEvalBrain, runCli } from "./cli-harness";
 
 // A complete run reads and hashes every markdown file, and parses only the
 // files whose bytes or chunker version changed (#4781). The titles and aliases
@@ -195,7 +195,7 @@ describe("unchanged files are read and hashed, not parsed (#4781)", () => {
   });
 
   test("the retrieval goldens hold after a run that parsed nothing", async () => {
-    const root = makeTempBrain();
+    const root = makeEvalBrain();
     cleanups.push(() => cleanup(root));
     expect((await runCli(root, ["index", "--json"])).code).toBe(0);
     const again = await runCli(root, ["index", "--json"]);

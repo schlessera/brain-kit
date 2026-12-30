@@ -40,6 +40,7 @@ alias query should name an alias your document actually declares.
 | `q` | yes | The query text, exactly as you would type it. |
 | `class` | yes | A free-form label: `exact`, `alias`, `question`, whatever groups your queries usefully. Every class gets its own score row. |
 | `expected` | yes | Paths relative to the brain root. Any one of them in a position counts as a hit there. |
+| `split` | no | `tuning` or `held-out`. Each split also gets its own score rows (see [Tuning and held-out queries](#tuning-and-held-out-queries)). |
 | `lang` | no | A language tag, for your own grouping. It does not change how the query runs. |
 
 An empty `expected` is allowed only with `class: "no-answer"`, and a `no-answer`
@@ -103,6 +104,22 @@ first when its first expected path ranks above every stale path, or when no
 stale path is in the top max(k) at all. The rate is `null` for a class with no
 `stale` queries. Stale paths are checked like expected ones: they must exist,
 be files and be indexed.
+
+### Tuning and held-out queries
+
+A setting chosen because it won on a set of queries has been fitted to them, and
+its score there flatters it. Mark each query `"split": "tuning"` or
+`"split": "held-out"`. Adjust against the tuning rows, and read the held-out rows
+once, to decide.
+
+```jsonl
+{"id": "raft-supplies", "q": "sailcloth", "class": "exact", "split": "tuning", "expected": ["notes/raft-supplies.md"]}
+```
+
+Assign the split by document, not by wording: two queries that share an
+`expected` or `stale` document belong in the same split, or the held-out half
+repeats what you tuned on. `brain eval` does not check this for you. A set where
+no query declares a split is scored and printed as if splits did not exist.
 
 ### Writing a useful set
 
@@ -175,6 +192,9 @@ class. `n` is the number of queries behind the row.
 - **oracle** is the share of queries with an expected path anywhere in the
   results the run fetched. Each query fetches 20 results, the `brain search`
   default, or more when a k is larger.
+
+When the set declares splits, a `split` column appears. The first rows cover both
+splits, and the rows marked `tuning` and `held-out` repeat the table for each.
 
 ### hit@1 against the oracle
 
@@ -285,6 +305,56 @@ without sharing the brain. A refused run keeps its reason and withholds the
 list of documents behind it. The one thing `--redact` does not withhold is a
 path you typed yourself: an error about a missing `--set`, `--baseline` or
 `--out` repeats it.
+
+## What brain-kit's own set can detect
+
+The [fixture set](../packages/core/fixtures/README.md#retrieval-goldens-corpusevals)
+has 120 queries: 40 tuning (39 answerable) and 80 held-out. The 80 are judged by
+documents of their own, so they count as 80 independent questions. They are 20
+each of the four things a judgment reranker decides:
+
+| Class | The first search stage returns |
+| --- | --- |
+| `lifecycle` | a superseded document beside the current one. Archived documents are not used: search leaves them out by default, so no reranker sees them. |
+| `near-duplicate` | a document with almost the same title about a different detail |
+| `question-vs-title` | a page titled with the question that does not answer it |
+| `first-stage-miss` | the answer in the pool, below documents that only repeat the query's words |
+
+**Minimum detectable difference: 9.8 points of hit@1** over the 80 held-out
+queries, at two-sided alpha 0.05 and power 0.8, when the better model loses no
+query the other had right. Two models answer the same queries, so the test is the
+exact sign test `--baseline` prints, and it needs at least six queries gained
+with none lost. Losses raise the limit:
+
+| Queries the better model loses | Detectable difference in hit@1 |
+| --- | ---: |
+| none | 9.8 points |
+| 2.5% (2 of 80) | 13.8 points |
+| 5% (4 of 80) | 16.5 points |
+
+One class of 20 detects only 36.7 points, so read a class row as a description,
+not as a verdict. `bun scripts/measure/detectable-difference.ts <n>` computes these
+for any number of queries. The earlier 23 answerable queries would have detected
+32.2 points if each were an independent question, and several share a document.
+For scale, the [recorded reranker comparison](extending/rerankers.md#measurements)
+on other query sets moved hit@1 by 7 to 19 points between `none` and `jev`.
+
+**The run-to-run spread of `jev-1.13.0` on this set is not measured.** No recorded
+answers exist for it, and the figures above are arithmetic, not a measurement.
+The same model flipping its own answers counts as churn, so a measured spread
+raises the limit along the second table. To measure it, stage the set as the
+[fixture guide](../packages/core/fixtures/README.md#retrieval-goldens-corpusevals)
+shows, set `reranker: { enabled: true, model: "jev-1.13.0" }` and a TypeSafe key,
+then score the unchanged set three times and compare each pair:
+
+```sh
+brain eval --mode fts --rerank jev --out evals/jev-1.json
+brain eval --mode fts --rerank jev --out evals/jev-2.json
+brain eval --mode fts --rerank jev --out evals/jev-3.json --baseline evals/jev-1.json --max-net-loss 120
+```
+
+Each run sends 120 requests, one per query. The queries listed as lost or gained
+are the spread; take the share among held-out queries.
 
 ## Output
 

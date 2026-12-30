@@ -512,8 +512,11 @@ function printHuman(
   );
   for (const warning of warnings) console.log(`Warning: ${warning}`);
   if (warnings.length > 0) console.log();
+  // The column appears only for a set that declares splits.
+  const bySplit = rows.some((r) => r.split !== undefined);
   const header = [
     "mode",
+    ...(bySplit ? ["split"] : []),
     "class",
     "n",
     ...ks.map((k) => `hit@${k}`),
@@ -524,6 +527,7 @@ function printHuman(
   ];
   const table = rows.map((r) => [
     r.mode,
+    ...(bySplit ? [r.split ?? "(both)"] : []),
     r.class ?? "(all answerable)",
     String(r.n),
     ...ks.map((k) => pct(r.hit_at?.[String(k)] ?? null)),

@@ -182,8 +182,33 @@ stemmer has to join), alias (one of them, `bearingbook`, appears only in the
 page's `aliases`, so only alias indexing finds it), ambiguous filename (two `status.md`), time
 (a `deadline` and a `next_review` selector), stale-vs-current (`short-bio.md`
 against its source `FACTS.md`), no-answer, multi-hop (`current-focus.md` links
-to the answer), non-English (the star catalogue's German title) and recency
-(a fast-decaying `context` note whose rank moves with the date).
+to the answer), non-English (the star catalogue's German title), recency
+(a fast-decaying `context` note whose rank moves with the date), and the four
+classes a judgment reranker decides, which
+[evaluating search](../../../docs/evaluating-search.md#what-brain-kits-own-set-can-detect)
+defines with the set's size and the smallest difference it can detect.
+
+Every query has a `split`. The 80 `held-out` queries and 16 of the 40 `tuning`
+ones are judged by documents under `retrieval-eval/`, a directory beside
+`corpus/`. They are 216 short notes in the same world, in 96 groups: one answer
+and the one or two documents that compete with it, each group written for one
+query and never shared. They live outside the compact corpus because its 25
+documents are counted, audited and copied by tests across the repository.
+`makeEvalBrain` (`packages/core/tests/cli-harness.ts`) copies them over a corpus
+copy, and a run by hand does the same. Without them `brain eval` refuses the
+set, because its expected paths are missing:
+
+```sh
+fixture_root="$(mktemp -d)"
+cp -R packages/core/fixtures/corpus/. packages/core/fixtures/retrieval-eval/. "$fixture_root/"
+ln -s "$PWD/node_modules" "$fixture_root/node_modules"
+export BRAIN_ROOT="$fixture_root"
+bun ./packages/core/src/cli/brain.ts index
+bun ./packages/core/src/cli/brain.ts eval --mode fts --rerank heuristic
+```
+
+The author of the queries also wrote the documents and the expected paths. A
+reranker decision needs those labels reviewed by someone else first.
 
 `evals/expected-ranks.json` records, per query, the rank of its expected path
 from `brain eval --mode fts --rerank heuristic`, plus `current_first` for
@@ -211,14 +236,15 @@ and for a staged-vector semantic-grep query, every passage as
 `path:start-end [heading]`. Rewrite it the same way, with that test file.
 
 **These goldens make regressions visible; they do not measure quality.** A
-25-document fixture says nothing about how well search serves a real brain.
+fixture of invented notes says nothing about how well search serves a real brain.
 Measure that with `brain eval` on your own brain (see `docs/evaluating-search.md`).
 
 ## Full inventory
 
 29 files: 25 markdown + `brain.config.ts` + 3 binary assets. `evals/retrieval.jsonl`,
 `evals/expected-ranks.json` and `evals/line-goldens.json` are on disk too, but `evals/` is excluded from the
-index by default, so nothing that counts corpus files counts them.
+index by default, so nothing that counts corpus files counts them. The 216
+notes in `retrieval-eval/` are not part of this corpus either.
 
 | Path | type | Roles |
 |------|------|-------|

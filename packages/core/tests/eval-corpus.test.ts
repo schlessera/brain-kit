@@ -2,7 +2,7 @@
  * Keyless retrieval goldens over the fixture corpus.
  *
  * The full-text test runs `brain eval --mode fts` on a temp copy of
- * `fixtures/corpus/` against the committed set `evals/retrieval.jsonl`, and
+ * `fixtures/corpus/`, with `fixtures/retrieval-eval/` staged over it, against the committed set `evals/retrieval.jsonl`, and
  * asserts, per query, the rank of the expected path that
  * `evals/expected-ranks.json` records. A ranking change therefore shows up as
  * a reviewed diff to that file: rerun with BRAIN_UPDATE_GOLDENS=1 to rewrite
@@ -10,7 +10,7 @@
  *
  * The hybrid test is separate and says what it is: vectors staged by hand,
  * so it guards the fusion plumbing (two lanes merged into one ranking), never
- * retrieval quality. A 25-document fixture cannot say how good search is;
+ * retrieval quality. A fixture of invented notes cannot say how good search is;
  * these goldens only make a regression, or an improvement, visible.
  */
 
@@ -24,7 +24,7 @@ import { parseEvalSet } from "../src/lib/retrieval-eval";
 import type { EvalQuery } from "../src/lib/retrieval-eval";
 import { hybridSearch } from "../src/lib/search-engine";
 import type { EmbeddingProvider } from "../src/lib/seams";
-import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { cleanup, EVAL_DOCUMENTS, makeEvalBrain, makeTempBrain, runCli } from "./cli-harness";
 import { embedTempBrain, loadVec, vecAvailable } from "./vec-fixture";
 
 const CORPUS = resolve(import.meta.dir, "../fixtures/corpus");
@@ -47,6 +47,11 @@ const CLASSES = [
   "recency",
   // #419: the answer is one link away from the current-focus document.
   "current-state",
+  // #920: what a reranker decides. docs/evaluating-search.md defines them.
+  "lifecycle",
+  "near-duplicate",
+  "question-vs-title",
+  "first-stage-miss",
 ];
 
 /**
@@ -55,6 +60,7 @@ const CLASSES = [
  * rank is null by definition), the paths search returns instead.
  */
 type Golden = { rank: number | null; current_first?: boolean; top?: string[] };
+type Row = { split?: string; class: string | null; n: number; hit_at: unknown; oracle: number };
 type Outcome = {
   id: string;
   class: string;
@@ -86,9 +92,16 @@ describe("the fixture query set", () => {
       if (query.expect) continue;
       expect(query.expected!.length, query.id).toBeGreaterThan(0);
       for (const path of [...query.expected!, ...(query.stale ?? [])]) {
-        expect(existsSync(join(CORPUS, path)), `${query.id}: ${path}`).toBe(true);
+        const staged = [CORPUS, EVAL_DOCUMENTS].some((dir) => existsSync(join(dir, path)));
+        expect(staged, `${query.id}: ${path}`).toBe(true);
       }
     }
+  });
+
+  test("the staged documents add to the compact corpus and never replace part of it", () => {
+    const added = [...new Bun.Glob("**/*").scanSync({ cwd: EVAL_DOCUMENTS })];
+    expect(added.length).toBeGreaterThan(0);
+    expect(added.filter((path) => existsSync(join(CORPUS, path)))).toEqual([]);
   });
 
   test("records a golden for exactly the set's queries", () => {
@@ -97,12 +110,19 @@ describe("the fixture query set", () => {
   });
 });
 
+/** The documents a query is judged by, selectors resolved to `expected` by a run. */
+function judged(query: EvalQuery, outcome: Outcome): string[] {
+  return [...outcome.expected, ...(query.stale ?? [])];
+}
+
 describe("full-text ranks (keyless goldens)", () => {
   let root: string;
   let outcomes: Map<string, Outcome>;
+  let rows: Row[];
+  let warnings: string[];
 
   beforeAll(async () => {
-    root = makeTempBrain();
+    root = makeEvalBrain();
     expect((await runCli(root, ["index", "--json"])).code).toBe(0);
     // The reranker is named, not inherited: BRAIN_RERANK_MODE in the
     // environment would otherwise change the ranks a run and a regeneration see.
@@ -110,14 +130,14 @@ describe("full-text ranks (keyless goldens)", () => {
     expect(run.stderr).toBe("");
     expect(run.code).toBe(0);
     const out = JSON.parse(run.stdout);
+    rows = out.rows;
+    warnings = out.warnings;
     outcomes = new Map((out.per_query as Outcome[]).map((o) => [o.id, o]));
 
     // One line a ranking PR can paste before and after.
     const overall = out.rows.find((r: { class: string | null }) => r.class === null);
     const perClass = out.rows
-      .filter(
-        (r: { class: string | null; hit_at: unknown }) => r.class !== null && r.hit_at !== null,
-      )
+      .filter((r: Row) => r.split === undefined && r.class !== null && r.hit_at !== null)
       .map(
         (r: { class: string; hit_at: Record<string, number>; n: number }) =>
           `${r.class} ${Math.round(r.hit_at["1"] * r.n)}/${r.n}`,
@@ -173,6 +193,47 @@ describe("full-text ranks (keyless goldens)", () => {
       expect(goldens[query.id]?.top, query.id).toBeDefined();
       expect(goldens[query.id].top!.length, query.id).toBeGreaterThan(0);
     }
+  });
+
+  test("every query has a split, and no judged document is in both", () => {
+    const splitOf = new Map<string, { split: string; id: string }>();
+    for (const query of queries) {
+      expect(query.split, query.id).toBeDefined();
+      for (const path of judged(query, outcomes.get(query.id)!)) {
+        const earlier = splitOf.get(path);
+        if (earlier)
+          expect(`${path}: ${earlier.id} ${earlier.split}`).toBe(
+            `${path}: ${earlier.id} ${query.split}`,
+          );
+        else splitOf.set(path, { split: query.split!, id: query.id });
+      }
+    }
+  });
+
+  // The detection limit in docs/evaluating-search.md counts independent
+  // questions. Two held-out queries judged by one document would be one.
+  test("every held-out query is judged by documents of its own", () => {
+    const heldOut = queries.filter((q) => q.split === "held-out");
+    const paths = heldOut.flatMap((q) => judged(q, outcomes.get(q.id)!));
+    expect(paths.length).toBe(new Set(paths).size);
+    expect(heldOut.length).toBe(80);
+  });
+
+  // An answer outside the pool never reaches a reranker, so such a query
+  // could not tell two of them apart.
+  test("every held-out answer reaches the pool, in all four reranking classes", () => {
+    const heldOut = rows.filter((r) => r.split === "held-out");
+    expect(heldOut.map((r) => [r.class, r.n, r.oracle])).toEqual([
+      [null, 80, 1],
+      ["lifecycle", 20, 1],
+      ["near-duplicate", 20, 1],
+      ["question-vs-title", 20, 1],
+      ["first-stage-miss", 20, 1],
+    ]);
+  });
+
+  test("no staged document quotes a query", () => {
+    expect(warnings.filter((w) => !w.includes("(current-state-deck-frame)"))).toEqual([]);
   });
 
   test("a selector resolves to the document its frontmatter names", () => {

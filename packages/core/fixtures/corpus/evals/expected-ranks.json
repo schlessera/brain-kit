@@ -9,13 +9,13 @@
     "rank": 1
   },
   "question-recovery": {
-    "rank": 1
+    "rank": 2
   },
   "paraphrase-spars": {
     "rank": 1
   },
   "paraphrase-blanks": {
-    "rank": 1
+    "rank": 2
   },
   "alias-calypso-guide": {
     "rank": 1
@@ -33,10 +33,10 @@
     "rank": 1
   },
   "time-due-next": {
-    "rank": 2
+    "rank": 3
   },
   "time-review": {
-    "rank": 8
+    "rank": 9
   },
   "stale-bio": {
     "rank": 4,
@@ -49,16 +49,16 @@
   "no-answer-tribute": {
     "rank": null,
     "top": [
-      "me/basics/short-bio.md",
-      "_index.md",
-      "projects/active/raft/status.md"
+      "projects/active/tools-return.md",
+      "notes/loom-return.md",
+      "me/basics/short-bio.md"
     ]
   },
   "multi-hop-orient": {
     "rank": 1
   },
   "multi-hop-focus": {
-    "rank": 2
+    "rank": 1
   },
   "non-english-title": {
     "rank": 1
@@ -67,7 +67,7 @@
     "rank": 1
   },
   "recency-rehab": {
-    "rank": 5
+    "rank": 10
   },
   "current-state-deck-frame": {
     "rank": 1
@@ -77,5 +77,317 @@
   },
   "current-state-rehab": {
     "rank": 1
+  },
+  "water-ration": {
+    "rank": 1,
+    "current_first": true
+  },
+  "goat-rota": {
+    "rank": 2,
+    "current_first": false
+  },
+  "oil-stock": {
+    "rank": 2,
+    "current_first": false
+  },
+  "beacon-hours": {
+    "rank": 1,
+    "current_first": true
+  },
+  "phone-charge": {
+    "rank": 1,
+    "current_first": true
+  },
+  "oath-wording": {
+    "rank": 2,
+    "current_first": false
+  },
+  "wine-seal": {
+    "rank": 1,
+    "current_first": true
+  },
+  "hearth-place": {
+    "rank": 1,
+    "current_first": true
+  },
+  "penelope-checkin": {
+    "rank": 1,
+    "current_first": true
+  },
+  "strait-route": {
+    "rank": 1,
+    "current_first": true
+  },
+  "hide-tanning": {
+    "rank": 1,
+    "current_first": true
+  },
+  "fishing-spot": {
+    "rank": 2,
+    "current_first": false
+  },
+  "barley-count": {
+    "rank": 1,
+    "current_first": true
+  },
+  "anchor-stone": {
+    "rank": 1,
+    "current_first": true
+  },
+  "oar-length": {
+    "rank": 1,
+    "current_first": true
+  },
+  "cheese-store": {
+    "rank": 2,
+    "current_first": false
+  },
+  "hive-count": {
+    "rank": 2,
+    "current_first": false
+  },
+  "splice-standard": {
+    "rank": 1,
+    "current_first": true
+  },
+  "storm-shelter": {
+    "rank": 1,
+    "current_first": true
+  },
+  "libation-order": {
+    "rank": 1,
+    "current_first": true
+  },
+  "spring-source": {
+    "rank": 1,
+    "current_first": true
+  },
+  "bow-string": {
+    "rank": 1,
+    "current_first": true
+  },
+  "loom-loan": {
+    "rank": 2,
+    "current_first": false
+  },
+  "net-mesh": {
+    "rank": 2,
+    "current_first": false
+  },
+  "ismarus-wine": {
+    "rank": 2
+  },
+  "sail-hem": {
+    "rank": 1
+  },
+  "laertes-orchard": {
+    "rank": 1
+  },
+  "calypso-tools": {
+    "rank": 2
+  },
+  "argos-food": {
+    "rank": 3
+  },
+  "mast-height": {
+    "rank": 2
+  },
+  "circe-herbs": {
+    "rank": 9
+  },
+  "cattle-count": {
+    "rank": 2
+  },
+  "loom-colour": {
+    "rank": 1
+  },
+  "cyclops-stake": {
+    "rank": 2
+  },
+  "winds-bag": {
+    "rank": 4
+  },
+  "siren-wax": {
+    "rank": 2
+  },
+  "stable-roof": {
+    "rank": 2
+  },
+  "telemachus-ship": {
+    "rank": 2
+  },
+  "menelaus-gift": {
+    "rank": 1
+  },
+  "pig-pens": {
+    "rank": 2
+  },
+  "calypso-cloth": {
+    "rank": 4
+  },
+  "knee-brace": {
+    "rank": 2
+  },
+  "river-prayer": {
+    "rank": 7
+  },
+  "door-key": {
+    "rank": 1
+  },
+  "star-orion": {
+    "rank": 1
+  },
+  "raft-pegs": {
+    "rank": 1
+  },
+  "goat-names": {
+    "rank": 8
+  },
+  "scylla-necks": {
+    "rank": 2
+  },
+  "poseidon-angry": {
+    "rank": 2
+  },
+  "leave-date": {
+    "rank": 4
+  },
+  "find-north": {
+    "rank": 4
+  },
+  "knee-stairs": {
+    "rank": 4
+  },
+  "who-steers": {
+    "rank": 4
+  },
+  "suitors-number": {
+    "rank": 3
+  },
+  "raft-sink": {
+    "rank": 2
+  },
+  "salt-meat": {
+    "rank": 3
+  },
+  "seasick": {
+    "rank": 2
+  },
+  "prove-identity": {
+    "rank": 13
+  },
+  "rope-wet": {
+    "rank": 3
+  },
+  "moon-tide": {
+    "rank": 3
+  },
+  "elpenor-grave": {
+    "rank": 9
+  },
+  "fresh-water-signs": {
+    "rank": 8
+  },
+  "suitors-weapons": {
+    "rank": 2
+  },
+  "calypso-offer": {
+    "rank": 2
+  },
+  "bread-rise": {
+    "rank": 2
+  },
+  "battery-swell": {
+    "rank": 2
+  },
+  "winds-july": {
+    "rank": 6
+  },
+  "axe-heads": {
+    "rank": 5
+  },
+  "mast-lightning": {
+    "rank": 4
+  },
+  "olive-press": {
+    "rank": 2
+  },
+  "lotus-effect": {
+    "rank": 3
+  },
+  "ink-recipe": {
+    "rank": 7
+  },
+  "warm-nights": {
+    "rank": 3
+  },
+  "light-pack": {
+    "rank": 4
+  },
+  "mend-boots": {
+    "rank": 6
+  },
+  "stop-leak": {
+    "rank": 3
+  },
+  "thief-goat": {
+    "rank": 9
+  },
+  "read-dark": {
+    "rank": 3
+  },
+  "mark-days": {
+    "rank": 7
+  },
+  "calm-anger": {
+    "rank": 4
+  },
+  "hide-gold": {
+    "rank": 6
+  },
+  "disguise": {
+    "rank": 6
+  },
+  "heavy-sleep": {
+    "rank": 7
+  },
+  "blister-hands": {
+    "rank": 5
+  },
+  "dead-speak": {
+    "rank": 4
+  },
+  "cross-shallow": {
+    "rank": 7
+  },
+  "trust-test": {
+    "rank": 5
+  },
+  "save-battery": {
+    "rank": 8
+  },
+  "cook-raft": {
+    "rank": 9
+  },
+  "foul-weather-signs": {
+    "rank": 6
+  },
+  "get-help-gods": {
+    "rank": 10
+  },
+  "grey-hair": {
+    "rank": 7
+  },
+  "share-out": {
+    "rank": 4
+  },
+  "foreign-host": {
+    "rank": 6
+  },
+  "old-ropes": {
+    "rank": 3
+  },
+  "teach-son": {
+    "rank": 9
   }
 }

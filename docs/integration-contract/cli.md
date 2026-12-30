@@ -1401,6 +1401,12 @@ in `packages/core/fixtures/corpus/evals/expected-ranks.json`.
       "current_first": 0.5 },    // share of the row's queries with `stale` paths
                                  // that rank the current one first; null when
                                  // none has any (additive in 0.38.0)
+    // When the set declares splits, the same rows again per split (tuning,
+    // then held-out), limited to its queries. `split` is on these rows only
+    // (additive in 0.47.0).
+    { "mode": "fts", "split": "held-out", "class": null, "n": 12,
+      "hit_at": { "1": 0.67, "3": 0.83, "10": 0.92 }, "mrr_at_10": 0.76,
+      "oracle": 0.92, "top1_score_median": 3.7, "current_first": null },
     // A no-answer class is never scored: hit_at, mrr_at_10, oracle and
     // current_first are null.
     { "mode": "fts", "class": "no-answer", "n": 1,
@@ -1410,6 +1416,8 @@ in `packages/core/fixtures/corpus/evals/expected-ranks.json`.
   "per_query": [
     { "mode": "fts", "id": "calypso-guide", "class": "alias", "q": "the Calypso guide",
       "expected": ["studies/star-bearings.md"],
+                                 // "split" follows "class" when the query declares
+                                 // one, and is absent otherwise (additive in 0.47.0)
       "rank": 2,                 // of the first expected path in the pool; null when absent
       "hit_at": { "1": false, "3": true, "10": true },  // null for no-answer
       "rr": 0.5,                 // 1/rank, 0 below rank 10; null for no-answer
@@ -1424,7 +1432,10 @@ in `packages/core/fixtures/corpus/evals/expected-ranks.json`.
 ```
 
 Every `row` carries the same eight keys and every `per_query` entry the same
-eleven; a consumer must treat an unknown additional key as additive. `hit_at`
+eleven, plus `split` where declared: a row without `split` covers the whole
+set, so read those rows for the whole-set scores. A set that declares no split
+gets neither the key nor the extra rows. A consumer must treat an unknown
+additional key as additive. `hit_at`
 keys are the `--k` values as strings. A query set of only `no-answer` queries
 has no overall row.
 
@@ -1447,7 +1458,8 @@ order, take }` over frontmatter dates, whose resolved paths are printed as that
 query's `expected` in `per_query`; it considers only documents the indexer
 indexes (with `title` and `type`) and real calendar dates, and a `now` or bound
 naming a day that does not exist is refused. An optional `stale` list of paths feeds
-`current_first`. When the header sets `now` and `--now` differs, the header
+`current_first`. An optional `split` is `"tuning"` or `"held-out"` (additive in
+0.47.0); any other value is refused. When the header sets `now` and `--now` differs, the header
 wins and `warnings` says the flag was ignored.
 
 `warnings` names each indexed document that contains the set's queries, as
