@@ -281,7 +281,7 @@ export type AskKind = keyof typeof ASKS;
 function scriptedBackend(): AgentBackend {
   return {
     id: "parallel-scripted",
-    bridgeToolPrefix: "",
+    bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: {
       resume: true,
       permissions: true,
