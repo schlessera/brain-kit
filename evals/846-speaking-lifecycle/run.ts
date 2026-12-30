@@ -1,4 +1,5 @@
 // Live only: EVAL_SCRATCH and TMPDIR must point outside the repository.
+import { currentRun } from "../current";
 import { mkdir, cp } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { createJevClient, type JevChoiceAnswer } from "../../packages/core/src/lib/jev";
@@ -16,12 +17,13 @@ import {
   outcomes,
 } from "./score";
 
+const batch = currentRun(846);
 const repo = resolve(import.meta.dir, "../.."),
   scratch = process.env.EVAL_SCRATCH;
 // EVAL_CLAUDE_MODEL swaps only the measured current arm; a non-default model replays the stored owner/Jev arms into its own file.
 const sonnet = "claude-sonnet-5-5",
   model = process.env.EVAL_CLAUDE_MODEL ?? sonnet,
-  override = model !== sonnet;
+  override = !!batch || model !== sonnet;
 const baseline = resolve(import.meta.dir, "results-2026-10-11.json");
 const file = override
   ? resolve(import.meta.dir, `results-${model.replace(/^claude-/, "")}-2026-10-11.json`)
@@ -232,7 +234,7 @@ async function claude(
     claudeCalls++;
     const p = Bun.spawn(
       [
-        "claude",
+        ...(batch?.cli ?? ["claude"]),
         "-p",
         text,
         "--model",
@@ -288,7 +290,7 @@ async function main() {
   await mkdir(`${scratch}/bin`, { recursive: true });
   await Bun.write(
     `${scratch}/bin/brain`,
-    `#!/bin/sh\nexport BRAIN_ROOT="$PWD"\nexec bun '${repo}/packages/core/src/cli/brain.ts' "$@"\n`,
+    `#!/bin/sh\nexport BRAIN_ROOT="$PWD"\nexec bun --no-install '${repo}/packages/core/src/cli/brain.ts' "$@"\n`,
   );
   await Bun.$`chmod +x ${scratch}/bin/brain`.quiet();
   const currentOnly = override || process.argv.includes("--current-only"),
@@ -326,27 +328,30 @@ async function main() {
           review: prior.review,
         }
       : null;
+  batch?.plan(cases);
   const save = async () =>
-    Bun.write(
-      file,
-      JSON.stringify(
-        {
-          date: "2026-10-11",
-          models: { current: model, candidate: "jev-1.13.0" },
-          threshold: null,
-          labelCheck,
-          calls: { claude: claudeCalls, jev: jevCalls },
-          discardedCurrent,
-          stopped,
-          results,
-        },
-        null,
-        2,
-      ) + "\n",
-    );
+    batch
+      ? batch.save(results.filter((r) => r.arm === "current"))
+      : Bun.write(
+          file,
+          JSON.stringify(
+            {
+              date: "2026-10-11",
+              models: { current: model, candidate: "jev-1.13.0" },
+              threshold: null,
+              labelCheck,
+              calls: { claude: claudeCalls, jev: jevCalls },
+              discardedCurrent,
+              stopped,
+              results,
+            },
+            null,
+            2,
+          ) + "\n",
+        );
   // No confidence floor: this experiment tests direct bounded Choices, not a calibrated gate.
   const jobs = cases.flatMap((c) =>
-    Array.from({ length: 3 }, (_, repetition) => ({ c, repetition })),
+    (batch ? [batch.rep] : [0, 1, 2]).map((repetition) => ({ c, repetition })),
   );
   let next = 0;
   async function worker() {
