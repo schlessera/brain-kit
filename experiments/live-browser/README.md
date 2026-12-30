@@ -19,6 +19,7 @@ bun run test experiments/live-browser.test.ts
 | --- | --- |
 | `measure.ts 0`, `1`, `2`, `pages` | Frame rate, age, bytes and CPU on loopback, two shaped links, and other page types ([#3121](https://github.com/schlessera/brain-kit/issues/3121)). |
 | `tasks.ts`, `members.ts`, `passthrough.ts` | One executor behind two native computer-use tools, and what Pi does with a native call ([#3122](https://github.com/schlessera/brain-kit/issues/3122)). |
+| `channels.ts`, `actions.ts`, `boundary.ts` | Network, approval, profile and typed-secret boundaries ([#3123](https://github.com/schlessera/brain-kit/issues/3123)). |
 | `interactions.ts` | Takeover, typing, IME, selects, files, popups, scrolling and the input lock (#3121). |
 
 ## Measuring on a phone
