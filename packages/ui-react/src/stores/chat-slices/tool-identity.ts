@@ -1,4 +1,4 @@
-import { sameJsonValue } from "../../lib/same-json-value.js";
+import { sameSavedInput } from "../../lib/clipped-input.js";
 import type { ChatMessage, ToolCall } from "../chat-state.js";
 
 // A reconnected answer may still bear a previous turn's stamp. Keep a
@@ -6,10 +6,10 @@ import type { ChatMessage, ToolCall } from "../chat-state.js";
 // These symbols are local correlation only, never JSON or approval authority.
 const inputTurn = Symbol("inputTurn");
 const initialId = Symbol("initialId");
-// Only an unchanged replay copy can have a tentative owner. A live
-// transition creates a new object with its own correlation.
-const provisional = new WeakSet<ToolCall>();
-type Call = ToolCall & { [inputTurn]?: string; [initialId]?: string };
+// A replayed call whose answer has no turn yet has a tentative owner. Keep the
+// call as history sent it, through any receipt or result applied since.
+const savedCall = Symbol("savedCall");
+type Call = ToolCall & { [inputTurn]?: string; [initialId]?: string; [savedCall]?: ToolCall };
 
 export function toolIdentity(id: string, turnId?: string, previous?: Call) {
   const turn = turnId ?? previous?.[inputTurn];
@@ -24,11 +24,29 @@ export function receiptTurn(tool: Call, row: ChatMessage) {
 }
 
 export function withoutToolIdentity(tool: Call): ToolCall {
-  const { [inputTurn]: _turn, [initialId]: _id, ...rest } = tool;
+  const { [inputTurn]: _turn, [initialId]: _id, [savedCall]: _saved, ...rest } = tool;
   return rest;
 }
 
+/** The turn whose frames made this call, when the host named one. */
+export const callTurn = (tool: Call): string | undefined => tool[inputTurn];
+
+/** The newest card or call under an ID. An older turn's can stay above it. */
+export const latestTool = (messages: readonly ChatMessage[], id: string): ToolCall | undefined =>
+  messages
+    .findLast((m) => m.toolCalls.some((t) => t.id === id))
+    ?.toolCalls.findLast((t) => t.id === id);
+
 type Location = { holder: number; index: number };
+
+const seenAbove = (messages: ChatMessage[], holder: number, turnId?: string) =>
+  messages
+    .slice(0, holder + 1)
+    .some(
+      (m) =>
+        (m.turnId ?? m.streamTurnId) === turnId ||
+        m.toolCalls.some((t: Call) => t[inputTurn] === turnId),
+    );
 
 /**
  * Find the call itself, even across a diagnostic splitting the answer.
@@ -47,7 +65,7 @@ export function findTool(
   let candidateBound = false;
   let ambiguous = false;
   let crossedPrompt = false;
-  let laterAnswer = false;
+  let laterTurn = false;
   let historyTurn: string | undefined;
   for (let holder = messages.length - 1; holder >= 0; holder--) {
     const message = messages[holder]!;
@@ -59,7 +77,6 @@ export function findTool(
         : undefined;
     if (message.role !== "assistant") {
       crossedPrompt = true;
-      laterAnswer = true;
       continue;
     }
     const tools = message.toolCalls;
@@ -89,31 +106,38 @@ export function findTool(
           tool.status === "complete" &&
           tool.output !== undefined &&
           transition &&
-          !sameJsonValue(tool.input, transition.input)
+          !sameSavedInput(tool.input, transition.input)
         )
           continue;
         if (sameTurn) return tool.id === id ? { holder, index } : "stale";
         // An older turn's ID cannot veto a newer turn's transition.
         // The host can restore a request on a new answer before its
-        // tool arrives. Never replace or reopen a closed card.
+        // tool arrives. Never replace or reopen a closed card. One whose
+        // turn is unknown may be this request's own.
         if (
           request &&
+          !turn &&
           tool.readOnly &&
           tool.readOnly !== "unlisted" &&
           (!candidateBound || ambiguous)
         )
           return "stale";
-        if (!candidate) return request && laterAnswer ? undefined : "stale";
-        continue;
+        if (candidate) continue;
+        if (!request) return "stale";
+        if (laterTurn) return undefined;
+        // A turn seen only above this call is older: its request is late.
+        // One not seen at all is newer than the turn that made this call.
+        if (seenAbove(messages, holder, turnId)) return "stale";
+        return turn || crossedPrompt ? undefined : "stale";
       }
-      if (turnId && turn === turnId) laterAnswer = true;
+      if (turnId && turn === turnId) laterTurn = true;
       if (sameTurn && tool.status === "streaming" && tool.name === transition?.name) {
         if (candidate) ambiguous = true;
         candidateBound = !!turnId && turn === turnId;
         candidate = { holder, index };
       }
     }
-    if (turnId && (message.turnId ?? message.streamTurnId) === turnId) laterAnswer = true;
+    if (turnId && (message.turnId ?? message.streamTurnId) === turnId) laterTurn = true;
   }
   return ambiguous ? undefined : candidate;
 }
@@ -162,20 +186,23 @@ export function restoreToolIdentities(
     let changed = false;
     const toolCalls = row.toolCalls.map((tool: Call) => {
       // An ID match in an incomplete answer can only be provisional.
-      // A later host stamp supersedes it, including any inherited alias.
-      if (i < from && provisional.has(tool) && tool[inputTurn] !== turn) {
+      // A later host stamp supersedes it, including any inherited alias
+      // and whatever that turn's receipt or late result put on it.
+      if (i < from && tool[savedCall] && tool[inputTurn] !== turn) {
         changed = true;
-        tool = withoutToolIdentity(tool);
+        tool = tool[savedCall];
       }
       if (tool[inputTurn] || tool[initialId]) return tool;
       const old = moved?.get(tool.id) ?? owner?.get(tool.id);
       if (!old || old.name !== tool.name || (turn && old[inputTurn] && turn !== old[inputTurn]))
         return tool;
-      if (!turn && old.status === "complete" && !sameJsonValue(old.input, tool.input)) return tool;
+      if (!turn && old.status === "complete" && !sameSavedInput(tool.input, old.input)) return tool;
       changed = true;
-      const copy = { ...tool, ...toolIdentity(tool.id, turn, old) };
-      if (!turn) provisional.add(copy);
-      return copy;
+      return {
+        ...tool,
+        ...toolIdentity(tool.id, turn, old),
+        ...(!turn && { [savedCall]: tool }),
+      };
     });
     if (changed) rows[i] = { ...row, toolCalls };
   }

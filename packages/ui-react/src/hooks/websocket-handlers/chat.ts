@@ -6,6 +6,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
 import { ownImageCount } from "../../lib/photo-set.js";
+import { receiptTurn } from "../../stores/chat-slices/tool-identity.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   GOOGLE_CALENDAR_ANSWERED_SCHEMA,
@@ -282,10 +283,16 @@ export const chatFrameHandlers = {
     // Finish that replay before restoring its card, so the later running
     // status cannot replace it with history that has no tool entry yet.
     const buf = context.buffer();
+    const { frameTurnId } = context;
     const closed = Boolean(
       buf?.messages.some((message) =>
         message.toolCalls.some(
-          (tool) => tool.id === msg.toolUseId && tool.readOnly && tool.readOnly !== "unlisted",
+          (tool) =>
+            tool.id === msg.toolUseId &&
+            tool.readOnly &&
+            tool.readOnly !== "unlisted" &&
+            // An earlier turn's closed card does not hold this one back.
+            (!frameTurnId || (receiptTurn(tool, message) ?? frameTurnId) === frameTurnId),
         ),
       ) ||
       buf?.networkApprovals?.some(

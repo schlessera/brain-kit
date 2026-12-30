@@ -605,6 +605,360 @@ describe("tool IDs across turns and reconnects", () => {
       expect(calls(root)[1]!.status).toBe("complete");
     });
   }
+
+  /** The turn's request, with an input that another turn's request can repeat. */
+  const ask = (
+    socket: Socket,
+    turnId: string,
+    toolUseId: string,
+    input: object = { path: "sea" },
+  ) =>
+    socket.deliver({
+      type: "tool_approval_request",
+      sessionId: "s1",
+      turnId,
+      toolUseId,
+      toolName: "Read",
+      input,
+    });
+  const press = (root: BrainUiRoot, drawn: ReturnType<typeof calls>[number], approved = true) =>
+    replyToToolApproval(root, "s1", (m) => root.connection.send(m), drawn, approved);
+  const replies = (socket: Socket) =>
+    (socket.frames() as { type: string; toolUseId?: string; turnId?: string }[])
+      .filter((m) => m.type === "tool_approval" || m.type === "tool_denial")
+      .map((m) => [m.type, m.toolUseId, m.turnId]);
+  const open = (root: BrainUiRoot) =>
+    calls(root).filter((t) => t.status === "pending_approval" && !t.readOnly);
+
+  for (const evidence of ["start", "text", "nothing"] as const) {
+    for (const back of ["same socket", "reconnect"] as const) {
+      test(`only the newest turn's card answers a reused ID · ${evidence} · ${back}`, () => {
+        const { root, socket } = running("", true);
+        turn(socket, "t1").start("wax");
+        ask(socket, "t1", "wax");
+        const stale = calls(root)[0]!;
+        const next = back === "reconnect" ? reconnect(root, socket, true) : socket;
+        if (evidence !== "nothing")
+          next.deliver({ type: "status", sessionId: "s1", turnId: "t2", status: "thinking" });
+        if (evidence === "text")
+          next.deliver({ type: "text_delta", sessionId: "s1", turnId: "t2", text: SIRENS });
+        if (evidence === "start") turn(next, "t2").start("temporary");
+        ask(next, "t2", "wax");
+        expect(calls(root).map((t) => [t.id, t.status, t.readOnly])).toEqual([
+          ["wax", "pending_approval", "ended"],
+          ["wax", "pending_approval", undefined],
+        ]);
+        expect(calls(root)[0]!.restored, "the closed card says so").toBe(true);
+        expect(open(root), "one card takes an answer").toHaveLength(1);
+        const old = calls(root)[0]!;
+        // The first card's input is the same, so only its turn tells them apart.
+        expect(press(root, stale)).toBe(false);
+        expect(press(root, old, false)).toBe(false);
+        expect(replies(next)).toEqual([]);
+        expect(press(root, calls(root)[1]!)).toBe(true);
+        expect(replies(next)).toEqual([["tool_approval", "wax", "t2"]]);
+        expect(calls(root)[0]).toBe(old);
+        expect(calls(root)[1]!.status).toBe("approved");
+      });
+    }
+  }
+
+  for (const prompt of [false, true]) {
+    for (const omitted of [false, true]) {
+      test(`an older turn's late request leaves the current card bound to its own turn · prompt=${prompt} · omitted=${omitted}`, () => {
+        const { root, socket } = running("", true);
+        const first = turn(socket, "t1");
+        first.start("wax");
+        first.complete("wax");
+        first.result("wax", "Troy");
+        turn(socket, "t2").start("temporary");
+        ask(socket, "t2", "wax");
+        if (prompt) root.stores.chat.getState().addUserMessage("s1", "Hold: Scylla");
+        if (omitted) {
+          const { buffers } = root.stores.chat.getState();
+          root.stores.chat.setState({
+            buffers: {
+              ...buffers,
+              s1: {
+                ...buffers.s1!,
+                messages: buffers.s1!.messages.map((m) => ({
+                  ...m,
+                  toolCalls: m.toolCalls.map((t) =>
+                    t.status === "pending_approval"
+                      ? { ...t, restored: true, approvalTurnId: undefined }
+                      : t,
+                  ),
+                })),
+              },
+            },
+          });
+        }
+        ask(socket, "t1", "wax", { path: "Scylla" });
+        expect(open(root).map((t) => t.input.path)).toEqual(["sea"]);
+        expect(calls(root)).toHaveLength(2);
+        expect(press(root, open(root)[0]!)).toBe(true);
+        expect(replies(socket)).toEqual([["tool_approval", "wax", "t2"]]);
+      });
+    }
+  }
+
+  test("a later turn's card survives the replay that a closed card's ID arrived in", () => {
+    const { root, socket } = running("", true);
+    root.stores.chat.getState().finishAssistantMessage("s1");
+    ask(socket, "t1", "wax");
+    root.stores.chat
+      .getState()
+      .closeRestoredApprovals("s1", [{ toolUseId: "wax", closure: "answered" }]);
+    const next = reconnect(root, socket, true);
+    replay(next, [prompt]);
+    ask(next, "t2", "wax");
+    expect(open(root)).toHaveLength(1);
+    next.deliver({ type: "status", sessionId: "s1", turnId: "t2", status: "thinking" });
+    expect(open(root)).toHaveLength(1);
+    expect(press(root, open(root)[0]!)).toBe(true);
+    expect(replies(next)).toEqual([["tool_approval", "wax", "t2"]]);
+  });
+
+  test("a card sent and then superseded cannot settle or reopen", () => {
+    const { root, socket } = running("", true);
+    turn(socket, "t1").start("wax");
+    ask(socket, "t1", "wax");
+    root.stores.chat.getState().finishAssistantMessage("s1");
+    ask(socket, "t1", "wax");
+    root.stores.chat
+      .getState()
+      .closeRestoredApprovals("s1", [{ toolUseId: "wax", closure: "unlisted" }]);
+    turn(socket, "t2").start("temporary");
+    ask(socket, "t2", "wax");
+    root.stores.chat.getState().reopenRestoredApprovals("s1", ["wax"]);
+    expect(open(root)).toEqual([calls(root)[1]!]);
+    ask(socket, "t1", "wax");
+    expect(calls(root)[0]!.readOnly).toBe("ended");
+    expect(open(root)).toHaveLength(1);
+  });
+
+  for (const between of ["voice", "late result", "both"] as const) {
+    test(`a later stamp takes back a replayed call changed in between · ${between}`, () => {
+      const { root, socket } = running("", true);
+      const first = turn(socket, "t1");
+      first.start("temporary");
+      first.complete("wax");
+      if (between !== "late result")
+        socket.deliver({
+          type: "tool_resolution",
+          sessionId: "s1",
+          turnId: "t1",
+          toolUseId: "wax",
+          outcome: "granted",
+        });
+      first.result("wax", "Troy");
+      first.idle();
+      replay(socket, [prompt, step("t1", "Ithaca")]);
+      if (between !== "late result")
+        expect(calls(root)[0]!.voicePermission?.turnId, "the receipt is drawn").toBe("t1");
+      if (between !== "voice") {
+        first.result("wax", "Late");
+        expect(calls(root)[0]!.output, "the late result is drawn").toBe("Late");
+      }
+      replay(socket, [reply("t2")], true);
+      expect(calls(root)[0]).toMatchObject({ id: "wax", output: "Ithaca" });
+      expect(calls(root)[0]!.voicePermission).toBeUndefined();
+      first.result("wax", "Late");
+      expect(calls(root)[0]!.output).toBe("Ithaca");
+      const second = turn(socket, "t2");
+      second.result("wax", "Home");
+      second.start("wax2");
+      second.complete("temporary");
+      expect(calls(root).map((t) => [t.id, t.output])).toEqual([
+        ["wax", "Home"],
+        ["temporary", undefined],
+      ]);
+    });
+  }
+
+  test("a stamp of the same turn keeps a replayed call's receipt and its late result", () => {
+    const { root, socket } = running("", true);
+    const first = turn(socket, "t1");
+    first.start("temporary");
+    first.complete("wax");
+    socket.deliver({
+      type: "tool_resolution",
+      sessionId: "s1",
+      turnId: "t1",
+      toolUseId: "wax",
+      outcome: "granted",
+    });
+    first.idle();
+    replay(socket, [prompt, step("t1", "Ithaca")]);
+    first.result("wax", "Late");
+    replay(socket, [reply("t1")], true);
+    expect(calls(root)[0]).toMatchObject({ output: "Late", voicePermission: { turnId: "t1" } });
+  });
+
+  const CLIPPED: Record<string, Record<string, unknown>> = {
+    text: { path: "log.md", content: "Ithaca. ".repeat(51_000) },
+    "nested text": { edits: [{ path: "log.md", text: "Ithaca. ".repeat(51_000) }] },
+    list: { paths: Array.from({ length: 6_000 }, (_, i) => `${i} ${"oar ".repeat(20)}`) },
+    fields: Object.fromEntries(
+      Array.from({ length: 6_000 }, (_, i) => [`oar${i}`, "oar ".repeat(20)]),
+    ),
+  };
+  for (const [name, input] of Object.entries(CLIPPED)) {
+    for (const stamped of [false, true]) {
+      for (const action of ["complete", "request"] as const) {
+        const saved = shrinkForReplication(
+          {
+            ...step("", "Troy"),
+            ...(stamped ? { turnId: "t1" } : {}),
+            toolCalls: [{ id: "wax", name: "Read", input, output: "Troy" }],
+          },
+          HISTORY_CHUNK_BYTES,
+        );
+        const deliver = (socket: Socket, value: unknown) =>
+          socket.deliver({
+            type: action === "complete" ? "tool_use_complete" : "tool_approval_request",
+            sessionId: "s1",
+            turnId: "t1",
+            toolUseId: "wax",
+            toolName: "Read",
+            input: value,
+          });
+        test(`a duplicate ${action} of a call whose ${name} history cut leaves the other streaming · stamped=${stamped}`, () => {
+          const { root, socket } = running("", true);
+          expect(saved.toolCalls[0]!.input, "history cut the input").not.toEqual(input);
+          replay(socket, [prompt, saved]);
+          const live = turn(socket, "t1");
+          live.start("temporary");
+          live.input("temporary", "Ith");
+          deliver(socket, input);
+          live.input("temporary", "aca");
+          root.connection.flushChatDeltas();
+          expect(calls(root).map((t) => [t.id, t.status, t.output])).toEqual([
+            action === "complete"
+              ? ["wax", "complete", "Troy"]
+              : ["wax", "pending_approval", undefined],
+            ["temporary", "streaming", undefined],
+          ]);
+          expect(calls(root)[1]!.inputJson).toBe("Ithaca");
+        });
+
+        test(`a new ${action} whose ${name} differs from a cut call takes its own start · stamped=${stamped}`, () => {
+          const { root, socket } = running("", true);
+          replay(socket, [prompt, saved]);
+          turn(socket, "t1").start("temporary");
+          const [key, value] = Object.entries(input)[0]!;
+          // The same shape, with a difference in the part that history kept.
+          const other =
+            name === "nested text"
+              ? { edits: [{ path: "chart.md", text: "Ithaca. ".repeat(51_000) }] }
+              : { ...input, [key]: Array.isArray(value) ? ["mast", ...value.slice(1)] : "mast" };
+          deliver(socket, other);
+          expect(calls(root).map((t) => [t.id, t.status, t.output])).toEqual([
+            ["wax", "complete", "Troy"],
+            ["wax", action === "complete" ? "complete" : "pending_approval", undefined],
+          ]);
+        });
+      }
+    }
+  }
+
+  test("a replay that cut a call's input keeps its retired ID", () => {
+    const { root, socket } = running("", true);
+    const live = turn(socket, "t1");
+    const input = CLIPPED.text!;
+    live.start("temporary");
+    socket.deliver({
+      type: "tool_use_complete",
+      sessionId: "s1",
+      turnId: "t1",
+      toolUseId: "wax",
+      toolName: "Read",
+      input,
+    });
+    live.result("wax", "Troy");
+    live.idle();
+    const saved = shrinkForReplication(
+      { ...step("", "Troy"), toolCalls: [{ id: "wax", name: "Read", input, output: "Troy" }] },
+      HISTORY_CHUNK_BYTES,
+    );
+    replay(socket, [prompt, saved]);
+    expect(calls(root)[0]!.input, "the replayed copy is drawn").not.toEqual(input);
+    socket.deliver({
+      type: "status",
+      status: "thinking",
+      sessionId: "s1",
+      turnId: "t1",
+      retry: { attempt: 1 },
+    });
+    live.start("wax2");
+    live.complete("temporary");
+    expect(calls(root).map((t) => [t.id, t.status])).toEqual([
+      ["wax", "complete"],
+      ["wax2", "streaming"],
+    ]);
+  });
+
+  for (const closure of ["ended", "answered", "revoked", "unlisted"] as const) {
+    for (const id of ["old", "wax"]) {
+      for (const evidence of ["text", "tool", "history", "prompt"] as const) {
+        test(`a card closed as ${closure} leaves a later turn's ${id} request in place without its start · ${evidence}`, () => {
+          const { root, socket } = running("", true);
+          const first = turn(socket, "t1");
+          first.start("old");
+          first.complete("wax");
+          first.idle();
+          first.request("wax");
+          root.stores.chat.getState().closeRestoredApprovals("s1", [{ toolUseId: "wax", closure }]);
+          const next = reconnect(root, socket, true);
+          if (evidence === "prompt") root.stores.chat.getState().addUserMessage("s1", "Scylla");
+          if (evidence === "history") {
+            // The host's replay holds the prompt and answer of the turn that runs now.
+            const { buffers } = root.stores.chat.getState();
+            const chat = buffers.s1!;
+            root.stores.chat.setState({
+              buffers: {
+                ...buffers,
+                s1: {
+                  ...chat,
+                  messages: [
+                    ...chat.messages,
+                    { ...chat.messages[0]!, id: "prompt-2" },
+                    {
+                      ...chat.messages[1]!,
+                      id: "answer-2",
+                      turnId: "t2",
+                      fromHistory: true,
+                      toolCalls: [],
+                      parts: [],
+                    },
+                  ],
+                },
+              },
+            });
+          }
+          if (evidence === "text" || evidence === "tool") {
+            next.deliver({ type: "status", sessionId: "s1", turnId: "t2", status: "thinking" });
+            next.deliver({ type: "text_delta", sessionId: "s1", turnId: "t2", text: SIRENS });
+          }
+          if (evidence === "tool") {
+            turn(next, "t2").start("chart");
+            turn(next, "t2").complete("chart");
+          }
+          turn(next, "t2").request(id);
+          expect(open(root).map((t) => [t.id, t.input.path])).toEqual([[id, "t2"]]);
+          expect(calls(root)[0]).toMatchObject({
+            id: "wax",
+            readOnly: closure === "unlisted" && id === "wax" ? "ended" : closure,
+          });
+          // The closed card and its own late request stay closed.
+          first.request("wax");
+          expect(open(root)).toHaveLength(1);
+          expect(press(root, open(root)[0]!)).toBe(true);
+          expect(replies(next)).toEqual([["tool_approval", id, "t2"]]);
+        });
+      }
+    }
+  }
 });
 
 for (const shows of ["network use", "nothing"] as const) {

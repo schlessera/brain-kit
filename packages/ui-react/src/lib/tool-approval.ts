@@ -23,6 +23,7 @@ import {
   type PendingNetworkApproval,
   type ToolCall,
 } from "../stores/chat-store.js";
+import { callTurn } from "../stores/chat-slices/tool-identity.js";
 
 /** The owner's answer on a Google read card (#5208): Google's value, and whether Brain keeps it for the session. */
 export interface GoogleReadChoice {
@@ -185,6 +186,8 @@ export function currentApproval(
   return tool &&
     !tool.approvalSending &&
     tool.approvalTurnId === drawn.approvalTurnId &&
+    // A turn can repeat an earlier turn's ID and its exact input.
+    callTurn(tool) === callTurn(drawn) &&
     sameApprovalRequest(tool, drawn)
     ? tool
     : null;
@@ -282,6 +285,11 @@ export function replyToToolApproval(
   return sent;
 }
 
+type DrawnNetworkApproval = Pick<
+  PendingNetworkApproval,
+  "toolUseId" | "toolName" | "revision" | "input" | "turnId"
+>;
+
 /** A network approval as a request (`sameApprovalRequest`): its tool, the host's revision and its input. */
 function networkRequest(
   item: Pick<PendingNetworkApproval, "toolName" | "revision" | "input">,
@@ -301,7 +309,7 @@ export function replyToNetworkApproval(
   root: BrainUiRoot,
   sessionId: string | null,
   send: (message: ClientMessage) => boolean,
-  drawn: Pick<PendingNetworkApproval, "toolUseId" | "toolName" | "revision" | "input">,
+  drawn: DrawnNetworkApproval,
   decision:
     | { approved: true; scope?: NetworkApprovalScope; rule?: NetworkRuleConfirm }
     | { approved: false; message?: string },
@@ -313,6 +321,7 @@ export function replyToNetworkApproval(
     !item ||
     item.sending ||
     item.readOnly ||
+    item.turnId !== drawn.turnId ||
     !sameApprovalRequest(networkRequest(item), networkRequest(drawn))
   )
     return false;
@@ -380,7 +389,7 @@ export function requestNetworkRule(
   root: BrainUiRoot,
   sessionId: string | null,
   send: (message: ClientMessage) => boolean,
-  drawn: Pick<PendingNetworkApproval, "toolUseId" | "toolName" | "revision" | "input">,
+  drawn: DrawnNetworkApproval,
 ): boolean {
   const chat = root.stores.chat.getState();
   const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
@@ -391,6 +400,7 @@ export function requestNetworkRule(
     item.readOnly ||
     item.network?.recipientRule !== true ||
     item.rule?.state === "preparing" ||
+    item.turnId !== drawn.turnId ||
     !sameApprovalRequest(networkRequest(item), networkRequest(drawn))
   )
     return false;

@@ -16,6 +16,7 @@ import type { NetworkApprovalOffer, ServerToolResolution } from "@schlessera/bra
 import { POLICY_CHANGE_REVIEW_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type {
   ChatKey,
+  ChatMessage,
   ChatState,
   NetworkApprovalReceipt,
   NetworkTurns,
@@ -24,7 +25,13 @@ import type {
   ToolCall,
 } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { findTool, receiptTurn, toolIdentity, withoutToolIdentity } from "./tool-identity.js";
+import {
+  callTurn,
+  findTool,
+  receiptTurn,
+  toolIdentity,
+  withoutToolIdentity,
+} from "./tool-identity.js";
 
 type ApprovalsSliceSlice = Pick<
   ChatState,
@@ -214,6 +221,24 @@ export function awaitsDecision(tool: ToolCall): boolean {
     !tool.readOnly &&
     (!tool.voicePermission || tool.voicePermission.phase === "pending")
   );
+}
+
+/** Pending, and not closed for a reason: `unlisted` can still open again. */
+const isOpen = (tool: ToolCall): boolean =>
+  tool.status === "pending_approval" && (!tool.readOnly || tool.readOnly === "unlisted");
+
+/** `messages` with each open card under `id` changed. Keeps every row it leaves alone. */
+function changeOpen(messages: ChatMessage[], id: string, change: (tool: ToolCall) => ToolCall) {
+  let changed = false;
+  const next = messages.map((row) => {
+    const toolCalls = row.toolCalls.map((tool) =>
+      tool.id === id && isOpen(tool) ? change(tool) : tool,
+    );
+    if (toolCalls.every((tool, i) => tool === row.toolCalls[i])) return row;
+    changed = true;
+    return { ...row, toolCalls };
+  });
+  return changed ? next : messages;
 }
 
 export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice {
@@ -649,7 +674,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           return { networkApprovals: list };
         }
 
-        const msgs = [...chat.messages];
+        let msgs = [...chat.messages];
         const request = (previous: ToolCall | undefined, restored: boolean): ToolCall => ({
           ...toolIdentity(toolUseId, turnId, previous),
           id: toolUseId,
@@ -673,11 +698,29 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             : {}),
         });
         const call = findTool(msgs, toolUseId, turnId, { name: toolName, input, approval: true });
-        if (call === "stale") return {};
+        if (call === "stale") {
+          // The client answers an ID with the turn that asked last. This
+          // request is not drawn, so an open card must name its own turn.
+          const messages = changeOpen(chat.messages, toolUseId, (tool) => {
+            const own = callTurn(tool);
+            return !own || !turnId || own === turnId || tool.approvalTurnId === own
+              ? tool
+              : { ...tool, approvalTurnId: own };
+          });
+          return messages === chat.messages ? {} : { messages };
+        }
+        const current = call && msgs[call.holder]!.toolCalls[call.index]!;
+        if (current?.readOnly && current.readOnly !== "unlisted") return {};
+        // The host holds one request under an ID, and one turn runs at a time.
+        // An older turn's card can no longer be answered.
+        msgs = [
+          ...changeOpen(msgs, toolUseId, (tool) =>
+            tool === current ? tool : { ...tool, restored: true, readOnly: "ended" },
+          ),
+        ];
         if (call) {
           const target = msgs[call.holder]!;
           const tool = target.toolCalls[call.index]!;
-          if (tool.readOnly && tool.readOnly !== "unlisted") return {};
           msgs[call.holder] = {
             ...target,
             toolCalls: target.toolCalls.with(call.index, request(tool, !target.isStreaming)),
