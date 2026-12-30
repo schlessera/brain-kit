@@ -81,14 +81,18 @@ server decides whether to show LIMITED.
 | `repository_code` | can do | Use search, modules and the brain's configuration | — | 1 minute |
 | `agent_turns` | can do | Chat with an agent | — | 1 minute |
 | `voice_tasks` | can do | Ask for work in a live conversation | — | 1 minute |
-| `undo` | can do | Undo a turn's changes | — | 5 minutes |
-| `managed_repositories` | can do | Use managed sources and worktrees | — | 5 minutes |
+| `undo` | can do | Undo agent changes | — | 5 minutes |
+| `managed_sources` | can do | Use managed sources | — | 5 minutes |
+| `managed_worktrees` | can do | Use managed worktrees | — | 5 minutes |
 | `unattended` | can do | Run scheduled and queued work | — | 5 minutes |
 | `worker_isolation` | protection | Agent isolation | kernel | 1 minute |
 | `network_control` | protection | Network control | application | 1 minute |
 | `credential_separation` | protection | Credential separation | application | 1 minute |
-| `resource_limits` | limit | Process, memory and CPU limits | kernel | 1 minute |
-| `storage_limits` | limit | Storage limits | kernel | 5 minutes |
+| `resource_limits` | limit | Memory, CPU and process limits for a task | — | 1 minute |
+| `process_limits` | limit | Limits on each process | — | 1 minute |
+| `temporary_storage` | limit | Temporary storage limit | — | 1 minute |
+| `storage_limits` | limit | Disk limits | — | 5 minutes |
+| `spending_limits` | limit | Spending limits | — | 5 minutes |
 
 A probe has two seconds. One that takes longer is `unknown` with the reason
 `probe_timeout`; it is not retried until the next read after its window or a
@@ -106,16 +110,19 @@ limit is listed with its strength but never shows LIMITED by itself.
 | `reference_pool_unavailable` | Managed sources need native storage. | `use_selected_repository`: Work in the repository you opened. |
 | `worktree_allocation_unavailable` | Managed worktrees need native storage. | `use_selected_repository` |
 | `namespaces_unavailable` | This machine does not let the server isolate an agent. | `see_isolation_guide`: Read how to enable it. |
-| `cgroups_unavailable` | The server cannot set memory, CPU and process limits. | `see_isolation_guide` |
-| `rlimits_partial` | Some process limits apply; others do not. | `see_isolation_guide` |
+| `cgroups_unavailable` | The server cannot set memory, CPU and process limits for a whole task. | `see_isolation_guide` |
+| `rlimits_partial` | Some limits on each process do not apply. | `see_isolation_guide` |
+| `temporary_storage_unlimited` | Nothing limits how much temporary space a turn can use. | `watch_disk_space` |
 | `quota_unavailable` | Nothing limits how much disk a turn can use. | `watch_disk_space`: Keep enough free space. |
 | `egress_control_unavailable` | Agents can reach any address without being recorded. | `see_isolation_guide` |
 | `stronger_policy` | This repository's policy asks for a protection this machine does not have. | `use_hosted`: Run this repository on a hosted server. |
 | `pre_trust` | The server was not told to trust this repository, so its code does not run. | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`. |
 | `identity_changed` | The brain directory was replaced after the server started. | `restart_with_trust` |
 | `credentials_not_configured` | No agent account is set up. | `configure_profile`: Set up an account in Settings. |
-| `native_credentials` | An agent can read the account's credentials. | `see_isolation_guide` |
+| `native_credentials` | An agent can read its account's credentials. | `see_isolation_guide` |
 | `disabled_in_local_mode` | Local mode does not run work without you. | — |
+| `turned_off` | Turned off in the server's settings. | — |
+| `estimated` | Spending is estimated from reported usage, so a limit can be passed. | — |
 | `mode_unsupported` | This action is not available in local mode. | — |
 | `probe_timeout` | The check did not finish in time. | `check_again`: Check again. |
 | `probe_failed` | The check could not be completed. | `check_again` |

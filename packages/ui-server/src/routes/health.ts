@@ -4,7 +4,11 @@ import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 
 import type { ContentRendererDeclaration } from "@schlessera/brain-ui-sdk";
-import type { SystemStatus, WorkerHostStatus } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  CapabilityReport,
+  SystemStatus,
+  WorkerHostStatus,
+} from "@schlessera/brain-ui-sdk/protocol";
 
 import type { HostOwner } from "../activity/audience.js";
 import type { AppEnv } from "../app-env.js";
@@ -80,6 +84,8 @@ interface StatusDeps {
   getSubscription?(): Promise<SubscriptionStatus>;
   /** Re-runs the boot's worker host probes and returns what they recorded (#1632). */
   checkWorkerHost?(): WorkerHostStatus | Promise<WorkerHostStatus>;
+  /** What this server can do and how strongly (#3135), from cached evidence only. */
+  getCapabilityReport?(principal: AppEnv["Variables"]["principal"]): CapabilityReport | undefined;
   /** The brain-wide safety recorder: latched, since, reason, first cause (#3810). Host's owner only. */
   getSafetyRecording?(): SafetyRecordingStatus;
   /** The host's owner's fallback for automatic safety-recording recovery (#3810). */
@@ -159,7 +165,9 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
         deps.getGoogle && principalId
           ? await deps.getGoogle(principalId).catch(() => undefined)
           : undefined;
+      const capabilityReport = deps.getCapabilityReport?.(c.get("principal"));
       return c.json({
+        ...(capabilityReport ? { capabilityReport } : {}),
         ...(journalRecovery ? { journalRecovery } : {}),
         ...(nativeRecovery ? { nativeRecovery } : {}),
         ...(contentRenderers !== undefined ? { contentRenderers } : {}),

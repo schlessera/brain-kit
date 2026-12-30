@@ -33,6 +33,12 @@ import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { STORAGE_SETTLEMENT_MS } from "./db/settlement.js";
 import { guardSqliteCleanup } from "./db/write-worker.js";
 import { createAppDisposal } from "./app-disposal.js";
+import { hostedCapabilityProbes } from "./capabilities/hosted.js";
+import {
+  brainDirectoryIdentity,
+  capabilityAccount,
+  createCapabilityResolver,
+} from "./capabilities/resolver.js";
 import { createStorageHistory } from "./storage/history-store.js";
 import { aggregateCollection } from "./storage/history-model.js";
 import { createSharedStorageScan } from "./storage/shared-scan.js";
@@ -2392,6 +2398,25 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // A root-run server still boots (#1629, #1638), but its workers keep root's
     // reads and Unix-socket reach: warned once here, and kept on the status.
     if (serverRunsAsRoot()) activity.runtime.recordRootServer(ROOT_SERVER_WARNING);
+    // What this server can do for this brain, and on what evidence (#3135).
+    const capabilities = createCapabilityResolver({
+      mode: () => ({ mode: "hosted", reason: "This server runs in hosted mode." }),
+      generation: () => ({
+        brain: brainDirectoryIdentity(config.brainPath),
+        configuration: nativeReady.brainUuid,
+      }),
+      probes: hostedCapabilityProbes({
+        workerHost: () => activity.runtime.snapshot().workerHost,
+        nativeReady: (signal) => nativeManager.ready(signal),
+        referencePool: referencePoolConfigured
+          ? (signal) => nativeManager.poolStatus(signal)
+          : null,
+        worktrees: referenceWorktrees !== undefined,
+        unattended: dispatcher !== undefined,
+      }),
+    });
+    disposal.own("capabilities", () => capabilities.close());
+    void capabilities.refresh();
     // Scheduled-task definitions and ledger (#914). Storage only: no dispatcher
     // is wired, so every task reports dispatch_disabled until #915/#689.
     const scheduleOrigins = config.schedules?.inferenceOrigins ?? null;
@@ -2675,6 +2700,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           }
         },
         getSubscription: () => subscription.status(),
+        getCapabilityReport: (principal) => {
+          // Expired evidence is renewed behind the response, never in front of it.
+          void capabilities.refresh();
+          return capabilities.report(capabilityAccount(principal));
+        },
         // "Check again" (#1632): the boot probes, re-run now and recorded.
         checkWorkerHost: async () => {
           for (const mode of workerHostModes)
@@ -2689,6 +2719,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             );
           await boundary.prepare();
           activity.runtime.recordGoverned(boundary.status());
+          await capabilities.refresh({ force: true });
           return activity.runtime.snapshot().workerHost ?? {};
         },
         getSafetyRecording: () => activity.governanceWrites.recordingStatus(),

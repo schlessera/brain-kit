@@ -101,11 +101,24 @@ export "." (./src/index.ts)
   type BudgetObservation
   type BudgetScope
   CACHE_LIFETIME_FALLBACK_MS
+  CAPABILITY_REASONS
+  CAPABILITY_REMEDIES
   CHAT_DELETION_CAPABILITY
   COMPACT_HISTORY_CAPABILITY
   COMPOSER_FILES_CAPABILITY
   CONVERSATION_CAPABILITY_KEYS
   CONVERSATION_LIMITS
+  type CapabilityAvailability
+  type CapabilityEntry
+  type CapabilityGroup
+  type CapabilityId
+  type CapabilityLimit
+  type CapabilityMode
+  type CapabilityOperation
+  type CapabilityReason
+  type CapabilityRefusal
+  type CapabilityRemedy
+  type CapabilityReport
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -224,6 +237,7 @@ export "." (./src/index.ts)
   type DraftSummary
   ENV_VARS
   EXPLICIT_RESUME_PARAM
+  type EvidenceFreshness
   FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
@@ -269,6 +283,7 @@ export "." (./src/index.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  type GuaranteeStrength
   HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
@@ -862,6 +877,8 @@ export "./client" (./src/client/index.ts)
   CALENDAR_RESPOND_CONTRACT
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
+  CAPABILITY_REASONS
+  CAPABILITY_REMEDIES
   CHAT_DELETION_CAPABILITY
   COMPACT_ASK_USER_FORM_DESCRIPTION
   COMPACT_ASK_USER_FORM_INPUT_SCHEMA
@@ -897,6 +914,17 @@ export "./client" (./src/client/index.ts)
   type CalendarReadPayload
   type CalendarRoster
   type CalendarToolName
+  type CapabilityAvailability
+  type CapabilityEntry
+  type CapabilityGroup
+  type CapabilityId
+  type CapabilityLimit
+  type CapabilityMode
+  type CapabilityOperation
+  type CapabilityReason
+  type CapabilityRefusal
+  type CapabilityRemedy
+  type CapabilityReport
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -1027,6 +1055,7 @@ export "./client" (./src/client/index.ts)
   type DraftSnapshotWrite
   type DraftSummary
   EXPLICIT_RESUME_PARAM
+  type EvidenceFreshness
   FETCH_CONTENT_INPUT_SCHEMA
   FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
@@ -1284,6 +1313,7 @@ export "./client" (./src/client/index.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  type GuaranteeStrength
   HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
@@ -2287,11 +2317,24 @@ export "./protocol" (./src/protocol.ts)
   type BudgetObservation
   type BudgetScope
   CACHE_LIFETIME_FALLBACK_MS
+  CAPABILITY_REASONS
+  CAPABILITY_REMEDIES
   CHAT_DELETION_CAPABILITY
   COMPACT_HISTORY_CAPABILITY
   COMPOSER_FILES_CAPABILITY
   CONVERSATION_CAPABILITY_KEYS
   CONVERSATION_LIMITS
+  type CapabilityAvailability
+  type CapabilityEntry
+  type CapabilityGroup
+  type CapabilityId
+  type CapabilityLimit
+  type CapabilityMode
+  type CapabilityOperation
+  type CapabilityReason
+  type CapabilityRefusal
+  type CapabilityRemedy
+  type CapabilityReport
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -2407,6 +2450,7 @@ export "./protocol" (./src/protocol.ts)
   type DraftSnapshotWrite
   type DraftSummary
   EXPLICIT_RESUME_PARAM
+  type EvidenceFreshness
   FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
@@ -2452,6 +2496,7 @@ export "./protocol" (./src/protocol.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  type GuaranteeStrength
   HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
@@ -3356,6 +3401,8 @@ export "./server" (./src/server/index.ts)
   CALENDAR_RESPOND_CONTRACT
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
+  CAPABILITY_REASONS
+  CAPABILITY_REMEDIES
   CHAT_DELETION_CAPABILITY
   COMPACT_ASK_USER_FORM_DESCRIPTION
   COMPACT_ASK_USER_FORM_INPUT_SCHEMA
@@ -3391,6 +3438,17 @@ export "./server" (./src/server/index.ts)
   type CalendarReadPayload
   type CalendarRoster
   type CalendarToolName
+  type CapabilityAvailability
+  type CapabilityEntry
+  type CapabilityGroup
+  type CapabilityId
+  type CapabilityLimit
+  type CapabilityMode
+  type CapabilityOperation
+  type CapabilityReason
+  type CapabilityRefusal
+  type CapabilityRemedy
+  type CapabilityReport
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -3540,6 +3598,7 @@ export "./server" (./src/server/index.ts)
   EXEC_WRAPPER_ENV
   EXPLICIT_RESUME_PARAM
   type EditedApprovalCheckInput
+  type EvidenceFreshness
   type ExecWrapperConfig
   type ExecutionBrief
   FETCH_CONTENT_INPUT_SCHEMA
@@ -3805,6 +3864,7 @@ export "./server" (./src/server/index.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  type GuaranteeStrength
   HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
@@ -8855,6 +8915,13 @@ signatures (every public export and the types it is made of)
         readonly read: "brain_google_calendar_read";
         readonly respond: "brain_google_calendar_respond";
     }>;
+  CAPABILITY_REASONS (packages/ui-sdk/src/capability-report.ts)
+    const CAPABILITY_REASONS: Readonly<Record<CapabilityReason, {
+        readonly message: string;
+        readonly remedy?: CapabilityRemedy;
+    }>>;
+  CAPABILITY_REMEDIES (packages/ui-sdk/src/capability-report.ts)
+    const CAPABILITY_REMEDIES: Readonly<Record<CapabilityRemedy, string>>;
   CHAT_DELETION_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const CHAT_DELETION_CAPABILITY: "chatDeletion";
   COMPACT_ASK_USER_FORM_DESCRIPTION (packages/ui-sdk/src/tool-contracts/form.ts)
@@ -9504,6 +9571,75 @@ signatures (every public export and the types it is made of)
     export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations";
   CalendarToolName (packages/common/src/google/calendar-constants.ts)
     export type CalendarToolName = (typeof CALENDAR_TOOL_NAMES)[keyof typeof CALENDAR_TOOL_NAMES];
+  CapabilityAvailability (packages/ui-sdk/src/capability-report.ts)
+    export type CapabilityAvailability = "available" | "unavailable" | "disabled" | "unknown";
+  CapabilityEntry (packages/ui-sdk/src/capability-report.ts)
+    export interface CapabilityEntry {
+        id: CapabilityId;
+        label: string;
+        group: CapabilityGroup;
+        availability: CapabilityAvailability;
+        guarantee: {
+            strength: GuaranteeStrength;
+            scope: string;
+        };
+        evidence: {
+            observedAt: string | null;
+            source: string;
+            freshness: EvidenceFreshness;
+        };
+        reason?: CapabilityReason;
+        remedy?: CapabilityRemedy;
+        affects: CapabilityOperation[];
+    }
+  CapabilityGroup (packages/ui-sdk/src/capability-report.ts)
+    export type CapabilityGroup = "can_do" | "protection" | "limit";
+  CapabilityId (packages/ui-sdk/src/capability-report.ts)
+    export type CapabilityId = "browse" | "repository_code" | "agent_turns" | "voice_tasks" | "undo" | "managed_sources" | "managed_worktrees" | "unattended" | "worker_isolation" | "network_control" | "credential_separation" | "resource_limits" | "process_limits" | "temporary_storage" | "storage_limits" | "spending_limits";
+  CapabilityLimit (packages/ui-sdk/src/capability-report.ts)
+    export interface CapabilityLimit {
+        id: string;
+        label: string;
+        value: number | null;
+        unit: "bytes" | "count" | "percent";
+        strength: GuaranteeStrength;
+        observedAt: string | null;
+    }
+  CapabilityMode (packages/ui-sdk/src/capability-report.ts)
+    export type CapabilityMode = "hosted" | "local_pre_trust" | "local_trusted";
+  CapabilityOperation (packages/ui-sdk/src/capability-report.ts)
+    export type CapabilityOperation = "chat" | "voice" | "files" | "search" | "undo" | "workspace" | "schedules";
+  CapabilityReason (packages/ui-sdk/src/capability-report.ts)
+    export type CapabilityReason = "snapshot_unavailable" | "reference_pool_unavailable" | "worktree_allocation_unavailable" | "namespaces_unavailable" | "cgroups_unavailable" | "rlimits_partial" | "temporary_storage_unlimited" | "quota_unavailable" | "egress_control_unavailable" | "stronger_policy" | "pre_trust" | "identity_changed" | "credentials_not_configured" | "native_credentials" | "disabled_in_local_mode" | "turned_off" | "mode_unsupported" | "estimated" | "probe_timeout" | "probe_failed";
+  CapabilityRefusal (packages/ui-sdk/src/capability-report.ts)
+    export interface CapabilityRefusal {
+        error: "capability_unavailable";
+        capabilityId: CapabilityId;
+        reason: CapabilityReason;
+        message: string;
+        remedy?: CapabilityRemedy;
+    }
+  CapabilityRemedy (packages/ui-sdk/src/capability-report.ts)
+    export type CapabilityRemedy = "use_git_history" | "use_selected_repository" | "see_isolation_guide" | "watch_disk_space" | "use_hosted" | "restart_with_trust" | "configure_profile" | "check_again";
+  CapabilityReport (packages/ui-sdk/src/capability-report.ts)
+    export interface CapabilityReport {
+        mode: CapabilityMode;
+        modeReason: string;
+        generation: number;
+        identity: {
+            app: string;
+            brain: string;
+            account: string;
+            authEpoch: string;
+        };
+        limited: {
+            active: boolean;
+            capabilityIds: CapabilityId[];
+            asOf: string | null;
+        };
+        capabilities: CapabilityEntry[];
+        limits: CapabilityLimit[];
+    }
   ChatAttachmentReference (packages/ui-sdk/src/protocol.ts)
     export interface ChatAttachmentReference {
         kind: "attachment";
@@ -10735,6 +10871,8 @@ signatures (every public export and the types it is made of)
         originalInput: unknown;
         editedInput: unknown;
     }
+  EvidenceFreshness (packages/ui-sdk/src/capability-report.ts)
+    export type EvidenceFreshness = "fresh" | "stale" | "unknown";
   ExecWrapperConfig (packages/ui-sdk/src/server/exec-wrapper.ts)
     export interface ExecWrapperConfig {
         wrapper?: string;
@@ -17190,6 +17328,8 @@ signatures (every public export and the types it is made of)
         reachableCount?: number;
         unreachableCount?: number;
     }
+  GuaranteeStrength (packages/ui-sdk/src/capability-report.ts)
+    export type GuaranteeStrength = "kernel" | "application" | "soft" | "configured" | "none" | "unknown";
   HANDOFF_ATTACHMENTS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_ATTACHMENTS_CAPABILITY: "handoffAttachments";
   HANDOFF_DRAFT_MESSAGES (packages/ui-sdk/src/protocol.ts)
@@ -22501,6 +22641,7 @@ signatures (every public export and the types it is made of)
         runtime?: {
             workerHost?: WorkerHostStatus;
         };
+        capabilityReport?: CapabilityReport;
     }
   THINKING_LEVELS (packages/ui-sdk/src/protocol.ts)
     const THINKING_LEVELS: readonly ThinkingLevel[];

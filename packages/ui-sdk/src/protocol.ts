@@ -81,6 +81,24 @@ import type { Block } from "./tool-contracts/blocks.js";
 export { stateRoomWarning, stateRoomCopy } from "./state-room.js";
 export { historyDigestRow, historyDigestSession } from "./history-digest.js";
 export { compactHistoryRow, type CompactHistoryMessage } from "./compact-history.js";
+import type { CapabilityReport } from "./capability-report.js";
+export {
+  CAPABILITY_REASONS,
+  CAPABILITY_REMEDIES,
+  type CapabilityAvailability,
+  type CapabilityEntry,
+  type CapabilityGroup,
+  type CapabilityId,
+  type CapabilityLimit,
+  type CapabilityMode,
+  type CapabilityOperation,
+  type CapabilityReason,
+  type CapabilityRefusal,
+  type CapabilityRemedy,
+  type CapabilityReport,
+  type EvidenceFreshness,
+  type GuaranteeStrength,
+} from "./capability-report.js";
 export {
   LONG_CHAT_STEP_TOKENS,
   CACHE_LIFETIME_FALLBACK_MS,
@@ -2928,6 +2946,11 @@ export interface SystemStatus {
    * reference. Absent from a server that does not report its runtime.
    */
   runtime?: { workerHost?: WorkerHostStatus };
+  /**
+   * What this server can do for this brain, how strongly and on what evidence
+   * (#3135). Absent from a server that does not report its capabilities.
+   */
+  capabilityReport?: CapabilityReport;
 }
 
 /**

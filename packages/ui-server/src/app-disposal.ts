@@ -36,6 +36,7 @@ const APP_DISPOSAL_ORDER = [
   "storage",
   "storage-history-flush",
   "storage-history",
+  "capabilities",
   "scratch-prune",
   "scratch-pins",
   "code-history",

@@ -555,6 +555,37 @@ recorded setup step there. The probe's own requirement is unchanged
 ([additive, #3664](../integration-contract.md#setup-timeouts-name-their-step-additive-0450-3664)).
 Clients must tolerate either mode being absent.
 
+### Capability report (additive, #3135)
+
+Authenticated `GET /api/status` gains `capabilityReport`, typed as
+`CapabilityReport` in `@schlessera/brain-ui-sdk/protocol`. `WorkerHostStatus`
+is unchanged. The [local development guide](../local-development.md#capabilities)
+lists the ids, reasons, remedies and freshness windows; the
+[decision](../decisions/local-capability-report.md) says why they are separate.
+
+| Field | Meaning |
+| --- | --- |
+| `mode`, `modeReason` | `hosted`, `local_pre_trust` or `local_trusted`, and one sentence saying why. |
+| `generation` | Increases within a server process whenever the reported facts change. |
+| `identity` | Opaque `{ app, brain, account, authEpoch }`. Discard a report whose identity is not the current one. |
+| `limited` | `{ active, capabilityIds, asOf }`, computed by the server. Clients do not derive it. `asOf` is ISO UTC when a listed capability's evidence is no longer fresh, else null. |
+| `capabilities[]` | `{ id, label, group, availability, guarantee: { strength, scope }, evidence: { observedAt, source, freshness }, reason?, remedy?, affects }` |
+| `limits[]` | `{ id, label, value, unit, strength, observedAt }`; `value` is null when no limit applies. |
+
+`availability` is `available`, `unavailable`, `disabled` or `unknown`.
+`strength` is `kernel`, `application`, `soft`, `configured`, `none` or
+`unknown`. `freshness` is `fresh`, `stale` or `unknown`. None of the three
+implies another. Clients tolerate unknown ids, reasons and remedies, and read a
+missing field as unknown. A server without `capabilityReport` does not report
+its capabilities; that is not a claim that everything is available.
+
+Reading the report admits nothing. An operation renews the evidence it needs
+and can refuse with 503
+`{ error: "capability_unavailable", capabilityId, reason, message, remedy? }`
+(`CapabilityRefusal`), before any effect. `POST /api/status/worker-host` also
+renews this report's evidence; its response is unchanged.
+`CAPABILITY_REASONS` and `CAPABILITY_REMEDIES` give the wording for each code.
+
 <a id="missed-scheduled-jobs-additive-0460-5714"></a>
 
 ### Missed scheduled jobs (additive, 0.46.0, #5714)

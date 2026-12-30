@@ -486,7 +486,7 @@ healthy does not certify upstream model or brain CLI availability.
 
 **GET /api/status** is protected, accepts no inputs, and returns
 `{ healthy: boolean, uptime, version, software, cronJobs, cronScheduleCheck?, activeSession, metrics,
-runtime?, subscription?, backendAvailability?, nativeRecovery? }`. `version` is the configured source commit (default
+runtime?, subscription?, backendAvailability?, nativeRecovery?, capabilityReport? }`. `version` is the configured source commit (default
 `"dev"`), not a release; `software` is `{ release, sourceCommit }`. `cronJobs`
 contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError, schedule? }`, nullable
 when a job has not run; it includes recorded jobs, configured in-process
@@ -523,6 +523,12 @@ false while that recovery restriction remains. A numeric zero means no stage
 storage can belong to the quarantined identities. The diagnostics
 path is host-private and appears only behind authentication, never on `/health`.
 Healthy identities remain usable within provably available staging capacity.
+
+`capabilityReport` (#3135) says what this server can do for this brain, how
+strongly each protection holds and how recent the evidence is, with the
+server-computed `limited` summary. Reading it never waits for a check and
+admits nothing; expired evidence is renewed in the background
+([contract](integration-contract/http.md#capability-report-additive-3135)).
 
 `runtime.workerHost` is whether this host can run agent workers (#1632):
 `{ ordinary?, restricted? }`, each `{ available, checkedAt, trigger }` plus
