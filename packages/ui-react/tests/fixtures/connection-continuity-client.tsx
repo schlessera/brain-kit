@@ -173,6 +173,13 @@ try {
         if (queueReceiptOverflow) throw new Error("Continuity queue receipt capacity exceeded");
         return messages.map(message => queueReceipts.get(message) ?? 0);
       },
+      queueConfirmed: (sessionId: string) => {
+        const pending = root.stores.followUp.getState().pending[sessionId] ?? [];
+        const entry = pending[0];
+        return root.stores.chat.getState().activeSessionId === sessionId
+          && pending.length === 1 && entry?.confirmed === true && !!entry.requestId
+          && root.stores.drafts.getState().sends[entry.requestId]?.state === "accepted";
+      },
       queueOnlyUpdate: (message: string) => {
         const report = JSON.parse(message);
         const buffer = root.stores.chat.getState().buffers[report.sessionId];
