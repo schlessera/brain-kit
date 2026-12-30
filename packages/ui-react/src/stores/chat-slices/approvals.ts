@@ -27,9 +27,10 @@ import type {
 import type { ChatSliceContext } from "./buffers.js";
 import {
   callTurn,
+  findRequest,
   findTool,
   receiptTurn,
-  toolIdentity,
+  requestIdentity,
   withoutToolIdentity,
 } from "./tool-identity.js";
 
@@ -674,9 +675,8 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           return { networkApprovals: list };
         }
 
-        let msgs = [...chat.messages];
         const request = (previous: ToolCall | undefined, restored: boolean): ToolCall => ({
-          ...toolIdentity(toolUseId, turnId, previous),
+          ...requestIdentity(toolUseId, turnId, previous),
           id: toolUseId,
           name: toolName,
           input,
@@ -697,7 +697,8 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             ? { restored: true as const, ...(turnId ? { approvalTurnId: turnId } : {}) }
             : {}),
         });
-        const call = findTool(msgs, toolUseId, turnId, { name: toolName, input, approval: true });
+        const found = findRequest(chat.messages, toolUseId, turnId, { name: toolName, input });
+        const { call } = found;
         if (call === "stale") {
           // The client answers an ID with the turn that asked last. This
           // request is not drawn, so an open card must name its own turn.
@@ -709,12 +710,12 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           });
           return messages === chat.messages ? {} : { messages };
         }
-        const current = call && msgs[call.holder]!.toolCalls[call.index]!;
+        const current = call && found.messages[call.holder]!.toolCalls[call.index]!;
         if (current?.readOnly && current.readOnly !== "unlisted") return {};
         // The host holds one request under an ID, and one turn runs at a time.
         // An older turn's card can no longer be answered.
-        msgs = [
-          ...changeOpen(msgs, toolUseId, (tool) =>
+        const msgs = [
+          ...changeOpen(found.messages, toolUseId, (tool) =>
             tool === current ? tool : { ...tool, restored: true, readOnly: "ended" },
           ),
         ];

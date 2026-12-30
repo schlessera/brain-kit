@@ -737,6 +737,220 @@ describe("tool IDs across turns and reconnects", () => {
     expect(open(root)).toHaveLength(1);
   });
 
+  /** Each card still waiting: its ID and the input it shows. */
+  const waiting = (root: BrainUiRoot) =>
+    open(root).map((t) => [t.id, t.input.path, JSON.parse(t.inputJson).path]);
+  const nested = (socket: Socket, path: string) => {
+    const frame = { sessionId: "s1", turnId: "t1", toolUseId: "nested", toolName: "Read" };
+    const parentToolUseId = "crew";
+    socket.deliver({ type: "tool_use_start", ...frame, parentToolUseId });
+    socket.deliver({ type: "tool_use_complete", ...frame, parentToolUseId, input: { path } });
+  };
+
+  // A request can take the only streaming call of its name. That call can
+  // still be another one, and then asks under its own ID (F30).
+  for (const other of ["nested", "missed start"] as const) {
+    for (const input of ["same", "different"] as const) {
+      for (const back of ["same socket", "reconnect"] as const) {
+        for (const reverse of [false, true]) {
+          test(`two calls of one name each keep their own card · ${other} · input=${input} · ${back} · answered in reverse=${reverse}`, () => {
+            const { root, socket } = running("", true);
+            const main = turn(socket, "t1");
+            const path = input === "same" ? "sea" : "Scylla";
+            main.start("main");
+            main.input("main", '{"path":');
+            if (other === "nested") nested(socket, path);
+            const next = back === "reconnect" ? reconnect(root, socket, true) : socket;
+            ask(next, "t1", "nested", { path });
+            const first = open(root)[0]!;
+            turn(next, "t1").input("main", '"sea"}');
+            ask(next, "t1", "main");
+            const cards = [
+              ["nested", path, path],
+              ["main", "sea", "sea"],
+            ];
+            expect(waiting(root)).toEqual(cards);
+            // The host asks for both again after a reconnect.
+            ask(next, "t1", "main");
+            ask(next, "t1", "nested", { path });
+            expect(waiting(root)).toEqual(cards);
+            expect(calls(root)).toHaveLength(2);
+
+            const drawn = open(root);
+            const [one, two] = reverse ? [drawn[1]!, drawn[0]!] : [drawn[0]!, drawn[1]!];
+            expect(press(root, one)).toBe(true);
+            expect(open(root).map((t) => t.id)).toEqual([two.id]);
+            expect(press(root, one), "answered once").toBe(false);
+            expect(press(root, two, false)).toBe(true);
+            expect(press(root, first), "the first drawing is spent").toBe(false);
+            expect(replies(next).map(([, id]) => id)).toEqual([one.id, two.id]);
+            expect(calls(root).map((t) => [t.id, t.status])).toEqual([
+              ["nested", reverse ? "denied" : "approved"],
+              ["main", reverse ? "approved" : "denied"],
+            ]);
+
+            turn(next, "t1").result("main", "Home");
+            turn(next, "t1").result("nested", "Troy");
+            expect(calls(root).map((t) => [t.id, t.output])).toEqual([
+              ["nested", "Troy"],
+              ["main", "Home"],
+            ]);
+          });
+        }
+      }
+    }
+  }
+
+  for (const saved of [false, true]) {
+    test(`the main call completes before it asks · saved in a replay=${saved}`, () => {
+      const { root, socket } = running("", true);
+      turn(socket, "t1").start("main");
+      nested(socket, "Scylla");
+      ask(socket, "t1", "nested", { path: "Scylla" });
+      const next = saved ? reconnect(root, socket, true) : socket;
+      if (saved) {
+        const toolCalls = [{ id: "main", name: "Read", input: { path: "t1" } }];
+        replay(next, [prompt, { ...reply("t1"), content: "", toolCalls }]);
+        ask(next, "t1", "nested", { path: "Scylla" });
+      } else turn(next, "t1").complete("main");
+      turn(next, "t1").request("main");
+      const cards = [
+        ["main", "t1", "t1"],
+        ["nested", "Scylla", "Scylla"],
+      ];
+      expect(waiting(root).toSorted()).toEqual(cards);
+      expect(calls(root)).toHaveLength(2);
+      for (const card of open(root)) expect(press(root, card)).toBe(true);
+      expect(
+        replies(next)
+          .map(([, id, turnId]) => [id, turnId])
+          .toSorted(),
+      ).toEqual([
+        ["main", "t1"],
+        ["nested", "t1"],
+      ]);
+    });
+  }
+
+  test("a nested request leaves the main call that already asked alone", () => {
+    const { root, socket } = running("", true);
+    turn(socket, "t1").start("main");
+    ask(socket, "t1", "main");
+    nested(socket, "Scylla");
+    ask(socket, "t1", "nested", { path: "Scylla" });
+    expect(waiting(root)).toEqual([
+      ["main", "sea", "sea"],
+      ["nested", "Scylla", "Scylla"],
+    ]);
+  });
+
+  for (const closure of ["ended", "answered", "revoked", "result"] as const) {
+    test(`the main call can ask after the card that took it closed as ${closure}`, () => {
+      const { root, socket } = running("", true);
+      turn(socket, "t1").start("main");
+      // A settled answer restores the card, so another device can close it.
+      turn(socket, "t1").idle();
+      ask(socket, "t1", "nested");
+      ask(socket, "t1", "nested");
+      expect(calls(root).map((t) => [t.id, t.restored])).toEqual([["nested", true]]);
+      if (closure === "result") turn(socket, "t1").result("nested", "Troy");
+      else
+        root.stores.chat
+          .getState()
+          .closeRestoredApprovals("s1", [{ toolUseId: "nested", closure }]);
+      const closed = calls(root)[0]!;
+      ask(socket, "t1", "main");
+      expect(waiting(root)).toEqual([["main", "sea", "sea"]]);
+      ask(socket, "t1", "nested");
+      if (closure !== "result") {
+        expect(open(root).map((t) => t.id)).toEqual(["main"]);
+        expect(calls(root)[0]!.readOnly).toBe(closure);
+        expect(press(root, closed)).toBe(false);
+      }
+      expect(
+        press(
+          root,
+          open(root).find((t) => t.id === "main")!,
+        ),
+      ).toBe(true);
+      expect(replies(socket)).toEqual([["tool_approval", "main", "t1"]]);
+    });
+  }
+
+  for (const closed of [false, true]) {
+    test(`a call whose missed neighbor completed on it can still ask · closed=${closed}`, () => {
+      const { root, socket } = running("", true);
+      const main = turn(socket, "t1");
+      main.start("main");
+      main.complete("missed");
+      if (closed) {
+        main.idle();
+        main.request("missed");
+        root.stores.chat
+          .getState()
+          .closeRestoredApprovals("s1", [{ toolUseId: "missed", closure: "answered" }]);
+      }
+      ask(socket, "t1", "main");
+      expect(waiting(root)).toEqual([["main", "sea", "sea"]]);
+      expect(calls(root)[0]!.id).toBe("missed");
+      main.result("main", "Home");
+      expect(calls(root).map((t) => [t.id, t.output])).toEqual([
+        ["missed", undefined],
+        ["main", "Home"],
+      ]);
+    });
+  }
+
+  test("a call whose missed neighbor completed on it with the same input can still ask", () => {
+    const { root, socket } = running("", true);
+    const main = turn(socket, "t1");
+    main.start("main");
+    main.complete("missed");
+    main.request("main");
+    expect(waiting(root)).toEqual([["main", "t1", "t1"]]);
+    main.request("missed");
+    expect(waiting(root)).toEqual([
+      ["missed", "t1", "t1"],
+      ["main", "t1", "t1"],
+    ]);
+  });
+
+  test("a call that asks under its own ID takes no third call of the same name", () => {
+    const { root, socket } = running("", true);
+    const main = turn(socket, "t1");
+    main.start("main");
+    ask(socket, "t1", "nested", { path: "Scylla" });
+    main.start("third");
+    ask(socket, "t1", "main");
+    expect(calls(root).map((t) => [t.id, t.status])).toEqual([
+      ["nested", "pending_approval"],
+      ["third", "streaming"],
+      ["main", "pending_approval"],
+    ]);
+    main.input("third", '{"path":"Troy"}');
+    ask(socket, "t1", "third", { path: "Troy" });
+    expect(waiting(root)).toEqual([
+      ["nested", "Scylla", "Scylla"],
+      ["third", "Troy", "Troy"],
+      ["main", "sea", "sea"],
+    ]);
+  });
+
+  test("a later turn can reuse the ID of a call that asked for itself", () => {
+    const { root, socket } = running("", true);
+    turn(socket, "t1").start("main");
+    ask(socket, "t1", "nested", { path: "Scylla" });
+    ask(socket, "t1", "main");
+    const stale = open(root)[1]!;
+    turn(socket, "t2").start("temporary");
+    ask(socket, "t2", "main");
+    expect(open(root).map((t) => t.id)).toEqual(["nested", "main"]);
+    expect(press(root, stale)).toBe(false);
+    ask(socket, "t1", "main");
+    expect(press(root, open(root)[1]!)).toBe(true);
+    expect(replies(socket)).toEqual([["tool_approval", "main", "t2"]]);
+  });
+
   for (const between of ["voice", "late result", "both"] as const) {
     test(`a later stamp takes back a replayed call changed in between · ${between}`, () => {
       const { root, socket } = running("", true);

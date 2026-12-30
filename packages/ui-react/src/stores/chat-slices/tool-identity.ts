@@ -9,12 +9,32 @@ const initialId = Symbol("initialId");
 // A replayed call whose answer has no turn yet has a tentative owner. Keep the
 // call as history sent it, through any receipt or result applied since.
 const savedCall = Symbol("savedCall");
-type Call = ToolCall & { [inputTurn]?: string; [initialId]?: string; [savedCall]?: ToolCall };
+// A request took this call by its name alone. The call can be another one,
+// such as the main agent's when a nested tool asked.
+const takenByRequest = Symbol("takenByRequest");
+type Call = ToolCall & {
+  [inputTurn]?: string;
+  [initialId]?: string;
+  [savedCall]?: ToolCall;
+  [takenByRequest]?: true;
+};
 
 export function toolIdentity(id: string, turnId?: string, previous?: Call) {
   const turn = turnId ?? previous?.[inputTurn];
   const initial = previous && previous.id !== id ? previous.id : previous?.[initialId];
-  return { ...(turn && { [inputTurn]: turn }), ...(initial && { [initialId]: initial }) };
+  return {
+    ...(turn && { [inputTurn]: turn }),
+    ...(initial && { [initialId]: initial }),
+    ...(previous?.[takenByRequest] && { [takenByRequest]: true as const }),
+  };
+}
+
+/** The identity of the card for a request, on the call it was matched to. */
+export function requestIdentity(id: string, turnId?: string, previous?: Call) {
+  return {
+    ...toolIdentity(id, turnId, previous),
+    ...(previous && previous.id !== id && { [takenByRequest]: true as const }),
+  };
 }
 
 // Only for associating a displayed receipt. Never substitute this
@@ -24,7 +44,12 @@ export function receiptTurn(tool: Call, row: ChatMessage) {
 }
 
 export function withoutToolIdentity(tool: Call): ToolCall {
-  const { [inputTurn]: _turn, [initialId]: _id, [savedCall]: _saved, ...rest } = tool;
+  const { [inputTurn]: _turn, [savedCall]: _saved, ...rest } = tool as Call;
+  return withoutRetiredId(rest);
+}
+
+function withoutRetiredId(tool: Call): Call {
+  const { [initialId]: _id, [takenByRequest]: _taken, ...rest } = tool;
   return rest;
 }
 
@@ -38,6 +63,8 @@ export const latestTool = (messages: readonly ChatMessage[], id: string): ToolCa
     ?.toolCalls.findLast((t) => t.id === id);
 
 type Location = { holder: number; index: number };
+// `foreign`: the call only took this ID's place, and the request is another call's.
+type Match = Location & { foreign?: true };
 
 const seenAbove = (messages: ChatMessage[], holder: number, turnId?: string) =>
   messages
@@ -58,8 +85,9 @@ export function findTool(
   messages: ChatMessage[],
   id: string | undefined,
   turnId?: string,
-  transition?: Pick<ToolCall, "name" | "input"> & { approval?: boolean },
-): Location | "stale" | undefined {
+  // Without a name, only the ID can match.
+  transition?: Partial<Pick<ToolCall, "name">> & Pick<ToolCall, "input"> & { approval?: boolean },
+): Match | "stale" | undefined {
   const request = transition?.approval;
   let candidate: Location | undefined;
   let candidateBound = false;
@@ -109,7 +137,19 @@ export function findTool(
           !sameSavedInput(tool.input, transition.input)
         )
           continue;
-        if (sameTurn) return tool.id === id ? { holder, index } : "stale";
+        if (sameTurn && tool.id === id) return { holder, index };
+        if (sameTurn) {
+          // Only a call that never asked can be taken, so this is the first
+          // request under its own ID. Hold it back only as a repeat of the
+          // same call: its own completion renamed it and it closed since.
+          const repeat =
+            !tool[takenByRequest] &&
+            tool.readOnly &&
+            tool.readOnly !== "unlisted" &&
+            tool.name === transition?.name &&
+            sameSavedInput(tool.input, transition.input);
+          return request && !repeat ? { holder, index, foreign: true } : "stale";
+        }
         // An older turn's ID cannot veto a newer turn's transition.
         // The host can restore a request on a new answer before its
         // tool arrives. Never replace or reopen a closed card. One whose
@@ -140,6 +180,28 @@ export function findTool(
     if (turnId && (message.turnId ?? message.streamTurnId) === turnId) laterTurn = true;
   }
   return ambiguous ? undefined : candidate;
+}
+
+/**
+ * The call a request is for. One whose ID another card took over gets the ID
+ * back: that card keeps its own, and `messages` no longer ties the two.
+ */
+export function findRequest(
+  messages: ChatMessage[],
+  id: string,
+  turnId: string | undefined,
+  { name, input }: Pick<ToolCall, "name" | "input">,
+): { messages: ChatMessage[]; call: Location | "stale" | undefined } {
+  const call = findTool(messages, id, turnId, { name, input, approval: true });
+  if (!call || call === "stale" || !call.foreign) return { messages, call };
+  const row = messages[call.holder]!;
+  const card = withoutRetiredId(row.toolCalls[call.index]!);
+  const released = messages.with(call.holder, {
+    ...row,
+    toolCalls: row.toolCalls.with(call.index, card),
+  });
+  // This call's start was seen, so it is no other streaming call's either.
+  return { messages: released, call: findTool(released, id, turnId, { input, approval: true }) };
 }
 
 /**
