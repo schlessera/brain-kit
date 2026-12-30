@@ -8,6 +8,7 @@ registerToolRowsDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { cleanup, render } from "@testing-library/react";
+import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ServerMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
@@ -179,6 +180,103 @@ describe("a declared custom prefix", () => {
     expect(calls(root).map(bridgeToolOf)).toEqual([null]);
     root.stores.chat.setState({ backendIds: { [CHAT]: "odyssey" } });
     expect(calls(root).map(bridgeToolOf), "LATE_OWNER_RESTAMPS").toEqual(["get_current_location"]);
+  });
+});
+
+describe("a question the host has raised, when the roster arrives after it", () => {
+  const open = (id: string, name: string, output?: string): SessionHistoryMessage => ({
+    role: "assistant",
+    content: "",
+    toolCalls: [{ id, name, input: { questions: QUESTIONS }, ...(output ? { output } : {}) }],
+  });
+  const raise = (root: BrainUiRoot, fields: Record<string, unknown> = {}) =>
+    frame(root, {
+      type: "ask_user_request",
+      turnId: "voyage",
+      requestId: "ask",
+      questions: QUESTIONS,
+      ...fields,
+    });
+  const arrive = (root: BrainUiRoot, prefix: string) =>
+    root.stores.provider.setState({ backends: rosterOf({ odyssey: prefix }) });
+
+  test("keeps its turn, which its answer must carry", () => {
+    const root = makeRoot({});
+    frame(root, { type: "session_history", messages: [open("ask", `${PREFIX}ask_user`)] });
+    raise(root);
+    const [before] = asks(root);
+    expect(before?.turnId).toBe("voyage");
+    arrive(root, PREFIX);
+    expect(asks(root), "LATE_ROSTER_KEEPS_LIVE_QUESTION").toEqual([before!]);
+    expect(calls(root).filter(isAskExchangeTool)).toHaveLength(1);
+  });
+
+  test("keeps the answer given before it", () => {
+    const root = makeRoot({});
+    frame(root, { type: "session_history", messages: [open("ask", `${PREFIX}ask_user`)] });
+    raise(root);
+    root.stores.chat.getState().submitAskUserAnswers(CHAT, "ask", ANSWERS.answers);
+    arrive(root, PREFIX);
+    expect(asks(root)[0]!.answers, "LATE_ROSTER_KEEPS_GIVEN_ANSWER").toEqual(ANSWERS.answers);
+  });
+
+  test("moves a deferred question onto its own call, once and still awaiting", () => {
+    const root = makeRoot({});
+    frame(root, {
+      type: "session_history",
+      messages: [
+        open("ask", `${PREFIX}ask_user`, JSON.stringify(ASK_DEFERRED_PAYLOAD)),
+        { role: "assistant", content: "The question stays open.", toolCalls: [] },
+      ],
+    });
+    // Its call is not known to be a question yet, so the last answer draws it.
+    raise(root, { awaiting: true });
+    arrive(root, PREFIX);
+    expect(
+      messages(root).map((message) =>
+        (message.askUserExchanges ?? []).map((ask) => [ask.requestId, ask.turnId, ask.awaiting]),
+      ),
+      "LATE_ROSTER_ONE_CARD_ON_ITS_CALL",
+    ).toEqual([[["ask", "voyage", true]], []]);
+  });
+
+  test("stays when the prefix makes its call another tool: the host asked it", () => {
+    const root = makeRoot({});
+    frame(root, { type: "session_history", messages: [open("ask", "ask_user")] });
+    raise(root);
+    arrive(root, PREFIX);
+    expect(
+      asks(root).map((ask) => [ask.requestId, ask.turnId]),
+      "HOST_QUESTION_OUTLIVES_ITS_NAME",
+    ).toEqual([["ask", "voyage"]]);
+  });
+
+  test("keeps an answered one whose call becomes another tool", () => {
+    const root = makeRoot({});
+    frame(root, { type: "session_history", messages: [open("ask", "ask_user")] });
+    raise(root);
+    root.stores.chat.getState().submitAskUserAnswers(CHAT, "ask", ANSWERS.answers);
+    arrive(root, PREFIX);
+    expect(
+      asks(root).map((ask) => [ask.turnId, ask.answers]),
+      "ANSWERED_QUESTION_OUTLIVES_ITS_NAME",
+    ).toEqual([["voyage", ANSWERS.answers]]);
+  });
+
+  test("leaves the card of a call whose meaning does not change", () => {
+    const root = makeRoot({});
+    const [bare] = open("bare", "ask_user").toolCalls;
+    const [prefixed] = open("prefixed", "mcp__brain-ui__ask_user").toolCalls;
+    frame(root, {
+      type: "session_history",
+      messages: [{ role: "assistant", content: "", toolCalls: [bare!, prefixed!] }],
+    });
+    expect(asks(root).map((ask) => ask.requestId)).toEqual(["bare", "prefixed"]);
+    arrive(root, "");
+    expect(
+      asks(root).map((ask) => ask.requestId),
+      "UNCHANGED_CALL_KEEPS_ITS_CARD",
+    ).toEqual(["bare"]);
   });
 });
 

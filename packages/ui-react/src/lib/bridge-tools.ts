@@ -4,9 +4,10 @@
  * prefix can arrive after them.
  */
 import type { BrainStores } from "../stores/create-stores.js";
+import { reconcileAsks } from "../stores/chat-slices/transcript.js";
 import type { ChatKey, ChatMessage, SessionChat } from "../stores/chat-state.js";
 import { reconstructAskUserExchanges } from "./ask-history.js";
-import { declaredBridgeTool } from "./tool-names.js";
+import { declaredBridgeTool, isAskExchangeTool } from "./tool-names.js";
 
 /** The prefix declared by the backend that owns a chat; undefined while either is unknown. */
 export function bridgePrefixOf(
@@ -32,12 +33,24 @@ function restampMessage(message: ChatMessage, prefix: string | null | undefined)
   });
   if (!changed.size) return message;
   if (!message.fromHistory) return { ...message, toolCalls };
-  // A replayed question's card is rebuilt from its call, so it follows the
-  // call that has just become, or stopped being, one.
+  // A card replay built from its call follows the call that has just become, or
+  // stopped being, a question. One the host raised does not come from the call:
+  // it holds the turn its answer must carry, and what the reader gave.
   const { askUserExchanges, ...rest } = message;
+  const replayed = new Set(
+    message.toolCalls
+      .filter((tool) => changed.has(tool.id) && isAskExchangeTool(tool))
+      .map((tool) => tool.id),
+  );
+  const kept = (askUserExchanges ?? []).filter(
+    (ask) => ask.turnId !== undefined || !replayed.has(ask.requestId),
+  );
+  const held = new Set(kept.map((ask) => ask.requestId));
   const exchanges = [
-    ...(askUserExchanges ?? []).filter((ask) => !changed.has(ask.requestId)),
-    ...(reconstructAskUserExchanges(toolCalls) ?? []).filter((ask) => changed.has(ask.requestId)),
+    ...kept,
+    ...(reconstructAskUserExchanges(toolCalls) ?? []).filter(
+      (ask) => changed.has(ask.requestId) && !held.has(ask.requestId),
+    ),
   ];
   return { ...rest, toolCalls, ...(exchanges.length ? { askUserExchanges: exchanges } : {}) };
 }
@@ -59,7 +72,11 @@ function restampChat(
     if (next !== message) changed = true;
     return next;
   });
-  return changed ? { ...chat, messages } : chat;
+  if (!changed) return chat;
+  // A question raised before its call was known to be one is on another
+  // message: it moves to its call, as it does when history brings the call.
+  reconcileAsks(messages, chat.messages, { ...chat, askUser: null });
+  return { ...chat, messages };
 }
 
 /** Restamps a root's chats as they, their owners or the backend roster change. Returns the stop. */
