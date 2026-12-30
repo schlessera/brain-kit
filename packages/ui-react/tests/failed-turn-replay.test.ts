@@ -3930,22 +3930,22 @@ describe("a failed message when the next one waits for an approval", () => {
         }
       });
 
-    test("keeps the next answer when two in the same words are above it", async () => {
-      const page = await sending(false);
-      page.turn(ASK, "one", { partial: "The oars are out." });
-      const held = [...LOG, row("user", ASK), row("user", ASK), ...answer("The", "oars")];
-      respond(await page.reconnect(), held);
-      const asked = [...held, row("user", ASK)];
-      await returns(page, asked, [], "three");
-      page.says("three", "Heave.");
-      for (let n = 0; n < 3; n++) {
-        await returns(page, asked, [], "three");
-        const drawn = words(page);
-        expect(drawn.filter(([text]) => text === ASK)).toHaveLength(3);
-        expect(drawn).toContainEqual(["The oars are out.", "failed"]);
-        expect(drawn.slice(-2)).toEqual([said(ASK), said("Heave.")]);
-      }
-    });
+    for (const text of ["Heave.", "The oars"])
+      test(`keeps the next answer (${text}) when two in the same words are above it`, async () => {
+        const page = await sending(false);
+        page.turn(ASK, "one", { partial: "The oars are out." });
+        const held = [...LOG, row("user", ASK), row("user", ASK), ...answer("The", "oars")];
+        respond(await page.reconnect(), held);
+        const asked = [...held, row("user", ASK)];
+        page.says("three", text);
+        for (let n = 0; n < 3; n++) {
+          await returns(page, asked, [], "three");
+          const drawn = words(page);
+          expect(drawn.filter(([text]) => text === ASK)).toHaveLength(3);
+          expect(drawn).toContainEqual(["The oars are out.", "failed"]);
+          expect(drawn.slice(-2)).toEqual([said(ASK), said(text)]);
+        }
+      });
 
     // Another message in the same words failed too, and the host has one of them.
     for (const receipt of [true, false])

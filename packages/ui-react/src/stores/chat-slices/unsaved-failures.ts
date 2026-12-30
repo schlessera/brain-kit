@@ -150,13 +150,7 @@ function storedAlone(prompt: ChatMessage, answer: ChatMessage[], saved: Turn[]):
   if (!stored) return answer;
   // The host names the turn, and its answer has more than the lowest row.
   const together = saved.find((one) => !!one.turn && one.turn === turnOf(below[0]!));
-  if (
-    together &&
-    together.text !== above &&
-    samePrompt(together, asked!) &&
-    !startsAlike(together.text, text)
-  )
-    return answer;
+  if (together && !startsAlike(together.text, text)) return answer;
   // A failed one that says what an unnamed answer does can still be neither's.
   const whole = !!text && !below.some(failedHere);
   const other = saved.some(
