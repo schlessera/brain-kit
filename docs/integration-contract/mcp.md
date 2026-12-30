@@ -855,7 +855,8 @@ tool's result is meant to be rendered as a component rather than read as text:
 
 **Pending ask IDs.** `ask_user`, `ask_user_list`, `ask_user_rank` and
 `ask_user_form` share one request ID space across turns. While an ID is
-pending, including a deferred question still awaiting its answer, the host
+pending, including a deferred question still awaiting its answer or whose late
+answer has not reached the backend yet, the host
 rejects a second call with `Duplicate ask-user request id` and logs one ERROR
 with `request.id`. It emits no second card or waiting status. Only the original
 request receives its answer or cancellation.

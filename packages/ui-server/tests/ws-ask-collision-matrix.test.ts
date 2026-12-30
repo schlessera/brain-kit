@@ -13,6 +13,18 @@ import { until } from "../../../tests/helpers/until";
 const KINDS = ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"] as const;
 type Kind = (typeof KINDS)[number];
 
+const QUESTIONS = [
+  {
+    question: "Which road?",
+    header: "Road",
+    multiSelect: false,
+    options: [
+      { label: "Sea", description: "By ship" },
+      { label: "Land", description: "On foot" },
+    ],
+  },
+];
+
 function ask(bridge: BackendBridge, kind: Kind): Promise<unknown> {
   switch (kind) {
     case "ask_user":
@@ -199,4 +211,54 @@ describe("ask-user id collisions (#2773)", () => {
     expect(host.coordinator.awaitingAsk("ithaca")).toBe(awaiting);
     expect(host.coordinator.pendingAsk("ithaca")).toBeUndefined();
   });
+
+  for (const outcome of ["refused", "lost", "ended", "delivered"] as const) {
+    for (const duplicate of KINDS) {
+      test(`a deferred answer in flight keeps its ID from ${duplicate}, then ${outcome}`, async () => {
+        const { host, sent, bridges, cancel } = await setup();
+        host.askGraceMs = 0;
+        const deferred = await bridges[0]!.askUser!("ithaca", QUESTIONS, { deferrable: true });
+        expect(deferred).toEqual({ deferred: true });
+        const { coordinator } = host;
+        const awaiting = coordinator.awaitingAsk("ithaca")!;
+        const submission = { submissionId: "sail-home", principalId: awaiting.turnPrincipalId };
+        coordinator.acceptAwaitingAsk(awaiting, submission);
+        expect(coordinator.awaitingAsk("ithaca")).toBeUndefined();
+        const frames = sent.length;
+        const emit = spyOn(host.log, "emit");
+        try {
+          const second = ask(bridges[1]!, duplicate);
+          second.catch(() => {});
+          expect(coordinator.pendingAsk("ithaca"), "IN_FLIGHT_ID").toBeUndefined();
+          await expect(second).rejects.toThrow("Duplicate ask-user request id");
+          expect(sent.slice(frames)).toEqual([]);
+          const errors = emit.mock.calls.filter(([record]) => record.severityText === "ERROR");
+          expect(errors).toHaveLength(1);
+        } finally {
+          emit.mockRestore();
+        }
+        // The refusal leaves the submission's own outcome alone.
+        expect(coordinator.askOutcome("ithaca")).toMatchObject({
+          state: "accepted",
+          ...submission,
+        });
+        if (outcome === "ended") coordinator.endAwaitingAsks(awaiting.sessionId);
+        if (outcome === "refused") coordinator.reinstateAwaitingAsk(awaiting);
+        else if (outcome === "delivered") coordinator.lateAnswerDelivered(awaiting);
+        else coordinator.lateAnswerLost(awaiting);
+        const back = outcome === "refused" || outcome === "lost";
+        expect(coordinator.awaitingAsk("ithaca")).toBe(back ? awaiting : undefined);
+        // Settled, the ID is free again. Awaiting, it still is not.
+        const third = ask(bridges[1]!, duplicate);
+        third.catch(() => {});
+        if (back) await expect(third).rejects.toThrow("Duplicate ask-user request id");
+        else {
+          const pending = coordinator.pendingAsk("ithaca")!;
+          expect(pending.kind, "ID_FREE_ONCE_SETTLED").toBe(duplicate);
+          cancel(pending.entry.turnId);
+          await expect(third).rejects.toThrow("Dismissed original");
+        }
+      });
+    }
+  }
 });

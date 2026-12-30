@@ -1278,11 +1278,17 @@ export class TurnCoordinator {
   /**
    * All four kinds share one ID space. Reject before emitting a card or
    * recording a drained turn's outcome against another question's ID.
-   * Deferred questions still answer status checks with "pending".
+   * Deferred questions still answer status checks with "pending". One whose
+   * late answer the chat has taken but not yet given to the backend keeps its
+   * ID too: if that answer is refused or lost, the question awaits again.
    */
   openAsk<K extends AskKind>(kind: K, entry: PendingAskEntry<K>): boolean {
     const { requestId } = entry;
-    if (this.#asks.has(requestId) || this.awaitingAsk(requestId)) {
+    if (
+      this.#asks.has(requestId) ||
+      this.awaitingAsk(requestId) ||
+      this.#answering.has(requestId)
+    ) {
       this.#log?.emit({
         severityText: "ERROR",
         body: "ask-user id collision: already pending",
