@@ -54,8 +54,8 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             reply &&
             !reply.isStreaming &&
             owner !== turnId &&
-            // And one that failed under another turn's name keeps its own failure.
-            (reply.fromHistory || (reply.failure && owner))
+            // One that another turn streamed is that turn's.
+            (reply.fromHistory || (owner && turnId))
           )
             index = -1;
           if (index === -1) {

@@ -20,6 +20,7 @@ import { isAskExchangeTool } from "../../lib/tool-names.js";
 import {
   beforeReplay,
   failedHere,
+  includesDrawnText,
   keepUnsaved,
   replaced,
   type Running,
@@ -121,13 +122,6 @@ function drawnText(message: ChatMessage): string {
       .map((part) => part.text)
       .join("") || message.content
   );
-}
-
-/** Lost deltas leave holes; subsequent deltas retain their order. */
-function includesDrawnText(text: string, drawn: string): boolean {
-  let at = 0;
-  for (let i = 0; i < text.length && at < drawn.length; i++) if (text[i] === drawn[at]) at++;
-  return at === drawn.length;
 }
 
 /** Shared tools keep their chronological IDs even when either copy missed a call. */
@@ -878,7 +872,8 @@ function settleReplay(
   if (at >= received.length) return chat;
   const drawn = keepDrawnMessages(
     received,
-    { messages: rest, isStreaming: chat.isStreaming },
+    // The rows say which is live: a chunk can drop an answer that belongs here.
+    { messages: rest, isStreaming: true },
     true,
     chat.messages.slice(0, at),
   );
@@ -1132,8 +1127,9 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         };
         // Running status cannot make a lagging replay authoritative over
         // the live answer and its already drawn prefix.
-        if (keepRunning && existing.isStreaming)
-          return { messages: keep(existing.messages), replay: undefined };
+        const { isStreaming } = existing;
+        if (keepRunning && isStreaming)
+          return { messages: keep(existing.messages), isStreaming, replay: undefined };
         const { rest } = withoutUnsaved(before, received, true, running);
         const now = existing.messages.at(-1);
         const live = base.messages.at(-1);

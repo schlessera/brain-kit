@@ -1064,14 +1064,39 @@ test("only a row of nothing but cards, and of the same turn, belongs to the fail
 });
 
 test("a live answer below a stored one is apart only when the host has both", () => {
-  const drawn = [you(ASK), it("Aye."), it("More.", { turnId: "one" })];
-  const rows = (saved: ChatMessage[]) => turnsIn(drawn, turnsIn(saved))[0]!.rows.length;
+  const live = it("More.", { turnId: "one", fromHistory: false });
+  const rows = (saved: ChatMessage[], below = live) =>
+    turnsIn([you(ASK), it("Aye."), below], turnsIn(saved))[0]!.rows.length;
   expect(rows([you(ASK), it("Aye."), you("Row!"), it("More.", { turnId: "one" })])).toBe(1);
   expect(rows([you(ASK), it("Aye."), you("Row!"), it("More.")])).toBe(1);
+  // The host's own rows are below their message.
+  const stored = it("More.", { turnId: "one" });
+  expect(rows([you(ASK), it("Aye."), you(ASK), it("Aye."), stored], stored)).toBe(2);
   // A shared beginning, or the same words below another message, does not say so.
   expect(rows([you(ASK), it("Aye."), you("Row!"), it("More. Heave.")])).toBe(2);
   expect(rows([you("Row!"), it("Aye."), you(ASK), it("Aye. More.", { turnId: "one" })])).toBe(2);
   expect(rows([you(ASK), it("Aye.", { turnId: "one" })])).toBe(2);
+});
+
+test("a turn below a message without a receipt starts below the host's whole answer to that", () => {
+  const above = [you("Who rows?"), it("We all do.")];
+  const host = [...above, you("When does the tide turn?"), it("At dusk."), it("Not before.")];
+  const mine = (role: ChatMessage["role"], content: string, more = {}) =>
+    row(role, content, { fromHistory: undefined, ...more });
+  const failed = [
+    mine("user", "Who steers?"),
+    mine("assistant", "", { failure: NO_CREW, failureReceived: true }),
+  ];
+  const next = [mine("user", ASK), mine("assistant", "We sail.")];
+  const live = [
+    mine("user", "Where is Charybdis?"),
+    mine("assistant", "", { isStreaming: true, streamTurnId: "charybdis" }),
+  ];
+  const { rest } = withoutUnsaved([...above, ...failed, ...next, ...live], host, true, {
+    turn: "charybdis",
+    sent: [{ text: "When does the tide turn?", below: [...above, ...failed] }],
+  });
+  expect(rest).toEqual([...host, ...next, ...live]);
 });
 
 describe("the pairs of drawn turns and the host's", () => {
@@ -1085,13 +1110,52 @@ describe("the pairs of drawn turns and the host's", () => {
   });
 
   test("a shared tool makes one of a named answer and a failure without a name or words", () => {
-    const calls = (id: string) => [{ id, name: "Read", args: {}, status: "completed" as const }];
     const failed = (id: string) =>
       it("", { toolCalls: calls(id), failure: NO_CREW, failureReceived: true, fromHistory: false });
     const saved = [you(ASK), it("Aye.", { turnId: "one", toolCalls: calls("wind") })];
     const asked = you(ASK, { fromHistory: false });
     expect(pairs([asked, failed("wind")], saved)).toEqual([[0, 0]]);
     expect(pairs([asked, failed("oars")], saved)).toEqual([]);
+  });
+
+  const here = { fromHistory: false };
+  const calls = (id: string) => [{ id, name: "Read", args: {}, status: "completed" as const }];
+
+  // This page can have missed a part of what runs. It does not make up another text.
+  const says: Record<string, [host: ChatMessage[], known: boolean, prompt?: object]> = {
+    "another text": [[you(ASK), it("Slack water.")], false],
+    "more text": [[you(ASK), it("The tide turns at dusk.")], true],
+    "less text": [[you(ASK), it("turns")], true],
+    "another text under its name": [[you(ASK), it("Slack water.", { turnId: "two" })], true],
+    "another text with its tool": [
+      [you(ASK), it("Let me look.", { toolCalls: calls("row") })],
+      true,
+    ],
+    "another text to a message it had before": [
+      [you(ASK), it("Let me look.")],
+      true,
+      { fromHistory: true },
+    ],
+  };
+  for (const [what, [host, known, prompt = here]] of Object.entries(says))
+    test(`the running turn is ${known ? "" : "not "}the host's last one that has ${what}`, () => {
+      const answer = { ...here, turnId: "two", isStreaming: true, toolCalls: calls("row") };
+      const drawn = [you(ASK, prompt), it("The tide turns.", answer)];
+      const pairs = pairTurns(turnsIn(drawn), turnsIn(host), { turn: "two" });
+      expect([...pairs.keys()]).toEqual(known ? [0] : []);
+    });
+
+  test("a finished answer is the host's shorter one unless a failed turn can have it", () => {
+    const failed = { ...here, turnId: "one", failure: NO_CREW, failureReceived: true };
+    const ended = [you(ASK, here), it("Aye. More.", { ...here, turnId: "two" })];
+    const host = [you(ASK), it("Aye.")];
+    expect(pairs(ended, host)).toEqual([[0, 0]]);
+    expect(pairs([you(ASK, here), it("Aye.", failed), ...ended], host)).toEqual([[0, 0]]);
+    // Not one with other words or another answer, or one that did not fail.
+    expect(pairs([you("Row!", here), it("Aye.", failed), ...ended], host)).toEqual([[2, 0]]);
+    expect(pairs([you(ASK, here), it("Heave.", failed), ...ended], host)).toEqual([[2, 0]]);
+    const other = it("Aye. No.", { ...here, turnId: "one" });
+    expect(pairs([you(ASK, here), other, ...ended], host)).toEqual([[0, 0]]);
   });
 
   test("never cross, also when the host has the turns in another order", () => {

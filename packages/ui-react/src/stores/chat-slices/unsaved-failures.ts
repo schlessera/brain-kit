@@ -135,7 +135,8 @@ function ownRows(answer: ChatMessage[]): ChatMessage[] {
 function storedAlone(prompt: ChatMessage, answer: ChatMessage[], saved: Turn[]): ChatMessage[] {
   const live = answer.findIndex((row) => turnOf(row));
   const above = answerText(answer.slice(0, Math.max(live, 0)));
-  if (!above) return answer;
+  // The host's own rows are below their message.
+  if (!above || answer[live]!.fromHistory) return answer;
   const below = answer.slice(live);
   const text = answerText(below);
   const [asked] = turnsIn([prompt]);
@@ -267,11 +268,30 @@ function runsUnstored(drawn: Turn[], saved: Turn[], running: Running): boolean {
   return sent.length > 0 && !sent.some((one) => holds(saved, one, before));
 }
 
+/** Lost deltas leave holes; subsequent deltas retain their order. */
+export function includesDrawnText(text: string, drawn: string): boolean {
+  let at = 0;
+  for (let i = 0; i < text.length && at < drawn.length; i++) if (text[i] === drawn[at]) at++;
+  return at === drawn.length;
+}
+
+/**
+ * Whether the host's answer is not what the running turn, `own`, says here. This
+ * page can have missed any part of that, but it does not show another thing.
+ */
+const saysOther = (saved: Turn, own: Turn) =>
+  !own.prompt.fromHistory &&
+  !sameTurn(saved, own) &&
+  !sameTools(saved, own) &&
+  !includesDrawnText(saved.text, own.text) &&
+  !includesDrawnText(own.text, saved.text);
+
 /** Whether the host's `saved` turns hold the running turn's message, `own`, sent after `before`. */
 function holds(saved: Turn[], own: Turn, before: Turn[]): boolean {
   const last = saved.at(-1)!;
+  saved = saved.filter((turn) => !saysOther(turn, own));
   const has = (turns: Turn[], one: Turn) => turns.some((turn) => samePrompt(turn, one));
-  if (samePrompt(last, own)) return true;
+  if (samePrompt(last, own) && !saysOther(last, own)) return true;
   // The last message can be one that the running turn took. When this page has
   // seen both in earlier turns, they can be those turns' messages just as well.
   return has(saved, own) && !(has(before, own) && has(before, last));
@@ -293,7 +313,9 @@ const unreceipted = (saved: Turn, sent: readonly Unreceipted[] = [], answer?: Ch
 function evidenceAlone(saved: Turn, drawn: Turn, newest: Newest): number {
   const answered = likeness(saved, drawn);
   if (otherTurn(saved, drawn) || (saved.text && drawn.text && !answered)) return 0;
-  if (!unreceipted(saved, newest.sent, drawn.prompt)) return answered;
+  if (!unreceipted(saved, newest.sent, drawn.prompt))
+    // The running turn is sooner that of the host's last message than no turn's.
+    return answered || (saved === newest.last && drawn.turn === newest.running ? WORDS / 2 : 0);
   // More than a turn in the same words that failed before it, and less than one
   // that was sent after it.
   const after = newest.drawn.some(
@@ -323,8 +345,17 @@ function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
   if (otherTurn(saved, drawn) || (!named && !samePrompt(saved, drawn))) return 0;
   if (answersOther(saved, drawn, newest.alone)) return 0;
   const failed = drawn.rows.some(failedHere);
-  // The host has the whole of an answer that ended well. A shorter one is another turn's.
-  if (!named && !failed && outgrows(drawn, saved) && !drawn.rows.some((row) => row.isStreaming))
+  // The host has the whole of an answer that ended well. A shorter one is that
+  // of a failed turn which began the same. Without one, this page missed the end.
+  if (
+    !named &&
+    !failed &&
+    outgrows(drawn, saved) &&
+    !drawn.rows.some((row) => row.isStreaming) &&
+    newest.drawn.some(
+      (one) => one.rows.some(failedHere) && samePrompt(saved, one) && sameAnswer(saved, one),
+    )
+  )
     return 0;
   // A failure with no name and no words has nothing of the turn that the host names.
   if (failed && silent(saved, drawn) && !drawn.prompt.fromHistory) return 0;
@@ -422,6 +453,9 @@ export function pairTurns(
   const start = drawn.findIndex((one, i) => !repeats(one, saved[i]));
   if (start < 0 && !alone.length) return pairs;
   const compared = start < 0 ? drawn.length : start;
+  // The pairs are in order: what is above one of these has none after it.
+  const above = drawn[compared - 1]?.at ?? -1;
+  alone = alone.filter(({ at }) => at > above);
   drawn = drawn.slice(compared);
   saved = saved.slice(compared);
   const last = saved.at(-1);
@@ -487,6 +521,8 @@ function waitingTurns(rows: ChatMessage[], sent: readonly Unreceipted[] = []): T
  * failed turns it does not hold. Prompts both sides have, in order, say where a
  * turn belongs: a backend may store one answer as several rows. Before the
  * replay is `whole`, a turn past what has arrived stays where it is drawn.
+ * `rest` is compared with the history row by row: each turn both have starts at
+ * the same place in the two, whatever the answers above it are.
  * `running` is the host's running turn, when it has named it.
  * `pairs` has the host's turn for each prompt, by its place in `rows`, and
  * `unsure` the host's message that can be the running turn's or a failed one's.
@@ -518,12 +554,16 @@ export function withoutUnsaved(
   /** Whether `one` failed here under the words of the host's `other`. */
   const alike = (one: Turn, other: Turn) => one.rows.some(failedHere) && samePrompt(other, one);
   const holder = drawn.find(({ at }) => last && pairs.get(at) === last);
+  const unstored = !!running && runsUnstored(drawn, saved, running);
+  const own = unstored ? ownRunning(drawn, running) : undefined;
+  /** The message of the running turn, when it is below all that the host has. */
+  const newest = own?.prompt.fromHistory ? undefined : own?.at;
   const unsure =
     last &&
     !last.turn &&
     !last.rows.length &&
     running?.turn &&
-    !runsUnstored(drawn, saved, running) &&
+    !unstored &&
     (!holder || holder.prompt.unsureTurn) &&
     drawn.some((one) => !pairs.has(one.at) && alike(one, last))
       ? last
@@ -534,9 +574,11 @@ export function withoutUnsaved(
     const turn = drawn.find(({ at }) => at === i)!;
     return drawn.some((one) => pairs.has(one.at) && alike(one, turn));
   };
-  const endOf = (pair?: Turn) => (pair ? pair.at + 1 : 0);
-  /** The history's rows up to the last prompt both have. */
+  /** The history's rows up to the last prompt both have, and to the end of its answer. */
   let reached = 0;
+  let through = 0;
+  /** Adds the history's own rows that `rest` lacks before `at`. */
+  const lineUp = (at: number) => rest.push(...history.slice(rest.length, at));
   /** The drawn turn the row at hand is in, by its prompt's place. */
   let asked = -1;
   const setAside = (at: number, ...missing: ChatMessage[]) => {
@@ -605,8 +647,16 @@ export function withoutUnsaved(
     const failed = row.role === "user" ? rows[i + 1 + cards.length] : row;
     const pair = pairs.get(i);
     if (row.role === "user" || starts.has(i)) asked = i;
-    for (const { at } of waiting) if (at < i) reached = Math.max(reached, endOf(pairs.get(at)));
+    for (const { at } of waiting) {
+      const held = at < i ? pairs.get(at) : undefined;
+      if (!held) continue;
+      reached = Math.max(reached, held.at + 1);
+      through = Math.max(through, held.end);
+    }
     if (settled(i)) continue;
+    if (row.role === "user" || starts.has(i))
+      lineUp(pair?.at ?? (i === newest ? history.length : through));
+    if (pair) through = pair.end;
     if (!failedHere(failed)) {
       if (pair) reached = pair.at + 1;
       // The cards go where the failed answer right below them goes.
@@ -623,9 +673,9 @@ export function withoutUnsaved(
       // Or it is a later step of an answer the history does hold.
       const own = pairs.get(asked);
       const step = own?.text.startsWith(answerText(answerRows(rows, asked, i)));
-      // `keepUnsaved` finds the newest row's place, and no older one's.
-      const newest = i === rows.length - 1;
-      const seen = step || (newest && history.some((one) => continues(one, row) && !taken(one)));
+      // `keepUnsaved` finds the lowest row's place, and none above it.
+      const lowest = i === rows.length - 1;
+      const seen = step || (lowest && history.some((one) => continues(one, row) && !taken(one)));
       const answer = [...cardsOf(rows[i - 1], row), row];
       if (named || (row.content && seen)) rest.push(...answer);
       else
@@ -637,8 +687,10 @@ export function withoutUnsaved(
     if (pair) {
       reached = pair.at + 1;
       rest.push(row);
-      if (saysMore(asked, failed!, pair))
+      if (saysMore(asked, failed!, pair)) {
         setAside(pair.end, ...cards, { ...failed!, belowHost: true });
+        // The host has it as several rows: they are drawn as its own.
+      } else if (pair.rows.length > 1) lineUp(pair.end);
       else if (named || pair.rows.length) rest.push(...answer);
       else setAside(reached, ...answer);
     } else if (row.fromHistory && !row.requestId && others(asked)) {
