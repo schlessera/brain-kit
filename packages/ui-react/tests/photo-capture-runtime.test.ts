@@ -507,10 +507,17 @@ describe.skipIf(!executablePath)("taking photos", () => {
       await page.waitForFunction(() => photosPage.thumbnails() === 10);
       expect(await page.evaluate(() => photosPage.heldPictures())).toBe(10);
       await finish(page).click();
+      const thumbnails = await page.evaluateHandle(() => photosPage.watchThumbnails());
+      expect(await thumbnails.evaluate((count) => count())).toEqual({ strip: 10, last: true });
       await item(page).getByRole("button", { name: "Remove 10 photos" }).click();
       await item(page).getByRole("button", { name: "Remove", exact: true }).click();
       await item(page).waitFor({ state: "detached" });
       expect(stored(scene)).toEqual([1]);
+      expect(await thumbnails.evaluate((count) => count()), "DISCARDED_THUMBNAILS").toEqual({
+        strip: 0,
+        last: false,
+      });
+      await thumbnails.dispose();
       expect(
         await page.evaluate(() => photosPage.heldPictures()),
         "ONLY_THE_UNCERTAIN_UPLOAD",
@@ -946,6 +953,71 @@ describe.skipIf(!executablePath)("taking photos", () => {
 });
 
 describe.skipIf(!executablePath)("after a reload", () => {
+  test("a late photo list cannot restore a removed set while reopening it (#6834)", async () => {
+    await withPhone(async (scene) => {
+      const { page } = scene;
+      await openCamera(page);
+      await take(page, 1, 5);
+      await finish(page).click();
+      await page.waitForFunction(() => photosPage.set()?.state === "finished");
+      // Another page reopened the set. Hold the list this change asks for.
+      const { fileId } = (await set(page))!;
+      const remote = await page.request.post(`${host.origin}/api/attachments/${fileId}/reopen`);
+      expect(remote.ok()).toBe(true);
+      scene.hold(/GET .*\/photos$/);
+      await page.evaluate((answer) => photosPage.seen(answer), await remote.json());
+      await until(() => scene.waiting() === 1, "the list of five photos");
+      const reopened = Promise.withResolvers<number>();
+      const reply = Promise.withResolvers<void>();
+      await page.route(/\/reopen$/, async (route) => {
+        const response = await route.fetch();
+        reopened.resolve(response.status());
+        await reply.promise;
+        await route.fulfill({ response });
+      });
+      try {
+        await page.getByRole("button", { name: /^Attach/ }).click();
+        await page.getByText("Add to your 5 photos").click();
+        await take(page, 6);
+        expect(await reopened.promise).toBe(200);
+        await finish(page).click();
+        await item(page).getByRole("button", { name: "Remove 6 photos" }).click();
+        await item(page).getByRole("button", { name: "Remove", exact: true }).click();
+        await item(page).waitFor({ state: "detached" });
+        await field(page).fill("List every label.");
+        expect(await set(page)).toBeNull();
+        const listed = page.waitForResponse(/\/photos$/);
+        scene.release();
+        const list = (await (await listed).json()) as PhotoSetPhotosResponse;
+        expect(list.file.photoSet).toMatchObject({ state: "open", count: 5 });
+        await page.evaluate(
+          () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+        );
+        if (await item(page).count())
+          await item(page)
+            .locator("img")
+            .evaluate((image: HTMLImageElement) => image.decode());
+        expect(
+          { draft: await set(page), cards: await item(page).count(), reads: readBack(scene) },
+          "NO_RETURN_FROM_A_LATE_LIST",
+        ).toEqual({ draft: null, cards: 0, reads: [] });
+      } finally {
+        reply.resolve();
+      }
+      await page.locator('[data-draft-save="saved"]').waitFor();
+      expect(stored(scene)).toEqual(upTo(5));
+      expect(readBack(scene)).toEqual([]);
+      await page.waitForFunction(() => photosPage.saved());
+      await page.reload();
+      await page.waitForFunction(() => photosPage.ready());
+      await page.locator('[data-draft-save="saved"]').waitFor();
+      expect(await field(page).inputValue()).toBe("List every label.");
+      expect(await set(page)).toBeNull();
+      expect(await item(page).count()).toBe(0);
+      expect(readBack(scene)).toEqual([]);
+    });
+  }, 60_000);
+
   test("twelve stored photos are an unfinished set that goes on at number 13 and can be finished", async () => {
     await withPhone(async (scene) => {
       const { page } = scene;

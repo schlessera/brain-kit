@@ -771,6 +771,72 @@ describe("when the photos leave the message", () => {
     expect(livePictures()).toBe(0);
   });
 
+  test("a late list stays out of the draft but the reopen revision still takes effect", async () => {
+    const s = scene();
+    s.type(ITHACA, "List every label");
+    const photos = await s.photograph(ITHACA, 2);
+    photos.close();
+    await turn();
+    expect(photoSetOf(s.draft(ITHACA))!.photoSet?.state).toBe("finished");
+    disposePhotos(s.root);
+    const list = gate();
+    const reopen = gate();
+    s.host.hold.set("list", list);
+    s.host.hold.set("reopen", reopen);
+    const more = await s.photograph(ITHACA, 1);
+    more.close();
+    await turn();
+    expect(s.host.calls.slice(-2)).toEqual(["list", "reopen"]);
+    const id = s.id(ITHACA);
+    const revision = s.host.drafts.get(id)!.revision;
+    removePhotos(s.root, id);
+    expect(photoSetOf(s.draft(ITHACA))).toBeUndefined();
+    list.open();
+    await turn();
+    expect(photoSetOf(s.draft(ITHACA)), "NO_RETURN_FROM_A_LATE_LIST").toBeUndefined();
+    s.type(ITHACA, "Which jar is cracked?");
+    reopen.open();
+    await turn();
+    await s.typingPause();
+    expect(s.host.conflicts).toBe(0);
+    expect(s.host.drafts.get(id)).toMatchObject({
+      fileIds: [],
+      text: "Which jar is cracked?",
+      revision: revision + 2,
+    });
+  });
+
+  test("a late create cannot claim another page's set after removal", async () => {
+    const s = scene();
+    s.type(ITHACA, "List every label");
+    await s.typingPause();
+    const create = gate();
+    s.host.hold.set("create", create);
+    const photos = await s.photograph(ITHACA, 1);
+    photos.close();
+    expect(s.host.calls.at(-1)).toBe("create");
+    const id = s.id(ITHACA);
+    removePhotos(s.root, id);
+    const remote = s.host.drafts.get(id)!;
+    const fileId = crypto.randomUUID();
+    remote.set = { fileId, numbers: new Set([1]), lastNumber: 1, finished: true };
+    remote.fileIds = [fileId];
+    remote.revision++;
+    const shown: string[] = [];
+    const stop = s.drafts.subscribe(() => {
+      const file = photoSetOf(s.draft(ITHACA));
+      if (file) shown.push(file.fileId);
+    });
+    create.open();
+    await turn();
+    stop();
+    await s.typingPause();
+    expect(shown, "NO_PREVIEW_FROM_A_LATE_CREATE").toEqual([]);
+    expect(s.host.calls).toEqual(['save "List every label"', "create"]);
+    expect(s.host.drafts.get(id)?.fileIds).toEqual([fileId]);
+    expect(s.host.conflicts).toBe(0);
+  });
+
   test("a set the message no longer lists is let go of", async () => {
     const s = scene();
     const photos = await s.photograph(ITHACA, 1);

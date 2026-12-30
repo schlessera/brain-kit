@@ -6,6 +6,7 @@
  */
 import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { PhotoSetResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
 import { photoSetOf, photosFor } from "../../src/lib/draft-photos.ts";
 
@@ -207,6 +208,19 @@ const photosPage = {
     draftPhotos()
       ?.capture?.state()
       .photos.filter((photo) => photo.thumb.startsWith("data:image/")).length ?? 0,
+  /** Follow the same capture after removal without keeping it alive. */
+  watchThumbnails() {
+    const ref = new WeakRef(draftPhotos()!.capture!);
+    return async () => {
+      await collectGarbage();
+      const state = ref.deref()?.state();
+      return {
+        strip:
+          state?.photos.filter((photo) => photo.thumb.startsWith("data:image/jpeg")).length ?? 0,
+        last: state?.last?.src?.startsWith("data:image/jpeg") ?? false,
+      };
+    };
+  },
   /** The work kept on this device is up to date. */
   saved: () => !root.localWork!.status.getState().pending,
   session: () => root.stores.chat.getState().activeSessionId,
@@ -228,6 +242,10 @@ const photosPage = {
     const { drafts, idFor } = root.stores.drafts.getState();
     const file = photoSetOf(drafts[idFor(sessionId)]);
     return file ? { fileId: file.fileId, ...file.photoSet! } : null;
+  },
+  /** The draft hears of another page's change to its set. */
+  seen({ file }: PhotoSetResponse) {
+    draftPhotos()!.capture!.seen(file);
   },
   /** The host's limits, with another one for a photo set. */
   limit(maxPhotoSetBytes: number | undefined) {

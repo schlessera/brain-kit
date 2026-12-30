@@ -576,12 +576,20 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   const discardPreview = (photo: Photo) => {
     revoke(photo);
     photo.drawing = undefined;
+    photo.thumb = undefined;
   };
   const release = (photo: Photo, keepUpload = false) => {
     discardPreview(photo);
     if (!keepUpload) photo.blob = null;
     photo.copy = undefined;
   };
+  function releasePhotos(retry?: Photo) {
+    for (const photo of photos) release(photo, photo === retry);
+    photos = [];
+    unlisted = null;
+    // The last snapshot owns the thumbnail strings too. A stopped camera may never publish again.
+    current = read();
+  }
   const drop = (photo: Photo) => {
     if (photo.step !== "stored") {
       givenUp = Math.min(givenUp, photo.number);
@@ -732,7 +740,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
 
   async function create(target: { draftId: string; sessionId: string | null }): Promise<boolean> {
     const made = await api.create(target.draftId, target.sessionId);
-    if (ended.signal.aborted) return false;
+    // Creation doesn't move the draft. A set found after removal can belong to another page.
+    if (ended.signal.aborted || discarded) return false;
     if (made.ok) {
       // The host was not told yet that this set left the message.
       if (draft.removed(made.value.file.fileId)) {
@@ -849,7 +858,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const signal = AbortSignal.any([attempt.signal, ended.signal]);
     const answer = await options.finish(setId!, copies, signal);
     if (finishing === attempt) finishing = null;
-    if (ended.signal.aborted) return;
+    if (ended.signal.aborted || discarded) return;
     if (answer.ok) answered(answer.value, "set");
     else if (attempt.signal.aborted) {
       // It went on without us or not: the next change of the set finds out.
@@ -923,7 +932,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const of = setId!;
     listing = of;
     // The photos may have a new set by the time the host can be asked, or has answered.
-    const over = () => ended.signal.aborted || setId !== of;
+    // Removal can still be waiting for a first upload or reopen. A list cannot settle either.
+    const over = () => ended.signal.aborted || discarded || setId !== of;
     for (;;) {
       await reached();
       if (over()) return;
@@ -988,7 +998,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     camera.stop();
     clearTimeout(pause);
     for (const go of [...paused]) go();
-    for (const photo of photos) release(photo);
+    binding = undefined;
+    releasePhotos();
     unlink();
     listeners.clear();
   }
@@ -1111,7 +1122,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     discard() {
       discarded = true;
       // No more previews or sheets. Only the upload that can move the draft may be retried.
-      for (const photo of photos) release(photo, photo === binding);
+      releasePhotos(binding);
       finishing?.abort();
       camera.stop();
       if (!moving) leave();

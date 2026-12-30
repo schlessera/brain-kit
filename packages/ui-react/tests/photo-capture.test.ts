@@ -525,6 +525,27 @@ describe("the local photo before its thumbnail is ready (#6834)", () => {
     expect(revoked.mock.calls).toEqual(urls.map((url) => [url]));
   });
 
+  test.each(["discard", "dispose"])(
+    "%s clears completed thumbnails from the snapshot",
+    async (end) => {
+      const s = scene();
+      s.host.lose.set("PUT 1", 0);
+      s.capture.open();
+      await s.press();
+      s.connect(false);
+      await s.press();
+      s.capture.close();
+      expect(s.state().photos.map((p) => p.thumb)).toEqual(["data:thumb", "data:thumb"]);
+      expect(s.state().last?.src).toBe("data:thumb");
+      const done = s.capture[end]();
+      expect(s.state().photos).toEqual([]);
+      expect(s.state().last).toBeUndefined();
+      s.connect(true);
+      await done;
+      expect(puts(s.host)).toEqual(end === "discard" ? ["PUT 1", "PUT 1"] : ["PUT 1"]);
+    },
+  );
+
   test("discard while the set is being created leaves no upload to start", async () => {
     const s = scene();
     const creating = gate();
@@ -1397,6 +1418,32 @@ describe("deleting", () => {
     await s.press();
     void s.capture.discard();
     expect(s.draft.left).toEqual([SET_ID]);
+  });
+
+  test("a late Finish stays out of a discarded draft while reopen is outstanding", async () => {
+    const s = scene({ host: createHost({ stored: 2 }), found: true });
+    await turn();
+    const finish = gate();
+    s.host.late.set("finish", finish);
+    s.capture.prepare();
+    await turn();
+    // The host finished. The page hears it through the list before Finish answers.
+    expect(s.host.finished).toBe(true);
+    s.capture.open();
+    s.capture.seen(s.host.file());
+    await turn();
+    const reopen = gate();
+    s.host.hold.set("reopen", reopen);
+    await s.press();
+    expect(s.host.calls).toEqual(["list", "finish", "list", "reopen"]);
+    const heard = s.draft.answers.length;
+    const removed = s.capture.discard();
+    finish.open();
+    await turn();
+    expect(s.draft.answers.slice(heard), "NO_RETURN_FROM_A_LATE_FINISH").toEqual([]);
+    reopen.open();
+    await removed;
+    expect(s.draft.answers.slice(heard)).toEqual([{ moved: true, count: 2 }]);
   });
 });
 
