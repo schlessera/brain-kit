@@ -1866,6 +1866,23 @@ export async function prepareGmailUndo(
   };
 }
 
+/**
+ * The labels a trashed message holds once its untrash went, from the undo's own re-read; null when the
+ * answer does not show them. Google documents `labelIds` as the labels attached to the message and does not
+ * say what a message with none answers; ProtoJSON leaves an empty repeated field out, so an answer without
+ * the field reads as no labels, but only here. The untrash just succeeded, the answer names the same message
+ * and the thread the undo's first read named, and a label is still to be put back, so nothing is confirmed by the absence itself:
+ * Google's answer to that label write must show every label. A target's pre-read keeps refusing the absence.
+ */
+function labelsAfterUntrash(
+  after: McpMessage,
+  change: GmailUndoTrashed,
+  threadId: string | null,
+): readonly string[] | null {
+  if (after.labelIds !== undefined) return after.labelIds;
+  return (after.threadId ?? null) === threadId && change.label_ids.length > 0 ? [] : null;
+}
+
 /** A trash's undo ({@link prepareGmailUndo}): `readTarget` turns a target's failed read into the undo's refusal. */
 async function prepareTrashUndo(
   ctx: GmailWriteContext,
@@ -1893,7 +1910,8 @@ async function prepareTrashUndo(
     !now.includes("SPAM");
   const labels: string[] = [],
     drifted: string[] = [],
-    facts: GmailTrashFacts[] = [];
+    facts: GmailTrashFacts[] = [],
+    threads = new Map<string, string | null>();
   let restoredAlready = 0;
   for (const change of changes) {
     const found = await readTarget(`Message ${change.message_id}`, () =>
@@ -1911,6 +1929,7 @@ async function prepareTrashUndo(
       thread_id: found.threadId ?? null,
       label_ids: change.label_ids,
     });
+    threads.set(change.message_id, found.threadId ?? null);
     if (holds(found.labelIds, change)) restoredAlready++;
     const words = [
       ...(found.labelIds.includes("TRASH") ? [] : ["left Trash"]),
@@ -1947,8 +1966,8 @@ async function prepareTrashUndo(
           ctx.signal,
         );
         if (!after.ok) return unconfirmed(after.error);
-        const now = after.value.labelIds;
-        if (after.value.id !== change.message_id || !Array.isArray(now)) return UNDO_UNCONFIRMED;
+        const now = labelsAfterUntrash(after.value, change, threads.get(change.message_id) ?? null);
+        if (after.value.id !== change.message_id || now === null) return UNDO_UNCONFIRMED;
         const lost = change.label_ids.filter((id) => !now.includes(id));
         // Nothing to put back, back in Trash or Spam, or a label no call can add: what was read is the answer.
         if (

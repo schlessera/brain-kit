@@ -83,6 +83,7 @@ function fixture(
   shape: (policy: GooglePolicy) => GooglePolicy = (policy) => policy,
   onCall?: (name: string) => void,
   wrapState: (state: State) => State = (state) => state,
+  omitEmptyLabels = false,
 ) {
   const db = createUiDb(":memory:");
   cleanup.push(() => db.close());
@@ -104,7 +105,7 @@ function fixture(
     mode: 0o600,
   });
   renameSync(join(home, ".generation.tmp"), join(home, GOOGLE_GENERATION_FILE));
-  const mailbox = ithacaMailbox();
+  const mailbox = ithacaMailbox({ omitEmptyLabels });
   const fake = fakeMcp({
     respond: (name, args) => mailbox.respond(name, args),
     onCall: (name) => onCall?.(name),
@@ -1997,6 +1998,108 @@ test("undo of a trash whose labels cannot be confirmed after the untrash is unkn
     error: { code: "forbidden" },
     partial: { restored: [HALL], unchanged: [LOOM] },
   });
+});
+
+test("undo of a trash puts back a read message's only label when Google's re-read omits its empty labelIds (#6003)", async () => {
+  // Read mail that held INBOX alone holds no label once untrashed, and ProtoJSON leaves an empty list out.
+  const f = fixture("allow", (policy) => policy, undefined, undefined, true);
+  const id = await trashed(f, { [HALL]: ["INBOX"], [SWINE]: ["Label_12"] });
+  const before = f.writes().length;
+  expect(await f.run(id), "UNDO_TRASH_OMITTED_RESTORED").toMatchObject({
+    ok: true,
+    restored: [HALL, SWINE],
+  });
+  expect(wrote(f, before), "UNDO_TRASH_OMITTED_WRITES").toEqual([
+    ["untrash_message", { messageId: HALL }],
+    ["update_message_labels", { messageId: HALL, addLabelIds: ["INBOX"] }],
+    ["untrash_message", { messageId: SWINE }],
+  ]);
+  expect([labelsOf(f, HALL), labelsOf(f, SWINE)], "UNDO_TRASH_OMITTED_LABELS").toEqual([
+    ["INBOX"],
+    ["Label_12"],
+  ]);
+});
+
+/** What a message without `labelIds` reads as, but for the label list. */
+const unlabelled = { id: HALL, threadId: HALL, subject: "The suitors" };
+test.each([
+  ["another message", { ...unlabelled, id: LOOM }],
+  ["another thread", { ...unlabelled, threadId: LOOM }],
+  ["no thread", { id: HALL }],
+  ["no message", {}],
+  ["null labels", { ...unlabelled, labelIds: null }],
+  ["labels that are not a list", { ...unlabelled, labelIds: "INBOX" }],
+  ["a label that is not text", { ...unlabelled, labelIds: [7] }],
+  ["Trash still", { ...unlabelled, labelIds: ["TRASH"] }],
+  ["Spam", { ...unlabelled, labelIds: ["SPAM"] }],
+] as const)(
+  "undo of a trash whose re-read answers %s writes no label and stays unknown (#6003)",
+  async (_name, data) => {
+    const f = fixture("allow", (policy) => policy, undefined, undefined, true);
+    const id = await trashed(f, { [HALL]: ["INBOX"] });
+    const first = structuredClone(f.mailbox.messages.get(HALL)!);
+    f.mailbox.script(`get_message ${HALL}`, { data: first }, { data });
+    const before = f.writes().length;
+    expect(await f.run(id), "UNDO_TRASH_REREAD_UNKNOWN").toMatchObject({
+      ok: false,
+      error: { code: "outcome_unknown" },
+    });
+    expect(wrote(f, before), "UNDO_TRASH_REREAD_WRITES_NO_LABEL").toEqual([
+      ["untrash_message", { messageId: HALL }],
+    ]);
+    expect(inverses(f.db)[0]!.state).toBe("unknown");
+  },
+);
+
+test("undo of a trash never takes an omitted labelIds as the confirmation itself (#6003)", async () => {
+  const whole = (labels: string[]) => ({ ...unlabelled, labelIds: labels });
+  for (const [name, held, answer, writes] of [
+    // Nothing to put back: only a list Google sends can show the message holds none.
+    ["no recorded label", [], null, 1],
+    // An untrash keeps SENT, so an answer without it does not show the message as it was.
+    ["a kept label", ["SENT"], null, 1],
+    ["SENT among others", ["SENT", "INBOX"], null, 1],
+    ["no labels in the write's answer", ["INBOX"], { messageId: HALL }, 2],
+    ["Spam in the write's answer", ["INBOX"], { messageId: HALL, labelIds: ["INBOX", "SPAM"] }, 2],
+    [
+      "Trash in the write's answer",
+      ["INBOX"],
+      { messageId: HALL, labelIds: ["INBOX", "TRASH"] },
+      2,
+    ],
+    ["another message's answer", ["INBOX"], { messageId: LOOM, labelIds: ["INBOX"] }, 2],
+  ] as const) {
+    const f = fixture();
+    const id = await trashed(f, { [HALL]: [...held] });
+    f.mailbox.script(`get_message ${HALL}`, { data: whole(["TRASH"]) }, { data: unlabelled });
+    if (answer) f.mailbox.script(`update_message_labels ${HALL}`, { data: answer });
+    const before = f.writes().length;
+    expect(await f.run(id), `UNDO_TRASH_ABSENCE_UNKNOWN ${name}`).toMatchObject({
+      ok: false,
+      error: { code: "outcome_unknown" },
+    });
+    expect(wrote(f, before).length, `UNDO_TRASH_ABSENCE_WRITES ${name}`).toBe(writes);
+  }
+});
+
+test("a trash and its undo still refuse a message their pre-read answers without labelIds, with nothing written (#6003)", async () => {
+  const f = fixture("allow", (policy) => policy, undefined, undefined, true);
+  const id = await trashed(f, { [HALL]: ["INBOX"] });
+  f.mailbox.script(`get_message ${HALL}`, { data: unlabelled });
+  const before = f.writes().length;
+  expect(await f.run(id), "UNDO_TRASH_PREREAD_REFUSES").toMatchObject({
+    ok: false,
+    error: { reason: "undo_target_unreadable" },
+  });
+  expect(wrote(f, before), "UNDO_TRASH_PREREAD_WRITES_NOTHING").toEqual([]);
+  expect(f.list().inverses[0]!.undo.available, "UNDO_TRASH_PREREAD_STAYS").toBe(true);
+  // A trash's own pre-read refuses it too: the labels to put back would be a guess.
+  f.mailbox.messages.get(SWINE)!.labelIds = [];
+  expect(
+    await f.call({ tool: "brain_google_gmail_trash", input: { message_ids: [SWINE] } }),
+    "TRASH_PREREAD_REFUSES",
+  ).toMatchObject({ ok: false, error: { reason: "unexpected_shape" } });
+  expect(wrote(f, before), "TRASH_PREREAD_WRITES_NOTHING").toEqual([]);
 });
 
 test("a trash whose outcome is unknown is listed with what may have moved and never undone (#6003)", async () => {

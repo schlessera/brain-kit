@@ -34,7 +34,13 @@ export function googleQuote(body: string, original: McpMessage): string {
   return `${body}\r\n\r\nOn 2026-07-12, ${original.sender} wrote:\r\n${quoted}`;
 }
 
-export function ithacaMailbox() {
+export function ithacaMailbox({ omitEmptyLabels = false }: { omitEmptyLabels?: boolean } = {}) {
+  /** A message as answered: with `omitEmptyLabels`, one that holds no label carries no `labelIds`, as ProtoJSON writes it. */
+  const answered = <T extends { labelIds?: string[] }>(message: T): T => {
+    const copy = structuredClone(message);
+    if (omitEmptyLabels && copy.labelIds?.length === 0) delete copy.labelIds;
+    return copy;
+  };
   const messages = new Map<string, McpMessage>([
     [
       HALL,
@@ -117,14 +123,14 @@ export function ithacaMailbox() {
       case "get_message": {
         const draft = [...drafts.values()].find((item) => item.messageId === id);
         const found = messages.get(id) ?? (draft ? draftMessage(draft) : undefined);
-        return found ? { data: structuredClone(found) } : { result: { isError: true } };
+        return found ? { data: answered(found) } : { result: { isError: true } };
       }
       case "get_thread": {
         const thread = [...messages.values(), ...[...drafts.values()].map(draftMessage)].filter(
           (message) => message.threadId === id,
         );
         return thread.length
-          ? { data: { id, messages: structuredClone(thread), messageCount: thread.length } }
+          ? { data: { id, messages: thread.map(answered), messageCount: thread.length } }
           : { result: { isError: true } };
       }
       case "get_draft": {

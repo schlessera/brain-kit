@@ -2884,7 +2884,10 @@ once: the opposite label delta on exactly the messages that changed, or `update_
 each message in turn: `untrash_message`, a re-read, then one
 `update_message_labels` adding the recorded labels the untrash left missing,
 `INBOX` among them, and none when nothing is missing. A label the message
-gained since the trash is kept. Once a message's untrash went, anything short
+gained since the trash is kept. A re-read that names the message and its
+thread but carries no `labelIds` counts as no labels when there is a recorded
+label to put back, so the label write goes and its answer decides; a re-read
+without `labelIds` is never itself the confirmation. Once a message's untrash went, anything short
 of every recorded label confirmed leaves the undo `unknown`. The precondition is read
 for the whole batch before any write, and Google offers no conditional write,
 so each label write's answer must be the state its inverse restores: every
