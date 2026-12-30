@@ -663,11 +663,16 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     const valid = validAnswerFrame(input);
     // The reviewed editor counts UTF-16 units. Zod's string maximum
     // counts code points, so an emoji can cross the editor limit first.
-    if (input.payload.kind === "ask_user") {
-      const length = Object.values(input.payload.answers).reduce(
-        (max, value) => Math.max(max, value.length),
-        0,
-      );
+    if (input.payload?.kind === "ask_user") {
+      const { answers } = input.payload;
+      // JavaScript callers may supply a malformed map even when the frame
+      // failed validation. Only strings have an editor length to report.
+      if (!answers || typeof answers !== "object" || Array.isArray(answers)) return view("invalid");
+      let length = 0;
+      for (const value of Object.values(answers)) {
+        if (typeof value !== "string") return view("invalid");
+        length = Math.max(length, value.length);
+      }
       if (length > MAX_ANSWER_CHARS) return view("tooLong", { answerLength: length });
     }
     if (!valid) return view("invalid");

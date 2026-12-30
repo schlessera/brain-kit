@@ -54,6 +54,7 @@ export function validAnswerFrame(
     turnId?: string | null;
   },
 ): boolean {
+  if (!item.payload || !KINDS.has(item.payload.kind)) return false;
   const frame = answerFrame({
     ...item,
     submissionId: item.submissionId ?? "pending",

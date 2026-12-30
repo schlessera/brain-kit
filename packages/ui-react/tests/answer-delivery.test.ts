@@ -201,6 +201,36 @@ test("a 20,001-character composer answer never leaves the client or enters the q
   expect(h.answers()).toHaveLength(1);
 });
 
+test("#1051 malformed JavaScript answers are refused without throwing, saving or sending", async () => {
+  const h = await harness();
+  h.connect();
+  const invalid = [
+    { kind: "ask_user", answers: { harbour: null } },
+    { kind: "ask_user", answers: null },
+    { kind: "ask_user" },
+    { kind: "ask_user", answers: { harbour: 7 } },
+    { kind: "ask_user", answers: { harbour: null, route: "x".repeat(20_001) } },
+    { kind: "ask_user_list", answers: { stores: null } },
+    { kind: "ask_user_rank", order: null },
+    { kind: "ask_user_form", answers: null },
+    { kind: "unknown" },
+    null,
+  ];
+  for (const payload of invalid) {
+    const result = await h
+      .submit("ask_user", { payload: payload as unknown as AnswerPayload })
+      .catch((error: Error) => error.name);
+    expect(result, "MALFORMED_ANSWER_REFUSED").toBe("refused");
+    expect(h.delivery()).toMatchObject({ state: "invalid", submissionId: "" });
+    await h.queue.retry("req-1");
+    expect(h.queue.held()).toEqual([]);
+    expect(await h.storage!.load()).toEqual([]);
+    expect(h.sent).toEqual([]);
+  }
+  expect(await h.submit()).toBe("admitted");
+  expect(h.answers()).toHaveLength(1);
+});
+
 test("every ask kind checks its frame before minting an ID, even offline (#1051)", async () => {
   const h = await harness();
   const invalid: AnswerPayload[] = [
