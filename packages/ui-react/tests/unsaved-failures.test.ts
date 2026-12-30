@@ -1402,7 +1402,13 @@ describe("the message above an answer that failed", () => {
 
   test("knows how many were like it when it was sent, once the host's history is here", () => {
     const send = (requestId?: string) =>
-      chat().addUserMessage(VOYAGE, TIDE, "typed", undefined, requestId ? { requestId } : {});
+      chat().addUserMessage(
+        VOYAGE,
+        TIDE,
+        "typed",
+        undefined,
+        requestId ? { requestId } : undefined,
+      );
     const counts = () => chat().buffers[VOYAGE]!.messages.map((m) => m.sentBelow);
     send("early");
     expect(counts()).toEqual([undefined]);

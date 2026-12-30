@@ -4290,6 +4290,38 @@ describe("a failed message when the next one waits for an approval", () => {
                       }
                   });
 
+    for (const end of stopsWith)
+      for (const earlier of [0, 1])
+        test(`keeps all it said when the host has less (${end} in a new chat, ${earlier} in the same words)`, async () => {
+          const page = await sending(false, []);
+          const above: SessionHistoryMessage[] = [];
+          if (earlier) {
+            page.turn(ROW, "first", { answer: "We row." });
+            Socket.last.deliver({ ...idle, turnId: "first" });
+            above.push(row("user", ROW), row("assistant", "We row."));
+          }
+          page.send(ROW, "second");
+          page.starts("two", "second");
+          above.push(row("user", ROW));
+          await returns(page, above, []);
+          page.says("two", "At dawn.");
+          stop(page, end);
+          expect(words(page)).toEqual([...shown(above), ["At dawn.", "failed"]]);
+          for (let n = 0; n < 3; n++) {
+            respond(await page.reconnect(), [...above, row("assistant", "At ")]);
+            // Another client's message in these words can have begun its answer so.
+            expect(words(page), `replay ${n + 1}`).toEqual([
+              ...shown(above),
+              said("At "),
+              ["At dawn.", "failed"],
+            ]);
+          }
+          for (let n = 0; n < 2; n++) {
+            respond(await page.reconnect(), [...above, row("assistant", "At dawn.")]);
+            expect(words(page)).toEqual([...shown(above), ["At dawn.", "failed"]]);
+          }
+        });
+
     test("comes back when a replay left no row that runs", async () => {
       const page = await sending(false);
       page.turn(ROW, "first", { answer: "At dawn." });

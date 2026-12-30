@@ -84,7 +84,8 @@ export function withItsPrompt(
   const [saved, sent] = turnsIn([host, own]);
   if (!samePrompt(saved!, sent!)) return rows;
   if (timesAsked(rows, own.content) <= own.sentBelow + 1) return rows;
-  return rows.toSpliced(first - 2, 2, { ...host, requestId: own.requestId });
+  const { requestId, sentBelow } = own;
+  return rows.toSpliced(first - 2, 2, { ...host, requestId, sentBelow });
 }
 
 /**
@@ -707,6 +708,8 @@ export function withoutUnsaved(
     const stored = drawn.filter(({ at, prompt }) => at <= i && prompt.fromHistory);
     if (saved.indexOf(pair) !== stored.length - 1) return false;
     if (answer.fromHistory) return true;
+    // Only the number of its kind made this page's own message the host's.
+    if (one.prompt.sentBelow !== undefined) return false;
     return ![...drawn, ...alone].some(
       (other) =>
         other !== one &&
