@@ -112,6 +112,28 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     expect(audited.run).toEqual({ status: "failed", jobs_found: 0 });
   });
 
+  // The company element goes, and what is left of the card stays as captured.
+  const nameless = {
+    builtin: (html: string) => html.replace('data-id="company-title"', 'data-id="removed"'),
+    nodesk: (html: string) => html.replace(/<h3[^>]*>[^<]*CO2Lift[^<]*<\/h3>/, ""),
+    dice: (html: string) =>
+      html.replaceAll("FishEye Software", "").replaceAll("/company-profile/", "/removed/"),
+  } as Record<string, (html: string) => string>;
+  test.each(each)(
+    "%s: a card with no company is stored as Unknown and counted",
+    async (_, board) => {
+      const captured = page(Object.values(board.listing)[0]);
+      const listing = nameless[board.source](captured);
+      expect(listing).not.toBe(captured);
+      const { result, rows } = await run(board, { listing });
+
+      expect(rows.map((row) => row.company)).toEqual(["Unknown"]);
+      expect(result.status).toBe("ok");
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toContain("1 card(s) carried no company");
+    },
+  );
+
   test.each(each)("%s: a refused listing is never opened", async (_, board) => {
     const audited = await run(board, {}, "reporting/robots-refused.txt");
 

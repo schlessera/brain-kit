@@ -1,4 +1,4 @@
-import { BaseAdapter } from "./base.js";
+import { BaseAdapter, newestPublished } from "./base.js";
 import type { RawJob } from "../types.js";
 import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -22,7 +22,7 @@ export class WorkingNomadsAdapter extends BaseAdapter {
 
   protected async scrapePages(opts: AdapterRunOptions) {
     const pages = this.ledger();
-    const jobs: RawJob[] = [];
+    let jobs: RawJob[] = [];
 
     try {
       this.ctx.log("[workingnomads] Fetching API...");
@@ -38,43 +38,30 @@ export class WorkingNomadsAdapter extends BaseAdapter {
       // The FULL feed is ingested every run (single cheap request) so the
       // upsert refreshes last_seen_at on jobs that are still live. The cursor
       // only tracks the newest publication date for run metadata.
-      let newestDate = opts.incremental && opts.cursor ? opts.cursor : "";
-
-      for (const entry of data) {
-        if (!entry.title || !entry.company_name) continue;
-
-        const pubDate = entry.pub_date ? new Date(entry.pub_date).toISOString() : undefined;
-        if (pubDate && pubDate > newestDate) newestDate = pubDate;
-
-        // Extract slug from URL for source_id
-        const sourceId = entry.url
+      jobs = pages.postings(API_URL, data, (entry, date) => ({
+        source: "workingnomads",
+        // The posting's number, off the end of its URL.
+        source_id: entry.url
           ? entry.url.replace(/.*\/job\/go\//, "").replace(/\/$/, "")
-          : `${entry.company_name}-${entry.title}`;
-
-        // Parse comma-separated tags
-        const tags = entry.tags
+          : `${entry.company_name}-${entry.title}`,
+        title: entry.title || "",
+        company: entry.company_name || "",
+        description: entry.description,
+        url: entry.url,
+        source_url: entry.url,
+        location: entry.location || "Remote",
+        remote_type: "fully_remote",
+        job_type: "full_time",
+        category: entry.category_name,
+        tags: entry.tags
           ? entry.tags
               .split(",")
               .map((t: string) => t.trim().toLowerCase())
               .filter(Boolean)
-          : undefined;
-
-        jobs.push({
-          source: "workingnomads",
-          source_id: sourceId,
-          title: entry.title,
-          company: entry.company_name,
-          description: entry.description,
-          url: entry.url,
-          source_url: entry.url,
-          location: entry.location || "Remote",
-          remote_type: "fully_remote",
-          job_type: "full_time",
-          category: entry.category_name,
-          tags,
-          published_at: pubDate,
-        });
-      }
+          : undefined,
+        published_at: date(entry.pub_date),
+      }));
+      const newestDate = newestPublished(jobs, opts.incremental && opts.cursor ? opts.cursor : "");
 
       // The endpoint answers with a bare array of postings, so an empty one
       // is the API's own way of saying it has none. Records that no longer

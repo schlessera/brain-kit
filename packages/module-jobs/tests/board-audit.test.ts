@@ -100,6 +100,151 @@ describe("a listing that yields nothing", () => {
   });
 });
 
+describe("a listing with incomplete postings (#6863)", () => {
+  const board = (source: string) => HTTP_BOARDS.find((entry) => entry.source === source)!;
+  type Records = Array<Record<string, unknown> | null>;
+  /** The board's two complete postings, with `bad` ones before and between. */
+  const mixed = ([first, second]: Records, ...bad: Records): Records => [
+    null,
+    first,
+    ...bad,
+    second,
+  ];
+  const remoteok = JSON.parse(fixture("reporting/remoteok-postings.json")) as Records;
+  const remotive = JSON.parse(fixture("reporting/remotive-postings.json")) as { jobs: Records };
+  const nomads = JSON.parse(fixture("reporting/workingnomads-postings.json")) as Records;
+  const rss = fixture("reporting/weworkremotely-postings.rss");
+
+  const feeds = [
+    [
+      "remoteok",
+      JSON.stringify([
+        remoteok[0],
+        ...mixed(
+          remoteok.slice(1),
+          { id: "7003", position: "Oar Fitter" },
+          { id: "7004", company: "Phaeacian Harbour" },
+          { position: "Oar Fitter", company: "Phaeacian Harbour" },
+          { position: "Oar Fitter", company: "Phaeacian Harbour" },
+        ),
+      ]),
+      [
+        "1 posting(s) could not be read",
+        "2 posting(s) carried no id",
+        "1 posting(s) carried no title",
+        "1 posting(s) carried no company",
+      ],
+    ],
+    [
+      "remotive",
+      JSON.stringify({
+        ...remotive,
+        jobs: mixed(
+          remotive.jobs,
+          { id: 7103, title: "Oar Fitter" },
+          { id: 7104, company_name: "Phaeacian Harbour" },
+          { title: "Oar Fitter", company_name: "Phaeacian Harbour" },
+        ),
+      }),
+      [
+        "1 posting(s) could not be read",
+        "1 posting(s) carried no id",
+        "1 posting(s) carried no title",
+        "1 posting(s) carried no company",
+      ],
+    ],
+    [
+      "workingnomads",
+      JSON.stringify(
+        mixed(
+          nomads,
+          { title: "Oar Fitter" },
+          { company_name: "Phaeacian Harbour" },
+          {
+            title: "Rigger",
+          },
+        ),
+      ),
+      [
+        "1 posting(s) could not be read",
+        "1 posting(s) carried no title",
+        "2 posting(s) carried no company",
+      ],
+    ],
+    [
+      "weworkremotely",
+      rss.replace(
+        "</item>",
+        "</item><item><title>Oar Fitter</title></item><item><region>Europe</region></item>",
+      ),
+      ["1 posting(s) carried no title", "2 posting(s) carried no company"],
+    ],
+  ] as const;
+
+  test.each(feeds)(
+    "%s: stores the complete ones and names what the rest lack",
+    async (source, listing, notes) => {
+      // The other Remotive categories answer with their empty envelope.
+      const [url] = Object.keys(board(source).listing);
+      const answer = answers(board(source));
+      const { result, rows, run } = await auditRun(
+        board(source),
+        (asked) => (asked === url ? listing : answer(asked)),
+        dbPath(),
+      );
+
+      expect(storedIdentity(rows)).toEqual(expectedRows(board(source)));
+      expect(result.jobs_found).toBe(rows.length);
+      expect(result.status).toBe("ok");
+      expect(result.errors).toHaveLength(notes.length);
+      expect(notes.filter((note) => !result.errors.some((error) => error.includes(note)))).toEqual(
+        [],
+      );
+      expect(result.errors.filter((error) => !error.includes(url))).toEqual([]);
+      expect(run).toEqual({ status: "completed", jobs_found: rows.length });
+    },
+  );
+
+  const undated = [
+    ["workingnomads", JSON.stringify([{ ...nomads[0], pub_date: "last full moon" }, nomads[1]])],
+    ["weworkremotely", rss.replace("Sun, 12 Jul 2026 04:40:00 +0000", "last full moon")],
+    [
+      "remoteok",
+      JSON.stringify([remoteok[0], { ...remoteok[1], date: undefined, epoch: 1e300 }, remoteok[2]]),
+    ],
+  ] as const;
+  test.each(undated)("%s: an unreadable date costs the date alone", async (source, listing) => {
+    const { result, rows } = await auditRun(
+      board(source),
+      answers(board(source), { listing }),
+      dbPath(),
+    );
+
+    expect(storedIdentity(rows)).toEqual(expectedRows(board(source)));
+    expect(rows.map((row) => row.published_at === null)).toEqual([true, false]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("1 date(s) could not be read");
+  });
+
+  test("simplyhired: a card with no company is stored as Unknown and counted", async () => {
+    const simplyhired = board("simplyhired");
+    const [captured] = Object.values(simplyhired.listing);
+    const nameless = fixture(captured).replace('<span data-testid="companyName">Inviso</span>', "");
+    expect(nameless).not.toBe(fixture(captured));
+
+    const { result, rows } = await auditRun(
+      simplyhired,
+      answers(simplyhired, { listing: nameless }),
+      dbPath(),
+    );
+
+    expect(rows.map((row) => row.company)).toEqual(["Unknown"]);
+    expect(result.status).toBe("ok");
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("1 card(s) carried no company");
+  });
+});
+
 describe("robots.txt", () => {
   test.each(each)("%s: a refused listing is never requested", async (_, board) => {
     const { result, rows, run, requests } = await auditRun(

@@ -329,6 +329,7 @@ export interface StoredRow {
   company: string;
   url: string;
   source_url: string;
+  published_at: string | null;
   description_text: string | null;
   described: number;
 }
@@ -362,7 +363,7 @@ export async function auditRun(board: BoardAudit, answer: Answer, dbPath: string
     try {
       const rows = db
         .query(
-          `SELECT source_id, title, company, url, source_url, description_text,
+          `SELECT source_id, title, company, url, source_url, published_at, description_text,
                   json_extract(score_breakdown, '$.described') AS described
            FROM jobs ORDER BY id`,
         )

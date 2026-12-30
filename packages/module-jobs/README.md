@@ -288,6 +288,11 @@ served page it read nothing off as `unparseable` instead. That direction is
 deliberate: a false alarm costs one look at a fixture, and the silence it
 replaces went unnoticed for months.
 
+A posting a feed sent without an id, title or company cannot be stored. It is
+left out of `jobs_found`, and the board's `errors` name each missing field with
+its count. A search card with no company is stored as `Unknown` and counted the
+same way. Neither moves the board's status.
+
 The same judgement is recorded in the jobs database: `ok` and `empty` are logged
 as `completed`, `unparseable` and `not_run` as `failed`, so a board that could
 not be read stops advancing its cursor. The exact `--json` shape is in

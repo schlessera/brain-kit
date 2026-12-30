@@ -19,7 +19,7 @@
  */
 import type { ScrapeContext } from "@schlessera/brain-scrape";
 
-import { BaseAdapter } from "./base.js";
+import { BaseAdapter, UNKNOWN_COMPANY } from "./base.js";
 import type { RawJob } from "../types.js";
 import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -99,12 +99,15 @@ export abstract class BrowserAdapter extends BaseAdapter {
         // implementation and a guess at the markup behind it.
         pages.read(url, records.length);
 
+        const stored: RawJob[] = [];
         for (const record of records) {
           const id = record.id || record.href || `${record.company}-${record.title}`;
           if (!id || seen.has(id)) continue;
           seen.add(id);
-          jobs.push(this.toRawJob(record, id));
+          stored.push(this.toRawJob(record, id));
         }
+        pages.namelessCards(url, stored);
+        jobs.push(...stored);
         this.ctx.log(`[${this.source}] ${records.length} jobs from ${url}`);
       } catch (err) {
         pages.unreachable(url, err);
@@ -120,7 +123,7 @@ export abstract class BrowserAdapter extends BaseAdapter {
       source: this.source,
       source_id: id,
       title: record.title || "",
-      company: record.company || "Unknown",
+      company: record.company || UNKNOWN_COMPANY,
       description: record.description || undefined,
       url: record.href,
       source_url: record.href,

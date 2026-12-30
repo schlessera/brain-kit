@@ -30,6 +30,17 @@ import type { RawJob, JobAdapter, Source, SourceStatus } from "../types.js";
  */
 const LISTING_MAX_BYTES = 32 * 1024 * 1024;
 
+/** What a card with no company on it is stored under. */
+export const UNKNOWN_COMPANY = "Unknown";
+
+/** The latest publication date in `jobs`, or `since` when none is later. */
+export function newestPublished(jobs: readonly RawJob[], since: string): string {
+  return jobs.reduce(
+    (newest, job) => (job.published_at && job.published_at > newest ? job.published_at : newest),
+    since,
+  );
+}
+
 /** What one page an adapter attempted turned out to be. */
 type PageReading = "parsed" | "empty" | "unrecognised" | "failed";
 
@@ -132,6 +143,78 @@ class PageLedger {
       `${this.board} ${url}: parsed 0 jobs from a page that does not say it is empty — ` +
         `selector drift, a challenge page, or markup that is not this board's`,
     );
+  }
+
+  /**
+   * Map one page of feed records, and account for the ones that cannot be
+   * stored (#6863).
+   *
+   * `ingestJobs` skips a row with no `source_id`, title or company, so a
+   * record that lacks one is dropped here, before it is counted as found, and
+   * each missing field is named with its count. A record that throws while it
+   * is mapped costs that record and not the ones after it.
+   *
+   * `toJob` gets `date`, which reads a feed's date as ISO. An unreadable one
+   * is counted and left off the posting.
+   */
+  postings<T>(
+    url: string,
+    records: readonly T[],
+    toJob: (record: T, date: (value: string | number | undefined) => string | undefined) => RawJob,
+  ): RawJob[] {
+    const missing = { id: 0, title: 0, company: 0 };
+    const jobs: RawJob[] = [];
+    let badDates = 0;
+    let unreadable = 0;
+    let firstCause: unknown;
+
+    const date = (value: string | number | undefined): string | undefined => {
+      if (value === undefined || value === "") return undefined;
+      const parsed = new Date(value);
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+      badDates++;
+      return undefined;
+    };
+
+    for (const record of records) {
+      try {
+        const job = toJob(record, date);
+        const lacks = {
+          id: !job.source_id.trim(),
+          title: !job.title.trim(),
+          company: !job.company.trim(),
+        };
+        if (lacks.id) missing.id++;
+        if (lacks.title) missing.title++;
+        if (lacks.company) missing.company++;
+        if (!lacks.id && !lacks.title && !lacks.company) jobs.push(job);
+      } catch (err) {
+        firstCause ??= err;
+        unreadable++;
+      }
+    }
+
+    if (unreadable > 0) {
+      this.note(`${this.board} ${url}: ${unreadable} posting(s) could not be read: ${firstCause}`);
+    }
+    for (const [field, count] of Object.entries(missing)) {
+      if (count > 0) this.note(`${this.board} ${url}: ${count} posting(s) carried no ${field}`);
+    }
+    if (badDates > 0) this.note(`${this.board} ${url}: ${badDates} date(s) could not be read`);
+    return jobs;
+  }
+
+  /**
+   * Name the cards that were stored as `UNKNOWN_COMPANY` (#6863). The row is
+   * kept, because ingest never lets that value replace a known company.
+   */
+  namelessCards(url: string, jobs: readonly RawJob[]): void {
+    const count = jobs.filter((job) => job.company === UNKNOWN_COMPANY).length;
+    if (count > 0) {
+      this.note(
+        `${this.board} ${url}: ${count} card(s) carried no company (stored as "${UNKNOWN_COMPANY}")`,
+      );
+    }
   }
 
   /**

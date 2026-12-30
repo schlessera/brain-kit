@@ -1,4 +1,4 @@
-import { BaseAdapter } from "./base.js";
+import { BaseAdapter, UNKNOWN_COMPANY } from "./base.js";
 import type { RawJob } from "../types.js";
 import { stripHtml, type AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -50,12 +50,10 @@ export class SimplyHiredAdapter extends BaseAdapter {
         // answers with already throw, so they are not what this would catch.
         pages.read(url, jobs.length, { from: page.url });
 
-        for (const job of jobs) {
-          if (!seenIds.has(job.source_id)) {
-            seenIds.add(job.source_id);
-            allJobs.push(job);
-          }
-        }
+        const fresh = jobs.filter((job) => !seenIds.has(job.source_id));
+        for (const job of fresh) seenIds.add(job.source_id);
+        pages.namelessCards(url, fresh);
+        allJobs.push(...fresh);
 
         this.ctx.log(`[simplyhired] ${query}: ${jobs.length} jobs`);
       } catch (err) {
@@ -99,7 +97,7 @@ export class SimplyHiredAdapter extends BaseAdapter {
         context.match(/class="[^"]*company[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/<span[^>]*data-testid="[^"]*company[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/class="[^"]*employer[^"]*"[^>]*>([\s\S]*?)<\//);
-      const company = companyMatch ? stripHtml(companyMatch[1]) : "Unknown";
+      const company = (companyMatch && stripHtml(companyMatch[1]).trim()) || UNKNOWN_COMPANY;
 
       // Extract location
       const locationMatch =
