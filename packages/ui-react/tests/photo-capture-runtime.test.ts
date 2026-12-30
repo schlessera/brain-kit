@@ -8,11 +8,11 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { chromium, type BrowserContext, type Page } from "playwright";
-import { launchTestBrowser } from "../../../tests/helpers/browser-launch.js";
+import type { BrowserContext, Page } from "playwright";
 import { DOWNSCALE_MAX_EDGE, type PhotoSetPhotosResponse } from "@schlessera/brain-ui-sdk/protocol";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
+import { launchTestBrowser } from "../../../tests/helpers/browser-launch.js";
 import { until } from "../../../tests/helpers/until.js";
 import { makeFakeBackend, resultFrame } from "../../ui-server/tests/helpers/fake-backend.js";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
@@ -1241,7 +1241,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
     "the preview and camera on return from history after taking a photo with %s (#6834)",
     async (source) => {
       // Only this case needs real history restoration. Playwright disables it by default.
-      const browser = await launchTestBrowser(chromium, {
+      const browser = await launchTestBrowser(host.browser.browserType(), {
         executablePath: executablePath!,
         headless: true,
         args: chromeArgs,
