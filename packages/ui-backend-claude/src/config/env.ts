@@ -179,7 +179,7 @@ export function reverseGeocodeConfig(): ReverseGeocodeConfig {
 /**
  * The filtered host environment for the Claude Code subprocess (profile env
  * overrides are merged on top by the caller). Documented in
- * `DYNAMIC_ENV_READS`; keep this the only whole-environment read.
+ * `DYNAMIC_ENV_READS`; keep this the only whole-environment read on the host.
  */
 /** Names an operator explicitly admits to the agent subprocess (BRAIN_UI_SUBPROCESS_ENV_EXTRA). */
 export function operatorAdmittedEnvNames(): string[] {
@@ -189,6 +189,14 @@ export function operatorAdmittedEnvNames(): string[] {
 export function envSnapshot(extraNames: readonly string[] = []): NodeJS.ProcessEnv {
   const operatorNames = parseSubprocessEnvExtra(process.env.BRAIN_UI_SUBPROCESS_ENV_EXTRA);
   return filterSubprocessEnv(process.env, "agent", [...operatorNames, ...extraNames]);
+}
+
+/**
+ * This process's unfiltered environment. Only for a helper already inside the
+ * turn's sandbox that starts a child there: the MCP SDK's default drops most of it.
+ */
+export function inheritedEnv(): Record<string, string> {
+  return process.env as Record<string, string>;
 }
 
 /**

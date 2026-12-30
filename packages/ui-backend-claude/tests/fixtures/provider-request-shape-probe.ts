@@ -23,6 +23,9 @@ import { baseline, legacySdkTurn } from "./legacy-sdk-turn.js";
 import { TurnTerminal, TurnFrames } from "../../src/turn-terminal.js";
 import { gatedPrompt, promptGateCheck, promptInputRefusal } from "../../src/turn-prompt-gate.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { z } from "zod";
 import { INFERENCE_PLACEHOLDER, startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
 import { moduleToolDefinitions, type BrainBridgeInventory } from "../../src/brain-module-tools.js";
 import { installIthacaModuleTool } from "./brain-module-tool.js";
@@ -152,19 +155,26 @@ function createScenarioTransport(capture: HistoryCapture, mcpReady?: string, har
   };
 }
 
-/** The brain's own module inventory, built in a process of its own as the bridge's helper does. */
-function listModuleTools(brain: string): unknown {
-  const entry = JSON.stringify(resolve("packages/core/src/internal-module-tool-inventory.ts"));
-  const child = Bun.spawnSync(
-    [
-      process.execPath,
-      "-e",
-      `const { moduleToolInventory } = await import(${entry}); console.log(JSON.stringify(await moduleToolInventory()));`,
-    ],
-    { cwd: brain, stdout: "pipe", stderr: "pipe" },
+/** The module rows the brain's own `brain mcp` server lists, as the bridge's helper reads them. */
+async function listModuleTools(brain: string): Promise<unknown> {
+  const client = new Client({ name: "odysseus-module-rows", version: "1" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("packages/core/src/cli/brain.ts"), "mcp"],
+      cwd: brain,
+      env: process.env as Record<string, string>,
+    }),
   );
-  if (child.exitCode !== 0) throw new Error(`Module inventory failed: ${child.stderr}`);
-  return JSON.parse(child.stdout.toString());
+  try {
+    const { tools } = await client.request(
+      { method: "tools/list" },
+      z.object({ tools: z.array(z.custom<{ name: string }>()) }),
+    );
+    return tools.filter((tool) => tool.name.startsWith("ithaca_"));
+  } finally {
+    await client.close();
+  }
 }
 
 async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
@@ -231,7 +241,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
     installIthacaModuleTool(brain);
     moduleInventory =
       scenario === "module-bridge"
-        ? { moduleTools: moduleToolDefinitions(listModuleTools(brain))! }
+        ? { moduleTools: moduleToolDefinitions(await listModuleTools(brain))! }
         : "module-tools";
   }
   const capture: HistoryCapture = { sessions: [], exchanges: [], appends: [], budgets: [], calls: [] };

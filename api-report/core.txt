@@ -238,9 +238,6 @@ export "./internal/graph" (./src/internal-graph.ts)
   computeClusterLayout
   computeMetrics
 
-export "./internal/module-tool-inventory" (./src/internal-module-tool-inventory.ts)
-  moduleToolInventory
-
 export "./module" (./src/module.ts)
   type FrontmatterParseOptions
   GEMINI_FLASH_MODEL

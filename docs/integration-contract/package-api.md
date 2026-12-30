@@ -2361,7 +2361,6 @@ private member is.
 
 Entry points named `/internal` (`@schlessera/brain/internal`,
 `@schlessera/brain/internal/graph`, `@schlessera/brain/internal/apify` (additive, #3162),
-`@schlessera/brain/internal/module-tool-inventory` (additive, #4381: the active modules' MCP tool definitions),
 `@schlessera/brain-apify/internal` and `@schlessera/brain-apify/internal/catalog` (additive, #3162; moved out of `brain-common` by #5256),
 `@schlessera/brain-host-runtime/internal` (#5256),
 `@schlessera/brain-common/internal/module-settings-fields` (additive, #4716),

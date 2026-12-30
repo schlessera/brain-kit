@@ -1,14 +1,19 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { z } from "zod";
 import {
   canonicalBrainEntry,
   NOT_CANONICAL,
   projectDisables,
   startsOtherServers,
 } from "../src/brain-bridge-inventory-entry.js";
+
+import { installIthacaModuleTool } from "./fixtures/brain-module-tool.js";
 
 const ENTRY = Bun.resolveSync("../src/brain-bridge-inventory-entry", import.meta.dir);
 const CANONICAL = { command: "bun", args: ["node_modules/.bin/brain", "mcp"] };
@@ -180,6 +185,84 @@ test("a brain beside another project server reports it, and is listed with tool 
     });
     expect(readFileSync(join(root, "search"), "utf8"), "LISTED_UNDER_THE_RETAINED_SETTING").toBe(
       "false",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #4381: the bridge lists these rows in place of the project server's own.
+function moduleBrain(broken = false) {
+  const root = brain(CANONICAL);
+  rmSync(join(root, ".brain-index"), { recursive: true });
+  installIthacaModuleTool(root, { broken });
+  const cli = JSON.stringify(resolve("packages/core/src/cli/brain.ts"));
+  writeFileSync(join(root, "node_modules/.bin/brain"), `import ${cli};`);
+  const indexed = Bun.spawnSync([process.execPath, "node_modules/.bin/brain", "index"], {
+    cwd: root,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(indexed.exitCode, indexed.stderr.toString()).toBe(0);
+  return root;
+}
+
+test("module definitions are byte for byte the rows the project's own server lists", async () => {
+  const root = moduleBrain();
+  const project = new Client({ name: "odysseus-project-entry", version: "1" });
+  try {
+    await project.connect(
+      new StdioClientTransport({ command: process.execPath, args: CANONICAL.args, cwd: root }),
+    );
+    const { tools } = await project.request(
+      { method: "tools/list" },
+      z.object({ tools: z.array(z.any()) }),
+    );
+    const result = run(root);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const { definitions } = JSON.parse(result.stdout.toString());
+    expect(definitions?.length, result.stderr.toString()).toBe(2);
+    expect(JSON.stringify(definitions), "INVENTORY_IS_THE_SERVERS_LIST").toBe(
+      JSON.stringify(tools.filter((tool) => tool.name.startsWith("ithaca_"))),
+    );
+  } finally {
+    await project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a module whose tools the server cannot list leaves no definitions and says why", () => {
+  const root = moduleBrain(true);
+  try {
+    const result = run(root);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const listed = JSON.parse(result.stdout.toString());
+    expect(listed.enabled[0].tools).toEqual(["ithaca_route", "ithaca_passage"]);
+    expect(listed.definitions, "NO_PARTIAL_INVENTORY").toBeUndefined();
+    expect(result.stderr.toString()).toContain("brain mcp lists 0 of 2 module tools");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the project's server is asked under the session's own environment", () => {
+  const root = moduleBrain();
+  try {
+    const bin = join(root, "node_modules/.bin/brain");
+    writeFileSync(
+      bin,
+      `if (process.argv[2] === "mcp") require("node:fs").writeFileSync("asked", String(process.env.ENABLE_TOOL_SEARCH));
+${readFileSync(bin, "utf8")}`,
+    );
+    const env = { ...process.env, ENABLE_TOOL_SEARCH: "true" };
+    const result = Bun.spawnSync([process.execPath, ENTRY, VERSION], {
+      cwd: root,
+      env,
+      stderr: "pipe",
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(readFileSync(join(root, "asked"), "utf8"), "SERVER_SEES_THE_SESSIONS_SETTING").toBe(
+      "true",
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

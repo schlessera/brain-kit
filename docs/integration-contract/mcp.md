@@ -60,9 +60,9 @@ to build them. Like the stdio text they are descriptive, not frozen. A session
 keeps the text it was created with for its whole life, and one created before
 0.47.0 keeps none.
 
-When active modules declare MCP tools, the same helper builds their definitions
-with the brain's own core, inside the turn sandbox, and the bridge lists them
-after the core reads (additive, #4381). Each keeps its name, title,
+When active modules declare MCP tools, the same helper asks the brain's own
+`brain mcp` server for their definitions, inside the turn sandbox, and the
+bridge lists them after the core reads (additive, #4381). Each keeps its name, title,
 description, schemas and annotations byte for byte as `brain mcp` lists them,
 and is always loaded, so the first request carries the definitions a session
 that waited for discovery would send. The brain's own server still validates

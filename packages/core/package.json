@@ -67,11 +67,6 @@
       "types": "./dist/internal.d.ts",
       "default": "./dist/internal.js"
     },
-    "./internal/module-tool-inventory": {
-      "bun": "./src/internal-module-tool-inventory.ts",
-      "types": "./dist/internal-module-tool-inventory.d.ts",
-      "default": "./dist/internal-module-tool-inventory.js"
-    },
     "./internal/graph": {
       "bun": "./src/internal-graph.ts",
       "types": "./dist/internal-graph.d.ts",

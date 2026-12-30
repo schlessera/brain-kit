@@ -273,22 +273,6 @@
         "targets": [
           "packages/core/package.json"
         ]
-      },
-      {
-        "expression": "Bun.resolveSync(MODULE_INVENTORY, process.cwd())",
-        "scope": "withModuleToolDefinitions",
-        "targets": [
-          "packages/core/package.json",
-          "packages/core/src/internal-module-tool-inventory.ts"
-        ]
-      },
-      {
-        "expression": "import(entry)",
-        "scope": "withModuleToolDefinitions",
-        "targets": [
-          "packages/core/package.json",
-          "packages/core/src/internal-module-tool-inventory.ts"
-        ]
       }
     ]
   },

@@ -20,8 +20,8 @@
  * {@link NOT_CANONICAL}, and the host keeps the original stdio entry. A
  * qualifying brain runs `brain module list --json` and passes its output and
  * exit status through. When an active module declares MCP tools, the output
- * gains `definitions`: the rows the brain's own server would list for them
- * (#4381), or nothing when they cannot all be built.
+ * gains `definitions`: the rows the brain's own `brain mcp` server lists for
+ * them (#4381), or nothing when it does not list them all.
  * When the project can also start another MCP server, the output gains
  * `otherServers: true` and the listing runs with tool search off, the setting
  * the session then keeps (#4415).
@@ -148,9 +148,7 @@ export function activeModuleTools(list: unknown): string[] {
   );
 }
 
-const MODULE_INVENTORY = "@schlessera/brain/internal/module-tool-inventory";
-
-/** Adds the active modules' tool definitions, built by the brain's own core. */
+/** Adds the active modules' tool definitions, as the brain's own server lists them. */
 async function withModuleToolDefinitions(text: string): Promise<string> {
   let list: unknown;
   try {
@@ -158,11 +156,12 @@ async function withModuleToolDefinitions(text: string): Promise<string> {
   } catch {
     return text;
   }
-  if (activeModuleTools(list).length === 0) return text;
+  const names = activeModuleTools(list);
+  if (names.length === 0) return text;
   try {
-    const entry = Bun.resolveSync(MODULE_INVENTORY, process.cwd());
-    const core = (await import(entry)) as { moduleToolInventory(): Promise<unknown[]> };
-    return JSON.stringify({ ...(list as object), definitions: await core.moduleToolInventory() });
+    // Loaded only here: a brain without module tools needs no MCP client.
+    const { moduleToolRows } = await import("./brain-module-rows.js");
+    return JSON.stringify({ ...(list as object), definitions: await moduleToolRows(names) });
   } catch (error) {
     console.error(`brain bridge: module tools have no static inventory: ${String(error)}`);
     return text;
