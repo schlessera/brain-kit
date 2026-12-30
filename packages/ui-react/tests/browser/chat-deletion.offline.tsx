@@ -880,6 +880,103 @@ for (const state of ["accepted", "closed", "retired"] as const)
     watchdogMs(60_000),
   );
 
+for (const state of ["accepted", "closed"] as const)
+  test(
+    "two top-level tabs – an answer stored while its chat is checked settles in both, " + state,
+    async (ctx) => {
+      const first = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      ctx.onTestFinished(() => first.close());
+      await expect.poll(() => first.call("ready")).toBe(true);
+      await first.call("ask");
+      await first.call("answerHeld");
+      await expect.poll(() => first.call("storing")).toBe(true);
+      await first.call("holdValidation");
+      expect(await first.call("finishStoring")).toBe("admitted");
+      expect(await first.call("card")).toMatchObject({
+        state: "saving",
+        masked: true,
+        stored: 1,
+        frames: 0,
+      });
+      // A tab opened now finds the stored answer and restores it.
+      const peer = await first.sibling();
+      ctx.onTestFinished(() => peer.close());
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      await expect.poll(() => peer.call("card")).toMatchObject({ held: 1 });
+      await peer.call("ask");
+      // Only the tab that drives the submission acts on its receipt.
+      await peer.call("receipt", state);
+      await first.call("releaseValidation");
+      await expect.poll(() => first.call("card")).not.toMatchObject({ state: "saving" });
+      await first.call("receipt", state);
+      const drawn = state === "accepted" ? "answered" : "closed";
+      for (const tab of [first, peer])
+        await expect
+          .poll(() => tab.call("card"))
+          .toMatchObject({ state: drawn, drawn, masked: false, held: 0, stored: 0 });
+      // One tab asked where it stands. Neither sent the answer.
+      const frames = await Promise.all([first.call("card"), peer.call("card")]);
+      expect(frames.map((card) => (card as { frames: number }).frames)).toEqual([1, 0]);
+      await first.call("reconnect");
+      await expect.poll(() => first.call("ready")).toBe(true);
+      await expect.poll(() => first.call("card")).toMatchObject({ state: drawn, held: 0 });
+    },
+    watchdogMs(60_000),
+  );
+
+for (const end of ["none", "login", "login return", "retired"] as const)
+  test("an answer stored while its chat is checked leaves Saving – " + end, async (ctx) => {
+    const s = await scene(ctx);
+    const { chat, deletions } = s.ui.stores;
+    const store = s.ui.answerStorage!;
+    const write = store.put;
+    const hold = Promise.withResolvers<void>();
+    const check = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    store.put = async (item) => {
+      await write(item);
+      started.resolve();
+      await hold.promise;
+    };
+    try {
+      const submitted = vi.spyOn(s.ui.answers, "submit");
+      await sendText(s, true);
+      await started.promise;
+      s.model.list = () => check.promise;
+      const checking = deletions.validate([target]);
+      expect(deletions.getState().validating.has(target)).toBe(true);
+      hold.resolve();
+      expect(await submitted.mock.results[0]!.value).toBe("admitted");
+      submitted.mockRestore();
+      expect(chat.getState().deliveries.sail?.state).toBe("saving");
+      expect(await store.load()).toHaveLength(1);
+      s.model.list = null;
+      if (end.startsWith("login")) switchLogin(s, "telemachus");
+      if (end === "login return") switchLogin(s, owner);
+      if (end === "retired") s.socket.deliver(gone);
+      check.resolve(Response.json({ sessions: s.model.rows }));
+      await checking;
+      await expect.poll(() => deletions.getState().validating.size).toBe(0);
+      const state = () => chat.getState().deliveries.sail?.state;
+      if (end === "none") {
+        await expect.poll(state).toBe("queued");
+        await expect.poll(() => s.socket.frames("ask_answer_status").length).toBe(1);
+      } else {
+        await expect.poll(state).toBe(end === "retired" ? undefined : "signedOut");
+        await expect.poll(async () => (await store.load()).length).toBe(0);
+        expect(s.ui.answers.held()).toEqual([]);
+        expect(s.socket.frames("ask_answer_status")).toEqual([]);
+      }
+      expect(s.socket.frames("ask_user_response")).toEqual([]);
+    } finally {
+      hold.resolve();
+      check.resolve(Response.json({ sessions: [] }));
+      store.put = write;
+    }
+  });
+
 test("a login change during review or final verification cannot carry consent across logins", async (ctx) => {
   const s = await scene(ctx);
   await review();

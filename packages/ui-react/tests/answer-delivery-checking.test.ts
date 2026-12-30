@@ -510,3 +510,324 @@ test("an offline answer whose lock arrives during its check does not stay on Sav
     tab.dispose();
   }
 });
+
+/**
+ * Tab A submits, its chat's check begins while the answer is being stored, and
+ * storing ends inside that check. Tab B has not opened yet.
+ */
+async function savedDuringCheck(options: { online?: boolean; lock?: Promise<void> } = {}) {
+  const answers = createMemoryAnswerStorage();
+  await answers.setPrincipalKey(owner);
+  const hub = createTabHub();
+  const clock = { t: T0 };
+  const hold = Promise.withResolvers<void>();
+  const first = hub.tab();
+  const second = hub.tab();
+  const a = page({
+    answers: {
+      ...answers,
+      async put(item) {
+        await answers.put(item);
+        await hold.promise;
+      },
+    },
+    clock,
+    tabs: {
+      ...first,
+      claim: (id, own) =>
+        first.claim(id, () => void (options.lock ? options.lock.then(own) : own())),
+    },
+  });
+  await a.queue.start();
+  if (options.online === false) a.disconnect();
+  const submitted = a.submit();
+  await settle();
+  const given = a.card()!;
+  expect(given).toMatchObject({ state: "saving", payload });
+  const frames = a.sent.length;
+  const finish = a.check();
+  return {
+    answers,
+    clock,
+    a,
+    /** The card's payload before the check, by identity. */
+    payload: given.payload,
+    finish,
+    /** Let storing end, still inside the check. */
+    async store() {
+      hold.resolve();
+      const outcome = await submitted;
+      await settle();
+      expect(a.sent.length, "a chat being checked sends nothing").toBe(frames);
+      return outcome;
+    },
+    open: async () => {
+      const b = page({ answers, clock, tabs: second });
+      await b.queue.start();
+      await settle();
+      return b;
+    },
+    post: second.post,
+    dispose() {
+      hold.resolve();
+      a.dispose();
+      first.dispose();
+      second.dispose();
+    },
+  };
+}
+const answersIn = (sent: ClientMessage[]) =>
+  sent.filter((frame) => frame.type === "ask_user_response").length;
+
+for (const online of [true, false])
+  test(`an answer stored during its check goes on once the check passes, online = ${online}`, async () => {
+    const t = await savedDuringCheck({ online });
+    try {
+      expect(await t.store()).toBe("admitted");
+      await t.finish("unknown");
+      expect(t.a.card(), "an unclear check decides nothing").toMatchObject({ state: "saving" });
+      expect(t.a.sent).toEqual([]);
+      await t.a.check()();
+      expect(t.a.card()?.state).toBe("queued");
+      expect(t.a.card()!.payload).toEqual(t.payload);
+      if (!online) {
+        expect(t.a.sent).toEqual([]);
+        t.a.hello();
+        await settle();
+      }
+      expect(t.a.sent.map((m) => m.type)).toEqual(["ask_answer_status"]);
+      t.a.receipt("pending");
+      await settle();
+      expect(answersIn(t.a.sent)).toBe(1);
+      t.a.receipt("accepted");
+      expect(t.a.card()?.state).toBe("answered");
+      expect(answersIn(t.a.sent), "one answer leaves, once").toBe(1);
+      expect(t.answers.records.size).toBe(0);
+    } finally {
+      t.dispose();
+    }
+  });
+
+test("a lock that arrives after the check still asks before the answer leaves", async () => {
+  const lock = Promise.withResolvers<void>();
+  const t = await savedDuringCheck({ lock: lock.promise });
+  try {
+    await t.store();
+    await t.finish();
+    expect(t.a.sent, "not driven yet").toEqual([]);
+    lock.resolve();
+    await settle();
+    expect(t.a.card()?.state).toBe("queued");
+    expect(t.a.sent.map((m) => m.type)).toEqual(["ask_answer_status"]);
+    t.a.receipt("pending");
+    await settle();
+    expect(answersIn(t.a.sent)).toBe(1);
+  } finally {
+    t.dispose();
+  }
+});
+
+for (const end of ["login change", "login return", "logout", "cleared", "expired"] as const)
+  test(`an answer stored during its check does not stay on Saving: ${end}`, async () => {
+    const t = await savedDuringCheck({ online: end !== "expired" });
+    try {
+      expect(await t.store()).toBe("admitted");
+      expect(t.answers.records.size).toBe(1);
+      if (end.startsWith("login")) t.a.hello("penelope");
+      if (end === "login return") t.a.hello();
+      if (end === "logout") await t.a.queue.logout();
+      if (end === "cleared") t.post({ type: "cleared" });
+      if (end === "expired") {
+        t.clock.t += DAY;
+        t.a.fire();
+      }
+      const state = end === "expired" ? "expired" : "signedOut";
+      expect(t.a.card(), "its card ends with it").toMatchObject({ state });
+      expect(t.a.card()!.payload).toBe(t.payload);
+      await t.finish();
+      if (end !== "login change") t.a.hello();
+      await settle();
+      expect(t.a.card()).toMatchObject({ state });
+      expect(t.a.queue.held()).toEqual([]);
+      expect(answersIn(t.a.sent)).toBe(0);
+      expect(t.answers.records.size).toBe(0);
+    } finally {
+      t.dispose();
+    }
+  });
+
+for (const state of ["accepted", "closed"] as const)
+  test(`a second tab that restores an answer stored during the first tab's check: ${state}`, async () => {
+    const t = await savedDuringCheck();
+    let b: Awaited<ReturnType<typeof t.open>> | undefined;
+    try {
+      expect(await t.store()).toBe("admitted");
+      b = await t.open();
+      expect(b.card()).toMatchObject({ payload });
+      const drives = b.queue.held()[0]!.owned ? b : t.a;
+      if (drives === b) b.receipt(state);
+      await t.finish();
+      if (drives === t.a && t.a.card()?.state !== "saving") t.a.receipt(state);
+      await settle();
+      const end = state === "accepted" ? "answered" : "closed";
+      expect(b.card()).toMatchObject({ state: end });
+      expect(t.a.card(), "the submitting tab learns it too").toMatchObject({ state: end });
+      expect(drives, "the tab that submitted it still drives it").toBe(t.a);
+      t.a.disconnect();
+      t.a.hello();
+      await settle();
+      expect(t.a.card()).toMatchObject({ state: end });
+      expect(answersIn([...t.a.sent, ...b.sent])).toBe(0);
+      expect(t.answers.records.size).toBe(0);
+    } finally {
+      b?.dispose();
+      t.dispose();
+    }
+  });
+
+test("a second tab takes over an answer whose tab closes during its check", async () => {
+  const t = await savedDuringCheck();
+  let b: Awaited<ReturnType<typeof t.open>> | undefined;
+  try {
+    await t.store();
+    b = await t.open();
+    expect(b.queue.held()).toMatchObject([{ owned: false }]);
+    expect(b.sent).toEqual([]);
+    t.a.dispose();
+    await settle();
+    expect(b.queue.held()).toMatchObject([{ owned: true }]);
+    b.receipt("pending");
+    await settle();
+    b.receipt("accepted");
+    expect(b.card()).toMatchObject({ state: "answered" });
+    expect(answersIn(b.sent)).toBe(1);
+    expect(t.answers.records.size).toBe(0);
+  } finally {
+    b?.dispose();
+    t.dispose();
+  }
+});
+
+for (const when of ["before", "after"] as const)
+  test(`a retirement ${when} storing ends takes the answer with it`, async () => {
+    const t = await savedDuringCheck();
+    try {
+      if (when === "after") expect(await t.store()).toBe("admitted");
+      t.a.root.connection.handleServerMessage({
+        type: "chat_retired",
+        sessionId: target,
+        historyOwnerIds: [],
+        generation: 2,
+      });
+      if (when === "before") expect(await t.store()).toBe("ignored");
+      await t.finish("unknown");
+      expect(t.a.root.stores.chat.getState().deliveries).toEqual({});
+      expect(JSON.stringify(t.a.root.stores.chat.getState())).not.toContain(marker);
+      expect(t.a.queue.held()).toEqual([]);
+      expect(t.a.sent).toEqual([]);
+      expect(t.answers.records.size).toBe(0);
+    } finally {
+      t.dispose();
+    }
+  });
+
+for (const shown of ["another submission", "another unsent answer", "nothing"] as const)
+  test(`an answer stored during its check leaves the card alone when it shows ${shown}`, async () => {
+    const t = await savedDuringCheck();
+    try {
+      const { chat } = t.a.root.stores;
+      const newer = {
+        ...t.a.card()!,
+        submissionId: shown === "another submission" ? "newer" : "",
+        state: "queued" as const,
+        payload: { kind: "ask_user" as const, answers: { course: "Row past" } },
+      };
+      chat.getState().setDelivery("sail", shown === "nothing" ? null : newer);
+      expect(await t.store()).toBe("admitted");
+      const left = shown === "nothing" ? undefined : newer;
+      if (left) expect(t.a.card()).toBe(left);
+      else expect(t.a.card()).toBeUndefined();
+      t.a.hello("penelope");
+      await t.finish();
+      if (left) expect(t.a.card(), "neither does its later end").toBe(left);
+      else expect(t.a.card()).toBeUndefined();
+      expect(answersIn(t.a.sent)).toBe(0);
+    } finally {
+      t.dispose();
+    }
+  });
+
+for (const reason of ["storage", "lock"] as const)
+  test(`a save that fails during the check can be tried again: ${reason}`, async () => {
+    let fail = true;
+    const answers = createMemoryAnswerStorage();
+    await answers.setPrincipalKey(owner);
+    const tab = createTabHub().tab();
+    const gate = Promise.withResolvers<void>();
+    const a = page({
+      answers: {
+        ...answers,
+        async put(item) {
+          if (fail && reason === "storage") {
+            await gate.promise;
+            throw new Error("storage full");
+          }
+          await answers.put(item);
+        },
+      },
+      clock: { t: T0 },
+      tabs: {
+        ...tab,
+        exclusive: async (name, fn) => {
+          if (fail && reason === "lock") {
+            await gate.promise;
+            throw new Error("no lock");
+          }
+          return tab.exclusive(name, fn);
+        },
+      },
+    });
+    try {
+      fail = false;
+      await a.queue.start();
+      await settle();
+      fail = true;
+      const submitted = a.submit().catch(() => "threw");
+      await settle();
+      const finish = a.check();
+      gate.resolve();
+      await settle();
+      expect(a.card()?.state, "nothing is offered while the chat is checked").toBe("saving");
+      await finish();
+      expect(await submitted).toBe("refused");
+      expect(a.card()).toMatchObject({ state: "notSaved", payload });
+      expect(a.sent).toEqual([]);
+      fail = false;
+      await a.queue.retry("sail");
+      await settle();
+      expect(a.card()?.state).toBe("awaiting");
+      expect(answersIn(a.sent)).toBe(1);
+    } finally {
+      a.dispose();
+      tab.dispose();
+    }
+  });
+
+test("a page closed during the check leaves its stored answer for the next page", async () => {
+  const t = await savedDuringCheck();
+  let b: Awaited<ReturnType<typeof t.open>> | undefined;
+  try {
+    await t.store();
+    t.a.dispose();
+    await t.finish();
+    expect(t.a.sent).toEqual([]);
+    expect(t.answers.records.size).toBe(1);
+    b = await t.open();
+    expect(b.queue.held()).toMatchObject([{ owned: true }]);
+    expect(b.card()).toMatchObject({ state: "queued", payload });
+    expect(b.sent.map((m) => m.type)).toEqual(["ask_answer_status"]);
+  } finally {
+    b?.dispose();
+    t.dispose();
+  }
+});

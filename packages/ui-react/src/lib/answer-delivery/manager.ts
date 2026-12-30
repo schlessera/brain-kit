@@ -762,7 +762,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         return "notSaved" as const;
       }
       return "saved" as const;
-    });
+      // Without the lock nothing was stored.
+    }).catch(() => "notSaved" as const);
     if (outcome !== "saved" && outcome !== "changed") {
       const session = input.sessionId;
       while (current() && session && blocked(session) && !options.deletions?.known(session))
@@ -785,9 +786,17 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
       return "ignored";
     }
-    if (blocked(saved.sessionId)) {
-      defer(saved);
-      return "admitted";
+    // A check began while this was stored. The card still showing this Submit
+    // takes its submission now: until the check passes nothing is sent, yet a
+    // login change, an expiry or another tab can still end it. A chat that
+    // shows something else keeps it, and gets this answer after the check.
+    const checked = blocked(saved.sessionId);
+    if (checked) {
+      const card = chat.getState().deliveries[requestId];
+      if (card?.submissionId !== "" || card.payload !== input.payload) {
+        defer(saved);
+        return "admitted";
+      }
     }
     chat.getState().setDelivery(requestId, {
       requestId,
@@ -809,7 +818,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     // for its own submission and the lock is granted to it at once.
     entry.letGo = tabs.claim(saved.submissionId, () => {
       entry.owned = true;
-      void deliver(entry);
+      // Held back by a check, it asks where it stands before it goes out, also
+      // when the lock arrives only after that check has passed.
+      if (checked) replay(entry);
+      else void deliver(entry);
     });
     tabs.post({ type: "item", item: saved });
     return "admitted";

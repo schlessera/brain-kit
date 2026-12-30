@@ -102,6 +102,9 @@ document.head.append(style);
 const root = createBrainUiRoot({ storagePrefix: "odysseus-tabs", request: net.request });
 const { chat, drafts, connection, deletions } = root.stores;
 let seen = false;
+let storing = false;
+let stored: Promise<string> | undefined;
+let finishStoring: (() => Promise<string>) | undefined;
 const observe = (next: unknown, previous: unknown) => {
   if (removed() && next !== previous && JSON.stringify(next).includes(marker)) seen = true;
 };
@@ -318,6 +321,30 @@ defineScene({
       turnId: "voyage",
       payload: { kind: "ask_user", answers: { "Which harbour first?": "Ithaca" } },
     }),
+  /** Submit, and keep the answer in storage's hands after IndexedDB took it. */
+  answerHeld() {
+    const store = root.answerStorage!;
+    const write = store.put;
+    const hold = Promise.withResolvers<void>();
+    store.put = async (item) => {
+      await write(item);
+      storing = true;
+      await hold.promise;
+    };
+    stored = root.connection.answers.submit({
+      sessionId: id,
+      requestId: "sail",
+      turnId: "voyage",
+      payload: { kind: "ask_user", answers: { "Which harbour first?": "Ithaca" } },
+    });
+    finishStoring = () => {
+      store.put = write;
+      hold.resolve();
+      return stored!;
+    };
+  },
+  storing: () => storing,
+  finishStoring: () => finishStoring!(),
   receipt(state: "accepted" | "closed") {
     net.socket()!.deliver({
       type: "ask_answer_receipt",
