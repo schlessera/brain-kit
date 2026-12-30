@@ -1266,6 +1266,15 @@ command observations independently of proof gates. Its reports distinguish
 elapsed time, observed runner consumption, missing evidence and historical
 full-proof estimates; timing archives never replace candidate proof.
 
+## Local-mode proof is not native proof
+
+`packages/ui-react/tests/local-development-runtime.test.ts` runs `bun run
+dev:local` with a real server, browser and agent on an ordinary filesystem. It
+proves local mode on the machine that ran it. It says nothing about native
+storage, quotas or the turn journal: a change that touches those still needs the
+native jobs. A platform counts as verified only with its own dated row in
+[Observed platforms](../local-development.md#observed-platforms).
+
 ## Focused native scratch-mask proof
 
 The separately named scratch variant uses the existing identity/Btrfs fixture:

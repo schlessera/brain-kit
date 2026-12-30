@@ -149,6 +149,8 @@ export function offlineClaudeSuite(
       bun.expect(passed, output).toBeGreaterThan(0);
       bun.expect(output, output).toMatch(/^\s*0 fail$/m);
       console.log(`${basename(file)}: ${passed} pass inside the offline isolation`);
+      // What a passing run recorded about its machine would otherwise be lost here.
+      for (const [line] of output.matchAll(/^observed: .*$/gm)) console.log(line);
     },
     budgetMs + 10_000,
   );

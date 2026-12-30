@@ -10,7 +10,71 @@ This page says what works where. The reasons are in the
 **Local mode is for one developer on one machine.** It is not a way to host
 brain-kit, and a local run is not evidence that hosted containment works.
 
+## Start it
+
+From a checkout of this repository, after `bun install --frozen-lockfile`:
+
+```sh
+bun run dev:local --sample --state /path/to/state          # the fictional Odysseus brain
+bun run dev:local --brain /path/to/brain --state /path/to/state
+```
+
+It builds this checkout's current packages and interface, then serves them on
+`http://127.0.0.1:3000` until Ctrl+C. It needs no root, no Btrfs, no native
+manager and no model key. `--port` picks another port.
+
+- **It never guesses a repository.** Name one with `--brain`, or ask for
+  `--sample`. `BRAIN_PATH` and other variables do not choose one.
+- **Nothing in the repository runs until you add `--trust`.** Without it you can
+  browse files and past sessions. Trust lasts for that run only, and applies to
+  the sample too. The command ignores `BRAIN_UI_LOCAL_TRUST`.
+- **Search and the graph** need the brain's own index and `brain` command. The
+  trusted sample gets both. In your own brain, install its packages and run
+  `brain index`.
+
+The command exits with 0 after Ctrl+C or a termination signal, 2 when an
+argument is missing or wrong, and 1 when the server refuses to start.
+
+### Who owns which files
+
+| Where                          | Owner                | Clean-up                                                                                                    |
+| ------------------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--state`                      | This command         | Kept between runs. Delete the directory to start over. It must be new or empty, or one the command made.    |
+| `--state`/`sample-brain`       | This command         | A Git repository copied once from the fixture corpus. Agent changes stay in it.                             |
+| `--brain`                      | You                  | Never cleaned up. Before trust nothing is written there. After trust an agent, or an edit you make, may be. |
+| Temporary files of a turn      | The server           | Removed when the turn ends and when the server closes. A killed server can leave some in the temp folder.   |
+| Agent sessions and logins      | The agent's own tool | In its own folders, such as `~/.claude` and `~/.pi/agent`. This command never deletes them.                 |
+| Built packages in the checkout | The repository build | `bun run clean`                                                                                             |
+
+The state directory and the brain may not contain each other. A failed start
+closes what it opened and leaves both in place, so you can run it again.
+
+### Sign-in
+
+The server listens on this machine only and answers only to `127.0.0.1` and
+`localhost`. By default it asks for no password, so **every user of this machine
+can open it**. On a shared machine set `AUTH_MODE=password` and
+`BRAIN_UI_PASSWORD_HASH`.
+
+### Use your own accounts
+
+This is manual use with real accounts, and it can cost money. Automated tests
+never do this. A missing account affects only what needs it, and an account does
+nothing before trust.
+
+| Account     | How the server finds it                                                                                                                                                                                                                               |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude      | The login of the `claude` command on this machine, or a `CLAUDE_CODE_OAUTH_TOKEN` made with `claude setup-token`. An API key works through a profile in `BRAIN_UI_CLAUDE_PROFILES` ([details](../packages/ui-backend-claude/README.md)).              |
+| pi          | The login of the `pi` command in `~/.pi/agent/auth.json` (or `PI_CODING_AGENT_DIR`), or that provider's variable. Add profiles with `BRAIN_UI_PI_PROFILES`, or use pi alone with `AGENT_BACKEND=pi` ([details](../packages/ui-backend-pi/README.md)). |
+| Gemini Live | `GEMINI_API_KEY`. The command then registers `createGeminiConversationProvider`, as a host does itself ([details](extending/speech.md)). The same key adds Gemini dictation.                                                                          |
+
+Set a key in the shell that starts the server. Never write one in the brain or
+in this checkout.
+
 ## Settings
+
+`bun run dev:local` sets these for you. They matter when you start `createApp`
+yourself.
 
 | Variable               | Values                      | Meaning                                                                                                       |
 | ---------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -162,29 +226,29 @@ the server's checks; it does not trust a repository or change the mode
 
 ### Reasons and remedies
 
-| Reason                            | What it means                                                               | Remedy                                                        |
-| --------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `snapshot_unavailable`            | This filesystem cannot take the checkpoints that Undo needs.                | `use_git_history`: Use the repository's own Git history.      |
-| `reference_pool_unavailable`      | Managed sources need native storage.                                        | `use_selected_repository`: Work in the repository you opened. |
-| `worktree_allocation_unavailable` | Managed worktrees need native storage.                                      | `use_selected_repository`                                     |
-| `namespaces_unavailable`          | This machine does not let the server isolate an agent.                      | `see_isolation_guide`: Read how to enable it.                 |
-| `cgroups_unavailable`             | The server cannot set memory, CPU and process limits for a whole task.      | `see_isolation_guide`                                         |
-| `rlimits_partial`                 | Some limits on each process do not apply.                                   | `see_isolation_guide`                                         |
-| `temporary_storage_unlimited`     | Nothing limits how much temporary space a turn can use.                     | `watch_disk_space`                                            |
-| `quota_unavailable`               | Nothing limits how much disk a turn can use.                                | `watch_disk_space`: Keep enough free space.                   |
-| `egress_control_unavailable`      | Agents can reach any address without being recorded.                        | `see_isolation_guide`                                         |
-| `stronger_policy`                 | This repository's policy asks for a protection this machine does not have.  | `use_hosted`: Run this repository on a hosted server.         |
-| `protection_unverified` | This repository's protected files could not be checked, so an isolated agent cannot start. | The refusal names the file. |
-| `pre_trust`                       | The server was not told to trust this repository, so its code does not run. | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`.    |
-| `identity_changed`                | The brain directory was replaced after the server started.                  | `restart_with_trust`                                          |
-| `credentials_not_configured`      | No agent account is set up.                                                 | `configure_profile`: Set up an account in Settings.           |
-| `native_credentials`              | An agent can read its account's credentials.                                | `see_isolation_guide`                                         |
-| `disabled_in_local_mode`          | Local mode does not run work without you.                                   | —                                                             |
-| `turned_off`                      | Turned off in the server's settings.                                        | —                                                             |
-| `estimated`                       | Spending is estimated from reported usage, so a limit can be passed.        | —                                                             |
-| `mode_unsupported`                | This action is not available in local mode.                                 | —                                                             |
-| `probe_timeout`                   | The check did not finish in time.                                           | `check_again`: Check again.                                   |
-| `probe_failed`                    | The check could not be completed.                                           | `check_again`                                                 |
+| Reason                            | What it means                                                                              | Remedy                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| `snapshot_unavailable`            | This filesystem cannot take the checkpoints that Undo needs.                               | `use_git_history`: Use the repository's own Git history.      |
+| `reference_pool_unavailable`      | Managed sources need native storage.                                                       | `use_selected_repository`: Work in the repository you opened. |
+| `worktree_allocation_unavailable` | Managed worktrees need native storage.                                                     | `use_selected_repository`                                     |
+| `namespaces_unavailable`          | This machine does not let the server isolate an agent.                                     | `see_isolation_guide`: Read how to enable it.                 |
+| `cgroups_unavailable`             | The server cannot set memory, CPU and process limits for a whole task.                     | `see_isolation_guide`                                         |
+| `rlimits_partial`                 | Some limits on each process do not apply.                                                  | `see_isolation_guide`                                         |
+| `temporary_storage_unlimited`     | Nothing limits how much temporary space a turn can use.                                    | `watch_disk_space`                                            |
+| `quota_unavailable`               | Nothing limits how much disk a turn can use.                                               | `watch_disk_space`: Keep enough free space.                   |
+| `egress_control_unavailable`      | Agents can reach any address without being recorded.                                       | `see_isolation_guide`                                         |
+| `stronger_policy`                 | This repository's policy asks for a protection this machine does not have.                 | `use_hosted`: Run this repository on a hosted server.         |
+| `protection_unverified`           | This repository's protected files could not be checked, so an isolated agent cannot start. | The refusal names the file.                                   |
+| `pre_trust`                       | The server was not told to trust this repository, so its code does not run.                | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`.    |
+| `identity_changed`                | The brain directory was replaced after the server started.                                 | `restart_with_trust`                                          |
+| `credentials_not_configured`      | No agent account is set up.                                                                | `configure_profile`: Set up an account in Settings.           |
+| `native_credentials`              | An agent can read its account's credentials.                                               | `see_isolation_guide`                                         |
+| `disabled_in_local_mode`          | Local mode does not run work without you.                                                  | —                                                             |
+| `turned_off`                      | Turned off in the server's settings.                                                       | —                                                             |
+| `estimated`                       | Spending is estimated from reported usage, so a limit can be passed.                       | —                                                             |
+| `mode_unsupported`                | This action is not available in local mode.                                                | —                                                             |
+| `probe_timeout`                   | The check did not finish in time.                                                          | `check_again`: Check again.                                   |
+| `probe_failed`                    | The check could not be completed.                                                          | `check_again`                                                 |
 
 A refused HTTP operation answers `503` with `error: "capability_unavailable"`,
 `capabilityId`, `reason`, `message` and, when there is one, `remedy`. Nothing has
@@ -196,8 +260,48 @@ whose code is `CAPABILITY_UNAVAILABLE`.
 Only a dated observation is evidence. Everything else above is the intended
 behaviour, still to be proven on that platform.
 
-| Date       | System                                            | Brain filesystem | Namespaces                                    | Resource limits                                 | What was observed  |
-| ---------- | ------------------------------------------------- | ---------------- | --------------------------------------------- | ----------------------------------------------- | ------------------ |
-| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1 | ext4             | User and process namespaces work unprivileged | cgroup v2 with cpu, memory and pids controllers | Host features only |
+| Date       | System                                                                                       | Brain filesystem | Namespaces                                      | Resource limits                                 | What was observed                                          |
+| ---------- | -------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
+| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1                                            | ext4             | User and process namespaces work unprivileged   | cgroup v2 with cpu, memory and pids controllers | Host features only                                         |
+| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.2, bubblewrap 0.13.1, in a rootless container without a network | ext4             | Present                                         | No delegated cgroup, no quota                   | The [local development test](#prove-a-platform), all cases |
+| 2026-12-30 | The same                                                                                     | ext4             | Absent: a `bwrap` that refuses, first on `PATH` | The same                                        | The same test's reduced case                               |
 
-WSL2, on either filesystem, has not been observed.
+The test covers the built interface, Settings > System, file browsing, refusals
+before trust, a restart, and a chat turn by the real Claude Code CLI against a
+model on loopback. Voice tasks and pi turns ran on the same ext4 through the
+server's own tests, without a browser. No run had a delegated cgroup, so task
+limits in local mode are unobserved.
+
+**WSL2 is unverified**, on its Linux filesystem and on Windows-mounted folders.
+Its columns above say what the design intends. Native Windows and WSL1 are not
+supported.
+
+### Prove a platform
+
+`TMPDIR` chooses the filesystem under test. The test keeps the brain, the state
+and the agent's files there:
+
+```sh
+mkdir -p /path/on/that/filesystem/proof
+TMPDIR=/path/on/that/filesystem/proof BRAIN_REQUIRE_CHROME=1 \
+  bun run test packages/ui-react/tests/local-development-runtime.test.ts
+```
+
+It needs Chrome or Chromium, `bwrap` and a Linux that allows user namespaces,
+and uses no account and no network. Record the commit, the command, the exit
+code and each `observed:` line, which holds the kernel, runtime, architecture,
+filesystem and the server's capability report.
+
+For WSL2, run it once with `TMPDIR` in the Linux home folder and once with a
+folder under `/mnt/c`. A failure on `/mnt/c` is a finding about that feature: it
+must be refused there, not the whole server. Add one row per run to the table
+above.
+
+### Why Linux came first
+
+The maintainer ruled on 2026-11-02
+([#3140](https://github.com/schlessera/brain-kit/issues/3140)) that a verified
+Linux delivery may land before WSL is verified. Waiting for every platform was
+rejected: it would hold back a working command without improving its proof. Only
+the order changed. WSL2 stays open work until it has its own rows, and no Linux
+result counts for it.

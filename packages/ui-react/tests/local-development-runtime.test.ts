@@ -1,0 +1,443 @@
+/**
+ * `bun run dev:local` (#3140) as a developer runs it: the real command, its
+ * real build, server and browser on this machine's own filesystem, with no
+ * native manager. The model is a loopback stand-in; the agent is the real
+ * Claude Code CLI, so the file runs only inside the offline isolation.
+ *
+ * TMPDIR chooses the filesystem under test. Each run prints the machine it
+ * observed, which is what docs/local-development.md records as evidence.
+ */
+import { expect } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { release, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+
+import { watchdogMs } from "../../../scripts/test-deadlines";
+import { inheritWorkspaceLease } from "../../../scripts/workspace-lease.mjs";
+import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
+import { until } from "../../../tests/helpers/until";
+import {
+  isSessionTitleRequest,
+  nativeModelReply,
+} from "../../ui-backend-claude/tests/helpers/native-model-reply";
+import { chromePath } from "./fixtures/runtime-host";
+
+const { afterAll, afterEach, beforeAll, describe, test } = offlineClaudeSuite(import.meta.path, {
+  budgetMs: 900_000,
+});
+const executablePath = chromePath("local-development-runtime.test.ts");
+const repo = resolve(import.meta.dir, "../../..");
+const NO_NAMESPACES = join(repo, "packages/ui-server/tests/fixtures/no-namespaces");
+const PRE_TRUST = "The server was not told to trust this repository, so its code does not run.";
+const LOGIN = `sk-ant-oat01-${"o".repeat(95)}AA`;
+
+let scratch: string, browser: Browser, model: ReturnType<typeof Bun.serve>;
+const commands: ReturnType<typeof run>[] = [];
+/** The shell commands the model asks for next; it answers "Done." when there is none. */
+let script: string[] = [];
+let asked: string[] = [];
+
+/** The command in a process of its own, with only the settings a test gives it. */
+function run(args: string[], env: Record<string, string> = {}) {
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) =>
+        !/^(ANTHROPIC|CLAUDE|OPENAI|GEMINI|GOOGLE|DEEPGRAM|PI_|BRAIN_|AGENT_|AUTH_|HOST$|PORT$)/u.test(
+          name,
+        ),
+    ),
+  );
+  const child = Bun.spawn(
+    [process.execPath, "scripts/local-development.ts", ...args],
+    inheritWorkspaceLease(
+      {
+        cwd: repo,
+        env: {
+          ...inherited,
+          CLAUDE_CONFIG_DIR: join(scratch, "claude"),
+          PI_CODING_AGENT_DIR: join(scratch, "pi"),
+          ANTHROPIC_BASE_URL: model.url.origin,
+          BRAIN_UI_CLAUDE_OAUTH_ORIGINS: model.url.origin,
+          BRAIN_UI_MODEL_DISCOVERY: "0",
+          BRAIN_UI_PRICING: "0",
+          ...env,
+        },
+        stdin: "ignore" as const,
+        stdout: "pipe" as const,
+        stderr: "pipe" as const,
+      },
+      "pipe",
+      true,
+    ),
+  );
+  const seen = { text: "" };
+  const read = async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) seen.text += decoder.decode(chunk, { stream: true });
+  };
+  const drained = Promise.all([read(child.stdout), read(child.stderr)]);
+  return {
+    child,
+    output: () => seen.text,
+    async exit() {
+      const code = await child.exited;
+      await drained;
+      return code;
+    },
+    async url(): Promise<string> {
+      const found = () => /Open\s+(http:\/\/127\.0\.0\.1:\d+)/u.exec(seen.text)?.[1];
+      await until(
+        () => found() !== undefined || child.exitCode !== null,
+        () => seen.text,
+        watchdogMs(240_000),
+      );
+      return found() ?? expect.unreachable(seen.text);
+    },
+  };
+}
+function start(args: string[], env?: Record<string, string>) {
+  const command = run([...args, "--port", "0"], env);
+  commands.push(command);
+  return command;
+}
+
+/** A brain that records, outside itself, that any of its code ran. */
+function hostileBrain(): { brain: string; ran: string; state: string } {
+  const root = mkdtempSync(join(scratch, "voyage-")),
+    brain = join(root, "ithaca"),
+    ran = join(root, "ran");
+  const write = (path: string, text: string, mode = 0o644) => {
+    mkdirSync(join(brain, path, ".."), { recursive: true });
+    writeFileSync(join(brain, path), text, { mode });
+  };
+  const note = (what: string) =>
+    `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "${what}\\n");\n`;
+  write("projects/raft.md", "# The raft\n\nTwenty trees, felled on Ogygia.\n");
+  write("brain.config.ts", `${note("config")}export default {};\n`);
+  write("bunfig.toml", 'preload = ["./preload.ts"]\n');
+  write("preload.ts", note("preload"));
+  write("node_modules/.bin/brain", `#!/bin/sh\necho cli >> '${ran}'\necho '{}'\n`, 0o755);
+  write(
+    ".claude/settings.json",
+    JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: `echo hook >> '${ran}'` }] }] },
+    }),
+  );
+  Bun.spawnSync(["git", "init", "-q", brain]);
+  return { brain, ran, state: join(root, "state") };
+}
+
+/** Every path below `root` with its type, size and modification time. */
+const treeOf = (root: string): string[] =>
+  readdirSync(root, { recursive: true, withFileTypes: true })
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name),
+        { size, mtimeMs } = statSync(path);
+      return `${path} ${entry.isDirectory() ? "directory" : size} ${mtimeMs}`;
+    })
+    .sort();
+
+async function open(url: string): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(watchdogMs(30_000));
+  // The isolation has only loopback, which Chrome reports as offline. The composer
+  // waits for a network that the loopback model does not need.
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true }),
+  );
+  await page.goto(url);
+  await page.getByText("live", { exact: true }).waitFor();
+  return page;
+}
+
+async function openSystem(page: Page) {
+  await page.getByRole("button", { name: /^Limited:/u }).click();
+  const system = page.locator("[data-settings-content]");
+  await system.getByText("Agent isolation", { exact: true }).waitFor();
+  return system;
+}
+
+async function openFile(page: Page, folder: string, name: string, words: string) {
+  await page.getByRole("tab", { name: "Files" }).click();
+  const files = page.getByRole("region", { name: "Files" });
+  await files.getByRole("treeitem", { name: folder, exact: true }).click();
+  await files.getByRole("treeitem", { name, exact: true }).click();
+  await page
+    .getByRole("region", { name: `${folder}/${name}` })
+    .getByText(words)
+    .waitFor();
+  await page.keyboard.press("Escape");
+}
+
+async function report(url: string) {
+  const response = await fetch(new URL("/api/status", url));
+  return ((await response.json()) as { capabilityReport: any }).capabilityReport;
+}
+const entry = (from: any, id: string) => from.capabilities.find((each: any) => each.id === id);
+
+/** What this run observed, for the platform table in docs/local-development.md. */
+function observed(profile: string, brain: string, from: any): void {
+  const said = (...command: string[]) => Bun.spawnSync(command).stdout.toString().trim();
+  console.log(
+    `observed: ${JSON.stringify({
+      profile,
+      kernel: release(),
+      arch: process.arch,
+      bun: `${Bun.version}+${Bun.revision.slice(0, 9)}`,
+      filesystem: said("df", "--output=fstype", brain).split("\n").at(-1),
+      bubblewrap: said("bwrap", "--version"),
+      mode: from.mode,
+      capabilities: Object.fromEntries(
+        from.capabilities.map((each: any) => [
+          each.id,
+          [each.availability, each.guarantee.strength, each.reason].filter(Boolean).join(" "),
+        ]),
+      ),
+    })}`,
+  );
+}
+
+beforeAll(async () => {
+  scratch = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-local-development-")));
+  mkdirSync(join(scratch, "claude"));
+  mkdirSync(join(scratch, "pi"));
+  writeFileSync(
+    join(scratch, "claude/.credentials.json"),
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: LOGIN,
+        refreshToken: "odysseus-refresh",
+        expiresAt: Date.now() + 86_400_000,
+        scopes: ["user:inference", "user:profile"],
+        subscriptionType: "max",
+      },
+    }),
+    { mode: 0o600 },
+  );
+  model = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (!new URL(request.url).pathname.endsWith("/v1/messages"))
+        return new Response(null, { status: 404 });
+      const raw = await request.text();
+      if (isSessionTitleRequest(JSON.parse(raw))) return nativeModelReply();
+      asked.push(raw);
+      const command = script.shift();
+      return nativeModelReply(
+        command ? { id: `toolu_${asked.length}`, name: "Bash", input: { command } } : undefined,
+      );
+    },
+  });
+  if (executablePath)
+    browser = await launchTestBrowser(chromium, {
+      executablePath,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      timeout: watchdogMs(120_000),
+    });
+}, 180_000);
+afterEach(async () => {
+  for (const { child } of commands.splice(0)) {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+  script = [];
+  asked = [];
+});
+afterAll(async () => {
+  await browser?.close();
+  model.stop(true);
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+describe("what it refuses to guess", () => {
+  test("no repository, no state directory, or one that is not its own", async () => {
+    const { brain, ran, state } = hostileBrain(),
+      own = mkdtempSync(join(scratch, "own-")),
+      alias = join(scratch, "alias");
+    writeFileSync(join(own, "ledger.md"), "Penelope's ledger.\n");
+    symlinkSync(brain, alias);
+    const before = treeOf(brain);
+    // Nor does an ambient setting choose one.
+    const ambient = { BRAIN_PATH: brain, BRAIN_ROOT: brain, DB_PATH: join(own, "ui.db") };
+    const results = await Promise.all(
+      (
+        [
+          [["--state", state], "Name the repository to open"],
+          [["--sample", "--brain", brain, "--state", state], "either --brain or --sample"],
+          [["--brain", brain], "Give --state"],
+          [["--brain", join(brain, "nowhere"), "--state", state], "is not a directory"],
+          [["--brain", brain, "--state", own], "already holds files"],
+          [["--brain", brain, "--state", join(brain, "state")], "neither may contain the other"],
+          [["--brain", brain, "--state", join(alias, "state")], "neither may contain the other"],
+          [["--brain", brain, "--state", join(brain, "..")], "neither may contain the other"],
+          [["--brain", brain, "--state", state, "--port", "harbour"], "--port must be"],
+          [["--brain", brain, "--state", state, "--hosted"], "--hosted"],
+        ] as [string[], string][]
+      ).map(async ([args, message]) => {
+        const command = run(args, ambient);
+        return { args, message, code: await command.exit(), output: command.output() };
+      }),
+    );
+    for (const { args, message, code, output } of results) {
+      expect([args, code], output).toEqual([args, 2]);
+      expect(output).toContain(message);
+    }
+    expect(readdirSync(own)).toEqual(["ledger.md"]);
+    expect(existsSync(state)).toBe(false);
+    expect(treeOf(brain)).toEqual(before);
+    expect(existsSync(ran)).toBe(false);
+  }, 120_000);
+
+  test("a hosted setting stops the start; it never becomes a hosted server or drops the setting", async () => {
+    const { brain, state } = hostileBrain();
+    const command = start(["--brain", brain, "--state", state], {
+      BRAIN_UI_MODE: "hosted",
+      BRAIN_UI_NATIVE_BRAIN_SOCKET: join(state, "manager.sock"),
+    });
+    expect(await command.exit(), command.output()).toBe(1);
+    expect(command.output()).toContain("configures hosted native storage");
+    expect(command.output()).not.toContain("Open ");
+  }, 300_000);
+});
+
+(executablePath ? describe : describe.skip)("in the browser", () => {
+  test("before trust it is a file browser, and nothing of the repository runs", async () => {
+    const { brain, ran, state } = hostileBrain();
+    const before = treeOf(brain);
+    const command = start(["--brain", brain, "--state", state], {
+      // Trust is this command's own argument, and a voice key changes nothing before it.
+      BRAIN_UI_LOCAL_TRUST: brain,
+      GEMINI_API_KEY: "odysseus-gemini-key",
+    });
+    const url = await command.url();
+    expect(command.output()).toContain("Trusted    no");
+    const page = await open(url);
+    await openFile(page, "projects", "raft.md", "Twenty trees, felled on Ogygia.");
+    const system = await openSystem(page);
+    await system.getByText(PRE_TRUST).first().waitFor();
+    await page.keyboard.press("Escape");
+
+    const frame = (message: Record<string, unknown>) =>
+      page.evaluate(
+        ({ sent, limit }) =>
+          new Promise<any>((done, fail) => {
+            setTimeout(() => fail(new Error(`${sent.type} was not refused`)), limit);
+            const socket = new WebSocket(`ws://${location.host}/ws`);
+            socket.onerror = () => fail(new Error("the socket failed"));
+            socket.onmessage = ({ data }) => {
+              const frame = JSON.parse(data);
+              if (frame.type === "server_hello")
+                socket.send(JSON.stringify({ disclosed: frame.conversationProfile, ...sent }));
+              if (frame.type !== "error" && frame.type !== "conversation_opened") return;
+              socket.close();
+              done(frame);
+            };
+          }),
+        { sent: message, limit: watchdogMs(30_000) },
+      );
+    expect(
+      await frame({ type: "chat_message", text: "Mend the sails", requestId: "sails" }),
+    ).toMatchObject({ type: "error", code: "CAPABILITY_UNAVAILABLE" });
+    expect(await frame({ type: "conversation_start" })).toMatchObject({
+      type: "error",
+      code: "CAPABILITY_UNAVAILABLE",
+    });
+    // A site whose name points here is another site, whatever its address.
+    const rebound = await fetch(url, { headers: { Host: "calypso.example" } });
+    expect(rebound.status).toBe(403);
+    observed("before trust", brain, await report(url));
+
+    command.child.kill("SIGINT");
+    expect(await command.exit(), command.output()).toBe(0);
+    expect(asked).toEqual([]);
+    expect(existsSync(ran)).toBe(false);
+    expect(treeOf(brain)).toEqual(before);
+    expect(existsSync(join(state, "ui.db"))).toBe(true);
+    await page.close();
+  }, 400_000);
+
+  test.each([
+    ["with namespaces", {}],
+    ["without namespaces", { PATH: `${NO_NAMESPACES}:${process.env.PATH}` }],
+  ] as [string, Record<string, string>][])(
+    "a trusted sample works with a real agent, %s",
+    async (profile, env) => {
+      const elsewhere = hostileBrain(),
+        state = join(elsewhere.state, "sample");
+      const command = start(["--sample", "--state", state, "--trust"], {
+        ...env,
+        BRAIN_PATH: elsewhere.brain,
+        BRAIN_ROOT: elsewhere.brain,
+      });
+      const url = await command.url(),
+        brain = join(state, "sample-brain");
+      expect(command.output()).toContain("Trusted    yes");
+      const page = await open(url);
+      await openFile(page, "me", "identity.md", "None of the crew survived Thrinacia.");
+
+      script = [
+        "printf 'Elpenor mends the sails.\\n' > notes/sails.md && brain search raft --json",
+      ];
+      await page
+        .getByRole("textbox", { name: "Ask your brain anything..." })
+        .fill("Record who mends the sails");
+      await page.keyboard.press("Enter");
+      await page
+        .getByText("Done.", { exact: true })
+        .last()
+        .waitFor({ timeout: watchdogMs(60_000) })
+        .catch(async () =>
+          expect.unreachable(
+            `${await page.locator("main").innerText()}\n${command.output().slice(-4_000)}`,
+          ),
+        );
+      expect(readFileSync(join(brain, "notes/sails.md"), "utf8")).toBe(
+        "Elpenor mends the sails.\n",
+      );
+      // The agent's own `brain` is this checkout's, on the opened repository.
+      expect(asked.at(-1)).toContain("projects/active");
+
+      const search = await fetch(new URL("/api/brain/search?q=raft", url));
+      expect(await search.text()).toContain("projects/active");
+
+      const system = await openSystem(page);
+      const isolation = entry(await report(url), "worker_isolation");
+      if (profile === "without namespaces") {
+        expect(isolation).toMatchObject({ reason: "namespaces_unavailable" });
+        await system.getByText("This machine does not let the server isolate an agent.").waitFor();
+      } else expect(isolation).toMatchObject({ availability: "available" });
+      observed(profile, brain, await report(url));
+
+      command.child.kill("SIGTERM");
+      expect(await command.exit(), command.output()).toBe(0);
+      expect(existsSync(elsewhere.ran)).toBe(false);
+      await page.close();
+
+      // Started again without --trust, the same repository is data again.
+      const again = start(["--sample", "--state", state], env);
+      const later = await report(await again.url());
+      expect(later.mode).toBe("local_pre_trust");
+      expect(readFileSync(join(brain, "notes/sails.md"), "utf8")).toBe(
+        "Elpenor mends the sails.\n",
+      );
+      again.child.kill("SIGINT");
+      expect(await again.exit(), again.output()).toBe(0);
+    },
+    600_000,
+  );
+});

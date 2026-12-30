@@ -183,7 +183,8 @@ Answers to [the checklist](proportionate-containment.md#checklist-for-a-new-or-c
   [#3138](https://github.com/schlessera/brain-kit/issues/3138) the repository
   rules, [#3139](https://github.com/schlessera/brain-kit/issues/3139) the
   interface and [#3140](https://github.com/schlessera/brain-kit/issues/3140)
-  the documented command.
+  the documented command, which chooses the mode itself and trust only with
+  `--trust`. Linux evidence may land before WSL evidence, which stays open.
 - `brain-hosting-template` generates hosted installations only, so it needs no
   change.
 - A local run is never evidence that hosted containment works.

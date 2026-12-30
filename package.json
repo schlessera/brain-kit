@@ -8,6 +8,7 @@
     "build": "bun scripts/build.ts",
     "check-dist-types": "bun scripts/checks/check-dist-types.ts",
     "clean": "bun scripts/clean.ts",
+    "dev:local": "bun scripts/local-development.ts",
     "env-docs": "bun scripts/env-docs.ts",
     "format": "bun scripts/checks/check-oxfmt.ts --write",
     "format:check": "bun scripts/checks/check-oxfmt.ts",
