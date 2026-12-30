@@ -46,6 +46,11 @@
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
     },
+    "./cli": {
+      "bun": "./src/cli/brain.ts",
+      "types": "./dist/cli/brain.d.ts",
+      "default": "./dist/cli/brain.js"
+    },
     "./package.json": "./package.json",
     "./queries": {
       "bun": "./src/queries/index.ts",
@@ -57,6 +62,11 @@
       "types": "./dist/host.d.ts",
       "default": "./dist/host.js"
     },
+    "./read-definitions": {
+      "bun": "./src/read-definitions.ts",
+      "types": "./dist/read-definitions.d.ts",
+      "default": "./dist/read-definitions.js"
+    },
     "./internal": {
       "bun": "./src/internal.ts",
       "types": "./dist/internal.d.ts",
@@ -66,11 +76,6 @@
       "bun": "./src/internal-graph.ts",
       "types": "./dist/internal-graph.d.ts",
       "default": "./dist/internal-graph.js"
-    },
-    "./internal/read-definitions": {
-      "bun": "./src/internal-read-definitions.ts",
-      "types": "./dist/internal-read-definitions.d.ts",
-      "default": "./dist/internal-read-definitions.js"
     },
     "./storage": {
       "bun": "./src/storage.ts",

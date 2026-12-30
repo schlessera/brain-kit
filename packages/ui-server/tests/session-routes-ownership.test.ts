@@ -371,6 +371,7 @@ test("createApp answers another account's session reads as unknown ones and the 
   const SECRET = "session-routes-ownership-secret-0123456789";
   const backend: AgentBackend = {
     id: "fixture",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,

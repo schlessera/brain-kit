@@ -171,6 +171,7 @@ async function openScopeHarness() {
     const bridge: BackendBridge = await makeBridge(host, turn, {
       promptText: "Odysseus sails.",
       backendId: backend.id,
+      bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
     });
     if (options.createSession && options.sessionId) {
       bridge.emit({ type: "session_info", sessionId: options.sessionId, isNew: true });
@@ -212,6 +213,9 @@ async function openScopeHarness() {
         controller.abort();
         egress.stop();
         await egress.settled();
+        // The host's own turn teardown does this. A turn that began and never
+        // ended keeps its count's timer running past this file (#6797).
+        host.networkTurns!.end(options.turnId, turn.sessionId);
       },
     };
   };
@@ -1597,6 +1601,29 @@ describe("network approval scopes (#3595)", () => {
     } finally {
       await t1.stop();
       island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a stopped turn leaves no network count timer behind (#6797)", async () => {
+    const h = await openScopeHarness();
+    // No session, so nothing sends the count: only the turn's end stops its timer.
+    const t1 = await h.openTurn({ turnId: "t-unbound", sessionId: null });
+    const armed = spyOn(globalThis, "setTimeout");
+    const cleared = spyOn(globalThis, "clearTimeout");
+    try {
+      h.host.networkTurns!.record(t1.turn, { allowedBy: "once", host: "pylos.example" });
+      expect(armed.mock.calls, "ONE_COUNT_TIMER_ARMED").toHaveLength(1);
+      const timer = armed.mock.results[0]!.value;
+      await t1.stop();
+      expect(
+        cleared.mock.calls.some(([handle]) => handle === timer),
+        "COUNT_TIMER_CLEARED_WITH_ITS_TURN",
+      ).toBe(true);
+    } finally {
+      armed.mockRestore();
+      cleared.mockRestore();
+      await t1.stop();
       await h.close();
     }
   });

@@ -3,7 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs
 import { tmpdir } from "os";
 import { join } from "path";
 import { createWebSearchRoutes } from "../src/routes/web-search";
-import { resolveServerConfig } from "../src/config/env";
+import { hostWebConfigPath, resolveServerConfig } from "../src/config/env";
+import {
+  loadWebSearchSettings,
+  type WebSearchSettingsMirror,
+} from "../src/agent/web-search-settings";
+import { webSearchSettings } from "@schlessera/brain-backend-pi";
 
 const PROFILES = JSON.stringify([
   { id: "gpt-sol", label: "GPT-5.6 Sol", vendor: "openai-codex", model: "gpt-5.6-sol" },
@@ -31,6 +36,7 @@ afterEach(() => {
 /** An env with no provider keys, so the credential check is deterministic. */
 const CLEAN_ENV: Record<string, string | undefined> = {};
 
+/** The routes over the real pi package, through the host's own loader. */
 function appFor(
   env: Record<string, string> = {},
   configPath?: string,
@@ -40,23 +46,6 @@ function appFor(
     agent: agentFor(env),
     ...(configPath ? { configPath } : {}),
     env: processEnv,
-    // Deterministic stand-in for the lazily-loaded pi module (cache clearing).
-    importer: async () => ({
-      backendModule: {
-        id: "pi",
-        settingsHooks: {},
-        profileSchema: {
-          source: "BRAIN_UI_PI_PROFILES",
-          parse(raw: string | null) {
-            return { ok: true, profiles: raw ? JSON.parse(raw) : [] } as const;
-          },
-        },
-        resolveFromEnv() {
-          throw new Error("not used by route tests");
-        },
-      },
-      invalidateExtensionCache: async () => true,
-    }),
   });
 }
 
@@ -385,5 +374,87 @@ describe("PUT /web-search", () => {
     const res = await put(piApp(path), { enabled: { exa: true } });
     expect(res.status).toBe(409);
     expect(readFileSync(path, "utf-8")).toBe("{ not json");
+  });
+});
+
+describe("the pi package behind the routes", () => {
+  const without = (importer: (specifier: string) => Promise<unknown>, path: string) =>
+    createWebSearchRoutes({
+      agent: agentFor({ BRAIN_UI_PI_PROFILES: PROFILES }),
+      configPath: path,
+      env: CLEAN_ENV,
+      importer,
+    });
+  const refused = async (app: ReturnType<typeof appFor>) => {
+    const answers = [await app.request("/web-search"), await put(app, { enabled: { exa: true } })];
+    return Promise.all(
+      answers.map(async (res) => [res.status, ((await res.json()) as { error: string }).error]),
+    );
+  };
+
+  test("a configured pi that is not installed says so, and nothing is written", async () => {
+    const path = tempConfigPath();
+    const missing = async (specifier: string): Promise<unknown> => {
+      throw Object.assign(new Error(`Cannot find package '${specifier}'`), {
+        code: "ERR_MODULE_NOT_FOUND",
+        specifier,
+      });
+    };
+    const message =
+      'The pi backend is configured, but "@schlessera/brain-backend-pi" is not installed.';
+    expect(await refused(without(missing, path)), "PI_MISSING").toEqual([
+      [503, message],
+      [503, message],
+    ]);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("a pi package without a usable adapter says so, and nothing is written", async () => {
+    for (const adapter of [undefined, {}, { ...webSearchSettings, update: undefined }]) {
+      const path = tempConfigPath();
+      const answers = await refused(without(async () => ({ webSearchSettings: adapter }), path));
+      for (const [status, error] of answers) {
+        expect(status, "PI_INCOMPATIBLE").toBe(503);
+        expect(error).toContain("does not export the webSearchSettings this server needs");
+      }
+      expect(existsSync(path)).toBe(false);
+    }
+  });
+
+  test("without pi configured, the routes never load it", async () => {
+    let loads = 0;
+    const app = createWebSearchRoutes({
+      agent: agentFor(),
+      importer: async () => {
+        loads++;
+        return {};
+      },
+    });
+    expect((await get(app)).configured).toBe(false);
+    expect(loads).toBe(0);
+  });
+
+  test("the real adapter is what the server's own types and paths expect", async () => {
+    const typed: WebSearchSettingsMirror = webSearchSettings;
+    expect(await loadWebSearchSettings()).toBe(typed);
+    // The secret relay reads the owner's ranges from this file without pi.
+    for (const env of [
+      { PI_CODING_AGENT_DIR: "/ithaca/agent", XDG_CONFIG_HOME: "/ithaca/cfg", HOME: "/ithaca" },
+      { XDG_CONFIG_HOME: "/ithaca/cfg", HOME: "/ithaca" },
+      { HOME: "/ithaca" },
+      {},
+    ])
+      expect(hostWebConfigPath(env), "HOST_CONFIG_PATH").toBe(webSearchSettings.configPath(env));
+  });
+
+  test("a change answers with no credential, stored or from the environment", async () => {
+    const res = await put(piApp(tempConfigPath(), { KAGI_API_KEY: "env-secret" }), {
+      enabled: { kagi: true, brave: true },
+      apiKeys: { brave: "stored-secret" },
+    });
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect(text).not.toContain("secret");
+    expect((JSON.parse(text) as ConfigView).order).toEqual(["brave", "kagi"]);
   });
 });

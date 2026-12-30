@@ -52,6 +52,7 @@ for (const backendId of ["pi", "claude"] as const)
       try {
         const bridge = await makeBridge(f.host, turn, {
           backendId,
+          bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
           promptText: "Odysseus reads the harbour notice.",
         });
         bridge.emit({ type: "session_info", sessionId: "ithaca", isNew: true });

@@ -371,6 +371,7 @@ describe("always-allow grants over the ws bridge", () => {
     const { backend, controls } = permissionBackend();
     setBackendForTests(backend);
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: testRegistry(),
       catalog: createSessionCatalog(() => getDb()),

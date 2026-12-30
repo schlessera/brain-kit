@@ -38,7 +38,7 @@ import { createFixtureWorktrees } from "./reference-worktree-allocation.js";
 import { NativeRecoveryIndex } from "../../packages/host-runtime/src/server/native-recovery-index.js";
 import type { Database } from "bun:sqlite";
 import { finalWorktreeObservation } from "./reference-worktree-observation.js";
-import { settledWorktreeRelease } from "./reference-worktree-release.js";
+import { expectSettledPool, settledWorktreeRelease } from "./reference-worktree-release.js";
 
 const MIB = 1024 ** 2,
   POOL = "/reference-pool",
@@ -1479,7 +1479,7 @@ if (RUN_CORE) {
   const adopted = (
     await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
   ).records.find((item) => item.id === tree.id);
-  expect((await status()).refusal, "REFERENCE_ACCESS_CRASH_RECONCILED").toBeNull();
+  await expectSettledPool(status, note, "REFERENCE_ACCESS_CRASH_RECONCILED");
   expect(
     (
       await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
@@ -2180,8 +2180,12 @@ if (RUN_EXTENDED) {
 // workload; the unique allocation and I/O of every step in reference-efficiency.json.
 if (RUN_EXTENDED) {
   const { runReferenceEfficiency } = await import("./reference-efficiency.js");
+  const { serveRecordedManager } = await import("./manager-requests.js");
   await manager.close();
-  const served = await serveNativeBrainManager(config);
+  // Every request's arrival and end, and how long it waited for the manager's one lock, behind which
+  // operation, and then held it: tells a slow manager from a queue when a client call runs out of
+  // time, also when that call never got the lock (#4048).
+  const served = await serveRecordedManager(config);
   try {
     await runReferenceEfficiency({
       client: createNativeBrainManagerClient({ socketPath: config.socketPath, timeoutMs: 20_000 }),
@@ -2192,7 +2196,18 @@ if (RUN_EXTENDED) {
       sync,
     });
   } finally {
-    await served.close();
+    try {
+      await served.close();
+    } finally {
+      const load = ["loadavg", "pressure/cpu", "pressure/io"].map((name) => {
+        const path = `/proc/${name}`;
+        return { path, text: existsSync(path) ? readFileSync(path, "utf8").trim() : null };
+      });
+      writeFileSync(
+        join(ARTIFACTS, "reference-efficiency-manager.json"),
+        JSON.stringify({ load, requests: served.requests, spans: served.spans }),
+      );
+    }
   }
   manager = await createNativeBrainManager(config);
 }

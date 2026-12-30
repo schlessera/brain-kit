@@ -33,6 +33,7 @@ const LINTS = [
   "checks/check-leakage.ts", // personal strings anywhere in the tree (CI's leakage gate, runnable locally)
   "checks/check-root-stores.ts", // internal imperative store access must use an explicit root
   "checks/check-layer-direction.ts", // ui-react stores/, lib/ and connection.ts never import components/ (#1380)
+  "checks/check-extension-imports.ts", // modules and backends use other packages' public entries only, brain-common's exported internals excepted (#1400)
   "checks/check-unused-exports.ts", // workspace package exports no other file imports (#2536)
   "checks/check-import-cycles.ts", // runtime import cycles between the source files of a package (#4816)
   "checks/check-oxlint.ts", // oxlint correctness pass (ruleset in .oxlintrc.json)
@@ -62,6 +63,7 @@ export const IN_PROCESS = new Set([
   "checks/check-raw-buttons.ts",
   "checks/check-root-stores.ts",
   "checks/check-layer-direction.ts",
+  "checks/check-extension-imports.ts",
   "checks/check-unused-exports.ts",
   "checks/check-import-cycles.ts",
   "checks/check-icon-imports.ts",

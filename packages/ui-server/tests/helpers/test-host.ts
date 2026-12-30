@@ -112,6 +112,7 @@ export function testHost(): WsHost {
       throw new Error("test-host: call setBackendForTests/setBackendsForTests first");
     }
     host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry,
       googleOwner: (principal) => principal.kind === "owner",

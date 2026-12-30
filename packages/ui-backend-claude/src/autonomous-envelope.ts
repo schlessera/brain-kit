@@ -14,7 +14,7 @@ import {
   WORKER_INFERENCE_SOCKET,
   startInferenceRelay,
   type InferenceRelay,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 import type { InferenceProfile } from "./profiles.js";
 import { CLEARED_API_CREDENTIALS } from "./subscription.js";

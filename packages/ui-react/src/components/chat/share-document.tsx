@@ -49,7 +49,7 @@ export function shareSegments(
   for (const part of message.parts) {
     if (part.kind === "tool") {
       const tool = message.toolCalls[part.toolIndex];
-      if (!tool || !isShowBlockTool(tool.name)) continue;
+      if (!tool || !isShowBlockTool(tool)) continue;
       const payload = parseToolPayload(SHOW_BLOCK_CONTRACT, tool.output);
       if (payload && payload.block.kind !== "suggestions")
         segments.push({ kind: "block", block: payload.block });

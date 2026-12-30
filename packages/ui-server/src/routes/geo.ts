@@ -1,11 +1,6 @@
 import type { Logger } from "@opentelemetry/api-logs";
-import {
-  OSM_ATTRIBUTION,
-  detailFor,
-  fetchCoastline,
-  type BBox,
-  type CoastlineResult,
-} from "@schlessera/brain-ui-sdk/server";
+import { OSM_ATTRIBUTION, detailFor, type BBox, type CoastlineResult } from "@schlessera/brain-geo";
+import { fetchCoastline } from "@schlessera/brain-geo/server";
 import { Hono } from "hono";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";

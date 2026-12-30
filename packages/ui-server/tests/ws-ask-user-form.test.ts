@@ -49,6 +49,7 @@ function formBackend(spec = SPEC, duplicate = false) {
   let settled: { result?: AskUserFormResult; error?: Error } | null = null;
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn(req) {
@@ -287,6 +288,7 @@ test("environment overrides admit a deeper, larger form through the real host an
     const db = createUiDb(":memory:");
     const { backend, settled } = formBackend(spec);
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),

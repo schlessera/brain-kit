@@ -7,9 +7,9 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import {
   createLimitTracker,
-  limitFailureMessage,
   type WorkerLimitReport,
-} from "@schlessera/brain-host-runtime/internal";
+  limitFailureMessage,
+} from "@schlessera/brain-host-runtime";
 
 import type { BackendLogFn } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";

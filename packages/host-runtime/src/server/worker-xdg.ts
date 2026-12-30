@@ -10,5 +10,9 @@ export const WORKER_XDG_DIRS = {
   XDG_DATA_HOME: `${WORKER_XDG_HOME}/data`,
 } as const;
 
-/** Fresh read-only HOME for non-envelope runtimes that must not source host startup files. */
+/**
+ * Fresh read-only HOME for non-envelope runtimes that must not source host startup files.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export const WORKER_EMPTY_HOME = "/tmp/brain-worker-empty-home";

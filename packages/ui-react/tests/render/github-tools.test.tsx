@@ -71,8 +71,8 @@ function render(ui: ReactElement) {
 type Tool = keyof typeof GITHUB_TOOL_NAMES;
 const spellings = (tool: Tool) =>
   [
-    [visibleToolName(GITHUB_TOOL_NAMES[tool], "claude"), "claude"],
-    [visibleToolName(GITHUB_TOOL_NAMES[tool], "pi"), "pi"],
+    [visibleToolName(GITHUB_TOOL_NAMES[tool], "mcp__brain-ui__"), "claude"],
+    [visibleToolName(GITHUB_TOOL_NAMES[tool], ""), "pi"],
     [`mcp__brain_ui__${GITHUB_TOOL_NAMES[tool]}`, "claude"],
   ] as const;
 
@@ -91,7 +91,10 @@ function call(name: string, output: unknown, over: Partial<ToolCallView> = {}): 
 
 function output(tool: Tool, result: unknown, backend: "claude" | "pi" = "pi") {
   registerBuiltinRenderers();
-  const name = visibleToolName(GITHUB_TOOL_NAMES[tool], backend);
+  const name = visibleToolName(
+    GITHUB_TOOL_NAMES[tool],
+    backend === "claude" ? "mcp__brain-ui__" : "",
+  );
   const renderer = resolveToolRenderer(call(name, undefined), backend)!;
   const Output = renderer.Output!;
   return render(<Output tool={call(name, result)} />);
@@ -160,7 +163,7 @@ describe("binding", () => {
 
   test("the summary names the object, and nothing for an unparsed result", () => {
     registerBuiltinRenderers();
-    const name = visibleToolName(GITHUB_TOOL_NAMES.read, "pi");
+    const name = visibleToolName(GITHUB_TOOL_NAMES.read, "");
     const renderer = resolveToolRenderer(call(name, undefined), "pi")!;
     expect(renderer.summary?.(call(name, envelope("read", pull())))).toBe("ithaca/hall #412");
     expect(renderer.summary?.(call(name, "not json"))).toBeNull();
@@ -357,7 +360,7 @@ describe("write views W1–W4", () => {
     approvalDisplay?: ApprovalDisplay,
   ) {
     registerBuiltinRenderers();
-    const name = visibleToolName(GITHUB_TOOL_NAMES[tool], "claude");
+    const name = visibleToolName(GITHUB_TOOL_NAMES[tool], "mcp__brain-ui__");
     const renderer = resolveToolRenderer(call(name, undefined), "claude")!;
     const Input = renderer.Input!;
     const tool_ = {
@@ -572,7 +575,7 @@ describe("write views W1–W4", () => {
 
   test("a write's original row shows no preview: only its approval row does", () => {
     registerBuiltinRenderers();
-    const name = visibleToolName(GITHUB_TOOL_NAMES.create, "pi");
+    const name = visibleToolName(GITHUB_TOOL_NAMES.create, "");
     const Input = resolveToolRenderer(call(name, undefined), "pi")!.Input!;
     const { container } = render(
       <Input
@@ -884,7 +887,7 @@ describe("on-demand detail", () => {
     expect(view.container.textContent).not.toContain("GitHub answered");
 
     registerBuiltinRenderers();
-    const name = visibleToolName(GITHUB_TOOL_NAMES.read, "pi");
+    const name = visibleToolName(GITHUB_TOOL_NAMES.read, "");
     const Output = resolveToolRenderer(call(name, undefined), "pi")!.Output!;
     const root = createBrainUiRoot({
       storage: null,
@@ -1168,7 +1171,7 @@ describe("write outcomes say what the host knows", () => {
 
   test("after approval, the approval row no longer shows the draft as not posted", () => {
     registerBuiltinRenderers();
-    const name = visibleToolName(GITHUB_TOOL_NAMES.create, "claude");
+    const name = visibleToolName(GITHUB_TOOL_NAMES.create, "mcp__brain-ui__");
     const Input = resolveToolRenderer(call(name, undefined), "claude")!.Input!;
     for (const status of ["approved", "denied"] as const) {
       const { container } = render(
@@ -1185,7 +1188,7 @@ describe("write outcomes say what the host knows", () => {
 
   test("a restored approval the host already closed shows no draft, while an open one does", () => {
     registerBuiltinRenderers();
-    const name = visibleToolName(GITHUB_TOOL_NAMES.comment, "claude");
+    const name = visibleToolName(GITHUB_TOOL_NAMES.comment, "mcp__brain-ui__");
     const Input = resolveToolRenderer(call(name, undefined), "claude")!.Input!;
     const input = { repository: "ithaca/hall", number: 388, body: "Filed #401 for the key log." };
     const open = render(
@@ -1273,7 +1276,7 @@ describe("the approval card", () => {
   test("a GitHub write names its repository and the design's actions, never the draft as one JSON line", () => {
     const toolCall = {
       id: "github-1",
-      name: visibleToolName(GITHUB_TOOL_NAMES.create, "claude"),
+      name: visibleToolName(GITHUB_TOOL_NAMES.create, "mcp__brain-ui__"),
       input: {
         repository: "ithaca/hall",
         title: "Cellar key log",
@@ -1298,7 +1301,7 @@ describe("the approval card", () => {
   test("a comment names its issue", () => {
     const toolCall = {
       id: "github-2",
-      name: visibleToolName(GITHUB_TOOL_NAMES.comment, "pi"),
+      name: visibleToolName(GITHUB_TOOL_NAMES.comment, ""),
       input: { repository: "ithaca/hall", number: 388, body: "Filed #401." },
       status: "pending_approval" as const,
     };
@@ -1752,7 +1755,7 @@ describe("a failed detail page reports its cause (#5457)", () => {
   /** Each read result in its own card, side by side in one root, each card in a box named by its key. */
   function cards(list: readonly (readonly [string, unknown])[]) {
     registerBuiltinRenderers();
-    const name = visibleToolName(GITHUB_TOOL_NAMES.read, "pi");
+    const name = visibleToolName(GITHUB_TOOL_NAMES.read, "");
     const Output = resolveToolRenderer(call(name, undefined), "pi")!.Output!;
     const root = createBrainUiRoot({
       storage: null,

@@ -11,6 +11,9 @@
  * - capture and index run through the new host entry in both server builds;
  * - Storage removal reports unavailable without core, and available with it
  *   on an otherwise qualified Linux host, through both shipped entry paths;
+ * - without the optional pi backend the server still loads, the web-search
+ *   routes answer as not configured, and say so when pi is configured; with it
+ *   they answer from its own configuration adapter (#1374);
  * - no published ui-server declaration names `@schlessera/brain`, so a
  *   consumer that does not install the optional peer can still typecheck it.
  */
@@ -141,13 +144,46 @@ for (const variant of ["src", "dist"]) {
 console.log("packed ui-server: source/default Storage removal capability with core " + (expectedPeer ? "present" : "absent"));
 `,
   );
+  const piProbe = join(probeDir, "pi-peer.ts");
+  await Bun.write(
+    piProbe,
+    `
+import { createRequire } from "node:module";
+const present = process.argv[2] === "present";
+let found = false;
+try { createRequire(import.meta.url).resolve("@schlessera/brain-backend-pi/package.json"); found = true; } catch {}
+if (found !== present) throw new Error("PI_OPTIONAL_PEER_FIXTURE");
+await import("@schlessera/brain-ui-server");
+for (const path of ${JSON.stringify([join(server, "src/routes/web-search.ts"), join(server, "dist/routes/web-search.js")])}) {
+  const { createWebSearchRoutes } = await import(path);
+  const get = async (agent) => {
+    const res = await createWebSearchRoutes({ agent, env: {}, configPath: ${JSON.stringify(join(probeDir, "web-search.json"))} }).request("/web-search");
+    return [res.status, await res.json()];
+  };
+  const [idle, hidden] = await get({ backend: "claude" });
+  if (idle !== 200 || hidden.configured !== false) throw new Error("PI_NOT_CONFIGURED: " + path + " " + idle);
+  const [status, body] = await get({ backend: "pi" });
+  if (present ? status !== 200 || body.providers[0]?.id !== "exa" : status !== 503 || !body.error.includes("is not installed"))
+    throw new Error((present ? "PI_PEER_SETTINGS" : "PI_PEER_MISSING") + ": " + path + " " + status + " " + JSON.stringify(body));
+}
+console.log("packed ui-server: source/default web-search settings with pi " + (present ? "present" : "absent"));
+`,
+  );
   renameSync(corePeer, heldCorePeer);
   try {
     await settled([run([policyProbe]), run([storageProbe, "absent"])]);
   } finally {
     renameSync(heldCorePeer, corePeer);
   }
-  const presentCheck = run([storageProbe, "present"]);
+  const piPeer = join(consumer, "node_modules/@schlessera/brain-backend-pi");
+  const heldPiPeer = join(probeDir, "held-pi-peer");
+  renameSync(piPeer, heldPiPeer);
+  try {
+    await run([piProbe, "absent"]);
+  } finally {
+    renameSync(heldPiPeer, piPeer);
+  }
+  const presentCheck = settled([run([storageProbe, "present"]), run([piProbe, "present"])]);
   try {
     // 1. Declarations: no reference to the optional peer, value or type.
     // A module reference — import/export from, import(), require() or a types

@@ -37,8 +37,8 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { WEB_TOOL_NAME_LIST, type WebToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { WEB_SEARCH_PROVIDERS } from "@schlessera/brain-ui-sdk/internal";
 import { resolveWebSearchEnv } from "./config/env.js";
+import { WEB_SEARCH_PROVIDERS } from "./web-search.js";
 import { guardCredentialRedirects, webCredentialValues } from "./web-credential-guard.js";
 import { pinnedWebExtensionEntry } from "./web-executor.js";
 import {

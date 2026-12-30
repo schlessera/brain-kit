@@ -291,9 +291,9 @@ required check before opening its resources.
 ## Policy import migration
 
 `DEFAULT_CONFIRM_BASH_PATTERNS` and `VOICE_ALLOWED_TOOLS` are no longer
-ordinary package exports. First-party implementation sharing uses
-`@schlessera/brain-backend-claude/internal`; that path has no compatibility
-guarantee. External backends use the SDK's supported permission operations
+package exports: the confirm patterns come from
+`@schlessera/brain-ui-sdk/server`, and the voice set is private to this package.
+External backends use the SDK's supported permission operations
 and configure policies through `ConfirmPatternSource`. The
 [toolkit inventory](../../docs/decisions/backend-authoring-toolkit.md) records
 the boundary. Runtime defaults and permission behavior are unchanged.

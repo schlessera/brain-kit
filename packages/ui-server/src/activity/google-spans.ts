@@ -27,18 +27,19 @@ import {
   type GoogleToolName,
 } from "@schlessera/brain-common/internal/google-operations";
 import { SPAN_TOOL_NAME_PREFIX } from "@schlessera/brain-ui-sdk/protocol";
-import { visibleToolName, type ToolAdapter } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { BRIDGE_MCP_PREFIX, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 
-/** Every backend adapter: a new one does not compile here until its tool names are covered. */
-const ADAPTERS: Record<ToolAdapter, true> = { claude: true, pi: true };
-
-/** Each name a Google tool reaches the recorder with (pi's plain name, Claude's `mcp__brain-ui__` one), to the catalog name. */
+/**
+ * Each name a Google tool reaches the recorder with, to the catalog name:
+ * bare or `mcp__brain-ui__`. A backend with any other declared prefix is
+ * translated to the bare name before the recorder sees it (`hostToolFrame`,
+ * `packages/ui-server/src/agent/host-tool-names.ts`).
+ */
 const GOOGLE_TOOL_NAME_FORMS: ReadonlyMap<string, GoogleToolName> = new Map(
-  GOOGLE_TOOL_NAMES.flatMap((name) =>
-    (Object.keys(ADAPTERS) as ToolAdapter[]).map(
-      (adapter) => [visibleToolName(name, adapter), name] as const,
-    ),
-  ),
+  GOOGLE_TOOL_NAMES.flatMap((name) => [
+    [name, name] as const,
+    [visibleToolName(name, BRIDGE_MCP_PREFIX), name] as const,
+  ]),
 );
 
 /** The span name the recorder gives a Google tool call, in every name form. */

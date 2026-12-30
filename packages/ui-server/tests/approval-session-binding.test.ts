@@ -93,6 +93,7 @@ for (const mode of ["healthy", "recording loss", "revocation", "cancellation"] a
       const bridge = await makeBridge(host, turn, {
         promptText: "Return to Ithaca",
         backendId: backend.id,
+        bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
       });
       const channel = writer.channel(heldWriter, {});
       await channel.ready;

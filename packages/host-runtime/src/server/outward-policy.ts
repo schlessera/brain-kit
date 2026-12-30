@@ -7,18 +7,18 @@ import {
   SAFETY_ADMISSION_REFUSALS,
   safetySnapshotRefusal,
   STALE_SAFETY_ADMISSION,
-  outwardAdmissionRefusal,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
+  bashCommand,
   readAdmissionSafety,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
+  outwardAdmissionRefusal,
+  classifyOutwardCall,
 } from "@schlessera/brain-ui-sdk/server";
-import { bashCommand } from "@schlessera/brain-ui-sdk/internal";
 import type { CompiledConfirmPattern } from "@schlessera/brain-ui-sdk/server";
 import { runMaintenanceWorkerSync, type MaintenanceHost } from "./maintenance-worker.js";
 import {
-  classifyOutwardCall,
   outwardTarget,
   type OutwardClassification,
   type VisibleOutwardAction,
@@ -284,7 +284,10 @@ export const OUTWARD_VOICE_REFUSAL =
   "Voice cannot approve an outward action. Nothing ran; use an interactive turn to review it.";
 /** Actual syntax coverage; no opaque-script or third-party descriptor promise. */
 /** `taint` is undefined when the host keeps no session taint record, so no taint rule applies. */
-export function workerOutwardNote(egressActive = false, taint?: WorkerSessionTaint | null): string {
+export function workerOutwardNote(
+  egressActive: boolean = false,
+  taint?: WorkerSessionTaint | null,
+): string {
   return [
     ...workerOutwardRules(egressActive),
     ...(taint === undefined ? [] : ["", ...untrustedInputNote(egressActive, taint)]),

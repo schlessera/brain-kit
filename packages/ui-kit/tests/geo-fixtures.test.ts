@@ -11,7 +11,7 @@
  * Three groups of assertion, and the third is the licence one.
  */
 
-import { signedArea } from "@schlessera/brain-ui-sdk/server";
+import { signedArea } from "@schlessera/brain-geo";
 import { describe, expect, test } from "bun:test";
 import { gzipSync } from "bun";
 import { existsSync, readFileSync } from "fs";

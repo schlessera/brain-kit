@@ -83,6 +83,16 @@ containment, atomic writes, scratch, cache-free frontmatter parsing, generated
 regions, the corpus walk, the index registry and completion-provider resolution
 ([modules guide](../../docs/modules.md#the-module-authoring-entry)).
 
+`@schlessera/brain/read-definitions` (`@experimental`) holds the read tools'
+static definitions, `brainReadDefinitions`, and their
+`BRAIN_READ_DEFINITION_VERSION`. It opens no database, so a process that only
+registers the tools can load it.
+
+`@schlessera/brain/cli` (`@experimental`) is the `brain` program itself, for
+launching a subprocess only. Resolve it and run `brain` or `brain mcp` as a
+child. It exports nothing, and importing it runs the CLI and can exit the
+calling process.
+
 `@schlessera/brain/internal` holds first-party native-handle search/context and
 write helpers. It has no compatibility guarantee and requires the same
 lockstep version; integrations should use the supported query results.

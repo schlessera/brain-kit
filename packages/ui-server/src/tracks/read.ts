@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
-import { parseImportedTrack, summarizeTrack } from "@schlessera/brain-geo";
-import { MAX_ROUTE_BYTES } from "@schlessera/brain-geo/internal";
+import { parseImportedTrack, summarizeTrack, MAX_ROUTE_BYTES } from "@schlessera/brain-geo";
 import {
   SHARE_STAGING_DIR,
   type SharedFileMeta,
