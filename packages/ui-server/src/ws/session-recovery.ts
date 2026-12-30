@@ -33,7 +33,11 @@ export function sessionNotFound(sessionId: string, requestId?: string): ServerMe
  * catalog. A catalog that keeps no ownership, or was not told the mode, answers nothing for such a chat, and it is
  * admitted as before. A read that fails refuses this message only, and is logged by its class.
  */
-export function mayActOnSession(host: WsHost, sessionId: string, principalId: string): boolean {
+export function mayActOnSession(
+  host: Pick<WsHost, "catalog" | "log">,
+  sessionId: string,
+  principalId: string,
+): boolean {
   try {
     return host.catalog.sessionOwnedBy?.(sessionId, principalId) !== false;
   } catch (error) {
@@ -47,6 +51,28 @@ export function mayActOnSession(host: WsHost, sessionId: string, principalId: st
     });
     return false;
   }
+}
+
+/**
+ * A chat is announced before its row commits, so its owner's first reads can arrive ahead of it (#6829). While
+ * `principalId`'s own new chat has no committed row, this is the wait for the one write that creates it, within the
+ * storage budget; undefined when there is nothing to wait for, another account's chat and an unknown one alike. It
+ * never rejects and it decides nothing: a write that failed or is overdue leaves the chat as absent as it is, so the
+ * caller asks its authorization and its ownership again after it.
+ */
+export function announcedSession(
+  host: Pick<WsHost, "catalog" | "log">,
+  sessionId: string,
+  principalId: string,
+): Promise<void> | undefined {
+  let pending: Promise<void> | undefined;
+  try {
+    pending = host.catalog.pendingSession?.(sessionId);
+  } catch {
+    return undefined; // The catalog cannot be read: the caller's own check meets that, and reports it.
+  }
+  if (!pending || !mayActOnSession(host, sessionId, principalId)) return undefined;
+  return withinStorageBudget(pending, "New chat registration").catch(() => {});
 }
 
 /**

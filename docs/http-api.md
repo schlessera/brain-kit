@@ -3430,6 +3430,21 @@ omitted; grants whose `grantedClasses` no longer cover the session's current
 unresolved taint classes, or whose session safety coverage is incomplete
 (`coverage.state !== "complete"`), carry `suspended: true`.
 
+A new chat is announced before its catalog row is stored. This read, the
+owner's reads of the chat's Google read grants and Google inverses, and its
+safety history (`GET /api/sessions/:id/safety`, WS `safety_read`) wait for that
+one write, within the 10 s storage budget, and then make every access check
+again (#6829). A write that fails or is overdue leaves the usual answer for an
+unknown chat; no other chat's or account's read waits for it.
+
+A safety history read also waits, within the same budget, for each write already
+submitted that can change what it says or who may read it: the chat's own safety
+records, turn bindings, reviews, history adoption and deletion, the end of the
+reader's login, and any write whose chat is not known. An overdue one answers
+`unavailable`, never the page from before it. A write known to be another chat's
+is not waited for (`safetyWritesSettled`,
+`packages/ui-server/src/governance/safety-writes.ts`).
+
 `DELETE /api/sessions/:id/network-grants/:grantId` revokes one active grant for
 that session, records a `network_grant_revoked` governance event, broadcasts an
 updated `network_grants` frame to subscribed connections and answers `200` with
