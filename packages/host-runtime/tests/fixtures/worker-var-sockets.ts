@@ -8,6 +8,7 @@ import { workerCommand, type WorkerLaunch } from "../../src/server/worker-launch
 import { maintenanceLaunch } from "../../src/server/maintenance-worker.js";
 import { createFixtureWorkerStartupView, type WorkerStartupView } from "../helpers/worker-startup-view-fixture.js";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
+import { procMounts } from "../../../../tests/helpers/outer-sandbox.js";
 
 const root = "/opt/odysseus-var-fixture", brain = join(root, "brain"), walkControl = join(root, "inherited/walk-control.sock");
 const cups = "/var/snap/cups/common/run/cups.sock";
@@ -177,6 +178,7 @@ const reach = (path: string) => new Promise<boolean | string>(done => {
   socket.once("error", error => done((error as NodeJS.ErrnoException).code!));
 });
 const runtime = "/var/lib/odysseus-runtime/bun", input = "/var/lib/odysseus-runtime/ithaca.txt";
+console.error("VAR_SOCKET_PROC_MOUNTS " + JSON.stringify(procMounts(readFileSync("/proc/self/mountinfo", "utf8"))));
 mkdirSync(dirname(runtime), { recursive: true });
 const copyStarted = performance.now();
 copyFileSync(process.execPath, runtime);

@@ -3,21 +3,14 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { OUTER_SANDBOX } from "../../../tests/helpers/outer-sandbox";
 const root = resolve(import.meta.dir, "../../..");
 test("PI promoted links preserve the previous request messages byte for byte", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "transcript-prefix-pi-"));
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...OUTER_SANDBOX,
         process.execPath,
         "--preload",
         join(root, "scripts/test-network-child-preload.ts"),

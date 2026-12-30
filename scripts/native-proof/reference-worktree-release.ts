@@ -1,8 +1,11 @@
-/** Case-18 fixture recovery only; product release is allowed to retain unknown work. */
+/** Status settling for the reference pool proof only; product release is allowed to retain unknown work. */
 import { expect } from "bun:test";
 import { existsSync } from "node:fs";
 import type { Database } from "bun:sqlite";
-import type { NativePoolRecord } from "../../packages/host-runtime/src/server/native-brain-manager-protocol.js";
+import type {
+  NativePoolRecord,
+  NativePoolStatus,
+} from "../../packages/host-runtime/src/server/native-brain-manager-protocol.js";
 import {
   referenceWorktreeDependents,
   type createReferenceWorktrees,
@@ -45,6 +48,25 @@ const ownership = ({
   allowance,
   root_uuid,
 });
+
+/**
+ * Case 17's status read after a restart (#4047): the initial read plus at most
+ * three more, only while the pool reports exactly the transient `changing`
+ * refusal. Any other refusal, and `changing` on the last read, fails `label`.
+ */
+export async function expectSettledPool(
+  status: () => Promise<Pick<NativePoolStatus, "refusal">>,
+  note: (kind: string, facts: Record<string, unknown>) => void,
+  label: string,
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const { refusal } = await status();
+    note("pool-status-assessed", { label, attempt, refusal });
+    if (attempt < 3 && refusal?.code === "changing" && refusal.message === CHANGING_POOL) continue;
+    expect(refusal, label).toBeNull();
+    return;
+  }
+}
 
 /** No clock/observation barrier: each explicit same-ID assessment must establish its own evidence. */
 export async function settledWorktreeRelease(
