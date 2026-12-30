@@ -227,6 +227,134 @@ describe("writes that change nothing", () => {
     }
   });
 
+  const messages = () => useChatStore.getState().buffers.A!.messages;
+  const start = (toolUseId: string, turnId?: string) =>
+    handleServerMessage({
+      type: "tool_use_start",
+      sessionId: "A",
+      turnId,
+      toolUseId,
+      toolName: "Read",
+    });
+  const input = (toolUseId: string, partialJson: string, turnId?: string) =>
+    handleServerMessage({
+      type: "tool_input_delta",
+      sessionId: "A",
+      turnId,
+      toolUseId,
+      partialJson,
+    });
+  const complete = (toolUseId: string, turnId?: string, parentToolUseId?: string) =>
+    handleServerMessage({
+      type: "tool_use_complete",
+      sessionId: "A",
+      turnId,
+      toolUseId,
+      toolName: "Read",
+      input: { path: turnId ?? "Ithaca" },
+      parentToolUseId,
+    });
+
+  for (const kind of ["text_delta", "thinking_delta"] as const) {
+    test(`a diagnostic split before paint keeps input and completion with the call before ${kind}`, () => {
+      useChatStore.getState().setMessages("A", []);
+      const scope = { sessionId: "A", turnId: "turn-1" };
+      stampedDelta("Ithaca");
+      handleServerMessage({ type: "error", ...scope, code: "ERROR", message: "Storm" });
+      start("chart", scope.turnId);
+      input("chart", "Str", scope.turnId);
+      input("chart", "ait", scope.turnId);
+      handleServerMessage({ type: kind, ...scope, text: "Troy" });
+      stampedDelta("Home");
+      expect(messages()).toHaveLength(2);
+      expect(messages()[0]!.toolCalls[0]!.inputJson).toBe("");
+      paint();
+      expect(messages()[0]!.toolCalls[0]!.inputJson).toBe("Strait");
+      expect(messages()[1]!.parts).toEqual(
+        kind === "text_delta"
+          ? [{ kind: "text", text: "TroyHome" }]
+          : [
+              { kind: "thinking", text: "Troy" },
+              { kind: "text", text: "Home" },
+            ],
+      );
+      input("chart", "!", scope.turnId);
+      complete("chart", scope.turnId);
+      expect(messages()[0]!.toolCalls[0]).toMatchObject({
+        status: "complete",
+        input: { path: scope.turnId },
+        inputJson: "Strait!",
+      });
+      expect(messages()[1]!.toolCalls).toEqual([]);
+    });
+  }
+
+  for (const late of ["completion", "result"] as const) {
+    test(`a late ${late} for a reused ID cannot close a new turn's call`, () => {
+      useChatStore.getState().setMessages("A", []);
+      stampedDelta("Ithaca");
+      start("chart", "turn-1");
+      complete("chart", "turn-1");
+      handleServerMessage({ type: "status", sessionId: "A", turnId: "turn-1", status: "idle" });
+      start("chart", "turn-2");
+      if (late === "completion") complete("chart", "turn-1");
+      else
+        handleServerMessage({
+          type: "tool_result",
+          sessionId: "A",
+          turnId: "turn-1",
+          toolUseId: "chart",
+          isError: false,
+          output: "Troy",
+        });
+      input("chart", "Strait", "turn-2");
+      flushChatDeltas();
+      expect(messages().at(-1)!.toolCalls.at(-1)).toMatchObject({
+        status: "streaming",
+        inputJson: "Strait",
+      });
+      complete("chart", "turn-2");
+      expect(messages().at(-1)!.toolCalls.at(-1)).toMatchObject({
+        status: "complete",
+        input: { path: "turn-2" },
+      });
+    });
+  }
+
+  for (const late of ["duplicate", "nested", "ambiguous"] as const)
+    test(`a ${late} completion cannot consume another same-name call`, () => {
+      useChatStore.getState().setMessages("A", []);
+      stampedDelta("Ithaca");
+      start("chart", "turn-1");
+      start("log", "turn-1");
+      if (late === "ambiguous") complete("unknown", "turn-1");
+      complete("chart", "turn-1");
+      if (late === "duplicate") complete("chart", "turn-1");
+      if (late === "nested") complete("nested", "turn-1", "voyage");
+      input("log", "Strait", "turn-1");
+      paint();
+      expect(messages()[0]!.toolCalls.map((t) => [t.id, t.status, t.inputJson])).toEqual([
+        ["chart", "complete", ""],
+        ["log", "streaming", "Strait"],
+      ]);
+    });
+
+  test("a single unambiguous provider ID transition accepts an unstamped start only once", () => {
+    useChatStore.getState().setMessages("A", []);
+    stampedDelta("Ithaca");
+    start("temporary");
+    input("temporary", "Strait", "turn-1");
+    complete("chart", "turn-1");
+    start("log", "turn-1");
+    complete("temporary", "turn-1");
+    input("log", "Home");
+    complete("log");
+    expect(messages()[0]!.toolCalls.map((t) => [t.id, t.status, t.inputJson])).toEqual([
+      ["chart", "complete", "Strait"],
+      ["log", "complete", "Home"],
+    ]);
+  });
+
   function stampedDelta(text: string): void {
     handleServerMessage({
       type: "text_delta",

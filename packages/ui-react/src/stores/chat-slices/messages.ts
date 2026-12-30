@@ -3,14 +3,51 @@
  * thinking and tool calls, and the per-message annotations a turn adds
  * while it runs.
  */
-import type { ChatState, SessionChat, ToolCall } from "../chat-state.js";
+import type { ChatKey, ChatMessage, ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, withoutRetry } from "./buffers.js";
 
 // A reconnected answer may still bear a previous turn's stamp. Keep the
 // tool's own start on the live call through immutable updates, out of JSON.
 const inputTurn = Symbol("inputTurn");
-type LiveTool = ToolCall & { [inputTurn]?: string };
+const initialId = Symbol("initialId");
+type LiveTool = ToolCall & { [inputTurn]?: string; [initialId]?: string };
+
+function sameTurn(tool: LiveTool, turnId?: string) {
+  return !turnId || !tool[inputTurn] || tool[inputTurn] === turnId;
+}
+
+// A diagnostic can end a bubble before its queued input lands. Find the
+// call itself, even when text has already opened the next bubble. The usual
+// case stops at the last tool. An already known ID never falls back by name.
+function streamingCall(
+  messages: ChatMessage[],
+  id: string | undefined,
+  turnId?: string,
+  name?: string,
+) {
+  let candidate: { holder: number; index: number } | undefined;
+  let ambiguous = false;
+  for (let holder = messages.length - 1; holder >= 0; holder--) {
+    const message = messages[holder]!;
+    if (message.role !== "assistant") continue;
+    const tools = message.toolCalls;
+    // Direct store callers can still append to the last call.
+    if (id === undefined) return tools.length ? { holder, index: tools.length - 1 } : undefined;
+    for (let index = tools.length - 1; index >= 0; index--) {
+      const tool: LiveTool = tools[index]!;
+      const live = tool.status === "streaming" && sameTurn(tool, turnId);
+      if (tool.id === id || tool[initialId] === id) return live ? { holder, index } : undefined;
+      // Some providers finalize the ID on completion. Only a single
+      // streaming call in this turn can own such a transition.
+      if (live && tool.name === name) {
+        if (candidate) ambiguous = true;
+        candidate = { holder, index };
+      }
+    }
+  }
+  return ambiguous ? undefined : candidate;
+}
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -32,6 +69,22 @@ type MessagesSliceSlice = Pick<
 
 export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
   const { set, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant } = ctx;
+  function updateCall(
+    key: ChatKey,
+    id: string | undefined,
+    turnId: string | undefined,
+    update: (tool: ToolCall) => ToolCall,
+    name?: string,
+  ) {
+    mutateBuffer(key, (chat) => {
+      const call = streamingCall(chat.messages, id, turnId, name);
+      if (!call) return {};
+      const message = chat.messages[call.holder]!;
+      const toolCalls = [...message.toolCalls];
+      toolCalls[call.index] = update(toolCalls[call.index]!);
+      return { messages: ctx.replaceMessage(chat, call.holder, { ...message, toolCalls }) };
+    });
+  }
   return {
     setMessageEffort(key, requestId, thinkingLevel, effectiveThinkingLevel) {
       mutateBuffer(key, (chat) => ({
@@ -176,49 +229,31 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       })),
 
     appendToolInput: (key, partialJson, toolUseId, turnId) =>
-      mutateLastAssistant(key, (last) => {
-        // Direct store callers can still append to the last call. A socket
-        // delta always names its target and cannot fall back to another call.
-        const index =
-          toolUseId === undefined
-            ? last.toolCalls.length - 1
-            : last.toolCalls.findLastIndex(
-                (t: LiveTool) =>
-                  t.id === toolUseId &&
-                  t.status === "streaming" &&
-                  (!turnId || !t[inputTurn] || t[inputTurn] === turnId),
-              );
-        if (index < 0) return last;
-        const tools = [...last.toolCalls];
-        const tool = tools[index]!;
-        tools[index] = { ...tool, inputJson: tool.inputJson + partialJson };
-        return { ...last, toolCalls: tools };
-      }),
+      updateCall(key, toolUseId, turnId, (tool) => ({
+        ...tool,
+        inputJson: tool.inputJson + partialJson,
+      })),
 
-    completeToolCall: (key, toolUseId, toolName, input) =>
-      mutateLastAssistant(key, (last) => {
-        let index = last.toolCalls.findLastIndex(
-          (t) => t.id === toolUseId && t.status === "streaming",
-        );
-        if (index < 0)
-          index = last.toolCalls.findLastIndex(
-            (t) => t.name === toolName && t.status === "streaming",
-          );
-        if (index < 0) return last;
-        const toolCalls = [...last.toolCalls];
-        toolCalls[index] = {
-          ...toolCalls[index]!,
+    completeToolCall: (key, toolUseId, toolName, input, turnId) =>
+      updateCall(
+        key,
+        toolUseId,
+        turnId,
+        (tool) => ({
+          ...tool,
+          ...(tool.id !== toolUseId ? { [initialId]: tool.id } : {}),
           id: toolUseId,
           input,
           status: "complete",
           startedAt: Date.now(),
-        };
-        return { ...last, toolCalls };
-      }),
+        }),
+        toolName,
+      ),
 
-    setToolResult: (key, toolUseId, output, isError, policyChange, hostStop) =>
+    setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) =>
       mutateToolHolder(key, toolUseId, (last) => {
         const index = last.toolCalls.findLastIndex((t) => t.id === toolUseId);
+        if (index >= 0 && !sameTurn(last.toolCalls[index]!, turnId)) return last;
         if (index < 0) return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
         return {
           ...last,

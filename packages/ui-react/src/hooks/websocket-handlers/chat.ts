@@ -518,7 +518,13 @@ export const chatFrameHandlers = {
     // Subagent tool calls render nested (activity stream), and the flat
     // store's name-based fallback match must never see them.
     if (msg.parentToolUseId) return;
-    context.state.completeToolCall(context.key, msg.toolUseId, msg.toolName, msg.input);
+    context.state.completeToolCall(
+      context.key,
+      msg.toolUseId,
+      msg.toolName,
+      msg.input,
+      context.frameTurnId,
+    );
   },
   tool_approval_request: (msg, context) => {
     // The host resends pending approvals after all history chunks (#1259).
@@ -571,6 +577,7 @@ export const chatFrameHandlers = {
       msg.isError,
       msg.policyChange,
       msg.hostStop,
+      context.frameTurnId,
     );
     // A subagent's step that caused a session-grant card: the grant list reads again (#5215).
     context.state.noteGoogleGrantCallResult(context.key, msg.toolUseId);
@@ -694,6 +701,7 @@ export const chatFrameHandlers = {
             true,
             undefined,
             hostStop,
+            context.frameTurnId,
           );
       }
     }

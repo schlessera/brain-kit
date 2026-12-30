@@ -20,6 +20,7 @@ export interface ChatSliceContext {
     fn: (chat: SessionChat) => Partial<SessionChat>,
     createIfMissing?: boolean,
   ): void;
+  replaceMessage(chat: SessionChat, index: number, message: ChatMessage): ChatMessage[];
   mutateToolHolder(key: ChatKey, toolUseId: string, fn: (msg: ChatMessage) => ChatMessage): void;
   mutateLastAssistant(
     key: ChatKey,
@@ -239,5 +240,5 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
     });
   }
 
-  return { set, get, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant };
+  return { set, get, nextId, replaceMessage, mutateBuffer, mutateToolHolder, mutateLastAssistant };
 }

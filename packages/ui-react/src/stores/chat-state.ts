@@ -786,6 +786,7 @@ export interface ChatState {
     toolUseId: string,
     toolName: string,
     input: Record<string, unknown>,
+    turnId?: string,
   ) => void;
   /** Ephemeral active session network grants pushed by the host or read via REST (#3595). */
   networkGrants: Record<string, NetworkGrantView[]>;
@@ -870,6 +871,7 @@ export interface ChatState {
     isError: boolean,
     policyChange?: PolicyChangeReview,
     hostStop?: HostStopCause,
+    turnId?: string,
   ) => void;
   setAskUserRequest: (
     key: ChatKey,
