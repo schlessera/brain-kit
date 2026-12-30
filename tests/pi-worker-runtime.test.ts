@@ -2,6 +2,7 @@ import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
 
 const ROOT = join(import.meta.dir, "..");
 // A watchdog, not a product timing: the first test of a refusal wave awaits
@@ -38,15 +39,7 @@ async function runProbeCommand(probeArgs: readonly string[], defaultHome: boolea
     if (defaultHome) mkdirSync(home);
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...OUTER_SANDBOX,
         // Only the outer fixture can see this owned fictional default HOME.
         // The actual Pi worker still masks /root read-only, as it normally does.
         ...(defaultHome ? ["--tmpfs", "/root", "--bind", home, "/root"] : []),
