@@ -77,7 +77,9 @@ stable reason.
   the worker's own connections.
 - Without a sandbox, closing a turn ends the worker's session, every process
   whose environment names the worker's private directory, and their children. A
-  process that leaves all three is tracked only when the worker has a cgroup.
+  process that is replacing its program shows no environment for a moment, so
+  the turn does not end until that has settled. A process that leaves all three
+  before the server has read it is tracked only when the worker has a cgroup.
 - A session's handoff summary is written by an autonomous run, so it is refused
   in local mode.
 

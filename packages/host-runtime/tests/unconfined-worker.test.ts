@@ -15,7 +15,11 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 
 import { until } from "../../../tests/helpers/until";
-import { UNCONFINED_NPROC_REASON, unconfinedLimitsPlan } from "../src/server/unconfined-worker";
+import {
+  UNCONFINED_NPROC_REASON,
+  ownedProcesses,
+  unconfinedLimitsPlan,
+} from "../src/server/unconfined-worker";
 import {
   launchAgentWorkerAsync,
   type LaunchedWorker,
@@ -136,6 +140,134 @@ test("a normal exit ends a child left in a session of its own", async () => {
   const pid = Number(await output(await launch("setsid sleep 600 >/dev/null 2>&1 & echo $!")));
   expect(pid).toBeGreaterThan(0);
   expect(alive(pid)).toBe(false);
+});
+
+/**
+ * A process that never holds still: each step replaces its program, or forks the
+ * next one and ends. It keeps the worker's stdout, so that closes only once every
+ * step has ended. Removing `go` ends one that a broken close left behind.
+ */
+function restless(step: "exec" | "fork"): { script: string; end: () => void } {
+  const script = join(root, step),
+    go = join(root, "go");
+  writeFileSync(go, "");
+  writeFileSync(
+    script,
+    `#!/bin/sh\n[ -e "${go}" ] || exit\necho step\n${step === "exec" ? 'exec "$0"' : '"$0" &'}\n`,
+    { mode: 0o755 },
+  );
+  return { script, end: () => rmSync(go, { force: true }) };
+}
+const closing = (worker: LaunchedWorker) => {
+  let closed = false;
+  worker.stdout.on("data", () => {}).once("end", () => (closed = true));
+  return () => closed;
+};
+
+test.each(["exec", "fork"] as const)(
+  "a normal exit ends a child that is always between two programs (%s)",
+  async (step) => {
+    const { script, end } = restless(step);
+    try {
+      for (let at = 0; at < 12; at++) {
+        const worker = await launch(`setsid ${script} 2>/dev/null & sleep 0.05`);
+        const closed = closing(worker);
+        await worker.exited;
+        await until(closed, `RESTLESS_CHILD_ENDED (${step}, turn ${at + 1})`);
+      }
+      expect(roots()).toEqual([]);
+    } finally {
+      end();
+    }
+  },
+);
+
+test("a freeze is confirmed only once a child between two programs has stopped too", async () => {
+  const { script, end } = restless("fork");
+  const states = () =>
+    readdirSync("/proc").flatMap((name) => {
+      try {
+        if (!readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").includes(script)) return [];
+        const line = readFileSync(`/proc/${name}/stat`, "utf8");
+        return [line.slice(line.lastIndexOf(")") + 2)[0]!].filter((state) => !/[ZX]/u.test(state));
+      } catch {
+        return [];
+      }
+    });
+  const worker = await launch(`setsid ${script} & read line`);
+  let steps = 0;
+  worker.stdout.on("data", () => steps++);
+  try {
+    for (let at = 0; at < 8; at++) {
+      const before = steps;
+      await until(() => steps > before, "the child runs");
+      expect(worker.freeze()).toBe(true);
+      const seen = states();
+      expect(seen.length, "FROZEN_CHILD_FOUND").toBeGreaterThan(0);
+      expect(
+        seen.filter((state) => state !== "T"),
+        "FROZEN_CHILD_STOPPED",
+      ).toEqual([]);
+      expect(worker.resume()).toBe(true);
+    }
+  } finally {
+    end();
+    worker.kill("SIGKILL");
+    await worker.exited;
+  }
+});
+
+test("an empty environment is absence only when the program was started with none", () => {
+  const proc = join(root, "proc");
+  const place = (
+    pid: number,
+    { start = 500, flags = 0, code = 4096, bounds = "0 0", environ = "", session = pid } = {},
+  ) => {
+    mkdirSync(join(proc, String(pid)), { recursive: true });
+    const fields = ["S", 1, pid, session, 0, -1, flags, ...Array(12).fill(0), start];
+    fields.push(0, 0, 0, code, ...Array(23).fill(0), bounds, 0);
+    writeFileSync(join(proc, String(pid), "stat"), `${pid} (a ) b) ${fields.join(" ")}\n`);
+    writeFileSync(join(proc, String(pid), "environ"), environ);
+  };
+  const scan = () => {
+    const { owned, unsettled } = ownedProcesses(9_000_001, 400n, "/ithaca", new Map(), proc);
+    return { owned: owned.sort(), unsettled: unsettled.sort() };
+  };
+  place(9_000_002, { code: 0 }); // Replacing its program: no environment, and no bounds for one.
+  place(9_000_003, { bounds: "4096 8192" }); // Finished doing so between the two reads.
+  place(9_000_004, { bounds: "4096 4096" }); // Started with none.
+  place(9_000_008, { code: 0, bounds: "4096 4096" }); // Still loading: equal, but not yet complete.
+  place(9_000_005, { start: 399 }); // Older than the worker.
+  place(9_000_006, { flags: 0x00200000 }); // A kernel thread.
+  place(9_000_007, { environ: "HOME=/pylos\0", bounds: "4096 8192" }); // Another program.
+  expect(scan()).toEqual({ owned: [], unsettled: [9_000_002, 9_000_003, 9_000_008] });
+  place(9_000_002, { environ: "TMPDIR=/ithaca/tmp\0", bounds: "4096 8192" });
+  place(9_000_003, { session: 9_000_001 });
+  place(9_000_008, { bounds: "4096 4096" });
+  expect(scan()).toEqual({ owned: [9_000_002, 9_000_003], unsettled: [] });
+});
+
+test("a child known only through its parent stays known until it has ended", () => {
+  const proc = join(root, "proc"),
+    known = new Map<number, string>();
+  const place = (pid: number, parent: number, start = 500) => {
+    mkdirSync(join(proc, String(pid)), { recursive: true });
+    const fields = ["S", parent, pid, pid, 0, -1, 0, ...Array(12).fill(0), start, 0, 0, 0, 4096];
+    fields.push(...Array(23).fill(0), "4096 4096", 0);
+    writeFileSync(join(proc, String(pid), "stat"), `${pid} (sleep) ${fields.join(" ")}\n`);
+    writeFileSync(join(proc, String(pid), "environ"), "");
+  };
+  const scan = () => ownedProcesses(9_000_001, 400n, "/ithaca", known, proc).owned.sort();
+  place(9_000_001, 1);
+  place(9_000_002, 9_000_001); // In a session of its own, and started with no environment.
+  expect(scan()).toEqual([9_000_001, 9_000_002]);
+  rmSync(join(proc, "9000001"), { recursive: true });
+  place(9_000_002, 1); // Killed with its parent, and still ending.
+  place(9_000_003, 9_000_002);
+  expect(scan()).toEqual([9_000_002, 9_000_003]);
+  rmSync(join(proc, "9000003"), { recursive: true });
+  place(9_000_002, 1, 501); // Another program that was given the same number.
+  expect(scan()).toEqual([]);
 });
 
 test("the environment holds what was given, and no provider key", async () => {
