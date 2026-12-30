@@ -47,3 +47,4 @@ debug-storybook.log
 /docs/decisions/design-kit-schema-forms-*.json
 /scripts/site-model-spike/
 /scripts/policy-boundary-spike/
+/evals/.viewer-export/
