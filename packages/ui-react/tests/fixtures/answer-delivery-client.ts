@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { BrainUiProvider, ChatPage, createBrainUiRoot } from "@schlessera/brain-ui-react";
 import { createIndexedDbAnswerStorage } from "../../src/lib/answer-delivery/storage";
+import { questionProbe } from "./question-call-client";
 
 // A completed startup read can arrive after the host's hello. Hold only its
 // result, not the real IndexedDB read/write or the socket, to order that race.
@@ -56,6 +57,7 @@ const mount = document.getElementById("app");
 if (!mount) throw new Error("Answer delivery fixture mount is missing");
 createRoot(mount).render(createElement(BrainUiProvider, { root, children: createElement(ChatPage) }));
 Object.assign(window, {
+  __activeQuestion: questionProbe(root.stores),
   __answers: {
     takeover: takeover?.api,
     connected: () => root.stores.connection.getState().wsStatus === "connected",

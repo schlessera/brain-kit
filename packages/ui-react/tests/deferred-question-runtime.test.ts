@@ -1,4 +1,5 @@
 import { carriedFrames } from "./fixtures/client-frames.ts";
+import { expectQuestionCall } from "./fixtures/question-call";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * A question nobody answers within its grace window (#5691), in real Chrome,
@@ -355,6 +356,13 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
         ).toBe(true);
         const requestId = [...settlements.keys()].at(-1)!;
         expect(settlements.get(requestId), "ASK_DEFERRED").toEqual([{ deferred: true }]);
+        await expectQuestionCall(
+          page,
+          "deferred-scripted",
+          "mcp__brain-ui__",
+          "ask_user",
+          requestId,
+        );
 
         // The answer goes out as the ordinary answer frame, once, and starts one turn.
         await page.getByRole("radio", { name: /Ithaca/ }).click();

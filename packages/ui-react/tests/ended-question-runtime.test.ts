@@ -33,6 +33,7 @@ import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import type { AgentBackend, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/server";
 import { askUserFormSpec } from "@schlessera/brain-ui-sdk/internal/client";
+import { expectQuestionCall } from "./fixtures/question-call";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
 const candidates = [
@@ -481,6 +482,7 @@ describe.skipIf(!executablePath)("a question whose turn timed out, in Chrome", (
           await ended.waitFor();
           expect(await ended.textContent()).toContain("The turn timed out before you answered");
           expect(await draftShown(page, kind), "ENDED_CARD_KEEPS_DRAFT").toBe(true);
+          await expectQuestionCall(page, "ended-scripted", "mcp__brain-ui__", kind, requestId);
           expect(
             frames.up.filter((f) => ANSWER_FRAMES.has(f.type)),
             "NOTHING_SENT_TO_ENDED_REQUEST",

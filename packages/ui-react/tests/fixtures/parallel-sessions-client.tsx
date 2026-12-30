@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { ActivityPage, AppShell, BrainUiProvider, ChatPage, GraphPage, createBrainUiRoot, useServiceWorkerUpdates, useUIStore } from "../../src/index.ts";
 import { trackerViews } from "../../src/stores/tracker-state.ts";
 import { claudeToolPack } from "../../src/components/chat/renderers/claude-tools.tsx";
+import { questionProbe } from "./question-call-client";
 import { anyStagedTracks } from "../../src/lib/draft-tracks.ts";
 
 // The whole app, as a hosting shell composes it (#953): AppShell with Chat,
@@ -68,6 +69,7 @@ root.stores.trackers.subscribe((state, previous) => {
 });
 
 Object.assign(window, {
+  __activeQuestion: questionProbe(root.stores),
   __parallel: {
     approvalTools: (sessionId: string) => root.stores.chat.getState().buffers[sessionId]?.messages.flatMap((m) => m.toolCalls) ?? [],
     connected: () => root.stores.connection.getState().wsStatus === "connected",

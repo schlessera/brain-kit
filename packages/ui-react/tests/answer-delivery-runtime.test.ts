@@ -41,6 +41,7 @@ import type { AgentBackend, SessionHistoryMessage } from "@schlessera/brain-ui-s
 import { askUserFormSpec } from "@schlessera/brain-ui-sdk/internal/client";
 import { installPausedLivenessClock } from "./fixtures/liveness-clock";
 import { installReceiptWatchdogObserver } from "./fixtures/receipt-watchdog-observer";
+import { expectQuestionCall } from "./fixtures/question-call";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
 const candidates = [
@@ -1348,6 +1349,8 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
           await b.evaluate<string[]>("window.__answers.activeCardTurns()"),
           "LATE_ROSTER_KEEPS_TURN",
         ).toEqual(turns);
+        await expectQuestionCall(b, "answers-scripted", prefix, "ask_user", requestId);
+        await expectQuestionCall(a, "answers-scripted", prefix, "ask_user", requestId);
         await answer(b, "ask_user");
         await waitForState(b, requestId, "answered");
         expect(settlements.get(requestId)).toEqual([EXPECTED_RESULTS.ask_user]);

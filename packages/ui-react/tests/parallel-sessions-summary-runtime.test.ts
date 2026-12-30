@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { Route } from "playwright";
 import type { SessionRecovery } from "@schlessera/brain-ui-sdk/protocol";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
+import { expectQuestionCall } from "./fixtures/question-call";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import {
@@ -39,6 +40,13 @@ import {
   type Run,
   type View,
 } from "./parallel-sessions-harness";
+
+const questionTools: Record<AskKind, string> = {
+  "Ask user": "ask_user",
+  "Ask list": "ask_user_list",
+  "Ask rank": "ask_user_rank",
+  "Ask form": "ask_user_form",
+};
 
 // Summary and recovery across reconnect, reload and host restart.
 let server: ReturnType<typeof Bun.serve> | undefined;
@@ -173,9 +181,20 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
               `p.activeSessionId() !== null && !${JSON.stringify(Object.values(ids))}.includes(p.activeSessionId())`,
             );
             ids[prompt] = (await probe(a.page, (p) => p.activeSessionId()))!;
-            if (prompt === approve) await a.page.locator("[data-approval-card]").waitFor();
-            else if (prompt !== hold) await a.page.locator("[data-ask-waiting]").first().waitFor();
-            else await a.page.getByText("Setting out: Keep watch on the cliffs").first().waitFor();
+            if (prompt === approve) {
+              await a.page.locator("[data-approval-card]").waitFor();
+            } else if (prompt !== hold) {
+              await a.page.locator("[data-ask-waiting]").first().waitFor();
+              const kind = prompt.split(":", 1)[0] as AskKind;
+              await expectQuestionCall(
+                a.page,
+                "parallel-scripted",
+                "mcp__brain-ui__",
+                questionTools[kind],
+              );
+            } else {
+              await a.page.getByText("Setting out: Keep watch on the cliffs").first().waitFor();
+            }
             if (prompt === hold && delayedRecovery) {
               await a.context.route(`**/api/sessions/${ids[hold]}/recovery`, async (route) => {
                 const attempt = ++recoveryAttempt;
