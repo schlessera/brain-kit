@@ -231,7 +231,13 @@ function mergeSnapshots(
       state: h.state,
       createdAt: h.createdAt,
       ...(h.state === "held" && uploads ? { uploads } : {}),
-      ...((h.state === "returned" || (h.state === "held" && paused)) && why ? { why } : {}),
+      // Why a Send or Send again here stopped, while the message is still where it was (#3987).
+      ...((h.state === "returned" ||
+        (h.state === "held" && paused) ||
+        (h.state === "dispatched" && mine.state === "dispatched")) &&
+      why
+        ? { why }
+        : {}),
       ...(h.state === "held" && paused ? { paused } : {}),
       ...(preparing ? { preparing } : {}),
       ...(dispatch ? { dispatch } : {}),

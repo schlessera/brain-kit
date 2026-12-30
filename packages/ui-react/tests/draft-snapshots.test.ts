@@ -2073,29 +2073,166 @@ describe("sending a restored message with its previews", () => {
     expect(message.attachments as unknown).toEqual([sheet(1), sheet(2)]);
   });
 
-  test("Send again with a missing original sends nothing and gives the message back with the reason", async () => {
-    const { host, crew, open } = restored("dispatched");
-    const page = open();
-    await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
-    host.files.delete(crew);
-    expect(page.ui.connection.drafts.resendSnapshot("r1")).toBe(true);
-    await until(() => host.snapshotsOf(DRAFT)[0]?.state === "returned", "the message given back");
-    await settle();
-    expect(page.socket.messages(), "RESEND_MISSING_SENDS").toHaveLength(0);
-    expect(page.socket.combined()).toHaveLength(0);
-    const kept = draftSnapshots(page.drafts().drafts[DRAFT]!);
-    expect(kept.map((s) => [s.snapshotId, s.state])).toEqual([["s1", "returned"]]);
-    expect(kept[0]!.why).toMatchObject({
-      reason:
-        "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.",
+  describe("Send again with a missing original", () => {
+    const WHY =
+      "One of its files is no longer stored here, so it wasn't sent again. Check whether it was sent before.";
+    /** The first request, as the host holds it: it left from an earlier revision than the draft has now. */
+    const first = (fileIds: string[]) => ({
+      type: "chat_message" as const,
+      text: "Read the labels.",
+      sessionId: SESSION,
+      requestId: "r1",
+      draftRef: { draftId: DRAFT, revision: 0 },
+      attachmentRefs: fileIds.map((fileId) => ({ kind: "attachment" as const, fileId })),
     });
-    expect(host.snapshotsOf(DRAFT)[0]!.fileIds, "every file it named").toEqual([crew, SET_ID]);
-    expect(
-      host.saves.filter((s) => s.status !== 200),
-      "RESEND_MISSING_REFUSED",
-    ).toEqual([]);
-    // Nothing is left that a second tap could send.
-    expect(page.ui.connection.drafts.resendSnapshot("r1")).toBe(false);
+    async function lost() {
+      const fixture = restored("dispatched");
+      const page = fixture.open();
+      await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+      fixture.host.files.delete(fixture.crew);
+      const { drafts } = page.ui.connection;
+      const stop = async () => {
+        expect(drafts.resendSnapshot("r1")).toBe(true);
+        await until(() => one(page)?.why !== undefined, "stopped, with the reason");
+        await settle();
+      };
+      const accept = () => fixture.host.accept(first([fixture.crew, SET_ID]));
+      const answer = () =>
+        page.socket.deliver({
+          type: "session_info",
+          sessionId: SESSION,
+          isNew: false,
+          requestId: "r1",
+        });
+      /** Settled as sent: no bubble that Edit or Send again could post a second time. */
+      const settled = async () => {
+        await until(() => one(page) === undefined, "LATE_ACCEPTANCE_SETTLES");
+        await settle();
+        expect(drafts.resendSnapshot("r1"), "nothing left to send again").toBe(false);
+        await settle();
+        expect(page.socket.messages(), "sent once, before").toHaveLength(0);
+        expect(page.socket.combined()).toHaveLength(0);
+        expect(page.drafts().drafts[DRAFT]!.text, "the draft is kept").toBe("Written since.");
+        expect(fixture.host.rows.get(DRAFT)).toMatchObject({ text: "Written since." });
+        expect(fixture.host.snapshotsOf(DRAFT)).toHaveLength(0);
+      };
+      return { ...fixture, page, drafts, stop, accept, answer, settled };
+    }
+    const reconnect = async (page: ReturnType<typeof boot>) => {
+      page.ui.stores.connection.setState({ wsStatus: "disconnected" });
+      await settle();
+      page.ui.stores.connection.setState({ wsStatus: "connected" });
+      page.socket.deliver(HELLO);
+      await settle();
+    };
+
+    test("sends nothing, says why, and leaves the first request unconfirmed", async () => {
+      const { host, crew, page, drafts, stop } = await lost();
+      await stop();
+      await stop();
+      expect(page.socket.messages(), "RESEND_MISSING_SENDS").toHaveLength(0);
+      expect(page.socket.combined()).toHaveLength(0);
+      expect(host.saves, "RESEND_MISSING_SAVES").toEqual([]);
+      expect(one(page), "RESEND_MISSING_UNCONFIRMED").toMatchObject({
+        snapshotId: "s1",
+        requestId: "r1",
+        state: "dispatched",
+        why: { kind: "failed", reason: WHY },
+      });
+      expect(page.drafts().sends.r1?.state).toBe("unconfirmed");
+      expect(one(page)!.files.map((f) => f.fileId)).toEqual([crew, SET_ID]);
+      expect(host.snapshotsOf(DRAFT)).toMatchObject([
+        { snapshotId: "s1", requestId: "r1", state: "dispatched", fileIds: [crew, SET_ID] },
+      ]);
+      // Another device's save of the composer brings the host's list again: the message and its reason stay.
+      Object.assign(host.rows.get(DRAFT)!, { text: "Written elsewhere.", revision: 2 });
+      await reconnect(page);
+      await until(
+        () => page.drafts().drafts[DRAFT]!.text === "Written elsewhere.",
+        "the other device's save is read",
+      );
+      expect(one(page)).toMatchObject({ state: "dispatched", why: { reason: WHY } });
+      // Check still asks about the first request.
+      host.setRecovery({ revision: 4, latestRequestId: "another" });
+      await drafts.check("r1");
+      expect(page.drafts().sends.r1).toMatchObject({ state: "unconfirmed", checked: "cant_check" });
+      expect(one(page)!.why).toMatchObject({ reason: WHY });
+      expect(page.socket.messages()).toHaveLength(0);
+    });
+
+    test("a late acceptance after the stop settles it", async () => {
+      const { stop, accept, answer, settled } = await lost();
+      await stop();
+      expect(accept()).toBe("kept");
+      answer();
+      await settled();
+    });
+
+    test("an acceptance while its files are read settles it", async () => {
+      const { host, net, page, drafts, accept, answer, settled } = await lost();
+      const held = gate();
+      let asked = false;
+      net.reads.push(async () => {
+        const read = await host.request(`https://ithaca-harbour.example/api/drafts/${DRAFT}`);
+        asked = true;
+        await held.opened;
+        return read;
+      });
+      drafts.resendSnapshot("r1");
+      await until(() => asked, "the record read");
+      accept();
+      answer();
+      expect(one(page), "taken out at once").toBeUndefined();
+      held.open();
+      await settled();
+    });
+
+    test("a reconnect finds an acceptance whose answer was lost", async () => {
+      const { page, stop, accept, settled } = await lost();
+      await stop();
+      accept();
+      await reconnect(page);
+      await settled();
+    });
+
+    test("Check finds an acceptance whose answer was lost", async () => {
+      const { host, page, drafts, stop, accept, settled } = await lost();
+      await stop();
+      await reconnect(page);
+      accept();
+      host.setRecovery({ revision: 4, latestRequestId: "r1" });
+      await drafts.check("r1");
+      await settled();
+    });
+
+    test("Check that finds no request gives the message back, to edit", async () => {
+      const { host, page, drafts, stop } = await lost();
+      await stop();
+      host.setRecovery({ revision: 0, latestRequestId: null });
+      await drafts.check("r1");
+      await until(() => host.snapshotsOf(DRAFT)[0]?.state === "returned", "given back");
+      expect(one(page)).toMatchObject({
+        state: "returned",
+        why: { reason: "The brain has no record of it." },
+      });
+      expect(page.socket.messages()).toHaveLength(0);
+    });
+
+    test("Send again goes, once, when the file is back", async () => {
+      const { host, crew, page, drafts, stop } = await lost();
+      const file = { ...host.files.get(SET_ID)!, fileId: crew, name: "crew.txt" };
+      await stop();
+      host.files.set(crew, { ...file, kind: "text", reader: "text", mediaType: "text/plain" });
+      drafts.resendSnapshot("r1");
+      drafts.resendSnapshot("r1");
+      await until(() => page.socket.messages().length > 0, "sent again");
+      await settle();
+      expect(page.socket.messages()).toHaveLength(1);
+      expect(page.socket.messages()[0]!.attachmentRefs?.map((r) => r.fileId)).toEqual([
+        crew,
+        SET_ID,
+      ]);
+    });
   });
 
   test("Send again of a message another tab settled sends nothing", async () => {

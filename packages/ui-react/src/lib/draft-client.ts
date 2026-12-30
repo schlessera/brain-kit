@@ -2123,18 +2123,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
             // One the host has released was accepted: this read settles that too.
             return reconcile(draftId, drafts.getState().drafts[draftId]!.edit);
           }
-          // No later Send again can succeed, so it is the reader's again, as when its draft is gone (#6771).
-          drafts.getState().patchSnapshot(draftId, snapshotId, {
-            state: "returned",
-            dispatch: undefined,
-            why: {
-              kind: "failed",
-              reason:
-                "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.",
-            },
-          });
-          drafts.getState().abandonSend(requestId);
-          schedule(draftId, 0);
+          // Nothing was sent, so the first request is still the one to settle: a late acceptance or Check does.
+          const reason =
+            "One of its files is no longer stored here, so it wasn't sent again. Check whether it was sent before.";
+          drafts
+            .getState()
+            .patchSnapshot(draftId, snapshotId, { why: { kind: "failed", reason } }, true);
         });
         return true;
       }

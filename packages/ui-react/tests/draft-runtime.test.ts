@@ -26,7 +26,7 @@ import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/nat
 import type {
   AttachmentFile,
   DraftListResponse,
-  DraftSnapshot,
+  Draft,
   SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
@@ -469,7 +469,7 @@ describe.skipIf(!executablePath)("mounted per-session drafts", () => {
     }
   }, 120_000);
 
-  test("Send again of a message whose original the host lost sends nothing and gives it back (#3987)", async () => {
+  test("Send again of a message whose original the host lost sends nothing and leaves the first request to settle (#3987)", async () => {
     const draftId = "odysseus-lost-original";
     const text = "Which rock did Polyphemus throw?";
     const { options, theme } = runs[2]!;
@@ -509,31 +509,62 @@ describe.skipIf(!executablePath)("mounted per-session drafts", () => {
       const bubble = a.page.locator('[data-outgoing-snapshot="lost"]');
       const again = bubble.getByRole("button", { name: /^Send again/ });
       await again.waitFor();
+      // Written since, so the first request names an earlier revision than the draft has now.
+      await a.page.locator("textarea.bk-composer").fill("Keep the raft near.");
+      await a.page.locator('[data-draft-save="saved"]').waitFor();
       // What the host's sweep records once the file is gone from its disk.
       const db = new Database(resolve(scratch!, "ui.db"));
       db.query("UPDATE attachment_files SET state = 'missing' WHERE file_id = ?").run(fileId);
       db.close();
+      const stored = async () => {
+        const res = await fetch(`${origin}/api/drafts/${draftId}`, { headers: { origin } });
+        return (await res.json()) as Draft;
+      };
+      const held = await stored();
       const before = turns.length;
       await again.click();
       await bubble.locator("[data-snapshot-why]").waitFor();
       expect(await bubble.locator("[data-snapshot-why]").textContent()).toBe(
-        "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.",
+        "One of its files is no longer stored here, so it wasn't sent again. Check whether it was sent before.",
       );
-      const stored = async () => {
-        const res = await fetch(`${origin}/api/drafts/${draftId}`, { headers: { origin } });
-        return ((await res.json()) as { snapshots?: DraftSnapshot[] }).snapshots ?? [];
-      };
-      let saves = await stored();
-      const deadline = performance.now() + watchdogMs(15_000);
-      while (saves[0]?.state !== "returned" && performance.now() < deadline) {
-        await Bun.sleep(20);
-        saves = await stored();
-      }
-      expect(saves, "RUNTIME_RESEND_MISSING").toMatchObject([
-        { ...lost, state: "returned", files: [] },
-      ]);
-      expect(await again.count(), "nothing left to send again").toBe(0);
+      expect(await bubble.getAttribute("data-snapshot-kind")).toBe("unconfirmed");
+      expect(await stored(), "RUNTIME_RESEND_MISSING").toEqual(held);
+      expect(held.snapshots).toMatchObject([{ ...lost, state: "dispatched", files: [] }]);
       expect(turns.length, "nothing reached the agent").toBe(before);
+      // The session's latest request is another one, so Check can't tell; the message stays.
+      const check = bubble.getByRole("button", { name: "Check", exact: true });
+      await check.click();
+      await bubble.getByRole("status").filter({ hasText: "Can't check" }).waitFor();
+      expect(await bubble.locator("[data-snapshot-why]").count(), "still says why").toBe(1);
+      // The host takes the first request after all: its answer settles the message, with no tap.
+      await a.page.evaluate(
+        (message) =>
+          new Promise<void>((sent, failed) => {
+            const socket = new WebSocket(`ws://${location.host}/ws`);
+            socket.onerror = () => failed(new Error("The late request's socket failed"));
+            socket.onopen = () => {
+              socket.send(JSON.stringify(message));
+              sent();
+            };
+          }),
+        {
+          type: "chat_message",
+          text,
+          sessionId: session,
+          requestId: lost.requestId,
+          draftRef: { draftId, revision: 1 },
+        },
+      );
+      await bubble.waitFor({ state: "detached" });
+      const kept = await stored();
+      expect(kept).toMatchObject({ text: "Keep the raft near." });
+      expect(kept.revision, "RUNTIME_RELEASE_REVISION").toBeGreaterThan(held.revision);
+      expect(kept.snapshots ?? []).toEqual([]);
+      expect(await a.page.locator("textarea.bk-composer").inputValue()).toBe("Keep the raft near.");
+      expect(
+        turns.slice(before).filter((turn) => turn.prompt.startsWith(text)),
+        "the agent got it once",
+      ).toHaveLength(1);
     } finally {
       await a.context.close();
       for (const d of await hostDrafts())

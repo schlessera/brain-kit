@@ -32,10 +32,10 @@ import type {
  * - `draft_save_and_send` (#6281) is that same save, answered by a receipt
  *   frame, and leave to send its message once: the same command again is
  *   `repeated`, a changed one or a key a `PUT` used is `DRAFT_KEY_REUSED`.
- * - Acceptance releases only the accepted request's snapshot, in place and
- *   without a revision; a draft whose named revision is current is
- *   tombstoned, or kept at the next revision with an empty composer when
- *   other snapshots remain.
+ * - Acceptance releases only the accepted request's snapshot. A draft whose
+ *   named revision is current is tombstoned, or kept at the next revision
+ *   with an empty composer when other snapshots remain; any other keeps its
+ *   composer, and moves to the next revision when it released one (#3733).
  * - `POST /api/drafts/:id/bind` moves an unbound draft to a chat only on the
  *   proof of a message of that draft which started it.
  *
@@ -514,12 +514,15 @@ export function snapshotHost(options: { limit?: number } = {}) {
     const row = rows.get(ref.draftId);
     if (!row || row.deleted) return "kept";
     const kept = (row.snapshots ?? []).filter((s) => s.requestId !== frame.requestId);
-    if (kept.length !== (row.snapshots?.length ?? 0)) {
-      // Released in place, without a revision.
+    const released = kept.length !== (row.snapshots?.length ?? 0);
+    if (released) {
       row.snapshots = kept.length ? kept : undefined;
       setRefs("outgoing", row.draftId, snapshotFiles(kept));
     }
-    if (row.revision !== ref.revision) return "kept";
+    if (row.revision !== ref.revision) {
+      if (released) row.revision++;
+      return "kept";
+    }
     if (kept.length > 0) {
       rows.set(row.draftId, {
         ...row,

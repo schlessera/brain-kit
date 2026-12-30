@@ -525,7 +525,7 @@ test("a held image restored after a reload is sent with its preview; one that ca
   expect(hostRefuses(fixture, msg)).toBeNull();
 });
 
-test("Send again with an original that is gone gives the message back with the reason, once (#3987)", async () => {
+test("Send again with an original that is gone says why, and Check still settles the message (#3987)", async () => {
   const fixture = snapshotHost();
   const stored = await fixture.request("http://fixture.invalid/drafts/draft-ithaca/files", {
     method: "POST",
@@ -549,16 +549,35 @@ test("Send again with an original that is gone gives the message back with the r
   fixture.files.delete(fileId);
   again()!.click();
   const why =
-    "One of its files is no longer stored here, so it wasn't sent again. Edit or delete it.";
+    "One of its files is no longer stored here, so it wasn't sent again. Check whether it was sent before.";
   await expect
     .poll(() => s.bubbles()[0]?.querySelector("[data-snapshot-why]")?.textContent, {
       timeout: 5_000,
     })
     .toBe(why);
-  await expect.poll(() => fixture.snapshotsOf("draft-ithaca")[0]?.state).toBe("returned");
+  await expect
+    .poll(() => document.querySelector("[data-snapshot-announcement]")!.textContent)
+    .toBe(why);
   expect(s.bubbles(), "BROWSER_RESEND_KEPT").toHaveLength(1);
-  expect(again(), "nothing left to send again").toBeUndefined();
-  expect(buttons().map(({ name }) => name)).toContain("Edit");
+  expect(s.bubbles()[0]!.dataset.snapshotKind).toBe("unconfirmed");
+  const names = buttons().map(({ name }) => name);
+  expect(names[0]).toBe("Check");
+  expect(names, "Edit could post it twice").not.toContain("Edit");
+  expect(again()).toBeDefined();
+  expect(fixture.snapshotsOf("draft-ithaca")).toMatchObject([
+    { snapshotId: "s1", state: "dispatched", fileIds: [fileId] },
+  ]);
+  // The host had taken it after all; only its answer was lost.
+  fixture.accept({
+    type: "chat_message",
+    text,
+    sessionId: SESSION,
+    requestId: "r1",
+    draftRef: { draftId: "draft-ithaca", revision: 0 },
+  });
+  fixture.setRecovery({ revision: 4, latestRequestId: "r1" });
+  buttons()[0]!.b.click();
+  await expect.poll(() => s.bubbles().length, { timeout: 5_000 }).toBe(0);
   expect(s.messages()).toHaveLength(0);
 });
 
