@@ -25,6 +25,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { Composer } from "../../src/components/chat/composer.js";
 import { OutgoingSnapshots } from "../../src/components/chat/outgoing-snapshots.js";
+import { fileToAttachment } from "../../src/lib/image-attachments.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { SESSION, snapshotHost, type SnapshotHost } from "../snapshot-host.js";
@@ -607,4 +608,41 @@ test("on a host without the snapshot list the composer's own send carries the or
     "no snapshot on this host",
   ).toBe(true);
   expect(hostRefuses(fixture, msg)).toBeNull();
+});
+
+/** A drawn picture in `type`. `clear` leaves its right half transparent. */
+async function drawnFile(type: string, clear = false) {
+  const canvas = document.createElement("canvas");
+  [canvas.width, canvas.height] = [1200, 900];
+  const ctx = canvas.getContext("2d")!;
+  for (let y = 0; y < 900; y += 20)
+    for (let x = 0; x < (clear ? 600 : 1200); x += 20) {
+      ctx.fillStyle = `hsl(${(x * 7 + y * 13) % 360} 60% 55%)`;
+      ctx.fillRect(x, y, 20, 20);
+    }
+  const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!), type));
+  expect(blob.type).toBe(type);
+  return new File([blob], `chart.${type.slice(6)}`, { type });
+}
+
+test("a JPEG that breaks off is refused, and a transparent or fallback-decoded picture is not (#6615)", async () => {
+  const whole = await drawnFile("image/jpeg");
+  const half = new File([whole.slice(0, whole.size / 2)], "half.jpg", { type: "image/jpeg" });
+  await expect(createImageBitmap(half), "only the fallback decodes it").rejects.toThrow();
+  const refusal = { error: "half.jpg: couldn't read this image (unsupported format?)" };
+  expect(await fileToAttachment(half), "BROKEN_JPEG_REFUSED").toEqual(refusal);
+
+  const attaches = async (file: File, why: string) => {
+    const result = await fileToAttachment(file);
+    expect(result, why).toMatchObject({ attachment: { mediaType: "image/jpeg" } });
+    if ("previewUrl" in result) URL.revokeObjectURL(result.previewUrl);
+  };
+  await attaches(whole, "WHOLE_JPEG");
+  const clear = [await drawnFile("image/png", true), await drawnFile("image/webp", true)];
+  for (const file of clear) await attaches(file, `TRANSPARENT ${file.type}`);
+
+  // A browser or codec whose `createImageBitmap` refuses a good file.
+  vi.stubGlobal("createImageBitmap", () => Promise.reject(new DOMException("no", "InvalidStateError")));
+  for (const file of [whole, ...clear]) await attaches(file, `FALLBACK ${file.type}`);
+  expect(await fileToAttachment(half), "BROKEN_JPEG_FALLBACK").toEqual(refusal);
 });
