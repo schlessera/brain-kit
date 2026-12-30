@@ -75,6 +75,11 @@ const seenAbove = (messages: ChatMessage[], holder: number, turnId?: string) =>
         m.toolCalls.some((t: Call) => t[inputTurn] === turnId),
     );
 
+const supersededInTurn = (messages: ChatMessage[], tool: Call) =>
+  messages
+    .flatMap((m): Call[] => m.toolCalls)
+    .findLast((t) => t.id === tool.id && t[inputTurn] === tool[inputTurn]) !== tool;
+
 /**
  * Find the call itself, even across a diagnostic splitting the answer.
  * A provider can finalize the ID on completion or approval. Require one
@@ -95,6 +100,7 @@ export function findTool(
   let crossedPrompt = false;
   let laterTurn = false;
   let historyTurn: string | undefined;
+  let retired: Match | "stale" | undefined;
   for (let holder = messages.length - 1; holder >= 0; holder--) {
     const message = messages[holder]!;
     // A cold replay can name a split answer only on its final step,
@@ -119,6 +125,11 @@ export function findTool(
       // A saved answer without a turn is not a wildcard across a user
       // prompt. Keep explicit matches for live work above a queued prompt.
       const sameTurn = !turnId || (turn ? turn === turnId : !crossedPrompt || !message.fromHistory);
+      if (retired) {
+        // The call's own card still wins over one that took its place.
+        if (sameTurn && tool.id === id) return { holder, index };
+        continue;
+      }
       if (tool.id === id || tool[initialId] === id) {
         // Starting a tool can stamp an entire previously unnamed row.
         // Its saved result did not thereby become this new call. Require
@@ -141,14 +152,19 @@ export function findTool(
         if (sameTurn) {
           // Only a call that never asked can be taken, so this is the first
           // request under its own ID. Hold it back only as a repeat of the
-          // same call: its own completion renamed it and it closed since.
+          // same call: its own completion renamed it and it closed since,
+          // other than by asking again on a newer row.
           const repeat =
             !tool[takenByRequest] &&
+            !supersededInTurn(messages, tool) &&
             tool.readOnly &&
             tool.readOnly !== "unlisted" &&
             tool.name === transition?.name &&
             sameSavedInput(tool.input, transition.input);
-          return request && !repeat ? { holder, index, foreign: true } : "stale";
+          retired = request && !repeat ? { holder, index, foreign: true } : "stale";
+          // Without a turn, an older card under this ID can be another call's.
+          if (!turnId) return retired;
+          continue;
         }
         // An older turn's ID cannot veto a newer turn's transition.
         // The host can restore a request on a new answer before its
@@ -179,12 +195,13 @@ export function findTool(
     }
     if (turnId && (message.turnId ?? message.streamTurnId) === turnId) laterTurn = true;
   }
-  return ambiguous ? undefined : candidate;
+  return retired ?? (ambiguous ? undefined : candidate);
 }
 
 /**
  * The call a request is for. One whose ID another card took over gets the ID
- * back: that card keeps its own, and `messages` no longer ties the two.
+ * back: that card keeps its own, and `messages` no longer ties the two. A
+ * replay can show that card on several rows, so every one of them lets go.
  */
 export function findRequest(
   messages: ChatMessage[],
@@ -194,12 +211,13 @@ export function findRequest(
 ): { messages: ChatMessage[]; call: Location | "stale" | undefined } {
   const call = findTool(messages, id, turnId, { name, input, approval: true });
   if (!call || call === "stale" || !call.foreign) return { messages, call };
-  const row = messages[call.holder]!;
-  const card = withoutRetiredId(row.toolCalls[call.index]!);
-  const released = messages.with(call.holder, {
-    ...row,
-    toolCalls: row.toolCalls.with(call.index, card),
-  });
+  const holds = (tool: Call) =>
+    tool[initialId] === id && (!turnId || !tool[inputTurn] || tool[inputTurn] === turnId);
+  const released = messages.map((row) =>
+    row.toolCalls.some(holds)
+      ? { ...row, toolCalls: row.toolCalls.map((t) => (holds(t) ? withoutRetiredId(t) : t)) }
+      : row,
+  );
   // This call's start was seen, so it is no other streaming call's either.
   return { messages: released, call: findTool(released, id, turnId, { input, approval: true }) };
 }
