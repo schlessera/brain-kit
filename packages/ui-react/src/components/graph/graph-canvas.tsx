@@ -168,7 +168,10 @@ function sameProjection(
     renderer.getCamera().hasState(selection.camera) &&
     selection.selectedId === ids.selectedId &&
     selection.hoveredId === ids.hoveredId &&
-    selection.matchIds === ids.matchIds
+    // A new scene computes its matches again, often to the same set.
+    (selection.matchIds === ids.matchIds ||
+      (selection.matchIds.size === ids.matchIds.size &&
+        [...ids.matchIds].every((id) => selection.matchIds.has(id))))
   );
 }
 
@@ -608,6 +611,14 @@ export default function GraphCanvas({
   const publishedLabels = useRef<
     (ReturnType<typeof selectLabels> & { sizes: typeof sizes }) | null
   >(null);
+  // What is drawn now, and the labels last picked for it. Props already
+  // describe the incoming scene while a force layout is pending.
+  const shownScene = useRef<{
+    graph: Graph;
+    data: GraphSubgraphResponse;
+    layout: GraphCanvasProps["layout"];
+  } | null>(null);
+  const shownLabels = useRef<ReturnType<typeof selectLabels> | null>(null);
   // The reducers are registered once at mount and read the theme through this
   // ref, so a theme switch recolours the fade and the selection without
   // re-instantiating sigma.
@@ -804,6 +815,7 @@ export default function GraphCanvas({
       controller.abort();
       renderer.kill();
       sigmaRef.current = null;
+      shownScene.current = null;
       lastBuiltStyleRef.current = null;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mount Sigma once; the theme effect below swaps theme settings in place when theme changes.
@@ -884,6 +896,7 @@ export default function GraphCanvas({
     const { labelSize, limit, forced, focus, matchIds } = selection;
     if (renderer.getSetting("labelSize") !== labelSize) renderer.setSetting("labelSize", labelSize);
     labelLimit.current = limit;
+    shownLabels.current = selection;
     Object.assign(interactionRef.current, focus, { matchIds, forced });
   }
 
@@ -1145,6 +1158,7 @@ export default function GraphCanvas({
       pendingForce.current = false;
       appliedSizes.current = sizes;
       lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
+      shownScene.current = { graph, data, layout };
 
       if (layout !== "radial" || radialRoot.current !== identity) {
         // Discovery scene changes and initial empty mounts cut cleanly; later
@@ -1245,17 +1259,22 @@ export default function GraphCanvas({
   useEffect(() => {
     const renderer = sigmaRef.current;
     if (!renderer) return;
-    // Keep tracking the real container during the force yields without
-    // applying incoming labels to the previous scene. An opening suppresses
-    // scheduled renders until its cancellation and geometry checks pass.
-    const graph = pendingForce.current ? null : renderer.getGraph();
+    // The graph on screen stays interactive through the force yields, with
+    // labels from its own nodes and layout. An opening has no graph to keep:
+    // it only tracks the container, and suppresses scheduled renders until
+    // its cancellation and geometry checks pass.
+    const waiting = pendingForce.current;
+    const scene = waiting ? shownScene.current : { graph: renderer.getGraph(), data, layout };
     const ids = { selectedId, hoveredId, matchIds };
     const refresh = (skipIndexation = true) => {
-      if (!graph) {
+      if (!scene) {
         renderer.scheduleRender();
         return;
       }
-      const selection = selectLabels(renderer, graph, data, layout, ids);
+      // The replacement was drawn, with its own labels, before this effect
+      // was cleaned up.
+      if (renderer.getGraph() !== scene.graph) return;
+      const selection = selectLabels(renderer, scene.graph, scene.data, scene.layout, ids);
       installLabels(renderer, selection);
       renderer.refresh({ skipIndexation, schedule: true });
     };
@@ -1273,20 +1292,28 @@ export default function GraphCanvas({
       refresh(false);
     });
     observer.observe(containerRef.current!);
-    if (!graph) return () => observer.disconnect();
+    if (!scene) return () => observer.disconnect();
 
-    const first = publishedLabels.current;
-    publishedLabels.current = null;
-    if (
-      !first ||
-      first.graph !== graph ||
-      !sameProjection(renderer, first, ids) ||
-      appliedSizes.current !== first.sizes
-    )
-      refresh();
-    const focus = interactionRef.current;
-    if (hoveredId !== focus.hoveredId) callbacksRef.current.onHover(null);
-    if (selectedId !== focus.selectedId) callbacksRef.current.onSelect(null);
+    if (waiting) {
+      // Starting a replacement changes nothing on screen, so it draws nothing.
+      const labels = shownLabels.current;
+      if (labels?.graph !== scene.graph || !sameProjection(renderer, labels, ids)) refresh();
+    } else {
+      const first = publishedLabels.current;
+      publishedLabels.current = null;
+      if (
+        !first ||
+        first.graph !== scene.graph ||
+        !sameProjection(renderer, first, ids) ||
+        appliedSizes.current !== first.sizes
+      )
+        refresh();
+      // A node missing from the shown graph can still be in the replacement,
+      // so only a published scene clears a selection or hover.
+      const focus = interactionRef.current;
+      if (hoveredId !== focus.hoveredId) callbacksRef.current.onHover(null);
+      if (selectedId !== focus.selectedId) callbacksRef.current.onSelect(null);
+    }
 
     // Pick fresh visible candidates as the camera moves, with steady density.
     let pending = 0;

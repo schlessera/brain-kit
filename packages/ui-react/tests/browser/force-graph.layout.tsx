@@ -693,8 +693,8 @@ function ring(count: number) {
   };
 }
 
-async function interactivePage(ctx: TestContext) {
-  const { host, ui, react } = await setup(ctx, true, ring(6));
+async function interactivePage(ctx: TestContext, configured = true) {
+  const { host, ui, react } = await setup(ctx, configured, ring(6));
   const refresh = vi.spyOn(Sigma.prototype, "refresh");
   ctx.onTestFinished(() => refresh.mockRestore());
   react.render(
@@ -793,6 +793,225 @@ for (const [id, at] of [
     },
   );
 }
+
+/** Hold a replacement at its first yield, before it reads or draws anything. */
+function holdBuild(ctx: TestContext) {
+  const gate = Promise.withResolvers<void>();
+  const pause = vi.spyOn(window.scheduler, "yield").mockImplementationOnce(() => gate.promise);
+  ctx.onTestFinished(() => {
+    gate.resolve();
+    pause.mockRestore();
+  });
+  return {
+    waiting: () => expect.poll(() => pause.mock.calls.length, sceneWait).toBe(1),
+    release: gate.resolve,
+  };
+}
+
+/** What the drawn scene shows: the emphasized nodes, the hidden edges and the labels. */
+function shown(scene: Sigma) {
+  const graph = scene.getGraph();
+  return {
+    highlighted: graph.filterNodes((key) => scene.getNodeDisplayData(key)?.highlighted),
+    edges: graph
+      .filterEdges((key) => !scene.getEdgeDisplayData(key)?.hidden)
+      .map((key) => graph.extremities(key).toSorted().join("-"))
+      .toSorted(),
+    labels: [...scene.getNodeDisplayedLabels()].toSorted(),
+  };
+}
+const around = (id: number, count = 6) => {
+  const [before, after] = [(id + count - 1) % count, (id + 1) % count];
+  return {
+    highlighted: [String(id)],
+    edges: [
+      [before, id],
+      [id, after],
+    ]
+      .map((pair) => pair.map(String).toSorted().join("-"))
+      .toSorted(),
+    labels: [before, id, after].map(String).toSorted(),
+  };
+};
+
+for (const configured of [true, false]) {
+  const path = configured ? "worker" : "fallback";
+
+  test(
+    "the shown graph keeps its selection, hover and labels while a replacement waits in the " +
+      path,
+    async (ctx) => {
+      const { scene, state, replace } = await interactivePage(ctx, configured);
+      const old = scene.getGraph();
+      flushSync(() => state().select(1));
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(1));
+      const build = holdBuild(ctx);
+      replace();
+      await build.waiting();
+      flushSync(() => state().select(2));
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(2));
+      const canvas = scene.getMouseCaptor().container;
+      const rect = canvas.getBoundingClientRect();
+      const { x, y } = old.getNodeAttributes("5");
+      const point = scene.graphToViewport({ x, y });
+      canvas.dispatchEvent(
+        new MouseEvent("mousemove", {
+          bubbles: true,
+          clientX: rect.left + point.x,
+          clientY: rect.top + point.y,
+        }),
+      );
+      await expect.poll(() => state().hoveredId, sceneWait).toBe(5);
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(5));
+      flushSync(() => state().hover(null));
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(2));
+      expect(scene.getGraph()).toBe(old);
+      build.release();
+      await expect.poll(() => scene.getGraph().order, sceneWait).toBe(4);
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(2, 4));
+      expect(state().selectedId).toBe(2);
+    },
+  );
+
+  test(
+    "the shown graph picks labels for a camera move and a resize while a replacement waits in the " +
+      path,
+    async (ctx) => {
+      const { host, scene, replace } = await interactivePage(ctx, configured);
+      const old = scene.getGraph();
+      const forced = () => old.filterNodes((key) => scene.getNodeDisplayData(key)?.forceLabel);
+      await expect.poll(forced, sceneWait).toHaveLength(6);
+      const build = holdBuild(ctx);
+      replace();
+      await build.waiting();
+      scene.getCamera().setState({ x: 3 });
+      await expect.poll(forced, sceneWait).toEqual([]);
+      scene.getCamera().setState({ x: 0.5 });
+      await expect.poll(forced, sceneWait).toHaveLength(6);
+      const size = scene.getSetting("labelSize");
+      host.style.width = "320px";
+      await expect.poll(() => scene.getSetting("labelSize"), sceneWait).not.toBe(size);
+      expect(scene.getGraph()).toBe(old);
+      build.release();
+      await expect.poll(() => scene.getGraph().order, sceneWait).toBe(4);
+    },
+  );
+
+  test(
+    "a selection only the waiting replacement has survives until it is drawn in the " + path,
+    async (ctx) => {
+      const { scene, state, replace } = await interactivePage(ctx, configured);
+      flushSync(() => state().select(1));
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(1));
+      const build = holdBuild(ctx);
+      replace(ring(8));
+      await build.waiting();
+      flushSync(() => state().select(7));
+      // The shown graph has no such node, so it stops emphasizing the last one.
+      await expect.poll(() => shown(scene).highlighted, sceneWait).toEqual([]);
+      expect(state().selectedId).toBe(7);
+      build.release();
+      await expect.poll(() => scene.getGraph().order, sceneWait).toBe(8);
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(7, 8));
+    },
+  );
+
+  test(
+    "a superseded replacement leaves the shown graph interactive in the " + path,
+    async (ctx) => {
+      const { scene, state, replace } = await interactivePage(ctx, configured);
+      const old = scene.getGraph();
+      const first = holdBuild(ctx);
+      replace();
+      await first.waiting();
+      const resume = Promise.withResolvers<void>();
+      const pause = vi.mocked(window.scheduler.yield).mockImplementationOnce(() => resume.promise);
+      ctx.onTestFinished(() => resume.resolve());
+      replace(ring(5));
+      await expect.poll(() => pause.mock.calls.length, sceneWait).toBe(2);
+      first.release();
+      flushSync(() => state().select(3));
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(3));
+      expect(scene.getGraph()).toBe(old);
+      resume.resolve();
+      await expect.poll(() => scene.getGraph().order, sceneWait).toBe(5);
+      await expect.poll(() => shown(scene), sceneWait).toEqual(around(3, 5));
+    },
+  );
+}
+
+test("a label timer of the shown graph cannot relabel the replacement drawn before it fires", async (ctx) => {
+  const { scene, state, replace } = await interactivePage(ctx);
+  const old = scene.getGraph();
+  const build = holdBuild(ctx);
+  replace(ring(8));
+  await build.waiting();
+  flushSync(() => state().select(7));
+  // The camera waits 150 ms for more movement before it picks labels again.
+  let pick: (() => void) | undefined;
+  const real = window.setTimeout.bind(window);
+  const timer = vi.spyOn(window, "setTimeout").mockImplementation(((
+    run: () => void,
+    delay?: number,
+  ) => {
+    if (delay !== 150) return real(run, delay);
+    pick = run;
+    return real(() => {}, delay);
+  }) as typeof window.setTimeout);
+  // Back where it started, the replacement needs no second draw that would
+  // hide the mistake.
+  const camera = scene.getCamera();
+  const { x } = camera.getState();
+  camera.setState({ x: x + 0.01 });
+  camera.setState({ x });
+  expect(pick).toBeDefined();
+  let fired = false;
+  // Fires after the replacement is drawn and before React runs its effects.
+  const fire = () => {
+    if (fired || scene.getGraph() === old) return;
+    fired = true;
+    pick!();
+  };
+  scene.on("afterRender", fire);
+  ctx.onTestFinished(() => {
+    timer.mockRestore();
+    scene.off("afterRender", fire);
+  });
+  build.release();
+  await expect.poll(() => fired, sceneWait).toBe(true);
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  // The old graph has no such node, so labels picked from it would clear this.
+  expect(state().selectedId).toBe(7);
+  expect(shown(scene)).toEqual(around(7, 8));
+});
+
+test("a replacement does not redraw the shown graph when nothing about it changed", async (ctx) => {
+  const { scene, show } = await mountGraph(ctx);
+  show(true);
+  await expect.poll(() => scene.getNodeDisplayedLabels().size, sceneWait).toBeGreaterThan(0);
+  const old = scene.getGraph();
+  const job = holdJobs(ctx);
+  // Let any draw the opening asked for finish first.
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  let draws = 0;
+  const count = () => {
+    if (scene.getGraph() === old) draws++;
+  };
+  scene.on("afterRender", count);
+  ctx.onTestFinished(() => {
+    scene.off("afterRender", count);
+  });
+  show(true, [...data.nodes].reverse());
+  const pending = await job(0);
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  expect(draws).toBe(0);
+  pending.finish();
+  await expect.poll(() => scene.getGraph() !== old, sceneWait).toBe(true);
+  expect(draws).toBe(0);
+});
 
 test("a failed async build reaches the canvas boundary and Retry publishes a valid replacement", async (ctx) => {
   const { host, scene, replace } = await interactivePage(ctx);
