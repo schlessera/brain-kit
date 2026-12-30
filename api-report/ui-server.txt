@@ -504,10 +504,15 @@ signatures (every public export and the types it is made of)
     export type ChatDeletion = ReturnType<typeof createChatDeletion>;
   ChatDeletionDeps (packages/ui-server/src/ws/chat-deletion.ts)
     export interface ChatDeletionDeps {
-        catalog: Pick<SessionCatalog, "retireChat" | "chatRetirement" | "recordChatCleanup" | "cleanChatStore" | "unfinishedChatRetirements">;
+        catalog: Pick<SessionCatalog, "retireChat" | "chatRetirement" | "recordChatCleanup" | "cleanChatStore" | "unfinishedChatRetirements" | "chatsWithDraftLeftovers">;
         backends(): Promise<AgentBackend[]>;
         busy(identities: RetiredChatIdentities): boolean;
         retired(principalId: string, retirement: Retired): void;
+        failed?(cause: {
+            error: unknown;
+            lifecycleId?: string;
+            store?: string;
+        }): void;
     }
   ChatDeletionResult (packages/ui-server/src/ws/chat-deletion.ts)
     export type ChatDeletionResult = {
@@ -2783,6 +2788,7 @@ signatures (every public export and the types it is made of)
         chatRetirement?(operationId: string, principalId: string): Promise<RetireChatResult | null>;
         recordChatCleanup?(lifecycleId: string, store: ChatStore, outcome: Exclude<ChatStoreOutcome, "pending">): Promise<ChatRetirementStatus>;
         cleanChatStore?(lifecycleId: string, store: HostChatStore): Promise<ChatRetirementStatus>;
+        chatsWithDraftLeftovers?(): Promise<string[]>;
         unfinishedChatRetirements?(): Promise<ReturnType<typeof unfinishedChatRetirements>>;
         chatRetired?(target: ChatTarget | {
             conversationId: string;
