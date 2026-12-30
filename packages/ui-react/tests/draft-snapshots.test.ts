@@ -2086,18 +2086,36 @@ describe("sending a restored message with its previews", () => {
     expect(page.socket.messages(), "MISSING_NOT_SENT").toHaveLength(0);
   });
 
-  test("a message another device has sent since is not sent from here", async () => {
-    const { host, open } = restored();
-    const page = open();
-    await paused(page);
-    const row = host.rows.get(DRAFT)!;
-    row.snapshots![0]!.state = "dispatched";
-    row.revision++;
-    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
-    await until(() => one(page)?.state === "dispatched", "taken from the host");
-    await settle();
-    expect(page.socket.messages(), "MOVED_NOT_SENT").toHaveLength(0);
-  });
+  test.each(["sent", "cancelled", "given another file"] as const)(
+    "a message another device has %s since is not sent from here",
+    async (change) => {
+      const { host, crew, open } = restored();
+      const page = open();
+      await paused(page);
+      const row = host.rows.get(DRAFT)!;
+      if (change === "sent") row.snapshots![0]!.state = "dispatched";
+      else if (change === "cancelled") row.snapshots = [];
+      else row.snapshots![0]!.fileIds = [crew];
+      row.revision++;
+      const before = host.calls.length;
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => one(page)?.preparing !== true, "stopped");
+      await settle();
+      expect(page.socket.messages(), "MOVED_NOT_SENT").toHaveLength(0);
+      // The page sees it in the host's answer: no preview is made and no save
+      // is tried for `If-Match` to refuse.
+      const since = host.calls.slice(before);
+      expect(since.length, "the host was asked").toBeGreaterThan(0);
+      expect(
+        since.filter((c) => !c.startsWith("GET ") || c.includes("/attachments/")),
+        "MOVED_STOPS_AT_THE_READ",
+      ).toEqual([]);
+      const kept = one(page);
+      if (change === "sent") expect(kept?.state, "taken from the host").toBe("dispatched");
+      else if (change === "cancelled") expect(kept, "gone here too").toBeUndefined();
+      else expect(kept?.files.map((f) => f.fileId)).toEqual([crew]);
+    },
+  );
 
   test.each(["cancel", "disconnect", "lock", "dispose"] as const)(
     "%s while its files are read: the late answer sends nothing",
