@@ -1,7 +1,7 @@
 /**
  * The extractor child (#3154, docs/plans/chat-attachments.md §7.3), for PDF
  * and, since #5702, Word documents (`./docx.ts`), and for drawing an SVG
- * (#3986, `rasterizeSvg` in `packages/geo/src/server/svg-raster.ts`). One
+ * (#3986, `rasterizeSvg` in `packages/ui-server/src/attachments/svg-raster.ts`). One
  * short-lived process per read: the parent passes the verified original on
  * stdin and the bounded request as its one argument, and this writes one JSON
  * line to stdout. It reads no file but the bundled fonts an SVG's text is set in, takes no environment beyond `PATH`, and
@@ -50,7 +50,7 @@ export async function extract(
 }
 
 async function drawSvg(data: Uint8Array): Promise<SvgExtractResponse> {
-  const { rasterizeSvg } = await import("@schlessera/brain-geo/internal");
+  const { rasterizeSvg } = await import("./svg-raster.js");
   let svg: string;
   try {
     svg = new TextDecoder("utf-8", { fatal: true }).decode(data);

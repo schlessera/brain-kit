@@ -44,8 +44,9 @@ import {
   stripHtml,
   type FetchOptions,
   type ScrapeClient,
+  Semaphore,
+  hostOf,
 } from "@schlessera/brain-scrape";
-import { Semaphore, hostOf } from "@schlessera/brain-scrape/internal";
 
 import type { RawJob, Source } from "./types.js";
 

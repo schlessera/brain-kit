@@ -68,7 +68,6 @@ import {
 import {
   SHOW_BLOCK_TOOL_NAME,
   visibleToolName,
-  type ToolAdapter,
 } from "../../packages/ui-sdk/src/tool-contracts/index.ts";
 import { createApp } from "../../packages/ui-server/src/app.ts";
 import { createJevClient } from "../../packages/ui-server/src/classification/jev-client.ts";
@@ -364,13 +363,16 @@ async function measure(): Promise<void> {
   if (!brainPath || !outPath) throw new Error("--brain and --out are required");
   assertMeasurableBrainPath(brainPath);
 
-  const backend = (flag("backend") ?? "pi") as ToolAdapter;
+  const backend = (flag("backend") ?? "pi") as "claude" | "pi";
   const model = flag("model") ?? "claude-sonnet-5-5";
   const vendor = flag("vendor") ?? "anthropic";
   const profile = backend === "pi" ? "measure" : "claude";
   // The Claude backend exposes the tool MCP-prefixed, so the name matched in
   // the stream is computed rather than spelled.
-  const blockTool = visibleToolName(SHOW_BLOCK_TOOL_NAME, backend);
+  const blockTool = visibleToolName(
+    SHOW_BLOCK_TOOL_NAME,
+    backend === "claude" ? "mcp__brain-ui__" : "",
+  );
   const suggestions = process.argv.includes("--suggestions");
   const prompts: readonly string[] = suggestions
     ? SUGGESTION_PROMPTS.map((prompt) => prompt.text)

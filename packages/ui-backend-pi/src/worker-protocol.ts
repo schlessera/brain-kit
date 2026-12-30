@@ -1,5 +1,5 @@
 import { BackendRequestError, textParts } from "@schlessera/brain-ui-sdk/server";
-import { WORKER_SCRATCH } from "@schlessera/brain-host-runtime/internal/worker-runtime";
+import { WORKER_SCRATCH } from "@schlessera/brain-host-runtime/worker";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
   type StateRoomObservation,

@@ -17,8 +17,8 @@ import {
   type ScrapeContext,
   type AdapterRunOptions,
   type AdapterResult,
+  hostOf,
 } from "@schlessera/brain-scrape";
-import { hostOf } from "@schlessera/brain-scrape/internal";
 
 import type { RawJob, JobAdapter, Source, SourceStatus } from "../types.js";
 

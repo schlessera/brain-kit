@@ -591,7 +591,7 @@ export function createTranscriptTimeline(
         if (
           message.role === "assistant" &&
           (contextual ||
-            message.toolCalls.some((tool) => isAskExchangeTool(tool.name)) ||
+            message.toolCalls.some((tool) => isAskExchangeTool(tool)) ||
             (turnId && interleaved.has(turnId)) ||
             (speakingHere && (!positions.has(primary) || !message.content)))
         ) {

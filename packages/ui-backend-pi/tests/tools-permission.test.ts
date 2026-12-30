@@ -1189,6 +1189,7 @@ describe("bridge-capability tool registration", () => {
       ).toEqual({ source: "read", worktree: "mutate" });
       expect(TOOL_RISK.read_file).toBe("read");
       expect(TOOL_RISK.write_file).toBe("mutate");
+      expect(DEFAULT_PI_ALLOWED_TOOLS.length).toBeGreaterThan(0);
       expect(TOOL_RISK.bash).toBe("mutate");
       expect(TOOL_RISK.brain_archive).toBe("mutate");
     } finally {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { createExtractor } from "../src/attachments/extract";
-import type { SvgRasterRefusal } from "@schlessera/brain-geo/internal";
+import type { SvgRasterRefusal } from "../src/attachments/svg-raster";
 import { deckBmp } from "./helpers/odysseus-bmp";
 
 // An SVG drawn by the real extractor child (#3986). Every hostile case goes

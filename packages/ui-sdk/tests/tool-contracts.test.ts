@@ -40,7 +40,7 @@ describe("the contract list is the single source", () => {
 
   test("every contract carries a brief, and it names the tool it describes", () => {
     for (const contract of BRIDGE_TOOL_CONTRACTS) {
-      const claudeName = visibleToolName(contract.name, "claude");
+      const claudeName = visibleToolName(contract.name, "mcp__brain-ui__");
       expect(contract.brief(claudeName)).toContain(`\`${claudeName}\``);
       expect(contract.brief(contract.name)).toContain(`\`${contract.name}\``);
     }
@@ -53,7 +53,7 @@ describe("the contract list is the single source", () => {
     const prompt = buildSystemPromptAppend({
       tools: {
         policyChange: PROPOSE_POLICY_CHANGE_CONTRACT.name,
-        askUser: visibleToolName(ASK_USER_CONTRACT.name, "claude"),
+        askUser: visibleToolName(ASK_USER_CONTRACT.name, "mcp__brain-ui__"),
         askUserList: ASK_USER_LIST_CONTRACT.name,
         askUserRank: ASK_USER_RANK_CONTRACT.name,
         askUserForm: ASK_USER_FORM_CONTRACT.name,
@@ -81,7 +81,9 @@ describe("the contract list is the single source", () => {
     });
     for (const contract of BRIDGE_TOOL_CONTRACTS) {
       const declared =
-        contract === ASK_USER_CONTRACT ? visibleToolName(contract.name, "claude") : contract.name;
+        contract === ASK_USER_CONTRACT
+          ? visibleToolName(contract.name, "mcp__brain-ui__")
+          : contract.name;
       expect(prompt).toContain(contract.brief(declared));
     }
   });
@@ -134,7 +136,9 @@ describe("show_block", () => {
     // on drift, not evidence that the lines earn their place. Measured on the
     // name the Claude backend actually sends: the MCP prefix is fifteen of
     // those characters.
-    const brief = SHOW_BLOCK_CONTRACT.brief(visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"));
+    const brief = SHOW_BLOCK_CONTRACT.brief(
+      visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
+    );
     // The naming check goes FIRST on purpose. It was below the budgets, and a
     // change that both dropped a kind and lengthened the brief tripped the
     // character budget first — so "the brief stopped naming `contact`" got
@@ -270,14 +274,16 @@ describe("show_block", () => {
 
 describe("names the model sees", () => {
   test("claude sees the MCP-prefixed name, pi the bare one", () => {
-    expect(visibleToolName("ask_user", "claude")).toBe("mcp__brain-ui__ask_user");
-    expect(visibleToolName("ask_user", "pi")).toBe("ask_user");
+    expect(visibleToolName("ask_user", "mcp__brain-ui__")).toBe("mcp__brain-ui__ask_user");
+    expect(visibleToolName("ask_user", "")).toBe("ask_user");
   });
 
   test("a contract resolves from either adapter's name", () => {
-    expect(bridgeContractForToolName("ask_user")).toBe(ASK_USER_CONTRACT);
-    expect(bridgeContractForToolName("mcp__brain-ui__ask_user")).toBe(ASK_USER_CONTRACT);
-    expect(bridgeContractForToolName("Bash")).toBeUndefined();
+    expect(bridgeContractForToolName("ask_user", "")).toBe(ASK_USER_CONTRACT);
+    expect(bridgeContractForToolName("mcp__brain-ui__ask_user", "mcp__brain-ui__")).toBe(
+      ASK_USER_CONTRACT,
+    );
+    expect(bridgeContractForToolName("Bash", "")).toBeUndefined();
   });
 });
 

@@ -1,5 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { mapFonts } from "./map-svg.js";
+import type { Font } from "fontkit";
 
 /**
  * An untrusted SVG drawn as one PNG (#3986). resvg runs no script and opens no
@@ -27,6 +28,11 @@ export type SvgRasterRefusal =
 export type SvgRaster =
   | { png: Uint8Array; width: number; height: number }
   | { refused: SvgRasterRefusal };
+
+/** The bundled faces: `src/attachments/` and `dist/attachments/` are both two levels below the package. */
+const FACES = ["Regular", "Medium"].map((weight) =>
+  fileURLToPath(new URL(`../../data/fonts/IBMPlexSans-${weight}.ttf`, import.meta.url)),
+);
 
 /** A picture carried in the document itself: the only thing an SVG reference may name besides a fragment. */
 const EMBEDDED_RASTER = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
@@ -97,7 +103,8 @@ export async function rasterizeSvg(svg: string, maxEdge: number): Promise<SvgRas
     return { refused: "malformed" };
   }
   if (text.trim()) {
-    const { regular } = await mapFonts();
+    const { create } = await import("fontkit");
+    const regular = create(await readFile(FACES[0]!)) as Font;
     for (const letter of new Set(text.replace(/\s/g, "")))
       if (!regular.hasGlyphForCodePoint(letter.codePointAt(0)!))
         return { refused: "unsupported_content" };
@@ -109,11 +116,7 @@ export async function rasterizeSvg(svg: string, maxEdge: number): Promise<SvgRas
     logLevel: "off",
     font: {
       loadSystemFonts: false,
-      fontFiles: text.trim()
-        ? ["Regular", "Medium"].map((weight) =>
-            fileURLToPath(new URL(`../../assets/IBMPlexSans-${weight}.ttf`, import.meta.url)),
-          )
-        : [],
+      fontFiles: text.trim() ? FACES : [],
       defaultFontFamily: family,
       serifFamily: family,
       sansSerifFamily: family,

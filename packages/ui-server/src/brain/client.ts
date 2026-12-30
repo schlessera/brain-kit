@@ -11,7 +11,7 @@ import {
 import { isAbsolute, join } from "path";
 import type { Logger } from "@opentelemetry/api-logs";
 import { ambientExecConfig, subprocessEnv } from "../config/env.js";
-import { VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/internal";
+import { VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/server";
 import {
   MaintenanceTempBusyError,
   privateStateRefusalOf,

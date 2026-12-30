@@ -57,12 +57,18 @@ export function resolveThinkingLevel(
  * only under a dated id; the undated alias is the public name (and the API
  * resolves it back). Shared here so model discovery and pricing canonicalize
  * identically.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export function canonicalModelId(id: string): string {
   return id.replace(/-\d{8}$/, "");
 }
 
-/** The SDK uses authored configuration keys, including punctuation and printable display names. */
+/**
+ * The SDK uses authored configuration keys, including punctuation and printable display names.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function isMcpTimingServerName(name: unknown, source?: unknown): name is string {
   if (
     typeof name !== "string" ||

@@ -10,7 +10,7 @@ import type {
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk/server";
 import { usageLimitText } from "./usage-limit.js";
 import { liveHostRefusal, type RelayRefusal } from "./host-refusal.js";
-import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
+import { inferenceRefusalText } from "@schlessera/brain-host-runtime";
 import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 import { AUTH_ERROR_CLASSES } from "./subscription.js";
 import { usageFromResult, CompletedResponseUsage } from "./usage.js";

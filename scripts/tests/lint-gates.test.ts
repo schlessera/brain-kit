@@ -67,6 +67,15 @@ const PLANTED: Record<string, { files: Record<string, string>; needles: string[]
     },
     needles: ["packages/ui-react/src/lib/up.ts:1:", "packages/ui-react/src/lib/up-view.tsx:1:"],
   },
+  "checks/check-extension-imports.ts": {
+    files: {
+      "packages/module-odyssey/src/chart.ts":
+        'export { MAX_ROUTE_BYTES } from "@schlessera/brain-geo/internal";\n',
+      "packages/ui-backend-oar/src/crew.ts":
+        'export type Crew = import("@schlessera/brain/internal/graph").Crew;\n',
+    },
+    needles: ["packages/module-odyssey/src/chart.ts:1:", "packages/ui-backend-oar/src/crew.ts:1:"],
+  },
   "checks/check-unused-exports.ts": {
     files: { "packages/ui-server/src/probe.ts": "export const probe = 1;\n" },
     needles: ["packages/ui-server/src/probe.ts:1: `probe`"],
@@ -125,6 +134,12 @@ const PLANTED: Record<string, { files: Record<string, string>; needles: string[]
   },
 };
 const SUPPORT: Record<string, string> = {
+  "packages/common/package.json": JSON.stringify({
+    name: "@fixture/common",
+    exports: { "./internal/hull": { bun: "./src/hull.ts" } },
+  }),
+  "packages/common/src/hull.ts": "",
+  "packages/ui-backend-oar/package.json": JSON.stringify({ name: "@fixture/ui-backend-oar" }),
   "packages/core/package.json": JSON.stringify({
     name: "@fixture/core",
     exports: { ".": { bun: "./src/index.ts" } },

@@ -5,7 +5,12 @@ import {
   type ExecWrapperConfig,
 } from "./exec-wrapper.js";
 
-/** Both boot probes have the same deadline, excluding bounded cleanup. */
+/**
+ * How long a runtime may take to answer a version or startup probe, excluding
+ * bounded cleanup. The host's boot probes and a backend's own use the same one.
+ *
+ * @experimental Backend toolkit (#2772); may change before 1.0.
+ */
 export const VERSION_PROBE_TIMEOUT_MS = 5_000;
 /** Extra settlement budget; helper cancellation expires before this does. */
 const CLEANUP_MS = 250;

@@ -126,6 +126,12 @@ on, links to or describes them.
   directly, which shares one cached object between byte-identical documents.
   `bun run lint` refuses a direct import
   ([docs/decisions/frontmatter-parsing.md](docs/decisions/frontmatter-parsing.md)).
+- Extension packages (`packages/module-*`, `packages/ui-backend-*`) import
+  other packages through public entries only. The one exception is the
+  `./internal/*` entries `@schlessera/brain-common` exports: shared
+  infrastructure with no compatibility promise. `bun run lint` refuses any
+  other `/internal` or `/internal/*` import in their `src/`
+  ([docs/decisions/extension-import-gate.md](docs/decisions/extension-import-gate.md)).
 - Config-driven taxonomy: document types are runtime-validated strings (zod),
   not compile-time unions.
 - Modules own content domains (types, skills, one CLI namespace) and are

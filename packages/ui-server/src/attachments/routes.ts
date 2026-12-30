@@ -7,7 +7,6 @@ import {
   ATTACHMENT_MAX_FILE_BYTES,
   SHARE_MAX_CONCURRENT_INTAKE,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { SVG_RASTER_LIMITS } from "@schlessera/brain-geo/internal";
 import type { AppEnv } from "../app-env.js";
 import { DraftAuthError, DraftError, type AwaitableDraftStore } from "../drafts/store.js";
 import { sanitizeFileName } from "../share/staging.js";
@@ -25,6 +24,7 @@ import {
   receiveFile,
 } from "./http.js";
 import { createPhotoSetRoutes } from "./photo-routes.js";
+import { SVG_RASTER_LIMITS } from "./svg-raster.js";
 import { attachmentPath, FILE_ID, type AttachmentRow, type NewAttachment } from "./store.js";
 
 /**

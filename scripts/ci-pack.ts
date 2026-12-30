@@ -139,9 +139,18 @@ export const PACK_TABLE: Record<string, PackRow> = {
   "host-runtime": {
     // The Linux worker runtime and the root-owned native storage service
     // (#5256): Bun-hosted, so Node consumers do not import it.
-    files: ["dist/index.js", "dist/internal.js", "dist/bin/brain-native-store.js"],
+    files: [
+      "dist/index.js",
+      "dist/worker-runtime.js",
+      "dist/internal.js",
+      "dist/bin/brain-native-store.js",
+    ],
     bins: ["brain-native-store-usage"],
-    bun: ["@schlessera/brain-host-runtime", "@schlessera/brain-host-runtime/internal"],
+    bun: [
+      "@schlessera/brain-host-runtime",
+      "@schlessera/brain-host-runtime/worker",
+      "@schlessera/brain-host-runtime/internal",
+    ],
     node: "bun-only",
   },
   "ui-sdk": {
@@ -197,7 +206,14 @@ export const PACK_TABLE: Record<string, PackRow> = {
     react18: true,
   },
   "ui-server": {
-    files: ["dist/index.js", "dist/bin/brain-ui-cron.js", "dist/bin/brain-ui-inbox.js"],
+    files: [
+      "dist/index.js",
+      "dist/bin/brain-ui-cron.js",
+      "dist/bin/brain-ui-inbox.js",
+      "data/fonts/IBMPlexSans-Regular.ttf",
+      "data/fonts/IBMPlexSans-Medium.ttf",
+      "data/fonts/OFL.txt",
+    ],
     bun: ["@schlessera/brain-ui-server"],
     node: "bun-only",
     bins: ["brain-ui-cron-usage"],

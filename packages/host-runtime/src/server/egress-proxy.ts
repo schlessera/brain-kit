@@ -108,7 +108,11 @@ export type {
 import { WORKER_EGRESS_TRANSPORT_ENV } from "./worker-constants.js";
 /** What the worker bootstrap sets so a tool's network reaches the turn proxy; a tool spawn must keep them. */
 export { WORKER_EGRESS_TRANSPORT_ENV };
-/** The trusted in-namespace bootstrap that forwards loopback TCP to `WORKER_EGRESS_SOCKET`, then runs a command behind it. */
+/**
+ * The trusted in-namespace bootstrap that forwards loopback TCP to `WORKER_EGRESS_SOCKET`, then runs a command behind it.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function egressBootstrapEntry(): string {
   return Bun.resolveSync("./egress-worker-entry", import.meta.dir);
 }

@@ -1,6 +1,6 @@
 /** What the extractor parent and child exchange (#3154, #5702). Internal; never on the wire. */
 
-import type { SvgRasterRefusal } from "@schlessera/brain-geo/internal";
+import type { SvgRasterRefusal } from "./svg-raster.js";
 
 /** A PDF read by page range; `format` is absent on requests made before the DOCX reader. */
 export interface PdfExtractRequest {

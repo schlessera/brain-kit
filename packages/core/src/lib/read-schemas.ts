@@ -1,7 +1,7 @@
 /**
  * Read-tool schemas and bounds with no runtime dependency on `bun:` modules,
  * so the static read definitions
- * (`@schlessera/brain/internal/read-definitions`) load under Node. The read
+ * (`@schlessera/brain/read-definitions`) load under Node. The read
  * operations re-export them.
  */
 import { z } from "zod";

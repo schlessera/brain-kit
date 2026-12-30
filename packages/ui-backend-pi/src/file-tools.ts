@@ -13,17 +13,17 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   admitToolDispatch,
   bashLockKey,
+  execWrapperSpawnOptions,
   killWrapped,
   reportSafetyRefusal,
   rtkRewriteCommand,
   wrapCommand,
 } from "@schlessera/brain-ui-sdk/server";
-import { execWrapperSpawnOptions } from "@schlessera/brain-ui-sdk/internal";
 import {
   RTK_WORKER_ENV,
   WORKER_DATA_ROOT,
   WORKER_EGRESS_TRANSPORT_ENV,
-} from "@schlessera/brain-host-runtime/internal/worker-runtime";
+} from "@schlessera/brain-host-runtime/worker";
 
 import { resolveEnabledWebSearchEnvNames, ambientExecConfig, subprocessEnv } from "./config/env.js";
 import {

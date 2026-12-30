@@ -217,6 +217,7 @@ const TRACK = Buffer.from(
 function scriptedBackend(): AgentBackend {
   return {
     id: "continuity-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: false,

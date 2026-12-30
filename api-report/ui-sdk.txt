@@ -685,6 +685,7 @@ export "." (./src/index.ts)
   longChatStep
   parseHandoffText
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
   subscriptionAuthAction
   sumModelUsage
@@ -1295,6 +1296,7 @@ export "./client" (./src/client/index.ts)
   HANDOFF_UNANSWERED_NOTE
   HELLO_BOOTSTRAP_CAPABILITY
   HISTORY_PAGING_CAPABILITY
+  HOST_BRIDGE_TOOL_NAMES
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -1744,7 +1746,6 @@ export "./client" (./src/client/index.ts)
   TURN_TEMP_MAX_PATHS
   TURN_TEMP_TOOL_NAME
   type ThinkingLevel
-  type ToolAdapter
   type ToolCallView
   type ToolComponentContract
   type ToolContract
@@ -1821,6 +1822,8 @@ export "./client" (./src/client/index.ts)
   askAnswerMessage
   askUserAnswerKey
   bridgeContractForToolName
+  bridgeToolNameFor
+  bridgeToolPrefixProblem
   compactHistoryRow
   composeHandoffText
   composeRetriedHandoffText
@@ -1872,6 +1875,7 @@ export "./client" (./src/client/index.ts)
   registerContentRenderers
   registerToolRenderers
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
   subscriptionAuthAction
   sumModelUsage
@@ -1896,8 +1900,6 @@ export "./internal" (./src/internal.ts)
   HOST_GIT_CREDENTIAL_ENV
   HOST_ONLY_ENV_PREFIXES
   HOST_ONLY_SECRET_ENV
-  type HostCredentialDomain
-  HostCredentialExclusionError
   type InferenceTimingMark
   type InferenceUsage
   LINK_MAX_CHARS
@@ -1906,6 +1908,7 @@ export "./internal" (./src/internal.ts)
   type MaintenanceTempDomain
   type NetworkTurnEntry
   ORIENTATION_MAX_BYTES
+  type OutwardActionKind
   type OutwardClassification
   PROTECTED_ENV_PREFIX
   PROTECTED_TIER_A
@@ -1925,14 +1928,9 @@ export "./internal" (./src/internal.ts)
   type TurnTempPurgeResult
   type TurnTempPurgeSkip
   type TurnTempSpace
-  VERSION_PROBE_TIMEOUT_MS
   type VisibleOutwardAction
-  WEB_SEARCH_FALLBACK_ON
-  WEB_SEARCH_PROVIDERS
-  WEB_SEARCH_PROVIDER_KEYS
   WEB_TOOL_UNAVAILABLE_FEATURES
   WORKER_AREAS
-  WORKER_PROVIDER_CREDENTIAL_ENV
   type WebToolUnavailableFeature
   type WorkerArea
   type WorkerAreaName
@@ -1956,24 +1954,18 @@ export "./internal" (./src/internal.ts)
   type WorkerStartupStorage
   type WorkerStartupView
   type WorkerStateLimits
-  acquireHostCredentialExclusion
   activityBackendMcpInitSchema
   addNetworkTurnTally
   applyClassification
   archivesDocument
   at
-  bashCommand
-  canonicalModelId
-  classifyOutwardCall
   conversationOrientation
   countNetworkTurnEntry
   decodeCharacterReferences
   diagnosticInterval
   directoryPath
   errno
-  execWrapperSpawnOptions
   googleHistoryRefusal
-  hasWebSearchCredential
   hostComputeCredential
   hostProviderCredential
   hygieneReviewCountsSchema
@@ -1981,7 +1973,6 @@ export "./internal" (./src/internal.ts)
   isEnvName
   isHostOnlyEnv
   isHostRefusalMessage
-  isMcpTimingServerName
   linkTarget
   linkedTurnTempPaths
   loadedSdkIdentity
@@ -1991,15 +1982,11 @@ export "./internal" (./src/internal.ts)
   observeClassification
   observeDiagnostic
   openDirectory
-  outwardAdmissionRefusal
   outwardTarget
   planClassification
   protectedPaths
   purgeTurnTemp
-  readWebSearchOverride
-  readWebSearchRouting
   resolveInRepo
-  resolveWebSearchConfigPath
   retainSettledAdmission
   rewriteInstalledRtk
   rewriteLinkDestinations
@@ -2015,11 +2002,7 @@ export "./internal" (./src/internal.ts)
   sameSafetyAdmission
   turnFailureSchema
   turnTempPath
-  turnTempSpace
   turnTempUsage
-  webSearchBrief
-  webSearchKeySource
-  webSearchProvider
   within
   wrapUntrustedData
 
@@ -2073,7 +2056,6 @@ export "./internal/client" (./src/internal-client.ts)
   askUserFormSpec
   bindStoredShare
   boundStoredShares
-  canonicalModelId
   clearBoundStoredShares
   countNetworkTurnEntry
   createToolRendererRegistry
@@ -2107,6 +2089,7 @@ export "./internal/env" (./src/config/env.ts)
 
 export "./internal/failure-classes" (./src/failure-classes.ts)
   FIRST_PARTY_FAILURE_CLASSES
+  stateRoomEligible
 
 export "./internal/safety" (./src/safety.ts)
   type ClientSafetyRead
@@ -2863,6 +2846,7 @@ export "./protocol" (./src/protocol.ts)
   longChatStep
   parseHandoffText
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
   subscriptionAuthAction
   sumModelUsage
@@ -3284,7 +3268,6 @@ export "./server" (./src/server/index.ts)
   type AttachmentReadResult
   type AttachmentReader
   type AutonomousTurnOptions
-  type BBox
   BLOCK_SCHEMA
   BRAIN_APPLICATION_DESCRIPTIONS
   BRAIN_APPLICATION_MAX_BYTES
@@ -3303,6 +3286,7 @@ export "./server" (./src/server/index.ts)
   BRAIN_UI_SYSTEM_PROMPT_APPEND
   BRIDGE_MCP_PREFIX
   BRIDGE_TOOL_CONTRACTS
+  BRIDGE_TOOL_HANDLERS
   BRIDGE_TOOL_POSTURE
   BUDGET_COMPUTE_CAPABILITY
   type BackendActivityEvent
@@ -3343,7 +3327,9 @@ export "./server" (./src/server/index.ts)
   type BrainReadBaseWhole
   type BrainSearchResult
   type BrainStats
+  type BridgeToolAvailabilityOptions
   type BridgeToolName
+  type BridgeToolTurn
   type BudgetObservation
   type BudgetScope
   CACHE_LIFETIME_FALLBACK_MS
@@ -3456,9 +3442,6 @@ export "./server" (./src/server/index.ts)
   type ClientToolDenial
   type ClientTurnReceipt
   type ClientTurnTiming
-  type CoastlineConfig
-  type CoastlineRequest
-  type CoastlineResult
   type CodeChangeReceipt
   type CompactHistoryMessage
   type CompiledConfirmPattern
@@ -3503,7 +3486,6 @@ export "./server" (./src/server/index.ts)
   type ConversationWorkRef
   type ConversationWorkResult
   type ConversationWorkState
-  type Coord
   type CreateToolPermissionRequestInput
   type CronJobSchedule
   type CronJobStatus
@@ -3552,7 +3534,6 @@ export "./server" (./src/server/index.ts)
   FOLLOW_UP_WITHDRAWN_REASON
   FastOutputUnavailableError
   type FetchContentInput
-  type FetchLike
   type FileContentKind
   type FileContentResponse
   type FileEntry
@@ -3695,8 +3676,6 @@ export "./server" (./src/server/index.ts)
   GOOGLE_VIEWS
   GOOGLE_WRITE_APPROVAL_SCHEMA
   GOOGLE_WRITE_SUCCESS_SCHEMA
-  type GeoConfig
-  type GeoConfigInput
   type GeoCoords
   type GeoRequestOptions
   type GetCurrentLocationInput
@@ -3816,6 +3795,7 @@ export "./server" (./src/server/index.ts)
   HANDOFF_UNANSWERED_NOTE
   HELLO_BOOTSTRAP_CAPABILITY
   HISTORY_PAGING_CAPABILITY
+  HOST_BRIDGE_TOOL_NAMES
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -3824,6 +3804,8 @@ export "./server" (./src/server/index.ts)
   type HistoricalResultRef
   type HistoryGapReason
   type HostContextMiss
+  type HostCredentialDomain
+  HostCredentialExclusionError
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -3857,6 +3839,7 @@ export "./server" (./src/server/index.ts)
   INBOX_LIST_INPUT_SCHEMA
   INBOX_TOOL_CONTRACTS
   INCREMENTAL_HISTORY_CAPABILITY
+  INTERACTIVE_BRIDGE_TOOLS
   type ImageMarkupCounts
   type ImageMarkupPayload
   type ImageMaskPayload
@@ -3898,7 +3881,6 @@ export "./server" (./src/server/index.ts)
   LOCAL_ANSWER_CLOSE
   LOCATION_PAYLOAD_SCHEMA
   LONG_CHAT_STEP_TOKENS
-  type LandOptions
   type LiveConversationAudioChunk
   type LiveConversationEvent
   type LiveConversationOpenOptions
@@ -3927,7 +3909,6 @@ export "./server" (./src/server/index.ts)
   MAX_LOCAL_CONTEXT_CHARS
   MAX_LOCAL_EXCHANGES_PER_MESSAGE
   MAX_TOTAL_IMAGE_BYTES
-  type MapDetail
   type MessageBlock
   type MessageLink
   type MessagePart
@@ -3949,9 +3930,10 @@ export "./server" (./src/server/index.ts)
   type NetworkTurnException
   type NetworkTurnSite
   type NetworkTurnTally
-  OSM_ATTRIBUTION
   OUTPUT_SPEEDS
   type OutputSpeed
+  type OutwardActionKind
+  type OutwardClassification
   PHOTO_SETS_CAPABILITY
   PHOTO_SET_INLINE_PHOTOS
   PHOTO_SET_MAX_BYTES
@@ -4036,6 +4018,7 @@ export "./server" (./src/server/index.ts)
   REQUEST_SECRET_TOOL_NAME
   RESOLVE_ACTION_CONTRACT
   RESOLVE_ACTION_INPUT_SCHEMA
+  REVERSE_GEOCODE_ENV_VARS
   type ReadAttachmentInput
   type RecordingTranscription
   type RecoverableTranscriptStore
@@ -4064,6 +4047,7 @@ export "./server" (./src/server/index.ts)
   type ResolveActionInput
   type ResolvedBackendModule
   type ReverseGeocodeConfig
+  type ReverseGeocodeEnvVar
   type ReverseGeocodeResult
   type RuntimeNotice
   SAFETY_ADMISSION_REFUSALS
@@ -4300,7 +4284,6 @@ export "./server" (./src/server/index.ts)
   TURN_TEMP_MAX_PATHS
   TURN_TEMP_TOOL_NAME
   type ThinkingLevel
-  type ToolAdapter
   type ToolComponentContract
   type ToolContract
   type ToolDispatchAdmission
@@ -4342,16 +4325,20 @@ export "./server" (./src/server/index.ts)
   type TurnTempInput
   type TurnTempPromotionRefusal
   type TurnTempPurgeRecord
+  type TurnTempSpace
   type TurnUsage
   type UnavailableProfile
   type UnavailableProfileInfo
   type UnreadableGoogleApproval
   type UnreadableSubtreesStatus
   type V1ResolutionEffect
+  VERSION_PROBE_TIMEOUT_MS
+  VISUAL_BRIDGE_TOOLS
   type VersionProbeOptions
   type VersionProbeResult
   type VersionRequirement
   type VersionRequirementCheck
+  type VisibleOutwardAction
   type VoiceCapabilitiesResponse
   type VoiceKeytermsResponse
   type VoiceLiveSettings
@@ -4370,6 +4357,7 @@ export "./server" (./src/server/index.ts)
   WEB_TOOL_NAMES
   WEB_TOOL_NAME_LIST
   WEB_TOOL_PROVIDERS
+  WORKER_PROVIDER_CREDENTIAL_ENV
   type WebModelAccess
   type WebModelEgress
   type WebModelGrant
@@ -4390,6 +4378,7 @@ export "./server" (./src/server/index.ts)
   type WorkerLimitsStatus
   type WrappedKillOptions
   type WriteLock
+  acquireHostCredentialExclusion
   admitToolDispatch
   apifyOperationOf
   approximateTokens
@@ -4402,16 +4391,21 @@ export "./server" (./src/server/index.ts)
   assertTurnPosture
   assertVersionRequirements
   autonomousYieldLatch
+  bashCommand
   bashLockKey
   brainApplicationInput
+  brainApplicationPolicyFor
   brainReadBaseInput
   brainReadBaseResult
   bridgeContractForToolName
+  bridgeToolAvailabilityRefusal
+  bridgeToolNameFor
+  bridgeToolOutsideCapabilities
+  bridgeToolPrefixProblem
   buildSystemPromptAppend
+  canonicalModelId
   checkEditedApproval
-  clipLine
-  closeAgainstViewport
-  closedRings
+  classifyOutwardCall
   compactHistoryRow
   compileConfirmPatterns
   composeHandoffText
@@ -4428,12 +4422,10 @@ export "./server" (./src/server/index.ts)
   defineToolContract
   describeClient
   describeRetry
-  detailFor
-  fetchCoastline
+  execWrapperSpawnOptions
   filterSubprocessEnv
   formatAttachmentRead
   formatSendTime
-  geoConfigSchema
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
@@ -4475,6 +4467,7 @@ export "./server" (./src/server/index.ts)
   isGmailLabelId
   isGmailReadToolName
   isGoogleToolName
+  isMcpTimingServerName
   isMixedCalendarFreeBusy
   isOutputSpeed
   isPricingRoute
@@ -4487,6 +4480,7 @@ export "./server" (./src/server/index.ts)
   longChatIdle
   longChatNotice
   longChatStep
+  outwardAdmissionRefusal
   parseAskAnswerMessage
   parseGithubRepository
   parseGoogleAllowListEntry
@@ -4495,14 +4489,13 @@ export "./server" (./src/server/index.ts)
   parseSubprocessEnvExtra
   parseToolPayload
   parseWebToolInput
-  prepare
-  prepareLand
   probeVersionCommand
   projectConversationGuidance
   promptPrefixFingerprint
   readAdmissionSafety
   reportSafetyRefusal
   requestToolPermission
+  resolveReverseGeocodeConfig
   resolveThinkingLevel
   reverseGeocode
   rtkRewriteCommand
@@ -4515,19 +4508,17 @@ export "./server" (./src/server/index.ts)
   sessionReplay
   sessionReplayLocation
   setNativeMessageIdentity
-  signedArea
-  simplify
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
-  stitch
   subscriptionAuthAction
   sumModelUsage
   textOfParts
   textParts
-  toleranceMetres
   toolAdmissionSafety
   toolBriefLines
   toolInputJsonSchema
+  turnTempSpace
   usageTokenCount
   validateExecWrapper
   validateVersionMinimum
@@ -4918,6 +4909,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type GoogleView
   type GoogleWriteApproval
   type GoogleWriteSuccess
+  HOST_BRIDGE_TOOL_NAMES
   IMAGE_MARKUP_PAYLOAD_SCHEMA
   IMAGE_MASK_PAYLOAD_SCHEMA
   INBOX_ADD_CONTRACT
@@ -5015,7 +5007,6 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   TURN_TEMP_INPUT_SCHEMA
   TURN_TEMP_MAX_PATHS
   TURN_TEMP_TOOL_NAME
-  type ToolAdapter
   type ToolComponentContract
   type ToolContract
   type ToolInput
@@ -5043,6 +5034,8 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   askAnswerMessage
   askUserAnswerKey
   bridgeContractForToolName
+  bridgeToolNameFor
+  bridgeToolPrefixProblem
   defineToolComponentContract
   defineToolContract
   githubBoundedList
@@ -6023,6 +6016,7 @@ signatures (every public export and the types it is made of)
   AgentBackend (packages/ui-sdk/src/server/backend.ts)
     export interface AgentBackend {
         id: string;
+        bridgeToolPrefix: string | null;
         conversationGuidance?: readonly import("./conversation.js").ConversationGuidance[];
         capabilities: BackendCapabilities;
         stateRoomAllowanceBytes?: number;
@@ -6543,7 +6537,6 @@ signatures (every public export and the types it is made of)
         completedToolCalls?: readonly CompletedAutonomousToolCall[];
         containment?: "restricted";
     }
-  BBox (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   BLOCK_SCHEMA (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     const BLOCK_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
         columns: z.ZodArray<z.ZodObject<{
@@ -7928,12 +7921,14 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>>, import("./contract.js").ToolContract<"brain_compute_collect", z.ZodObject<{
         job: z.ZodString;
     }, z.core.$strict>>];
+  BRIDGE_TOOL_HANDLERS (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    const BRIDGE_TOOL_HANDLERS: Readonly<Record<string, keyof BackendBridge>>;
   BRIDGE_TOOL_POSTURE (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const BRIDGE_TOOL_POSTURE: Readonly<{
-        allowedTools(adapter: BridgeToolAdapter): readonly string[];
+        allowedTools(prefix: string): readonly string[];
         claudePrefix: "mcp__brain-ui__";
         names: readonly ("ask_user" | "ask_user_form" | "ask_user_list" | "ask_user_rank" | "brain_compute_cancel" | "brain_compute_collect" | "brain_compute_health" | "brain_compute_plan" | "brain_compute_run" | "brain_compute_status" | "complete_share" | "get_current_location" | "inbox_add" | "inbox_get" | "inbox_list" | "query_activity" | "reference_read" | "reference_source" | "reference_worktree" | "request_image_markup" | "request_image_mask" | "resolve_action" | "show_block" | "turn_temp")[];
-        visibleName(name: BridgeToolName, adapter: BridgeToolAdapter): string;
+        visibleName(name: BridgeToolName, prefix: string): string;
     }>;
   BUDGET_COMPUTE_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const BUDGET_COMPUTE_CAPABILITY: "budgetCompute";
@@ -8469,8 +8464,21 @@ signatures (every public export and the types it is made of)
         };
         onLiveness?: (event: LivenessEvent) => void;
     }
+  BridgeToolAvailabilityOptions (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export interface BridgeToolAvailabilityOptions {
+        calledAs?: string;
+        handlers?: Readonly<Record<string, keyof BackendBridge>>;
+    }
   BridgeToolName (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export type BridgeToolName = (typeof BRIDGE_TOOL_CONTRACTS)[number]["name"];
+  BridgeToolTurn (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export interface BridgeToolTurn {
+        readonly autonomous?: AutonomousTurnOptions;
+        readonly noGrantSurface?: boolean;
+        readonly posture?: "voice";
+        readonly bridge: BackendBridge | null;
+        readonly capabilities?: readonly DeploymentCapability[];
+    }
   BudgetObservation (packages/ui-sdk/src/turn-budgets.ts)
     export interface BudgetObservation {
         scope: BudgetScope;
@@ -9988,9 +9996,6 @@ signatures (every public export and the types it is made of)
         lastContentFrameToIdleMs?: number;
         sendToFirstPhaseStatusFrameMs?: number;
     }
-  CoastlineConfig (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  CoastlineRequest (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  CoastlineResult (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   CodeChangeReceipt (packages/ui-sdk/src/turn-journal.ts)
     export interface CodeChangeReceipt {
         checkout: string;
@@ -10407,7 +10412,6 @@ signatures (every public export and the types it is made of)
     }
   ConversationWorkState (packages/ui-sdk/src/protocol.ts)
     export type ConversationWorkState = "unknown" | "queued" | "running" | "completed" | "cancelled" | "error" | "refused";
-  Coord (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   CreateToolPermissionRequestInput (packages/ui-sdk/src/server/permission-gate.ts)
     export interface CreateToolPermissionRequestInput {
         toolUseId: string;
@@ -10792,7 +10796,6 @@ signatures (every public export and the types it is made of)
     }
   FetchContentInput (packages/ui-sdk/src/tool-contracts/web.ts)
     export type FetchContentInput = z.infer<typeof FETCH_CONTENT_INPUT_SCHEMA>;
-  FetchLike (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   Field (packages/ui-sdk/src/compact-history.ts)
     type Field = keyof typeof FIELDS;
   FileContentKind (packages/ui-sdk/src/protocol.ts)
@@ -16526,8 +16529,6 @@ signatures (every public export and the types it is made of)
         standingChoice: z.ZodOptional<z.ZodLiteral<"not_kept">>;
         tool: z.ZodLiteral<"brain_google_gmail_send">;
     }, z.core.$strict>]>;
-  GeoConfig (packages/geo/src/config.ts) recorded in api-report/geo.txt
-  GeoConfigInput (packages/geo/src/config.ts) recorded in api-report/geo.txt
   GeoCoords (packages/ui-sdk/src/protocol.ts)
     export interface GeoCoords {
         latitude: number;
@@ -17212,6 +17213,8 @@ signatures (every public export and the types it is made of)
     const HELLO_BOOTSTRAP_CAPABILITY: "helloBootstrap";
   HISTORY_PAGING_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const HISTORY_PAGING_CAPABILITY: "historyPaging";
+  HOST_BRIDGE_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
+    const HOST_BRIDGE_TOOL_NAMES: readonly string[];
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record", "photo_set"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
@@ -17274,6 +17277,14 @@ signatures (every public export and the types it is made of)
     export type HistoryGapReason = "older_omitted" | "pre_upgrade" | "write_gap" | "source_unavailable" | "ambiguous_order";
   HostContextMiss (packages/ui-sdk/src/protocol.ts)
     export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed" | "transcript_refused";
+  HostCredentialDomain (packages/ui-sdk/src/server/credential-exclusion.ts)
+    export interface HostCredentialDomain {
+        directory: string;
+    }
+  HostCredentialExclusionError (packages/ui-sdk/src/server/credential-exclusion.ts)
+    export class HostCredentialExclusionError extends Error {
+        constructor(readonly reason: "busy" | "unavailable" | "cancelled");
+    }
   HostStopCause (packages/ui-sdk/src/protocol.ts)
     export type HostStopCause = (typeof HOST_STOP_CAUSES)[number];
   HygieneAction (packages/ui-sdk/src/protocol.ts)
@@ -17626,6 +17637,8 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>>];
   INCREMENTAL_HISTORY_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const INCREMENTAL_HISTORY_CAPABILITY: "incrementalHistory";
+  INTERACTIVE_BRIDGE_TOOLS (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    const INTERACTIVE_BRIDGE_TOOLS: ReadonlySet<string>;
   ImageMarkupCounts (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export interface ImageMarkupCounts {
         pen: number;
@@ -17938,7 +17951,6 @@ signatures (every public export and the types it is made of)
     }, z.core.$loose>;
   LONG_CHAT_STEP_TOKENS (packages/ui-sdk/src/long-chat.ts)
     const LONG_CHAT_STEP_TOKENS: 100000;
-  LandOptions (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   LiveConversationAudioChunk (packages/ui-sdk/src/server/conversation.ts)
     export interface LiveConversationAudioChunk {
         utteranceId: string;
@@ -18212,7 +18224,6 @@ signatures (every public export and the types it is made of)
     export interface MaintenanceTempDomain {
         statePath: string;
     }
-  MapDetail (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   MapPlace (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type MapPlace = z.infer<typeof MAP_PLACE_SCHEMA>;
   MessageBlock (packages/ui-sdk/src/protocol.ts)
@@ -18476,7 +18487,6 @@ signatures (every public export and the types it is made of)
         exceptions: NetworkTurnException[];
         incomplete?: true;
     }
-  OSM_ATTRIBUTION (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   OUTPUT_SPEEDS (packages/ui-sdk/src/protocol.ts)
     const OUTPUT_SPEEDS: readonly OutputSpeed[];
   OutputSpeed (packages/ui-sdk/src/protocol.ts)
@@ -19160,6 +19170,8 @@ signatures (every public export and the types it is made of)
         optionId: z.ZodString;
         sessionId: z.ZodString;
     }, z.core.$strict>;
+  REVERSE_GEOCODE_ENV_VARS (packages/ui-sdk/src/server/reverse-geocode-env.ts)
+    const REVERSE_GEOCODE_ENV_VARS: readonly ReverseGeocodeEnvVar[];
   ReadAttachmentInput (packages/ui-sdk/src/tool-contracts/attachment.ts)
     export type ReadAttachmentInput = z.infer<typeof READ_ATTACHMENT_INPUT_SCHEMA>;
   RecordingTranscription (packages/ui-sdk/src/protocol.ts)
@@ -19381,6 +19393,13 @@ signatures (every public export and the types it is made of)
         geo?: GeoConfigInput;
         fetchImpl?: FetchLike;
         admissionDir?: string;
+    }
+  ReverseGeocodeEnvVar (packages/ui-sdk/src/server/reverse-geocode-env.ts)
+    export interface ReverseGeocodeEnvVar {
+        name: string;
+        description: string;
+        default: string;
+        required: false;
     }
   ReverseGeocodeResult (packages/ui-sdk/src/server/reverse-geocode.ts)
     export interface ReverseGeocodeResult {
@@ -22534,12 +22553,11 @@ signatures (every public export and the types it is made of)
     const TURN_TEMP_TOOL_NAME: "turn_temp";
   ThinkingLevel (packages/ui-sdk/src/protocol.ts)
     export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-  ToolAdapter (packages/ui-sdk/src/tool-contracts/contract.ts)
-    export type ToolAdapter = "claude" | "pi";
   ToolCallView (packages/ui-sdk/src/client/renderers.ts)
     export interface ToolCallView {
         id: string;
         name: string;
+        bridgeTool?: string | null;
         input: Record<string, unknown>;
         output?: string;
         isError?: boolean;
@@ -22939,6 +22957,12 @@ signatures (every public export and the types it is made of)
     export type TurnTempPurgeRecord = Extract<BackendActivityEvent, {
         kind: "turn_temp_purge";
     }>;
+  TurnTempSpace (packages/ui-sdk/src/server/turn-temp-access.ts)
+    export interface TurnTempSpace {
+        usedBytes: number;
+        limitBytes: number;
+        freeBytes: number;
+    }
   TurnUsage (packages/ui-sdk/src/protocol.ts)
     export interface TurnUsage extends ModelUsage {
         perModel?: Record<string, ModelUsage>;
@@ -22975,6 +22999,10 @@ signatures (every public export and the types it is made of)
     export type V1ResolutionEffect = Exclude<ResolutionEffect, {
         kind: "write_policy" | "open_session";
     }>;
+  VERSION_PROBE_TIMEOUT_MS (packages/ui-sdk/src/server/version-probe.ts)
+    const VERSION_PROBE_TIMEOUT_MS: 5000;
+  VISUAL_BRIDGE_TOOLS (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    const VISUAL_BRIDGE_TOOLS: ReadonlySet<string>;
   VersionProbeOptions (packages/ui-sdk/src/server/version-probe.ts)
     export interface VersionProbeOptions {
         signal?: AbortSignal;
@@ -23159,6 +23187,8 @@ signatures (every public export and the types it is made of)
     const WEB_TOOL_NAME_LIST: readonly WebToolName[];
   WEB_TOOL_PROVIDERS (packages/ui-sdk/src/tool-contracts/web.ts)
     const WEB_TOOL_PROVIDERS: readonly ["exa", "duckduckgo", "brave", "jina", "perplexity", "tavily", "openai", "gemini", "firecrawl", "kagi"];
+  WORKER_PROVIDER_CREDENTIAL_ENV (packages/ui-sdk/src/server/subprocess-env.ts)
+    const WORKER_PROVIDER_CREDENTIAL_ENV: readonly string[];
   WebModelAccess (packages/ui-sdk/src/tool-contracts/web.ts)
     export interface WebModelAccess {
         provider: string;
@@ -23302,6 +23332,14 @@ signatures (every public export and the types it is made of)
         acquire(): Promise<() => void>;
         withLock<T>(fn: () => Promise<T> | T): Promise<T>;
     }
+  acquireHostCredentialExclusion (packages/ui-sdk/src/server/credential-exclusion.ts)
+    export function acquireHostCredentialExclusion(options?: {
+        domain?: HostCredentialDomain;
+        signal?: AbortSignal;
+        timeoutMs?: number;
+    }): Promise<{
+        release(): void;
+    }>;
   activityRunSpansSchema (packages/ui-sdk/src/schemas.ts)
     const activityRunSpansSchema: z.ZodType<ActivityRunSpans>;
   admitToolDispatch (packages/ui-sdk/src/server/backend.ts)
@@ -23349,6 +23387,8 @@ signatures (every public export and the types it is made of)
         emit: (message: ServerMessage) => void;
         abort: () => void;
     }): (key: string) => void;
+  bashCommand (packages/ui-sdk/src/server/confirm-patterns.ts)
+    export function bashCommand(input: unknown): string | null;
   bashLockKey (packages/ui-sdk/src/server/lock-keys.ts)
     export function bashLockKey(command: string): string | null;
   bootstrapResponseSchema (packages/ui-sdk/src/schemas.ts)
@@ -23405,6 +23445,13 @@ signatures (every public export and the types it is made of)
         operation: z.ZodLiteral<"archive">;
         path: z.ZodString;
     }, z.core.$strict>], "operation">;
+  brainApplicationPolicyFor (packages/ui-sdk/src/server/brain-application.ts)
+    export function brainApplicationPolicyFor(options: {
+        allowed: ReadonlySet<string>;
+        namesFor: (operation: BrainApplicationOperation) => readonly string[];
+        req: Pick<StartTurnRequest, "autonomous" | "noGrantSurface" | "enforceAllowedTools">;
+        lock: BrainApplicationPolicy["lock"];
+    }): BrainApplicationPolicy;
   brainReadBaseInput (packages/ui-sdk/src/server/brain-read-base.ts)
     const brainReadBaseInput: z.ZodObject<{
         column: z.ZodOptional<z.ZodNumber>;
@@ -23422,7 +23469,15 @@ signatures (every public export and the types it is made of)
         column?: number;
     }, budget?: number): BrainReadBaseResult;
   bridgeContractForToolName (packages/ui-sdk/src/tool-contracts/bridge.ts)
-    export function bridgeContractForToolName(name: string): (typeof BRIDGE_TOOL_CONTRACTS)[number] | undefined;
+    export function bridgeContractForToolName(name: string, prefix: string): (typeof BRIDGE_TOOL_CONTRACTS)[number] | undefined;
+  bridgeToolAvailabilityRefusal (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export function bridgeToolAvailabilityRefusal(turn: BridgeToolTurn, sharedToolName: string, options?: BridgeToolAvailabilityOptions): string | undefined;
+  bridgeToolNameFor (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
+    export function bridgeToolNameFor(visibleName: string, prefix: string | null): string | null;
+  bridgeToolOutsideCapabilities (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export function bridgeToolOutsideCapabilities(sharedToolName: string, capabilities: readonly DeploymentCapability[] | undefined): boolean;
+  bridgeToolPrefixProblem (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
+    export function bridgeToolPrefixProblem(prefix: unknown): string | null;
   buildSystemPromptAppend (packages/ui-sdk/src/server/system-prompt.ts)
     export function buildSystemPromptAppend(opts?: {
         client?: ClientEnvironment;
@@ -23435,8 +23490,12 @@ signatures (every public export and the types it is made of)
         googleTools?: GoogleToolsBrief;
         secretTool?: string;
     }): string;
+  canonicalModelId (packages/ui-sdk/src/protocol-helpers.ts)
+    export function canonicalModelId(id: string): string;
   checkEditedApproval (packages/ui-sdk/src/server/permission-gate.ts)
     export function checkEditedApproval(options: EditedApprovalCheckInput): string | null;
+  classifyOutwardCall (packages/ui-sdk/src/server/outward-actions.ts)
+    export function classifyOutwardCall(toolName: string, shellToolName: string, input: unknown): OutwardClassification;
   classifySessionRecoveryResponse (packages/ui-sdk/src/schemas-definitions.ts)
     export function classifySessionRecoveryResponse(status: number, body: unknown): SessionRecoveryResult;
   clientActivitySubscribeSchema (packages/ui-sdk/src/schemas.ts)
@@ -23575,9 +23634,6 @@ signatures (every public export and the types it is made of)
     const clientToolDenialSchema: z.ZodType<ClientToolDenial>;
   clientTurnTimingSchema (packages/ui-sdk/src/schemas.ts)
     const clientTurnTimingSchema: z.ZodType<ClientTurnTiming>;
-  clipLine (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  closeAgainstViewport (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  closedRings (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   compactHistoryRow (packages/ui-sdk/src/compact-history.ts)
     export function compactHistoryRow(message: SessionHistoryMessage): CompactHistoryMessage;
   compileConfirmPatterns (packages/ui-sdk/src/server/confirm-patterns.ts)
@@ -23657,7 +23713,6 @@ signatures (every public export and the types it is made of)
     export function describeClient(env: ClientEnvironment): string;
   describeRetry (packages/ui-sdk/src/protocol-helpers.ts)
     export function describeRetry(retry: TurnRetry): string;
-  detailFor (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   dialogueEvidenceSchema (packages/ui-sdk/src/schemas.ts)
     const dialogueEvidenceSchema: z.ZodType<DialogueEvidence>;
   dialoguePageSchema (packages/ui-sdk/src/schemas.ts)
@@ -23678,7 +23733,10 @@ signatures (every public export and the types it is made of)
     const draftSchema: z.ZodType<Draft>;
   draftSummarySchema (packages/ui-sdk/src/schemas.ts)
     const draftSummarySchema: z.ZodType<DraftSummary>;
-  fetchCoastline (packages/geo/src/server/coastline.ts) recorded in api-report/geo.txt
+  execWrapperSpawnOptions (packages/ui-sdk/src/server/exec-wrapper.ts)
+    export function execWrapperSpawnOptions(wrapper?: string): {
+        detached?: true;
+    };
   filterSubprocessEnv (packages/ui-sdk/src/server/subprocess-env.ts)
     export function filterSubprocessEnv(env: Readonly<Record<string, string | undefined>>, audience: SubprocessEnvAudience, extraNames?: readonly string[]): Record<string, string | undefined>;
   formatAttachmentRead (packages/ui-sdk/src/server/bridge-tools/attachment.ts)
@@ -23690,7 +23748,6 @@ signatures (every public export and the types it is made of)
         clock: string;
         offset: string;
     };
-  geoConfigSchema (packages/geo/src/config.ts) recorded in api-report/geo.txt
   getShareStore (packages/ui-sdk/src/client/share-store.ts)
     export function getShareStore(): ShareStore;
   githubBoundedList (packages/ui-sdk/src/tool-contracts/github.ts)
@@ -23893,6 +23950,8 @@ signatures (every public export and the types it is made of)
     const isGmailReadToolName: (name: string) => name is GmailReadToolName;
   isGoogleToolName (packages/ui-sdk/src/tool-contracts/google.ts)
     const isGoogleToolName: (value: unknown) => value is GoogleToolName;
+  isMcpTimingServerName (packages/ui-sdk/src/protocol-helpers.ts)
+    export function isMcpTimingServerName(name: unknown, source?: unknown): name is string;
   isMixedCalendarFreeBusy (packages/common/src/google/calendar.ts)
     export function isMixedCalendarFreeBusy(input: unknown): boolean;
   isOutputSpeed (packages/ui-sdk/src/protocol.ts)
@@ -23950,6 +24009,8 @@ signatures (every public export and the types it is made of)
     const networkRuleReviewSchema: z.ZodType<NetworkRuleReview>;
   networkTurnTallySchema (packages/ui-sdk/src/schemas.ts)
     const networkTurnTallySchema: z.ZodType<NetworkTurnTally>;
+  outwardAdmissionRefusal (packages/ui-sdk/src/server/admission-safety.ts)
+    export function outwardAdmissionRefusal(safety: AdmissionSafety | undefined, before?: AdmissionSafetySnapshot): string | null;
   parseAskAnswerMessage (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
     export function parseAskAnswerMessage(text: string): {
         requestId: string;
@@ -24011,8 +24072,6 @@ signatures (every public export and the types it is made of)
     const photoSetSummarySchema: z.ZodType<import("./protocol.js").PhotoSetSummary>;
   planPlaces (packages/ui-sdk/src/places.ts)
     export function planPlaces(places: ReadonlyArray<MapPlace>): PlacePlan;
-  prepare (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  prepareLand (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   probeVersionCommand (packages/ui-sdk/src/server/version-probe.ts)
     export function probeVersionCommand(argv: readonly string[], options: VersionProbeOptions): Promise<VersionProbeResult>;
   projectConversationGuidance (packages/ui-sdk/src/server/interaction-guidance.ts)
@@ -24060,6 +24119,8 @@ signatures (every public export and the types it is made of)
     export function requestToolPermission(bridge: Pick<BackendBridge, "requestPermission" | "activity" | "checkpointPermission" | "admissionSafety"> | null | undefined, request: PermissionRequest, options?: RequestToolPermissionOptions): Promise<PermissionDecision>;
   resolutionEffectSchema (packages/ui-sdk/src/schemas.ts)
     const resolutionEffectSchema: z.ZodType<ResolutionEffect>;
+  resolveReverseGeocodeConfig (packages/ui-sdk/src/server/reverse-geocode-env.ts)
+    export function resolveReverseGeocodeConfig(env: Readonly<Record<string, string | undefined>>): ReverseGeocodeConfig;
   resolveThinkingLevel (packages/ui-sdk/src/protocol-helpers.ts)
     export function resolveThinkingLevel(requested: ThinkingLevel, supported: readonly ThinkingLevel[]): ThinkingLevel | undefined;
   reverseGeocode (packages/ui-sdk/src/server/reverse-geocode.ts)
@@ -27022,17 +27083,18 @@ signatures (every public export and the types it is made of)
     export function setNativeMessageIdentity(message: SessionHistoryMessage, identity: string): void;
   sharedFileMetaSchema (packages/ui-sdk/src/track-schemas.ts)
     const sharedFileMetaSchema: z.ZodType<SharedFileMeta>;
-  signedArea (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  simplify (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   stateRoomCopy (packages/ui-sdk/src/state-room.ts)
     export function stateRoomCopy(observation: StateRoomObservation): string;
+  stateRoomEligible (packages/ui-sdk/src/failure-classes.ts)
+    export function stateRoomEligible(failure: {
+        errorClass?: string;
+    } | null | undefined): boolean;
   stateRoomObservationSchema (packages/ui-sdk/src/schemas.ts)
     const stateRoomObservationSchema: z.ZodType<StateRoomObservation>;
   stateRoomWarning (packages/ui-sdk/src/state-room.ts)
     export function stateRoomWarning(observation: StateRoomObservation): boolean;
   staticRendererFor (packages/ui-sdk/src/render.ts)
     export function staticRendererFor(languageOrExtension: string): StaticRenderer | null;
-  stitch (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   subscriptionAuthAction (packages/ui-sdk/src/protocol.ts)
     export function subscriptionAuthAction(errorClass: string): SubscriptionAuthAction;
   sumModelUsage (packages/ui-sdk/src/protocol.ts)
@@ -27041,7 +27103,6 @@ signatures (every public export and the types it is made of)
     export function textOfParts(content: unknown, separator: string): string;
   textParts (packages/ui-sdk/src/server/content-text.ts)
     export function textParts(content: unknown): string[];
-  toleranceMetres (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   toolAdmissionSafety (packages/ui-sdk/src/server/admission-safety.ts)
     export function toolAdmissionSafety(bridge: import("./backend.js").BackendBridge | null | undefined, toolUseId: string, toolName: string): AdmissionSafety | undefined;
   toolBriefLines (packages/ui-sdk/src/tool-contracts/contract.ts)
@@ -27062,6 +27123,8 @@ signatures (every public export and the types it is made of)
     const turnJournalSummarySchema: z.ZodType<TurnJournalSummary>;
   turnScopeSummarySchema (packages/ui-sdk/src/schemas.ts)
     const turnScopeSummarySchema: z.ZodType<TurnScopeSummary>;
+  turnTempSpace (packages/ui-sdk/src/server/turn-temp-access.ts)
+    export function turnTempSpace(root: string, allowanceBytes: number): TurnTempSpace;
   usageTokenCount (packages/ui-sdk/src/server/turn-rules.ts)
     export function usageTokenCount(value: unknown): number | null;
   v1ResolutionEffectSchema (packages/ui-sdk/src/schemas.ts)
@@ -27075,7 +27138,7 @@ signatures (every public export and the types it is made of)
   validateVersionMinimum (packages/ui-sdk/src/server/version-requirements.ts)
     export function validateVersionMinimum(value: unknown, owner: string, identity: string): string;
   visibleToolName (packages/ui-sdk/src/tool-contracts/contract.ts)
-    export function visibleToolName(name: string, adapter: ToolAdapter): string;
+    export function visibleToolName(name: string, prefix: string): string;
   voiceLiveSettingsSchema (packages/ui-sdk/src/schemas.ts)
     const voiceLiveSettingsSchema: z.ZodType<VoiceLiveSettings>;
   voiceSettingsResponseSchema (packages/ui-sdk/src/schemas.ts)

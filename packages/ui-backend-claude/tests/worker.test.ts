@@ -14,11 +14,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-  prepareWorkerSandbox,
-  WORKER_STATE,
-  workerHostBoundary,
-} from "@schlessera/brain-host-runtime/internal";
+import { WORKER_STATE } from "@schlessera/brain-host-runtime";
+import { prepareWorkerSandbox, workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
 import { createClaudeBackend } from "../src/backend.js";
 import { createHistory } from "../src/history.js";
 import { createWorkerSpawn } from "../src/worker-spawn.js";

@@ -1,4 +1,3 @@
-import { visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import type {
   ClientMessage,
   NetworkApprovalScope,
@@ -15,6 +14,7 @@ import {
   GOOGLE_TRAINING_WARNING_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { BrainUiRoot } from "../root.js";
+import { bridgeToolOf } from "./tool-names.js";
 import {
   offersAlwaysAllow,
   pendingApprovals,
@@ -47,14 +47,10 @@ export const googleChoiceAllows = (choice: string): boolean =>
   choice !== GOOGLE_TRAINING_DONT_SEND &&
   choice !== GOOGLE_NOTE_DONT_WRITE;
 
-function bareToolName(name: string) {
-  return name.startsWith("mcp__") ? name.split("__").at(-1) : name;
-}
-
 /** Calendar reads get their own read tool, even during a write. Only a
  * training warning may use the write tool before its exact approval. */
-export function googleReadInput(tool: Pick<ToolCall, "name" | "input">) {
-  const name = bareToolName(tool.name);
+export function googleReadInput(tool: Pick<ToolCall, "name" | "bridgeTool" | "input">) {
+  const name = bridgeToolOf(tool);
   if (name === CALENDAR_TOOL_NAMES.event || name === CALENDAR_TOOL_NAMES.respond)
     return GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(tool.input).success ? tool.input : undefined;
   return tool.input;
@@ -66,7 +62,7 @@ export function googleReadInput(tool: Pick<ToolCall, "name" | "input">) {
  * never for a session, and a denial; this screen records which by `decline`.
  */
 function brainGoogleCard(
-  tool: Pick<ToolCall, "approvalKind" | "input" | "name">,
+  tool: Pick<ToolCall, "approvalKind" | "input" | "name" | "bridgeTool">,
 ): { allow: string; decline: string } | null {
   if (tool.approvalKind !== "google") return null;
   if (GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(tool.input).success)
@@ -152,8 +148,9 @@ export function sameJsonValue(a: unknown, b: unknown): boolean {
  * when its input happens to be a valid mail request. */
 export function pendingGoogleWrite(tool: ToolCall) {
   if (tool.approvalKind !== "google") return {};
-  const bare = bareToolName(tool.name);
-  if (!bare?.startsWith("brain_google_calendar_")) {
+  const bridgeTool = bridgeToolOf(tool);
+  // A Calendar name this app does not know is still never read as mail.
+  if (!/(^|__)brain_google_calendar_/.test(bridgeTool ?? tool.name)) {
     const mail = GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(tool.input);
     return mail.success ? { mail: mail.data } : {};
   }
@@ -164,7 +161,7 @@ export function pendingGoogleWrite(tool: ToolCall) {
     parsed.data.operation === "calendar.event.respond"
       ? CALENDAR_TOOL_NAMES.respond
       : CALENDAR_TOOL_NAMES.event;
-  if (tool.name !== expected && tool.name !== visibleToolName(expected, "claude")) return {};
+  if (bridgeTool !== expected) return {};
   const calendar = parsed.data;
   // A revision or payload replacement must detach the old buttons. Otherwise
   // a press begun on the earlier invitation can click the new handler.
@@ -435,4 +432,15 @@ export function requestNetworkRule(
   });
   if (!sent) chat.setNetworkRule(sessionId, item.toolUseId, null);
   return sent;
+}
+
+/**
+ * What a confirmed command will do, in words, when the request said (#112).
+ * Only a "command" confirmation's description is an effect; a tool grant's
+ * is the runtime's own text, so it is not drawn.
+ */
+export function effectOf(
+  tool: Pick<ToolCall, "approvalKind" | "approvalDescription">,
+): string | undefined {
+  return tool.approvalKind === "command" ? tool.approvalDescription : undefined;
 }

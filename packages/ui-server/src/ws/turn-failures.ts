@@ -5,6 +5,7 @@ import {
   type SessionHistoryMessage,
   type TurnFailure,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { hostToolHistory } from "../agent/host-tool-names.js";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { nativeMessageIdentity, turnFailureSchema } from "@schlessera/brain-ui-sdk/internal";
 import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
@@ -325,9 +326,15 @@ export class FailureReplay {
             );
           }),
         ]);
+        // Pins read tool names, so they get the host's spelling, as the scan
+        // does (#1371). The boundary below digests the history as replayed.
         if (this.catalog.recordScratchPins)
           recordingCompletion(
-            this.catalog.recordScratchPins(sessionId, backend.id, messages),
+            this.catalog.recordScratchPins(
+              sessionId,
+              backend.id,
+              hostToolHistory(messages, backend.bridgeToolPrefix),
+            ),
             state,
           );
         const count = assistantCount(messages);

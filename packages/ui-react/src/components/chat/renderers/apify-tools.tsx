@@ -406,9 +406,9 @@ export const apifyToolPack: RendererPack = {
       Input: ApifyCatalogReview,
     },
     {
-      match: (tool) => (apifyToolName(tool.name) ? 10 : 0),
+      match: (tool) => (apifyToolName(tool) ? 10 : 0),
       icon: Globe,
-      label: (tool) => `Apify ${apifyToolName(tool.name)!.slice("brain_apify_".length)}`,
+      label: (tool) => `Apify ${apifyToolName(tool)!.slice("brain_apify_".length)}`,
       summary: (tool) => {
         const envelope = apifyEnvelope(tool.output);
         return envelope && !envelope.ok && envelope.error

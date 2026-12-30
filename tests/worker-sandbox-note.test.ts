@@ -18,7 +18,7 @@ import {
   TURN_TEMP_RULE,
 } from "@schlessera/brain-common/internal/worker-areas";
 import * as worker from "@schlessera/brain-host-runtime/internal";
-import * as sdkInternal from "@schlessera/brain-ui-sdk/internal";
+import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
 import { workerCommandPolicyNote } from "@schlessera/brain-host-runtime";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { readOnlyBrainError } from "../packages/core/src/cli/read-only.js";
@@ -61,7 +61,7 @@ beforeEach(() => {
   const owned: Array<readonly [string, string | undefined]> = [
     ["HOME", home],
     ["PI_CODING_AGENT_DIR", join(root, "agent")],
-    ...sdkInternal.WORKER_PROVIDER_CREDENTIAL_ENV.map((key) => [key, undefined] as const),
+    ...WORKER_PROVIDER_CREDENTIAL_ENV.map((key) => [key, undefined] as const),
   ];
   for (const [key, value] of owned) {
     const previous = process.env[key];

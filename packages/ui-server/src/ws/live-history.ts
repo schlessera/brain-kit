@@ -10,11 +10,12 @@ import type {
   HistoryGapReason,
 } from "@schlessera/brain-ui-sdk/server";
 import { GOOGLE_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { hostToolHistory } from "../agent/host-tool-names.js";
 import type { WsHost } from "./host.js";
 import type { DialogueTarget } from "./dialogue-storage.js";
 import { ChatRetiredError } from "./chat-lifecycle.js";
 
-/** A Google tool call, under the name either backend registers it with (Claude's carries an `mcp__…__` prefix). */
+/** A Google tool call, by its name in host spelling (`hostToolName`): bare, or behind an `mcp__…__` prefix. */
 export function isGoogleToolCall(name: string): boolean {
   return (GOOGLE_TOOL_NAMES as readonly string[]).some(
     (tool) => name === tool || name.endsWith(`__${tool}`),
@@ -131,7 +132,10 @@ export async function readLiveHistorySource(
       host.catalog.getStoredBackendId(target.sessionId),
     );
     if (!live()) return;
-    const native = await backend.getHistory(target.sessionId);
+    const native = hostToolHistory(
+      await backend.getHistory(target.sessionId),
+      backend.bridgeToolPrefix,
+    );
     if (!live()) return;
     await host.historySettled();
     if (!live()) return;

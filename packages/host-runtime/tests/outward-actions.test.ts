@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { classifyOutwardCall, outwardTarget } from "@schlessera/brain-ui-sdk/internal";
+import { classifyOutwardCall } from "@schlessera/brain-ui-sdk/server";
+import { outwardTarget } from "@schlessera/brain-ui-sdk/internal";
 import { prepareOutwardPlan, workerOutwardNote } from "../src/server/outward-policy";
 
 test("visible writes and remote history rewrites have deterministic shared classification", () => {
