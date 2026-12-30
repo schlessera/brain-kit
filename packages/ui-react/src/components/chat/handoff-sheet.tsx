@@ -10,6 +10,7 @@ import {
 } from "@schlessera/brain-ui-kit";
 import {
   ATTACHMENT_MAX_FILES,
+  CAPABILITY_REASONS,
   composeHandoffText,
   composeRetriedHandoffText,
   HANDOFF_DRAFT_MESSAGES,
@@ -450,8 +451,18 @@ function HandoffReview({
   const running = useRef<string | null>(null);
   function prepare(turns: number) {
     // A Retry-on never summarizes on the backend that just refused (#5692; R1 suppressed).
-    if (!canSummarize || retry) return;
+    if (retry) return;
     const prepareId = `${handoffId}-p${++runs.current}`;
+    // Local mode drafts none, whatever the backend can do: say why, and ask for nothing (#3139).
+    if (root.stores.handoff.getState().summarySupported === false) {
+      root.stores.handoff.getState().startPrepare(prepareId);
+      root.stores.handoff.getState().setDraft(prepareId, {
+        state: "failed",
+        message: CAPABILITY_REASONS.mode_unsupported.message,
+      });
+      return;
+    }
+    if (!canSummarize) return;
     running.current = prepareId;
     root.stores.handoff.getState().startPrepare(prepareId);
     if (send({ type: "handoff_prepare", handoffId: prepareId, sourceSessionId, turns }) === false) {

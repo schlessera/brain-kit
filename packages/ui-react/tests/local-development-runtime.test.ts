@@ -47,6 +47,14 @@ const executablePath = chromePath("local-development-runtime.test.ts");
 const repo = resolve(import.meta.dir, "../../..");
 const NO_NAMESPACES = join(repo, "packages/ui-server/tests/fixtures/no-namespaces");
 const PRE_TRUST = "The server was not told to trust this repository, so its code does not run.";
+const NO_SUMMARY = "No summary: This action is not available in local mode.";
+/** A second backend, so that a chat can be handed off; no test starts a turn on it. */
+const SECOND_BACKEND = {
+  BRAIN_UI_PI_PROFILES: JSON.stringify([
+    { id: "ogygia", label: "Ogygia", vendor: "openai", model: "gpt-5" },
+  ]),
+  OPENAI_API_KEY: "odysseus-openai-key",
+};
 const LOGIN = `sk-ant-oat01-${"o".repeat(95)}AA`;
 
 let scratch: string, browser: Browser, model: ReturnType<typeof Bun.serve>;
@@ -173,6 +181,35 @@ async function openSystem(page: Page) {
   const system = page.locator("[data-settings-content]");
   await system.getByText("Agent isolation", { exact: true }).waitFor();
   return system;
+}
+
+/**
+ * The handoff sheet as a developer opens it. Claude can draft a summary and local
+ * mode runs none (#3139): the sheet says so at once and keeps its own draft.
+ */
+async function reviewHandoff(page: Page) {
+  const requests = asked.length;
+  await page.keyboard.press("Control+k");
+  const entry = page.getByRole("option", { name: /Continue on another backend/u });
+  await entry.waitFor();
+  expect(await entry.innerText(), "LOCAL_HANDOFF_SPENDS_NOTHING").not.toContain("spends");
+  await entry.click();
+  const sheet = page.getByRole("dialog");
+  const draft = sheet.locator("textarea");
+  await draft.waitFor();
+  await sheet
+    .getByText(NO_SUMMARY, { exact: true })
+    .waitFor()
+    .catch(async () => expect.unreachable(`LOCAL_HANDOFF_SAYS_WHY: ${await sheet.innerText()}`));
+  expect(await sheet.innerText()).not.toContain("Drafting a summary");
+  expect(await draft.inputValue(), "LOCAL_HANDOFF_KEEPS_ITS_DRAFT").toContain(
+    "Record who mends the sails",
+  );
+  await draft.fill("Elpenor mends the sails; ask about the oars.");
+  await sheet.getByText("your text", { exact: true }).waitFor();
+  expect(asked.length, "LOCAL_HANDOFF_ASKS_NO_MODEL").toBe(requests);
+  await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+  await draft.waitFor({ state: "detached" });
 }
 
 async function openFile(page: Page, folder: string, name: string, words: string) {
@@ -572,6 +609,7 @@ describe("the sample's index", () => {
         state = join(elsewhere.state, "sample");
       const command = start(["--sample", "--state", state, "--trust"], {
         ...env,
+        ...SECOND_BACKEND,
         BRAIN_PATH: elsewhere.brain,
         BRAIN_ROOT: elsewhere.brain,
       });
@@ -605,6 +643,8 @@ describe("the sample's index", () => {
 
       const search = await fetch(new URL("/api/brain/search?q=raft", url));
       expect(await search.text()).toContain("projects/active");
+
+      await reviewHandoff(page);
 
       const system = await openSystem(page);
       const isolation = entry(await report(url), "worker_isolation");

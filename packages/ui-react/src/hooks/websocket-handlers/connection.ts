@@ -166,6 +166,21 @@ export const connectionFrameHandlers = {
       (msg.code === "RATE_LIMITED" || msg.code === "PARSE_ERROR")
     )
       return;
+    // A local server refused a message that names no request (#3136): that
+    // message had no effect, and a reply running meanwhile goes on. What waits
+    // for an answer to such a message is let go.
+    if (
+      msg.code === "CAPABILITY_UNAVAILABLE" &&
+      !msg.requestId &&
+      !context.frameTurnId &&
+      !msg.failure
+    ) {
+      if (context.stores.inbox.getState().decisionRefused()) context.subscribeInbox("actions");
+      context.stores.followUp
+        .getState()
+        .refuseUnnamed(msg.message, context.stores.chat.getState().activeSessionId);
+      return;
+    }
     // The turn's failure, drawn on its message (#575). A bare `error` that
     // ends a turn before its session exists carries the provider failure;
     // any other is shown as its message says.
