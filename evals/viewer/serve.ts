@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isWithin, resolveContainedSync } from "@schlessera/brain-common/internal/safe-path";
-import { repo } from "../catalog";
+import { discover, evidence, repo, verifiedCommits } from "../catalog";
 import { buildPages } from "./pages";
 
 export function exportPages(dir: string, files: Map<string, string>) {
@@ -60,7 +60,10 @@ if (import.meta.main) {
   const args = Bun.argv.slice(2);
   if (args.length && !(args.length === 2 && args[0] === "--export" && args[1]))
     throw Error("Usage: bun run evals:view [--export <dir>]");
-  const files = await buildPages();
+  const catalog = discover();
+  if (!verifiedCommits(catalog.flatMap((s) => s.sets.flatMap(evidence))))
+    console.error("eval-viewer: recording commits not verified, the Git history is incomplete");
+  const files = await buildPages(catalog);
   if (args.length) exportPages(args[1], files);
   else {
     let server: ReturnType<typeof listen>;

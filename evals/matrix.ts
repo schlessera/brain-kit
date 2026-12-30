@@ -82,6 +82,7 @@ export function expand(input: Plan, external: string | null = null) {
   const sources = [
     "evals/matrix.ts",
     "evals/receipt.ts",
+    "evals/exposure.ts",
     "evals/measurement.ts",
     "evals/catalog.ts",
     "bun.lock",
@@ -433,7 +434,7 @@ export function replay(catalog = discover()): Dispatch {
       return (
         ((cell.target.provider === "typesafe" && cell.target.model === "jev-1.13.0") ||
           (cell.target.provider === "claude" && cell.target.model.startsWith("claude-"))) &&
-        (id.model === cell.target.model || p.tagModel === cell.target.model)
+        [id.model, p.tagModel, p.selectionModel].includes(cell.target.model)
       );
     });
     if (!runs.length) return incomplete("No matching recorded arm", "unavailable");

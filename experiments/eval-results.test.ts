@@ -1,23 +1,46 @@
-import { fixtureRun } from "./eval-fixtures";
-import { expect, test } from "bun:test";
-import { discover, verifiedBytes } from "../evals/catalog";
+import { fixtureRun, registeredCatalog } from "./eval-fixtures";
+import { afterAll, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { discover, evidence, verifiedBytes } from "../evals/catalog";
 import { canonical, current, groupKey, results, validate, type Run } from "../evals/results";
 import { metrics as conflicts } from "../evals/843-canonical-conflicts/score";
 import { metrics as triage } from "../evals/3445-propagation-triage/score";
 import { score as extraction } from "../evals/849-candidate-extraction/run";
 import { metrics as classify } from "../evals/3434-extraction-classifier/score";
 
-const catalog = discover(),
-  runs = catalog.flatMap(results);
+const catalog = discover();
+// The archive checks read historical fields. Registered measurements have their own schema and tests.
+const legacy = (r: Run) => r.completedAt === null;
+const runs = catalog.flatMap(results).filter(legacy);
 const forIssue = (id: number) => runs.filter((r) => r.identity.issue === id);
-test("each immutable record imports stably with no inferred completion or effective effort", () => {
-  expect(new Set(runs.map((r) => r.evidence.path)).size).toBe(
-    catalog.flatMap((s) => s.sets.flatMap((t) => t.records)).length,
-  );
-  expect(new Set(runs.map((r) => r.id)).size).toBe(runs.length);
-  expect(canonical(catalog.flatMap(results))).toBe(canonical(runs));
-  expect(current(runs)).toEqual([]);
-  expect(runs.every((r) => r.identity.observedEffort === null)).toBe(true);
+// The same facts must hold before and after the first measurement is registered.
+const measured = await registeredCatalog();
+afterAll(() => rmSync(measured.dir, { recursive: true }));
+const catalogs = { "checked-in": catalog, "with a registered measurement": measured.catalog };
+for (const [name, homes] of Object.entries(catalogs))
+  test("each immutable record imports stably with no inferred completion · " + name, () => {
+    const files = homes.flatMap((s) => s.sets.flatMap(evidence));
+    const originals = new Set(
+      homes.flatMap((s) => s.sets.flatMap((t) => t.records)).map((r) => r.path),
+    );
+    const all = homes.flatMap(results);
+    expect(new Set(all.map((r) => r.evidence.path)).size).toBe(files.length);
+    expect(new Set(all.map((r) => r.id)).size).toBe(all.length);
+    expect(canonical(homes.flatMap(results))).toBe(canonical(all));
+    // An original has no completion time, so it can never be selected as current.
+    const [old, registered] = [true, false].map((k) =>
+      all.filter((r) => originals.has(r.evidence.path) === k),
+    );
+    expect(old.length).toBeGreaterThan(90);
+    expect(old.every((r) => r.completedAt === null)).toBe(true);
+    expect(old.every((r) => r.identity.observedEffort === null)).toBe(true);
+    expect(registered.every((r) => r.completedAt !== null)).toBe(true);
+    expect(registered.length > 0).toBe(files.length > originals.size);
+    const chosen = current(all).map((r) => r.id);
+    expect(registered.map((r) => r.id)).toEqual(expect.arrayContaining(chosen));
+    expect(chosen.length > 0).toBe(registered.length > 0);
+  });
+test("recorded efforts, case sets and variants stay separate", () => {
   expect(forIssue(839).filter((r) => r.identity.requestedEffort === "max")).toHaveLength(1);
   expect(forIssue(3434).map((r) => r.identity.caseSet)).not.toContain(
     forIssue(4090)[0].identity.caseSet,
@@ -69,7 +92,8 @@ test("held-out headline counts and denominators stay scenario specific", () => {
     const run = forIssue(+issue).find((r) => r.kind === "shipped")!;
     expect(run.metrics[0]).toMatchObject({ value, denominator });
   }
-  for (const r of runs) {
+  for (const r of measured.catalog.flatMap(results)) {
+    if (!legacy(r)) continue;
     const { issue, arm } = r.identity;
     const d = JSON.parse(verifiedBytes(r.evidence).toString());
     const held = (row: any) => row.arm === arm && row.split === "held-out";
@@ -208,6 +232,7 @@ test("structured measurement and responder provenance survive differing harness 
 
 test("capture tag precision uses predicted positives, recall uses expected positives", () => {
   for (const r of [...forIssue(839), ...forIssue(1593)]) {
+    if (r.identity.arm === "routing-839") continue; // This arm chose no tags.
     const d = JSON.parse(verifiedBytes(r.evidence).toString());
     const s = d.summaries[r.identity.arm].heldOut;
     expect(r.metrics.find((m) => m.id === "precision")).toMatchObject({
@@ -316,5 +341,58 @@ test("routing responders and scoped model lists keep their recorded provenance",
         expect(r.identity.answeredModel).toBeNull();
       } else expect(p.reportedModels ?? "").not.toContain("claude");
     }
+  }
+});
+
+test("the separate routing regression keeps its own counts without a second independent run", () => {
+  const regression = forIssue(1593).filter((r) => r.identity.arm === "routing-839");
+  expect(regression.map((r) => r.kind)).toEqual(["comparison", "reused"]);
+  for (const r of regression) {
+    expect(r.identity).toMatchObject({
+      split: "regression-839",
+      repetitions: 3,
+      model: "jev-1.13.0",
+      answeredModel: "jev-1.13.0",
+    });
+    expect(r.metrics.map((m) => [m.id, m.value, m.denominator])).toEqual([
+      ["type", 56, 57],
+      ["target", 57, 57],
+    ]);
+    expect(r.observations).toHaveLength(57);
+    expect(new Set(r.observations.map((o) => o.caseId)).size).toBe(19);
+    expect(r.observations.every((o) => o.reference.startsWith("/regression/"))).toBe(true);
+    expect(r.evidence.review).toBeUndefined();
+  }
+  // The scored #1593 arms do not absorb those rows.
+  for (const r of forIssue(1593))
+    if (r.identity.arm !== "routing-839") expect(r.metrics[0].denominator).toBe(78);
+});
+test("the two-stage briefing arm records its selector and its writer", () => {
+  const hybrid = forIssue(1416).filter((r) => r.identity.arm === "jev-haiku");
+  expect(hybrid.map((r) => r.kind)).toEqual(["comparison", ...Array(4).fill("reused")]);
+  for (const r of hybrid) {
+    expect(r.identity.model).toBe("claude-haiku-5-5");
+    expect(r.identity.parameters.selectionModel).toBe("jev-1.13.0");
+    expect(r.identity.parameters.requestSource).toMatch(/^[a-f0-9]{40}$/);
+    expect(r.identity.answeredModel).toBeNull();
+  }
+});
+test("file-level model observations stay at their recorded scope", () => {
+  const observed = runs.filter((r) => r.evidence.observedModels);
+  expect(new Set(observed.map((r) => r.evidence.path))).toEqual(
+    new Set(
+      ["839-smart-capture", "850-import-enrichment"].map(
+        (home) => "evals/" + home + "/results-2026-10-11.json",
+      ),
+    ),
+  );
+  for (const r of observed) {
+    expect(r.evidence.observedModels).toEqual(
+      r.identity.issue === 839
+        ? { "audit.servedMainModels": ["claude-sonnet-5-5"] }
+        : { observedClaudeModels: ["claude-haiku-5-5", "claude-sonnet-5-5"] },
+    );
+    // A file-level list cannot say which model answered one arm.
+    if (r.identity.arm === "current") expect(r.identity.answeredModel).toBeNull();
   }
 });

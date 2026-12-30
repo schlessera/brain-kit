@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, discover, sha256, verifiedBytes } from "../evals/catalog";
@@ -145,6 +145,26 @@ test("one repetition never claims agreement", async () => {
     const { entry, load } = await registered(issue, 1);
     const ids = load(entry).metrics.map((m) => m.id);
     expect(ids.some((id) => id === "agreement" || id === "unanimous")).toBe(false);
+  }
+});
+
+test("registration refuses private paths and tool inputs and keeps the private report", async () => {
+  const recorded = recordedArm(home(843));
+  for (const [extra, error] of [
+    [{ note: "read path:/tmp/ithaca" }, "Private path at /repetitions/0/result/current/rows/0"],
+    [{ step: { name: "Read", input: { path: "a.md" } } }, "Private tool input"],
+  ] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "score-"));
+    jobs.push(dir);
+    const run = matrix(plan(843, 1), dir, "scenario", async (cell) => {
+      const result = recorded.measured(cell);
+      Object.assign(result.current!.rows[0], extra);
+      return result;
+    });
+    await expect(run).rejects.toThrow(error);
+    const files = readdirSync(dir);
+    expect(files.filter((f) => f.startsWith("report-"))).toHaveLength(1);
+    expect(files.filter((f) => f.startsWith("measurement-"))).toEqual([]);
   }
 });
 

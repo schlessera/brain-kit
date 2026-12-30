@@ -14,7 +14,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repo } from "../evals/catalog";
-import { confined } from "../evals/isolation";
 import { matrix, type Plan } from "../evals/matrix";
 import { scenarioDispatch } from "../evals/scenario";
 import { subscriptionStub } from "./eval-fixtures";
@@ -197,8 +196,10 @@ test("a runtime whose modules point elsewhere never starts a session", async () 
   expect(readFileSync(ledger, "utf8")).toBe(before);
 });
 
+// These harnesses give the session file or shell tools with no limit of their own.
+const openTools = [843, 844, 846, 847];
 test("a session with open file tools needs a working namespace before any reservation", async () => {
-  for (const issue of confined)
+  for (const issue of openTools)
     for (const broken of [true, false]) {
       const { dir, ledger, run, stub } = setup(issue);
       stub(overage);
@@ -227,7 +228,7 @@ const namespaces =
 test.skipIf(!namespaces)(
   "a measured session sees its own brain and the product, never evidence or other runs",
   async () => {
-    for (const issue of confined) {
+    for (const issue of openTools) {
       const { dir, run, script, emit } = setup(issue);
       rmSync(join(dir, "bwrap"));
       symlinkSync(bwrap!, join(dir, "bwrap"));

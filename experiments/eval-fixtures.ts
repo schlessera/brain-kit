@@ -1,7 +1,7 @@
-import { appendFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { canonical, sha256, verifiedBytes, type Scenario } from "../evals/catalog";
-import type { Cell, Receipt } from "../evals/matrix";
+import { appendFileSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { canonical, discover, repo, sha256, verifiedBytes, type Scenario } from "../evals/catalog";
+import { matrix, type Cell, type Receipt } from "../evals/matrix";
 import { pendingSummaries, singleSummary } from "../evals/receipt";
 import { importResult, type Run } from "../evals/results";
 import { rowScorer, rowVerifier } from "../evals/subscription-score";
@@ -95,4 +95,41 @@ export function recordedArm(home: Scenario) {
     };
   };
   return { set, control, archived, derive, score, measured };
+}
+
+/** The checked-in catalog after one synthetic measurement has been registered. Remove `dir`. */
+export async function registeredCatalog(issue = 843) {
+  const dir = mkdtempSync(join(repo, "temp-measurement-"));
+  const catalog = discover();
+  const home = catalog.find((h) => h.sets[0].issue === issue)!;
+  const { artifacts } = await matrix(
+    {
+      issue,
+      measurement: basename(dir),
+      protocol: "current-v1",
+      rubric: "recorded",
+      revision: "b".repeat(40),
+      concurrency: 1,
+      repetitions: 3,
+      targets: [
+        {
+          provider: "claude",
+          model: "claude-haiku-5-5",
+          endpoint: "https://api.anthropic.com",
+          credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN",
+          maxAttemptUsd: 0.01,
+        },
+      ],
+    },
+    dir,
+    "scenario",
+    async (cell) => recordedArm(home).measured(cell),
+  );
+  const pins = artifacts.map((file) => ({
+    path: file.slice(repo.length + 1),
+    commit: "a".repeat(40),
+    sha256: sha256(readFileSync(file)),
+  }));
+  home.sets[0].measurements = [...(home.sets[0].measurements ?? []), ...pins];
+  return { dir, catalog, home };
 }

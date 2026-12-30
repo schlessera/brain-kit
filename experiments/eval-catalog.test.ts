@@ -14,8 +14,15 @@ test("each retained scenario owns a manifest", () => {
   ).toEqual([]);
 });
 
-import { archivedBytes, discover, evidence, indexMarkdown, sha256 } from "../evals/catalog";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  archivedBytes,
+  discover,
+  evidence,
+  indexMarkdown,
+  sha256,
+  verifiedCommits,
+} from "../evals/catalog";
+import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 test("the index and inventory cover all original cases and results including requalification", () => {
@@ -46,6 +53,7 @@ test("a missing reference, duplicate result or altered case fails at its scenari
     const s = discover()[0];
     const file = join(dir, "evals", s.id, "manifest.json");
     const set = s.sets[0];
+    delete set.measurements;
     for (const p of [
       s.decision,
       "evals/" + s.id + "/README.md",
@@ -121,6 +129,71 @@ test("publication and exact bytes must be verifiable before retiring local evide
       archivedBytes({ ...file, review: { ...review, sha256: sha256("changed") } }, complete, dir),
     ).toThrow(review.path);
     expect(archivedBytes(file, complete, dir)).toEqual(readFileSync(join(dir, file.path)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a recording commit must hold the pinned bytes wherever its history is available", () => {
+  const dir = mkdtempSync(join(tmpdir(), "recorded-"));
+  try {
+    const origin = join(dir, "origin"),
+      shallow = join(dir, "shallow");
+    const git = (cwd: string, ...args: string[]) => {
+      const identity = ["-c", "user.name=Odysseus", "-c", "user.email=odysseus@example.invalid"];
+      const result = Bun.spawnSync(["git", ...identity, ...args], { cwd });
+      if (result.exitCode !== 0) throw Error(result.stderr.toString());
+      return result.stdout.toString().trim();
+    };
+    const scenario = discover().find((h) => h.id.startsWith("3452-"))!;
+    const set = scenario.sets[0],
+      [record] = set.records;
+    delete set.measurements;
+    for (const p of [
+      scenario.decision,
+      "evals/" + scenario.id + "/README.md",
+      set.harness,
+      ...set.tests,
+      ...[...set.cases, ...set.records].map((c) => c.path),
+    ])
+      cpSync(join(root, p), join(origin, p));
+    const manifest = join(origin, "evals", scenario.id, "manifest.json");
+    const save = () => writeFileSync(manifest, JSON.stringify(scenario));
+    git(dir, "init", "-q", origin);
+    git(origin, "commit", "-qm", "before", "--allow-empty");
+    const before = git(origin, "rev-parse", "HEAD");
+    const original = readFileSync(join(origin, record.path));
+    writeFileSync(join(origin, record.path), "{}");
+    git(origin, "add", "-f", ".");
+    git(origin, "commit", "-qm", "draft");
+    const draft = git(origin, "rev-parse", "HEAD");
+    writeFileSync(join(origin, record.path), original);
+    git(origin, "commit", "-qam", "result");
+    record.commit = git(origin, "rev-parse", "HEAD");
+    save();
+    expect(discover(origin)).toEqual([scenario]);
+    expect(verifiedCommits(set.records, origin)).toBe(true);
+    for (const [commit, error] of [
+      ["a".repeat(40), "Unknown recording commit"],
+      [before, "does not hold the pinned bytes"],
+      [draft, "does not hold the pinned bytes"],
+    ]) {
+      record.commit = commit;
+      save();
+      expect(() => discover(origin)).toThrow(error);
+      // The same rule covers a newly registered measurement.
+      const measured = { ...scenario, sets: [{ ...set, records: [], measurements: [record] }] };
+      expect(() => verifiedCommits(measured.sets.flatMap(evidence), origin)).toThrow(error);
+    }
+    record.commit = draft;
+    save();
+    git(dir, "clone", "-q", "--depth=1", "file://" + origin, shallow);
+    writeFileSync(join(shallow, "evals", scenario.id, "manifest.json"), readFileSync(manifest));
+    expect(discover(shallow)).toEqual([scenario]);
+    expect(verifiedCommits(set.records, shallow)).toBe(false);
+    renameSync(join(origin, ".git"), join(dir, "history"));
+    expect(discover(origin)).toEqual([scenario]);
+    expect(verifiedCommits(set.records, origin)).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

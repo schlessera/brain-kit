@@ -1,6 +1,7 @@
 /** Structured scenario evidence. Keep private plans and raw CLI traces outside Git. */
 import { z } from "zod";
 import { sha256, canonical } from "./catalog";
+import { screen } from "./exposure";
 import type { matrix } from "./matrix";
 const label = z
   .string()
@@ -253,6 +254,9 @@ export const measurement = z
       )
         ctx.addIssue({ code: "custom", message: "Invalid or replayed measurement" });
     }
+    // Registered evidence is public. The private report keeps the original.
+    for (const { kind, at } of screen(entry).found)
+      ctx.addIssue({ code: "custom", message: `Private ${kind} at ${at}` });
   });
 export type Measurement = z.infer<typeof measurement>;
 type Report = Awaited<ReturnType<typeof matrix>>["report"];

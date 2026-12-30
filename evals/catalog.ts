@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { gitResult } from "../scripts/lib/git";
 
 export const repo = join(import.meta.dir, "..");
 export const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -54,6 +55,48 @@ export function verifiedBytes(file: z.infer<typeof input>, root = repo) {
   return bytes;
 }
 
+/**
+ * Each recording commit must hold exactly the pinned bytes at the pinned path, or
+ * its `git show` reference is false. Returns false when this checkout cannot tell:
+ * an export without Git, or a shallow or partial clone that lacks the commit.
+ */
+export function verifiedCommits(files: Evidence[], root = repo): boolean {
+  const git = (args: string[], input?: string) =>
+    gitResult(root, args, {
+      trim: true,
+      allow: [0, 1, 128],
+      input,
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    });
+  if (!Bun.which("git")) return false;
+  const top = git(["rev-parse", "--show-toplevel"]);
+  if (top.code !== 0 || realpathSync(top.stdout) !== realpathSync(root)) return false;
+  if (!files.length) return true;
+  const partial = git(["config", "--get", "extensions.partialclone"]).code === 0;
+  const shallow = git(["rev-parse", "--is-shallow-repository"]).stdout !== "false";
+  const names = files.flatMap((f) => [f.commit + "^{commit}", f.commit + ":" + f.path]);
+  const found = git(["cat-file", "--batch-check"], names.join("\n") + "\n").stdout.split("\n");
+  let complete = true;
+  for (const [index, file] of files.entries()) {
+    const commit = found[2 * index];
+    const [oid, type] = found[2 * index + 1].split(" ");
+    const known = / commit \d+$/.test(commit);
+    if (known ? partial && type === "missing" : partial || shallow) {
+      complete = false;
+      continue;
+    }
+    if (!known) throw Error(`Unknown recording commit: ${file.commit} for ${file.path}`);
+    const bytes = verifiedBytes(file, root);
+    const expected = createHash(oid.length === 64 ? "sha256" : "sha1")
+      .update(`blob ${bytes.length}\0`)
+      .update(bytes)
+      .digest("hex");
+    if (type !== "blob" || oid !== expected)
+      throw Error(`Recording commit does not hold the pinned bytes: ${file.commit}:${file.path}`);
+  }
+  return complete;
+}
+
 export function discover(root = repo): Scenario[] {
   const issues = new Set<number>();
   const homes = readdirSync(join(root, "evals"), { withFileTypes: true })
@@ -61,7 +104,7 @@ export function discover(root = repo): Scenario[] {
     .map((d) => d.name)
     .sort();
   if (!homes.length) throw Error("No eval scenarios");
-  return homes
+  const entries = homes
     .map((home) => {
       const dir = "evals/" + home + "/";
       const file = dir + "manifest.json";
@@ -107,6 +150,11 @@ export function discover(root = repo): Scenario[] {
       }
     })
     .sort((a, b) => a.sets[0].issue - b.sets[0].issue);
+  verifiedCommits(
+    entries.flatMap((s) => s.sets.flatMap(evidence)),
+    root,
+  );
+  return entries;
 }
 
 export function evidence(set: Scenario["sets"][number]): z.infer<typeof recorded>[] {
@@ -156,6 +204,9 @@ export function archivedBytes(file: z.infer<typeof recorded>, archiveCommit: str
 
 if (import.meta.main) {
   const entries = discover();
+  // Registration regenerates the index here. It needs the history that proves its pins.
+  if (!verifiedCommits(entries.flatMap((s) => s.sets.flatMap(evidence))))
+    throw Error("Recording commits need the complete Git history. Fetch it before registering.");
   if (Bun.argv[2] === "--archive") {
     const file = entries
       .flatMap((s) => s.sets.flatMap(evidence))

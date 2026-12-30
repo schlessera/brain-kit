@@ -815,6 +815,20 @@ test("Haiku replay includes independently rerun tags and excludes borrowed contr
   expect(r.recorded?.[1].review).toBeUndefined();
 });
 
+test("the two-stage briefing arm replays for either of its models, and the routing regression for Jev", async () => {
+  const jev = plan.targets[0];
+  const find = async (issue: number, target: typeof jev) => {
+    const cell = expand({ ...plan, issue, targets: [target] })[0];
+    const { recorded } = await replay()(cell, "", new AbortController().signal);
+    return recorded?.map((x) => x.arm) ?? [];
+  };
+  const haiku = await find(1416, subscriptionTarget);
+  expect(haiku).toContain("jev-haiku");
+  expect(await find(1416, jev)).toEqual(["jev-haiku"]);
+  // One original measurement. Its byte-identical copy in the Haiku file adds nothing.
+  expect((await find(1593, jev)).filter((arm) => arm === "routing-839")).toHaveLength(1);
+});
+
 test("completion timestamps are preserved by resume and absent on incomplete comparisons", async () => {
   const { dir, env } = setup();
   const input = { ...plan, targets: [plan.targets[0]] };
@@ -922,6 +936,7 @@ test("a registered classifier report reaches current selection, compatible range
     (e: any) => (e.repetitions[0].result.samples[1].answeredModel = "other"),
     (e: any) => (e.repetitions[0].result.status = "partial"),
     (e: any) => (e.configuration.fixtureSha = "a".repeat(64)),
+    (e: any) => (e.repetitions[0].result.observedEffort = "/tmp/ithaca"),
   ]) {
     const bad = structuredClone(entry);
     change(bad);
@@ -1057,7 +1072,9 @@ for (const issue of [3452, 3445, 3434, 4090])
     }
     if (issue === 3452) {
       expect(run.outcomes.unavailable).toBe(3);
-      expect(results(home).every((r) => r.outcomes.unavailable === 9)).toBe(true);
+      const archived = results(home).filter((r) => r.completedAt === null);
+      expect(archived.length).toBeGreaterThan(0);
+      expect(archived.every((r) => r.outcomes.unavailable === 9)).toBe(true);
     }
     if (issue === 3434) {
       const original = results(home).find((r) => r.identity.arm === "heuristics+jev")!;

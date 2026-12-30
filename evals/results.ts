@@ -77,6 +77,8 @@ const schema = z
       sha256: digest,
       bytes: count.positive(),
       review: reviewPin.optional(),
+      // Model lists recorded for the whole file. They name no arm and no responder.
+      observedModels: z.record(text, z.array(text)).optional(),
     }),
     status: z.enum(["complete", "partial", "invalid"]),
     stop: text.nullable(),
@@ -274,6 +276,23 @@ function arms(issue: number, d: Raw): Arm[] {
       const summary = s["held-out"] ?? (typeof s.heldOut === "object" ? s.heldOut : s);
       return { arm, summary, rows: rows.filter((r) => r.arm === arm) };
     });
+  if (issue === 1593) {
+    const rows: Raw[] = d.regression.map((r: Raw, i: number) => ({
+      ...r,
+      split: "regression-839",
+      reference: "/regression/" + i,
+    }));
+    const { set: _set, ...summary } = d.regressionSummary;
+    const count = (f: (r: Raw) => boolean) => rows.filter(f).length;
+    const recounted = {
+      n: rows.length,
+      type: count((r) => r.routed.type === r.expected.type),
+      target: count((r) => r.routed.target === r.expected.target),
+      wrongTarget: count((r) => r.routed.target && r.routed.target !== r.expected.target),
+    };
+    if (canonical(summary) !== canonical(recounted)) throw Error("Invalid routing regression");
+    result.push({ arm: "routing-839", summary, rows });
+  }
   const verification = d.verificationRerun;
   if (issue === 847 && verification)
     result.push({
@@ -332,6 +351,7 @@ function measures(issue: number, s: Raw): Metric[] {
     case 1593:
       add("type", "Type correct", s.type, "Captures assigned the expected type");
       add("target", "Target correct", s.target, "Captures routed to the expected destination");
+      if (s.tp === undefined) break; // Routing answers carry no tags.
       add(
         "precision",
         "Tag precision",
@@ -581,8 +601,8 @@ function modelFor(arm: string, d: Raw) {
   if (arm === "current" || arm === "skill")
     return d.models.current ?? d.models.claude ?? d.models.skill;
   if (arm.endsWith("-rerun")) return d.currentModel;
-  if (arm === "sonnet" || arm === "haiku" || arm === "jev-haiku") return null;
-  if (["candidate", "jev", "jev-code"].includes(arm)) return d.models.jev ?? d.models.candidate;
+  if (["candidate", "jev", "jev-code", "routing-839"].includes(arm))
+    return d.models.jev ?? d.models.candidate;
   if (arm === "judge" || arm.includes("+jev")) return d.jev?.requestedModel ?? null;
   return d.model ?? null;
 }
@@ -613,7 +633,7 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
           rows.some((r) => r.id === item.id && r.summaries.includes(item.summary)),
         ).length ?? null)
       : issue === 839 || issue === 1593
-        ? rows.filter((r) => r.observation.pendingSemanticReview).length
+        ? rows.filter((r) => r.observation?.pendingSemanticReview).length
         : null;
   const vetoes =
     issue === 850
@@ -686,9 +706,18 @@ export function importResult(
         if (item.split && !splits.has(item.id)) splits.set(item.id, item.split);
   }
   const inventory = controlInventory(set, splits);
+  // The routing regression replays the held-out captures of the older #839 fixture.
+  const earlier = set.cases.find((c) => issue === 1593 && c.path.includes("/839-"));
+  const captures: Raw[] = earlier
+    ? JSON.parse(verifiedBytes(earlier).toString()).cases.filter((c: Raw) => c.split === "held-out")
+    : [];
   const source =
     d.sourceCommit ?? d.sourceSha ?? d.commit ?? d.base ?? d.measurement?.base ?? d.source;
   const rerun = file.path.includes("results-haiku-");
+  const observedModels: Record<string, string[]> = {
+    ...(d.audit?.servedMainModels ? { "audit.servedMainModels": d.audit.servedMainModels } : {}),
+    ...(d.observedClaudeModels ? { observedClaudeModels: d.observedClaudeModels } : {}),
+  };
   const date = d.date ?? d.day ?? d.measurement?.day;
   const stopped = !!d.stopped || d.complete === false;
   return arms(issue, d).map(({ arm, summary, rows, reps, verification }) => {
@@ -699,9 +728,11 @@ export function importResult(
     const pin = !reused && !tagged ? review : undefined;
     const requested = measured ? (d.models?.claudeEffort ?? d.effort ?? null) : null;
     const observations = rows.map((r) => observe(r, splits));
-    // The pinned briefing harness names the requested model. Its per-row
+    const regression = arm === "routing-839";
+    // The pinned briefing harness names the requested models. Its per-row
     // usage can name more than one model and cannot identify one responder.
-    const briefing = issue === 1416 && (arm === "sonnet" || arm === "haiku");
+    const hybrid = issue === 1416 && arm === "jev-haiku";
+    const briefing = hybrid || (issue === 1416 && (arm === "sonnet" || arm === "haiku"));
     const requestSource = briefing ? "603234122c1d29fe338df806b4baf7ebd6a7877b" : null;
     const named = (values: unknown[]) =>
       [...new Set(values.filter((v): v is string => typeof v === "string"))].sort();
@@ -712,7 +743,7 @@ export function importResult(
     ]);
     const spikeJudge = issue === 3434 && arm.startsWith("heuristics+");
     const gated =
-      ["candidate", "jev", "jev-code", "jev-haiku", "judge", "stub"].includes(arm) ||
+      ["candidate", "jev", "jev-code", "jev-haiku", "judge", "stub", "routing-839"].includes(arm) ||
       spikeJudge ||
       issue === 3452;
     const thresholds = spikeJudge ? d.judge.thresholds : arm === "heuristics" ? d.thresholds : null;
@@ -731,10 +762,12 @@ export function importResult(
           r.raw?.judgments?.flatMap((j: Raw) => [j.subject?.model, j.contradiction?.model]) ?? [],
       ),
       ...(issue === 3452 ? d.attempts.map((a: Raw) => a.response?.model) : []),
-      ...(tagged
+      ...(tagged || regression
         ? d.judgments
             .filter(
-              (j: Raw) => j.set === "fresh" && rows.some((r) => r.id === j.id && r.rep === j.rep),
+              (j: Raw) =>
+                j.set === (tagged ? "fresh" : "regression-839") &&
+                rows.some((r) => r.id === j.id && r.rep === j.rep),
             )
             .map((j: Raw) => j.model)
         : []),
@@ -744,12 +777,14 @@ export function importResult(
       issue,
       arm,
       caseSet: sha256(canonical(set.cases)),
-      split: "held-out",
+      split: regression ? "regression-839" : "held-out",
       rubric: d.summaryJudge?.rubric ? sha256(d.summaryJudge.rubric) : null,
       protocol: d.protocol ?? null,
       revision: null,
       source: commit.safeParse(source).success ? source : null,
-      model: verification?.model ?? (briefing ? `claude-${arm}-5-5` : modelFor(arm, d)),
+      model:
+        verification?.model ??
+        (briefing ? `claude-${hybrid ? "haiku" : arm}-5-5` : modelFor(arm, d)),
       answeredModel: answers.length === 1 ? answers[0] : null,
       requestedEffort: requested,
       observedEffort: null,
@@ -772,8 +807,11 @@ export function importResult(
         ...(tagged
           ? { tagModel: d.models.claude, tagCalls: d.tagCalls.length, reusedRouting: rerun }
           : {}),
-        ...(issue === 1416 && arm === "jev-haiku"
-          ? { selectionModels: canonical(named(rows.map((r) => r.selection?.model))) }
+        ...(hybrid
+          ? {
+              selectionModel: "jev-1.13.0",
+              selectionModels: canonical(named(rows.map((r) => r.selection?.model))),
+            }
           : {}),
         ...(pin ? { reviewJudge: pin.judge, reviewRubric: reviewed!.rubricSha } : {}),
         ...(requestSource ? { requestSource } : {}),
@@ -792,10 +830,20 @@ export function importResult(
       identity.parameters.floor = canonical(identity.parameters.floor);
     const expected = verification
       ? new Map([...inventory].filter(([, split]) => split === "held-out"))
-      : inventory;
+      : regression
+        ? new Map<string | null, string | null>(captures.map((c) => [c.id, identity.split]))
+        : inventory;
+    if (
+      regression &&
+      rows.some((r) => {
+        const { type, target } = captures.find((c) => c.id === r.id)?.expected ?? {};
+        return canonical(r.expected) !== canonical({ type, target });
+      })
+    )
+      throw Error("Routing regression disagrees with its fixture");
     const scores = measures(issue, verification ? { ...summary, unanimous: undefined } : summary);
     if (!stopped) {
-      const held = observations.filter((o) => o.split === "held-out").length;
+      const held = observations.filter((o) => o.split === identity.split).length;
       const n = summary.n ?? summary.runs ?? summary.observations ?? summary.heldOut;
       if (issue === 4090) {
         if (
@@ -830,7 +878,12 @@ export function importResult(
         date: verification?.date ?? date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
         dateSource: verification?.date || date ? "record" : "filename",
         completedAt: null,
-        evidence: { ...file, bytes: bytes.length, ...(pin ? { review: pin } : {}) },
+        evidence: {
+          ...file,
+          bytes: bytes.length,
+          ...(pin ? { review: pin } : {}),
+          ...(Object.keys(observedModels).length ? { observedModels } : {}),
+        },
         status: stopped ? "partial" : "complete",
         stop: stopped ? "Stopped or incomplete source" : null,
         metrics: scores,

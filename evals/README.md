@@ -62,12 +62,17 @@ requested model and effort from observed values, and source from recording
 commit. Unknown fields are null. A missing effort means default or unrecorded,
 never an observed level. For #1416 the [pinned harness](https://github.com/schlessera/brain-kit/blob/603234122c1d29fe338df806b4baf7ebd6a7877b/evals/1416-interpreted-briefing/measure.ts)
 names the original Sonnet and Haiku requests. The adapter records that pin
-in `requestSource` separately from per-row `reportedModels`. A usage list
+in `requestSource` separately from per-row `reportedModels`. Its hybrid arm
+names the Haiku writer as `model` and the Jev selector as `selectionModel`,
+so replay finds it by either one. Model lists recorded for a whole file stay
+under `evidence.observedModels`, keyed by field. A usage list
 cannot establish a unique responder. Unknown identities stay separate. Reused arms
 remain inspectable and contribute no new measurement. The #850 rerun also
 changed the summary step of the candidate. #1593 reuses routing but
 measures the candidate's tag pass again. Its tag model and call count travel
-with that arm. #847's isolated verification is a separate single repetition
+with that arm. Its 57 routing answers on the older #839 inputs form the
+separate `routing-839` arm with their own split and denominators. They are
+earlier inputs, not new held-out evidence, and the Haiku file reuses them. #847's isolated verification is a separate single repetition
 with its own observation pointers and no agreement measure. Pending counts cover distinct
 reviews across both splits per arm. They cannot establish safety.
 
@@ -92,6 +97,8 @@ A complete `--live-scenario` comparison writes a private v2 report with
 UTC completion times and a separate `measurement-<sha256>.json` v1 file
 per target and effort. The latter groups all repetitions, hashes the
 private target settings and measurement name, and omits raw CLI traces.
+It refuses an absolute host path or a tool input anywhere in the evidence and
+names its location. The private report stays complete.
 Each completion time is recorded once with the cell receipt. Resume
 retains that time. The latest repetition sets the arm completion time.
 Interrupted comparisons, wire probes, stubs and replay create no such files.
@@ -103,7 +110,12 @@ commit the bytes, then add its repository-relative `path`, full recording
 `commit` and `sha256` to the case set's optional `measurements` array.
 Keep the original `records` and compatible measurements. Regenerate the
 index and run `bun evals/results.ts` before using the viewer. Registration
-does not change the implementation fingerprint. The loader checks pins,
+does not change the implementation fingerprint. The commit must hold the
+exact bytes at that path and stay reachable: use the squash on `main` or the
+archive described above, not a branch commit that a squash drops. Discovery
+compares both when the history is present and refuses an unknown commit in a
+complete clone. Index generation needs the complete history. A shallow clone
+can still open the viewer, which then reports the pins as unverified. The loader checks pins,
 case sets, repetitions, provider receipts and denominators before selection.
 Classifier imports rebuild requests in session order, validate answer shapes,
 reconcile individual HTTP attempts and re-score at the frozen settings.
