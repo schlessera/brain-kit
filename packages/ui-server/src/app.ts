@@ -38,6 +38,7 @@ import {
   brainDirectoryIdentity,
   capabilityAccount,
   createCapabilityResolver,
+  CapabilityUnavailableError,
 } from "./capabilities/resolver.js";
 import { createStorageHistory } from "./storage/history-store.js";
 import { aggregateCollection } from "./storage/history-model.js";
@@ -173,7 +174,7 @@ import {
   workerLimitsStatus,
   type WorkerHostProbe,
 } from "@schlessera/brain-host-runtime/internal";
-import type { WorkerHostStatus } from "@schlessera/brain-ui-sdk/protocol";
+import type { ClientMessage, WorkerHostStatus } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainRoutes } from "./routes/brain.js";
 import { createOwnerPolicyReviews, OwnerPolicyReviewError } from "./brain/owner-policy-reviews.js";
 import { createSessionProfiles } from "./ws/session-profiles.js";
@@ -344,6 +345,10 @@ import { compressMiddleware } from "./middleware/compress.js";
 import type { AppEnv } from "./app-env.js";
 
 import { createNativeBrainLeaseManager } from "./brain/native-brain-leases.js";
+import { localCapabilityProbes } from "./capabilities/local.js";
+import { refuseFrame, refuseRequest } from "./local/gate.js";
+import { resolveLocalMode, untrustedConfig } from "./local/mode.js";
+import { localNativeStandIn } from "./local/native.js";
 import { registerReferenceWrites } from "./brain/reference-writes.js";
 import { createReferenceSources } from "./brain/reference-source.js";
 import { createGitHubReferenceAccess } from "./brain/github-reference-access.js";
@@ -601,7 +606,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // The exec wrapper is a privilege boundary, so a configuration built before
   // `ServerConfig.exec` existed keeps the ambient one instead of spawning
   // unwrapped. Resolved here, once; every spawn below uses `config.exec`.
-  const config: ServerConfig & { exec: ExecWrapperConfig } = {
+  const resolvedConfig: ServerConfig & { exec: ExecWrapperConfig } = {
     ...resolved,
     // A compute state directory derived from the resolved DB_PATH follows the
     // folded path, like every other path derived from it below (#4821), and
@@ -616,30 +621,41 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       : {}),
     exec: resolved.exec ?? ambientExecConfig(),
   };
-  const speechProviders = createSpeechProviderRegistry(config.voice, options);
   // First thing built, because everything below may want to report — including
   // the auth validation that can refuse to boot and the migration runner.
   const observability =
-    options.observability ?? createObservability({ minSeverity: config.logLevel });
-  if (!config.nativeBrain)
+    options.observability ?? createObservability({ minSeverity: resolvedConfig.logLevel });
+  // Explicit local development mode (#3136); undefined for a hosted server.
+  const local = resolveLocalMode(resolvedConfig, {
+    publicArtifactOrigin: options.publicArtifactOrigin,
+    unattendedDispatch:
+      (options as InboxDispatchFixtureOptions)[INBOX_DISPATCH_FIXTURE] !== undefined,
+  });
+  // Whether anything of the repository's may be run or written at boot.
+  const untrusted = local !== undefined && !local.trusted;
+  const config = untrusted ? untrustedConfig(resolvedConfig) : resolvedConfig;
+  if (!config.nativeBrain && !local)
     throw new Error(
       "Hosted workers require managed Btrfs storage. Configure the native brain manager and BRAIN_UI_NATIVE_BRAIN_SOCKET; full-copy fallback is unsupported.",
     );
-  const nativeClient = createNativeBrainManagerClient(config.nativeBrain);
-  const nativeReady = await nativeClient.ready();
+  const speechProviders = createSpeechProviderRegistry(config.voice, options);
+  const standIn = local ? localNativeStandIn(config.brainPath) : undefined;
+  const nativeClient = standIn?.client ?? createNativeBrainManagerClient(config.nativeBrain!);
+  const hostedReady = standIn ? undefined : await nativeClient.ready();
+  const nativeReady = standIn?.ready ?? hostedReady!;
   if (realpathSync(config.brainPath) !== nativeReady.brainPath)
     throw new Error(
       "The native storage manager serves a different brain. Correct the configured managed brain path before starting hosted workers.",
     );
   const ephemeralJournal = config.dbPath === "" || config.dbPath === ":memory:";
-  if (ephemeralJournal && !config.nativeBrain.leasePath)
+  if (ephemeralJournal && !config.nativeBrain?.leasePath)
     throw new Error(
       "An ephemeral UI database requires BRAIN_UI_NATIVE_BRAIN_LEASE_PATH outside the brain for durable native checkpoint ownership.",
     );
   const computeSettings = config.compute ?? resolveComputeConfig({}, config.dbPath);
   const layout = privateStateLayout({
     dbPath: config.dbPath,
-    nativeLeasePath: config.nativeBrain.leasePath,
+    nativeLeasePath: config.nativeBrain?.leasePath,
     pokeTokenFile: config.inbox?.pokeTokenFile,
     compute: computeSettings,
     ...(ephemeralJournal
@@ -708,17 +724,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     throw error;
   }
-  const nativeLeases = await createNativeBrainLeaseManager(nativeClient, {
-    statePath: nativeLeasePath,
-    brainPath: nativeReady.brainPath,
-    fsid: nativeReady.fsid,
-    brainUuid: nativeReady.brainUuid,
-  }).catch((error) => {
-    googleMasks.close();
-    secretsMasks.close();
-    if (ephemeralJournal) rmSync(journalRoot, { recursive: true, force: true });
-    throw error;
-  });
+  const hostedLeases = hostedReady
+    ? await createNativeBrainLeaseManager(nativeClient, {
+        statePath: nativeLeasePath,
+        brainPath: hostedReady.brainPath,
+        fsid: hostedReady.fsid,
+        brainUuid: hostedReady.brainUuid,
+      }).catch((error) => {
+        googleMasks.close();
+        secretsMasks.close();
+        if (ephemeralJournal) rmSync(journalRoot, { recursive: true, force: true });
+        throw error;
+      })
+    : undefined;
+  const nativeLeases = hostedLeases ?? standIn!.leases;
   // One disposer stack for a failed start and close() (#2514).
   const disposal = createAppDisposal();
   // The Google masks (#4206) are released last, once every worker that could see under them has ended.
@@ -751,7 +770,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   });
   disposal.own("grace", () => clearTimeout(grace));
   try {
-    const ownerContinuity = await createReferenceOwnerContinuity(config.brainPath, nativeReady);
+    // The worker-host check mounts and writes in a brain. An untrusted one is
+    // only read, so the check uses an empty private directory in its place.
+    const probeBrain = untrusted
+      ? mkdtempSync(join(tmpdir(), "brain-ui-worker-check-"))
+      : config.brainPath;
+    if (untrusted)
+      disposal.own("worker-check", () => rmSync(probeBrain, { recursive: true, force: true }));
+    const ownerContinuity = await createReferenceOwnerContinuity(config.brainPath, hostedReady);
     disposal.own("owner-continuity", () => ownerContinuity.close());
     const nativeRecovery = await nativeLeases.recoverDeadOwners();
     if (nativeRecovery.unknown.length || nativeRecovery.retainedUnverifiable)
@@ -815,17 +841,19 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // The default must work. A secondary package/runtime failure removes only
     // that backend; the same exclusion reaches lazy registry construction.
     const unavailableBackends = options.registry ? [] : assertBackendResolvable(config.agent);
-    const runtimeProbes = options.registry
-      ? []
-      : await probeBackendRuntimes(
-          config.agent,
-          config.brainPath,
-          observability.logger("agent"),
-          undefined,
-          backendRequirements,
-          config.exec,
-          unavailableBackends,
-        );
+    // A backend's own check may load what the repository configures for it.
+    const runtimeProbes =
+      options.registry || untrusted
+        ? []
+        : await probeBackendRuntimes(
+            config.agent,
+            config.brainPath,
+            observability.logger("agent"),
+            undefined,
+            backendRequirements,
+            config.exec,
+            unavailableBackends,
+          );
 
     // Per-instance state: the app's own database, the brain CLI wrapper, the
     // backend registry, and the WebSocket host. No module-level singletons —
@@ -858,7 +886,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             }
           : { ok: false, requirement: recorded.requirement };
       return (bootOrdinary ??= probeWorkerHostRecorded(
-        config.brainPath,
+        probeBrain,
         "ordinary",
         undefined,
         "boot",
@@ -871,7 +899,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // relay where the host has managed native storage (#1673); the budgets it
     // charges are created below.
     let relayBudgets: ReturnType<typeof createTurnBudgets> | undefined;
-    const providerRelay = nativeManager
+    const providerRelay = !local
       ? maintenanceProviderMeter({
           brainPath: config.brainPath,
           ...(config.cliProviderOrigins ? { origins: config.cliProviderOrigins } : {}),
@@ -892,7 +920,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       bootUnreadable = { skipped, at: new Date() };
     };
     const hostExecution = createHostExecution({
-      nativeManager,
+      ...(local
+        ? { local: { require: () => local.requireCode() }, reconcile: !untrusted }
+        : { nativeManager }),
       nativeMaskPaths,
       serverMaskPaths: hostServerMaskPaths,
       googleHomes: hostMaskedHomes,
@@ -960,22 +990,25 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         ...(gate ? { gate } : {}),
         ...(signal ? { signal } : {}),
       });
-    if ((await probeVersion())?.deferred)
+    if (!untrusted && (await probeVersion())?.deferred)
       boundary.deferPreflight?.(
         async (gate, signal) => (await probeVersion(gate, signal))?.deferred,
       );
     // The CLI now keeps its index in .brain-index/. Delete the root-level copy
     // an earlier release left (it holds document bodies a provider-restricted
     // turn must not read); the index is rebuilt below, never moved (#1668).
-    const legacyIndex = retireLegacyIndex(config.brainPath);
-    const legacyCaches = PROVIDER_CACHE_FILES.filter((name) =>
-      lstatSync(join(config.brainPath, name), { throwIfNoEntry: false })?.isFile(),
-    );
+    // An untrusted repository keeps whatever it holds: nothing is moved, made or indexed in it.
+    const legacyIndex = untrusted ? { removed: [], kept: [] } : retireLegacyIndex(config.brainPath);
+    const legacyCaches = untrusted
+      ? []
+      : PROVIDER_CACHE_FILES.filter((name) =>
+          lstatSync(join(config.brainPath, name), { throwIfNoEntry: false })?.isFile(),
+        );
     // The server, not a worker identity under its own umask in a staged view,
     // creates the index directory, with the brain root's mode, so every later
     // maintenance or turn worker can create SQLite sidecars in it.
     try {
-      ensureIndexDirectory(config.brainPath);
+      if (!untrusted) ensureIndexDirectory(config.brainPath);
     } catch (error) {
       brainLog.emit({
         severityText: "WARN",
@@ -1190,7 +1223,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       : {};
     const inbox = createInboxRuntime(db, {
       log: observability.logger("inbox"),
-      brainRoot: config.brainPath,
+      // Its cleanup removes staged arrivals from the brain.
+      ...(untrusted ? {} : { brainRoot: config.brainPath }),
       budget: inboxBudget,
       now: dispatchFixture?.now,
       afterCleanupRemove: dispatchFixture?.afterCleanupRemove,
@@ -1200,7 +1234,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const intake = createInboxIntake(db, config.brainPath, observability.logger("inbox"));
     disposal.own("intake", () => intake.close());
     await inbox.ready;
-    await intake.recover();
+    if (!untrusted) await intake.recover();
     const brain = createBrainClient({
       brainPath: config.brainPath,
       exec: config.exec,
@@ -1213,18 +1247,19 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const moduleMetadata = createModuleMetadataCache(brain, config.brainPath);
     // `/api/status` reads renderers through one shared lookup on the app's
     // lifetime, with a failure backoff and a boot warm (#5698).
-    const contentRenderers = brain.modules
-      ? createContentRendererCache({
-          modules: moduleMetadata,
-          inputs: () => moduleInputsStamp(config.brainPath),
-          closing: closeBegun.signal,
-          onFailure: (error) =>
-            brainLog.emit({
-              severityText: "WARN",
-              body: `module renderer lookup failed; /api/status omits contentRenderers until a retry succeeds: ${boundedCauseText(failureText(error))}`,
-            }),
-        })
-      : undefined;
+    const contentRenderers =
+      brain.modules && !untrusted
+        ? createContentRendererCache({
+            modules: moduleMetadata,
+            inputs: () => moduleInputsStamp(config.brainPath),
+            closing: closeBegun.signal,
+            onFailure: (error) =>
+              brainLog.emit({
+                severityText: "WARN",
+                body: `module renderer lookup failed; /api/status omits contentRenderers until a retry succeeds: ${boundedCauseText(failureText(error))}`,
+              }),
+          })
+        : undefined;
     // Whatever invalidates module metadata also ends the renderer lookup and its backoff.
     const moduleCache = linkRendererInvalidation(moduleMetadata, contentRenderers);
     // After a curated application, a credential-free worker indexed the change
@@ -1301,7 +1336,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       // Exact-operation approval stays fail-closed unless the gated engine runs.
       ...(dispatchFixture ? { allowedOperations: createInboxOperationEnvelope(db) } : {}),
     });
-    await hygieneReview.recover();
+    if (!untrusted) await hygieneReview.recover();
 
     // Activity record: span store + live stream + notifications + lifecycle
     // sweeps, owned by the runtime (see activity/runtime.ts).
@@ -1357,6 +1392,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       createBackendRegistry({
         exec: config.exec,
         maintenance: boundary.maintenance,
+        ...(untrusted ? { dataOnly: true as const } : {}),
         versionRequirements: backendRequirements,
         unavailableBackends,
         brainPath: config.brainPath,
@@ -1368,14 +1404,31 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         getBillingOverrides: () => getBillingOverrides(db, dbLog),
         log: observability.logger("agent"),
       });
-    const scratchPins = createScratchPins(config.brainPath, registry);
+    // Both keep state in the repository and run its CLI; with nothing pruned, nothing needs a pin.
+    const scratchPins: ReturnType<typeof createScratchPins> = untrusted
+      ? {
+          file: join(config.brainPath, ".scratch"),
+          close: () => {},
+          record: () => {},
+          refresh: async () => local!.requireCode(),
+        }
+      : createScratchPins(config.brainPath, registry);
     disposal.own("scratch-pins", () => scratchPins.close());
-    const scratchPrune = startScratchPrune({
-      brain,
-      pins: scratchPins,
-      governance: activity.governanceWrites,
-      log: observability.logger("cron"),
-    });
+    const scratchPrune: ReturnType<typeof startScratchPrune> = untrusted
+      ? {
+          tick: async () => {},
+          run: async () => {
+            local!.requireCode();
+            return "";
+          },
+          close: async () => {},
+        }
+      : startScratchPrune({
+          brain,
+          pins: scratchPins,
+          governance: activity.governanceWrites,
+          log: observability.logger("cron"),
+        });
     disposal.own("scratch-prune", () => scratchPrune.close());
     // The subscription token (#254): boot warnings now, the expiry check daily,
     // and what /api/status says about it.
@@ -1532,7 +1585,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       dbPath: config.dbPath,
       objectsRoot: journalRoot,
       writer,
-      idleObservationMs: 60_000,
+      // Between turns it compares native checkpoints, which local mode has none of.
+      ...(local ? {} : { idleObservationMs: 60_000 }),
       log: brainLog,
       ...(referencePoolConfigured
         ? {
@@ -2101,7 +2155,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const piUsable =
       (Boolean(config.agent.piProfilesJson) || (config.agent.backend || "claude") === "pi") &&
       !unavailableBackends.some((failure) => failure.backendId === "pi");
-    if (piUsable && options.webTools !== false) {
+    if (piUsable && options.webTools !== false && !untrusted) {
       const webLog = observability.logger("web");
       try {
         const module = (await loadBackendInternal(
@@ -2166,6 +2220,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }
     }
     const host = new WsHost({
+      ...(local ? { refuseFrame: (type: ClientMessage["type"]) => refuseFrame(local, type) } : {}),
       ...(webTools ? { webTools } : {}),
       safetyHistory,
       ownerSafetyReviews,
@@ -2381,7 +2436,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         activity.runtime.recordWorkerLimits(workerLimitsStatus());
       } else
         probeWorkerHostRecorded(
-          config.brainPath,
+          probeBrain,
           mode,
           activity.runtime,
           "boot",
@@ -2400,20 +2455,28 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     if (serverRunsAsRoot()) activity.runtime.recordRootServer(ROOT_SERVER_WARNING);
     // What this server can do for this brain, and on what evidence (#3135).
     const capabilities = createCapabilityResolver({
-      mode: () => ({ mode: "hosted", reason: "This server runs in hosted mode." }),
+      mode: () =>
+        local
+          ? { mode: local.trusted ? "local_trusted" : "local_pre_trust", reason: local.reason }
+          : { mode: "hosted", reason: "This server runs in hosted mode." },
       generation: () => ({
         brain: brainDirectoryIdentity(config.brainPath),
         configuration: nativeReady.brainUuid,
       }),
-      probes: hostedCapabilityProbes({
-        workerHost: () => activity.runtime.snapshot().workerHost,
-        nativeReady: (signal) => nativeManager.ready(signal),
-        referencePool: referencePoolConfigured
-          ? (signal) => nativeManager.poolStatus(signal)
-          : null,
-        worktrees: referenceWorktrees !== undefined,
-        unattended: dispatcher !== undefined,
-      }),
+      probes: local
+        ? localCapabilityProbes({
+            local,
+            workerHost: () => activity.runtime.snapshot().workerHost,
+          })
+        : hostedCapabilityProbes({
+            workerHost: () => activity.runtime.snapshot().workerHost,
+            nativeReady: (signal) => nativeManager.ready(signal),
+            referencePool: referencePoolConfigured
+              ? (signal) => nativeManager.poolStatus(signal)
+              : null,
+            worktrees: referenceWorktrees !== undefined,
+            unattended: dispatcher !== undefined,
+          }),
     });
     disposal.own("capabilities", () => capabilities.close());
     void capabilities.refresh();
@@ -2605,6 +2668,21 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // behind it: an unauthenticated client gets 401 (password/proxy) or 403
     // (tailscale) from /api/vpn-check and shows the login / VPN screen.
     app.use("/api/*", authGuard(authMode, auth, db));
+    if (local) {
+      app.use("/api/*", async (c, next) => {
+        const refusal = refuseRequest(local, c.req.method, c.req.path);
+        return refusal ? c.json(refusal.toRefusal(), 503) : next();
+      });
+      // An operation that reached its own check, such as one whose repository was replaced meanwhile.
+      app.onError((error, c) => {
+        if (error instanceof CapabilityUnavailableError) return c.json(error.toRefusal(), 503);
+        if (error instanceof HTTPException) return error.getResponse();
+        observability
+          .logger("http")
+          .emit({ severityText: "ERROR", body: `request failed: ${String(error)}` });
+        return c.text("Internal Server Error", 500);
+      });
+    }
     // Bind concurrent boot reads to the login named by server_hello. This
     // opaque comparison is never an account partition or an authorization.
     for (const path of ["/api/vpn-check", "/api/sessions"])
@@ -2709,7 +2787,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         checkWorkerHost: async () => {
           for (const mode of workerHostModes)
             await probeWorkerHostRecordedAsync(
-              config.brainPath,
+              probeBrain,
               mode,
               activity.runtime,
               "check",
@@ -3033,7 +3111,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     ];
     for (const [path, label] of [
       [config.dbPath, "Operational database"],
-      [nativeLeasePath, "Native lease database"],
+      ...(local ? [] : [[nativeLeasePath, "Native lease database"] as const]),
     ] as const) {
       if (!path || path === ":memory:") continue;
       for (const suffix of ["", "-wal", "-shm", "-journal"])
@@ -3163,15 +3241,18 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     disposal.own("storage", () => storage.close());
     const storageGuidance = createStorageGuidance(db, storageHistory, storage, storageNotices);
-    const storageSampling = createStorageSampling(
-      db,
-      storage,
-      storageHistory,
-      storageShared,
-      storageNotices,
-      activity.pushSender,
-    );
-    disposal.own("storage-sampling", () => storageSampling.close());
+    // Sampling runs without anyone asking; an untrusted repository is not scanned.
+    if (!untrusted) {
+      const storageSampling = createStorageSampling(
+        db,
+        storage,
+        storageHistory,
+        storageShared,
+        storageNotices,
+        activity.pushSender,
+      );
+      disposal.own("storage-sampling", () => storageSampling.close());
+    }
     bootstrap.mount(createStorageRoutes(storage, storageGuidance));
     const storageMaintenance = createStorageMaintenance(db, {
       writer,
@@ -3223,7 +3304,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // Media review effects (#2781) capture in this same journal under the same
     // writer gate. Once attached, an effect a restart interrupted is compensated.
     const mediaGate = hostExecution.gate();
-    if (mediaGate && brain.hygiene) {
+    if (mediaGate && brain.hygiene && !untrusted) {
       const hygieneCli = brain.hygiene.bind(brain);
       hygieneReview.attachMedia(
         createMediaEffects(db, {
@@ -3436,22 +3517,23 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     );
     await trustSettings.snapshot();
     const attachmentLog = observability.logger("attachments");
-    const attachmentsReady = reconcileAttachments(
-      config.brainPath,
-      drafts,
-      attachmentInstanceId,
-      attachmentLog,
-    )
-      .then(() => sweepAttachments(config.brainPath, drafts, attachmentLog))
-      .catch((error) =>
-        attachmentLog.emit({
-          severityText: "ERROR",
-          body: "attachment reconciliation failed; nothing was deleted",
-          attributes: { error: error instanceof Error ? error.message : String(error) },
-        }),
-      );
+    // Both create and delete files under the repository's `.brain-ui/`.
+    const attachmentsReady = (
+      untrusted
+        ? Promise.resolve()
+        : reconcileAttachments(config.brainPath, drafts, attachmentInstanceId, attachmentLog).then(
+            () => sweepAttachments(config.brainPath, drafts, attachmentLog),
+          )
+    ).catch((error) =>
+      attachmentLog.emit({
+        severityText: "ERROR",
+        body: "attachment reconciliation failed; nothing was deleted",
+        attributes: { error: error instanceof Error ? error.message : String(error) },
+      }),
+    );
     let attachmentSweepRun: Promise<unknown> = attachmentsReady;
     const attachmentSweep = setInterval(() => {
+      if (untrusted) return;
       attachmentSweepRun = attachmentSweepRun
         .then(() => sweepAttachments(config.brainPath, drafts, attachmentLog))
         .catch((error) =>
@@ -3723,6 +3805,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // Warm the renderers once, without holding boot or readiness (#5698): a
     // request arriving meanwhile joins it, and a failure backs off like any.
     void contentRenderers?.get();
+    if (local)
+      brainLog.emit({
+        severityText: "WARN",
+        body: `Local development mode: ${local.reason} Protections a hosted server provides are missing; /api/status lists them.`,
+        attributes: { "server.mode": local.trusted ? "local_trusted" : "local_pre_trust" },
+      });
     return {
       fetch,
       ...(fileLinks.fetch ? { publicArtifactFetch: fileLinks.fetch } : {}),
@@ -3736,7 +3824,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       cancelActiveTurns: () => host.coordinator.cancelAll("Server shutting down"),
       close: () =>
         (closing ??= guardSqliteCleanup(
-          [writer, nativeLeases.writer],
+          [writer, ...(hostedLeases ? [hostedLeases.writer] : [])],
           (async () => {
             const failures = await disposal.dispose();
             if (failures.length === 1) throw failures[0];

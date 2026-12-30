@@ -22,7 +22,7 @@ import {
 } from "../governance/safety-store.js";
 import { sameAccount } from "../middleware/account-partition.js";
 import { assertLive, ChatRetiredError, type RetiredChatIdentities } from "./chat-lifecycle.js";
-import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ClientMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnClassifier } from "../classification/classify-turn.js";
 import { BUDGET_COMPUTE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { legacyBudget } from "../brain/budget-coverage.js";
@@ -213,6 +213,10 @@ export interface WsHostOptions {
   secretRelay?: HostSecretRelaySource;
   /** @internal The host secret store the capture card writes to (#5703); absent, `request_secret` refuses. */
   secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
+  /** @internal Local mode (#3136): a frame it refuses never reaches its handler. */
+  refuseFrame?: (
+    type: ClientMessage["type"],
+  ) => import("../capabilities/resolver.js").CapabilityUnavailableError | undefined;
   /** Concrete contained staging root for track attachments; absent refuses the new path. */
   brainPath?: string;
   /** @internal Where the application route evaluates the brain's own code (#1648). */
@@ -393,6 +397,8 @@ export class WsHost {
   /** @internal Concrete host-owned scope observation and process control. */
   readonly scope?: import("../brain/turn-scope.js").TurnScope;
   readonly journal?: import("../brain/turn-journal.js").TurnJournal;
+  /** @internal Local mode's refusal of a client frame (#3136), asked before its handler. */
+  readonly refuseFrame?: WsHostOptions["refuseFrame"];
   /** @internal Shared across adapters, native tools, curated applications and index refresh. */
   readonly workerLock: KeyedLock;
   /** @internal Trusted server-state placement, revalidated at each turn. */
@@ -558,6 +564,7 @@ export class WsHost {
     this.policyProposals = options.policyProposals;
     this.scope = options.scope;
     this.brainPath = options.brainPath;
+    this.refuseFrame = options.refuseFrame;
     this.identitySentinelDirectory = options.identitySentinelDirectory;
     this.applicationPlanner = options.applicationPlanner;
     this.indexBatch = options.indexBatch;

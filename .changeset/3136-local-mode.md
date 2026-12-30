@@ -1,0 +1,7 @@
+---
+"@schlessera/brain-ui-sdk": minor
+"@schlessera/brain-ui-backend-claude": minor
+"@schlessera/brain-ui-server": minor
+---
+
+A contributor can start the interface on an ordinary filesystem with `BRAIN_UI_MODE=local`, without managed native storage. Until `BRAIN_UI_LOCAL_TRUST` names the brain, the server shows files, recorded sessions, settings and status as data and runs none of the repository's code. Anything unavailable is refused with its reason and what helps. Hosted mode stays the default and still requires native storage. All additions are optional. Affected contract components: `docs/integration-contract/http.md`, `docs/integration-contract/package-api.md` and `docs/integration-contract/wire.md`.

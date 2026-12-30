@@ -92,6 +92,7 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
   });
   const history = createHistory({
     brainPath: options.brainPath,
+    ...(options.dataOnly ? { dataOnly: true as const } : {}),
     retirement,
     listSessionsFn: options.listSessionsFn ?? sdkListSessions,
     getSessionMessagesFn: options.getSessionMessagesFn ?? sdkGetSessionMessages,

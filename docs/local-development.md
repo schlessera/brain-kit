@@ -17,8 +17,14 @@ brain-kit, and a local run is not evidence that hosted containment works.
 | `BRAIN_UI_MODE` | `hosted` (default), `local` | Which guarantees the host must provide. Any other value refuses to boot. |
 | `BRAIN_UI_LOCAL_TRUST` | absolute path of the brain | Allows that repository's code to run, for this server process. Local mode only; must be the configured brain. |
 
-Local mode refuses to boot with a non-loopback `HOST`, `TRUST_PROXY`, a
-non-loopback allowed or public origin, or a native manager socket.
+Local mode refuses to boot with an unset or non-loopback `HOST`, `TRUST_PROXY`, a
+non-loopback allowed or public origin, a native manager socket, or no `DB_PATH`
+file. It also refuses when the server was started from inside the brain: Bun has
+then already loaded the brain's `bunfig.toml` and `.env`.
+
+Before trust the server writes nothing in the repository and starts nothing
+there, Git included. Trust belongs to the directory that was there at boot, not
+to its path: replace it and the server stops running its code until a restart.
 
 ## Modes
 

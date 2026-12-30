@@ -6461,3 +6461,11 @@ asked again for the same call with that input, the host lets it go on without
 a second card, and a different input for it is a different write, asked about
 on its own. A later write asks again. Nothing here enters provider history:
 the model sees only the call's result or its refusal.
+
+## Capability refusal (additive, 0.47.0, #3136)
+
+A server in local development mode answers a client message it cannot act on
+with `error`, code `CAPABILITY_UNAVAILABLE`, before that message has any effect.
+`message` says why; `requestId` and `sessionId` echo the refused message's own.
+The [protected status](http.md#capability-report-additive-3135) gives the reason
+code and what helps. A hosted server never sends it.

@@ -31,6 +31,8 @@ export interface ClaudeBackendOptions {
   versionRequirements?: BackendVersionRequirements;
   /** Working directory for the agent — the brain repo the model operates on. */
   brainPath: string;
+  /** Read recorded sessions as files only: the host does not trust this directory (#3136). */
+  dataOnly?: true;
   /**
    * Path to the native `claude` executable. The Agent SDK can't always
    * auto-discover it; pass it explicitly when it isn't on PATH. Omitted =

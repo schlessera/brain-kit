@@ -99,6 +99,10 @@ export function createHostExecution(options: {
   home?: string;
   log?: Logger;
   nativeManager?: import("./host-boundary.js").HostBoundaryOptions["nativeManager"];
+  /** Local mode (#3136): see `HostBoundaryOptions.local`. */
+  local?: import("./host-boundary.js").HostBoundaryOptions["local"];
+  /** False leaves abandoned governed turns alone: reconciling one moves files inside the brain. */
+  reconcile?: boolean;
   nativeMaskPaths?: readonly string[];
   serverMaskPaths?: readonly string[];
   /** The Google homes boot masks, named: no launch's operator-configured read path may be one (#5350). */
@@ -145,6 +149,7 @@ export function createHostExecution(options: {
     dbPath: options.dbPath,
     privateStatePaths: options.privateStatePaths,
     ...(options.nativeManager ? { nativeManager: options.nativeManager } : {}),
+    ...(options.local ? { local: options.local } : {}),
     ...(options.nativeManager && options.providerRelay
       ? { providerRelay: options.providerRelay }
       : {}),
@@ -169,6 +174,7 @@ export function createHostExecution(options: {
     manifests: () => manifests,
     quarantinePath: () => quarantineDir,
     reconcileExisting() {
+      if (options.reconcile === false) return [];
       if (options.dbPath === ":memory:" || !existsSync(options.dbPath)) return [];
       const db = openSharedUiDb(options.dbPath);
       try {
@@ -193,7 +199,8 @@ export function createHostExecution(options: {
       // connection: the app's own is read-only once its write worker opens
       // (#5262). A turn's manifest records commit on the write worker (#2850).
       const opened = open(db, writer);
-      const results = (early ? open(early) : opened).reconcileAbandoned();
+      const results =
+        options.reconcile === false ? [] : (early ? open(early) : opened).reconcileAbandoned();
       history = opened.hasHistory();
       assertReconciled(results);
       manifests = opened;

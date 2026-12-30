@@ -6439,6 +6439,17 @@ oversized starting copies refused as `worker_state_exceeded`. Under the native
 storage requirement below, inputs use native checkpoints; writes beyond
 the filesystem allowance fail with `ENOSPC`. Internal launch/request fields remain internal.
 
+### Local development mode (additive, #3136)
+
+`ServerConfig` gains `mode` (`BRAIN_UI_MODE`, `"hosted"` when absent) and
+`localTrust` (`BRAIN_UI_LOCAL_TRUST`). With `mode: "local"`, `createApp` needs no
+`nativeBrain` and refuses one. It also refuses to start with a non-loopback host
+or origin, a trusted proxy, no durable database, a working directory inside the
+brain, or trust that names another directory. The hosted requirement below is
+unchanged. The experimental `BackendModuleContext.dataOnly` tells a backend that
+the repository is not trusted: it reads recorded sessions as files and starts
+nothing there, Git included. An absent field keeps today's behaviour.
+
 ### Native hosted storage (breaking host requirement, #1790)
 
 The maintainer approved managed Btrfs storage and its capacity scope on

@@ -51,6 +51,8 @@ export interface BackendRegistryOptions {
   /** Explicit host minima forwarded to every active descriptor. */
   versionRequirements?: Readonly<Record<string, BackendVersionRequirements>>;
   brainPath: string;
+  /** Read recorded sessions as files and run nothing in an untrusted brain (#3136). */
+  dataOnly?: true;
   agent: AgentConfig;
   /** Backends refused by startup validation; never constructed or routed to. */
   unavailableBackends?: readonly BackendBootFailure[];
@@ -629,6 +631,7 @@ export function createBackendRegistry(options: BackendRegistryOptions): BackendR
         exec: options.exec,
         ...(options.maintenance ? { maintenance: options.maintenance } : {}),
         brainPath,
+        ...(options.dataOnly ? { dataOnly: true as const } : {}),
         config: { ...agent },
         profiles: parsed.profiles,
         confirmBashPatterns: agent.confirmBashPatterns,

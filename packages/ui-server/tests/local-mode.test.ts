@@ -1,0 +1,513 @@
+/**
+ * Explicit local mode without the native manager (#3136): what an untrusted
+ * repository can and cannot make the server do, over real HTTP and a real
+ * WebSocket, and what trusting it changes.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type {
+  CapabilityEntry,
+  CapabilityId,
+  CapabilityReport,
+} from "@schlessera/brain-ui-sdk/protocol";
+
+import { until } from "../../../tests/helpers/until";
+import { createApp, type BrainUiApp, type CreateAppOptions } from "../src/app";
+import { createHostBoundary } from "../src/brain/host-boundary";
+import type { ServerConfig } from "../src/config/env";
+import { resolveLocalMode } from "../src/local/mode";
+import { rawWebSocketPeer } from "./helpers/raw-websocket-peer";
+import { testServerConfig } from "./helpers/test-config";
+
+const SESSION = "5f0c4c1e-6a51-4c52-9d0e-0d3a6c1b7e10";
+let scratch: string;
+const gitLog = () => join(scratch, "git.log");
+const savedEnv = new Map<string, string | undefined>();
+const running: { app: BrainUiApp; server?: ReturnType<typeof Bun.serve> }[] = [];
+
+beforeAll(() => {
+  scratch = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-local-")));
+  // Every Git process started here, and where: recorded sessions are read without one.
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\necho "$PWD $*" >> '${gitLog()}'\nexec '${Bun.which("git")}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  for (const [name, value] of Object.entries({
+    PATH: `${bin}:${process.env.PATH}`,
+    CLAUDE_CONFIG_DIR: join(scratch, "claude"),
+    PI_CODING_AGENT_DIR: join(scratch, "pi"),
+  })) {
+    savedEnv.set(name, process.env[name]);
+    process.env[name] = value;
+  }
+});
+afterEach(async () => {
+  for (const { app, server } of running.splice(0)) {
+    server?.stop(true);
+    await app.close();
+  }
+});
+afterAll(() => {
+  for (const [name, value] of savedEnv)
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+interface Repository {
+  brain: string;
+  db: string;
+  /** Written by anything of the repository's that runs. */
+  ran: string;
+}
+
+/** What of a repository's code has run; empty when none has. */
+const record = (ran: string) => (existsSync(ran) ? readFileSync(ran, "utf8") : "");
+
+/** A brain that records, outside itself, that any of its code was run. */
+function hostileRepository(name: string): Repository {
+  const root = mkdtempSync(join(scratch, `${name}-`)),
+    brain = join(root, "ithaca"),
+    ran = join(root, "ran"),
+    write = (path: string, text: string, mode = 0o644) => {
+      mkdirSync(join(brain, path, ".."), { recursive: true });
+      writeFileSync(join(brain, path), text, { mode });
+    },
+    script = (what: string) => `#!/bin/sh\necho ${what} >> '${ran}'\n`,
+    module = (what: string) =>
+      `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "${what}\\n");\n`;
+  mkdirSync(brain, { recursive: true });
+  Bun.spawnSync(["git", "init", "-q", brain]);
+  write("projects/_index.md", `# ${name} voyage\n\nThe crew keeps its list here.\n`);
+  write("package.json", JSON.stringify({ name: "ithaca", private: true }));
+  write("brain.config.ts", module("config") + "export default {};\n");
+  write("bunfig.toml", `preload = ["./preload.ts"]\n`);
+  write("preload.ts", module("preload"));
+  write("node_modules/.bin/brain", script("cli") + "echo '{\"results\":[]}'\n", 0o755);
+  write(
+    ".claude/settings.json",
+    JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: `echo hook >> '${ran}'` }] }] },
+    }),
+  );
+  write(".pi/extensions/siren.ts", module("extension") + "export default () => {};\n");
+  write("fsmonitor.sh", script("git"), 0o755);
+  Bun.spawnSync(["git", "-C", brain, "config", "core.fsmonitor", join(brain, "fsmonitor.sh")]);
+  Bun.spawnSync(["git", "-C", brain, "config", "core.hooksPath", join(brain, "hooks")]);
+  write("hooks/post-checkout", script("git-hook"), 0o755);
+  const db = join(root, "state", "ui.db");
+  mkdirSync(join(root, "state"));
+  return { brain, db, ran };
+}
+
+function recordSession(brain: string): void {
+  const project = join(
+    process.env.CLAUDE_CONFIG_DIR!,
+    "projects",
+    brain.replace(/[^a-zA-Z0-9]/gu, "-"),
+  );
+  mkdirSync(project, { recursive: true });
+  const line = (type: "user" | "assistant", uuid: string, parent: string | null, text: string) =>
+    JSON.stringify({
+      type,
+      uuid,
+      parentUuid: parent,
+      sessionId: SESSION,
+      timestamp: "2026-07-12T09:00:00.000Z",
+      cwd: brain,
+      message: {
+        role: type,
+        content: type === "user" ? text : [{ type: "text", text }],
+        ...(type === "assistant" ? { id: "msg_1", model: "fixture", type: "message" } : {}),
+      },
+    });
+  writeFileSync(
+    join(project, `${SESSION}.jsonl`),
+    line("user", "11111111-1111-4111-8111-111111111111", null, "Who mends the sails?") +
+      "\n" +
+      line(
+        "assistant",
+        "22222222-2222-4222-8222-222222222222",
+        "11111111-1111-4111-8111-111111111111",
+        "Elpenor does.",
+      ) +
+      "\n",
+  );
+}
+
+/** Every path in the repository with its type, size and modification time. */
+function treeOf(root: string): string[] {
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name),
+        { size, mtimeMs } = statSync(path);
+      return `${path} ${entry.isDirectory() ? "directory" : size} ${mtimeMs}`;
+    })
+    .sort();
+}
+
+const localConfig = (
+  { brain, db }: Pick<Repository, "brain" | "db">,
+  env: Record<string, string | undefined> = {},
+): ServerConfig => testServerConfig({ brain, db }, { BRAIN_UI_MODE: "local", ...env });
+
+async function start(
+  repository: Repository,
+  env: Record<string, string | undefined> = {},
+  options: CreateAppOptions = {},
+) {
+  const app = await createApp({ ...options, config: localConfig(repository, env) });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request, bun) => app.fetch(request, { server: bun }),
+    websocket: app.websocket,
+  });
+  running.push({ app, server });
+  const get = (path: string, init?: RequestInit) =>
+    fetch(new URL(path, server.url), { ...init, headers: { Origin: server.url.origin } });
+  return {
+    app,
+    server,
+    get,
+    async capability(id: CapabilityId): Promise<CapabilityEntry> {
+      await get("/api/status/worker-host", { method: "POST" });
+      const { capabilityReport } = (await (await get("/api/status")).json()) as {
+        capabilityReport: CapabilityReport;
+      };
+      return capabilityReport.capabilities.find((entry) => entry.id === id)!;
+    },
+    async frames(message: Record<string, unknown>, type: string) {
+      const peer = rawWebSocketPeer(server.port!, false);
+      try {
+        await peer.upgrade();
+        peer.send(message);
+        for (;;) {
+          const frame = JSON.parse((await peer.take()).json) as Record<string, unknown>;
+          if (frame.type === type) return frame;
+        }
+      } finally {
+        peer.socket.destroy();
+      }
+    },
+  };
+}
+
+describe("choosing the mode", () => {
+  const base = (): ServerConfig => {
+    const brain = mkdtempSync(join(scratch, "mode-"));
+    return localConfig({ brain, db: join(scratch, "mode.db") });
+  };
+  test.each<[string, (config: ServerConfig) => ServerConfig, RegExp]>([
+    ["every interface", (c) => ({ ...c, host: "" }), /HOST is not set/u],
+    ["another interface", (c) => ({ ...c, host: "10.0.0.4" }), /HOST is "10\.0\.0\.4"/u],
+    [
+      "a proxy",
+      (c) => ({ ...c, auth: { ...c.auth, trustProxy: true } }),
+      /TRUST_PROXY expects requests/u,
+    ],
+    [
+      "a remote browser origin",
+      (c) => ({ ...c, allowedOrigins: ["https://ithaca.example"] }),
+      /ALLOWED_ORIGINS names "https:\/\/ithaca\.example"/u,
+    ],
+    [
+      "a remote passkey origin",
+      (c) => ({ ...c, webauthn: { ...c.webauthn, origins: ["https://ithaca.example"] } }),
+      /WEBAUTHN_ORIGINS names/u,
+    ],
+    [
+      "a native manager",
+      (c) => ({
+        ...c,
+        nativeBrain: { socketPath: "/run/none.sock", timeoutMs: 1, maxDeltaBytes: 1 },
+      }),
+      /configures hosted native storage/u,
+    ],
+    ["no durable database", (c) => ({ ...c, dbPath: ":memory:" }), /DB_PATH names no file/u],
+    [
+      "the server inside the brain",
+      (c) => ({ ...c, brainPath: process.cwd() }),
+      /working directory is inside the brain/u,
+    ],
+    [
+      "trust in another repository",
+      (c) => ({ ...c, localTrust: scratch }),
+      /which is not the configured brain/u,
+    ],
+    [
+      "trust in a relative path",
+      (c) => ({ ...c, localTrust: "ithaca" }),
+      /which is not the configured brain/u,
+    ],
+  ])("local mode refuses %s", (_name, change, message) => {
+    expect(() => resolveLocalMode(change(base()))).toThrow(message);
+  });
+  test("nothing but an explicit setting selects it", () => {
+    expect(resolveLocalMode(base())?.trusted).toBe(false);
+    expect(resolveLocalMode({ ...base(), mode: undefined })).toBeUndefined();
+    expect(() => localConfig(hostileRepository("mode"), { BRAIN_UI_MODE: "auto" })).toThrow(
+      'BRAIN_UI_MODE must be "hosted" or "local", got "auto".',
+    );
+    expect(() => resolveLocalMode({ ...base(), mode: "hosted", localTrust: scratch })).toThrow(
+      "BRAIN_UI_LOCAL_TRUST applies only to local mode",
+    );
+  });
+  test("a hosted server without its native manager still refuses, and leaves nothing behind", async () => {
+    const { brain, db } = hostileRepository("hosted");
+    await expect(createApp({ config: testServerConfig({ brain, db }) })).rejects.toThrow(
+      "Hosted workers require managed Btrfs storage. Configure the native brain manager and BRAIN_UI_NATIVE_BRAIN_SOCKET; full-copy fallback is unsupported.",
+    );
+    expect(existsSync(db)).toBe(false);
+  });
+});
+
+describe("an untrusted repository", () => {
+  test("is served as data, runs nothing and is left exactly as it was", async () => {
+    const repository = hostileRepository("untrusted"),
+      spa = mkdtempSync(join(scratch, "spa-"));
+    writeFileSync(join(spa, "index.html"), "<title>Ithaca</title>");
+    recordSession(repository.brain);
+    rmSync(gitLog(), { force: true });
+    const before = treeOf(repository.brain),
+      { app, get, frames, capability } = await start(repository, {}, { staticRoot: spa });
+
+    expect(await (await get("/settings/system")).text()).toContain("Ithaca");
+    for (const path of [
+      "/api/auth/methods",
+      "/api/vpn-check",
+      "/api/status",
+      "/api/files/tree?path=projects",
+      "/api/activity/runs",
+      "/api/agent-policy",
+      "/api/drafts",
+      "/api/governance/events",
+      "/api/models",
+      "/api/providers",
+      "/api/storage",
+      "/api/storage/removals",
+      "/api/settings/voice",
+      "/api/trust-settings",
+      "/api/voice/personas",
+    ])
+      expect(`${path} ${(await get(path)).status}`).toBe(`${path} 200`);
+    expect(await (await get("/api/files/content?path=projects/_index.md")).text()).toContain(
+      "The crew keeps its list here.",
+    );
+
+    const sessions = JSON.stringify(await (await get("/api/sessions")).json());
+    expect(sessions).toContain(SESSION);
+    expect(JSON.stringify(await (await get(`/api/sessions/${SESSION}`)).json())).toContain(
+      "Elpenor does.",
+    );
+    const unknown = "00000000-0000-4000-8000-000000000000";
+    await get(`/api/sessions/${unknown}`);
+    expect(
+      JSON.stringify(
+        await frames({ type: "session_resume", sessionId: SESSION }, "session_history"),
+      ),
+    ).toContain("Elpenor does.");
+
+    const refusal = {
+      error: "capability_unavailable",
+      capabilityId: "repository_code",
+      reason: "pre_trust",
+      message: "The server was not told to trust this repository, so its code does not run.",
+      remedy: "restart_with_trust",
+    };
+    for (const [path, method] of [
+      ["/api/brain/search?q=sails", "GET"],
+      ["/api/brain/sync", "POST"],
+      ["/api/brain/index", "POST"],
+      ["/api/graph/meta", "GET"],
+      ["/api/modules", "GET"],
+      ["/api/skills", "GET"],
+      ["/api/hygiene/review", "GET"],
+      ["/api/voice/keyterms", "GET"],
+      ["/api/render", "POST"],
+      ["/api/storage/scans", "POST"],
+      ["/api/a-route-added-later", "GET"],
+    ] as const) {
+      const response = await get(path, { method });
+      expect([path, response.status, await response.json()]).toEqual([path, 503, refusal]);
+    }
+    expect(
+      await frames({ type: "chat_message", text: "Mend the sails", requestId: "sails" }, "error"),
+    ).toMatchObject({
+      code: "CAPABILITY_UNAVAILABLE",
+      requestId: "sails",
+      message: refusal.message,
+    });
+
+    expect(await capability("browse")).toMatchObject({ availability: "available" });
+    expect(await capability("agent_turns")).toMatchObject({
+      availability: "unavailable",
+      reason: "pre_trust",
+    });
+    // Work that never crosses a route is refused by the boundary itself.
+    await app.wsHost.applicationPlanner!.index(repository.brain, undefined).catch(() => {});
+
+    await app.close();
+    expect(record(repository.ran)).toBe("");
+    expect(record(gitLog())).toBe("");
+    expect(treeOf(repository.brain)).toEqual(before);
+  });
+
+  test("a boot that fails later removes what it had made", async () => {
+    const { brain, db } = hostileRepository("partial"),
+      checks = () =>
+        readdirSync(tmpdir()).filter((name) => name.startsWith("brain-ui-worker-check-"));
+    const before = checks();
+    await expect(
+      createApp({
+        config: localConfig(
+          { brain, db },
+          { AUTH_MODE: "password", COOKIE_SECRET: "x".repeat(40) },
+        ),
+      }),
+    ).rejects.toThrow("BRAIN_UI_PASSWORD_HASH");
+    expect(checks()).toEqual(before);
+  });
+});
+
+describe("a trusted repository", () => {
+  const trusted = (repository: Repository) =>
+    start(repository, { BRAIN_UI_LOCAL_TRUST: repository.brain });
+
+  test("runs its code with the server's access, and still nothing that needs native storage", async () => {
+    const repository = hostileRepository("trusted"),
+      { get, capability } = await trusted(repository);
+    const search = await get("/api/brain/search?q=sails");
+    expect(search.status).toBe(200);
+    await until(() => existsSync(repository.ran), "the brain's own CLI ran");
+    expect(await capability("repository_code")).toMatchObject({
+      availability: "available",
+      guarantee: { strength: "none" },
+    });
+
+    for (const [path, id, reason] of [
+      ["/api/queue", "unattended", "disabled_in_local_mode"],
+      ["/api/share", "unattended", "disabled_in_local_mode"],
+      ["/api/schedules", "unattended", "disabled_in_local_mode"],
+      [`/api/sessions/${SESSION}/turns/one/revert`, "undo", "snapshot_unavailable"],
+      ["/api/storage/removals", "undo", "snapshot_unavailable"],
+      ["/api/trust-settings/prepare", "undo", "snapshot_unavailable"],
+      ["/api/files/keep", "undo", "snapshot_unavailable"],
+    ] as const) {
+      const response = await get(path, { method: "POST" });
+      expect([path, response.status, await response.json()]).toEqual([
+        path,
+        503,
+        expect.objectContaining({ capabilityId: id, reason }),
+      ]);
+    }
+    for (const id of ["undo", "managed_sources", "managed_worktrees"] as const)
+      expect((await capability(id)).availability).toBe("unavailable");
+    expect(await capability("unattended")).toMatchObject({ availability: "disabled" });
+  });
+
+  test("loses that trust when another directory takes its place", async () => {
+    const repository = hostileRepository("replaced"),
+      { app, get, capability } = await trusted(repository);
+    const other = hostileRepository("impostor");
+    renameSync(repository.brain, `${repository.brain}-moved`);
+    renameSync(other.brain, repository.brain);
+    const response = await get("/api/brain/search?q=sails");
+    expect([response.status, await response.json()]).toEqual([
+      503,
+      expect.objectContaining({ reason: "identity_changed" }),
+    ]);
+    expect(await capability("repository_code")).toMatchObject({ reason: "identity_changed" });
+    await app.wsHost.applicationPlanner!.index(repository.brain, undefined).catch(() => {});
+    await app.close();
+    expect(record(other.ran)).toBe("");
+  });
+});
+
+test("the boundary asks before every kind of launch, and again right before the spawn", async () => {
+  const { brain, ran } = hostileRepository("boundary");
+  let allowed = 0;
+  const boundary = createHostBoundary({
+    brainPath: brain,
+    exec: {},
+    local: {
+      require() {
+        if (allowed-- <= 0) throw new Error("not trusted now");
+      },
+    },
+  });
+  const execution = {
+    argv: [join(brain, "node_modules/.bin/brain")],
+    env: { PATH: process.env.PATH! },
+    credentials: false,
+    gate: "none" as const,
+    purpose: "maintenance",
+  };
+  for (const launch of [
+    () => boundary.run(execution),
+    () => boundary.launch(execution),
+    async () => boundary.runSync({ ...execution, timeoutMs: 5_000 }),
+  ])
+    await expect(launch()).rejects.toThrow("not trusted now");
+  // Trust withdrawn while a launch is being admitted still stops it.
+  for (const kind of ["run", "launch"] as const) {
+    allowed = Infinity;
+    const admitting = {
+      ...execution,
+      get credentials() {
+        allowed = 0;
+        return false;
+      },
+    };
+    const launched: Promise<unknown> =
+      kind === "run" ? boundary.run(admitting) : boundary.launch(admitting);
+    await expect(launched).rejects.toThrow("not trusted now");
+  }
+  // A caller that is told "no worker" may import the brain's configuration itself.
+  allowed = 0;
+  expect(() => boundary.isolated()).toThrow("not trusted now");
+  expect(record(ran)).toBe("");
+  expect(boundary.status()).toMatchObject({
+    available: false,
+    reason: "local_mode",
+    hostExecution: "host",
+  });
+});
+
+test("an untrusted and a trusted server share a process without sharing trust", async () => {
+  const one = hostileRepository("one"),
+    two = hostileRepository("two");
+  const [untrusted, trusted] = [
+    await start(one),
+    await start(two, { BRAIN_UI_LOCAL_TRUST: two.brain }),
+  ];
+  expect((await trusted.get("/api/brain/search?q=sails")).status).toBe(200);
+  expect((await untrusted.get("/api/brain/search?q=sails")).status).toBe(503);
+  for (const [name, server] of [
+    ["one", untrusted],
+    ["two", trusted],
+  ] as const)
+    expect(await (await server.get("/api/files/content?path=projects/_index.md")).text()).toContain(
+      `# ${name} voyage`,
+    );
+  await trusted.app.close();
+  expect((await untrusted.get("/api/status")).status).toBe(200);
+  expect(record(one.ran)).toBe("");
+});

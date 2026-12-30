@@ -2722,6 +2722,8 @@ signatures (every public export and the types it is made of)
             backupRoots: readonly string[];
             gitRoots: readonly string[];
         };
+        mode?: "hosted" | "local";
+        localTrust?: string | null;
         nativeBrain?: {
             socketPath: string;
             timeoutMs: number;

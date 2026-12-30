@@ -1718,8 +1718,9 @@ run on this server, and where the server evaluates the brain's own code.
   `reason` is
   `server_cwd_in_brain` (the server was started inside the brain, so Bun
   already loaded the brain's `bunfig.toml` and `.env` into it),
-  `database_in_brain`, or `worker_host_unavailable` (with the probe's
-  requirement as `detail`). `hostExecution` stays `"worker"` once a governed
+  `database_in_brain`, `worker_host_unavailable` (with the probe's
+  requirement as `detail`), or `local_mode` (#3136: the server was started in
+  local development mode, which has no worker boundary). `hostExecution` stays `"worker"` once a governed
   turn has ever run on this brain or a real probe has proven the worker
   boundary in this process; otherwise it is `"host"`.
 
@@ -1727,6 +1728,27 @@ Boot records it, and `POST /api/status/worker-host` re-records it in its
 answer. Each change is logged once: a warning, except for
 `worker_host_unavailable`, which the worker host entry already warns about.
 Clients must tolerate it being absent.
+
+### Local development mode (additive, #3136)
+
+`BRAIN_UI_MODE=local` starts the interface without managed native storage
+([guide](../local-development.md)). The default, `hosted`, and its refusal to
+start without a native manager are unchanged, and nothing selects local mode by
+itself. In local mode every route keeps its shape. A route that needs something
+the server does not have answers 503 with a `CapabilityRefusal`, before it reads
+a body or has an effect:
+
+| Refused | When | `capabilityId`, `reason` |
+| --- | --- | --- |
+| Queue, share, schedule changes and the internal Queue poke | Always | `unattended`, `disabled_in_local_mode` |
+| Undo, code restoration, attachment removal, Keep in brain, and policy edits, all of which need the turn journal | Always | `undo`, `snapshot_unavailable` |
+| Every route that is not known to work on data alone | Repository not trusted | `repository_code`, `pre_trust` |
+| The same routes | Brain directory replaced since the server started | `repository_code`, `identity_changed` |
+
+A refused read never answers as an empty success. Accounts, settings, status,
+recorded sessions, activity and file reads need no trust. Over the WebSocket a
+refused message gets `error` with code `CAPABILITY_UNAVAILABLE`, the reason's
+`message` and the request's `requestId` and `sessionId`.
 
 <a id="internal-queue-poke-additive"></a>
 

@@ -225,6 +225,20 @@ export const ENV_VARS: readonly EnvVarDescriptor[] = [
   },
   // core paths / identity
   {
+    name: "BRAIN_UI_MODE",
+    description:
+      "Which guarantees the host must provide: `hosted` requires managed native storage; `local` runs for one developer on this machine without it, with fewer protections, and refuses a non-loopback `HOST`, `TRUST_PROXY`, a non-loopback allowed or public origin, a native manager socket and a server started inside the brain. Nothing selects `local` by itself. Any other value refuses to boot.",
+    default: "hosted",
+    required: false,
+  },
+  {
+    name: "BRAIN_UI_LOCAL_TRUST",
+    description:
+      "Absolute path of the brain whose code a local server may run, for this server process. It must be the configured brain. Unset, a local server reads that repository as data only. Refused in hosted mode.",
+    default: null,
+    required: false,
+  },
+  {
     name: "BRAIN_PATH",
     description: "Path to the brain repo the server operates on.",
     default: "$HOME/brain",
@@ -1114,6 +1128,10 @@ export interface ServerConfig {
   };
   /** Trusted host roots only; never accepted from Storage HTTP requests. */
   storage?: { backupRoots: readonly string[]; gitRoots: readonly string[] };
+  /** BRAIN_UI_MODE; absent means hosted. Validated by `createApp`, which refuses any other value. */
+  mode?: "hosted" | "local";
+  /** BRAIN_UI_LOCAL_TRUST: the brain whose code a local server may run. */
+  localTrust?: string | null;
   /** Host-only Unix service for managed native brain storage. */
   nativeBrain?: {
     socketPath: string;
@@ -1475,6 +1493,8 @@ export function resolveServerConfig(env: EnvRecord = process.env): ServerConfig 
   return {
     compute: resolveComputeConfig(env, dbPath),
     nativeBrain: resolveNativeBrainConfig(env),
+    mode: resolveMode(env.BRAIN_UI_MODE),
+    localTrust: env.BRAIN_UI_LOCAL_TRUST || null,
     referenceSource: resolveReferenceSourceConfig(env),
     providerRecipientOrigins: parseProviderRecipientOrigins(
       env.BRAIN_UI_PROVIDER_RECIPIENT_ORIGINS,
@@ -1595,6 +1615,12 @@ export function resolveServerConfig(env: EnvRecord = process.env): ServerConfig 
     },
     exec: execConfig(env),
   };
+}
+
+function resolveMode(value: string | undefined): NonNullable<ServerConfig["mode"]> {
+  if (!value) return "hosted";
+  if (value === "hosted" || value === "local") return value;
+  throw new Error(`BRAIN_UI_MODE must be "hosted" or "local", got ${JSON.stringify(value)}.`);
 }
 
 function resolveNativeBrainConfig(env: EnvRecord): ServerConfig["nativeBrain"] {

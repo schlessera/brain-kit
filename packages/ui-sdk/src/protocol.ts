@@ -2847,7 +2847,9 @@ export type GovernedUnavailableReason =
   | "private_state_in_brain"
   | "private_state_unverified"
   | "private_state_exposed"
-  | "worker_host_unavailable";
+  | "worker_host_unavailable"
+  /** A local-mode server, which has no worker boundary (additive, #3136). */
+  | "local_mode";
 
 export type GovernedStatus = {
   hostExecution: "worker" | "host";
