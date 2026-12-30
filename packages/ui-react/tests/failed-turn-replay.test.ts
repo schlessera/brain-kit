@@ -4049,6 +4049,7 @@ describe("a failed message when the next one waits for an approval", () => {
                   else {
                     expect(messages(page).at(-1)).toBe(stopped()[0]);
                     expect(stopped()[0]!.fromHistory).toBeUndefined();
+                    expect(stopped()[0]!.content).toBe(texts.join(""));
                   }
                   const retry = end === "a result" ? "two" : undefined;
                   for (let n = 0; n < 3; n++) {
@@ -4203,6 +4204,166 @@ describe("a failed message when the next one waits for an approval", () => {
         expect(words(page)).toContainEqual(["With the ebb.", "failed"]);
       }
     });
+  });
+
+  // Neither replay below lines up with what the page drew, row for row.
+  describe("that a replay draws twice, or not at all", () => {
+    const ROW = "Row!";
+    const steps = ["At ", "dawn."];
+    const rows = (texts: string[], turnId?: string) =>
+      texts.map((text) => row("assistant", text, turnId));
+    const stop = (page: Page, end: keyof typeof ends) =>
+      Socket.last.deliver(
+        { ...ends[end], sessionId: VOYAGE, turnId: "two" },
+        { ...idle, turnId: "two" },
+      );
+    const asks = (page: Page, text: string) =>
+      messages(page).filter((m) => m.role === "user" && m.content === text);
+    const stopsWith = ["an error", "a result"] as const;
+
+    for (const end of stopsWith)
+      for (const text of ["", "At dawn."])
+        for (const held of text ? [0, 1, 2] : [0])
+          for (const name of ["two", undefined])
+            for (const cards of [[], [card("row")]])
+              for (const drops of [1, 2])
+                test(`is there once in a chat that was empty (${end}, ${text || "no text"}, ${held} steps held, ${name ?? "no name"}, ${cards.length} cards, ${drops} drops)`, async () => {
+                  const page = await sending(false, []);
+                  page.send(ROW, "second");
+                  page.starts("two", "second");
+                  if (text) page.says("two", text);
+                  const host = [row("user", ROW, name), ...rows(steps.slice(0, held), name)];
+                  for (let n = 0; n < drops; n++) await returns(page, host, cards);
+                  const running = page.chat().buffers[VOYAGE]!.isStreaming;
+                  stop(page, end);
+                  expect(asks(page, ROW)).toHaveLength(1);
+                  // The connection alone reports an error of an answer that is all there.
+                  const fails = running || end === "a result" ? 1 : 0;
+                  for (let n = 0; n < 3; n++) {
+                    respond(await page.reconnect(), host);
+                    expect(asks(page, ROW), `replay ${n + 1}`).toHaveLength(1);
+                    expect(words(page).filter(([, why]) => why)).toHaveLength(fails);
+                    expect(words(page)[0]).toEqual(said(ROW));
+                  }
+                  // The next one goes below it, and changes nothing above.
+                  const before = words(page);
+                  page.turn(TIDE, "third", { answer: "It turns." });
+                  host.push(row("user", TIDE), row("assistant", "It turns."));
+                  for (let n = 0; n < 2; n++) {
+                    respond(await page.reconnect(), host);
+                    expect(words(page)).toEqual([...before, said(TIDE), said("It turns.")]);
+                  }
+                });
+
+    for (const end of stopsWith)
+      for (const same of [false, true])
+        for (const parts of [["At dawn."], steps, ["At ", "da", "wn."]])
+          for (const partial of ["", "The oars"])
+            // Three steps take away what was said before them (#6852).
+            for (const when of parts.length > 2 ? ["after"] : ["before", "after"])
+              for (const cards of [[], [card("row")]])
+                for (const log of [LOG, []])
+                  test(`comes back with its failure (${end}, ${same ? "the same words" : "its own words"} below ${parts.length} steps, ${partial || "no text"} said ${when}, ${cards.length} cards, ${log.length} rows)`, async () => {
+                    const page = await sending(false, log);
+                    page.turn(ROW, "first", { answer: "At dawn." });
+                    Socket.last.deliver({ ...idle, turnId: "first" });
+                    const text = same ? ROW : TIDE;
+                    page.send(text, "second");
+                    page.starts("two", "second");
+                    if (when === "before" && partial) page.says("two", partial);
+                    const above = [...log, row("user", ROW), ...rows(parts)];
+                    await returns(page, above, cards);
+                    if (when === "after" && partial) page.says("two", partial);
+                    stop(page, end);
+                    expect(asks(page, text).at(-1)!.requestId).toBe("second");
+                    const own: Shown[] = [said(text), [partial, "failed"]];
+                    for (let n = 0; n < 3; n++) {
+                      respond(await page.reconnect(), above);
+                      expect(words(page), `replay ${n + 1}`).toEqual([...shown(above), ...own]);
+                    }
+                    // The host has its message in the end, and then what it said.
+                    const later = [row("user", text), ...(partial ? rows([partial]) : [])];
+                    for (const count of [1, later.length])
+                      for (let n = 0; n < 2; n++) {
+                        respond(await page.reconnect(), [...above, ...later.slice(0, count)]);
+                        expect(words(page)).toEqual([...shown(above), ...own]);
+                      }
+                  });
+
+    test("comes back when a replay left no row that runs", async () => {
+      const page = await sending(false);
+      page.turn(ROW, "first", { answer: "At dawn." });
+      Socket.last.deliver({ ...idle, turnId: "first" });
+      page.send(TIDE, "second");
+      page.starts("two", "second");
+      const above = [...LOG, row("user", ROW), ...rows(["At ", "da", "wn."])];
+      respond(await page.reconnect(), above);
+      expect(words(page)).toEqual(shown(above));
+      Socket.last.deliver({ ...ends["an error"], sessionId: VOYAGE, turnId: "another" });
+      expect(words(page)).toEqual(shown(above));
+      Socket.last.deliver({ ...ends["an error"], sessionId: VOYAGE, turnId: "two" });
+      expect(words(page)).toEqual([...shown(above), ...lost(TIDE)]);
+    });
+
+    test("comes back with its picture", async () => {
+      const revoke = spyOn(URL, "revokeObjectURL");
+      try {
+        const page = await sending(false);
+        page.turn(ROW, "first", { answer: "At dawn." });
+        page.send(TIDE, "second", [
+          { id: "tide", name: "tide.png", previewUrl: "blob:tide" },
+        ] as never);
+        page.starts("two", "second");
+        const above = [...LOG, row("user", ROW), ...rows(steps)];
+        await returns(page, above, []);
+        expect(asks(page, TIDE)).toEqual([]);
+        stop(page, "a result");
+        expect(asks(page, TIDE)[0]!.attachments![0]!.previewUrl).toBe("blob:tide");
+        respond(await page.reconnect(), above);
+        expect(revoke).not.toHaveBeenCalled();
+      } finally {
+        revoke.mockRestore();
+      }
+    });
+
+    for (const end of stopsWith)
+      test(`fails once when the host names only the end of its answer (${end})`, async () => {
+        const page = await sending(false, []);
+        const texts = ["At dawn. ", "Heave. ", "Ho."];
+        const used = ["look", "listen"].map((id) => ({
+          id,
+          name: "Read",
+          input: {},
+          output: "",
+        }));
+        page.send(ROW, "second");
+        page.starts("two", "second");
+        for (const [i, { id }] of used.entries()) {
+          const tool = { sessionId: VOYAGE, turnId: "two", toolUseId: id };
+          page.says("two", texts[i]!);
+          Socket.last.deliver(
+            { ...tool, type: "tool_use_start", toolName: "Read" },
+            { ...tool, type: "tool_use_complete", input: {} },
+            { ...tool, type: "tool_result", output: "", isError: false },
+          );
+        }
+        const host = [
+          row("user", ROW),
+          ...texts.map((text, i) => ({
+            ...row("assistant", text, i === 2 ? "two" : undefined),
+            toolCalls: used.slice(i, i + 1),
+          })),
+        ] as SessionHistoryMessage[];
+        await returns(page, host.slice(0, -1), []);
+        page.says("two", texts[2]!);
+        stop(page, end);
+        const drawn = shown(host);
+        drawn[drawn.length - 1]![1] = "failed";
+        for (let n = 0; n < 3; n++) {
+          respond(await page.reconnect(), host);
+          expect(words(page), `replay ${n + 1}`).toEqual(drawn);
+        }
+      });
   });
 
   // An approval says no more about the messages than the status that follows it.

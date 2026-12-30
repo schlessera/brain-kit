@@ -13,6 +13,7 @@ import {
   keepUnsaved,
   pairTurns,
   turnsIn,
+  withItsPrompt,
   withoutUnsaved,
 } from "../src/stores/chat-slices/unsaved-failures.js";
 import type { ChatMessage } from "../src/stores/chat-state.js";
@@ -1308,7 +1309,8 @@ describe("the answer that a failure without its message goes to", () => {
   for (const [name, [above, asked, rows]] of Object.entries(cases))
     test(`is ${above ? "an earlier turn's" : "its own"} below ${name}`, () => {
       const index = rows.findIndex((one) => one.role === "assistant");
-      expect(answersAbove(rows, index, "two", asked)).toBe(above);
+      const prompt = asked === undefined ? undefined : you(asked, { requestId: "two" });
+      expect(answersAbove(rows, index, "two", prompt)).toBe(above);
     });
 
   test("ends as it is when nothing says what the host had of it", () => {
@@ -1316,7 +1318,10 @@ describe("the answer that a failure without its message goes to", () => {
     root.stores.chat.setState(({ buffers }) => ({
       buffers: {
         ...buffers,
-        [VOYAGE]: { ...buffers[VOYAGE]!, asked: { turn: "two", text: TIDE } },
+        [VOYAGE]: {
+          ...buffers[VOYAGE]!,
+          asked: { turn: "two", prompt: you(TIDE, { sentBelow: 1 }) },
+        },
       },
     }));
     chat().failAssistantMessage(VOYAGE, NO_CREW, "two");
@@ -1331,9 +1336,146 @@ describe("the answer that a failure without its message goes to", () => {
     chat().addUserMessage(VOYAGE, TIDE, "typed", undefined, { requestId: "first" });
     chat().addUserMessage(VOYAGE, "Row!", "typed", undefined, { requestId: "second" });
     chat().noteAsked(VOYAGE, "first", "two");
-    expect(chat().buffers[VOYAGE]!.asked).toEqual({ turn: "two", text: TIDE });
+    expect(chat().buffers[VOYAGE]!.asked).toMatchObject({
+      turn: "two",
+      prompt: { content: TIDE, requestId: "first", sentBelow: 0 },
+    });
     chat().noteAsked(VOYAGE, "another page's", "three");
-    expect(chat().buffers[VOYAGE]!.asked).toEqual({ turn: "two", text: TIDE });
+    expect(chat().buffers[VOYAGE]!.asked).toMatchObject({
+      turn: "two",
+      prompt: { content: TIDE, requestId: "first", sentBelow: 0 },
+    });
+  });
+});
+
+describe("the message above an answer that failed", () => {
+  const TIDE = "And the tide?";
+  const here = { fromHistory: undefined };
+  const mine = (more = {}) => you(TIDE, { ...here, requestId: "two", sentBelow: 0, ...more });
+  const stopped = it("", { ...here, turnId: "two", failure: NO_CREW, failureReceived: true });
+  const shell = it("", { ...here, turnId: "two", turnShell: true });
+  const texts = (rows: ChatMessage[]) => rows.map((m) => m.content || (m.failure ? "!" : "card"));
+  /** What is drawn once the last of `rows` has failed. */
+  const after = (rows: ChatMessage[], asked?: ChatMessage) =>
+    texts(withItsPrompt(rows, rows.length - 1, asked));
+
+  test("comes back above its cards when a replay took it away", () => {
+    const rows = [you(ASK), it("Aye."), shell, stopped];
+    expect(after(rows, mine())).toEqual([ASK, "Aye.", TIDE, "card", "!"]);
+    expect(after(rows)).toEqual(texts(rows));
+    const back = withItsPrompt(rows, 3, mine({ fromHistory: true }))[2]!;
+    expect([back.requestId, back.fromHistory]).toEqual(["two", undefined]);
+  });
+
+  test("does not come back when it is there, or when the host has one more like it", () => {
+    for (const rows of [
+      [mine(), stopped],
+      [you(TIDE), it("Aye."), stopped],
+      [you(`${ASK}\n\n${TIDE}`), stopped],
+    ])
+      expect(after(rows, mine())).toEqual(texts(rows));
+    const earlier = [you(TIDE), it("Aye."), stopped];
+    expect(after(earlier, mine({ sentBelow: 1 }))).toEqual([TIDE, "Aye.", TIDE, "!"]);
+  });
+
+  test("is one with the host's copy right above it", () => {
+    const rows = [you(TIDE, { id: "host" }), mine(), shell, stopped];
+    expect(after(rows)).toEqual([TIDE, "card", "!"]);
+    const [one] = withItsPrompt(rows, 3, undefined);
+    expect([one!.id, one!.requestId, one!.fromHistory]).toEqual(["host", "two", true]);
+  });
+
+  test("stays beside a row above it that is not the host's copy", () => {
+    for (const rows of [
+      [you(ASK), mine(), stopped],
+      [you(TIDE, here), mine(), stopped],
+      [it(TIDE), mine(), stopped],
+      [you(TIDE), it("Aye."), you(ASK), mine(), stopped],
+      // It was sent below the one that is there.
+      [you(TIDE), mine({ sentBelow: 1 }), stopped],
+      // Nothing says how many there were before.
+      [you(TIDE), mine({ sentBelow: undefined }), stopped],
+      [you(TIDE), you(TIDE, { sentBelow: 0 }), stopped],
+    ])
+      expect(after(rows)).toEqual(texts(rows));
+  });
+
+  test("knows how many were like it when it was sent, once the host's history is here", () => {
+    const send = (requestId?: string) =>
+      chat().addUserMessage(VOYAGE, TIDE, "typed", undefined, requestId ? { requestId } : {});
+    const counts = () => chat().buffers[VOYAGE]!.messages.map((m) => m.sentBelow);
+    send("early");
+    expect(counts()).toEqual([undefined]);
+    chat().setMessages(VOYAGE, []);
+    chat().finishHistoryReplay(VOYAGE, false);
+    replay([[you(TIDE), it("Aye.")]]);
+    const held = counts().length;
+    send("one");
+    send("two");
+    send();
+    expect(counts().slice(held)).toEqual([held - 1, held, undefined]);
+    // A new chat has no history to wait for.
+    chat().addUserMessage(null, TIDE, "typed", undefined, { requestId: "first" });
+    expect(chat().draft!.messages[0]!.sentBelow).toBe(0);
+  });
+
+  /** The page's message with a picture, which a receipt gave the turn of this name. */
+  const pictured = (name: string) => {
+    const picture = [{ previewUrl: `blob:${name}`, name: `${name}.png` }] as never;
+    chat().addUserMessage(VOYAGE, TIDE, "typed", picture, { requestId: name });
+    chat().noteAsked(VOYAGE, name, name);
+  };
+  const gone = (name: string) =>
+    !chat().buffers[VOYAGE]!.messages.some((m) => m.requestId === name);
+  /** The object URLs that the page let go of. */
+  const released = (act: () => void) => {
+    const revoke = spyOn(URL, "revokeObjectURL");
+    try {
+      act();
+      return [...new Set(revoke.mock.calls.flat())];
+    } finally {
+      revoke.mockRestore();
+    }
+  };
+  const HOST = () => [you(ASK), it("Aye.")];
+
+  test("lets go of an older one's picture, not of its own", () => {
+    replay([HOST()]);
+    expect(released(() => ["one", "two"].forEach(pictured))).toEqual([]);
+    // Both are gone; only the newest can come back.
+    expect(
+      released(() => {
+        replay([HOST()], true);
+        replay([HOST()]);
+      }),
+    ).toEqual(["blob:one"]);
+    expect([gone("one"), gone("two")]).toEqual([true, true]);
+    expect(released(() => pictured("three"))).toEqual(["blob:two"]);
+  });
+
+  test("keeps its picture when a later part of a replay takes it away", () => {
+    replay([HOST()]);
+    pictured("two");
+    expect(
+      released(() => {
+        chat().setMessages(VOYAGE, HOST());
+        chat().appendMessages(VOYAGE, [you("Heave!"), it("Ho.")]);
+      }),
+    ).toEqual([]);
+    expect(gone("two")).toBe(true);
+  });
+
+  test("lets go of its picture with the chat", () => {
+    replay([HOST()]);
+    pictured("two");
+    replay([HOST()]);
+    expect(gone("two")).toBe(true);
+    expect(
+      released(() => {
+        for (let n = 0; n < 9; n++) chat().setMessages(`harbour-${n}`, HOST());
+      }),
+    ).toEqual(["blob:two"]);
+    expect(chat().buffers[VOYAGE]).toBeUndefined();
   });
 });
 
