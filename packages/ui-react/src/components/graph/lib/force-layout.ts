@@ -2,10 +2,10 @@ import type Graph from "graphology";
 import forceAtlas2, { type ForceAtlas2Settings } from "graphology-layout-forceatlas2";
 import defaults from "graphology-layout-forceatlas2/defaults.js";
 import { graphToByteArrays, assignLayoutChanges } from "graphology-layout-forceatlas2/helpers.js";
-import iterate from "graphology-layout-forceatlas2/iterate.js";
+import iterate from "./force-iterate.js";
 
-// Both loops stop between indivisible operations. Leave room for a
-// slower next iteration or collision batch and for input on a busy frame.
+// Both loops stop at checkpoints inside a pass. Leave room for a
+// slower next checkpoint and for input on a busy frame.
 export const FORCE_SLICE_MS = 4;
 const FRAME_MS = 1000 / 60;
 
@@ -13,7 +13,7 @@ export interface ForceJob {
   nodes: Float32Array<ArrayBuffer>;
   edges: Float32Array<ArrayBuffer>;
   iterations: number;
-  settings: ForceAtlas2Settings;
+  settings: Required<ForceAtlas2Settings>;
 }
 
 async function workerLayout(
@@ -55,7 +55,7 @@ export function yieldTask() {
   return scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
-// A single cold iterate can take a full frame. Yield continuations can
+// A cold batch can take a full frame. Yield continuations can
 // otherwise run back to back even then. Give a pending paint a chance before
 // posting the next task. Hidden tabs may never receive the frame callback.
 async function waitForPaint(signal: AbortSignal) {
@@ -95,12 +95,16 @@ export async function layoutForceGraph(
     return "worker";
   }
   const { nodes, edges, settings, iterations } = makeJob();
-  // Matrix construction and a cold first iteration can each fill a frame.
+  // Matrix construction and a cold first batch can each fill a frame.
   // Leave the same paint opportunity here as after an over-budget batch.
   if (typeof requestAnimationFrame === "function") {
     await waitForPaint(signal);
     if (signal.aborted) return;
   }
+  // A checkpoint can occur after some forces have already been applied.
+  // Preserve the tree, cursors and accumulators until that iteration ends.
+  // Cancellation discards this job without writing back partial positions.
+  let pending: ReturnType<typeof iterate> | undefined;
   for (let i = 0; i < iterations;) {
     await yieldTask();
     if (signal.aborted) return;
@@ -108,8 +112,11 @@ export async function layoutForceGraph(
     const until = start + FORCE_SLICE_MS;
     const limit = Math.min(iterations, i + 10);
     do {
-      iterate(settings, nodes, edges);
-      i++;
+      pending ??= iterate(settings, nodes, edges);
+      if (pending.next().done) {
+        pending = undefined;
+        i++;
+      }
     } while (i < limit && performance.now() < until);
     if (
       i < iterations &&

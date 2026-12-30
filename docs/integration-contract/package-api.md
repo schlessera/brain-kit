@@ -8,8 +8,9 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
 `@schlessera/brain-ui-react/graph-layout-worker` is a standalone module worker
 asset for the force graph. Set the optional `BrainUiConfig.graphLayoutWorkerUrl`
 to its URL from the same version of the package. An omitted or empty URL
-(default `""`), a failed start or a worker error uses yielding main-thread
-batches. The worker's messages are internal to that version.
+(default `""`), a failed start or a worker error uses a yielding main-thread
+fallback that can resume within an iteration. The worker's messages are
+internal to that version.
 
 ## Transcript windows (additive, #6706)
 

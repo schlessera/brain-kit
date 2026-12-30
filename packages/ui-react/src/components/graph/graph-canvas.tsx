@@ -1,8 +1,8 @@
 import { discoveryLayout, discoveryRootIdentity } from "../../lib/discovery-layout.js";
 /**
  * The rendering seam: only this canvas imports Sigma and builds Graphology
- * graphs. The force-layout helper and graph-layout-worker module share the
- * ForceAtlas2 iteration kernel. Callers still pass renderer-agnostic data.
+ * graphs. The worker runs upstream ForceAtlas2. The fallback can suspend
+ * the same arithmetic within a pass. Callers pass renderer-agnostic data.
  *
  * Loaded via React.lazy from graph-page, so sigma lands in its own chunk and
  * the main bundle stays untouched.
@@ -342,7 +342,37 @@ class EmptyProgram {
   kill() {}
 }
 
-class ForceRenderer extends Sigma {
+class SceneRenderer extends Sigma {
+  private opening?: AbortSignal;
+
+  private get waitingForDraw() {
+    return this.opening && !this.opening.aborted;
+  }
+
+  // Sigma's setGraph calls refresh, which normally rebuilds both attribute
+  // caches and immediately processes and draws the entire graph. On opening
+  // there is no previous scene to keep interactive. Build the caches now,
+  // then let the caller draw them in a separate, cancellable task. Leave
+  // replacements synchronous so picking always matches the visible graph.
+  async indexOpening(graph: Graph, signal: AbortSignal) {
+    this.opening = signal;
+    try {
+      this.setGraph(graph);
+      await yieldTask();
+    } finally {
+      if (this.opening === signal) this.opening = undefined;
+    }
+  }
+  override refresh(options?: Parameters<Sigma["refresh"]>[0]) {
+    return super.refresh(this.waitingForDraw ? { ...options, schedule: true } : options);
+  }
+  override scheduleRender() {
+    // The opening already owns a continuation, including on hidden tabs.
+    return this.waitingForDraw ? this : super.scheduleRender();
+  }
+}
+
+class ForceRenderer extends SceneRenderer {
   private ready = false;
 
   // Sigma's constructor creates layers in stacking order and ignores the
@@ -450,7 +480,7 @@ export default function GraphCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const radialRoot = useRef<string | null>(null);
   const ringCanvasRef = useRef<HTMLCanvasElement>(null);
-  const sigmaRef = useRef<Sigma | null>(null);
+  const sigmaRef = useRef<SceneRenderer | null>(null);
   const needsForceLayout = layout === "force" && data.nodes.length > 2;
   const [ready, setReady] = useState(!needsForceLayout);
   const [mount, setMount] = useState(ready);
@@ -511,7 +541,7 @@ export default function GraphCanvas({
     if (!container) return;
     const graph = new Graph({ type: "directed", multi: false });
     const nodeProgram = outlinedNodeProgram(() => themeRef.current.background);
-    const Renderer = ready ? Sigma : ForceRenderer;
+    const Renderer = ready ? SceneRenderer : ForceRenderer;
     const renderer = new Renderer(graph, container, {
       allowInvalidContainer: true,
       renderLabels: true,
@@ -733,7 +763,7 @@ export default function GraphCanvas({
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- restyle effect applies display-only props in place without re-running layout or resetting the camera.
   }, [ready, data, layout, sceneKey, graphLayoutWorkerUrl]);
 
-  function prepareScene(renderer: Sigma) {
+  function prepareScene(renderer: SceneRenderer) {
     const current = renderer.getGraph();
     // Inserting every force-layout node and edge into the live graph would
     // schedule a Sigma refresh per item. Publish the detached scene once.
@@ -904,7 +934,25 @@ export default function GraphCanvas({
         buildGraph(step.value);
         await yieldTask();
         if (signal.aborted) return;
-        if (width === container.clientWidth && height === container.clientHeight) break;
+        const sameSize = () => width === container.clientWidth && height === container.clientHeight;
+        if (sameSize()) {
+          if (previous.size) break;
+          Object.assign(interactionRef.current, focusForGraph(graph, callbacksRef.current));
+          // A superseding scene must still see the empty original, never
+          // the positions from an opening which did not reach its draw.
+          const discard = () => {
+            if (sigmaRef.current === renderer) renderer.setGraph(current);
+          };
+          signal.addEventListener("abort", discard, { once: true });
+          try {
+            await renderer.indexOpening(graph, signal);
+          } finally {
+            signal.removeEventListener("abort", discard);
+          }
+          if (signal.aborted) return;
+          if (sameSize()) break;
+          discard();
+        }
         graph.clear();
       }
       publish();
@@ -956,8 +1004,11 @@ export default function GraphCanvas({
       // Run synchronously so Sigma indexes the graph and populates its
       // normalizationFunction before the label effect projects viewport coords.
       if (graph === current) renderer.refresh();
-      else {
-        // setGraph draws synchronously, before the next label effect.
+      else if (!previous.size) {
+        // indexOpening already installed the graph and populated the caches.
+        // An empty partial refresh processes them without building them twice.
+        renderer.refresh({ partialGraph: {} });
+      } else {
         Object.assign(interactionRef.current, focusForGraph(graph, callbacksRef.current));
         renderer.setGraph(graph);
       }

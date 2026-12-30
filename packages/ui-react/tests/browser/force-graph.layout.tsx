@@ -362,6 +362,7 @@ for (const configured of [true, false]) {
         requireStep("apply positions", "measured");
         requireStep("separation", "instant");
         requireStep("publish", "measured");
+        if (phase === "opening") requireStep("continuation", "instant");
         requireStep("render", "measured");
         requireStep("select labels", "measured");
         requireStep("draw labels", "measured");
@@ -774,3 +775,40 @@ for (const action of ["supersession", "unmount"]) {
     expect(host.querySelector("[data-lazy-chunk-error]")).toBeNull();
   });
 }
+
+test("opening can be cancelled between Sigma indexing and the first draw", async (ctx) => {
+  const { scene, show } = await mountGraph(ctx);
+  const original = scene.getGraph();
+  const gate = Promise.withResolvers<void>();
+  const resume = window.scheduler.yield.bind(window.scheduler);
+  const seen: number[] = [];
+  const draw = () => seen.push(scene.getGraph().order);
+  scene.on("beforeRender", draw);
+  let holding = false;
+  const pause = vi.spyOn(window.scheduler, "yield").mockImplementation(() => {
+    if (scene.getGraph() === original) return resume();
+    holding = true;
+    return gate.promise;
+  });
+  ctx.onTestFinished(() => {
+    gate.resolve();
+    pause.mockRestore();
+    scene.off("beforeRender", draw);
+  });
+  show(true);
+  await expect.poll(() => holding || seen.includes(500), sceneWait).toBe(true);
+  expect(seen).not.toContain(500);
+  expect(holding).toBe(true);
+  expect(scene.getNodeDisplayData("499")?.label).toBe("Ithaca 499");
+  // A theme refresh or a camera redraw can arrive while the task is held.
+  scene.refresh({ skipIndexation: true });
+  scene.scheduleRender();
+  await new Promise(requestAnimationFrame);
+  expect(seen).not.toContain(500);
+  show(false);
+  gate.resolve();
+  await resume();
+  expect(seen).not.toContain(500);
+  expect(scene.getGraph()).toBe(original);
+  expect(scene.getNodeDisplayData("499")).toBeUndefined();
+});
