@@ -123,7 +123,8 @@ const viewer = async (name: string) => {
   return {
     dialog,
     button: (label: string) => within(dialog).getByRole("button", { name: label }),
-    thumb: (label: string) => within(dialog).getByRole("radio", { name: label }),
+    /** The strip mounts a thumbnail only once it has its size and has centred the selected one. */
+    thumb: (label: string) => within(dialog).findByRole("radio", { name: label }),
     says: (text: string) => expect(within(dialog).getByText(text)).toBeTruthy(),
   };
 };
@@ -303,7 +304,19 @@ export const NotLoaded = meta.story({
     const { button, thumb, says } = await viewer("Photo 12");
     await says("Photo 12 couldn't be loaded");
     await says("Check the connection, then try again. The other photos are still here.");
-    await expect(thumb("Photo 14").textContent, "marked, with its number").toBe("14");
+    for (const [label, lost] of [
+      ["Photo 12", true],
+      ["Photo 13", false],
+      ["Photo 14", true],
+    ] as const) {
+      const photo = await thumb(label);
+      await expect(Boolean(photo.querySelector(".bk-photo-lost")), `${label}: the mark`).toBe(lost);
+      await expect(Boolean(photo.querySelector("img")), `${label}: a picture`).toBe(!lost);
+      await expect(photo.getAttribute("aria-description"), `${label}: what is read out`).toBe(
+        lost ? "Picture not loaded" : null,
+      );
+      await expect(photo.textContent, `${label}: its number`).toBe(label.slice("Photo ".length));
+    }
     await waitFor(() => expect(document.activeElement).toBe(button("Try again")));
     await userEvent.click(button("Try again"));
     await expect(args.onReload).toHaveBeenCalledWith(12);
