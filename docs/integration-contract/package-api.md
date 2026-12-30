@@ -6649,6 +6649,13 @@ unchanged. The experimental `BackendModuleContext.dataOnly` tells a backend that
 the repository is not trusted: it reads recorded sessions as files and starts
 nothing there, Git included. An absent field keeps today's behaviour.
 
+### Trusted local workers (additive, #3137)
+
+`PrepareWorkerSandboxOptions` takes `scratchGit` (`ScratchGit`, also exported):
+how the caller runs the Git checks of the brain's scratch folder. A trusted
+local server passes its own Git. Without it a maintenance worker runs them, as
+in every hosted turn.
+
 ### Shared packages in local mode (additive, #3140)
 
 `PrepareWorkerSandboxOptions` takes `sharedPackages`. With it, a `governed`

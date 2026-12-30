@@ -185,6 +185,7 @@ export type {
   WorkerLimitsPlan,
   WorkerResourceLimits,
 } from "./server/worker-limits.js";
+export type { ScratchGit } from "./server/worker-sandbox.js";
 export type { WorkerOutputStorage } from "./server/worker-native-output.js";
 export type { StateLedger } from "./server/worker-state-budget.js";
 export type { LimitsInput } from "./server/worker-state-limits.js";

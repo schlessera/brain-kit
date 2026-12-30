@@ -97,6 +97,14 @@ export const ENV_VARS: readonly EnvVarSpec[] = [
       "credential is read. A malformed entry refuses every relayed pi turn.",
     required: false,
   },
+  {
+    name: "PI_CODING_AGENT_DIR",
+    description:
+      "pi's own state directory: its login, models and settings. Inside an " +
+      "agent worker the server sets it to that worker's private copy.",
+    default: "~/.pi/agent",
+    required: false,
+  },
   ...REVERSE_GEOCODE_ENV_VARS,
 ];
 

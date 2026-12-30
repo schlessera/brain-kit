@@ -546,6 +546,7 @@ to touch `process.env`.
 | `NOMINATIM_PUBLIC_SERVICE_ELIGIBLE` | Explicit informed public Nominatim eligibility; enabled alone does not qualify. Configure a suitable endpoint for excluded uses. | false |
 | `NOMINATIM_URL` | Reverse-geocoding endpoint. | https://nominatim.openstreetmap.org |
 | `NOMINATIM_USER_AGENT` | Identifying User-Agent for Nominatim (usage-policy requirement). | brain-kit-ui/1.0 |
+| `PI_CODING_AGENT_DIR` | pi's own state directory: its login, models and settings. Inside an agent worker the server sets it to that worker's private copy. | ~/.pi/agent |
 
 Reads whose variable *name* is configuration rather than code:
 

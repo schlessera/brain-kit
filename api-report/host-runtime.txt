@@ -54,6 +54,7 @@ export "." (./src/index.ts)
   type RestrictedEnvelope
   type RetainedCleanup
   type RlimitName
+  type ScratchGit
   type SessionRetirement
   type SessionRetirementOptions
   type StateLedger

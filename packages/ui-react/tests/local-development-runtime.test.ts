@@ -33,7 +33,9 @@ import {
   isSessionTitleRequest,
   nativeModelReply,
 } from "../../ui-backend-claude/tests/helpers/native-model-reply";
+import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { chromePath } from "./fixtures/runtime-host";
+import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 
 const { afterAll, afterEach, beforeAll, describe, test } = offlineClaudeSuite(import.meta.path, {
   budgetMs: 900_000,
@@ -210,7 +212,11 @@ function observed(profile: string, brain: string, from: any): void {
   );
 }
 
+const hook = runtimeHookPhases("local-development-runtime");
+
 beforeAll(async () => {
+  // Built once here, so that each command below finds its own build up to date.
+  await runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook);
   scratch = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-local-development-")));
   mkdirSync(join(scratch, "claude"));
   mkdirSync(join(scratch, "pi"));
