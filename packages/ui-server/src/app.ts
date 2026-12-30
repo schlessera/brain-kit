@@ -2725,7 +2725,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         if (refusal) return c.json(refusal.toRefusal(), 503);
         // The live check above decides trust; the report must agree on fresh evidence (#3135).
         if (needsCode(c.req.method, c.req.path))
-          await capabilities.require("repository_code", c.req.raw.signal);
+          await requireCapability("repository_code", c.req.raw.signal);
         return next();
       });
       // An operation that reached its own check, such as one whose repository was replaced meanwhile.

@@ -408,6 +408,7 @@ export class WsHost {
   readonly journal?: import("../brain/turn-journal.js").TurnJournal;
   /** @internal Local mode's refusal of a client frame (#3136), asked before its handler. */
   readonly refuseFrame?: WsHostOptions["refuseFrame"];
+  /** @internal The capability check an operation asks after its live checks (#3135). */
   readonly requireCapability?: WsHostOptions["requireCapability"];
   /** @internal Shared across adapters, native tools, curated applications and index refresh. */
   readonly workerLock: KeyedLock;
