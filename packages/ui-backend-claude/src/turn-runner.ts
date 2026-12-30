@@ -20,7 +20,7 @@ import {
   BackendRequestError,
 } from "@schlessera/brain-ui-sdk/server";
 
-import type { ClaudeBackendOptions, BackendLogFn } from "./options.js";
+import type { ClaudeBackendOptions, BackendLogFn, TurnClocks } from "./options.js";
 import { getProfile, type InferenceProfile } from "./profiles.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -46,7 +46,7 @@ import { archiveIdleSessions, transcriptPaths } from "./transcript-archive.js";
 import { relayAdapterOptions, TurnInferenceRelay } from "./turn-inference-relay.js";
 import { gatedPrompt, promptGateCheck } from "./turn-prompt-gate.js";
 import { reportTurnRuntime, turnActivityReporter, WorkerLimitReporter } from "./turn-reporting.js";
-import { runTurnStream } from "./turn-stream.js";
+import { runTurnStream, type TurnStreamInputs } from "./turn-stream.js";
 import { sessionTitlePrompt } from "./session-title.js";
 import { TurnFailureEscape, TurnFrames, TurnTerminal } from "./turn-terminal.js";
 
@@ -72,6 +72,7 @@ export interface ClaudeTurnRunner {
 }
 
 interface ClaudeTurnRunnerOptions {
+  timers?: TurnClocks;
   backend: ClaudeBackendOptions;
   resolveProfiles(): InferenceProfile[];
   confirmPatterns: readonly RegExp[];
@@ -331,7 +332,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
     pendingFailure: () => adapter.pendingFailure(),
   });
   const limits = new WorkerLimitReporter(reportActivity);
-  const ackGrace: { timer?: ReturnType<typeof setTimeout> } = {};
+  const ackGrace: TurnStreamInputs["ackGrace"] = { timers: options.timers?.ackGrace };
   let archiveEnv: Record<string, string | undefined> | undefined;
   const phase =
     req.sessionId === undefined ? "start before prompt release" : "resume before prompt release";
@@ -456,6 +457,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
     const prompt = gatedPrompt(
       input.messages,
       promptGateCheck({
+        timers: options.timers?.startup,
         queryHandle,
         initialize,
         sdkTurn,
@@ -718,7 +720,7 @@ function turnCleanup(
     terminal: TurnTerminal;
     frames: TurnFrames;
     relay: TurnInferenceRelay | undefined;
-    ackGrace: { timer?: ReturnType<typeof setTimeout> };
+    ackGrace: TurnStreamInputs["ackGrace"];
     archiveEnv: Record<string, string | undefined> | undefined;
   },
 ): Array<() => unknown> {
@@ -729,7 +731,7 @@ function turnCleanup(
     () => owned.relay?.routeInputs?.close(),
     () => owned.relay?.stop(),
     () => owned.relay?.unlink(),
-    () => clearTimeout(owned.ackGrace.timer),
+    () => (owned.ackGrace.timers ?? globalThis).clearTimeout(owned.ackGrace.timer),
     // Every turn's input, autonomous or not, so cleanup always ends it.
     () => input.close(),
     () => req.signal.removeEventListener("abort", claim.onHostAbort),

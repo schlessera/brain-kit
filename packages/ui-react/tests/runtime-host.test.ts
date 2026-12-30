@@ -30,6 +30,22 @@ describe("chromePath", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  test("probes the standard Chrome paths in order after the environment overrides", () => {
+    const probes: string[] = [];
+    expect(
+      chromePath("odysseus-fallback-runtime.test.ts", {}, (path) => {
+        probes.push(path);
+        return path === "/usr/bin/chromium-browser";
+      }),
+    ).toBe("/usr/bin/chromium-browser");
+    expect(probes).toEqual([
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/google-chrome",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+    ]);
+  });
+
   test("PUPPETEER_EXECUTABLE_PATH wins over BRAIN_UI_CHROME_PATH, which wins over the fallbacks", () => {
     const env = {
       PUPPETEER_EXECUTABLE_PATH: "/opt/ithaca/chrome",

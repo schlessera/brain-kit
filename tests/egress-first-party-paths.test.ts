@@ -6,6 +6,7 @@
  * and /run, so the only reachable servers are its loopback fixtures.
  * Results land in tmp/egress-first-party-paths.json.
  */
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,14 +14,7 @@ import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
 
 const ROOT = join(import.meta.dir, "..");
 const ORIGIN_HOST = "ithaca.odysseus.test";
-const chromium =
-  process.env.PUPPETEER_EXECUTABLE_PATH ??
-  [
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].find(existsSync);
+const chromium = process.env.PUPPETEER_EXECUTABLE_PATH ?? CHROME_PATHS.find(existsSync);
 if (!chromium && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("The egress measurement requires real Chrome");
 if (!chromium)
