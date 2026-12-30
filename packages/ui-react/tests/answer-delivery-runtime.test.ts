@@ -781,6 +781,50 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     }
   });
 
+  test("1051: grouped keyboard Submit announces success only after admission", async () => {
+    const { context, net } = await newContext();
+    try {
+      const page = await openPage(context);
+      const id = await ask(page, "ask_user", "ask_user:group");
+      await page.getByRole("radio", { name: /Other/ }).first().press("Space");
+      const field = page.getByRole("textbox", { name: "Your own answer, Harbour", exact: true });
+      const limit = "x".repeat(20_000);
+      await field.fill(limit + "!");
+      await page.getByRole("radio", { name: /Rope/ }).press("Enter");
+      const submit = page.getByRole("button", { name: "Submit", exact: true });
+      const live = page.locator("[data-group-live]");
+      const announcements = await live.evaluateHandle((region) => {
+        const words: string[] = [];
+        new MutationObserver(() => words.push(region.textContent ?? "")).observe(region, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        });
+        return words;
+      });
+      await submit.press("Space");
+      await waitForState(page, id, "tooLong");
+      const footer = page.locator('[data-answer-delivery="tooLong"]');
+      expect(await footer.locator("h4").textContent()).toBe("CAN'T SEND · ANSWER TOO LONG");
+      expect(await footer.locator("h4").evaluate((el) => el === document.activeElement)).toBe(true);
+      expect(await announcements.jsonValue(), "NO_REJECTED_SUBMISSION").toEqual([]);
+      expect(await field.inputValue()).toBe(limit + "!");
+      expect(net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response")).toEqual(
+        [],
+      );
+      await field.fill(limit);
+      await footer.waitFor({ state: "detached" });
+      await submit.press("Enter");
+      await waitForState(page, id, "answered");
+      expect(await announcements.jsonValue()).toEqual(["All 2 answered. Submitted."]);
+      expect(settlements.get(id)).toEqual([
+        { answers: { "Which harbour first?": limit, "Which supplies?": "Rope" } },
+      ]);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("1887: grouped Other draft submits with the sibling answer without Enter", async () => {
     const { context } = await newContext();
     try {
