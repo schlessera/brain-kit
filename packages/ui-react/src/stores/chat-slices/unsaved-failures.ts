@@ -16,6 +16,8 @@ interface Unsaved {
 export const turnOf = (row: ChatMessage) => row.turnId ?? row.streamTurnId;
 export const failedHere = (row: ChatMessage | undefined) =>
   row?.role === "assistant" && !!row.failure && row.failureReceived === true;
+/** A row that only holds an approval or a question, drawn before its turn said anything here. */
+export const onlyCards = (row: ChatMessage) => !!row.turnShell && !row.failure;
 
 /** A text the host may have shortened for display: what is left, and its real length. */
 function shown(text: string): { head: string; length: number; cut: boolean } {
@@ -488,7 +490,9 @@ export function withoutUnsaved(
   };
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
-    const failed = row.role === "user" ? rows[i + 1] : row;
+    // Cards drawn for a turn before its first word are a row above that word.
+    const cards = row.role === "user" ? cardsOf(rows[i + 1], rows[i + 2]) : [];
+    const failed = row.role === "user" ? rows[i + 1 + cards.length] : row;
     const pair = pairs.get(i);
     if (row.role === "user" || starts.has(i)) asked = i;
     for (const { at } of waiting) if (at < i) reached = Math.max(reached, endOf(pairs.get(at)));
@@ -513,25 +517,32 @@ export function withoutUnsaved(
       else setAside(end === history.length - 1 && !owned ? end + 1 : end, row);
       continue;
     }
-    i++;
+    i += 1 + cards.length;
+    const answer = [...cards, failed!];
     if (pair) {
       reached = pair.at + 1;
       rest.push(row);
-      if (named || pair.rows.length) rest.push(failed!);
-      else setAside(reached, failed!);
+      if (named || pair.rows.length) rest.push(...answer);
+      else setAside(reached, ...answer);
     } else if (row.fromHistory && !row.requestId && others(asked)) {
       rest.push(row);
-      setAside(turnEnd(i), failed!);
+      setAside(turnEnd(i), ...answer);
       // A prompt the host dropped takes its failure with it.
-    } else if (named || dropped(asked)) rest.push(row, failed!);
-    else setAside(turnEnd(i), row, failed!);
+    } else if (named || dropped(asked)) rest.push(row, ...answer);
+    else setAside(turnEnd(i), row, ...answer);
   }
   return { rest, unsaved, pairs, unsure, alone: starts };
 }
 
 /** The answer up to `i` of the drawn turn at `asked`, which is its prompt or its first row. */
 const answerRows = (rows: ChatMessage[], asked: number, i: number) =>
-  rows.slice(rows[asked]?.role === "user" ? asked + 1 : Math.max(asked, 0), i + 1);
+  rows
+    .slice(rows[asked]?.role === "user" ? asked + 1 : Math.max(asked, 0), i + 1)
+    .filter((row) => !onlyCards(row));
+
+/** The row, when it only holds cards of the turn that failed right below it. */
+const cardsOf = (row: ChatMessage | undefined, below: ChatMessage | undefined): ChatMessage[] =>
+  row && onlyCards(row) && failedHere(below) && turnOf(row) === turnOf(below!) ? [row] : [];
 
 /**
  * The host's rows, each with the request of the page's message it stands for:

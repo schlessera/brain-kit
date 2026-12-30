@@ -12,6 +12,7 @@ import {
   type ClientSessionResume,
   type SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { approvalRequestFrame, withTurnScope } from "../../ui-server/src/ws/frames.js";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import { sentBelow } from "../src/lib/send-order.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
@@ -2185,4 +2186,296 @@ describe("a first message that was refused in a new chat", () => {
     page.turn(ASK, "refused", {});
     await page.replays([row("user", "Row!")], [said("Row!"), ...failed()]);
   });
+});
+
+// The host sends a waiting approval again after the history, and only then the status (#1259).
+describe("a failed message when the next one waits for an approval", () => {
+  const TIDE = "And the tide?";
+  type Page = Awaited<ReturnType<typeof sending>>;
+  /** The host's own frame for a waiting approval of the turn. */
+  const card = (toolUseId: string, turnId = "two") =>
+    withTurnScope(
+      approvalRequestFrame(
+        { toolUseId, toolName: "Bash", input: { command: "row" }, description: "Row" } as never,
+        true,
+      ),
+      { turnId, sessionId: VOYAGE } as never,
+    );
+  /** The next connection, in the host's order: the history, the cards, the status. */
+  async function returns(
+    page: Page,
+    rows: SessionHistoryMessage[],
+    cards: object[],
+    turnId = "two",
+  ) {
+    const next = await page.reconnect();
+    const raw = reply(next, rows);
+    next.deliver(info);
+    for (const data of raw) next.raw(data);
+    next.deliver(...cards, thinking(turnId));
+  }
+  const messages = (page: Page) => page.chat().buffers[VOYAGE]!.messages;
+  /** What is drawn, less the rows that have only a card. */
+  const words = (page: Page) =>
+    messages(page)
+      .filter((m) => m.role === "user" || m.content || m.failure || !m.toolCalls.length)
+      .map((m): Shown => [m.content, m.failure && "failed"]);
+  const pending = (page: Page) =>
+    messages(page).flatMap((m) =>
+      m.toolCalls.flatMap((t) =>
+        t.status === "pending_approval" && !t.readOnly ? [[t.id, m.turnId]] : [],
+      ),
+    );
+  const failure = { errorClass: "overloaded", message: "No wind" };
+  /** The ends that the host sends: each error names its request, and a result does not. */
+  const ends = {
+    "an error": { type: "error", code: "BACKEND_ERROR", message: "No wind", requestId: "second" },
+    "a backend's error": {
+      type: "error",
+      code: "agent_error",
+      message: "No wind",
+      requestId: "second",
+    },
+    "a refusal": {
+      type: "error",
+      code: "BACKEND_REQUEST_ERROR",
+      message: "No wind",
+      failure,
+      requestId: "second",
+    },
+    "a result": {
+      type: "result",
+      outcome: "error",
+      isError: true,
+      durationMs: 1,
+      numTurns: 1,
+      failure,
+    },
+  };
+  const expired = (id: string) => ({
+    type: "tool_resolution",
+    toolUseId: id,
+    outcome: "expired",
+    sessionId: VOYAGE,
+    turnId: "two",
+    reason: "The turn ended.",
+    expiryCause: "turn_ended",
+  });
+  const over = (end: keyof typeof ends, ids: string[]) =>
+    Socket.last.deliver(
+      ...ids.map(expired),
+      { ...ends[end], sessionId: VOYAGE, turnId: "two" },
+      { ...idle, turnId: "two" },
+    );
+  const lost = (text: string, answer = ""): Shown[] => [said(text), [answer, "failed"]];
+
+  for (const second of [TIDE, ASK])
+    for (const log of [LOG, []])
+      for (const incremental of log.length ? [true, false] : [false])
+        for (const end of Object.keys(ends) as (keyof typeof ends)[])
+          for (const text of ["", "Heave"])
+            for (const name of text ? ["two", undefined] : [undefined])
+              for (const ids of [["row"], ["row", "anchor"]]) {
+                const how = [
+                  second === ASK ? "same words" : "other words",
+                  end,
+                  text || "no text",
+                  name ?? "no name",
+                  `${ids.length} waiting`,
+                  incremental ? "partial" : "whole",
+                  log.length ? "" : "new chat",
+                ];
+                test(`stays above it, and each is drawn once (${how.filter(Boolean).join(", ")})`, async () => {
+                  const page = await sending(incremental, log);
+                  page.turn(ASK, "first", {});
+                  page.send(second, "second");
+                  const asked = [...log, row("user", second)];
+                  for (let n = 0; n < 3; n++) {
+                    await returns(
+                      page,
+                      asked,
+                      ids.map((id) => card(id)),
+                    );
+                    expect(words(page)).toEqual([...shown(log), ...lost(ASK), said(second)]);
+                    expect(pending(page)).toEqual(ids.map((id) => [id, "two"]));
+                    expect(messages(page).at(-1)!.toolCalls).toHaveLength(ids.length);
+                  }
+                  if (text) page.says("two", text);
+                  over(end, ids);
+                  const all = [...shown(log), ...lost(ASK), ...lost(second, text)];
+                  expect(words(page)).toEqual(all);
+                  const rows = [...asked, ...(text ? [row("assistant", text, name)] : [])];
+                  for (let n = 0; n < 3; n++) {
+                    respond(await page.reconnect(), rows);
+                    expect(words(page)).toEqual(all);
+                    expect(pending(page)).toEqual([]);
+                  }
+                  respond(await page.reconnect(), [...rows, ...LATER]);
+                  expect(words(page)).toEqual([...all, ...shown(LATER)]);
+                  expect(Socket.last.sent.join(), "nothing is sent again").not.toContain(second);
+                });
+              }
+
+  // The host has no row for the message that waits: only its error says which one it was.
+  for (const first of [true, false])
+    for (const second of [TIDE, ASK])
+      for (const end of ["an error", "a backend's error", "a refusal"] as const)
+        for (const text of ["", "Heave"])
+          for (const ids of [["row"], ["row", "anchor"]])
+            test(`keeps it when the host does not have it (${first ? "below a failed one" : "alone"}, ${second === ASK ? "same words" : "other words"}, ${end}, ${text || "no text"}, ${ids.length} waiting)`, async () => {
+              const page = await sending(false);
+              if (first) page.turn(ASK, "first", {});
+              page.send(second, "second");
+              const cards = ids.map((id) => card(id));
+              for (let n = 0; n < 2; n++) await returns(page, LOG, cards);
+              expect(pending(page)).toEqual(ids.map((id) => [id, "two"]));
+              if (text) page.says("two", text);
+              over(end, ids);
+              const all = [...shown(LOG), ...(first ? lost(ASK) : []), ...lost(second, text)];
+              for (let n = 0; n < 3; n++) {
+                respond(await page.reconnect(), LOG);
+                expect(words(page)).toEqual(all);
+                expect(page.requests()).toEqual(first ? ["first", "second"] : ["second"]);
+                const drawn = messages(page).flatMap(({ toolCalls }) => toolCalls);
+                expect(drawn.map(({ id, readOnly }) => [id, readOnly])).toEqual(
+                  ids.map((id) => [id, "ended"]),
+                );
+              }
+              respond(await page.reconnect(), [...LOG, ...LATER]);
+              expect(words(page)).toEqual([...all, ...shown(LATER)]);
+            });
+
+  test("keeps the failure on an answer that the host has in part", async () => {
+    const page = await sending(false);
+    page.turn(ASK, "first", {});
+    page.send(TIDE, "second");
+    const asked = [...LOG, row("user", TIDE)];
+    await returns(page, asked, [card("row")]);
+    page.says("two", "Heave ho");
+    over("an error", ["row"]);
+    for (let n = 0; n < 3; n++) {
+      respond(await page.reconnect(), [...asked, row("assistant", "Heave")]);
+      expect(words(page)).toEqual([...shown(LOG), ...lost(ASK), ...lost(TIDE, "Heave")]);
+    }
+  });
+
+  // A card is drawn at once, so it does not say which message its turn is of.
+  for (const text of ["", "Heave"])
+    test(`takes no older message in the same words for it (${text || "no text"})`, async () => {
+      const page = await sending(false);
+      page.send(ASK, "one");
+      await returns(page, [...LOG, row("user", ASK)], [card("oar", "one")], "one");
+      Socket.last.deliver(
+        { ...ends["a result"], sessionId: VOYAGE, turnId: "one" },
+        { ...idle, turnId: "one" },
+      );
+      page.send(ASK, "second");
+      await returns(page, [...LOG, row("user", ASK)], [card("row")]);
+      if (text) page.says("two", text);
+      over("an error", ["row"]);
+      for (let n = 0; n < 3; n++) {
+        respond(n ? await page.reconnect() : Socket.last, [...LOG, row("user", ASK)]);
+        expect(words(page)).toEqual([...shown(LOG), ...lost(ASK), ...lost(ASK, text)]);
+        expect(page.requests()).toEqual(["second"]);
+      }
+    });
+
+  test("keeps both when the older one has not failed", async () => {
+    const page = await sending(false);
+    page.send(ASK, "one");
+    respond(await page.reconnect(), [...LOG, row("user", ASK)]);
+    page.send(ASK, "second");
+    await returns(page, [...LOG, row("user", ASK)], [card("row")]);
+    over("an error", ["row"]);
+    for (let n = 0; n < 3; n++) {
+      respond(await page.reconnect(), [...LOG, row("user", ASK)]);
+      expect(words(page)).toEqual([...shown(LOG), said(ASK), ...lost(ASK)]);
+      expect(page.requests()).toEqual(["second"]);
+    }
+  });
+
+  for (const second of [TIDE, ASK])
+    test(`leaves the approval to answer, and the answer without a failure (${second === ASK ? "same words" : "other words"})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", {});
+      page.send(second, "second");
+      const asked = [...LOG, row("user", second)];
+      for (let n = 0; n < 2; n++) await returns(page, asked, [card("row")]);
+      const tool = () => messages(page).flatMap(({ toolCalls }) => toolCalls);
+      expect(tool()).toMatchObject([
+        { id: "row", name: "Bash", input: { command: "row" }, approvalDescription: "Row" },
+      ]);
+      page.chat().resolveToolApproval(VOYAGE, "row", true);
+      expect(pending(page)).toEqual([]);
+      Socket.last.deliver({
+        type: "tool_result",
+        sessionId: VOYAGE,
+        turnId: "two",
+        toolUseId: "row",
+        output: "Rowed",
+        isError: false,
+      });
+      page.says("two", "It turns.");
+      Socket.last.deliver(
+        { type: "result", sessionId: VOYAGE, turnId: "two", outcome: "success" },
+        { ...idle, turnId: "two" },
+      );
+      const rows = [...asked, row("assistant", "It turns.", "two")];
+      const all = [...shown(LOG), ...lost(ASK), said(second), said("It turns.")];
+      expect(words(page)).toEqual(all);
+      for (let n = 0; n < 2; n++) {
+        respond(await page.reconnect(), rows);
+        expect(words(page)).toEqual(all);
+      }
+    });
+
+  // An approval says no more about the messages than the status that follows it.
+  const waits: Record<string, (page: Page) => void> = {
+    "only a failed one": (page) => page.turn(ASK, "first", {}),
+    "a failed one and one that is lost": (page) => {
+      page.turn(ASK, "first", {});
+      page.send(TIDE, "second");
+    },
+    "a failed one, and the same again, lost": (page) => {
+      page.turn(ASK, "first", {});
+      page.send(ASK, "second");
+    },
+    "a failed one with its text, and one that is lost": (page) => {
+      page.turn(ASK, "first", { partial: "The oars" });
+      page.send(TIDE, "second");
+    },
+    "one that is lost, and a failed one": (page) => {
+      page.begin(TIDE, "second");
+      page.turn(ASK, "first", {});
+    },
+    "none that failed": (page) => page.send(TIDE, "second"),
+  };
+  const held: Record<string, SessionHistoryMessage[]> = {
+    nothing: [],
+    "the failed one": [row("user", ASK)],
+    "the lost one": [row("user", TIDE)],
+    both: [row("user", ASK), row("user", TIDE)],
+    "both, in the same words": [row("user", ASK), row("user", ASK)],
+    "another client's": theirs(),
+  };
+  for (const [name, send] of Object.entries(waits))
+    for (const [what, more] of Object.entries(held))
+      test(`draws what the status alone does (${name}; the host has ${what})`, async () => {
+        const ran = async (cards: object[]) => {
+          const page = await sending(false);
+          send(page);
+          const seen: Shown[][] = [];
+          for (let n = 0; n < 3; n++) {
+            await returns(page, [...LOG, ...more], cards);
+            seen.push(words(page));
+          }
+          respond(await page.reconnect(), [...LOG, ...more]);
+          return [...seen, words(page)];
+        };
+        const [asked, alone] = [await ran([card("row")]), await ran([])];
+        // The page saw that turn wait, so the message it could be of stays when it ends unseen.
+        if (name === "a failed one, and the same again, lost" && what === "the failed one")
+          alone[3] = [...shown(LOG), ...lost(ASK), said(ASK)];
+        expect(asked).toEqual(alone);
+      });
 });

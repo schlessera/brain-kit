@@ -1037,6 +1037,23 @@ describe("a turn runs that the host has not stored yet, after a kept message wit
   });
 });
 
+test("only a row of nothing but cards, and of the same turn, belongs to the failure below it", () => {
+  const aside = (above: Partial<ChatMessage>, turnId = "scylla-turn") =>
+    withoutUnsaved(
+      [
+        you(ASK, { fromHistory: false }),
+        it("", { turnId: "scylla-turn", ...above }),
+        it("", { turnId, failure: NO_CREW, failureReceived: true, fromHistory: false }),
+      ],
+      [you("Who sails?")],
+      true,
+    ).unsaved.map(({ rows }) => rows.length);
+  expect(aside({ turnShell: true })).toEqual([3]);
+  expect(aside({ turnShell: true }, "their-turn")).toEqual([1]);
+  // Words of the turn are an answer, which the host can have.
+  expect(aside({ content: "Aye." })).toEqual([1]);
+});
+
 describe("the pairs of drawn turns and the host's", () => {
   const pairs = (drawn: ChatMessage[], saved: ChatMessage[]) =>
     [...pairTurns(turnsIn(drawn), turnsIn(saved))].map(([at, turn]) => [at, turn.at]);

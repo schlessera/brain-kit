@@ -1,5 +1,12 @@
 import type { ChatMessage, MessageClaim } from "../chat-state.js";
-import { pairTurns, samePrompt, type Turn, turnOf, turnsIn } from "./unsaved-failures.js";
+import {
+  onlyCards,
+  pairTurns,
+  samePrompt,
+  type Turn,
+  turnOf,
+  turnsIn,
+} from "./unsaved-failures.js";
 
 /**
  * Where the first of the `turns` is that can be a message sent below the rows
@@ -61,7 +68,10 @@ function claimed(rows: ChatMessage[], claim: MessageClaim): Turn | undefined {
  * them, and always for its error. Nothing when no row can be that message.
  */
 export function claimPrompt(rows: ChatMessage[], claim: MessageClaim, open: () => ChatMessage) {
-  const turn = claimed(rows, claim);
+  // A card alone, drawn at once for a turn, does not say which message it is of.
+  const said = rows.filter((row) => !onlyCards(row));
+  const prompt = claimed(said, claim)?.prompt;
+  const turn = prompt && turnsIn(rows).find((one) => one.prompt === prompt);
   if (!turn) return undefined;
   const messages = [...rows];
   messages[turn.at] = { ...turn.prompt, ...claim.shown, requestId: claim.requestId };

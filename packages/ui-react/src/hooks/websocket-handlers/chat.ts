@@ -549,7 +549,14 @@ export const chatFrameHandlers = {
       ),
     );
     // Keep the store's rejection of answered/ended/revoked cards intact.
-    if (!closed) context.state.finishHistoryReplay(context.key, true, context.frameTurnId);
+    // As the status does: once closed, the later status has no replay to correct.
+    if (!closed)
+      context.state.finishHistoryReplay(
+        context.key,
+        true,
+        context.frameTurnId,
+        unreceipted(context),
+      );
     context.state.requestToolApproval(
       context.key,
       msg.toolUseId,
