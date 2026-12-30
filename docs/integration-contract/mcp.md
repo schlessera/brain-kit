@@ -1712,7 +1712,10 @@ never starts, lists or returns another member. A ZIP64 archive, a member whose l
 the central directory, an encrypted member or one that does not match its
 recorded size and CRC-32 is `malformed`. The text has one line per paragraph:
 `#` to `######` for `Heading1`–`Heading6`, `- ` for a list item, and
-`| a | b |` for a table row. Tracked insertions are plain text, deletions and
+`| a | b |` for a table row. A row of a table nested in a cell is `[a; b]`
+inside that cell, and a literal `|` in a cell is `\|`, with any backslashes right
+before it doubled (#6492): each unescaped `|` separates two cells of the
+document's own row. A `;` or `]` in a nested cell is not escaped. Tracked insertions are plain text, deletions and
 moved-away text are dropped, and one line `[tracked changes: N insertions, M
 deletions]` follows the body when either is non-zero. Comments come last, one
 `[comment N] text` line each. Headers, footers, footnotes, endnotes, text boxes,
