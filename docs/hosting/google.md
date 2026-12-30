@@ -434,21 +434,35 @@ is `available` once the server can use the account.
   Gmail. An update of a draft brain-kit did not create asks every time.
   Remembered approvals are listed and revoked in **Settings › Accounts ›
   Google**, which keeps them revocable while Google is restricted.
-- **Trash** shows its card by default, with no standing choice on it, and
-  `modes.irreversible: deny` stops it; `modes.reversible` has no say. When
-  brain-kit can put every message back as it was, **Undo** in the chat's journal
-  takes the messages out of Trash and restores their labels for seven days. It
-  cannot restore a message from Spam or one with a label Gmail's tools cannot
-  add, or a trash by thread when Gmail does not name the thread of each message.
+- **Trash** shows its card by default, with no standing choice on it. Without
+  an entry in `operations` it follows `modes.irreversible`, never
+  `modes.reversible`. When brain-kit can put every message back as it was,
+  **Undo** in the chat's journal takes the messages out of Trash and restores
+  their labels for seven days. It cannot restore a message from Spam or one with
+  a label Gmail's tools cannot add, or a trash by thread when Gmail does not
+  name the thread of each message.
   Only `operations: { gmail.trash: allow }` skips the card, in voice too, and
   only for mail brain-kit can put back, within the policy's limits, in a session
   that has read no untrusted content; any other trash still asks, or is denied
   under `modes.irreversible: deny`.
-- **Send** shows its card every time, with no standing choice, and runs only
-  with the card unedited. A send goes from the connected account with
-  Gmail's signature off, and the card shows exactly the recipients, subject and
-  text it sends. The ledger keeps a digest of every approved send and refuses
-  the same input a second time.
+- **Send** shows its card every time unless the policy denies it, with no
+  standing choice, and runs only with the card unedited. A send goes from the
+  connected account with Gmail's signature off, and the card shows exactly the
+  recipients, subject and text it sends. The ledger keeps a digest of every
+  approved send and refuses the same input a second time.
+- **Denying a trash or a send.** An entry in `operations` takes precedence over
+  `modes.irreversible: deny`, so check both. Of these modes, only a `deny`
+  that nothing overrides guarantees that the call sends Google no request; the
+  others control only the write. An empty `gmail.send_to` also refuses every
+  send with no request. Under `modes.irreversible: deny`:
+
+  | Entry for `gmail.trash` or `gmail.draft.send` | The call | Requests to Google |
+  | --- | --- | --- |
+  | none | denied | none |
+  | `deny` | denied, as it is under `irreversible: ask` | none |
+  | `ask` | shows its card, and runs only if you allow it | may read the messages or the draft before the card |
+  | `allow` (`gmail.trash` only) | runs as described under **Trash**; one brain-kit could not undo is denied | may read the messages first, even for one it then denies |
+
 - **Voice never grants.** A call that needs a card refuses in a voice
   conversation; one the policy or an earlier on-screen choice already admits
   runs.

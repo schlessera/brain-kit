@@ -2694,6 +2694,33 @@ test("host send refuses before any card: another sender, an HTML part, a recipie
   }
 });
 
+test("host send denied by its operation or its class reaches Google with no request; gmail.draft.send: ask over a class deny reads the draft, asks, and sends nothing on a decline (#6003)", async () => {
+  for (const [override, reason] of [
+    [null, "class_denied"],
+    ["deny", "operation_denied"],
+    ["ask", null],
+  ] as const) {
+    const name = `gmail.draft.send=${override}`;
+    const f = fixture("ask", {
+      policy: (p) => ({
+        ...p,
+        modes: { ...p.modes, irreversible: "deny" },
+        operations: { ...p.operations, ...(override ? { "gmail.draft.send": override } : {}) },
+      }),
+    });
+    const draftId = f.mailbox.seedDraft(SEND_FIELDS);
+    f.answer(async () => ({ behavior: "deny", message: "Keep the letter." }));
+    expect(await f.call(sendCall(draftId)), `HOST_SEND_DENY ${name}`).toMatchObject({
+      ok: false,
+      error: reason ? { code: "policy_denied", reason } : { code: "approval_declined" },
+    });
+    expect(f.cards, `HOST_SEND_DENY_CARDS ${name}`).toHaveLength(reason ? 0 : 1);
+    if (reason) expect(f.fake.requests, `HOST_SEND_DENY_NO_REQUEST ${name}`).toEqual([]);
+    else expect(callNames(f), `HOST_SEND_ASK_READS ${name}`).not.toEqual([]);
+    expect([f.writes(), f.mailbox.sent], `HOST_SEND_DENY_NOTHING_SENT ${name}`).toEqual([[], []]);
+  }
+});
+
 test("host send's edited approval is refused, and nothing is sent or reserved", async () => {
   const f = fixture();
   const draftId = f.mailbox.seedDraft(SEND_FIELDS);
@@ -3403,6 +3430,10 @@ const TRASH_TWO: GoogleToolCall = {
   input: { message_ids: [HALL, LOOM] },
 };
 
+/** The MCP tools Google was asked to run, in order. */
+const callNames = (f: ReturnType<typeof fixture>) =>
+  f.fake.requests.flatMap((request) => request.params.name ?? []);
+
 /** The policy with these class modes and trash override: every other field the fixture's. */
 const trashPolicy =
   (
@@ -3484,6 +3515,11 @@ test("host trash under every policy accepted before it could be undone asks or i
           const waiting: unknown[] = [];
           f.answer(async () => {
             waiting.push(f.writes(), inverses(f.db));
+            // `ask` replaces a class deny, so Google was asked for both messages before the card.
+            expect(callNames(f), `HOST_TRASH_READS_BEFORE_CARD ${name}`).toEqual([
+              "get_message",
+              "get_message",
+            ]);
             return { behavior: "deny", message: "Leave them in the hall." };
           });
           expect(await f.call(TRASH_TWO), `HOST_TRASH_DECLINED ${name}`).toMatchObject({
@@ -3549,6 +3585,11 @@ test("host trash under gmail.trash: allow still asks in a session that read untr
     [denied.cards, denied.writes(), inverses(denied.db)],
     "HOST_TRASH_ALLOW_DENIED_NOTHING",
   ).toEqual([[], [], []]);
+  // Only its labels say an undo cannot restore it, so this denial comes after the reads.
+  expect(callNames(denied), "HOST_TRASH_ALLOW_DENIED_AFTER_READS").toEqual([
+    "get_message",
+    "get_message",
+  ]);
 });
 
 test("host trash of a draft's message refuses before any card or call, though the policy allows a trash (#6003)", async () => {

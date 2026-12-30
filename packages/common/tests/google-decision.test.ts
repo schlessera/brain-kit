@@ -1979,6 +1979,23 @@ describe("what refuses a call before its pre-reads, whatever they find", () => {
         unreadTrash,
         "operation_denied",
       ],
+      ["irreversible deny, send", { modes: { irreversible: "deny" } }, send, "class_denied"],
+      [
+        "irreversible deny, send operation ask",
+        {
+          modes: { irreversible: "deny" },
+          operations: { "gmail.draft.send": "ask" },
+          gmail: { send_to: ["self"] },
+        },
+        send,
+        null,
+      ],
+      [
+        "send operation deny",
+        { operations: { "gmail.draft.send": "deny" } },
+        send,
+        "operation_denied",
+      ],
     ];
     for (const [label, block, call, expected] of cases)
       expect(cause(before(block, call)), `BEFORE_DENY ${label}`).toBe(expected);
