@@ -1551,7 +1551,7 @@ for (const provider of [false, true])
       outwardHosts: [],
       observe() {},
     });
-    const route: import("@schlessera/brain-ui-sdk/server").WebModelEgress = {
+    const route: import("@schlessera/brain-ui-sdk/tool-contracts").WebModelEgress = {
       dir: proxy.dir,
       inference: proxy.inference,
     };

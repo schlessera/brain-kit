@@ -3,8 +3,8 @@ import type {
   BackendProfileError,
   BackendProfileParseResult,
   BackendProfileSchemaContext,
-  ProviderInfo,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk/protocol";
 import { defineBackendModule } from "@schlessera/brain-ui-sdk/server";
 import { isThinkingLevel, THINKING_LEVELS } from "@schlessera/brain-ui-sdk/protocol";
 

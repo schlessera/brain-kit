@@ -12,11 +12,13 @@ import {
 import type {
   AgentBackend,
   BackendCapabilities,
+  UnavailableProfile,
+} from "@schlessera/brain-ui-sdk/server";
+import type {
   ChatSession,
   ProviderInfo,
   SessionHistoryMessage,
-  UnavailableProfile,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   brainApplicationPolicyFor,
   compileConfirmPatterns,

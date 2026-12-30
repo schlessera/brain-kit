@@ -7,13 +7,8 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import {
-  BrainUiClient,
-  PROTOCOL_REV,
-  type ProtocolError,
-  type ServerMessage,
-  type WebSocketClose,
-} from "../src/client/index.js";
+import { BrainUiClient, type ProtocolError, type WebSocketClose } from "../src/client/index.js";
+import { PROTOCOL_REV, type ServerMessage } from "../src/protocol.js";
 import type { BootstrapRequest } from "../src/protocol.js";
 
 // Observe native handles rather than replacing the clock: a silent fake socket

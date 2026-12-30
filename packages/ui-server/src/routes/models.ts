@@ -15,7 +15,7 @@ import {
   type ModelCatalogEntry,
   type ModelCatalogResponse,
   type ThinkingLevel,
-} from "@schlessera/brain-ui-sdk";
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendRegistry } from "../agent/backend.js";
 import type { ModelPricingState } from "../pricing/model-pricing.js";
 import { readJsonBody } from "../middleware/body-limit.js";

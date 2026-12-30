@@ -1,6 +1,7 @@
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { replaceNativeStartupAcquisitionForFixture } from "../helpers/fixture-native-startup.js";
-import type { AgentBackend, InboxActionItem, InboxOperation } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { InboxActionItem, InboxOperation } from "@schlessera/brain-ui-sdk/protocol";
 import { requestToolPermission } from "@schlessera/brain-ui-sdk/server";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createUiDb } from "../../src/db/client.js";

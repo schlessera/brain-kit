@@ -2,18 +2,14 @@ import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { afterEach, expect, test } from "bun:test";
+import type { AgentBackend, BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import type {
-  AgentBackend,
-  BackendBridge,
   BillingMode,
   InboxActionItem,
   InboxOperation,
-} from "@schlessera/brain-ui-sdk/server";
-import {
-  BackendRequestError,
-  requestToolPermission,
-  SHARE_STAGING_DIR,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
+import { BackendRequestError, requestToolPermission } from "@schlessera/brain-ui-sdk/server";
+import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import {
   existsSync,
   lstatSync,

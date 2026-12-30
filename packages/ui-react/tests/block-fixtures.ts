@@ -1,7 +1,7 @@
 // One valid `show_block` payload per block kind, in the Odysseus world.
 // Shared by the block-card render tests and the share-document tests, so both
 // draw the same answer blocks.
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /** The kinds drawn inside the answer: every kind but `suggestions` (D50). */
 export type AnswerBlockKind = Exclude<Block["kind"], "suggestions">;

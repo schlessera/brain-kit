@@ -25,13 +25,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
-  AskUserQuestion,
   AskUserResult,
   BackendBridge,
   PermissionRequest,
+} from "@schlessera/brain-ui-sdk/server";
+import type {
+  AskUserQuestion,
   ServerMessage,
   SessionHistoryMessage,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
 
 import { ASK_USER_TOOL_NAME } from "../src/ask-user-tool";
 import { createClaudeBackend } from "../src/backend";

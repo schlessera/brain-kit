@@ -6,7 +6,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { registerBuiltinRenderers } from "../../src/components/chat/renderers/index.js";
 import { renderBlockHtml } from "../../src/components/chat/share-document.js";
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 let renderer: Root | undefined,
   root: BrainUiRoot | undefined,

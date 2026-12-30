@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { runAsrClientContract } from "@schlessera/brain-ui-sdk/testing";
-import type { AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 import {
   GEMINI_DRAIN_MS,
   GEMINI_DRAIN_QUIET_MS,

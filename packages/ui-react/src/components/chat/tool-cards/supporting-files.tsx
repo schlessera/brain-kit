@@ -1,5 +1,5 @@
 import { RelatedFiles } from "@schlessera/brain-ui-kit";
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot } from "../../../root-context.js";
 import { openableLocalFilePath } from "../../../lib/local-file-path.js";
 

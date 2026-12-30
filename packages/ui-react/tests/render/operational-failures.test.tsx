@@ -9,8 +9,8 @@ import { registerDom, unregisterDom } from "./dom.js";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { ActivityIntent } from "@schlessera/brain-ui-sdk/protocol";
-import type { AsrClient, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { ActivityIntent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type { AsrClient } from "@schlessera/brain-ui-sdk/client";
 
 import { StreamingPanel } from "../../src/components/quick-actions/streaming-modal.js";
 import type { BrainApi } from "../../src/lib/api-client.js";

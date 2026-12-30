@@ -4,14 +4,14 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Model } from "@earendil-works/pi-ai";
 import type {
   BackendBridge,
-  CalendarRoster,
   BackendVersionRequirements,
   AutonomousTurnOptions,
-  ClientEnvironment,
   ConfirmPatternSource,
   DeploymentCapability,
   WriteLock,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ClientEnvironment } from "@schlessera/brain-ui-sdk/protocol";
+import type { CalendarRoster } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 import type { TurnContext } from "./turn-context.js";
 

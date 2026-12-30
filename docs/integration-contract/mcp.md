@@ -800,8 +800,7 @@ answer blocks inline in the answer, or the follow-ups the model offers under
 it (`suggestions`); it validates its argument and echoes it, and rejects a `link` block whose
 address the link policy refuses, and a `tracker` block with any event whose address it refuses.
 The bridge tools are declared once as **tool contracts** in
-`@schlessera/brain-ui-sdk/tool-contracts` (also re-exported from `/server` and
-`/client`); their names and Claude-side input schemas are stable.
+`@schlessera/brain-ui-sdk/tool-contracts`; their names and Claude-side input schemas are stable.
 
 **Schema representation (#563):** `show_block` now writes its unchanged
 `tone`, `valueTone` and `icon` inputs once as shared definitions, and omits
@@ -819,7 +818,7 @@ session created since 0.46.0 lists `show_block`, `ask_user_form` and
 `COMPACT_SHOW_BLOCK_INPUT_SCHEMA`, `COMPACT_ASK_USER_FORM_DESCRIPTION` /
 `COMPACT_ASK_USER_FORM_INPUT_SCHEMA` and `COMPACT_ASK_USER_LIST_DESCRIPTION` /
 `COMPACT_ASK_USER_LIST_INPUT_SCHEMA` (exported from
-`@schlessera/brain-ui-sdk/tool-contracts`, `/server` and `/client`). Each
+`@schlessera/brain-ui-sdk/tool-contracts`). Each
 accepts exactly what the original accepts, with the same fields, types,
 bounds, required fields and closed objects. Only the prose moves:
 `show_block`'s field descriptions give way to one paragraph of rules on each
@@ -1333,7 +1332,7 @@ Both first-party backends attach `inbox_list`, `inbox_get`, `inbox_add`,
 `resolve_action` and `complete_share` to their existing UI bridge. Claude names them
 `mcp__brain-ui__<name>` and loads their schemas and executors eagerly; pi
 attaches plain names to its session toolkit. Shared contracts are exported
-from `@schlessera/brain-ui-sdk/tool-contracts` and `/server`.
+from `@schlessera/brain-ui-sdk/tool-contracts`.
 
 | Tool | Input | Result inside a nonce-delimited, data-only inbox record |
 | --- | --- | --- |
@@ -1570,7 +1569,7 @@ loads them eagerly; pi attaches plain names. Both stay in every interactive
 session's fixed roster, after `turn_temp`; a turn without a host handler
 refuses the call instead. They are auto-allowed: the host decides authority on
 every call. Restricted autonomous rosters do not include them. Shared contracts
-are exported from `@schlessera/brain-ui-sdk/tool-contracts` and `/server`.
+are exported from `@schlessera/brain-ui-sdk/tool-contracts`.
 
 | Tool | Input | Result |
 | --- | --- | --- |

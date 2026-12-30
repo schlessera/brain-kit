@@ -5,7 +5,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as worker from "@schlessera/brain-host-runtime/internal";
-import type { PermissionRequest, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createPiBackend } from "../src/backend";
 
 // Like native-session-versions, this launches a real offline child with the

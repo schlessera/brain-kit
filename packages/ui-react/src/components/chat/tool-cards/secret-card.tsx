@@ -5,7 +5,8 @@
  * the result's own words.
  */
 import { Callout } from "@schlessera/brain-ui-kit";
-import type { RequestSecretPayload, ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import type { RequestSecretPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 import { ClampedPre } from "../tool-views.js";
 

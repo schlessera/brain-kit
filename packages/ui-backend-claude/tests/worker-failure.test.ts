@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { WorkerHostError } from "@schlessera/brain-host-runtime";
 import { createClaudeBackend } from "../src/backend.js";
 import { backendModule } from "../src/module.js";

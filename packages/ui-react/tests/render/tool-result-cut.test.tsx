@@ -16,9 +16,14 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render as mount, within } from "@testing-library/react";
 import * as framerMotion from "framer-motion";
 import type { ReactNode } from "react";
-import { GET_CURRENT_LOCATION_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
+
 import type { ServerMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { GITHUB_TOOL_NAMES, GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  GITHUB_TOOL_NAMES,
+  GMAIL_TOOL_NAMES,
+  GET_CURRENT_LOCATION_CONTRACT,
+  visibleToolName,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { withSubmittedAnswer } from "../../src/components/chat/answer-text.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";

@@ -1,7 +1,7 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import type { ModelUsage, TurnUsage } from "@schlessera/brain-ui-sdk/server";
-import { sumModelUsage } from "@schlessera/brain-ui-sdk/server";
+import type { ModelUsage, TurnUsage } from "@schlessera/brain-ui-sdk/protocol";
+import { sumModelUsage } from "@schlessera/brain-ui-sdk/protocol";
 
 import type { PiSessionLike } from "./backend-options.js";
 

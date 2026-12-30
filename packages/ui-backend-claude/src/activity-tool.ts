@@ -1,12 +1,14 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
+  BRIDGE_MCP_PREFIX,
   QUERY_ACTIVITY_DESCRIPTION,
   QUERY_ACTIVITY_INPUT_SCHEMA,
   QUERY_ACTIVITY_TOOL_NAME as SHARED_TOOL_NAME,
-  type ActivityQuery,
-  type ActivityQueryResult,
-  type BackendBridge,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  ActivityQuery,
+  ActivityQueryResult,
+  BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE, handleQueryActivity } from "@schlessera/brain-ui-sdk/server";
 

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { BackendActivityEvent, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { BackendActivityEvent } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { sumModelUsage } from "@schlessera/brain-ui-sdk/protocol";
 import { StreamAdapter } from "../../ui-backend-claude/src/stream-adapter.js";
 import { usageEvents } from "../../ui-backend-claude/tests/helpers/usage-events.js";

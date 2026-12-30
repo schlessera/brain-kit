@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import { tool, type createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  REFERENCE_TOOL_CONTRACTS,
-  handleReferenceTool,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleReferenceTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { REFERENCE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { modelToolUseId } from "./tool-use-id.js";
 
 /** Shared reference source and managed worktrees (#2432); the host binds principal, turn and generation. */

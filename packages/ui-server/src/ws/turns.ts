@@ -726,7 +726,7 @@ export interface PendingSecret {
   principalId: string;
   name: string;
   origins: string[];
-  placement: import("@schlessera/brain-ui-sdk/server").RequestSecretPlacement;
+  placement: import("@schlessera/brain-ui-sdk/tool-contracts").RequestSecretPlacement;
   /** A submission is storing: a second one waits for it rather than racing it. */
   storing: boolean;
   /** The card's frame as first sent, turn scope included: re-sent to a capable client that reconnects. */

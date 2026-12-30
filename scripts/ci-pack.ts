@@ -43,6 +43,7 @@ export const PROBES = [
   "claude-backend-export",
   "core-testing-suites",
   "ui-kit-brand",
+  "sdk-entry-homes",
   "travel-cli",
 ] as const;
 type Probe = (typeof PROBES)[number];
@@ -156,9 +157,12 @@ export const PACK_TABLE: Record<string, PackRow> = {
   "ui-sdk": {
     files: ["dist/index.js"],
     bun: ["@schlessera/brain-ui-sdk", "@schlessera/brain-ui-sdk/render"],
+    bunProbes: ["sdk-entry-homes"],
+    nodeProbes: ["sdk-entry-homes"],
     node: [
       "@schlessera/brain-ui-sdk",
       "@schlessera/brain-ui-sdk/protocol",
+      "@schlessera/brain-ui-sdk/tool-contracts",
       "@schlessera/brain-ui-sdk/schemas",
       "@schlessera/brain-ui-sdk/server",
       "@schlessera/brain-ui-sdk/testing",

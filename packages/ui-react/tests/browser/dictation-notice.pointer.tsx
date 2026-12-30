@@ -18,7 +18,7 @@ import { afterAll, afterEach, beforeAll, expect, test, vi, type TestContext } fr
 import { commands, userEvent, page } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { contrast, over, parse, type Rgb } from "../../../ui-kit/tests/_contrast.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";

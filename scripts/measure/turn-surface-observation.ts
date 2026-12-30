@@ -1,5 +1,5 @@
 /** Runtime observations, independent of the router's predicted choices. */
-import { BRIDGE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/server";
+import { BRIDGE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 interface ObservedCall {
   id: string;

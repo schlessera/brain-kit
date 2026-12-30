@@ -13,11 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
-import type {
-  AttachmentFile,
-  ServerMessage,
-  StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { AttachmentFile, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { serverHelloSchema } from "@schlessera/brain-ui-sdk/schemas";
 
 import { createStaticBackendRegistry } from "../src/agent/backend";

@@ -3,7 +3,7 @@ import { transcriptTimelineFor } from "../../src/lib/transcript-timeline.js";
 import { expect, test, type TestContext } from "vitest";
 import { commands, userEvent, page } from "vitest/browser";
 import { CONVERSATION_LIMITS, type ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { SHOW_BLOCK_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
+import { SHOW_BLOCK_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { BLOCKS, SUGGESTIONS } from "../block-fixtures.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { loadRichText, loadShareDocument } from "../../src/components/chat/message-share.js";

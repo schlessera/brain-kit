@@ -2,7 +2,7 @@ import {
   SECRET_CAPTURE_CAPABILITY,
   type ServerSecretRequest,
 } from "@schlessera/brain-ui-sdk/protocol";
-import type { RequestSecretPayload } from "@schlessera/brain-ui-sdk/server";
+import type { RequestSecretPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { withTurnScope } from "../frames.js";
 import type { PendingSecret } from "../turns.js";
 import type { BridgeContext, BridgeSlice } from "./context.js";

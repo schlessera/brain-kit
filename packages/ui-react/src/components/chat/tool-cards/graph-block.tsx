@@ -1,5 +1,5 @@
 import { GraphView } from "@schlessera/brain-ui-kit";
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { classifyRepoPath } from "../../../stores/file-store.js";
 import { planGraph } from "../../../lib/graph-layout.js";
 import { FileLink } from "../brain-markdown-links.js";

@@ -10,11 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import {
-  INBOX_TOOL_CONTRACTS,
-  toolInputJsonSchema,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { INBOX_TOOL_CONTRACTS, toolInputJsonSchema } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { InboxActionItem, InboxOperation } from "@schlessera/brain-ui-sdk/protocol";
 import { createClaudeSdkTurn } from "../../ui-backend-claude/src/sdk-options.js";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";

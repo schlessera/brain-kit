@@ -1,9 +1,6 @@
 import { createContext, useContext, type ComponentType } from "react";
-import type {
-  ShowBlockPayload,
-  ToolRenderer,
-  ToolRendererRegistry,
-} from "@schlessera/brain-ui-sdk/client";
+import type { ToolRenderer, ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
+import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ChatMessage, ToolCall } from "../../stores/chat-store.js";
 import type { DeliveredExchangeProps } from "./delivered-exchange.js";
 import type { ApprovalHandler } from "./google-read-approval.js";

@@ -34,7 +34,7 @@ import { SearchPanel } from "../../src/components/quick-actions/search-modal.js"
 import { registerBuiltinRenderers } from "../../src/components/chat/renderers/index.js";
 import { BlockCard as SupportingFilesCard } from "../../src/components/chat/tool-cards/block-card.js";
 import { registerBuiltinRenderers as registerSupportingRenderers } from "../../src/components/chat/renderers/index.js";
-import type { Block as SupportingBlock } from "@schlessera/brain-ui-sdk/client";
+import type { Block as SupportingBlock } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 installSmokeHarness(unregisterSmokeFilesDom);
 

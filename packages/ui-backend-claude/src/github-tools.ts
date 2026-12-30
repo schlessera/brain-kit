@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import type { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  GITHUB_TOOL_CONTRACTS,
-  handleGithubTool,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleGithubTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { GITHUB_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /**
  * The host GitHub tools, reads (#3797) and writes (#3798), forwarded to the

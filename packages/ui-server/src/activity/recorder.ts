@@ -26,9 +26,8 @@ import {
   safetyAdmissionRefusalCause,
   type BackendActivityEvent,
   type SafetyAdmissionCause,
-  type ServerMessage,
-  type TurnUsage,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage, TurnUsage } from "@schlessera/brain-ui-sdk/protocol";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
   SPAN_OP_EXECUTE_TOOL,

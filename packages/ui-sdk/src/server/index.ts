@@ -202,11 +202,6 @@ export { REVERSE_GEOCODE_ENV_VARS, resolveReverseGeocodeConfig } from "./reverse
 export type { ReverseGeocodeEnvVar } from "./reverse-geocode-env.js";
 export { reverseGeocode } from "./reverse-geocode.js";
 
-// The declarative half of the same tools — names, descriptions, input and
-// payload schemas, prompt briefs. Server-side importers get both halves from
-// this one module; the browser imports the contracts alone.
-export * from "../tool-contracts/index.js";
-
 export type {
   TranscriptStore,
   RecoverableTranscriptStore,
@@ -222,8 +217,6 @@ export {
   TranscriptCorruptionError,
   TranscriptRecoveryError,
 } from "./transcript-store.js";
-
-export * from "../protocol.js";
 
 export { assertVersionRequirements, validateVersionMinimum } from "./version-requirements.js";
 export type {

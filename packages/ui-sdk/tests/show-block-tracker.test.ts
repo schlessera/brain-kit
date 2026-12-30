@@ -8,13 +8,14 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { SHOW_BLOCK_CONTRACT, parseToolPayload } from "../src/client/index.js";
 import { handleShowBlock } from "../src/server/bridge-tools/index.js";
 import {
   BLOCK_SCHEMA,
   SHOW_BLOCK_DESCRIPTION,
   SHOW_BLOCK_INPUT_SCHEMA,
   type ShowBlockInput,
+  SHOW_BLOCK_CONTRACT,
+  parseToolPayload,
 } from "../src/tool-contracts/index.js";
 
 const event = (extra: Record<string, unknown> = {}) => ({

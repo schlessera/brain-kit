@@ -16,7 +16,10 @@ import {
 import type { Stats } from "fs";
 import { basename, dirname, join, parse, relative, resolve, sep } from "path";
 
-import type { ImageMaskPayload, RequestImageMaskInput } from "@schlessera/brain-ui-sdk/server";
+import type {
+  ImageMaskPayload,
+  RequestImageMaskInput,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { BRAIN_SCRATCH_DIR } from "@schlessera/brain-common/internal/worker-areas";

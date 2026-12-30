@@ -16,7 +16,7 @@ import { startFixtureTurn } from "../../../../tests/fixtures/worker-input-fixtur
 import { fixtureBrain } from "../../../../tests/fixtures/provider-history-brain.js";
 import { APIFY_INPUT, APIFY_LIMITS, apifyPolicy, fakeApify, fixtureApifyHost } from "../../../ui-server/tests/fixtures/apify-host-fixture.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { ApifyToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 const scratch = process.argv[2]!;

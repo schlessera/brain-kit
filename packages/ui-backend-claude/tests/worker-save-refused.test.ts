@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, query } from "@anthropic-ai/claude-agent-sdk";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { WorkerHostError } from "@schlessera/brain-host-runtime";
 import { workerStateSaveFailure } from "../src/worker-state.js";
 import { createClaudeBackend } from "../src/backend.js";

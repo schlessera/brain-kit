@@ -20,14 +20,13 @@
  */
 
 import type { ComponentType } from "react";
+import type { ToolCallView, ToolRenderer } from "@schlessera/brain-ui-sdk/client";
 import {
   BRIDGE_MCP_PREFIX,
   visibleToolName,
-  type ToolCallView,
   type ToolComponentContract,
   type ToolPayload,
-  type ToolRenderer,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { LEGACY_MCP_PREFIX } from "../../../lib/tool-names.js";
 import { cachedToolPayload } from "./payload-cache.js";
 

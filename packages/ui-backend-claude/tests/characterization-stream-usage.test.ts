@@ -8,7 +8,8 @@ import { mockWorkerHostForSdkStream } from "./helpers/worker-host.js";
 
 import { describe, expect, test } from "bun:test";
 import type { Options, query } from "@anthropic-ai/claude-agent-sdk";
-import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createClaudeBackend } from "../src/backend";
 

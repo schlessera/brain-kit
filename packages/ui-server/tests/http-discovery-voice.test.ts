@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendModelSource, BackendModelSourceState } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { makeFakeBackend } from "./helpers/fake-backend";

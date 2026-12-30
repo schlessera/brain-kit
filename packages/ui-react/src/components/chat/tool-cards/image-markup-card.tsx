@@ -7,7 +7,8 @@
  * failure belongs to that tool's own card and never rewrites this one.
  */
 import { MarkupFallback, MarkupResultCard } from "@schlessera/brain-ui-kit";
-import type { ImageMarkupPayload, ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import type { ImageMarkupPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 import { useBrainUiRoot } from "../../../root-context.js";
 import { ClampedPre } from "../tool-views.js";

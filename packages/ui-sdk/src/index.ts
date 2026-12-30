@@ -1,14 +1,14 @@
 /**
  * @schlessera/brain-ui-sdk — the chat-UI contract layer.
  *
- * - ./protocol : the wire protocol (compatibility contract)
- * - ./server   : AgentBackend / SpeechProvider seams + transcript store
- * - ./client   : tool-renderer + AsrClient registries (React peer)
+ * - ./protocol       : the wire protocol (compatibility contract)
+ * - ./tool-contracts : names, schemas and briefs of the bridge tools
+ * - ./server         : AgentBackend / SpeechProvider seams + transcript store
+ * - ./client         : tool-renderer + AsrClient registries (React peer)
  *
- * The root exports the protocol and environment descriptors; import server/client
- * submodules explicitly so server bundles never touch client code.
+ * The root exports the environment and module-settings descriptors. Protocol and
+ * tool-contract names come from their own entries only (#2529).
  */
-export * from "./protocol.js";
 export { ENV_VARS } from "./config/env-vars.js";
 export type {
   ModuleSettingsField,

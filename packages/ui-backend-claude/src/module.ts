@@ -3,9 +3,8 @@ import type {
   BackendModuleContext,
   BackendProfileError,
   BackendProfileParseResult,
-  PricingRoute,
-  ProviderInfo,
 } from "@schlessera/brain-ui-sdk/server";
+import type { PricingRoute, ProviderInfo } from "@schlessera/brain-ui-sdk/protocol";
 import { defineBackendModule } from "@schlessera/brain-ui-sdk/server";
 import { isThinkingLevel } from "@schlessera/brain-ui-sdk/protocol";
 

@@ -25,7 +25,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { BillingMode, ProviderInfo } from "@schlessera/brain-ui-sdk";
+import type { BillingMode, ProviderInfo } from "@schlessera/brain-ui-sdk/protocol";
 import { sumModelUsage } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
 import { until } from "../../../tests/helpers/until";

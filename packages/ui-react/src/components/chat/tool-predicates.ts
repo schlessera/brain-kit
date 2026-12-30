@@ -1,15 +1,13 @@
 import { z } from "zod";
-import {
-  defineToolComponentContract,
-  parseToolPayload,
-  type ToolCallView,
-} from "@schlessera/brain-ui-sdk/client";
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import {
   APIFY_TOOL_NAMES,
   GMAIL_TOOL_NAMES,
   GOOGLE_NOTE_BODY_SCHEMA,
   GOOGLE_READ_APPROVAL_SCHEMA,
   GOOGLE_TRAINING_WARNING_SCHEMA,
+  defineToolComponentContract,
+  parseToolPayload,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ToolCall } from "../../stores/chat-store.js";
 import { googleReadInput } from "../../lib/tool-approval.js";

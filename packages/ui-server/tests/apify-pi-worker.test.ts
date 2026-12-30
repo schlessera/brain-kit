@@ -12,7 +12,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as worker from "@schlessera/brain-host-runtime/internal";
-import type { PermissionRequest, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
 import type { ApifyHost } from "../src/apify/host.js";
 import {

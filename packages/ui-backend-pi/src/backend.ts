@@ -26,10 +26,9 @@ import { PI_PIPE_MAX_BYTES } from "./worker-protocol.js";
 import type {
   AgentBackend,
   BackendCapabilities,
-  ChatSession,
   FollowUpRequest,
-  SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ChatSession, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import {
   BackendRequestError,
   BRAIN_APPLICATION_TOOLS,

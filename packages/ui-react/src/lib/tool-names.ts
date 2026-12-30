@@ -13,7 +13,7 @@ import {
   BRIDGE_MCP_PREFIX,
   bridgeToolNameFor,
   SHOW_BLOCK_TOOL_NAME,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /** Pre-rename MCP server prefix, still present in resumed transcripts. */
 export const LEGACY_MCP_PREFIX = "mcp__brain_ui__";

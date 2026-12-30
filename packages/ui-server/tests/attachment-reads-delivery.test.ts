@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { generateSignedCookie } from "hono/cookie";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type {
+  SessionAttachmentReadsResponse,
   AttachmentFile,
   ServerMessage,
-  StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
-import type { SessionAttachmentReadsResponse } from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/protocol";
 // Namespace imports, so a host without the feature fails on an assertion, not at module load.
 import * as protocol from "@schlessera/brain-ui-sdk/protocol";
 import * as schemas from "@schlessera/brain-ui-sdk/schemas";

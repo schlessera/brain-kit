@@ -22,9 +22,9 @@ import { afterEach, expect, test } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { visibleToolName } from "@schlessera/brain-ui-sdk/client";
+
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { GMAIL_TOOL_NAMES, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import { registerBuiltinRenderers } from "../../src/components/chat/renderers/index.js";
 import { BrainUiProvider, useRootStore } from "../../src/root-context.js";

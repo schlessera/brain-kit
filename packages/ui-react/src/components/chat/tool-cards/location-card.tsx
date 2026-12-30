@@ -24,7 +24,7 @@
  */
 
 import { MapView, type MapLand } from "@schlessera/brain-ui-kit";
-import type { LocationPayload } from "@schlessera/brain-ui-sdk/client";
+import type { LocationPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useEffect, useState } from "react";
 import { useBrainApi } from "../../../root-context.js";
 import type { CoastlineGeometry } from "../../../lib/api-client.js";

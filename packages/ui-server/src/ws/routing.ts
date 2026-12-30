@@ -1,4 +1,4 @@
-import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type { BackendRegistry } from "../agent/backend.js";
 import type { SessionCatalog } from "./session-catalog.js";

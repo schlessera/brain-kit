@@ -1,13 +1,15 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool } from "@anthropic-ai/claude-agent-sdk";
-import type { AskUserRankSpec } from "@schlessera/brain-ui-sdk";
 import {
+  BRIDGE_MCP_PREFIX,
   ASK_USER_RANK_DESCRIPTION,
   ASK_USER_RANK_INPUT_SCHEMA,
   ASK_USER_RANK_TOOL_NAME as SHARED_TOOL_NAME,
-  type AskUserRankResult,
-  type AskDeferredResult,
-  type BackendBridge,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
+import type { AskUserRankSpec } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  AskUserRankResult,
+  AskDeferredResult,
+  BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE, handleAskUserRank } from "@schlessera/brain-ui-sdk/server";
 import { askRequestId } from "./tool-use-id.js";

@@ -11,8 +11,8 @@ import type {
   BackendBridge,
   PermissionDecision,
   PermissionRequest,
-  ServerMessage,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createClaudeBackend } from "../src/backend";
 import { MUTATING_TOOL_MATCHER } from "../src/tool-policy";

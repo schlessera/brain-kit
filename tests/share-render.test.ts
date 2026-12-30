@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import puppeteer, { type Browser } from "puppeteer-core";
 import { launchTestPuppeteer } from "./helpers/browser-launch";
-import { SHOW_BLOCK_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
+import { SHOW_BLOCK_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { PRINT_TOKENS } from "../packages/ui-kit/src/tokens.js";
 import { buildHtmlDocument } from "@schlessera/brain-render-template";
 
@@ -41,7 +41,7 @@ if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1") {
 const SHOW_BLOCK = visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__");
 const KINDS = Object.keys(BLOCKS) as AnswerBlockKind[];
 const noMermaid = {
-  renderBlock: (block: import("@schlessera/brain-ui-sdk/client").Block) =>
+  renderBlock: (block: import("@schlessera/brain-ui-sdk/tool-contracts").Block) =>
     renderBlockHtml(block, block.kind === "track" ? trackDisplayFixture() : undefined),
   inlineMermaid: async (md: string) => md,
 };

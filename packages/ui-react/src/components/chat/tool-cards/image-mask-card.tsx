@@ -27,7 +27,8 @@
 
 import { useState, type CSSProperties } from "react";
 import { Callout, Receipt, Surface, color, font, type ReceiptRow } from "@schlessera/brain-ui-kit";
-import type { ImageMaskPayload, ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import type { ImageMaskPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot } from "../../../root-context.js";
 import { ClampedPre } from "../tool-views.js";
 import { formatBytes } from "../../../lib/format-bytes.js";

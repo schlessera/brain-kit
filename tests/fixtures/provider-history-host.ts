@@ -1,6 +1,7 @@
 /** Exercise the production prompt/budget path; only native storage uses copied fixtures. */
-import type { AgentBackend, ClientEnvironment, ServerMessage } from "@schlessera/brain-ui-sdk/server";
-import type { BillingMode, ProviderInfo } from "@schlessera/brain-ui-sdk";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { ClientEnvironment, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { BillingMode, ProviderInfo } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureTurnHost } from "./turn-host-fixture.js";
 import { createUiDb } from "../../packages/ui-server/src/db/client.js";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal, type Principal } from "../../packages/ui-server/src/db/principals.js";

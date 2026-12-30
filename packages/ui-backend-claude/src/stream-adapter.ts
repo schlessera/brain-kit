@@ -1,12 +1,8 @@
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describeRetry, textOfParts, usageTokenCount } from "@schlessera/brain-ui-sdk/server";
-import type {
-  BackendActivityEvent,
-  ServerMessage,
-  TurnFailure,
-  TurnRetry,
-} from "@schlessera/brain-ui-sdk/server";
+import type { BackendActivityEvent } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage, TurnFailure, TurnRetry } from "@schlessera/brain-ui-sdk/protocol";
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk/server";
 import { usageLimitText } from "./usage-limit.js";
 import { liveHostRefusal, type RelayRefusal } from "./host-refusal.js";

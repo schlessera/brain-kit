@@ -28,11 +28,11 @@ import {
 } from "../scripts/measure/pi-schema-measurement.ts";
 import { SCHEMA_ARMS } from "../scripts/measure/show-block-schema-forms.ts";
 import { showBlockInputSchema } from "../packages/ui-sdk/src/tool-contracts/blocks.ts";
+import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import {
   toolInputJsonSchema,
   SHOW_BLOCK_DESCRIPTION,
-  type PermissionDecision,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   validatePiSchemaRequest,
   validateTerminalUsage,

@@ -24,8 +24,8 @@ import type {
   BackendActivityEvent,
   PermissionDecision,
   PermissionRequest,
-  ServerMessage,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createClaudeBackend } from "../src/backend";
 import { MASK_TOOL_NAME } from "../src/mask-tool";

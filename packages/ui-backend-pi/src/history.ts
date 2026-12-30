@@ -34,7 +34,7 @@ import type {
   ChatSession,
   MessagePart,
   SessionHistoryMessage,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
 import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/server";
 

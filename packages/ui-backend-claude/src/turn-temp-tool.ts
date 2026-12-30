@@ -1,12 +1,11 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import {
-  BRIDGE_TOOL_POSTURE,
+  BRIDGE_MCP_PREFIX,
   TURN_TEMP_DESCRIPTION,
   TURN_TEMP_INPUT_SCHEMA,
   TURN_TEMP_TOOL_NAME as SHARED_TOOL_NAME,
-  turnTempSpace,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
+import { BRIDGE_TOOL_POSTURE, turnTempSpace } from "@schlessera/brain-ui-sdk/server";
 import {
   handleTurnTemp,
   type TurnTempAccess,

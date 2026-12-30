@@ -1,7 +1,8 @@
 /** Concrete recovery writes. Receipts restrict replay and never confer authority. */
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import type { CompletedAutonomousToolCall, InboxQueueItem } from "@schlessera/brain-ui-sdk/server";
+import type { CompletedAutonomousToolCall } from "@schlessera/brain-ui-sdk/server";
+import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
 import { createInboxStore } from "./store.js";
 import { failInboxWork } from "./actions.js";
 import { recordInboxProvenance } from "./provenance.js";

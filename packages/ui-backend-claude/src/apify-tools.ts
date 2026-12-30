@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import type { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  APIFY_TOOL_CONTRACTS,
-  handleApifyTool,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleApifyTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { APIFY_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /**
  * The ten fixed Apify operations (#3162), forwarded to the host, which binds

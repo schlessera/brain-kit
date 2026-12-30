@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PassThrough, Readable, Writable } from "node:stream";
 import * as worker from "@schlessera/brain-host-runtime/internal";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createPiBackend } from "../src/backend.js";
 import { openPiWorkerSession } from "../src/worker-session.js";
 import { getPiHistory } from "../src/history.js";

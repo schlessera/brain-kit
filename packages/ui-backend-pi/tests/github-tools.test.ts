@@ -7,14 +7,14 @@
  * forwards the parsed input only, and a refusal is a tool error.
  */
 import { expect, test } from "bun:test";
+import { INTERACTIVE_BRIDGE_TOOLS } from "@schlessera/brain-ui-sdk/server";
 import {
   GITHUB_READ_TOOL_NAMES,
   GITHUB_TOOL_CONTRACTS,
   GITHUB_TOOL_NAME_LIST,
   GITHUB_TOOL_NAMES,
-  INTERACTIVE_BRIDGE_TOOLS,
   toolInputJsonSchema,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createSessionPool } from "../src/session-pool.js";
 import { createPiBridgeTools } from "../src/bridge-tools.js";
 import { createTurnContext } from "../src/turn-context.js";

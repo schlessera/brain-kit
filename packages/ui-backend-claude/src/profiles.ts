@@ -1,4 +1,4 @@
-import type { ProviderInfo, ThinkingLevel } from "@schlessera/brain-ui-sdk";
+import type { ProviderInfo, ThinkingLevel } from "@schlessera/brain-ui-sdk/protocol";
 import type { UnavailableProfile } from "@schlessera/brain-ui-sdk/server";
 import { claudeEffort, supportedClaudeEffort } from "./effort.js";
 

@@ -15,7 +15,7 @@ import {
   type WorkerHostProbe,
   type WorkerHostProbeOptions,
 } from "@schlessera/brain-host-runtime/internal";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createClaudeBackend } from "../src/backend.js";
 import { defineProfiles } from "../src/profiles.js";
 import { createWorkerSpawn } from "../src/worker-spawn.js";

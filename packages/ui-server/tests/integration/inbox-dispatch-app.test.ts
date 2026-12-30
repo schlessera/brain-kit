@@ -11,7 +11,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serializeSigned } from "hono/utils/cookie";
-import { BrainUiClient, type ServerMessage } from "@schlessera/brain-ui-sdk/client";
+import { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   AgentBackend,
   BrainApplicationInput,

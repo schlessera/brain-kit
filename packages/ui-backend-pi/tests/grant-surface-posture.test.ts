@@ -17,9 +17,9 @@ import {
   BackendRequestError,
   FastOutputUnavailableError,
   type BackendBridge,
-  type ServerMessage,
   type StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createPiBackend } from "../src/backend";
 import { makeEmptyBrain } from "./helpers";

@@ -3,11 +3,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  BackendBusyError,
-  BackendRequestError,
-  type ServerMessage,
-} from "@schlessera/brain-ui-sdk/server";
+import { BackendBusyError, BackendRequestError } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { PiSessionLike } from "../../ui-backend-pi/src/backend-options";
 import { createSessionPool } from "../../ui-backend-pi/src/session-pool";

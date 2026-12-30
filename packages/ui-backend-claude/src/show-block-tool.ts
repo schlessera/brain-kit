@@ -1,12 +1,13 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
+  BRIDGE_MCP_PREFIX,
   COMPACT_SHOW_BLOCK_DESCRIPTION,
   COMPACT_SHOW_BLOCK_INPUT_SCHEMA,
   SHOW_BLOCK_DESCRIPTION,
   SHOW_BLOCK_INPUT_SCHEMA,
   SHOW_BLOCK_TOOL_NAME as SHARED_TOOL_NAME,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
+
 import { BRIDGE_TOOL_POSTURE, handleShowBlock } from "@schlessera/brain-ui-sdk/server";
 
 /**

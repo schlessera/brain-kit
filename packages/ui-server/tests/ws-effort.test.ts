@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { ServerMessage, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createWsHandlers } from "../src/ws/connection.js";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testPrincipal } from "./helpers/principal.js";

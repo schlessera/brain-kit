@@ -17,7 +17,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { formatDimensionNote, SessionManager } from "@earendil-works/pi-coding-agent";
-import type { ClientEnvironment } from "@schlessera/brain-ui-sdk/server";
+import type { ClientEnvironment } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createPiBackend } from "../src/backend";
 import { getPiHistory, stripImageNotes } from "../src/history";

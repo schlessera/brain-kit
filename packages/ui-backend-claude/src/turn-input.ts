@@ -1,5 +1,5 @@
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { ChatImageAttachment } from "@schlessera/brain-ui-sdk/server";
+import type { ChatImageAttachment } from "@schlessera/brain-ui-sdk/protocol";
 
 /**
  * The user input of one turn, as the stream the SDK pulls from (#1003).

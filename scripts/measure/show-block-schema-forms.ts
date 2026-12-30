@@ -19,7 +19,10 @@
 import { join } from "node:path";
 
 import { handleShowBlock } from "@schlessera/brain-ui-sdk/server";
-import { SHOW_BLOCK_DESCRIPTION, SHOW_BLOCK_TOOL_NAME } from "@schlessera/brain-ui-sdk/server";
+import {
+  SHOW_BLOCK_DESCRIPTION,
+  SHOW_BLOCK_TOOL_NAME,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   SHIPPED_SHOW_BLOCK_SCHEMA_FORM,
   showBlockInputSchema,

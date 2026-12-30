@@ -1,6 +1,10 @@
-import type { ChatSession, ProviderInfo, SessionHistoryMessage } from "@schlessera/brain-ui-sdk";
 import type { AgentBackend, BackendCapabilities } from "@schlessera/brain-ui-sdk/server";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  ServerMessage,
+  ChatSession,
+  ProviderInfo,
+  SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 
 type ResultFrame = Extract<ServerMessage, { type: "result" }>;
 

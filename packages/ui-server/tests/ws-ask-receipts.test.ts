@@ -19,11 +19,8 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
-import type {
-  AgentBackend,
-  BackendBridge,
-  SessionHistoryMessage,
-} from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend, BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createWsHandlers } from "../src/ws/connection";
 import { handleClientMessage as dispatch } from "../src/ws/dispatch";
 import { fakeClient } from "./helpers/fake-socket";

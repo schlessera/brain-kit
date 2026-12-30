@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import { tool, type createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  COMPUTE_TOOL_CONTRACTS,
-  handleComputeTool,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleComputeTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { COMPUTE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { askRequestId } from "./tool-use-id.js";
 
 /**

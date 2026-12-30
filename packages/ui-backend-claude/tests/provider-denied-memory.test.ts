@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, query } from "@anthropic-ai/claude-agent-sdk";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { prepareWorkerSandbox } from "@schlessera/brain-host-runtime/internal";
 import { createClaudeBackend } from "../src/backend.js";
 

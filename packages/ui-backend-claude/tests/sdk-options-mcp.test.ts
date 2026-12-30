@@ -4,10 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as worker from "@schlessera/brain-host-runtime/internal";
+import { BRAIN_APPLICATION_TOOLS, BRIDGE_TOOL_POSTURE } from "@schlessera/brain-ui-sdk/server";
 import {
   APIFY_TOOL_NAMES,
-  BRAIN_APPLICATION_TOOLS,
-  BRIDGE_TOOL_POSTURE,
   GITHUB_READ_TOOL_NAMES,
   GITHUB_TOOL_CONTRACTS,
   GITHUB_TOOL_NAME_LIST,
@@ -15,8 +14,9 @@ import {
   READ_ATTACHMENT_TOOL_NAME,
   REQUEST_SECRET_TOOL_NAME,
   toolInputJsonSchema,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import * as sdkServer from "@schlessera/brain-ui-sdk/server";
+import * as toolContracts from "@schlessera/brain-ui-sdk/tool-contracts";
 // Read from the namespace, so a missing export fails an assertion rather than the module load.
 const GOOGLE_CONTRACTS = ((sdkServer as Record<string, unknown>).GOOGLE_TOOL_CONTRACTS ??
   []) as readonly { name: string; description: string }[];
@@ -720,7 +720,7 @@ describe("the secret capture card's roster", () => {
 // session's set is refused on every permission path.
 describe("the per-deployment capabilities' roster", () => {
   const CAPABILITY_TOOLS = {
-    compute: sdkServer.COMPUTE_TOOL_CONTRACTS.map((contract) => contract.name),
+    compute: toolContracts.COMPUTE_TOOL_CONTRACTS.map((contract) => contract.name),
     apify: Object.values(APIFY_TOOL_NAMES),
     github: [...GITHUB_TOOL_NAME_LIST],
     google: GOOGLE_NAMES,

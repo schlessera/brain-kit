@@ -12,14 +12,13 @@ import { act, cleanup, render as mount, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import * as kit from "@schlessera/brain-ui-kit";
 import * as sdkClient from "@schlessera/brain-ui-sdk/client";
+import { planPlaces, type ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import {
   SHOW_BLOCK_CONTRACT,
   parseToolPayload,
-  planPlaces,
   visibleToolName,
   type Block,
-  type ToolCallView,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { resetToolRenderers, resolveToolRenderer } from "../../../ui-sdk/src/client/renderers.js";
 
 import {

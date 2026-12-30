@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import type { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  READ_ATTACHMENT_CONTRACT,
-  handleReadAttachment,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleReadAttachment, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { READ_ATTACHMENT_CONTRACT } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /**
  * `read_attachment` (#3154), forwarded to the host, which binds the calling

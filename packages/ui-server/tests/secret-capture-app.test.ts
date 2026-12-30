@@ -21,7 +21,7 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import type { RequestSecretPayload } from "@schlessera/brain-ui-sdk/server";
+import type { RequestSecretPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { createApp } from "../src/app.js";

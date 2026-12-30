@@ -1,8 +1,8 @@
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import {
   SHOW_BLOCK_PAYLOAD_SCHEMA,
   type ShowBlockPayload,
-  type ToolCallView,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /**
  * Parse a `show_block` tool output against `SHOW_BLOCK_PAYLOAD_SCHEMA` without

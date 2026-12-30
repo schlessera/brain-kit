@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, expect, test, vi, type TestContext } fr
 import { commands, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";

@@ -20,7 +20,8 @@ import { fixtureBrain } from "../../../../tests/fixtures/provider-history-brain.
 import { fixtureAttachmentHost } from "../../../ui-server/tests/fixtures/attachment-host-fixture.js";
 import { fixturePhotoSetHost, LANDSCAPE, PORTRAIT } from "../../../ui-server/tests/fixtures/photo-set-host-fixture.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
-import type { ServerMessage, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { ReadAttachmentInput } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 const scratch = process.argv[2]!;

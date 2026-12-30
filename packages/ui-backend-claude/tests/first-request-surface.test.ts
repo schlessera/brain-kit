@@ -18,12 +18,12 @@ import {
   workerNoteLimits,
   workerSandboxNote,
 } from "@schlessera/brain-host-runtime/internal";
+import { sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
 import {
   COMPACT_ASK_USER_FORM_DESCRIPTION,
   COMPACT_ASK_USER_LIST_DESCRIPTION,
   COMPACT_SHOW_BLOCK_DESCRIPTION,
-  sessionPromptContext,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { git } from "../../core/tests/git-fixture.js";
 import { prepareFixtureWorkerSandbox } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import {

@@ -39,7 +39,7 @@ import {
   TrendChart,
 } from "@schlessera/brain-ui-kit";
 import { classifyLink } from "@schlessera/brain-ui-kit/links";
-import type { Block, ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
+import type { Block, ShowBlockPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { memo, useEffect } from "react";
 
 import { linkifyPaths } from "../brain-markdown-links.js";

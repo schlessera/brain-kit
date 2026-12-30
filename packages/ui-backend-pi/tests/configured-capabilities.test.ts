@@ -17,9 +17,9 @@ import {
   createKeyedLock,
   sessionPromptContext,
   type DeploymentCapability,
-  type ServerMessage,
   type StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createPiBackend } from "../src/backend.js";
 import { INTERACTIVE_SESSION_CAPS, type SessionCaps } from "../src/backend-options.js";
 import { createBrainAccess } from "../src/brain-access.js";

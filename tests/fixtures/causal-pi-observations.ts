@@ -1,4 +1,4 @@
-import type {ServerMessage} from '@schlessera/brain-ui-sdk/server';
+import type { ServerMessage } from '@schlessera/brain-ui-sdk/protocol';
 
 /** Observe the installed backend before simulating a host delivery filter. */
 export function createPiDispatchObservations(suppressResults:boolean){

@@ -17,7 +17,8 @@ import {
   workerHostBoundary,
   type WorkerHostProbe,
 } from "@schlessera/brain-host-runtime/internal";
-import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createClaudeBackend } from "../src/backend";
 import { defineProfiles } from "../src/profiles";
 

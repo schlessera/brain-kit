@@ -1,4 +1,3 @@
-import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
 import type {
   BillingMode,
   ChatImageAttachment,
@@ -8,6 +7,7 @@ import type {
   OutputSpeed,
   ThinkingLevel,
   TurnBudgetReceipt,
+  ProviderInfo,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { SentDraftRef } from "../../drafts/store.js";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";

@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { generateSignedCookie } from "hono/cookie";
-import type { ServerMessage, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { serverHelloSchema } from "@schlessera/brain-ui-sdk/schemas";
 import { SESSION_DRAFT_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 

@@ -13,11 +13,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, query } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  BackendBridge,
-  ServerMessage,
-  StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createClaudeBackend } from "../src/backend";
 

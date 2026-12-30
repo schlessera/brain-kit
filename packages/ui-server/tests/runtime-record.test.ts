@@ -311,7 +311,7 @@ test("a runtime error that only reads as a host refusal, with no relay refusal, 
       { store, runtime },
       { turnId: "relay-refusal", sessionId: null },
     );
-    const frames: import("@schlessera/brain-ui-sdk").ServerMessage[] = [];
+    const frames: import("@schlessera/brain-ui-sdk/protocol").ServerMessage[] = [];
     const backend = createClaudeBackend({
       brainPath: "/brain",
       log: () => {},

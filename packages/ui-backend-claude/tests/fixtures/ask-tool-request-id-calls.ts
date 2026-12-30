@@ -3,7 +3,7 @@
  * reports, shared with `ask-tool-request-id.test.ts`, which must never import
  * the probe itself: importing it would start the CLI outside its isolation.
  */
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 export interface PlannedCall {
   id: string;

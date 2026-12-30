@@ -9,7 +9,7 @@
  * closing row the live one did.
  */
 
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { VoiceMode } from "@schlessera/brain-ui-sdk/protocol";
 
 import type { ChatMessage } from "../stores/chat-state.js";

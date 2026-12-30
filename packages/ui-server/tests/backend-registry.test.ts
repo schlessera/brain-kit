@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { registryBrainFixture } from "./helpers/registry-brain";
-import type { ThinkingLevel } from "@schlessera/brain-ui-sdk";
+import type { ThinkingLevel } from "@schlessera/brain-ui-sdk/protocol";
 import {
   defineBackendModule,
   type BackendModelSource,

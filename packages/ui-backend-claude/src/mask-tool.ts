@@ -1,11 +1,11 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
+  BRIDGE_MCP_PREFIX,
   REQUEST_IMAGE_MASK_DESCRIPTION,
   REQUEST_IMAGE_MASK_INPUT_SCHEMA,
   REQUEST_IMAGE_MASK_TOOL_NAME as SHARED_TOOL_NAME,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE } from "@schlessera/brain-ui-sdk/server";
 import { handleRequestImageMask } from "@schlessera/brain-host-runtime";
 import { claudeMaskFilename, claudeReportedMaskPath } from "./mask-names.js";

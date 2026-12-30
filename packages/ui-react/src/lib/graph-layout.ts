@@ -1,4 +1,4 @@
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 type GraphBlock = Extract<Block, { kind: "graph" }>;
 

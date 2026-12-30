@@ -11,7 +11,8 @@ registerUpdateHoldsDom();
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { AsrClient, AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { AsrClient } from "@schlessera/brain-ui-sdk/client";
+import type { AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";

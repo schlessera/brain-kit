@@ -12,7 +12,7 @@ import { createInboxStore } from "../../packages/ui-server/src/inbox/store.js";
 import { createInboxBudget } from "../../packages/ui-server/src/inbox/budget.js";
 import { createPrincipal, revokePrincipal } from "../../packages/ui-server/src/db/principals.js";
 import { runAutonomousTurn, type AutonomousEscalation } from "../../packages/ui-server/src/inbox/autonomous-turn.js";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { InferenceProfile } from "../../packages/ui-backend-claude/src/profiles.js";
 
 const [backendName, scenario, root] = process.argv.slice(2) as [string, string, string];

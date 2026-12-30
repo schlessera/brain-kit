@@ -23,7 +23,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { WorkerStateError } from "../../src/server/worker-state-budget.js";
-import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/server";
+import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import { launchAgentWorker, type WorkerLaunch } from "../../src/server/worker-launcher.js";
 import { prepareWorkerSandbox } from "../../src/server/worker-sandbox-prepare.js";
 import type { MaintenanceHost } from "../../src/server/maintenance-worker.js";

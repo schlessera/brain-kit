@@ -1,6 +1,6 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 /**
  * Pure event → frame mapping (exported for tests). Returns the ordered frames a

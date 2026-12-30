@@ -2,7 +2,7 @@ import { inferenceRefusalText } from "@schlessera/brain-host-runtime";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { describeRetry, hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
-import type { ServerMessage, TurnFailure, TurnRetry } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage, TurnFailure, TurnRetry } from "@schlessera/brain-ui-sdk/protocol";
 
 /**
  * Follows one turn's provider failures (#575).

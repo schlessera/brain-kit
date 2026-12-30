@@ -3,7 +3,11 @@ import { trackDisplayFixture } from "./track-fixtures.js";
 // through the chat store's own actions, the way a live turn builds them, so
 // the order under test is the order the store records, not a hand-made one.
 import { beforeEach, describe, expect, test } from "bun:test";
-import { SHOW_BLOCK_CONTRACT, visibleToolName, type Block } from "@schlessera/brain-ui-sdk/client";
+import {
+  SHOW_BLOCK_CONTRACT,
+  visibleToolName,
+  type Block,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 
 import type { BrainUiRoot } from "../src/root.js";
 import { buildMessageShareOptions } from "../src/components/chat/message-share.js";

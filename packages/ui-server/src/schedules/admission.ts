@@ -10,7 +10,8 @@
  * runner that reaches this module.
  */
 import type { Database } from "bun:sqlite";
-import type { AgentBackend, InboxQueueItem, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { InboxQueueItem, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createInboxStore } from "../inbox/store.js";
 import { failInboxWork } from "../inbox/actions.js";

@@ -5,7 +5,7 @@
  * auto-allows them only when the host can run them.
  */
 import { expect, test } from "bun:test";
-import { WEB_TOOL_NAME_LIST } from "@schlessera/brain-ui-sdk/server";
+import { WEB_TOOL_NAME_LIST } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createSessionPool } from "../src/session-pool.js";
 import { createPiBridgeTools } from "../src/bridge-tools.js";
 import { createTurnContext } from "../src/turn-context.js";

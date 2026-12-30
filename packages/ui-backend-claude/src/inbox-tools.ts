@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import { tool, type createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  INBOX_TOOL_CONTRACTS,
-  handleInboxTool,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleInboxTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { INBOX_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 export function createInboxTools(
   bridge: Pick<
     BackendBridge,

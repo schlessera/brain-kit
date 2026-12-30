@@ -4,7 +4,8 @@ import {
   stateRoomEligible,
   type StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
-import type { ServerMessage, StartTurnRequest, TurnFailure } from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage, TurnFailure } from "@schlessera/brain-ui-sdk/protocol";
 import { FastOutputUnavailableError } from "@schlessera/brain-ui-sdk/server";
 import { privateStateRefusalOf, WorkerHostError } from "@schlessera/brain-host-runtime";
 

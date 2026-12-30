@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { zstdDecompressSync } from "node:zlib";
 import { createPiSchemaReplay } from "./pi-schema-replay.ts";
-import { toolInputJsonSchema, SHOW_BLOCK_DESCRIPTION } from "@schlessera/brain-ui-sdk/server";
+import {
+  toolInputJsonSchema,
+  SHOW_BLOCK_DESCRIPTION,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   measurementSchema,
   nativeCredential,

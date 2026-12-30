@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { visibleToolName, type ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import { createToolRendererRegistry } from "@schlessera/brain-ui-sdk/internal/client";
-import { CALENDAR_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { CALENDAR_TOOL_NAMES, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   GENERIC_RENDERER,
   registerBuiltinRenderers,
