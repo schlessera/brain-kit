@@ -1,0 +1,44 @@
+{
+  "id": "1593-routing-only-capture",
+  "title": "Routing only capture",
+  "purpose": "Type and destination with a separate tag step.",
+  "decision": "docs/decisions/routing-only-capture.md",
+  "adoption": "No-go for adopting the split as frozen.",
+  "limits": "Earlier capture cases are regression evidence only.",
+  "sets": [
+    {
+      "issue": 1593,
+      "harness": "evals/1593-routing-only-capture/run.ts",
+      "cases": [
+        {
+          "path": "evals/cases/1593-routing-only-capture.json",
+          "sha256": "a60ef9955c83b8bfa44849fa7f1aa6b71a14d5e33c6669cfc4522026073d8c5e"
+        },
+        {
+          "path": "evals/cases/839-smart-capture.json",
+          "sha256": "3a56d85f86dc56eccf89948f42abee8f763e9af16412f169a273873efc64883b"
+        }
+      ],
+      "tests": ["experiments/1593-routing-only-capture.test.ts"],
+      "records": [
+        {
+          "path": "evals/1593-routing-only-capture/results-2026-10-11.json",
+          "sha256": "3ba711109614d7cd88f45407e379af2698f96393bb5121dc7d7a3424ad7b29e9",
+          "commit": "84066089d2cc60697809e2969ecfa4119fc77510"
+        },
+        {
+          "path": "evals/1593-routing-only-capture/results-haiku-5-5-2026-10-11.json",
+          "sha256": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/1593-routing-only-capture/review-1608-haiku-5-5-2026-10-11.json",
+            "sha256": "89a2986e3902bf553267c657e55904ac250f8e0e87b767601e7d7e1892fca61a",
+            "judge": "gpt-6.3-astra"
+          }
+        }
+      ],
+      "invocation": "bun evals/1593-routing-only-capture/run.ts measure",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
+    }
+  ]
+}

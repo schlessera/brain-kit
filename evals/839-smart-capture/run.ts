@@ -1,5 +1,6 @@
 // Opt-in live spike. Run: bun run evals/839-smart-capture/run.ts <label-check|measure|summarize>.
 // Set EVAL_SCRATCH outside this checkout; source other keys before launch.
+import { currentRun } from "../current";
 import { mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { resolve, join, relative } from "node:path";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
@@ -31,8 +32,10 @@ type Observation = Expected & {
   model?: string;
 };
 type Run = { arm: string; id: string; rep: number; observation: Observation };
+const batch = currentRun(839);
 const fixture = await Bun.file(new URL("../cases/839-smart-capture.json", import.meta.url)).json();
 const cases: Case[] = fixture.cases;
+batch?.plan(cases);
 const vocabulary: string[] = fixture.config.taxonomy.tags.vocabulary;
 const taxonomy = buildTaxonomy({ user: fixture.config as BrainConfig });
 const here = resolve(import.meta.dir, "../..");
@@ -121,7 +124,7 @@ async function command(args: string[], cwd: string) {
 async function claude(prompt: string, cwd: string, name: string, tools: boolean) {
   // Restricted mode confines file tools to cwd. Bash has a product-command allow list and native filesystem restrictions.
   const args = [
-    "claude",
+    ...(batch?.cli ?? ["claude"]),
     "-p",
     prompt,
     "--model",
@@ -229,6 +232,7 @@ async function claude(prompt: string, cwd: string, name: string, tools: boolean)
       const suspicious = accesses.filter((b) =>
         /evals\/|839-smart-capture\.json|results-|worktrees/.test(JSON.stringify(b.input)),
       );
+      if (batch && suspicious.length) throw Error("Current arm accessed evaluation evidence");
       transcriptChecks.push({
         name,
         toolCalls: accesses.length,
@@ -467,6 +471,7 @@ function summary(arm: string, split: string) {
   };
 }
 function save() {
+  if (batch) return batch.save(runs, summary("current", "held-out"));
   source ??= Bun.spawnSync(["git", "rev-parse", "HEAD"]).stdout.toString().trim();
   sourceWorkingTree ??= Bun.spawnSync(["git", "status", "--short"])
     .stdout.toString()
@@ -635,6 +640,7 @@ async function main() {
     '#!/bin/sh\ncase "$1" in add|search|tags|--help) ;; *) exit 2 ;; esac\nfor arg in "$@"; do case "$arg" in --root*|--smart|--config*) exit 2 ;; esac; done\nexec "$(dirname "$0")/brain-product" "$@"\n',
     { mode: 0o755 },
   );
+  if (batch) return currentRuns();
   if (mode === "current-only" || mode === "resume-current") {
     floor = previous.floor;
     calibration =
@@ -740,8 +746,11 @@ async function main() {
   // At most two subscription processes at once. Inputs and labels never enter a current brain.
   if (mode === "resume-current")
     runs.push(...previous.runs.filter((r: Run) => r.arm === "current"));
+  return currentRuns();
+}
+async function currentRuns() {
   const jobs = cases
-    .flatMap((c) => [0, 1, 2].map((rep) => ({ c, rep })))
+    .flatMap((c) => (batch ? [batch.rep] : [0, 1, 2]).map((rep) => ({ c, rep })))
     .filter(
       ({ c, rep }) => !runs.some((r) => r.arm === "current" && r.id === c.id && r.rep === rep),
     );

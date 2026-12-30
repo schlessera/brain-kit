@@ -1,0 +1,60 @@
+{
+  "id": "3434-extraction-classifier",
+  "title": "Extraction classifier",
+  "purpose": "Classifier calibration and separate band requalification.",
+  "decision": "docs/decisions/governed-writable-workers.md",
+  "adoption": "setting stays off by default until the band is requalified (#4090) and a\nmaintainer rules on it.",
+  "limits": "Requalification is a separate case set and protocol.",
+  "sets": [
+    {
+      "issue": 3434,
+      "harness": "evals/3434-extraction-classifier/run.ts",
+      "cases": [
+        {
+          "path": "evals/3434-extraction-classifier/cases.json",
+          "sha256": "0d9d8bacf55d4998f44c2d4a0c7e4bae15a348dccfa0ceb2498530d531a8de68"
+        }
+      ],
+      "tests": ["experiments/3434-extraction-classifier.test.ts"],
+      "records": [
+        {
+          "path": "evals/3434-extraction-classifier/results-2026-11-16.json",
+          "sha256": "88b1e13fa8e9bf8456ff8fc88254a141ff3f06d49c6a35e7af29a537f43ecdb7",
+          "commit": "80e5d372f96eaece849d0fdfac95f5a84925845c"
+        },
+        {
+          "path": "evals/3434-extraction-classifier/results-offline-2026-11-15.json",
+          "sha256": "cabe3c7c230f08335c543d037ea9055e2e1caf33e5a29a75a00a41f2b8acbd4c",
+          "commit": "80e5d372f96eaece849d0fdfac95f5a84925845c"
+        }
+      ],
+      "invocation": "bun evals/3434-extraction-classifier/run.ts --run --max-usd 10 --reps 3",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges."
+    },
+    {
+      "issue": 4090,
+      "harness": "evals/3434-extraction-classifier/requalify.ts",
+      "cases": [
+        {
+          "path": "evals/3434-extraction-classifier/cases-4090.json",
+          "sha256": "d683918f63b551d4509aaa251392b8cc3f9f883f7f45a5d8dcddf5cd8437cf3c"
+        }
+      ],
+      "tests": ["experiments/4090-extraction-band.test.ts"],
+      "records": [
+        {
+          "path": "evals/3434-extraction-classifier/results-4090-2026-11-17.json",
+          "sha256": "581e44b8628182bfbc2f439fec28c44fa614b2aad0baa2f4f03b2eeff9dd34da",
+          "commit": "764d8d22763a8f925dc29da0b2bd1c6eba5775ac"
+        },
+        {
+          "path": "evals/3434-extraction-classifier/results-4090-offline-2026-11-17.json",
+          "sha256": "012bf2571c8739e1addc3d9a63fb4610d67f627ecff35037ca516a919740f3c4",
+          "commit": "764d8d22763a8f925dc29da0b2bd1c6eba5775ac"
+        }
+      ],
+      "invocation": "bun evals/3434-extraction-classifier/requalify.ts --run --max-usd 10 --reps 3 --out <file>",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges."
+    }
+  ]
+}
