@@ -215,7 +215,7 @@ limit is listed with its strength but never shows LIMITED by itself.
 
 **Settings > System** lists every row above with its availability, protection
 and evidence, the reason, and one remedy. It is also where resource limits are
-listed. **LIMITED** appears in the phone header, or near the bottom of the
+listed. **LIMITED** appears in the phone header, or above Settings in the
 desktop rail, while the server's `limited` summary is active; it opens System.
 A chat, a voice conversation, Undo and a refused source or worktree each say
 in one sentence what is missing, with **Details** leading to its row.

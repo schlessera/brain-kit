@@ -35,8 +35,9 @@ the worker limits sat inside the agent policy as if they were part of it.
    System row. On a desktop: one chip in the rail, on every destination. System
    itself has no chip.
 6. **The rail chip is a notice, not a destination.** The kit's `SideRail`
-   takes one `notice`, drawn in the pinned footer above All commands. It has
-   its own tab stop and belongs to neither the tablist nor the acts toolbar.
+   takes one `notice`, drawn directly above the last destination, which is
+   Settings (G1). It stays in view while the rail scrolls, has its own tab stop
+   and belongs to neither the tablist nor the acts toolbar.
 7. **Links return to where they came from.** The chip opens System at its
    heading; a Details link opens it at the named row; the Devices & agents link
    opens it at Resource limits. Back returns to the opener and to that control.
@@ -65,14 +66,17 @@ the worker limits sat inside the agent policy as if they were part of it.
 - **Limits on both pages.** Two lists of the same numbers can contradict each
   other during a check.
 
-## One placement differs from the wording of the ruling
+## How the chip stays above Settings and in view
 
-G1 asks for the chip "near the bottom of the rail, above Settings". Settings is
-the last row of the scrolling destination list, not a footer row, and a button
-between two tabs would break the tablist's keyboard order. A chip inside the
-scroller could also scroll away in a short window. The pinned footer keeps the
-ruling's purpose: near the bottom, visible on every destination, separate from
-the Settings row. It sits below the Settings row, not above it.
+Settings is the last row of the rail's scrolling destination list, and a
+tablist may hold only tabs. So the notice follows the tablist in the document
+and is only drawn between Files and Settings: the arrow keys walk the
+destinations as before, and Tab goes destinations, LIMITED, acts, All commands.
+With Settings itself focused, Tab therefore moves up one row to LIMITED. In a
+short window the notice sticks to the edge of the list instead of scrolling
+away, and a row that takes focus scrolls clear of it. Moving Settings into the
+pinned footer would have put the pair lower, but would have changed the
+established rail.
 
 ## Proof
 
@@ -83,4 +87,6 @@ single source for LIMITED, and the clearing rules.
 Back, reach, wrapping at 320px and at 200% text, and that no control is gated.
 The reports they render were captured from the real server in each mode;
 `packages/ui-server/tests/capability-report.test.ts` compares the captured rows
-with the live ones.
+with the live ones. `packages/ui-kit/tests/visual/side-rail-targets.visual.tsx`
+holds the notice's place, its visibility at every scroll position down to 190px
+of height, and that it never covers the focused row.

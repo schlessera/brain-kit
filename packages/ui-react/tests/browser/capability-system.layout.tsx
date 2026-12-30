@@ -267,6 +267,17 @@ for (const width of [600, 1280])
     }
     const label = notice()!.querySelector("span:last-child")!;
     expect(label.scrollWidth, "the word fits the rail").toBeLessThanOrEqual(label.clientWidth + 1);
+    // Directly above Settings, whichever destination shows (G1).
+    const [files, settings] = ["Files", "Settings"].map((name) =>
+      page
+        .getByRole("navigation", { name: "Primary" })
+        .getByRole("tab", { name: new RegExp(`^${name}`) })
+        .element()
+        .getBoundingClientRect(),
+    );
+    const at = notice()!.getBoundingClientRect();
+    expect(at.top, "NOTICE_BELOW_FILES").toBeGreaterThanOrEqual(files!.bottom);
+    expect(at.bottom, "NOTICE_ABOVE_SETTINGS").toBeLessThanOrEqual(settings!.top);
     // Its own tab stop, outside the destinations' and the acts' roving groups.
     expect(notice()!.closest("[role=tablist], [role=toolbar]")).toBeNull();
     await userEvent.click(notice()!);

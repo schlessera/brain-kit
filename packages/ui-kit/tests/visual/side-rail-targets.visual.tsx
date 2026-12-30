@@ -608,32 +608,89 @@ for (const theme of ["dark", "light"])
     if (railTheme(expanded) === theme)
       test(`rail notice: ${theme}, ${expanded ? "expanded" : "collapsed"}`, async () => {
         const mode = pointerScene();
-        const pressed = vi.fn(),
-          palette = vi.fn();
-        // Short enough that the middle scrolls: the notice stays pinned and whole.
-        const { tabs, callbacks } = await mount(900, 280, expanded, theme, false, {
-          acts: [],
-          onOpenPalette: palette,
-          notice: {
-            label: "Limited",
-            name: "Limited: 3 features or protections reduced. Opens System.",
-            onClick: pressed,
-          },
-        });
-        const notice = host!.querySelector<HTMLElement>("[data-rail-notice]")!;
-        const all = host!.querySelector<HTMLElement>('button[aria-keyshortcuts="Meta+K"]')!;
-        const r = notice.getBoundingClientRect(),
-          below = all.getBoundingClientRect();
         const floor = mode === "fine" ? 36 : 44;
-        expect(r.height, "RAIL_NOTICE_HEIGHT").toBeGreaterThanOrEqual(floor);
-        if (mode !== "fine") expect(r.width, "RAIL_NOTICE_WIDTH").toBeGreaterThanOrEqual(44);
-        expect(below.top - r.bottom, "RAIL_NOTICE_GAP").toBeGreaterThanOrEqual(3);
-        expect(r.bottom, "RAIL_NOTICE_PINNED").toBeLessThanOrEqual(280);
-        expect(notice.scrollWidth, "RAIL_NOTICE_FITS").toBeLessThanOrEqual(notice.clientWidth);
-        expect(notice.closest(".bk-side-rail-middle"), "RAIL_NOTICE_OUTSIDE_SCROLLER").toBeNull();
-        await press(notice, mode);
-        await expect.poll(() => pressed.mock.calls.length).toBe(1);
-        expect(palette).not.toHaveBeenCalled();
-        for (const callback of callbacks) expect(callback).not.toHaveBeenCalled();
-        expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+        // Tall enough for every row, too short for them, and too short for one.
+        for (const height of [900, 280, 190]) {
+          const pressed = vi.fn(),
+            palette = vi.fn();
+          const act: RailAct = { icon: "search", label: "Search", onClick: vi.fn() };
+          const { tabs, callbacks } = await mount(900, height, expanded, theme, false, {
+            acts: [act, { ...act, label: "Add a note" }, { ...act, label: "Daily briefing" }],
+            onOpenPalette: palette,
+            notice: {
+              label: "Limited",
+              name: "Limited: 3 features or protections reduced. Opens System.",
+              onClick: pressed,
+            },
+          });
+          const at = `${height}px`;
+          const middle = host!.querySelector<HTMLElement>(".bk-side-rail-middle")!;
+          const notice = host!.querySelector<HTMLElement>("[data-rail-notice]")!;
+          const acts = [...host!.querySelectorAll<HTMLElement>("[data-rail-act]")];
+          const box = (element: Element) => element.getBoundingClientRect();
+          const scrolls = middle.scrollHeight > middle.clientHeight;
+          expect(scrolls, at).toBe(height < 900);
+          expect(notice.closest('[role="tablist"], [role="toolbar"]'), at).toBeNull();
+          const word = notice.querySelector("span:last-child")!;
+          expect(word.scrollWidth, "RAIL_NOTICE_FITS").toBeLessThanOrEqual(word.clientWidth + 1);
+          expect(box(word).right, "RAIL_NOTICE_FITS").toBeLessThanOrEqual(box(notice).right);
+          if (!scrolls) {
+            // Settings is the last destination: the notice is directly above it (G1).
+            const rows = [...tabs.slice(0, -1), notice, tabs.at(-1)!, ...acts].map(box);
+            for (let i = 1; i < rows.length; i++)
+              expect(rows[i]!.top - rows[i - 1]!.bottom, `RAIL_NOTICE_ORDER ${i}`).toBeCloseTo(
+                i === rows.length - 3 ? 25 : 3,
+                0,
+              );
+          }
+          const whole = (when: string) => {
+            const r = box(notice),
+              within = box(middle);
+            expect(r.height, "RAIL_NOTICE_HEIGHT").toBeGreaterThanOrEqual(floor);
+            if (mode !== "fine") expect(r.width, "RAIL_NOTICE_WIDTH").toBeGreaterThanOrEqual(44);
+            expect(r.top, `RAIL_NOTICE_IN_VIEW ${when}`).toBeGreaterThanOrEqual(within.top - 1);
+            expect(r.bottom, `RAIL_NOTICE_IN_VIEW ${when}`).toBeLessThanOrEqual(within.bottom + 1);
+            // The bottom row can be clipped by the scrollport's own rounding, so its corners are 1px in.
+            for (const y of [r.top + 1, r.bottom - 1])
+              expect(
+                document
+                  .elementFromPoint(r.left + (mode === "fine" ? r.width / 2 : 1), y)
+                  ?.closest("button"),
+                `RAIL_NOTICE_ON_TOP ${when}`,
+              ).toBe(notice);
+          };
+          const end = middle.scrollHeight - middle.clientHeight;
+          for (let top = 0; top <= end; top += 8) {
+            middle.scrollTop = top;
+            whole(`${at}, scrolled ${top}`);
+          }
+          // Below 280px one row and the notice no longer fit together.
+          if (height >= 280)
+            for (const from of [0, end])
+              for (const row of [...tabs, ...acts]) {
+                (document.activeElement as HTMLElement).blur();
+                middle.scrollTop = from;
+                row.focus();
+                whole(`${at}, focus on ${row.textContent}`);
+                const r = box(row),
+                  n = box(notice);
+                expect(
+                  r.bottom <= n.top || r.top >= n.bottom,
+                  `RAIL_FOCUS_NOT_COVERED ${at} from ${from}: ${row.textContent}`,
+                ).toBe(true);
+              }
+          if (mode === "fine") await press(notice, mode);
+          else {
+            const r = box(notice);
+            await commands.rankTap({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+          }
+          await expect
+            .poll(() => pressed.mock.calls.length, { message: `RAIL_NOTICE_PRESSED ${at}` })
+            .toBe(1);
+          expect(palette).not.toHaveBeenCalled();
+          for (const callback of callbacks) expect(callback).not.toHaveBeenCalled();
+          expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+          root!.unmount();
+          host!.remove();
+        }
       });

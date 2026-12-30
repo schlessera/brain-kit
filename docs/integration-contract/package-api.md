@@ -6621,8 +6621,9 @@ every hosted turn, such packages select `strict` as before.
 ### System page and LIMITED notice (additive, #3139)
 
 `@schlessera/brain-ui-kit`: `SideRailProps` adds optional `notice`
-(`RailNotice`: `label`, `name`, `onClick`), one plain button in the rail's
-pinned footer, outside the tablist and the acts toolbar. A panel `Overlay`
+(`RailNotice`: `label`, `name`, `onClick`), one plain button drawn directly
+above the last destination and kept in view while the rail scrolls, outside the
+tablist and the acts toolbar. A panel `Overlay`
 adds optional `headerExtra`, drawn between the title and Close. Without them
 both draw what they drew before. `@schlessera/brain-ui-react`: the API client's
 `status` and `checkWorkerHost` take an optional `AbortSignal`, and `status` is

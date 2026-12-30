@@ -344,9 +344,9 @@ export const ThreeTabStops = WithActs.extend({
 const NOTICE_NAME = "Limited: 3 features or protections reduced. Opens System.";
 
 /**
- * A standing fact about the server (#3139), pinned above All commands so it
- * shows on every destination. It is not a destination or an act: it takes its
- * own tab stop before All commands, claims no selection and never moves.
+ * A standing fact about the server (#3139), drawn directly above the last
+ * destination. It is not a destination or an act: it takes its own tab stop
+ * between theirs, claims no selection and never moves.
  */
 export const WithNotice = WithActs.extend({
   args: { notice: { label: "Limited", name: NOTICE_NAME, onClick: fn() } },
@@ -357,11 +357,17 @@ export const WithNotice = WithActs.extend({
     await expect(notice).not.toHaveAttribute("aria-selected");
     await expect(notice.getAnimations({ subtree: true })).toEqual([]);
 
-    notice.focus();
+    const tabs = await canvas.findAllByRole("tab");
+    const acts = await canvas.findByRole("toolbar", { name: "Acts" });
+    tabs[1]!.focus();
     await userEvent.tab();
-    await expect(document.activeElement).toBe(
-      await canvas.findByRole("button", { name: "All commands" }),
-    );
+    await expect(document.activeElement).toBe(notice);
+    await userEvent.tab();
+    await expect(document.activeElement).toBe(acts.querySelector("button"));
+    // The arrows walk the destinations alone, past the notice drawn between them.
+    tabs.at(-2)!.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(document.activeElement).toBe(tabs.at(-1));
     await userEvent.click(notice);
     await expect(args.notice?.onClick).toHaveBeenCalledTimes(1);
     for (const item of args.items ?? []) await expect(item.onClick).not.toHaveBeenCalled();
