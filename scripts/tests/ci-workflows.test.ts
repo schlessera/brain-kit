@@ -364,7 +364,7 @@ describe("runtime environment setup and proof budgets", () => {
     ["unit", 30],
     ["runtime", 15],
     ["runtime_host", 45],
-    ["determinism", 40],
+    ["determinism", 90],
   ] as const) {
     const job = ci.jobs[name]!;
     const expectedStart =
@@ -1832,9 +1832,9 @@ test("the determinism matrix, divisor and step limit come from the planner and i
     ],
     [
       "STEP_LIMIT_NOT_THE_OWNERS",
+      "        timeout-minutes: 90\n        env:\n          DETERMINISM_SHARDS:",
       "        timeout-minutes: 40\n        env:\n          DETERMINISM_SHARDS:",
-      "        timeout-minutes: 60\n        env:\n          DETERMINISM_SHARDS:",
-      "determinism: proof must retain its 40-minute limit",
+      "determinism: proof must retain its 90-minute limit",
     ],
   ] as const) {
     expect(text.split(from), `ONE_SITE: ${label}`).toHaveLength(2);

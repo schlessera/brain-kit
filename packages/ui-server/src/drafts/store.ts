@@ -145,8 +145,32 @@ interface UploadDraftAttachmentInput {
   bytes: Uint8Array;
 }
 
-interface AcceptDraftInput {
+/** A message as it reached the host, to be found among the snapshots of the draft it names. */
+interface SentMessage {
   draftRef: DraftRef;
+  requestId: string;
+  text: string;
+  fileIds: string[];
+}
+
+/**
+ * The stored `dispatched` snapshot a message came from, read by the host while
+ * the message's login was still good (#6813). Once that login has ended, it is
+ * all an acceptance may settle.
+ */
+interface SentCopy {
+  principalId: string;
+  snapshotId: string;
+  createdAt: number;
+}
+
+/** A message's draft revision inside the host. Only the host writes `copy`; no frame carries one. */
+export interface SentDraftRef extends DraftRef {
+  copy?: SentCopy;
+}
+
+interface AcceptDraftInput {
+  draftRef: SentDraftRef;
   /** The session the accepted message runs in. */
   sessionId: string;
   /** True when the message named an existing session; false for a new conversation. */
@@ -212,8 +236,22 @@ export interface DraftStore extends PhotoSetStore {
    * current and the draft belongs to the message's session (unbound, for a
    * new conversation); otherwise it stays. A new conversation's acceptance is
    * also recorded, so `bind` can later attach newer edits to that session.
+   *
+   * A login that has ended since settles only the snapshot in `draftRef.copy`,
+   * and is `unauthorized` without one: anything else in the draft stays, in
+   * the chat it was in.
    */
   accept(input: AcceptDraftInput): DraftAcceptOutcome;
+  /**
+   * Read side: the `dispatched` snapshot that holds exactly this message, saved
+   * by this login (#6813). The message may name any revision the draft has had
+   * since that save: an acceptance, a bind or a photo set makes one too, and the
+   * next message leaves from it. Null for any other message, and for a login that
+   * has ended. `ahead` when the draft has not reached the named revision: a page
+   * counts an acceptance it was told of before that is written, so the caller
+   * settles its writes and asks again.
+   */
+  sentCopy(principalId: string, message: SentMessage): SentCopy | "ahead" | null;
   /**
    * Read side: whether every photo set a message names has the content it was checked at and can't change (#6581).
    * The snapshot of the message's own request holds it, or its session has the message already.
@@ -1237,13 +1275,28 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       return db
         .transaction((): DraftAcceptOutcome => {
           const at = now();
+          const { draftId, revision, copy } = input.draftRef;
+          let ended = false;
           try {
             authorize(input.principalId);
           } catch (error) {
-            if (error instanceof DraftAuthError) return "unauthorized";
-            throw error;
+            if (!(error instanceof DraftAuthError)) throw error;
+            const held = readDraft(draftId);
+            if (
+              !copy ||
+              copy.principalId !== input.principalId ||
+              !held ||
+              !snapshotsOf(held).some(
+                (s) =>
+                  s.snapshotId === copy.snapshotId &&
+                  s.createdAt === copy.createdAt &&
+                  s.requestId === input.requestId &&
+                  s.state === "dispatched",
+              )
+            )
+              return "unauthorized";
+            ended = true;
           }
-          const { draftId, revision } = input.draftRef;
           // A photo set could be taken back and changed since the host checked it (#6581). It is decided here, in
           // the transaction that writes the reference which keeps the set as it is from now on.
           if (!photoSetsUnchanged({ ...input, draftId })) return "changed";
@@ -1300,6 +1353,15 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
             return keep();
           const source = input.resumed ? input.sessionId : (input.sourceSessionId ?? null);
           if (row.session_id !== source) return keep();
+          // What else the draft holds was not sent: an ended login neither clears nor moves it.
+          if (
+            ended &&
+            (row.revision !== revision ||
+              row.text !== "" ||
+              attachmentIdsOf(row).length > 0 ||
+              fileIdsOf(row).length > 0)
+          )
+            return keep();
           if (row.revision !== revision) {
             // Edits made after submission stay with the same chat when its first
             // real task names it. Version the ownership move for concurrent saves.
@@ -1327,6 +1389,39 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
           return "consumed";
         })
         .immediate();
+    },
+
+    sentCopy(principalId, { draftRef: { draftId, revision }, requestId, text, fileIds }) {
+      try {
+        authorize(principalId);
+      } catch (error) {
+        if (error instanceof DraftAuthError) return null;
+        throw error;
+      }
+      const row = readDraft(draftId);
+      const own = row && snapshotsOf(row).find((s) => s.requestId === requestId);
+      if (
+        !own ||
+        own.state !== "dispatched" ||
+        own.text !== text ||
+        own.fileIds.length !== fileIds.length ||
+        own.fileIds.some((id, i) => id !== fileIds[i])
+      )
+        return null;
+      if (revision > row.revision) return "ahead";
+      // The host's receipts say who saved the snapshot, and since when it is there; revisions only grow,
+      // so it was in every one from that save to the current one. Another login's save in the snapshot's own
+      // millisecond may be the one that brought it: a save before that one is no proof.
+      const saved = db
+        .query(
+          `WITH saves AS (
+             SELECT principal_id AS login, created_at AS at, json_extract(response_json, '$.revision') AS revision
+             FROM session_draft_receipts WHERE draft_id = ?1 AND operation = 'save' AND created_at >= ?3)
+           SELECT 1 FROM saves WHERE login = ?2 AND revision <= ?4
+             AND revision > (SELECT COALESCE(MAX(revision), 0) FROM saves WHERE login != ?2 AND at = ?3)`,
+        )
+        .get(draftId, principalId, own.createdAt, revision);
+      return saved ? { principalId, snapshotId: own.snapshotId, createdAt: own.createdAt } : null;
     },
 
     reserveAttachment(principalId, draftId, input) {

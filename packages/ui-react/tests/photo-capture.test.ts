@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test, vi } from "bun:test";
+import { resolveObjectURL } from "node:buffer";
 import type { AttachmentFile, PhotoSetResponse } from "@schlessera/brain-ui-sdk/protocol";
 import type { PhotoCamera, PhotoCameraState } from "../src/lib/photo-camera.ts";
 import { createPhotoCapture, type PhotoCapture } from "../src/lib/photo-capture.ts";
@@ -410,7 +411,329 @@ describe("the local photo before its thumbnail is ready (#6834)", () => {
     },
   );
 
-  test("leaving before the upload ends releases its preview when the host answers", async () => {
+  test.each(["before", "after"])(
+    "returning %s the upload answer restores both previews",
+    async (when) => {
+      const upload = gate();
+      const drawing = gate();
+      const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+      s.host.hold.set("PUT 1", upload);
+      s.capture.open();
+      await s.press();
+      const original = s.state().last!.src!;
+      s.capture.close("leave");
+      expect(resolveObjectURL(original)).toBeUndefined();
+      if (when === "before") s.capture.open();
+      upload.open();
+      await turn();
+      if (when === "after") s.capture.open();
+      expect(s.state().status.state).toBe("stored");
+      const returned = s.state().last!.src!;
+      expect(returned).toStartWith("blob:");
+      expect(s.state().photos[0]!.thumb).toBe(returned);
+      expect(await resolveObjectURL(returned)?.text()).toBe("reduced");
+      drawing.open();
+      await turn();
+      expect(s.state().last!.src).toBe("data:late");
+      expect(s.state().photos[0]!.thumb).toBe("data:late");
+      expect(revoked.mock.calls).toEqual([[original], [returned]]);
+    },
+  );
+
+  test("processing while away waits for the draft view to make a local preview", async () => {
+    const drawing = gate();
+    const s = scene({
+      manual: { processing: true },
+      thumb: () => drawing.wait.then(() => "data:late"),
+    });
+    s.capture.open();
+    await s.press();
+    s.capture.close("leave");
+    s.reducing[0]!.done();
+    await turn();
+    expect(s.state().status.state).toBe("stored");
+    expect(created).not.toHaveBeenCalled();
+    const unmount = s.capture.mountView();
+    const url = s.state().photos[0]!.thumb;
+    expect(await resolveObjectURL(url)?.text()).toBe("reduced");
+    s.capture.open();
+    expect(s.state().last?.src).toBe(url);
+    expect(created).toHaveBeenCalledTimes(1);
+    drawing.open();
+    await turn();
+    expect(revoked.mock.calls).toEqual([[url]]);
+    unmount();
+  });
+
+  test("only the last draft view to leave stops the camera and releases the preview", async () => {
+    const drawing = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+    const unmount = s.capture.mountView();
+    s.capture.open();
+    await s.press();
+    const url = s.state().last!.src!;
+    const leaveReplacement = s.capture.mountView();
+    unmount();
+    expect(s.state()).toMatchObject({ open: true, camera: "ready", last: { src: url } });
+    expect(await resolveObjectURL(url)?.text()).toBe("reduced");
+    leaveReplacement();
+    expect(s.state()).toMatchObject({ open: false, camera: "off" });
+    expect(revoked.mock.calls).toEqual([[url]]);
+    drawing.open();
+    await turn();
+    expect(revoked.mock.calls).toEqual([[url]]);
+  });
+
+  test("a cached page keeps local previews off through upload and a view replacement", async () => {
+    const drawing = gate();
+    const upload = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+    s.host.hold.set("PUT 1", upload);
+    const leave = s.capture.mountView();
+    s.capture.open();
+    await s.press();
+    const original = s.state().last!.src!;
+    s.capture.stopCamera("leave");
+    expect(revoked.mock.calls).toEqual([[original]]);
+    expect(s.state().last?.src).toBeUndefined();
+    upload.open();
+    await turn();
+    expect(s.state().status.state).toBe("stored");
+    expect(s.state().last?.src, "NO_HOST_PREVIEW_WHILE_AWAY").toBeUndefined();
+    expect(s.state().photos).toEqual([]);
+    const leaveReplacement = s.capture.mountView();
+    leave();
+    expect(created, "NO_PREVIEW_BEFORE_PAGESHOW").toHaveBeenCalledTimes(1);
+    s.capture.restorePreviews();
+    s.capture.restorePreviews();
+    const restored = s.state().last!.src!;
+    expect(await resolveObjectURL(restored)?.text()).toBe("reduced");
+    expect(s.state().photos[0]?.thumb).toBe(restored);
+    expect(s.state().camera).toBe("stopped");
+    expect(created).toHaveBeenCalledTimes(2);
+    leaveReplacement();
+    expect(revoked.mock.calls).toEqual([[original], [restored]]);
+    s.capture.restorePreviews();
+    expect(created).toHaveBeenCalledTimes(2);
+    drawing.open();
+    await turn();
+    expect(revoked.mock.calls).toEqual([[original], [restored]]);
+  });
+
+  test("late replies cannot change the composer or Last preview while the page is away", async () => {
+    const upload = gate();
+    const drawing = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => undefined) });
+    const leave = s.capture.mountView();
+    s.capture.open();
+    s.host.hold.set("PUT 1", upload);
+    await s.press();
+    const url = s.state().last!.src;
+    s.capture.stopCamera("leave");
+    const replacement = s.capture.mountView();
+    leave();
+    expect(s.state()).toMatchObject({
+      count: 1,
+      status: { state: "uploading", photos: 1 },
+      camera: "stopped",
+    });
+    upload.open();
+    drawing.open();
+    await turn();
+    expect(s.state().status.state).toBe("stored");
+    expect(s.state().last?.src, "NO_LATE_CAMERA_PREVIEW").toBeUndefined();
+    expect(s.state().photos, "NO_LATE_COMPOSER_PREVIEW").toEqual([]);
+    s.host.stored.set(2, { key: "another phone", takenAt: null });
+    s.host.lastNumber = 2;
+    s.capture.seen(s.host.file());
+    await turn();
+    expect(s.state()).toMatchObject({ count: 2, last: { number: 2 }, status: { state: "stored" } });
+    expect(s.state().photos, "NO_REMOTE_PREVIEW_WHILE_AWAY").toEqual([]);
+    expect(s.state().last?.src).toBeUndefined();
+    s.capture.restorePreviews();
+    expect(s.state().photos.map((p) => p.thumb)).toEqual([
+      `/photos/${SET_ID}/1`,
+      `/photos/${SET_ID}/2`,
+    ]);
+    expect(s.state().last?.src).toBe(`/photos/${SET_ID}/2`);
+    expect(s.state().camera).toBe("stopped");
+    replacement();
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(revoked.mock.calls).toEqual([[url]]);
+  });
+
+  test("late replies cannot show part of a review while the page is away", async () => {
+    const upload = gate();
+    const drawing = gate();
+    let number = 0;
+    const s = scene({
+      thumb: async () => {
+        if (++number === 2) await drawing.wait;
+        return "data:thumb";
+      },
+    });
+    s.host.hold.set("PUT 2", upload);
+    const leave = s.capture.mountView();
+    s.capture.open();
+    await s.press(3);
+    s.capture.review(true);
+    const numbers = () => s.state().photos.map((p) => p.number);
+    expect(numbers()).toEqual([1, 2, 3]);
+    const previews = () => s.state().photos.filter((p) => p.src || p.thumb);
+    s.capture.stopCamera("leave");
+    expect(numbers(), "KEEP_THE_REVIEW_MOUNTED").toEqual([1, 2, 3]);
+    expect(previews()).toEqual([]);
+    upload.open();
+    await turn();
+    expect(s.state().status.state).toBe("stored");
+    expect(numbers()).toEqual([1, 2, 3]);
+    expect(previews(), "NO_PARTIAL_REVIEW").toEqual([]);
+    drawing.open();
+    await turn();
+    expect(numbers()).toEqual([1, 2, 3]);
+    expect(previews(), "WAIT_FOR_PAGESHOW").toEqual([]);
+    expect(s.state().last?.src).toBeUndefined();
+    s.capture.restorePreviews();
+    expect(numbers()).toEqual([1, 2, 3]);
+    expect(s.state().photos[1]?.thumb).toBe("data:thumb");
+    expect(s.state().camera).toBe("stopped");
+    expect(created).toHaveBeenCalledTimes(3);
+    leave();
+  });
+
+  test.each(["discard", "dispose"])(
+    "a %s while the page is away prevents restoration",
+    async (end) => {
+      const drawing = gate();
+      const upload = gate();
+      const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+      s.host.hold.set("PUT 1", upload);
+      const leave = s.capture.mountView();
+      s.capture.open();
+      await s.press();
+      s.capture.stopCamera("leave");
+      const done = s.capture[end]();
+      const before = s.state();
+      s.capture.restorePreviews();
+      expect(s.state()).toBe(before);
+      expect(created).toHaveBeenCalledTimes(1);
+      expect(liveUrls()).toBe(0);
+      drawing.open();
+      upload.open();
+      await done;
+      leave();
+      expect(liveUrls()).toBe(0);
+    },
+  );
+
+  test("offline discard frees both previews and retries only the uncertain upload", async () => {
+    const drawing = gate();
+    const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
+    const put = spyOn(s.host.api, "put");
+    s.host.lose.set("PUT 1", 0);
+    s.capture.open();
+    await s.press();
+    s.connect(false);
+    await s.press();
+    const urls = s.state().photos.map((p) => p.src);
+    expect(await Promise.all(urls.map((url) => resolveObjectURL(url)?.text()))).toEqual([
+      "reduced",
+      "reduced",
+    ]);
+    const first = put.mock.calls[0]![2];
+    expect(s.draft.alone).toBe(1);
+    const removed = s.capture.discard();
+    expect(urls.map((url) => resolveObjectURL(url))).toEqual([undefined, undefined]);
+    const leave = s.capture.mountView();
+    leave();
+    drawing.open();
+    await turn();
+    expect(revoked.mock.calls).toEqual(urls.map((url) => [url]));
+    expect(s.draft.left).toEqual([]);
+    expect(s.draft.alone).toBe(1);
+    expect(liveUrls()).toBe(0);
+    expect(puts(s.host)).toEqual(["PUT 1"]);
+    s.connect(true);
+    await removed;
+    expect(s.host.calls).toEqual([`create ${DRAFT} null`, "PUT 1", "PUT 1"]);
+    const retry = put.mock.calls[1]![2];
+    expect(retry.key).toBe(first.key);
+    expect(retry.blob).toBe(first.blob);
+    expect(await retry.blob.text()).toBe("reduced");
+    expect([...s.host.stored.keys()]).toEqual([1]);
+    expect(s.host.deleted.size).toBe(0);
+    expect(s.draft.left).toEqual([SET_ID]);
+    expect(s.draft.alone).toBe(0);
+    expect(revoked.mock.calls).toEqual(urls.map((url) => [url]));
+  });
+
+  test.each(["discard", "dispose"])(
+    "%s clears completed thumbnails from the snapshot",
+    async (end) => {
+      const s = scene();
+      s.host.lose.set("PUT 1", 0);
+      s.capture.open();
+      await s.press();
+      s.connect(false);
+      await s.press();
+      s.capture.close();
+      expect(s.state().photos.map((p) => p.thumb)).toEqual(["data:thumb", "data:thumb"]);
+      expect(s.state().last?.src).toBe("data:thumb");
+      const done = s.capture[end]();
+      expect(s.state().photos).toEqual([]);
+      expect(s.state().last).toBeUndefined();
+      s.connect(true);
+      await done;
+      expect(puts(s.host)).toEqual(end === "discard" ? ["PUT 1", "PUT 1"] : ["PUT 1"]);
+    },
+  );
+
+  test("discard while the set is being created leaves no upload to start", async () => {
+    const s = scene();
+    const creating = gate();
+    s.host.hold.set(`create ${DRAFT} null`, creating);
+    s.capture.open();
+    await s.press(2);
+    expect(s.draft.alone).toBe(1);
+    const removed = s.capture.discard();
+    expect(liveUrls()).toBe(0);
+    creating.open();
+    await removed;
+    expect(s.host.calls).toEqual([`create ${DRAFT} null`]);
+    expect(s.draft.alone).toBe(0);
+  });
+
+  test("discard during the first PUT keeps the actual photo even when it was taken second", async () => {
+    const s = scene({ manual: { processing: true } });
+    const put = spyOn(s.host.api, "put");
+    const upload = gate();
+    s.host.late.set("PUT 2", upload);
+    s.host.lose.set("PUT 2", 0);
+    s.capture.open();
+    await s.press(2);
+    s.reducing[1]!.done();
+    await turn();
+    s.reducing[0]!.done();
+    await turn();
+    expect(puts(s.host)).toEqual(["PUT 2"]);
+    const first = put.mock.calls[0]![2];
+    s.connect(false);
+    const removed = s.capture.discard();
+    upload.open();
+    await turn();
+    expect(liveUrls()).toBe(0);
+    expect(s.draft.alone).toBe(1);
+    s.connect(true);
+    await removed;
+    expect(s.host.calls).toEqual([`create ${DRAFT} null`, "PUT 2", "PUT 2"]);
+    const retry = put.mock.calls[1]![2];
+    expect(retry.key).toBe(first.key);
+    expect(retry.blob).toBe(first.blob);
+    expect([...s.host.stored.keys()]).toEqual([2]);
+    expect(s.draft.left).toEqual([SET_ID]);
+  });
+
+  test("leaving releases the preview immediately while the upload finishes", async () => {
     const upload = gate();
     const drawing = gate();
     const s = scene({ thumb: () => drawing.wait.then(() => "data:late") });
@@ -419,13 +742,20 @@ describe("the local photo before its thumbnail is ready (#6834)", () => {
     await s.press();
     const url = s.state().last!.src;
     s.capture.close("leave");
+    expect(revoked.mock.calls).toEqual([[url]]);
     upload.open();
     await turn();
     expect(s.host.stored.size).toBe(1);
     expect(revoked.mock.calls).toEqual([[url]]);
     drawing.open();
     await turn();
+    expect(s.state().photos, "NO_PREVIEW_BEFORE_REMOUNT").toEqual([]);
+    expect(s.state().last?.src).toBeUndefined();
+    const leave = s.capture.mountView();
     expect(s.state().photos[0]?.thumb).toBe("data:late");
+    expect(s.state().last?.src).toBe("data:late");
+    leave();
+    expect(created).toHaveBeenCalledTimes(1);
     expect(revoked.mock.calls).toEqual([[url]]);
   });
 });
@@ -1236,6 +1566,32 @@ describe("deleting", () => {
     await s.press();
     void s.capture.discard();
     expect(s.draft.left).toEqual([SET_ID]);
+  });
+
+  test("a late Finish stays out of a discarded draft while reopen is outstanding", async () => {
+    const s = scene({ host: createHost({ stored: 2 }), found: true });
+    await turn();
+    const finish = gate();
+    s.host.late.set("finish", finish);
+    s.capture.prepare();
+    await turn();
+    // The host finished. The page hears it through the list before Finish answers.
+    expect(s.host.finished).toBe(true);
+    s.capture.open();
+    s.capture.seen(s.host.file());
+    await turn();
+    const reopen = gate();
+    s.host.hold.set("reopen", reopen);
+    await s.press();
+    expect(s.host.calls).toEqual(["list", "finish", "list", "reopen"]);
+    const heard = s.draft.answers.length;
+    const removed = s.capture.discard();
+    finish.open();
+    await turn();
+    expect(s.draft.answers.slice(heard), "NO_RETURN_FROM_A_LATE_FINISH").toEqual([]);
+    reopen.open();
+    await removed;
+    expect(s.draft.answers.slice(heard)).toEqual([{ moved: true, count: 2 }]);
   });
 });
 

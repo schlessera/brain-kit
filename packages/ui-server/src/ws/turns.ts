@@ -18,7 +18,6 @@ import type {
   AskUserQuestion,
   ChatImageAttachment,
   ClientEnvironment,
-  DraftRef,
   HostStopCause,
   LocalExchange,
   MessageSource,
@@ -27,6 +26,7 @@ import type {
   QueuedFollowUpView,
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { SentDraftRef } from "../drafts/store.js";
 import { FOLLOW_UP_EDIT_HOLD_MS, type FollowUpPosition } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnRecorder } from "../activity/recorder.js";
 import { pictureCount } from "../attachments/context.js";
@@ -118,7 +118,7 @@ export interface QueuedFollowUp {
   thinkingLevel?: ThinkingLevel;
   requestId?: string;
   /** The saved draft revision this message was sent from (#979). */
-  draftRef?: DraftRef;
+  draftRef?: SentDraftRef;
   /** Accepted-work revision the host gave this request (#964); absent if unrecorded. */
   revision?: number;
   /** Queue-owned authorization lease, transferred to the runner on dequeue. */
@@ -298,7 +298,7 @@ export interface TurnFields {
   /** Chat correlation for the current turn; replaced on dequeue. */
   requestId?: string;
   /** The draft revision the current turn's message was sent from; replaced on dequeue. */
-  draftRef?: DraftRef;
+  draftRef?: SentDraftRef;
   /** Composer originals the current turn's message sent; their message references are written at acceptance (#3153). */
   attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
   /** Host-orchestrated work the CURRENT turn runs, if any; replaced on dequeue. */

@@ -1916,6 +1916,32 @@ describe.each([
     ).toEqual([again.requestId]);
   });
 
+  test("two messages written in a new chat while disconnected: the second leaves from the revision the first one's acceptance made", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.socket.close();
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    await until(() => host.snapshotsOf(id).length === 1, "the first is saved");
+    const second = unnamed({ snapshotId: "sB", requestId: "rB", text: "With the chart." });
+    page.drafts().createSnapshot(id, null, second, "");
+    await until(() => host.snapshotsOf(id).length === 2, "the second is saved");
+    await reconnect(page);
+    await until(() => page.socket.messages().length === 1, "the first is sent");
+    const saved = host.saves.length;
+    start(host, page, page.socket.messages()[0]!);
+    await until(() => page.socket.messages().length === 2, "the second is sent");
+    expect(page.socket.messages()[1]).toMatchObject({
+      requestId: "rB",
+      sessionId: NEW,
+      // The one its acceptance of the first made, by the page's own count: no save made it (#6813).
+      draftRef: { draftId: id, revision: saved + 1 },
+    });
+    expect(host.saves).toHaveLength(saved);
+    expect(page.socket.combined()).toEqual([]);
+  });
+
   test("the message after a first one the host refused", async () => {
     const host = snapshotHost();
     const page = boot(host, HOST);

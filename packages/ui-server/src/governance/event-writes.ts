@@ -92,6 +92,7 @@ import {
 } from "./events.js";
 import { recordTurnRoadblocks, type RoadblockAttribution, type TurnTrace } from "./roadblocks.js";
 import { sessionTaint, type SessionTaint } from "./session-taint.js";
+import { trackSafetyWrite, type SafetyWriteReach } from "./safety-writes.js";
 import { writerFenced, type GovernanceWriterGeneration } from "./writer-fence.js";
 
 export const url = import.meta.url;
@@ -679,8 +680,10 @@ export function createGovernanceWrites(
     pendingTaints = shared.pending;
   const recoveryRunner: SafetyRecoveryRunner = {
     offloop: Boolean(writer?.offloop),
-    migrate: () => invoke("safetyMigrateHistory"),
-    recover: (options, localState) => invoke("safetyRecover", options, localState),
+    // Each can gap any chat's history.
+    migrate: () => trackSafetyWrite(db, "every", invoke("safetyMigrateHistory")),
+    recover: (options, localState) =>
+      trackSafetyWrite(db, "every", invoke("safetyRecover", options, localState)),
   };
   if (writer !== undefined || !shared.recovery.run) shared.recovery.run = recoveryRunner;
   const snapshot = <T>(read: () => T): T => readSnapshot(db, read);
@@ -747,6 +750,72 @@ export function createGovernanceWrites(
       return sessionOfTurn(args[0] as string);
     return undefined;
   };
+  /**
+   * The chats one procedure's write can change the safety page of (#6829); undefined for one that changes none.
+   * A procedure not named here reaches every chat: a new one is waited for until its reach is stated.
+   */
+  const reachOf = (
+    name: string,
+    args: readonly unknown[],
+  ): SafetyWriteReach | "every" | undefined => {
+    const ofRow = (row: GovernanceEventRow): SafetyWriteReach | "every" =>
+      row.turnId === null && row.sessionId === null
+        ? "every"
+        : { sessions: [row.sessionId], turns: [row.turnId] };
+    const ofReview = (body: SafetyReviewBody | SafetyHostReviewBody | SafetyGroupReviewBody) => ({
+      sessions: [body.session.sessionId],
+      owners: [body.session.historyOwnerId],
+    });
+    switch (name) {
+      // Neither writes a safety record: only a taint or its exposure does (`appendSafetyEvent`).
+      case "roadblocks":
+      case "replaySteering":
+        return undefined;
+      case "record": {
+        const row = args[0] as GovernanceEventRow;
+        return row.kind === "taint" || row.kind === "taint_exposure" ? ofRow(row) : undefined;
+      }
+      case "safetyReserve":
+      case "safetyCommit":
+        return ofRow(args[0] as GovernanceEventRow);
+      case "safetyReserveBatch":
+      case "safetyCommitBatch": {
+        // One chunk holds one turn's rows of one session (`recordBatch`).
+        const rows = (args[0] as readonly { row: GovernanceEventRow }[]).map((item) => item.row);
+        return rows.every((row) => row.turnId !== null || row.sessionId !== null)
+          ? { sessions: rows.map((row) => row.sessionId), turns: rows.map((row) => row.turnId) }
+          : "every";
+      }
+      case "safetyBegin": {
+        const input = args[0] as SafetyCollectionInput;
+        return {
+          sessions: [input.sessionId],
+          turns: [input.turnId],
+          owners: [input.historyOwnerId ?? input.bindingId],
+          begins: true,
+        };
+      }
+      case "safetyReady":
+      case "safetyOblige":
+      case "safetyDischarge":
+      case "safetyEnd":
+        return { turns: [args[0] as string] };
+      case "safetyFail":
+        return args[0] === null ? "every" : { turns: [args[0] as string] };
+      case "bind":
+        return { turns: [args[0] as string], sessions: [args[1] as string] };
+      case "safetyPrepareReview":
+      case "safetyPrepareHostReview":
+      case "safetyPrepareGroupReview":
+        return ofReview(args[0] as SafetyReviewBody);
+      case "safetyCommitReview":
+      case "safetyCommitHostReview":
+      case "safetyCommitGroupReview":
+        return ofReview(args[1] as SafetyReviewBody);
+      default:
+        return "every";
+    }
+  };
   const scopedNotify = (sessionId?: string) => {
     let target = sessionId;
     try {
@@ -767,7 +836,10 @@ export function createGovernanceWrites(
   };
   const call: typeof invoke = (name, ...args) => {
     shared.inflight++;
-    return invoke(name, ...args).finally(() => {
+    const written = invoke(name, ...args),
+      reach = reachOf(name, args);
+    if (reach) trackSafetyWrite(db, reach, written);
+    return written.finally(() => {
       shared.inflight--;
       watchLatch();
       scopedNotify(sessionHint(name, args));
