@@ -12,6 +12,33 @@ const DEFAULT_QUERIES = ["software engineer", "backend engineer", "platform engi
 
 /** The most markup one card may span. The captured card is about 2,700 characters. */
 const CARD_MAX_CHARS = 4000;
+/** How much of it holds the title, company, place and job type. */
+const CARD_HEAD_CHARS = 1500;
+
+/** A card's markup without its skill and benefit chips, or the comments React leaves inside text. */
+function withoutSkills(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(
+      /<span[^>]*data-testid="(?:requirement|benefit)Chip-[^"]*"[^>]*>[\s\S]*?(?:<\/span>|$)/gi,
+      "",
+    );
+}
+
+/** An amount, a separator and a second amount, in any form `parseSalaryRange` may read. */
+const AMOUNTS_RE =
+  />([^<>]*\$\s*\d[\d,.]*\s*k?\s*(?:(?:\/|per\b|an?\b)\s*[a-z]+)?\s*(?:[-–—]|to\b)\s*[a-z]{0,3}\s*\$?\s*\d[^<>]*)</i;
+
+/**
+ * The text a card shows as its pay: the salary chip, or without one the first
+ * text with a range in it. The whole text is taken, because the words beside
+ * the figures say what they are and in which currency.
+ */
+function salaryText(card: string): string | undefined {
+  const shown =
+    card.match(/data-testid="salaryChip-[^"]*"[^>]*>([\s\S]*?)<\/span>/i) ?? card.match(AMOUNTS_RE);
+  return shown ? stripHtml(shown[1]) : undefined;
+}
 
 export class SimplyHiredAdapter extends BaseAdapter {
   readonly source = "simplyhired" as const;
@@ -107,7 +134,11 @@ export class SimplyHiredAdapter extends BaseAdapter {
         at + CARD_MAX_CHARS,
         ...starts.filter((start) => start.at > at && start.id !== id).map((start) => start.at),
       );
-      const context = html.slice(at, end);
+      const card = withoutSkills(html.slice(at, end));
+      // The salary is the only field read from the whole card. The rest keep to
+      // its head: further down are skills and benefits, whose words are not the
+      // job's type or place.
+      const context = withoutSkills(html.slice(at, Math.min(end, at + CARD_HEAD_CHARS)));
 
       // Extract company name (typically follows the title link)
       const companyMatch =
@@ -122,12 +153,9 @@ export class SimplyHiredAdapter extends BaseAdapter {
         context.match(/Remote[^<]*/i);
       const location = locationMatch ? stripHtml(locationMatch[0]) : "Remote";
 
-      // Extract salary: the whole text around the range, because the words
-      // beside it say what it is and in which currency.
-      const salaryMatch = context.match(
-        />([^<>]*\$[\d,]+(?:\.\d{2})?\s*(?:-|to|–)\s*\$[\d,]+[^<>]*)</i,
-      );
-      const salaryRaw = salaryMatch ? stripHtml(salaryMatch[1]).trim() : undefined;
+      const pay = salaryText(card);
+      // Only dollar pay is taken. `salaryFields` leaves out other dollars.
+      const salaryRaw = pay && /\$|\bUSD/.test(pay) ? pay : undefined;
 
       // Extract job type
       const typeMatch = context.match(/(?:Full-time|Part-time|Contract|Temporary|Internship)/i);

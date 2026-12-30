@@ -445,6 +445,114 @@ describe("simplyhired: the salary of one card (#2494)", () => {
     expect(rows.map((r) => [r.salary_min, r.salary_max, r.paid])).toEqual([UNPAID]);
     expect(rows.map((r) => [r.salary_raw, r.salary_currency])).toEqual([[raw, currency]]);
   });
+
+  /** The one stored row of the captured card, after `edit`. */
+  async function stored(edit: (html: string) => string) {
+    const listing = edit(captured);
+    expect(listing).not.toBe(captured);
+    const { rows } = await auditRun(board, answers(board, { listing }), dbPath());
+    expect(storedIdentity(rows)).toEqual(expectedRows(board));
+    return rows[0];
+  }
+  const HOURLY = " [annualized from hourly]";
+  // EUR cents at the shipped USD rate, 0.92, then the text that is stored.
+  const forms = [
+    ["$115K - $180K a year", 10_580_000, 16_560_000, "$115K - $180K a year"],
+    ["$115K – $180K", 10_580_000, 16_560_000, "$115K – $180K"],
+    ["$115 - $180K a year", 10_580_000, 16_560_000, "$115 - $180K a year"],
+    ["$115K<!-- --> - <!-- -->$180K a year", 10_580_000, 16_560_000, "$115K - $180K a year"],
+    ["Estimated: $109K - $138K a year", 10_028_000, 12_696_000, "Estimated: $109K - $138K a year"],
+    ["$60.5 - $75 an hour", 11_577_280, 14_352_000, `$60.5 - $75 an hour${HOURLY}`],
+    ["$40/hr - $55/hr", 7_654_400, 10_524_800, `$40/hr - $55/hr${HOURLY}`],
+    ["$40 an hour to $55 an hour", 7_654_400, 10_524_800, `$40 an hour to $55 an hour${HOURLY}`],
+    ["$5K - $7K a month", null, null, "$5K - $7K a month"],
+    ["$10K - $15K signing bonus", null, null, "$10K - $15K signing bonus"],
+    ["CA$109K - CA$138K a year", null, null, null],
+    ["€109K - €138K a year", null, null, null],
+  ] as const;
+  const places = [
+    ["in the salary chip", (html: string) => html],
+    ["in plain text", (html: string) => html.replace("salaryChip-0", "removed")],
+  ] as const;
+  const formed = places.flatMap(([place, move]) =>
+    forms.map(([text, ...want]) => [text, place, move, want] as const),
+  );
+  test.each(formed)("%s %s", async (text, _, move, want) => {
+    const row = await stored((html) => move(html.replace(PAY, () => text)));
+    expect([row.salary_min, row.salary_max, row.salary_raw]).toEqual([...want]);
+    expect(row.salary_currency).toBe(want[2] === null ? null : "USD");
+  });
+
+  test("the salary chip wins over a range elsewhere on the card", async () => {
+    const row = await stored((html) => html.replace("</h2>", "</h2><p>$1,000 - $2,000 a year</p>"));
+    expect([row.salary_min, row.salary_max, row.salary_raw]).toEqual([10_580_000, 16_560_000, PAY]);
+  });
+
+  test("a range in a benefit chip is not the salary", async () => {
+    const row = await stored((html) =>
+      html.replace(PAY, "Negotiable").replace("Paid holidays", () => "$5,000 - $10,000 a year"),
+    );
+    expect([row.salary_min, row.salary_max, row.salary_raw]).toEqual([null, null, null]);
+    const chipless = await stored((html) =>
+      html
+        .replace("salaryChip-0", "removed")
+        .replace(PAY, "Negotiable")
+        .replace("Paid holidays", () => "$5,000 - $10,000 a year"),
+    );
+    expect(chipless.salary_raw).toBeNull();
+  });
+
+  // Without its rating, one chip and its comments, the card is short enough for its chips to sit in the head.
+  const unrated = (html: string) =>
+    html
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<span aria-label="4\.1 out[\s\S]*?<\/svg><\/span>/, "")
+      .replace(/<span data-testid="requirementChip-1"[\s\S]*?<\/span>/, "");
+  const chips = [
+    ["Communication skills", "Contract negotiation"],
+    ["Communication skills", "Temporary staffing"],
+    ["Communication skills", "Part-time scheduling"],
+    ["Health insurance", "Contract completion bonus"],
+  ].flatMap(([from, to]) => [
+    [to, "far down the card", (html: string) => html.replace(from, to)] as const,
+    [to, "near its title", (html: string) => unrated(html).replace(from, to)] as const,
+  ]);
+  test.each(chips)("a chip reading %s, %s, does not change the job type", async (_, __, edit) => {
+    expect((await stored(edit)).job_type).toBe("full_time");
+  });
+
+  test("the unrated card has its skills in the head", () => {
+    const html = unrated(captured);
+    expect(html.indexOf("Health insurance") - html.indexOf("<a ")).toBeLessThan(1500);
+  });
+
+  test.each([
+    ["far down the card", (html: string) => html],
+    ["near its title", unrated],
+  ] as const)("a chip about remote work, %s, is not the location", async (_, shape) => {
+    const row = await stored((html) =>
+      shape(html)
+        .replace('css-1t92pv">Remote<', 'css-1t92pv">Pylos<')
+        .replace(/<span data-testid="remoteAttrChip-0"[\s\S]*?<\/span>/, "")
+        .replace("Communication skills", "Remote sensing"),
+    );
+    expect(row.location).toBe("Remote");
+  });
+
+  test("text at the foot of a card does not change the job type", async () => {
+    const row = await stored((html) => html.replace("Quick Apply", "Contract roles nearby"));
+    expect(row.job_type).toBe("full_time");
+  });
+
+  test.each([
+    ["Contract", "contract"],
+    ["Temporary", "contract"],
+    ["Part-time", "part_time"],
+    ["Full-time", "full_time"],
+  ])("a card that says %s beside its company is stored as %s", async (text, type) => {
+    const row = await stored((html) => html.replace("</h2>", `</h2><span>${text}</span>`));
+    expect(row.job_type).toBe(type);
+  });
 });
 
 describe("robots.txt", () => {

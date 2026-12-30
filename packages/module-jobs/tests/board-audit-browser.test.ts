@@ -131,6 +131,15 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     ["nodesk", "$40K – $55K AUD", [...unpaid, null, null]],
     ["dice", "$150,000 plus 10-15% bonus", [...unpaid, "$150,000 plus 10-15% bonus", "USD"]],
     ["dice", "$50/hr, 6-12 months", [...unpaid, "$50/hr, 6-12 months", "USD"]],
+    ["dice", "$115K - $180K a year", [10_580_000, 16_560_000, 10, "$115K - $180K a year", "USD"]],
+    ...(["dice", "builtin", "nodesk"] as const).map(
+      (source) =>
+        [
+          source,
+          "$40/hr - $55/hr",
+          [7_654_400, 10_524_800, 10, "$40/hr - $55/hr [annualized from hourly]", "USD"],
+        ] as const,
+    ),
     [
       "dice",
       "US$100,000 - US$120,000",
@@ -140,7 +149,7 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
   test.each(repriced)("%s: pay shown as %s (#2494)", async (source, shown, stored) => {
     const board = BROWSER_BOARDS.find((entry) => entry.source === source)!;
     const captured = page(Object.values(board.listing)[0]);
-    const listing = captured.replaceAll(written[source], shown);
+    const listing = captured.replaceAll(written[source], () => shown);
     expect(listing).not.toBe(captured);
     const { rows, result } = await run(board, { listing });
 
