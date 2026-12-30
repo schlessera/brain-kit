@@ -128,6 +128,11 @@ Use an external output directory. With a plan like this in an external JSON
 file, `bun evals/matrix.ts --replay <plan> <directory>` looks up matching
 recorded arms without credentials or network. A match is a reference to
 an existing observation. It is never a new independent measurement.
+Registered arms match the plan's full target digest, protocol, rubric,
+revision, runtime, local implementation, effort and execution settings.
+The stored external CLI fingerprint travels with the reference. Legacy
+archives lack target fingerprints and are labelled separately. Adding or
+removing a registration changes the replay cache for that case set only.
 
 ```json
 {

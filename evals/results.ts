@@ -890,6 +890,7 @@ export function importMeasurement(
       repetitions: c.repetitions,
       parameters: {
         implementation: c.implementation,
+        ...(c.external ? { external: c.external } : {}),
         provider: c.provider,
         targetSha: c.targetSha,
         effortApplicable: subscription,

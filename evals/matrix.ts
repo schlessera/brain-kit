@@ -66,6 +66,7 @@ export interface Cell {
   revision: string;
   runtime: string;
   implementation: string;
+  external?: string;
   concurrency: number;
   repetitions: number;
   timeoutMs: number;
@@ -136,7 +137,6 @@ export function expand(input: Plan, external: string | null = null) {
   const implementation = sha256(
     canonical({
       code,
-      external,
       evidence: set.records.map((r) => [r.sha256, r.review?.sha256 ?? null]),
     }),
   );
@@ -156,6 +156,7 @@ export function expand(input: Plan, external: string | null = null) {
         revision: plan.revision,
         runtime: Bun.version + "+" + Bun.revision,
         implementation,
+        ...(external ? { external } : {}),
         concurrency: plan.concurrency,
         repetitions: plan.repetitions,
         timeoutMs: plan.timeoutMs,
@@ -269,6 +270,7 @@ function summarize(cell: Cell, r: Receipt, completedAt: string | null = null) {
 export type Dispatch = {
   (cell: Cell, dir: string, signal: AbortSignal): Promise<Receipt>;
   dependencies?: () => string;
+  replayEvidence?: (issue: number) => string;
 };
 export async function matrix(
   input: Plan,
@@ -281,10 +283,11 @@ export async function matrix(
   const cells = expand(input, dependencies);
   const halted = new AbortController();
   const active = AbortSignal.any([signal, halted.signal]);
-  if (mode === "wire")
+  if (mode === "wire" || mode === "replay")
     for (const cell of cells) {
-      cell.fixtureSha = sha256(canonical(probeFixture));
-      cell.configuration = sha256(canonical([cell.configuration, cell.fixtureSha]));
+      if (mode === "wire") cell.fixtureSha = sha256(canonical(probeFixture));
+      const evidence = mode === "wire" ? cell.fixtureSha : dispatch.replayEvidence?.(cell.issue);
+      cell.configuration = sha256(canonical([cell.configuration, evidence]));
       cell.id = sha256(cell.configuration + "/" + cell.rep);
     }
   mkdirSync(dir, { recursive: true });
@@ -380,29 +383,55 @@ export async function matrix(
   return { file, report, artifacts };
 }
 
-export function replay(): Dispatch {
-  const all = discover().flatMap(results);
-  return async (cell) => {
-    if (cell.target.provider === "workers-ai")
-      return incomplete("No recorded Workers AI arm", "unavailable");
-    if (!(
-      (cell.target.provider === "typesafe" && cell.target.model === "jev-1.13.0") ||
-      (cell.target.provider === "claude" && cell.target.model.startsWith("claude-"))
-    ))
-      return incomplete("No matching recorded provider and model", "unavailable");
-    const runs = all.filter(
-      (r) =>
-        r.identity.issue === cell.issue &&
-        r.identity.caseSet === cell.fixtureSha &&
-        r.identity.parameters.withDiff === (cell.variant === "with-diff") &&
-        (r.identity.model === cell.target.model ||
-          r.identity.parameters.tagModel === cell.target.model) &&
-        r.identity.requestedEffort === (cell.effort === "default" ? null : cell.effort) &&
-        r.kind !== "reused" &&
-        r.status === "complete" &&
-        r.identity.repetitions > cell.rep &&
-        r.observations.some((o) => o.rep === cell.rep),
-    );
+export function replay(catalog = discover()): Dispatch {
+  // Freeze one verified snapshot for the whole replay. Registering evidence
+  // must invalidate replay caches without changing any live cell identity.
+  const all = catalog.flatMap(results);
+  const pins = new Map(
+    catalog.flatMap((h) =>
+      h.sets.map((set) => [set.issue, sha256(canonical(set.measurements ?? []))] as const),
+    ),
+  );
+  const dispatch: Dispatch = async (cell) => {
+    const targetSha = sha256(canonical(cell.target));
+    const runs = all.filter((r) => {
+      const id = r.identity,
+        p = id.parameters;
+      if (
+        id.scenario !== cell.scenario ||
+        id.issue !== cell.issue ||
+        id.caseSet !== cell.fixtureSha ||
+        p.withDiff !== (cell.variant === "with-diff") ||
+        id.requestedEffort !== (cell.effort === "default" ? null : cell.effort) ||
+        r.kind === "reused" ||
+        r.status !== "complete" ||
+        id.repetitions <= cell.rep ||
+        !r.observations.some((o) => o.rep === cell.rep)
+      )
+        return false;
+      if (p.targetSha !== undefined)
+        return (
+          p.targetSha === targetSha &&
+          p.provider === cell.target.provider &&
+          id.model === cell.target.model &&
+          id.protocol === cell.protocol &&
+          id.rubric === cell.rubric &&
+          id.revision === cell.revision &&
+          id.runtime === cell.runtime &&
+          p.implementation === cell.implementation &&
+          (cell.external === undefined || p.external === cell.external) &&
+          id.repetitions === cell.repetitions &&
+          p.concurrency === cell.concurrency &&
+          p.timeoutMs === cell.timeoutMs
+        );
+      // Original archives predate target fingerprints. Preserve their weaker
+      // lookup as an explicitly labelled reference, including tag-only reruns.
+      return (
+        ((cell.target.provider === "typesafe" && cell.target.model === "jev-1.13.0") ||
+          (cell.target.provider === "claude" && cell.target.model.startsWith("claude-"))) &&
+        (id.model === cell.target.model || p.tagModel === cell.target.model)
+      );
+    });
     if (!runs.length) return incomplete("No matching recorded arm", "unavailable");
     return {
       status: "complete",
@@ -412,6 +441,14 @@ export function replay(): Dispatch {
       runIds: runs.map((r) => r.id),
       recorded: runs.map((r) => ({
         runId: r.id,
+        origin:
+          r.identity.parameters.targetSha === undefined
+            ? ("legacy" as const)
+            : ("registered" as const),
+        external:
+          typeof r.identity.parameters.external === "string"
+            ? r.identity.parameters.external
+            : null,
         arm: r.identity.arm,
         source: r.evidence.sha256,
         ...(r.evidence.review ? { review: r.evidence.review.sha256 } : {}),
@@ -423,6 +460,8 @@ export function replay(): Dispatch {
       })),
     };
   };
+  dispatch.replayEvidence = (issue) => pins.get(issue) ?? sha256("[]");
+  return dispatch;
 }
 if (import.meta.main) {
   const [flag, config, out, ...rest] = Bun.argv.slice(2);

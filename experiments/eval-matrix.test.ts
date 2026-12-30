@@ -1245,3 +1245,52 @@ for (const issue of [3452, 3445, 3434, 4090])
       }
     }
   });
+
+test("replay includes registered Workers and Jev only for matching plan identities", async () => {
+  const { env, ledger } = setup();
+  const dir = mkdtempSync(join(repo, "temp-replay-"));
+  jobs.push(dir);
+  const home = discover().find((h) => h.id.startsWith("3452-"))!;
+  const set = home.sets[0];
+  appendFileSync(ledger, '{"issue":3452,"model":"review","usd":1}\n');
+  const input = { ...plan, issue: 3452, repetitions: 1, revision: "b".repeat(40) };
+  const liveCells = expand(input);
+  const run = async () => (await matrix(input, dir, "replay", replay([home]))).report.rows;
+  const before = await run();
+  expect(before.map((r) => r.runIds.length)).toEqual([3, 0, 0]);
+  const provider = { env: { ...env, EVAL_AUTHORIZED_ISSUE: "3452" }, send: classifierStub };
+  const measured = await matrix(input, dir, "scenario", scenarioDispatch(input, provider));
+  set.measurements = measured.artifacts.map(pin);
+  expect(expand(input)).toEqual(liveCells);
+  const after = await run();
+  const lookup = replay([home]);
+  const fresh = (await matrix(input, join(dir, "fresh"), "replay", lookup)).report.rows;
+  expect(fresh.map((r) => r.runIds.length)).toEqual([6, 3, 3]);
+  expect(after.map((r) => r.runIds)).toEqual(fresh.map((r) => r.runIds));
+  expect((await run()).map((r) => r.completedAt)).toEqual(after.map((r) => r.completedAt));
+  expect(after[0].recorded!.filter((r) => r.origin === "legacy")).toHaveLength(3);
+  for (const cell of liveCells) {
+    const read = async (c: typeof cell) =>
+      (await lookup(c, "", new AbortController().signal)).recorded?.filter(
+        (r) => r.origin === "registered",
+      ) ?? [];
+    expect(await read(cell)).toHaveLength(3);
+    for (const changed of [
+      { target: { ...cell.target, endpoint: "https://example.invalid" } },
+      { target: { ...cell.target, credentialEnv: "UNRELATED" } },
+      { target: { ...cell.target, provider: "other" } },
+      { revision: "other" },
+      { rubric: "other" },
+      { protocol: "other" },
+      { effort: "high" },
+      { runtime: "other" },
+      { implementation: "a".repeat(64) },
+      { timeoutMs: 1 },
+      { concurrency: 1 },
+      { repetitions: 2 },
+    ])
+      expect(await read({ ...cell, ...changed })).toHaveLength(0);
+  }
+  set.measurements = [];
+  expect((await run()).map((r) => r.runIds)).toEqual(before.map((r) => r.runIds));
+});

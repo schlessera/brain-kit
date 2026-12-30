@@ -154,6 +154,8 @@ export const receipt = z.strictObject({
     .array(
       z.strictObject({
         runId: label,
+        origin: z.enum(["legacy", "registered"]),
+        external: label.nullable(),
         arm: label,
         source: label,
         review: label.optional(),
@@ -194,6 +196,7 @@ const configuration = z.strictObject({
   issue: z.number().int().positive(),
   fixtureSha: digest,
   implementation: digest,
+  external: digest.optional(),
   runtime: label,
   revision: label,
   protocol: label,
