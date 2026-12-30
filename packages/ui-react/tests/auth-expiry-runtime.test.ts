@@ -12,6 +12,7 @@ import {
   type BrowserContextOptions,
   type Page,
 } from "playwright";
+import { watchdogMs } from "../../../scripts/test-deadlines";
 import { until as untilHost } from "../../../tests/helpers/until";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
@@ -257,6 +258,15 @@ async function committed(page: Page) {
 }
 
 const field = (page: Page) => page.locator("textarea[data-composer]");
+
+// A connected socket can still be waiting for the draft profile. Enter then
+// inserts a newline. Require the actual enabled Send control before pressing it.
+async function pressSend(page: Page) {
+  await page
+    .getByRole("button", { name: "Send", exact: true, disabled: false })
+    .waitFor({ state: "visible", timeout: watchdogMs(15_000) });
+  await field(page).press("Enter");
+}
 
 /**
  * While armed, holds every readwrite transaction over `records` open after
@@ -1217,7 +1227,7 @@ async function traceWire(page: Page) {
         for (const deliver of trace.pending.splice(0)) deliver();
       },
       legacy: false,
-      separate: false,
+      separate: new URL(location.href).searchParams.has("separate"),
       overflow: location.search.includes("overflow"),
       mismatch: location.search.includes("mismatch"),
       foreign: location.search.includes("foreign"),
@@ -1368,11 +1378,7 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
           ),
         ).toEqual([]);
         await page.evaluate<unknown>("__wire.release()");
-        await until(
-          page,
-          'document.querySelector(\'[aria-label="Send"]\')?.getAttribute("aria-disabled")!=="true"',
-        );
-        await field.press("Enter");
+        await pressSend(page);
         await until(
           page,
           "window.__wire.sent.some(m=>m.type==='chat_message'||m.type==='draft_save_and_send')",
@@ -1481,28 +1487,25 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
 
   test("a held snapshot cannot dispatch on the replacement before hello", async () => {
     const page = await startupPage("held");
-    // The save is a request of its own only for a host without the combined command (#6281).
-    await page.addInitScript(() => {
-      (window as unknown as { __wire: { separate: boolean } }).__wire.separate = true;
-    });
-    const release = Promise.withResolvers<void>(),
-      held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let held = false;
     await page.route("**/api/drafts/*", async (route) => {
       const req = route.request();
       if (req.method() !== "PUT" || !req.postData()?.includes("snapshotId"))
         return route.continue();
       const response = await route.fetch();
-      held.resolve();
+      held = true;
       await release.promise;
       await route.fulfill({ response });
     });
     try {
-      await page.goto(origin);
+      // Only a host without the combined command saves separately (#6281).
+      await page.goto(origin + "/?separate");
       await until(page, "f.connected() && f.observed().length===2");
       const field = page.locator("textarea[data-composer]");
       await field.fill(DRAFT);
-      await field.press("Enter");
-      await held.promise;
+      await pressSend(page);
+      await untilHost(() => held, "the host to answer the draft snapshot PUT", 15_000);
       await page.evaluate<unknown>("__wire.hold=true;__wire.drop()");
       await until(page, "f.opens()===2 && window.__wire.pending.length>0");
       release.resolve();
@@ -2581,7 +2584,7 @@ describe.skipIf(!executablePath)(
           listReads.length = 0;
           sessionTitle = "Sails of Ithaca";
           await field(page).fill("Sail on");
-          await field(page).press("Enter");
+          await pressSend(page);
           await until(
             page,
             `f.phase()!=='active' || (f.messages()>${transcript.length} && !f.streaming() && !f.listLoading() && (f.warning() || f.titles()[0]==='Sails of Ithaca'))`,
@@ -2847,7 +2850,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
   async function started(page: Page) {
     await page.evaluate("__local.newChat()");
     await field(page).fill("Mentor rigs the ship");
-    await field(page).press("Enter");
+    await pressSend(page);
     await until(
       page,
       "f.activeSessionId() === 'odysseus-new' && !f.streaming() && f.sends().every(([, state]) => state === 'accepted')",
@@ -2880,7 +2883,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       await started(page);
       armed = true;
       await field(page).fill(text);
-      await field(page).press("Enter");
+      await pressSend(page);
       await until(page, "f.phase() === 'locked' && f.accountKey() === null");
       expect(commands).toBe(1);
       expect(turns).toHaveLength(1);
@@ -2894,7 +2897,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       // The text does not come back, because no device record keeps a message on
       // its way (#6776).
       await field(page).fill("Eumaeus keeps the gate");
-      await field(page).press("Enter");
+      await pressSend(page);
       await untilTurns(2);
       expect(turns).toEqual(["Mentor rigs the ship", "Eumaeus keeps the gate"]);
     } finally {
@@ -2916,7 +2919,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       await started(page);
       armed = true;
       await field(page).fill(text);
-      await field(page).press("Enter");
+      await pressSend(page);
       await untilTurns(2);
       end();
       await until(page, "f.phase() === 'locked' && f.accountKey() === null");
@@ -2933,7 +2936,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       expect(savedDrafts()).toBe(false);
       // A turn after it: one started by signing in would precede it.
       await field(page).fill("Eumaeus keeps the gate");
-      await field(page).press("Enter");
+      await pressSend(page);
       await untilTurns(3);
       expect(turns).toEqual(["Mentor rigs the ship", text, "Eumaeus keeps the gate"]);
     } finally {
@@ -2965,7 +2968,7 @@ describe.skipIf(!executablePath)("a first list refresh after the page has opened
         sessionTitle = "Sails of Ithaca";
         // A new chat in a narrow layout is what asks for the list first.
         await field(page).fill("Sail on");
-        await field(page).press("Enter");
+        await pressSend(page);
         await until(page, "f.listLoading() || f.listed()>0");
         // The boot read's answer predates the change, whenever it arrives.
         held.resolve();
