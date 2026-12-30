@@ -139,6 +139,13 @@ viewer of a photo set, and the set's one composer item (#6583). They are
 presentational; no tool, wire or storage contract changes with them.
 See [the package API](integration-contract/package-api.md#ui-kit-photo-capture-and-photo-sets).
 
+## Sent image row and its original in the UI kit (additive, 0.47.0, #4015)
+
+`AttachmentRow` takes a preview's state, a larger thumbnail and `openLabel`,
+and `OriginalFileActions` is the original in a viewer's head. They are
+presentational; no tool, wire or storage contract changes with them.
+See [the package API](integration-contract/package-api.md#ui-kit-sent-image-row-and-its-original-additive-0470-4015).
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 A tainted interactive `Network` card may offer "Always allow this host"

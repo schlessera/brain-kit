@@ -3544,6 +3544,45 @@ button.bk-cal-row { cursor: pointer; }
 .bk-preview-thumb[data-stack]::before { transform: translate(6px, -6px); }
 .bk-preview-thumb[data-stack]::after { transform: translate(3px, -3px); }
 
+.bk-preview-thumb[data-large] { width: 64px; height: 64px; }
+@media (min-width: 768px) {
+  .bk-preview-thumb[data-large] { width: 96px; height: 96px; }
+}
+.bk-preview-thumb[data-state="loading"] > .bk-preview-thumb-none,
+.bk-preview-thumb[data-state="failed"] > .bk-preview-thumb-none {
+  background: repeating-linear-gradient(135deg, var(--bk-color-raised) 0 6px, var(--bk-hatch-stripe) 6px 12px);
+}
+.bk-preview-thumb-ring {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--bk-color-edge);
+  border-top-color: var(--bk-color-ink);
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bk-preview-thumb-ring { animation: bk-action-spin 1.2s linear infinite; }
+}
+.bk-attach-text { flex-basis: 0; }
+/* With large text or little room, the words go under the picture instead of into a sliver beside it. */
+.bk-attach-large { flex-wrap: wrap; }
+.bk-attach-large > .bk-attach-text { flex-basis: 120px; }
+
+.bk-original {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  color: var(--bk-color-ink);
+}
+.bk-original-text { display: flex; flex: 1 1 200px; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.bk-original-text > b { font: 600 13px/18px "Plus Jakarta Sans", sans-serif; }
+.bk-original-meta, .bk-original-note { font: 400 12px/17px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink-mute); }
+.bk-original-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+
 .bk-photo-set, .bk-photo-set-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .bk-photo-set {
   position: relative;

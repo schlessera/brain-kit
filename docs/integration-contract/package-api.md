@@ -1012,6 +1012,29 @@ screen and the viewer: it pads every safe area and puts the controls in a column
 beside the picture in short landscape. The image editors do not pass it. `IconName` gains `camera`,
 `camera-off` and `torch`.
 
+## UI-kit sent image row and its original (additive, 0.47.0, #4015)
+
+One sent image is one `AttachmentRow`. Its optional `preview` gains two
+optional fields:
+
+- `state` (`"loading" | "ready" | "failed"`): `loading` draws a ring and
+  `failed` the kind's glyph, neither with the picture. The ring turns only
+  without reduced motion. The thumbnail is decoration, so the caller also says
+  a failure in `meta`.
+- `large`: 64px on a phone and 96px from 768px, in place of `thumbSize`.
+
+`openLabel` names what a press does and ends the accessible name:
+"raft-at-ithaca.jpg, Image, 2.4 MB. Open preview." Without `onClick` it has no
+effect. The row stays one control and holds no other. A row that passes none of
+these is drawn and named as before.
+
+`OriginalFileActions` (`OriginalFileActionsProps`: `name`, optional `meta`,
+`note`, `onOpen`, `onDownload`) is the original in the head of the caller's
+viewer. "Open original" and "Download original" are drawn only with their
+callback; `note` says why they are missing or what went wrong, and is
+announced when it changes. It takes no address: access, addresses and the
+viewer are the caller's. This ships in a minor.
+
 ## UI-kit GitHub components and untrusted text (additive, 0.45.0, #3800)
 
 `@schlessera/brain-ui-kit` exports the presentational GitHub components and a
