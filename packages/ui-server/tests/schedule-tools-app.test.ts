@@ -6,7 +6,7 @@
  */
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
-import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createPrincipal, type Principal } from "../src/db/principals.js";
+import * as schedules from "../src/schedules/service.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
@@ -230,3 +231,28 @@ test.each(["claude", "pi"] as const)(
     expect(app.requests, "NOTHING_DISPATCHED").toHaveLength(2);
   },
 );
+
+test("closing the app closes its schedule service while the database is still open (#2479)", async () => {
+  const create = schedules.createScheduleService;
+  const closes: string[] = [];
+  let service: ReturnType<typeof create> | undefined;
+  const spy = spyOn(schedules, "createScheduleService").mockImplementation((db, ...rest) => {
+    const real = create(db, ...rest);
+    return (service = {
+      ...real,
+      close: async () => {
+        db.query("SELECT 1").get();
+        closes.push("database open");
+        await real.close();
+      },
+    });
+  });
+  try {
+    const fixture = await createTestApp({});
+    await fixture.teardown();
+  } finally {
+    spy.mockRestore();
+  }
+  expect(closes, "APP_CLOSES_ITS_SCHEDULE_SERVICE").toEqual(["database open"]);
+  await expect(service!.reconcile()).rejects.toThrow("Schedule storage is closed.");
+});

@@ -2429,6 +2429,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       },
       writer,
     );
+    disposal.own("schedules", () => schedules.close());
     try {
       await schedules.ready;
     } catch {

@@ -33,9 +33,9 @@ import {
 } from "./helpers/schedule-fixture.js";
 import { SCHEDULE_TOOL_CALLERS } from "./helpers/schedule-tool-callers.js";
 
-const cleanups: Array<() => void> = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
 type Card = Record<string, any>;

@@ -1245,19 +1245,39 @@ export function createScheduleService(
     }
     rootInfo();
   }
-  const ready = Promise.resolve().then(async () => {
-    await ensureRoot();
-    return reconcile();
-  });
+  // Every pass and operation this service starts, until it settles (#2479). They
+  // read files and then query the database, so their owner waits for them in
+  // `close` before it closes the database or removes the brain root.
+  const running = new Set<Promise<unknown>>();
+  let closed = false;
+  /** The caller gets the tracked promise, so a rejection nobody handles is still reported. */
+  function own<T>(work: Promise<T>): Promise<T> {
+    const owned: Promise<T> = work.finally(() => running.delete(owned));
+    running.add(owned);
+    return owned;
+  }
+  async function open(): Promise<void> {
+    if (closed) throw new ScheduleError("server_unavailable", "Schedule storage is closed.");
+  }
+  const ready = own(
+    Promise.resolve().then(async () => {
+      if (closed) return;
+      await ensureRoot();
+      return reconcile();
+    }),
+  );
   // Operations wait for boot reconciliation, so one instance never races its
   // own journal recovery. Other processes may still race; journals tolerate it.
   const gated =
     <A extends unknown[], R>(operation: (...args: A) => Promise<R>) =>
-    async (...args: A): Promise<R> => {
-      await ready.catch(() => {});
-      await ensureRoot();
-      return operation(...args);
-    };
+    (...args: A): Promise<R> =>
+      own(
+        open().then(async () => {
+          await ready.catch(() => {});
+          await ensureRoot();
+          return operation(...args);
+        }),
+      );
 
   return {
     ready,
@@ -1268,7 +1288,12 @@ export function createScheduleService(
     due: gated(due),
     cancel: gated(cancel),
     reopen: gated(reopen),
-    reconcile,
+    reconcile: () => own(open().then(reconcile)),
+    /** Refuse new work and wait for the running ones; each still reports its own failure. */
+    async close(): Promise<void> {
+      closed = true;
+      while (running.size > 0) await Promise.allSettled(running);
+    },
     internal,
   };
 }
