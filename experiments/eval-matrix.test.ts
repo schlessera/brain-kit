@@ -986,7 +986,7 @@ test("every current-arm adapter preserves the frozen grid, pending work and scen
         issue === 849 || issue === 850
           ? recorded.rows
               .filter((r: any) => r.arm === "current" && r.repetition === cell.rep)
-              .map(({ summaryQuality: _, ...row }: any) => row)
+              .map(({ summaryQuality: _quality, ...row }: any) => row)
           : cases.map((o) => ({
               id: o.caseId,
               split: o.split,
@@ -1212,17 +1212,14 @@ for (const issue of [3452, 3445, 3434, 4090])
       changes.billed = (s) => {
         s.inputTokens = s.attempts[0].inputTokens = null;
       };
-    const accepted = [];
     for (const [name, change] of Object.entries(changes)) {
       const value = structuredClone(entry),
         result = value.repetitions[0].result;
       change(result.samples[0], result.scores[0]);
-      try {
-        check(value);
-        accepted.push(name);
-      } catch {}
+      expect(() => check(value), name).toThrow(
+        /Invalid or replayed measurement|Classifier (request mismatch|answers do not match|scores disagree)/,
+      );
     }
-    expect(accepted).toEqual([]);
     const score = entry.repetitions[0].result.scores[0];
     if (issue === 3445) {
       expect(score.fallbacks).toBe(0); // Both frozen gates use a floor of zero.

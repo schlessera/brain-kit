@@ -1,6 +1,6 @@
 import { verifiedBytes, type Scenario } from "./catalog";
 import type { Request, Sample } from "./receipt";
-import { gate, metrics, type Label, type Row } from "./3445-propagation-triage/score";
+import { gate, metrics, type Label } from "./3445-propagation-triage/score";
 import { sourceChanges } from "./3445-propagation-triage/changes";
 import type { Case } from "./3445-propagation-triage/mechanics";
 import { acceptsPropagation } from "../packages/core/src/lib/propagation-policy";
@@ -67,7 +67,7 @@ export function propagation(set: Scenario["sets"][number], variant: "original" |
           {
             id: c.id,
             split: c.split,
-            rep: rep,
+            rep,
             arm: "candidate",
             label: answer.choice as Label,
             confidence: answer.confidence,
