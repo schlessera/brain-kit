@@ -1121,9 +1121,16 @@ Workflows reference each action by commit, with its release tag as a comment:
 
 Environment setup via `scripts/ci-runtime-setup.sh` has its own 12-minute
 step limit in `unit`, `runtime`, `runtime_host` and `determinism`. Proof has a separate
-allowance: 30 minutes for unit, 15 for `runtime` and 45 for `runtime_host`.
-The job caps are 45, 30 and 60 minutes respectively, including three minutes
-for the remaining steps. `runtime_host` is a matrix of one job per native
+allowance of 30 minutes for unit, 15 for `runtime`, 45 for `runtime_host`
+and 90 for the Bun repetitions in `determinism`. The job caps are 45, 30,
+60 and 105 minutes respectively, including three minutes for the remaining
+steps. The separate Docker driver step in `determinism` keeps its 40-minute
+limit. In [#6830](https://github.com/schlessera/brain-kit/issues/6830),
+the Bun step reached 40 minutes during the fifth pass through the login
+suite. The first four passes took 493 to 504 seconds each. The 90-minute
+watchdog allows about twice the projected time for five passes.
+
+`runtime_host` is a matrix of one job per native
 proof (`RUNTIME_HOST_PROOFS`, `scripts/proof-shards.ts`): each job runs its own
 setup, traces and one proof under these limits, names that proof with
 `--shard=N/3`, and refuses any other part

@@ -80,6 +80,8 @@ export function unitPartitions(cadence: string | undefined, files?: number): num
  * `determinism_shards` output, each partition's command, both aggregates, the
  * merge path and the workflow guard read this table. Measured basis:
  * docs/decisions/ci-utility.md, "Changed tests repeat under load before merge".
+ * The step watchdog also covers a slow single file. In #6830, four passes
+ * took 493–504 seconds each and the fifth was still progressing at 40 minutes.
  *
  * `deadlineFactor` multiplies test deadlines inside the job (#4191): Bun's
  * per-test cap, explicit test and hook timeouts and `watchdogMs` watchdogs
@@ -91,7 +93,7 @@ export function unitPartitions(cadence: string | undefined, files?: number): num
 export const DETERMINISM_PARTITIONS = {
   capacitySeconds: 300,
   max: 10,
-  stepMinutes: 40,
+  stepMinutes: 90,
   loadRatio: 6.84,
   deadlineFactor: 8,
 } as const;

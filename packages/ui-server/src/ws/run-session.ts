@@ -4,11 +4,11 @@ import { withChatFiles } from "../attachments/context.js";
 import type {
   ChatImageAttachment,
   ClientEnvironment,
-  DraftRef,
   LocalExchange,
   MessageSource,
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { SentDraftRef } from "../drafts/store.js";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 import type { WSContext } from "./clients.js";
 import { withSessionId, withTurnScope } from "./frames.js";
@@ -573,7 +573,7 @@ export async function handleChatMessage(
     draftId?: string;
     profileDraftId?: string;
     /** Only present when the host stores drafts (#979). */
-    draftRef?: DraftRef;
+    draftRef?: SentDraftRef;
     localExchanges?: LocalExchange[];
     replayPrompt?: string;
     isRetry?: boolean;
