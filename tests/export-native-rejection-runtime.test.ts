@@ -1,4 +1,5 @@
 /** Real CDP receive boundary behind the PDF refusal assertions (#1999). */
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
@@ -8,10 +9,7 @@ import { expectAsyncRejection } from "./fixtures/async-rejection.ts";
 const chromePath = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ].find((path) => path && existsSync(path));
 if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("Chrome required for native rejection proof");

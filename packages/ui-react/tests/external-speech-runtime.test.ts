@@ -1,7 +1,7 @@
 import { runtimePackageBuild, externalSpeechDelegation } from "./fixtures/runtime-package-build";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
@@ -14,18 +14,7 @@ import {
 } from "../../ui-server/tests/helpers/http-contract-app";
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("External speech runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING external speech runtime proof: no Chrome; capture/drain remains unverified locally.",
-  );
+const executablePath = chromePath("external-speech-runtime.test.ts");
 const worker = process.env.BRAIN_EXTERNAL_SPEECH_WORKER === "1";
 let browser: Browser | undefined, app: HttpContractApp | undefined;
 let server: ReturnType<typeof Bun.serve> | undefined,

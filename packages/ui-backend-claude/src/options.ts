@@ -22,6 +22,17 @@ export type BackendLogFn = (
   attrs?: Record<string, string | number | boolean>,
 ) => void;
 
+/** Internal clock wiring for a single backend instance, outside the package options. */
+export interface TurnTimers {
+  setTimeout(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clearTimeout(timer: ReturnType<typeof setTimeout> | undefined): void;
+}
+
+export interface TurnClocks {
+  ackGrace?: TurnTimers;
+  startup?: TurnTimers;
+}
+
 export interface ClaudeBackendOptions {
   /** Resolved host wrapper. Explicit {} disables wrapping; omission retains ambient compatibility. */
   exec?: import("@schlessera/brain-ui-sdk/server").ExecWrapperConfig;

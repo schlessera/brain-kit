@@ -9,7 +9,7 @@
  */
 
 import { git, withoutSigningForEach } from "./git-fixture";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
@@ -26,7 +26,11 @@ import { commitDerivedCaches } from "../src/cli/commands/sync.js";
 import { chunkContextKey } from "../src/lib/indexer.js";
 import { saveContextCache } from "../src/lib/indexer/caches.js";
 import { makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 
+// First: a pull in this process outlives its case's cap, and the next pull is refused until it ends (#6796).
+const test = installSettledCases();
 withoutSigningForEach();
 
 const CACHE = ".brain-cache/contexts.jsonl";
@@ -187,6 +191,13 @@ function pushFromOtherClone(remote: string, files: Record<string, string>): void
   git(other, "push", "-q", "origin", "main");
 }
 
+// Each caller owns a fresh clone and only needs the response. Keep real bin
+// invocations for exit codes and the sequence of syncs between two clones.
+async function pullJson(root: string) {
+  const result = await runCliInProcess(root, ["sync", "pull", "--json"]);
+  return JSON.parse(result.stdout);
+}
+
 describe("sync pull with a locally rewritten cache", () => {
   const OURS = '{"k":"ours","v":"rebuilt from this brain.db"}\n';
 
@@ -240,7 +251,7 @@ describe("sync pull with a locally rewritten cache", () => {
     git(root, "commit", "-qam", "Refresh derived index caches");
     writeFileSync(join(root, CACHE), committed + OURS);
 
-    const body = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+    const body = await pullJson(root);
     expect(body.status).toBe("merged");
     expect(body.conflicts).toEqual([]);
     expect(body.mergedCaches).toEqual([CACHE]);
@@ -270,7 +281,7 @@ describe("sync pull with a locally rewritten cache", () => {
     const ours = '{"k":"committed-key","v":"regenerated here"}\n';
     writeFileSync(join(root, CACHE), ours);
 
-    const body = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+    const body = await pullJson(root);
     expect(body.status).not.toBe("merged");
     expect(await Bun.file(join(root, CACHE)).text()).toBe(ours);
     expect(git(root, "show", `:${CACHE}`)).toBe(staged.trim());
@@ -291,7 +302,7 @@ describe("sync pull with a locally rewritten cache", () => {
       pushFromOtherClone(remote, { "elsewhere.md": "# Elsewhere\n" });
       writeFileSync(join(root, CACHE), `{"k":"key","v":"${local}"}\n`);
 
-      const body = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+      const body = await pullJson(root);
       expect(body.status).toBe("fast-forwarded");
       expect(await Bun.file(join(root, CACHE)).text()).toBe('{"k":"key","v":"alpha"}\n');
     });
@@ -314,7 +325,7 @@ describe("sync pull with a locally rewritten cache", () => {
         pushFromOtherClone(remote, { "elsewhere.md": "# Elsewhere\n" });
         writeFileSync(join(root, file), `${invalidSide === "committed" ? valid : invalid}\n`);
 
-        const body = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+        const body = await pullJson(root);
         expect(body.status).toBe("fast-forwarded");
         expect(await Bun.file(join(root, file)).text()).toBe(`${valid}\n`);
       });
@@ -332,7 +343,7 @@ describe("sync pull with a locally rewritten cache", () => {
     writeFileSync(join(root, CACHE), '{"k":"b","v":"base"}\n');
     git(root, "commit", "-qam", "Refresh derived index caches");
 
-    const body = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+    const body = await pullJson(root);
     expect(body.status).toBe("merged");
     expect(body.conflicts).toEqual([]);
     expect(await Bun.file(join(root, CACHE)).text()).toBe(
@@ -353,7 +364,7 @@ describe("sync pull with a locally rewritten cache", () => {
     Bun.spawnSync(["git", "-C", root, "merge", "origin/main", "--no-edit"]);
     expect(git(root, "diff", "--name-only", "--diff-filter=U")).toBe(CACHE);
 
-    const body = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+    const body = await pullJson(root);
     expect(body.conflicts).toEqual([]);
     expect(await Bun.file(join(root, CACHE)).text()).toBe(
       '{"k":"a","v":"theirs"}\n{"k":"b","v":"base"}\n',
@@ -364,7 +375,7 @@ describe("sync pull with a locally rewritten cache", () => {
     const { root } = brainWithRemote();
     writeFileSync(join(root, CACHE), OURS);
 
-    const body = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+    const body = await pullJson(root);
     expect(body.status).toBe("synced");
     expect(body.mergedCaches).toEqual([]);
     expect(await Bun.file(join(root, CACHE)).text()).toBe(OURS);
@@ -443,7 +454,7 @@ describe("sync pull when the merge does not finish", () => {
     git(root, "commit", "-qam", "local edit");
     git(root, "config", "core.quotePath", "true");
 
-    const pull = JSON.parse((await runCli(root, ["sync", "pull", "--json"])).stdout);
+    const pull = await pullJson(root);
     expect(pull.status).toBe("conflicted");
     expect(pull.conflicts).toEqual([CAFE]);
     const { files } = JSON.parse((await runCli(root, ["sync", "conflicts", "--json"])).stdout);
@@ -519,8 +530,7 @@ describe("sync pull when the merge does not finish", () => {
       Bun.spawnSync(["git", "-C", root, "rev-parse", "-q", "--verify", "MERGE_HEAD"]).exitCode,
     ).not.toBe(0);
 
-    const result = await runCli(root, ["sync", "pull", "--json"]);
-    const body = JSON.parse(result.stdout);
+    const body = await pullJson(root);
     expect(body.conflicts).toEqual([]);
     expect(await Bun.file(join(root, CACHE)).text()).toBe(
       '{"k":"a","v":"theirs"}\n{"k":"b","v":"base"}\n',
