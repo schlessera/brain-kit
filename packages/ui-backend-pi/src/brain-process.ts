@@ -9,8 +9,7 @@
  * the deadline, and `close()` ends whatever is left.
  */
 
-import { readFileSync, statSync } from "fs";
-import { dirname, join } from "path";
+import { statSync } from "fs";
 
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -53,13 +52,14 @@ interface BrainProcess {
 }
 
 let cliEntry: string | undefined;
-/** The `brain` bin of the core release this package depends on. */
-function brainCliEntry(): string {
-  if (cliEntry) return cliEntry;
-  const manifest = Bun.resolveSync("@schlessera/brain/package.json", import.meta.dir);
-  const { bin } = JSON.parse(readFileSync(manifest, "utf-8")) as { bin: { brain: string } };
-  return (cliEntry = join(dirname(manifest), bin.brain));
-}
+/**
+ * The `brain` program of the core release this package loads, from the same
+ * build of it: Bun picks source or compiled output as it does for every other
+ * core import. The manifest's `bin` names only the build, which a source
+ * checkout may lack or hold stale.
+ */
+const brainCliEntry = (): string =>
+  (cliEntry ??= Bun.resolveSync("@schlessera/brain/cli", import.meta.dir));
 
 /** The CLI's own message, without its notices about modules it could not load. */
 function cliError(stderr: string, code: number): Error {

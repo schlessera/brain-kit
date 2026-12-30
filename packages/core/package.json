@@ -46,6 +46,11 @@
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
     },
+    "./cli": {
+      "bun": "./src/cli/brain.ts",
+      "types": "./dist/cli/brain.d.ts",
+      "default": "./dist/cli/brain.js"
+    },
     "./package.json": "./package.json",
     "./queries": {
       "bun": "./src/queries/index.ts",

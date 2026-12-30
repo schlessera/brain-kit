@@ -140,6 +140,7 @@ somebody already learn the hard way?*
 | [bash-command-toolkit.md](bash-command-toolkit.md) | Why `bashCommand` joined the backend toolkit while the loaded-manifest reader stays private to the SDK. |
 | [extension-public-imports.md](extension-public-imports.md) | Which helpers a single extension borrowed are public on their owning package, which moved, and why the native startup input stays private. |
 | [extension-import-gate.md](extension-import-gate.md) | Why lint refuses another package's private entries in module and backend source, and why `brain-common` is the only exception. |
+| [brain-cli-entry.md](brain-cli-entry.md) | Why a process that starts core's CLI resolves `@schlessera/brain/cli`, which works in an unbuilt source checkout, instead of the manifest's `bin`. |
 | [unused-internal-entries.md](unused-internal-entries.md) | When an `/internal` entry is removed, which ones were, and why ui-server's and pi's stay. |
 | [confirm-patterns.md](confirm-patterns.md) | Why a nonempty confirmation-pattern list with no valid regex rejects backend initialization, while explicit empty lists and mixed valid/invalid lists retain their meaning. |
 | [runtime-budget-reminders.md](runtime-budget-reminders.md) | Why the host no longer hands the Claude runtime a USD budget, and why the runtime's token countdown is pinned off for every session created since #5696 while older sessions keep their system prompt. |

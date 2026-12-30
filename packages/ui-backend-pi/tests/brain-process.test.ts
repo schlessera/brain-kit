@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
 
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
@@ -52,14 +52,19 @@ function temp(): string {
   return dir;
 }
 
-/** Records each child's pid, command and environment, then runs `body` (by default the child itself). */
+/**
+ * Records each child's pid, program, command and environment, then runs `body`
+ * (by default the child itself). `"$@"` in it is the command the backend sent.
+ */
 function recorder(body = 'exec "$@"') {
   const dir = temp();
   const wrapper = join(dir, "wrapper.sh");
   writeFileSync(
     wrapper,
-    `#!/bin/sh\nenv > '${dir}/env'\nshift 2\nprintf '%s %s\\n' "$$" "$*" >> '${dir}/log'\n` +
-      body.replace('"$@"', `'${process.execPath}' '${CLI}' "$@"`) +
+    `#!/bin/sh\nenv > '${dir}/env'\nbun=$1 cli=$2\nshift 2\n` +
+      `printf '%s\\n' "$bun $cli" >> '${dir}/programs'\n` +
+      `printf '%s %s\\n' "$$" "$*" >> '${dir}/log'\n` +
+      body.replace('"$@"', '"$bun" "$cli" "$@"') +
       "\n",
   );
   chmodSync(wrapper, 0o755);
@@ -69,13 +74,10 @@ function recorder(body = 'exec "$@"') {
     wrapper,
     commands: () => lines().map((line) => line.slice(line.indexOf(" ") + 1)),
     pids: () => lines().map((line) => Number(line.split(" ")[0])),
+    programs: () => readFileSync(join(dir, "programs"), "utf-8").trim().split("\n"),
     env: () => readFileSync(join(dir, "env"), "utf-8"),
   };
 }
-const CLI = join(
-  Bun.resolveSync("@schlessera/brain/package.json", join(import.meta.dir, "../src")),
-  "../dist/cli/brain.js",
-);
 
 function roster(
   options: { root?: string; wrapper?: string; turn?: TurnContext } = {},
@@ -150,6 +152,18 @@ describe("what each read starts", () => {
     expect(second).toContain("(notes/scheria.md)");
     expect(await brain_context!({ query: "Scheria" })).toContain("(notes/scheria.md)");
     expect(seen.commands(), "ONE_SERVER_PER_ACCESS").toEqual(["mcp"]);
+  });
+
+  test("a child runs core from its source, built or not", async () => {
+    const seen = recorder();
+    const tools = roster(seen);
+    await tools.brain_search!({ query: "Calypso" });
+    await tools.brain_context!({ query: "Calypso" });
+    // The build may be missing here, or older than the source this process loaded.
+    const source = resolve(import.meta.dir, "../../core/src/cli/brain.ts");
+    expect(seen.programs(), "CHILD_AND_PARENT_RUN_ONE_CORE").toEqual(
+      Array(2).fill(`${process.execPath} ${source}`),
+    );
   });
 
   test("a child gets the tool environment, not this process's", async () => {

@@ -101,6 +101,8 @@ export "." (./src/index.ts)
   resolveReranker
   syncSkills
 
+export "./cli" (./src/cli/brain.ts)
+
 export "./internal" (./src/internal.ts)
   type ArchiveResult
   BRAIN_READ_DEFINITION_VERSION
