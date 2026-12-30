@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { chromium, type Page } from "playwright";
 import { launchTestBrowser } from "../tests/helpers/browser-launch";
 import { watchdogMs } from "../scripts/test-deadlines";
-import { discover, repo, sha256 } from "../evals/catalog";
+import { discover, evidence, repo, sha256 } from "../evals/catalog";
 import { pageModel } from "../evals/viewer/pages";
 
 async function start() {
@@ -149,7 +149,12 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
             g.unknown ? "Unknown identity" : (g.current ?? "No validated completion time."),
           );
         for (const e of facts.exclusions) expect(text).toContain(e.reason);
-        expect(await page.locator("#view-0").isChecked()).toBe(true);
+        // Nobody has measured #922 yet. Every other scenario must have a chart.
+        if (id === "922-answer-blocks" && !scenario.sets.flatMap(evidence).length)
+          expect(await page.locator("#explore").textContent()).toBe(
+            "No quantitative evidence recorded.",
+          );
+        else expect(await page.locator("#view-0").isChecked()).toBe(true);
         const shipped = await page
           .locator("#safety tbody tr")
           .evaluateAll((rows) =>
