@@ -179,7 +179,11 @@ export function isStaticNativeElf(path: string): boolean {
   }
   return result;
 }
-/** No repository executable, script or opaque loader ever runs on the server. */
+/**
+ * No repository executable, script or opaque loader ever runs on the server.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export async function rewriteWorkerRtk(
   worker: LaunchedWorker | undefined,
   command: string,

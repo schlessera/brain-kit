@@ -133,7 +133,7 @@ function mountPullRequest(over: Record<string, unknown> = {}) {
   });
   root.stores.chat.setState({ activeSessionId: "session-odysseus" });
   registerBuiltinRenderers(root.renderers);
-  const name = visibleToolName(GITHUB_TOOL_NAMES.read, "claude");
+  const name = visibleToolName(GITHUB_TOOL_NAMES.read, "mcp__brain-ui__");
   const tool: ToolCallView = {
     id: "g1",
     name,

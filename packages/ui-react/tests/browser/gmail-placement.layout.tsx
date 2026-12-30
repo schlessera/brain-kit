@@ -98,7 +98,7 @@ const call = (
   output: unknown,
 ): ToolCall => ({
   id,
-  name: visibleToolName(GMAIL_TOOL_NAMES[tool], "claude"),
+  name: visibleToolName(GMAIL_TOOL_NAMES[tool], "mcp__brain-ui__"),
   input,
   inputJson: JSON.stringify(input),
   output: JSON.stringify(output),

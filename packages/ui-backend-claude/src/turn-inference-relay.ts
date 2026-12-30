@@ -11,7 +11,7 @@ import {
   type InferenceRelay,
   type InferenceRelayEvent,
   type InferenceRelayForwarding,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 
 import { apiKeyRelayCredential, type ApiKeyRelayCredential } from "./api-key-relay.js";
 import type { RelayRefusal } from "./host-refusal.js";

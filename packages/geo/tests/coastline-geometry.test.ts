@@ -28,7 +28,6 @@ import {
   closedRings,
   detailFor,
   prepareLand,
-  fetchCoastline,
   prepare,
   signedArea,
   simplify,
@@ -38,7 +37,8 @@ import {
   type CoastlineConfig,
   type Coord,
   type FetchLike,
-} from "../src/server/coastline.js";
+} from "../src/coastline.js";
+import { fetchCoastline } from "../src/server/coastline.js";
 
 /** The Strait of Messina, from `packages/ui-kit/fixtures/places.ts`. */
 const SCYLLA: Coord = [15.719, 38.2507];
@@ -50,7 +50,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 const CONFIG = (fetchImpl: FetchLike): CoastlineConfig => {
-  const root = mkdtempSync(join(tmpdir(), "brain-sdk-geo-"));
+  const root = mkdtempSync(join(tmpdir(), "brain-geo-geometry-"));
   roots.push(root);
   return {
     enabled: true,

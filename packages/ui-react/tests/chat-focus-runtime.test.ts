@@ -89,6 +89,7 @@ beforeAll(async () => {
   }
   const backend: AgentBackend = {
     id: "focus-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: false,
       permissions: true,

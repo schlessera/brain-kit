@@ -135,6 +135,7 @@ for (const adverse of [false, true])
     const ctx = createBridgeContext(host, turn, {
       promptText: "Return to Ithaca",
       backendId: "claude",
+      bridgeToolPrefix: "mcp__brain-ui__",
     });
     const bridge = { emit() {}, admissionSafety: f.safety } as unknown as BackendBridge;
     Object.assign(
@@ -247,6 +248,7 @@ for (const backendId of ["claude", "pi"] as const)
       const bridge = await makeBridge(host, turn, {
         promptText: "Return to Ithaca",
         backendId,
+        bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
         applicationPolicy: { available: ["write"], autoAllowed: ["write"], lock },
       });
       bridge.inputSafety = f.collector;
@@ -403,6 +405,7 @@ for (const backendId of ["claude", "pi"] as const)
       const bridge = await makeBridge(host, turn, {
         promptText: "Return to Ithaca",
         backendId,
+        bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
         applicationPolicy: { available: ["write"], autoAllowed: ["write"], lock },
       });
       bridge.inputSafety = f.collector;
@@ -615,6 +618,7 @@ for (const adverse of [false, true])
     const bridge = await makeBridge(host, turn, {
       promptText: "Return to Ithaca",
       backendId: "claude",
+      bridgeToolPrefix: "mcp__brain-ui__",
     });
     bridge.inputSafety = f.collector;
     let work: Promise<any> | undefined;

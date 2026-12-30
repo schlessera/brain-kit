@@ -75,7 +75,8 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import { z } from "zod";
 
-import { resolveEnv } from "./config/env.js";
+import { reverseGeocodeConfig } from "./config/env.js";
+import { piMaskFilename, piReportedMaskPath } from "./mask-names.js";
 import type { TurnContext } from "./turn-context.js";
 
 function textResult(text: string, details: unknown = null) {
@@ -96,16 +97,6 @@ export function toPiParameters(schema: z.ZodObject | ToolContract): ToolDefiniti
   const parameters = toolInputJsonSchema(schema) as ToolDefinition["parameters"];
   piParametersCache.set(schema, parameters);
   return parameters;
-}
-
-export function resolveLocationReverseGeocodeConfig(): ReverseGeocodeConfig {
-  const env = resolveEnv();
-  return {
-    enabled: env.reverseGeocodeEnabled,
-    url: env.nominatimUrl,
-    userAgent: env.nominatimUserAgent,
-    publicServiceEligible: env.nominatimPublicServiceEligible,
-  };
 }
 
 export interface PiBridgeToolOptions {
@@ -200,11 +191,7 @@ export function createRequestImageMaskTool(
         );
       }
       const parsed = REQUEST_IMAGE_MASK_INPUT_SCHEMA.parse(input);
-      const [{ handleRequestImageMask }, { piMaskFilename, piReportedMaskPath }] =
-        await Promise.all([
-          import("@schlessera/brain-host-runtime"),
-          import("@schlessera/brain-host-runtime/internal"),
-        ]);
+      const { handleRequestImageMask } = await import("@schlessera/brain-host-runtime");
       const payload = await handleRequestImageMask(parsed, turn.bridge, {
         brainPath,
         maskFilename: piMaskFilename,
@@ -341,7 +328,7 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
       }
       const parsed = GET_CURRENT_LOCATION_INPUT_SCHEMA.parse(input);
       const payload = await handleGetCurrentLocation(parsed, turn.bridge, {
-        reverseGeocodeConfig: options.reverseGeocodeConfig ?? resolveLocationReverseGeocodeConfig(),
+        reverseGeocodeConfig: options.reverseGeocodeConfig ?? reverseGeocodeConfig(),
         ...(options.reverseGeocode ? { reverseGeocode: options.reverseGeocode } : {}),
       });
       return textResult(JSON.stringify(payload), payload);

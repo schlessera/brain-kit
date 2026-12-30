@@ -97,6 +97,7 @@ function fixture() {
     scripts: Script[] = [];
   const backend: AgentBackend = {
     id: "claude",
+    bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],

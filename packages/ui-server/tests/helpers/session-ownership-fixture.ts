@@ -92,6 +92,7 @@ export async function ownershipFixture(
   let announcing: Promise<void> | undefined;
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,

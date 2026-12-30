@@ -283,6 +283,8 @@ export const AGENT_INFERENCE_CREDENTIAL_ENV: readonly string[] = Object.freeze(
  * A governed or strict turn worker receives none of them except its own
  * unrelayed inference credentials and the names an operator admits (#1666);
  * the CLI's providers come back through metered relays (#1673).
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
  */
 export const WORKER_PROVIDER_CREDENTIAL_ENV: readonly string[] = Object.freeze(
   Object.entries(SUBPROCESS_ENV)

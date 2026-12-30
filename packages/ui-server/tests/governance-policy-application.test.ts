@@ -1,3 +1,4 @@
+import { claudeMaskFilename } from "@schlessera/brain-backend-claude";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
@@ -385,6 +386,7 @@ test("an allowed scratch mask's actual cleanup retains protected files and direc
   utimesSync(join(root, protectedPath), new Date(0), new Date(0));
   const scratchView = createFixtureWorkerStartupView(root);
   const apply = createMaskApplication({
+    maskFilename: claudeMaskFilename,
     maintenance: {
       startupView: scratchView,
       tempDomain: { statePath: join(scratchView.storage.root, "maintenance-state.db") },
@@ -407,7 +409,7 @@ test("an allowed scratch mask's actual cleanup retains protected files and direc
     const result = await apply({
       principalId: "odysseus",
       turnId: "protected-cleanup",
-      base: readMaskBase(root, imagePath),
+      base: readMaskBase(root, imagePath, claudeMaskFilename),
       input: { imagePath, maskPath, png },
     });
     expect(result.ok).toBe(true);

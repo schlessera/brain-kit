@@ -42,6 +42,7 @@ describe("closing a host settles pending mask requests", () => {
     const bridges: BackendBridge[] = [];
     const backend: AgentBackend = {
       id: "fake",
+      bridgeToolPrefix: "",
       capabilities: interactiveCapabilities(),
       listProfiles: () => [{ id: "default", label: "Default" }],
       async startTurn({ bridge, signal }) {
@@ -77,7 +78,7 @@ describe("closing a host settles pending mask requests", () => {
   });
 
   test("a mask request whose turn is not running still rejects when the host closes", async () => {
-    setBackendForTests({ id: "fake" } as AgentBackend);
+    setBackendForTests({ id: "fake", bridgeToolPrefix: null } as AgentBackend);
     const host = testHost();
     // A turn no slot owns: before #2515 the test-only reset() dropped such an
     // entry without settling it, and cancelAll() never reached it.

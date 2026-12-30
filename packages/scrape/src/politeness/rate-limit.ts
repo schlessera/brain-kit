@@ -117,7 +117,11 @@ export class RateLimiter {
   }
 }
 
-/** Hostname of a URL, or the raw string when it will not parse. */
+/**
+ * Hostname of a URL, or the raw string when it will not parse.
+ *
+ * @experimental May change before 1.0 (#6814).
+ */
 export function hostOf(url: string): string {
   try {
     return new URL(url).hostname;

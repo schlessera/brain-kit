@@ -125,6 +125,7 @@ function voyageBackend() {
   const started: StartTurnRequest[] = [];
   const backend = {
     id: "pi",
+    bridgeToolPrefix: "",
     capabilities: {},
     listProfiles: () => [{ id: "argo", label: "Argo" }],
     async startTurn(req: StartTurnRequest) {

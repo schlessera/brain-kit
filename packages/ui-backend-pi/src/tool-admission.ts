@@ -1,22 +1,20 @@
 /** Host-only per-use provenance retained across rewrite and lock waits. */
 import {
-  classifyOutwardCall,
-  type VisibleOutwardAction,
-  type WorkerOutwardRule,
-  type WorkerSessionTaint,
-} from "@schlessera/brain-ui-sdk/internal";
-import {
   readAdmissionSafety,
   SAFETY_ADMISSION_REFUSALS,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
   type BackendBridge,
+  classifyOutwardCall,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   commitOutwardPlan,
   prepareOutwardPlan,
   type OutwardPlan,
-} from "@schlessera/brain-host-runtime/internal";
+  type VisibleOutwardAction,
+  type WorkerOutwardRule,
+  type WorkerSessionTaint,
+} from "@schlessera/brain-host-runtime";
 import type { TurnContext } from "./turn-context.js";
 
 type Admission = {
