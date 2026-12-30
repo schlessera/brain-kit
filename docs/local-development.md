@@ -61,6 +61,10 @@ says to restart it with another `TMPDIR`. Files, search, sessions and Settings
 keep working. It never picks another folder by itself. The brain and the state
 are separate choices: neither moves the temporary folder.
 
+This is the server's own check of one folder. It does not mean that the machine
+lacks namespaces, and it has nothing to do with the native storage of a hosted
+server. With `TMPDIR` on Linux the same machine isolates its agents.
+
 ### Sign-in
 
 The server listens on this machine only and answers only to `127.0.0.1` and
@@ -116,21 +120,21 @@ to its path: replace it and the server stops running its code until a restart.
 "Live" means the server decides by checking the machine, not by its name. An
 entry is evidence only where [Observed platforms](#observed-platforms) says so.
 
-| Capability                       | Linux, ext4          | Linux without namespaces | WSL2, Linux filesystem | WSL2, Windows-mounted brain                      | Hosted, native                         |
-| -------------------------------- | -------------------- | ------------------------ | ---------------------- | ------------------------------------------------ | -------------------------------------- |
-| Sign-in, Settings, status        | Yes                  | Yes                      | Yes                    | Yes                                              | Yes                                    |
-| Browse files as data             | Yes                  | Yes                      | Yes                    | Yes                                              | Yes                                    |
-| Recorded sessions                | Yes                  | Yes                      | Yes, unproven          | Yes, unproven                                    | Yes                                    |
-| Search, graph, modules, briefing | Trusted              | Trusted                  | Trusted                | Trusted, unproven                                | Yes                                    |
-| Chat turns                       | Trusted              | Trusted, no isolation    | Trusted                | Trusted, unproven, and never with `TMPDIR` there | Yes                                    |
-| Voice host tasks                 | Trusted              | Trusted, no isolation    | Trusted, unproven      | Trusted, unproven, and never with `TMPDIR` there | Yes                                    |
-| Turn journal and Undo            | No                   | No                       | No                     | No                                               | Yes                                    |
-| Managed sources, worktrees       | No                   | No                       | No                     | No                                               | Yes                                    |
-| Schedules, queue, cron           | No                   | No                       | No                     | No                                               | By policy                              |
-| Worker isolation                 | Live                 | None                     | Live                   | Live                                             | Kernel                                 |
-| Network control                  | Live, with isolation | None                     | Live                   | Live                                             | Application proxy in a kernel boundary |
-| Memory, CPU and process limits   | Live                 | Live                     | Live                   | Live                                             | Kernel                                 |
-| Storage limits                   | None                 | None                     | None                   | None                                             | Kernel, by quota                       |
+| Capability                       | Linux, ext4          | Linux without namespaces | WSL2, Linux filesystem      | WSL2, Windows-mounted brain                      | Hosted, native                         |
+| -------------------------------- | -------------------- | ------------------------ | --------------------------- | ------------------------------------------------ | -------------------------------------- |
+| Sign-in, Settings, status        | Yes                  | Yes                      | Yes                         | Yes                                              | Yes                                    |
+| Browse files as data             | Yes                  | Yes                      | Yes                         | Yes                                              | Yes                                    |
+| Recorded sessions                | Yes                  | Yes                      | Yes, unproven               | Yes, unproven                                    | Yes                                    |
+| Search, graph, modules, briefing | Trusted              | Trusted                  | Trusted; only search proven | Trusted; only search proven                      | Yes                                    |
+| Chat turns                       | Trusted              | Trusted, no isolation    | Trusted                     | Trusted, but never with `TMPDIR` there           | Yes                                    |
+| Voice host tasks                 | Trusted              | Trusted, no isolation    | Trusted, unproven           | Trusted, unproven, and never with `TMPDIR` there | Yes                                    |
+| Turn journal and Undo            | No                   | No                       | No                          | No                                               | Yes                                    |
+| Managed sources, worktrees       | No                   | No                       | No                          | No                                               | Yes                                    |
+| Schedules, queue, cron           | No                   | No                       | No                          | No                                               | By policy                              |
+| Worker isolation                 | Live                 | None                     | Live                        | Live                                             | Kernel                                 |
+| Network control                  | Live, with isolation | None                     | Live                        | Live                                             | Application proxy in a kernel boundary |
+| Memory, CPU and process limits   | Live                 | Live                     | Live                        | Live                                             | Kernel                                 |
+| Storage limits                   | None                 | None                     | None                        | None                                             | Kernel, by quota                       |
 
 ## Operations and what each requires
 
@@ -298,13 +302,14 @@ whose code is `CAPABILITY_UNAVAILABLE`.
 Only a dated observation is evidence. Everything else above is the intended
 behaviour, still to be proven on that platform.
 
-| Date       | System                                                                                       | Brain filesystem                                                        | Namespaces                                      | Resource limits                                 | What was observed                                                                               |
-| ---------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1                                            | ext4                                                                    | User and process namespaces work unprivileged   | cgroup v2 with cpu, memory and pids controllers | Host features only                                                                              |
-| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.2, bubblewrap 0.13.1, in a rootless container without a network | ext4                                                                    | Present                                         | No delegated cgroup, no quota                   | The [local development test](#prove-a-platform), all cases                                      |
-| 2026-12-30 | The same                                                                                     | ext4                                                                    | Absent: a `bwrap` that refuses, first on `PATH` | The same                                        | The same test's reduced case                                                                    |
-| 2026-12-30 | WSL2, kernel 6.18.58.1, x86-64, Bun 1.4.2, bubblewrap 0.9.0                                  | ext4, the Linux home folder. `TMPDIR` there too                         | Work unprivileged                               | No delegated cgroup, no quota                   | The same test, all 7 cases of commit `95c412f1fe`, the reduced one included                     |
-| 2026-12-30 | The same                                                                                     | 9p, a folder under `/mnt/c` mounted with `metadata`. `TMPDIR` there too | Work, but no worker could start                 | The same                                        | **Failed**, 5 of 7 cases of the same commit. Both trusted cases failed before any model request |
+| Date       | System                                                                                       | Brain filesystem                                                      | Namespaces                                      | Resource limits                                 | What was observed                                                                                                                                                                  |
+| ---------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.4, bubblewrap 0.11.1                                            | ext4                                                                  | User and process namespaces work unprivileged   | cgroup v2 with cpu, memory and pids controllers | Host features only                                                                                                                                                                 |
+| 2026-12-30 | Linux 7.0.0, x86-64, Bun 1.4.2, bubblewrap 0.13.1, in a rootless container without a network | ext4                                                                  | Present                                         | No delegated cgroup, no quota                   | The [local development test](#prove-a-platform), all cases                                                                                                                         |
+| 2026-12-30 | The same                                                                                     | ext4                                                                  | Absent: a `bwrap` that refuses, first on `PATH` | The same                                        | The same test's reduced case                                                                                                                                                       |
+| 2026-12-30 | WSL2, kernel 6.18.58.1, x86-64, Bun 1.4.2, bubblewrap 0.9.0                                  | ext4, the Linux home folder. `TMPDIR` there too                       | Work unprivileged                               | No delegated cgroup, no quota                   | The same test at commit `ed75467dde`, all 8 cases, exit 0                                                                                                                          |
+| 2026-12-30 | The same                                                                                     | 9p, a folder under `/mnt/c` mounted with `metadata`. `TMPDIR` on ext4 | Work unprivileged                               | The same                                        | The same test and commit, all 8 cases, exit 0                                                                                                                                      |
+| 2026-12-30 | The same                                                                                     | The same 9p mount. `TMPDIR` there too                                 | Work, but no worker can start                   | The same                                        | **Failed** at the same commit, 6 of 8 cases, exit 1. Both trusted cases failed: the server refused each turn before any model request. The refusal case passed with the real fault |
 
 The test covers the built interface, Settings > System, file browsing, refusals
 before trust, a restart, and a chat turn by the real Claude Code CLI against a
@@ -312,20 +317,29 @@ model on loopback. Voice tasks and pi turns ran on the same ext4 through the
 server's own tests, without a browser. No run had a delegated cgroup, so task
 limits in local mode are unobserved.
 
+Each WSL2 combination ran once. The lines the test printed are in
+[the results](https://github.com/schlessera/brain-kit/issues/3140#issuecomment-8236186798).
+An [earlier run](https://github.com/schlessera/brain-kit/issues/3140#issuecomment-8233641151)
+at `95c412f1fe`, before the server checked its temporary folder, failed the same
+two cases on the Windows mount and blamed missing isolation.
+
 **WSL2 on its Linux filesystem works** for what the test covers.
 
-**A Windows-mounted folder in WSL2 is partly supported.** What is known about
-the one mount above (9p with `metadata`), and what is not:
+**A Windows-mounted brain in WSL2 works for the same, with the temporary folder
+on Linux.** For the one mount above (9p with `metadata`):
 
-| Brain and state  | `TMPDIR`         | Result                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows mount    | Windows mount    | Argument checks, the index, file browsing and refusals before trust passed. Agent work cannot start: this mount loses an open pipe once its name is removed. Commit `95c412f1fe` reported that as missing isolation and a cancelled turn. Later ones refuse the turn as `temporary_folder_unsupported`; that refusal is proven with a simulated fault on Linux and still needs its run on WSL2. |
-| Windows mount    | Linux filesystem | Unproven. A separate offline check passed the worker check and a turn reached the loopback model, which answered with a deliberate error. No complete turn, file change, search after it, handoff or restart was observed.                                                                                                                                                                      |
-| Linux filesystem | Windows mount    | The same failure as in the first row, from the same offline check.                                                                                                                                                                                                                                                                                                                              |
+| Brain and state  | `TMPDIR`         | State              | What was observed                                                                                                                                                                                                    |
+| ---------------- | ---------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux filesystem | Linux filesystem | Supported          | Complete turns with and without isolation: a file change, search in the turn and from the server, a handoff draft, a restart.                                                                                        |
+| Windows mount    | Linux filesystem | Supported          | The same.                                                                                                                                                                                                            |
+| Windows mount    | Windows mount    | Agent work refused | Browsing, search, Settings and a clean stop work. A turn is refused in under half a second as `temporary_folder_unsupported`. This mount loses an open pipe once its name is removed: `fstat` then answers `ENOENT`. |
+| Linux filesystem | Windows mount    | Unproven           | A separate offline check at `95c412f1fe` met the same pipe failure, so the same refusal is expected.                                                                                                                 |
 
-Not observed on WSL2: voice tasks, pi turns, a delegated cgroup, quotas, other
-kernels, virtiofs mounts and mounts without `metadata`. Native Windows and WSL1
-are not supported.
+Not observed on WSL2: voice tasks, pi turns, browsing past sessions, the graph
+and modules, a repaired temporary folder in a running server, a delegated
+cgroup, quotas, other kernels, virtiofs mounts and mounts without `metadata`.
+"Without isolation" there is a `bwrap` that refuses, not a kernel without
+namespaces. Native Windows and WSL1 are not supported.
 
 ### Prove a platform
 
@@ -374,5 +388,5 @@ The maintainer ruled on 2026-11-02
 ([#3140](https://github.com/schlessera/brain-kit/issues/3140)) that a verified
 Linux delivery may land before WSL is verified. Waiting for every platform was
 rejected: it would hold back a working command without improving its proof. Only
-the order changed. No Linux result counts for WSL2, and WSL2 stays open work
-while a row above says unproven.
+the order changed. No Linux result counts for WSL2: its own results are the WSL2
+rows above, and what they do not cover stays unproven.
