@@ -215,6 +215,8 @@ export interface WsHostOptions {
   secretRelay?: HostSecretRelaySource;
   /** @internal The host secret store the capture card writes to (#5703); absent, `request_secret` refuses. */
   secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
+  /** @internal Refuses unless the capability is available on fresh evidence (#3135); asked after an operation's live checks. */
+  requireCapability?: import("../capabilities/resolver.js").RequireCapability;
   /** @internal Local mode (#3136): a frame it refuses never reaches its handler. */
   refuseFrame?: (
     type: ClientMessage["type"],
@@ -406,6 +408,7 @@ export class WsHost {
   readonly journal?: import("../brain/turn-journal.js").TurnJournal;
   /** @internal Local mode's refusal of a client frame (#3136), asked before its handler. */
   readonly refuseFrame?: WsHostOptions["refuseFrame"];
+  readonly requireCapability?: WsHostOptions["requireCapability"];
   /** @internal Shared across adapters, native tools, curated applications and index refresh. */
   readonly workerLock: KeyedLock;
   /** @internal Trusted server-state placement, revalidated at each turn. */
@@ -574,6 +577,7 @@ export class WsHost {
     this.scope = options.scope;
     this.brainPath = options.brainPath;
     this.refuseFrame = options.refuseFrame;
+    this.requireCapability = options.requireCapability;
     this.identitySentinelDirectory = options.identitySentinelDirectory;
     this.applicationPlanner = options.applicationPlanner;
     this.indexBatch = options.indexBatch;

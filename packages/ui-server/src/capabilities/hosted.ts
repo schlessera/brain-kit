@@ -1,9 +1,9 @@
 /**
  * What a hosted server reports about its capabilities (#3135). Every fact is
  * one the host already establishes: the recorded worker-host checks, the
- * native manager's own answers and this process's configuration. Reading them
- * here changes no admission; each turn and native operation keeps its own
- * live check.
+ * native manager's own answers and this process's configuration. Each turn and
+ * native operation keeps its own live check and asks for its capability after
+ * it, so an answer here can only refuse more.
  */
 import type {
   CapabilityId,
@@ -14,6 +14,19 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import type { CapabilityObservation, CapabilityProbe } from "./resolver.js";
+
+/** What the recorded worker-host status decides, so each new record renews it. */
+export const WORKER_EVIDENCE: readonly CapabilityId[] = [
+  "repository_code",
+  "agent_turns",
+  "voice_tasks",
+  "worker_isolation",
+  "network_control",
+  "credential_separation",
+  "resource_limits",
+  "process_limits",
+  "temporary_storage",
+];
 
 const LIMIT_LABELS: Record<WorkerLimitName, { label: string; unit: CapabilityLimit["unit"] }> = {
   memory: { label: "Memory for a task", unit: "bytes" },
@@ -94,7 +107,8 @@ interface HostedCapabilitySources {
   /** Null when this host has no reference pool configured. */
   referencePool: ((signal: AbortSignal) => Promise<{ qualified: boolean }>) | null;
   worktrees: boolean;
-  unattended: boolean;
+  /** Read at each probe: the dispatcher is wired after this is. */
+  unattended: () => boolean;
 }
 
 export function hostedCapabilityProbes(
@@ -164,7 +178,7 @@ export function hostedCapabilityProbes(
     managed_worktrees: (signal) =>
       pool(signal, sources.worktrees, "worktree_allocation_unavailable"),
     unattended: () =>
-      sources.unattended
+      sources.unattended()
         ? server({ availability: "available", strength: "application", scope: "each task" })
         : server({
             availability: "disabled",

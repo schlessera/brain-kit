@@ -279,6 +279,31 @@ describe("evidence", () => {
     expect(entry("browse").availability).toBe("unknown");
   });
 
+  test("a renewed capability is asked again: an older probe neither writes nor answers a waiting operation", async () => {
+    const answers: ((observation: CapabilityObservation) => void)[] = [];
+    const { state, resolver, entry } = harness({
+      agent_turns: () => new Promise((resolve) => answers.push(resolve)),
+    });
+    await resolver.require("undo");
+    const waiting = resolver.check("agent_turns");
+    resolver.renew(["agent_turns"]);
+    answers[1]!({ ...good, availability: "unavailable", reason: "namespaces_unavailable" });
+    answers[0]!(good);
+    expect((await waiting).availability, "RENEWED_PROBE_ANSWERS_THE_WAITING_OPERATION").toBe(
+      "unavailable",
+    );
+    expect(entry("agent_turns")).toMatchObject({
+      availability: "unavailable",
+      reason: "namespaces_unavailable",
+      evidence: { freshness: "fresh" },
+    });
+    // The recovery too, well inside the window, and nothing else was asked again.
+    resolver.renew(["agent_turns"]);
+    answers[2]!(good);
+    expect((await resolver.require("agent_turns")).availability).toBe("available");
+    expect(state.calls).toEqual({ agent_turns: 3, undo: 1 });
+  });
+
   test("two applications share neither evidence nor identity", async () => {
     const one = harness(),
       two = harness();

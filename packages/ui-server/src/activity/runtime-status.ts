@@ -161,6 +161,12 @@ export interface RuntimeStatus {
    * the WARN; a launch that walks nothing never calls this.
    */
   recordUnreadableSubtrees(skipped: readonly UnreadableSubtree[], at?: Date): void;
+  /**
+   * Called after every worker-host, limits or `governed` record, a repeat
+   * included: what was derived from the previous one is now older than the
+   * latest live check (#3135). One listener; a later call replaces it.
+   */
+  onWorkerEvidence(listener: () => void): void;
   snapshot(): RuntimeStatusSnapshot;
 }
 
@@ -193,6 +199,7 @@ export function createRuntimeStatus(
     | (RecordedAuthFailure & { action: SubscriptionAuthAction })
     | undefined;
   const workerHost: WorkerHostStatus = {};
+  let workerEvidence = () => {};
   return {
     setBoot(probes) {
       boot = probes.map(({ backendId, report }) => ({ backendId, ...report }));
@@ -249,6 +256,7 @@ export function createRuntimeStatus(
           }
         : { available: false, requirement: probe.requirement, checkedAt, trigger };
       workerHost[mode] = check;
+      workerEvidence();
       // Every turn re-probes; only a first answer or a changed one is news.
       const repeat =
         previous !== undefined &&
@@ -278,6 +286,7 @@ export function createRuntimeStatus(
     recordWorkerLimits(limits) {
       const previous = workerHost.limits;
       workerHost.limits = limits;
+      workerEvidence();
       if (previous && JSON.stringify(previous) === JSON.stringify(limits)) return;
       log?.emit({
         severityText: "INFO",
@@ -307,6 +316,7 @@ export function createRuntimeStatus(
     recordGoverned(status) {
       const previous = workerHost.governed;
       workerHost.governed = status;
+      workerEvidence();
       if (previous && JSON.stringify(previous) === JSON.stringify(status)) return;
       const attributes = {
         "governed.available": status.available,
@@ -340,6 +350,9 @@ export function createRuntimeStatus(
           .map(({ path, code }) => ({ path, code })),
         more: Math.max(0, skipped.length - UNREADABLE_SUBTREES_SHOWN),
       };
+    },
+    onWorkerEvidence(listener) {
+      workerEvidence = listener;
     },
     snapshot() {
       return {

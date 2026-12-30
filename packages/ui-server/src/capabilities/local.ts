@@ -61,7 +61,7 @@ export function localCapabilityProbes(sources: {
       nativeReady: () => Promise.reject(new Error("Local mode has no native manager.")),
       referencePool: null,
       worktrees: false,
-      unattended: false,
+      unattended: () => false,
     }),
     repository_code: () => {
       const refusal = local.codeRefusal(),

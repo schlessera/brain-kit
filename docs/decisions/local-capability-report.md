@@ -29,8 +29,10 @@ The current capabilities, reason codes, wording and freshness windows are in
   generation. Changing any of these drops it.
 - **Operations check for themselves.** Before an effect, an operation refreshes
   expired evidence it needs and checks current trust, policy and identity.
-  Existing live security checks stay live. A cached pass never admits work that
-  hosted mode checks live.
+  Existing live security checks stay live and come first; the capability is
+  asked for after them, from the same resolver as the report. A cached pass never
+  admits work that hosted mode checks live, and a cached refusal never blocks a
+  host whose live check passes again: each live check renews what it decides.
 - **Check again refreshes evidence only.** It cannot select a mode, grant trust,
   relax a policy or start work.
 - **The server computes LIMITED.** `limited.active` is true when any `can_do`

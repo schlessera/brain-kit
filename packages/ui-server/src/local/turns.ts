@@ -29,7 +29,7 @@ import {
   type GovernedTurns,
 } from "../brain/governed-turn.js";
 import type { HostExecution } from "../brain/host-execution.js";
-import { CapabilityUnavailableError } from "../capabilities/resolver.js";
+import { CapabilityUnavailableError, type RequireCapability } from "../capabilities/resolver.js";
 import { subprocessEnv } from "../config/env.js";
 import type { LocalMode } from "./mode.js";
 
@@ -72,6 +72,8 @@ export function createLocalTurns(options: {
   maskPaths: readonly string[];
   /** Runs and records the live worker-host check. It answers, and never throws. */
   checkWorkerHost: () => Promise<WorkerHostProbe>;
+  /** The resolver's own answer (#3135), asked after the live checks, never instead of them. */
+  requireCapability: RequireCapability;
   admitRecords: (batch: GovernedAdmissionRecords) => Promise<unknown>;
   index: Parameters<typeof createIndexRefresh>[0]["index"];
   report: (message: string) => void;
@@ -172,6 +174,7 @@ export function createLocalTurns(options: {
         if (!probe.ok) enforceable(false);
         // The probe and the gate can wait. What was trusted must still be what is there.
         local.requireCode(capability);
+        await options.requireCapability(capability, signal);
         for (const warning of policy.warnings)
           options.report(`Governance policy warning: ${warning}`);
         const resolved = await resolveSandbox(probe.ok, protectedPaths(policy.policy), signal);

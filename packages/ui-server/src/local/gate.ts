@@ -76,6 +76,13 @@ const DATA_ONLY: readonly Rule[] = [
   ["POST", /^\/api\/apify\/actors\/revoke$/u],
 ];
 
+// Hono answers HEAD from the GET route.
+const verbOf = (method: string) => (method === "HEAD" ? "GET" : method);
+
+/** Whether an API request can run the repository's code, so its route asks for `repository_code`. */
+export const needsCode = (method: string, path: string): boolean =>
+  path.startsWith("/api/") && !matches(DATA_ONLY, verbOf(method), path);
+
 /** The refusal of an API request, or undefined when its route may answer. */
 export function refuseRequest(
   local: LocalMode,
@@ -83,11 +90,10 @@ export function refuseRequest(
   path: string,
 ): CapabilityUnavailableError | undefined {
   if (!path.startsWith("/api/")) return undefined;
-  // Hono answers HEAD from the GET route.
-  const verb = method === "HEAD" ? "GET" : method;
+  const verb = verbOf(method);
   for (const [capability, reason, rules] of NEVER)
     if (matches(rules, verb, path)) return new CapabilityUnavailableError(capability, reason);
-  return matches(DATA_ONLY, verb, path) ? undefined : local.codeRefusal();
+  return needsCode(method, path) ? local.codeRefusal() : undefined;
 }
 
 /** Frames that read or settle what is already recorded. */

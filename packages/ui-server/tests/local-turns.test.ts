@@ -1,10 +1,11 @@
 /** Trusted local turns with an isolated worker (#3137): `./helpers/local-turns.ts` holds the shared cases. */
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { existsSync, linkSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { createApp } from "../src/app";
+import * as resolver from "../src/capabilities/resolver";
 import { ISOLATION_RULES, localTurnCases } from "./helpers/local-turns";
 import { testServerConfig } from "./helpers/test-config";
 
@@ -50,6 +51,39 @@ test("packages shared with a package cache keep isolation; a linked protected fi
   rmSync(config);
   succeeded(await client.turn("Who mends the sails?"));
   expect(requests()).toHaveLength(1);
+}, 90_000);
+
+test("a turn whose live checks pass is still refused when its own capability is not available (#3135)", async () => {
+  const create = resolver.createCapabilityResolver,
+    asked: string[] = [];
+  let refuse = true;
+  const spy = spyOn(resolver, "createCapabilityResolver").mockImplementation((options) => {
+    const real = create(options);
+    return {
+      ...real,
+      async require(id, signal) {
+        asked.push(id);
+        if (refuse && id === "agent_turns")
+          throw new resolver.CapabilityUnavailableError(id, "probe_timeout");
+        return real.require(id, signal);
+      },
+    };
+  });
+  try {
+    const client = await start(repository());
+    const refused = await client.turn("Who mends the sails?");
+    expect(refused, "LOCAL_TURN_ASKS_FOR_ITS_CAPABILITY").toMatchObject({
+      type: "error",
+      code: "CAPABILITY_UNAVAILABLE",
+    });
+    expect(asked).toContain("agent_turns");
+    expect(requests()).toEqual([]);
+    expect(localWorkerDirectories()).toEqual([]);
+    refuse = false;
+    succeeded(await client.turn("Who mends the sails?"));
+  } finally {
+    spy.mockRestore();
+  }
 }, 90_000);
 
 describe("trust and mode", () => {

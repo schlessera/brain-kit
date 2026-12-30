@@ -2,11 +2,13 @@
  * The one resolver behind the capability report, its recheck and operation
  * admission (#3135, docs/decisions/local-capability-report.md).
  *
- * Display reads the cache and never waits for a probe. An operation refreshes
- * the evidence it needs and is refused unless that evidence is fresh. The
- * cache belongs to one application, brain and configuration generation: a
- * change in any of them drops it, and a probe that started before the change
- * cannot write to what follows.
+ * Display reads the cache and never waits for a probe. An operation calls
+ * `require`, which refreshes the evidence it needs and refuses unless that
+ * evidence is fresh. It is asked after the operation's own live checks, never
+ * instead of one. The cache belongs to one application, brain and
+ * configuration generation: a change in any of them drops it, and a probe that
+ * started before the change cannot write to what follows. A live check that
+ * finds something newer renews the entries it decides (`renew`).
  */
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
@@ -243,31 +245,40 @@ export interface CapabilityResolver {
   check(id: CapabilityId, signal?: AbortSignal): Promise<CapabilityEntry>;
   /** `check`, refusing unless the capability is available on fresh evidence. */
   require(id: CapabilityId, signal?: AbortSignal): Promise<CapabilityEntry>;
+  /** Newer facts exist for these: drop their evidence, abandon their running probes and ask again at once. */
+  renew(ids: readonly CapabilityId[]): void;
   /** Drop all evidence, such as after an observed change to the environment. */
   invalidate(): void;
   /** Cancel running probes and wait for those that honour it. */
   close(): Promise<void>;
 }
 
+/** `CapabilityResolver.require`, as an operation's owner receives it. */
+export type RequireCapability = (id: CapabilityId, signal?: AbortSignal) => Promise<unknown>;
+
 export function createCapabilityResolver(options: CapabilityResolverOptions): CapabilityResolver {
   const now = options.now ?? Date.now,
     timeoutMs = options.probeTimeoutMs ?? 2_000,
     app = randomUUID();
-  let cache = new Map<CapabilityId, Cached>(),
-    key = "",
+  const cache = new Map<CapabilityId, Cached>();
+  let key = "",
     generation = 0,
     lastFacts = "";
-  let lifetime = new AbortController(),
-    closed = false;
-  // At most one probe per capability exists, a timed-out one that has not returned included.
-  const running = new Map<CapabilityId, { settled: Promise<void>; answered: Promise<void> }>();
+  let closed = false;
+  // At most one probe per capability counts, a timed-out one that has not returned included.
+  const running = new Map<
+    CapabilityId,
+    { settled: Promise<void>; answered: Promise<void>; abandon: () => void }
+  >();
 
-  const reset = () => {
-    cache = new Map();
-    lifetime.abort(new Error("The capability evidence was dropped."));
-    lifetime = new AbortController();
-    running.clear();
+  /** Forget what is known or being asked about one capability. A running probe can no longer write. */
+  const drop = (id: CapabilityId) => {
+    cache.delete(id);
+    const active = running.get(id);
+    running.delete(id);
+    active?.abandon();
   };
+  const reset = () => IDS.forEach(drop);
   const current = () => {
     const { brain, configuration } = options.generation();
     const next = JSON.stringify([options.mode().mode, brain, configuration]);
@@ -316,20 +327,19 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
   function probe(id: CapabilityId): Promise<void> {
     const active = running.get(id);
     if (active) return active.answered;
-    const owner = lifetime,
-      into = cache,
+    const owner = new AbortController(),
       controller = new AbortController(),
       cancel = () => controller.abort(owner.signal.reason);
     owner.signal.addEventListener("abort", cancel, { once: true });
     const failed = (reason: "probe_timeout" | "probe_failed") => {
       if (owner.signal.aborted) return;
-      const previous = into.get(id);
+      const previous = cache.get(id);
       if (previous && previous.observation.availability !== "unknown") {
         previous.unconfirmed = reason;
         previous.attemptedAt = now();
         return;
       }
-      into.set(id, {
+      cache.set(id, {
         observedAt: now(),
         attemptedAt: now(),
         unconfirmed: reason,
@@ -348,7 +358,7 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
         const observation = await options.probes[id](controller.signal);
         if (late || owner.signal.aborted) return;
         const at = now();
-        into.set(id, { observation, observedAt: observation.observedAt ?? at, attemptedAt: at });
+        cache.set(id, { observation, observedAt: observation.observedAt ?? at, attemptedAt: at });
       } catch {
         if (!late) failed("probe_failed");
       } finally {
@@ -372,7 +382,11 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
         done();
       });
     });
-    running.set(id, { settled, answered });
+    running.set(id, {
+      settled,
+      answered,
+      abandon: () => owner.abort(new Error("The capability evidence was dropped.")),
+    });
     void settled.then(() => {
       if (running.get(id)?.settled === settled) running.delete(id);
     });
@@ -396,9 +410,15 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
 
   const check = async (id: CapabilityId, signal?: AbortSignal) => {
     current();
-    if (!closed && freshness(id, cache.get(id)) !== "fresh") await waitFor(probe(id), signal);
-    // The brain or its configuration may have changed while the probe ran.
-    current();
+    while (!closed && freshness(id, cache.get(id)) !== "fresh") {
+      const work = probe(id);
+      await waitFor(work, signal);
+      // The brain or its configuration may have changed while the probe ran.
+      current();
+      // A renewed probe replaced this one: only its answer counts.
+      const active = running.get(id);
+      if (!active || active.answered === work) break;
+    }
     return entryOf(id);
   };
 
@@ -447,6 +467,14 @@ export function createCapabilityResolver(options: CapabilityResolverOptions): Ca
       if (entry.availability === "available" && entry.evidence.freshness === "fresh") return entry;
       const unconfirmed = cache.get(id)?.unconfirmed;
       throw new CapabilityUnavailableError(id, unconfirmed ?? entry.reason ?? "probe_failed");
+    },
+    renew(ids) {
+      if (closed) return;
+      current();
+      for (const id of ids) {
+        drop(id);
+        void probe(id);
+      }
     },
     invalidate: reset,
     async close() {

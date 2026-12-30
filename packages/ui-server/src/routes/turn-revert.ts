@@ -6,6 +6,7 @@ import type {
   TurnRevertRequest,
   JournalObservationReference,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { CapabilityUnavailableError, type RequireCapability } from "../capabilities/resolver.js";
 import { RevertUnavailable, type TurnReverts } from "../brain/turn-revert.js";
 /**
  * Only a current authenticated human principal can start or reconcile a history effect. `owns` is the rule every
@@ -15,6 +16,7 @@ import { RevertUnavailable, type TurnReverts } from "../brain/turn-revert.js";
 export function createTurnRevertRoutes(
   reverts: TurnReverts,
   owns?: (sessionId: string, principalId: string) => boolean,
+  requireCapability?: RequireCapability,
 ): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
   const known = (c: Context<AppEnv>) =>
@@ -104,6 +106,8 @@ export function createTurnRevertRoutes(
     )
       return c.json({ error: "Invalid history action." }, 400);
     try {
+      // Another account's chat is answered below exactly as one with no history (#5939).
+      if (known(c)) await requireCapability?.("undo", c.req.raw.signal);
       return c.json(
         await reverts.start(
           c.get("principal")!.id,
@@ -115,6 +119,7 @@ export function createTurnRevertRoutes(
         202,
       );
     } catch (error) {
+      if (error instanceof CapabilityUnavailableError) return c.json(error.toRefusal(), 503);
       return c.json(
         {
           error:

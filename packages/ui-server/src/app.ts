@@ -34,12 +34,13 @@ import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { STORAGE_SETTLEMENT_MS } from "./db/settlement.js";
 import { guardSqliteCleanup } from "./db/write-worker.js";
 import { createAppDisposal } from "./app-disposal.js";
-import { hostedCapabilityProbes } from "./capabilities/hosted.js";
+import { hostedCapabilityProbes, WORKER_EVIDENCE } from "./capabilities/hosted.js";
 import {
   brainDirectoryIdentity,
   capabilityAccount,
   createCapabilityResolver,
   CapabilityUnavailableError,
+  type RequireCapability,
 } from "./capabilities/resolver.js";
 import { createStorageHistory } from "./storage/history-store.js";
 import { aggregateCollection } from "./storage/history-model.js";
@@ -354,7 +355,7 @@ import type { AppEnv } from "./app-env.js";
 
 import { createNativeBrainLeaseManager } from "./brain/native-brain-leases.js";
 import { localCapabilityProbes } from "./capabilities/local.js";
-import { refuseFrame, refuseRequest } from "./local/gate.js";
+import { needsCode, refuseFrame, refuseRequest } from "./local/gate.js";
 import { createLocalTurns } from "./local/turns.js";
 import { resolveLocalMode, untrustedConfig } from "./local/mode.js";
 import { localNativeStandIn } from "./local/native.js";
@@ -1171,6 +1172,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           body: `Reference source recovery retained ${recovered.retained.length} unresolved pool root(s).`,
         });
     }
+    // Called only by turns and requests, so never before the resolver below exists.
+    const requireCapability: RequireCapability = (id, signal) => capabilities.require(id, signal);
     // The agent tools (#2432) reach both services only through the turn's own access.
     const referenceTools = referenceSources
       ? createReferenceTools({
@@ -1185,6 +1188,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             pool: nativeManager,
             transport: referenceTransport,
           }),
+          requireCapability,
           log: brainLog,
         })
       : undefined;
@@ -1228,10 +1232,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             if (!dispatcher) throw new Error("Dispatcher is not ready");
             return dispatcher.operation(item);
           },
-          dispatch: (item: InboxQueueItem, signal: AbortSignal) =>
-            dispatcher
-              ? dispatcher.dispatch(item, signal)
-              : Promise.reject(new Error("Dispatcher is not ready")),
+          dispatch: async (item: InboxQueueItem, signal: AbortSignal) => {
+            if (!dispatcher) throw new Error("Dispatcher is not ready");
+            await requireCapability("unattended", signal);
+            return dispatcher.dispatch(item, signal);
+          },
         }
       : {};
     const inbox = createInboxRuntime(db, {
@@ -1398,6 +1403,33 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     };
     for (const { event, at } of bootPrivateStateEvents.splice(0)) onPrivateStateEvent(event, at);
     onUnreadableSubtrees = (skipped) => activity.runtime.recordUnreadableSubtrees(skipped);
+    // What this server can do for this brain, and on what evidence (#3135).
+    // Built before what asks it; first asked below, once the worker host is recorded.
+    const capabilities = createCapabilityResolver({
+      mode: () =>
+        local
+          ? { mode: local.trusted ? "local_trusted" : "local_pre_trust", reason: local.reason }
+          : { mode: "hosted", reason: "This server runs in hosted mode." },
+      generation: () => ({
+        brain: brainDirectoryIdentity(config.brainPath),
+        configuration: nativeReady.brainUuid,
+      }),
+      probes: local
+        ? localCapabilityProbes({
+            local,
+            workerHost: () => activity.runtime.snapshot().workerHost,
+          })
+        : hostedCapabilityProbes({
+            workerHost: () => activity.runtime.snapshot().workerHost,
+            nativeReady: (signal) => nativeManager.ready(signal),
+            referencePool: referencePoolConfigured
+              ? (signal) => nativeManager.poolStatus(signal)
+              : null,
+            worktrees: referenceWorktrees !== undefined,
+            unattended: () => dispatcher !== undefined,
+          }),
+    });
+    activity.runtime.onWorkerEvidence(() => capabilities.renew(WORKER_EVIDENCE));
     if (bootUnreadable)
       activity.runtime.recordUnreadableSubtrees(bootUnreadable.skipped, bootUnreadable.at);
     bootUnreadable = undefined;
@@ -1540,6 +1572,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       ? createLocalTurns({
           ...turnAdmission,
           local,
+          requireCapability,
           checkWorkerHost: () =>
             probeWorkerHostRecordedAsync(
               config.brainPath,
@@ -2260,6 +2293,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }
     }
     const host = new WsHost({
+      requireCapability,
       ...(local ? { refuseFrame: (type: ClientMessage["type"]) => refuseFrame(local, type) } : {}),
       ...(webTools ? { webTools } : {}),
       safetyHistory,
@@ -2495,31 +2529,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // A root-run server still boots (#1629, #1638), but its workers keep root's
     // reads and Unix-socket reach: warned once here, and kept on the status.
     if (serverRunsAsRoot()) activity.runtime.recordRootServer(ROOT_SERVER_WARNING);
-    // What this server can do for this brain, and on what evidence (#3135).
-    const capabilities = createCapabilityResolver({
-      mode: () =>
-        local
-          ? { mode: local.trusted ? "local_trusted" : "local_pre_trust", reason: local.reason }
-          : { mode: "hosted", reason: "This server runs in hosted mode." },
-      generation: () => ({
-        brain: brainDirectoryIdentity(config.brainPath),
-        configuration: nativeReady.brainUuid,
-      }),
-      probes: local
-        ? localCapabilityProbes({
-            local,
-            workerHost: () => activity.runtime.snapshot().workerHost,
-          })
-        : hostedCapabilityProbes({
-            workerHost: () => activity.runtime.snapshot().workerHost,
-            nativeReady: (signal) => nativeManager.ready(signal),
-            referencePool: referencePoolConfigured
-              ? (signal) => nativeManager.poolStatus(signal)
-              : null,
-            worktrees: referenceWorktrees !== undefined,
-            unattended: dispatcher !== undefined,
-          }),
-    });
     disposal.own("capabilities", () => capabilities.close());
     void capabilities.refresh();
     // Scheduled-task definitions and ledger (#914). Storage only: no dispatcher
@@ -2713,7 +2722,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     if (local) {
       app.use("/api/*", async (c, next) => {
         const refusal = refuseRequest(local, c.req.method, c.req.path);
-        return refusal ? c.json(refusal.toRefusal(), 503) : next();
+        if (refusal) return c.json(refusal.toRefusal(), 503);
+        // The live check above decides trust; the report must agree on fresh evidence (#3135).
+        if (needsCode(c.req.method, c.req.path))
+          await capabilities.require("repository_code", c.req.raw.signal);
+        return next();
       });
       // An operation that reached its own check, such as one whose repository was replaced meanwhile.
       app.onError((error, c) => {
@@ -3110,7 +3123,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         }),
       }),
     );
-    app.route("/api", createJournalRoutes({ journal, codeHistory, owns: ownsSession }));
+    app.route(
+      "/api",
+      createJournalRoutes({ journal, codeHistory, owns: ownsSession, requireCapability }),
+    );
     const storageHistory = createStorageHistory(db, config.brainPath, { writer });
     disposal.own("storage-history-flush", async () => {
       await storageHistory.flush();
@@ -3381,7 +3397,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         log: observability.logger("files"),
       }),
     );
-    app.route("/api", createTurnRevertRoutes(reverts, ownsSession));
+    app.route("/api", createTurnRevertRoutes(reverts, ownsSession, requireCapability));
     // Only where server_hello advertises it: elsewhere the route is absent,
     // which a client reads as a host too old to answer (#964).
     if (supportsSessionRecovery(host)) app.route("/api", createSessionRecoveryRoutes(host));

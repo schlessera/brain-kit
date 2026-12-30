@@ -26,6 +26,7 @@ import {
   ReferenceWorktreeError,
   referenceWorktreeDependents,
 } from "../src/brain/reference-worktrees";
+import { CapabilityUnavailableError } from "../src/capabilities/resolver";
 import { referencePoolDouble } from "./helpers/reference-pool-double";
 
 const BRAIN = "ithaca-brain",
@@ -131,7 +132,18 @@ function host() {
       };
     },
   };
-  const tools = createReferenceTools({ sources: counted, worktrees });
+  /** What managed storage's capability check refuses (#3135). */
+  const refused = new Set<string>(),
+    asked: string[] = [];
+  const tools = createReferenceTools({
+    sources: counted,
+    worktrees,
+    requireCapability: async (id) => {
+      asked.push(id);
+      if (refused.has(id))
+        throw new CapabilityUnavailableError(id, "worktree_allocation_unavailable");
+    },
+  });
   const views = () =>
     readdirSync(join(root, "pool", "views")).flatMap((view) =>
       readdirSync(join(root, "pool", "views", view)),
@@ -155,7 +167,7 @@ function host() {
       tools.call(turnId, caller, input);
     return { turnId, generation, views, call };
   }
-  return { pool, sources, worktrees, tools, turn, state, tips, released, views };
+  return { pool, sources, worktrees, tools, turn, state, tips, released, views, refused, asked };
 }
 const ok = <T extends ReferenceToolResult>(result: ReferenceToolResult) => {
   expect(result.ok, JSON.stringify(result)).toBe(true);
@@ -168,6 +180,38 @@ const source = (repository: string, revision = "main"): ReferenceToolCall => ({
 const worktree = (input: Record<string, unknown>): ReferenceToolCall => ({
   tool: "reference_worktree",
   input: input as never,
+});
+
+test("managed work asks for its own capability before it fetches or allocates; a held worktree can still be listed, renewed and released (#3135)", async () => {
+  const { turn, refused, asked, state, pool } = host();
+  const { call } = await turn(principal().id);
+  const held = ok<Extract<ReferenceToolResult, { worktree: unknown }>>(
+    await call(worktree({ action: "request", repository: PUBLIC, revision: "main" })),
+  ).worktree.id;
+  expect(asked).toEqual(["managed_worktrees"]);
+  const before = { ...state },
+    records = pool.records.size;
+  refused.add("managed_sources").add("managed_worktrees");
+  for (const attempt of [
+    source(`${PUBLIC}-oar`),
+    worktree({ action: "request", repository: `${PUBLIC}-oar`, revision: "main" }),
+    worktree({ action: "access", worktreeId: held }),
+  ])
+    expect(await call(attempt), "MANAGED_WORK_REFUSED_BY_CAPABILITY").toEqual({
+      ok: false,
+      code: "unavailable",
+      message: new CapabilityUnavailableError(
+        "managed_worktrees",
+        "worktree_allocation_unavailable",
+      ).message,
+    });
+  expect({ ...state }).toEqual(before);
+  expect(pool.records.size).toBe(records);
+  expect(asked.slice(1)).toEqual(["managed_sources", "managed_worktrees", "managed_worktrees"]);
+  ok(await call(worktree({ action: "list" })));
+  ok(await call(worktree({ action: "renew", worktreeId: held })));
+  ok(await call(worktree({ action: "release", worktreeId: held })));
+  expect(asked).toHaveLength(4);
 });
 
 describe("shared reference source", () => {

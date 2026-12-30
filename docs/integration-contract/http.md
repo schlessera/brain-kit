@@ -579,10 +579,13 @@ implies another. Clients tolerate unknown ids, reasons and remedies, and read a
 missing field as unknown. A server without `capabilityReport` does not report
 its capabilities; that is not a claim that everything is available.
 
-Reading the report admits nothing. An operation renews the evidence it needs
-and can refuse with 503
+Reading the report admits nothing. An operation runs its own live checks, then
+renews the evidence it needs, and can refuse with 503
 `{ error: "capability_unavailable", capabilityId, reason, message, remedy? }`
-(`CapabilityRefusal`), before any effect. `POST /api/status/worker-host` also
+(`CapabilityRefusal`), before any effect. On a hosted server the two revert
+requests can answer so for `undo`. A refused turn ends with the WebSocket error
+code `CAPABILITY_UNAVAILABLE`. Each new worker check renews the entries it
+decides, a turn's own check included. `POST /api/status/worker-host` also
 renews this report's evidence; its response is unchanged.
 `CAPABILITY_REASONS` and `CAPABILITY_REMEDIES` give the wording for each code.
 

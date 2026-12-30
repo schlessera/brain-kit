@@ -177,7 +177,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/:sequence/preview` | S | Read a bounded text preview | Owner, ambient, or the delegated principal that ran the turn (403 otherwise); raw UTF-8 bytes; explicit size/line/binary fallback, no coercion. |
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/:sequence/:side` | S | Download a retained raw version | Owner, ambient, or the delegated principal that ran the turn (403 otherwise); before/after only; durable read lease, no direct hash access. |
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/code/preview` | S | Preview one checkout's owned endpoint diff | Exact session/turn/checkout; no source object-store dependency. |
-| POST | `/api/sessions/:sessionId/turns/:turnId/journal/code/revert` | S | Confirm a checkout revert | Current owner, stable operation identity and fresh matching endpoint; otherwise conflict. |
+| POST | `/api/sessions/:sessionId/turns/:turnId/journal/code/revert` | S | Confirm a checkout revert | Current owner, stable operation identity and fresh matching endpoint; otherwise conflict. 503 `capability_unavailable` when native storage does not answer (#3135). |
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/code/revert/:id` | S | Reconcile a checkout history action | Principal/session/turn-bound read; never repeats effects. |
 | GET | `/api/journal/configuration-coverage` | S | Read the brain's current untraced configuration-input set | Latest complete inventoried turn only; explicit `unknown`, never an empty list. |
 | GET | `/api/agent-policy` | I | Read shared admission policy and reported enforcing limits | Read-only Devices & agents facts; no editor or duplicate policy cache. |
@@ -977,7 +977,9 @@ path, absent means whole turn; `action` is `revert` (default) or `restore`.
 Unknown fields or malformed input are 400. The ID is bound to current principal,
 session, source turn and selection; reuse with exactly the same request returns
 the original receipt and never repeats the effect. Mismatched identity,
-unavailable source or no eligible paths are 409. Storage failure is 503; an
+unavailable source or no eligible paths are 409. Storage failure is 503, and so
+is native storage that does not answer before the operation starts
+(`error: "capability_unavailable"`, `capabilityId: "undo"`, #3135); an
 unconfirmed response must be reconciled by the original receipt before any
 further effect is considered. GET latest returns `{ receipt: TurnRevertReceipt
 | null }`; GET identity returns that receipt or 404. Another account's chat

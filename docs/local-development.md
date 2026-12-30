@@ -125,6 +125,16 @@ entry is evidence only where [Observed platforms](#observed-platforms) says so.
 An operation checks its own row before any effect. Symbols name the current
 owner of the native or worker requirement in hosted mode.
 
+Two checks must both pass. First come the live ones: the mode, trust, the
+directory's identity, the policy and, for a turn, a new worker check. Then the
+operation asks for its [capability](#capabilities), which is renewed when its
+evidence is older than its window and refuses when it is unavailable, unknown
+or timed out. That holds for agent turns, voice tasks, handoff summaries, Undo,
+managed sources and worktrees, queued work, and local requests that need the
+repository's code. The second check never replaces the first. In hosted mode the
+server's own code is routed by its live boundary, and reading a file by the safe
+path check.
+
 | Operation                              | Requires                                         | Before trust | Trusted | Hosted owner                                                                    |
 | -------------------------------------- | ------------------------------------------------ | ------------ | ------- | ------------------------------------------------------------------------------- |
 | Boot                                   | Explicit mode, loopback, state outside the brain | Yes          | Yes     | `createApp`, `packages/ui-server/src/app.ts`                                    |
@@ -204,8 +214,10 @@ server decides whether to show LIMITED.
 | `spending_limits`       | limit      | Spending limits                                   | —           | 5 minutes |
 
 A probe has two seconds. One that takes longer is `unknown` with the reason
-`probe_timeout`; it is not retried until the next read after its window or a
-**Check again**. An observation dated in the future is `unknown`. Trust, policy
+`probe_timeout`; it is not retried until the next read after its window, a
+**Check again** or an operation that needs it. Every worker check, one for a turn
+included, renews the entries it decides at once, so a refusal or a recovery
+shows without waiting for a window. An observation dated in the future is `unknown`. Trust, policy
 and brain identity have no window: each operation reads them.
 
 Unattended work is `disabled` in local mode, so it does not show LIMITED. A

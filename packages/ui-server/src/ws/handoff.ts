@@ -839,6 +839,7 @@ export async function prepareHandoff(
         { identitySentinelDirectory: host.identitySentinelDirectory },
       );
     }
+    await host.requireCapability?.("agent_turns", abort.signal);
     // A source that is a destination whose link no write recorded holds Google data no mark says yet (#5612 part
     // A2's review F2): the link is retried, and the summary refused while it still is not recorded.
     const unlinked = await refuseUnlinkedHandoff(host, msg.sourceSessionId, abort.signal);

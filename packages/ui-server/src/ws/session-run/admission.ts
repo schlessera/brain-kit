@@ -68,6 +68,13 @@ export async function admitWorkerHost(
         state,
       );
     }
+    // The live check above just recorded its answer, which the report must share (#3135).
+    // Asked only after it: an earlier refusal must not block a host that recovered.
+    if (!host.governedTurns?.checksWorkerHost)
+      await host.requireCapability?.(
+        work?.posture === "voice" ? "voice_tasks" : "agent_turns",
+        turn?.signal,
+      );
     const identity: WorkerNoteFacts["identity"] | undefined =
       workerHost?.identity === "separate_uid" && workerHost.workerUid !== undefined
         ? { kind: "separate_uid", workerUid: workerHost.workerUid }
