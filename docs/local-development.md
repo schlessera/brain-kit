@@ -29,8 +29,9 @@ manager and no model key. `--port` picks another port.
   browse files and past sessions. Trust lasts for that run only, and applies to
   the sample too. The command ignores `BRAIN_UI_LOCAL_TRUST`.
 - **Search and the graph** need the brain's own index and `brain` command. The
-  trusted sample gets both. In your own brain, install its packages and run
-  `brain index`.
+  trusted sample gets both. It is indexed once: a start that was interrupted
+  while indexing leaves that to the next trusted start. In your own brain,
+  install its packages and run `brain index`.
 
 The command exits with 0 after Ctrl+C or a termination signal, 2 when an
 argument is missing or wrong, and 1 when the server refuses to start.

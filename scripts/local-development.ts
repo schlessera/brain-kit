@@ -140,21 +140,43 @@ function createSample(brain: string): void {
   renameSync(draft, brain);
 }
 
-/** Search and the graph read the index, which `brain index` makes. It runs only once the sample is trusted. */
-function indexSample(brain: string): void {
-  const index = join(brain, ".brain-index");
-  if (existsSync(join(index, "brain.db"))) return;
-  const child = Bun.spawnSync([join(brain, "node_modules/.bin/brain"), "index"], {
+/**
+ * Search and the graph read the index, which `brain index` makes. It runs only
+ * once the sample is trusted, and once in full: the database exists long
+ * before it is filled, so a mark written after the command says that it
+ * finished. Whatever interrupted it, this process included, leaves no mark,
+ * and the next trusted start runs the command again over what is there.
+ */
+async function indexSample(brain: string): Promise<void> {
+  const index = join(brain, ".brain-index"),
+    finished = join(index, "sample-indexed");
+  if (existsSync(finished) && existsSync(join(index, "brain.db"))) return;
+  rmSync(finished, { force: true });
+  const child = Bun.spawn([join(brain, "node_modules/.bin/brain"), "index"], {
     cwd: brain,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, BRAIN_ROOT: brain },
-    stdout: "pipe",
+    stdin: "ignore",
+    stdout: "ignore",
     stderr: "pipe",
   });
-  if (child.exitCode !== 0) {
-    // A partly made index would pass for a finished one at the next start.
+  // Stopped here, this command takes its child along: it would otherwise go on writing alone.
+  let stopped: "SIGINT" | "SIGTERM" | undefined;
+  const stop = (signal: "SIGINT" | "SIGTERM") => {
+    stopped ??= signal;
+    child.kill("SIGKILL");
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const [errors, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
+  if (stopped) process.exit(stopped === "SIGINT" ? 130 : 143);
+  if (code !== 0) {
+    // Never finished, so nothing in it is worth keeping, and it may be what failed.
     rmSync(index, { recursive: true, force: true });
-    throw new Error(`The sample brain could not be indexed: ${child.stderr.toString().trim()}`);
+    throw new Error(`The sample brain could not be indexed: ${errors.trim()}`);
   }
+  writeFileSync(finished, "`brain index` finished here once.\n");
 }
 
 /** Brings the packages' `dist` up to date: the browser resolves it, and the styles exist only there. */
@@ -220,7 +242,7 @@ async function main(): Promise<void> {
   const { brain, state, port, sample, trust } = readArguments(process.argv.slice(2));
   claimState(state);
   if (sample) createSample(brain);
-  if (sample && trust) indexSample(brain);
+  if (sample && trust) await indexSample(brain);
   const client = join(state, "client");
   console.log("Building this checkout. The first build takes a while.");
   await buildPackages();

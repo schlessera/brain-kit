@@ -7,6 +7,7 @@
  * TMPDIR chooses the filesystem under test. Each run prints the machine it
  * observed, which is what docs/local-development.md records as evidence.
  */
+import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import {
   existsSync,
@@ -24,6 +25,7 @@ import { release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 
+import { openDatabase } from "../../core/src/lib/db";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { inheritWorkspaceLease } from "../../../scripts/workspace-lease.mjs";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
@@ -319,6 +321,100 @@ describe("what it refuses to guess", () => {
     expect(command.output()).toContain("configures hosted native storage");
     expect(command.output()).not.toContain("Open ");
   }, 300_000);
+});
+
+describe("the sample's index", () => {
+  test("an interrupted or failed first index is made again in full, and a finished one is not", async () => {
+    const root = mkdtempSync(join(scratch, "index-")),
+      state = join(root, "state"),
+      brain = join(state, "sample-brain"),
+      index = join(brain, ".brain-index/brain.db"),
+      cli = join(brain, "node_modules/.bin/brain"),
+      calls = join(root, "calls"),
+      child = join(root, "child"),
+      partial = join(root, "partial.db");
+    const made = start(["--sample", "--state", state]);
+    await made.url();
+    made.child.kill("SIGTERM");
+    expect(await made.exit(), made.output()).toBe(0);
+    expect(existsSync(index), "NO_INDEX_BEFORE_TRUST").toBe(false);
+    writeFileSync(join(brain, "notes/sails.md"), "Elpenor mends the sails.\n");
+
+    // What an interrupted `brain index` leaves: the tables, and no document.
+    const empty = openDatabase(partial);
+    empty.run("PRAGMA wal_checkpoint(TRUNCATE)");
+    empty.close();
+    const real = readFileSync(cli, "utf8");
+    const stub = (then: string) =>
+      writeFileSync(
+        cli,
+        `#!/bin/sh\n[ "$1" = index ] || exit 1\nmkdir -p .brain-index\ncp '${partial}' .brain-index/brain.db\n${then}\n`,
+      );
+    const documents = () => {
+      const db = new Database(index, { readonly: true });
+      try {
+        return (db.query("SELECT COUNT(*) AS n FROM documents").get() as { n: number }).n;
+      } finally {
+        db.close();
+      }
+    };
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    stub("echo 'the mast broke' >&2; exit 7");
+    const failed = start(["--sample", "--state", state, "--trust"]);
+    expect(await failed.exit()).toBe(1);
+    expect(failed.output()).toContain("could not be indexed: the mast broke");
+
+    stub(`echo $$ > '${child}'\nexec sleep 600`);
+    for (const [signal, code] of [
+      ["SIGTERM", 143],
+      ["SIGINT", 130],
+      ["SIGKILL", null],
+    ] as const) {
+      rmSync(child, { force: true });
+      const command = start(["--sample", "--state", state, "--trust"]);
+      await until(
+        () => existsSync(child) && readFileSync(child, "utf8").endsWith("\n"),
+        () => `INTERRUPTED_START_INDEXES_AGAIN after ${signal}: ${command.output()}`,
+        watchdogMs(30_000),
+      );
+      const pid = Number(readFileSync(child, "utf8"));
+      command.child.kill(signal);
+      await until(
+        () => command.child.exitCode !== null || command.child.signalCode !== null,
+        () => `INTERRUPTED_WHILE_INDEXING_ENDS after ${signal}: ${command.output()}`,
+        watchdogMs(30_000),
+      );
+      // Killed outright it can take nothing along; otherwise its child ends with it.
+      if (code === null) process.kill(pid, "SIGKILL");
+      else {
+        expect(command.child.exitCode, command.output()).toBe(code);
+        expect(alive(pid), "INDEXING_ENDS_WITH_ITS_PARENT").toBe(false);
+      }
+      expect(documents()).toBe(0);
+    }
+
+    // From here the real command starts on the last interrupted database.
+    writeFileSync(cli, real.replace("\n", `\necho "$*" >> '${calls}'\n`));
+    for (const round of [1, 2]) {
+      const command = start(["--sample", "--state", state, "--trust"]);
+      await command.url();
+      command.child.kill("SIGTERM");
+      expect(await command.exit(), command.output()).toBe(0);
+      const indexed = readFileSync(calls, "utf8")
+        .split("\n")
+        .filter((call) => /^index\b/u.test(call));
+      expect(indexed, `INDEXED_ONCE after start ${round}`).toEqual(["index"]);
+      expect(documents(), "RECOVERED_INDEX_IS_FULL").toBeGreaterThan(20);
+    }
+    expect(readFileSync(join(brain, "notes/sails.md"), "utf8")).toBe("Elpenor mends the sails.\n");
+  }, 600_000);
 });
 
 (executablePath ? describe : describe.skip)("in the browser", () => {
