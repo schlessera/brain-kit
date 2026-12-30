@@ -129,6 +129,8 @@ export interface ChatMessage {
   statsAnswer?: StatsSection[];
   /** On an assistant message answered by the client itself: the exchange and whether it is kept. */
   localExchange?: LocalExchangeState;
+  /** @internal On a replayed assistant message no turn produced, also when its answer cannot be read. */
+  localAnswer?: true;
   /**
    * The failure that ended this assistant message's turn (#575), live from
    * the terminal frame or replayed from history. Drawn after the content.

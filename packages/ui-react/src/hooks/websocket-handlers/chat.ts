@@ -149,14 +149,15 @@ function unreportedFailure(outcomeDetail: string | undefined): TurnFailure {
 /**
  * A replayed local exchange's answer (#582), drawn as it was live. An answer
  * for a command this client does not know, or one it cannot read, replays
- * as the empty assistant message it is on the wire.
+ * as the empty assistant message it is on the wire, still marked as no turn's.
  */
 function localAnswerFields(msg: SessionHistoryMessage): Partial<ChatMessage> {
   const local = msg.role === "assistant" ? msg.localAnswer : undefined;
-  if (!local || local.command !== "stats") return {};
-  const sections = replayedStatsSections(local.answer);
-  if (!sections) return {};
+  if (!local) return {};
+  const sections = local.command === "stats" && replayedStatsSections(local.answer);
+  if (!sections) return { localAnswer: true };
   return {
+    localAnswer: true,
     statsAnswer: sections,
     localExchange: {
       id: local.exchangeId,

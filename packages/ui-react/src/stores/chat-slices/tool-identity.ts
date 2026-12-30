@@ -75,6 +75,11 @@ const seenAbove = (messages: ChatMessage[], holder: number, turnId?: string) =>
         m.toolCalls.some((t: Call) => t[inputTurn] === turnId),
     );
 
+// The app answers its own commands. The rows of one, wherever the host saved it
+// or the page drew it, are no turn's prompt and answer.
+const isLocalAnswer = (row: ChatMessage | undefined) =>
+  row?.role === "assistant" && !!(row.localAnswer || row.statsAnswer);
+
 const supersededInTurn = (messages: ChatMessage[], tool: Call) =>
   messages
     .flatMap((m): Call[] => m.toolCalls)
@@ -110,7 +115,7 @@ export function findTool(
         ? (message.turnId ?? message.streamTurnId ?? historyTurn)
         : undefined;
     if (message.role !== "assistant") {
-      crossedPrompt = true;
+      crossedPrompt ||= !isLocalAnswer(messages[holder + 1]);
       continue;
     }
     const tools = message.toolCalls;
