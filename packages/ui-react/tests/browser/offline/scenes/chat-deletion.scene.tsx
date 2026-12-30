@@ -26,6 +26,8 @@ let listing: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
 let validation: Promise<void> | undefined;
 let stale: (() => void) | undefined;
 const removed = () => localStorage.getItem("odysseus-removed") === "1";
+// A pre-deletion backup: the host lists the chat and answers its text again.
+const restored = () => localStorage.getItem("oar-restored") === "1";
 const uncertain = () => sessionStorage.getItem("oar-missing") === "1";
 let held: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
 const net = installFaultNetwork({
@@ -58,7 +60,10 @@ const net = installFaultNetwork({
     if (url.pathname.endsWith("/sessions/" + id))
       return removed()
         ? Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 })
-        : Response.json({ id, messages: [] });
+        : Response.json({
+            id,
+            messages: restored() ? [{ role: "user", content: marker, toolCalls: [] }] : [],
+          });
     if (url.pathname.includes("/chat-deletions/"))
       return localStorage.getItem("oar-busy")
         ? Response.json(
@@ -136,6 +141,28 @@ defineScene({
     validation = deletions.validate([id]);
     stale = () => read.resolve(Response.json({ sessions: [row] }));
   },
+  /** The host is restored from a backup made before the deletion. */
+  restoreHost() {
+    localStorage.setItem("oar-restored", "1");
+    localStorage.removeItem("odysseus-removed");
+  },
+  /** A complete list read here, or one asked for now and answered later. */
+  async readList() {
+    await root.stores.sessions.getState().refresh();
+    const { loaded, refreshFailed } = root.stores.sessions.getState();
+    return loaded && !refreshFailed;
+  },
+  holdList() {
+    const read = Promise.withResolvers<Response>();
+    listing = read;
+    validation = root.stores.sessions.getState().refresh();
+    stale = () => read.resolve(Response.json({ sessions: [row] }));
+    return !listing;
+  },
+  fences: () =>
+    Object.entries(localStorage)
+      .filter(([key]) => key.includes(":retired-chat:v1:"))
+      .map(([key, value]) => [key.split(":").at(-1), value]),
   async releaseValidation() {
     stale?.();
     await validation;

@@ -71,8 +71,9 @@ function Scope({ review, live }: { review: Review; live: boolean }) {
         </p>
       </div>
       <p>
-        Restoring a backup made before now brings this chat back. Devices that are offline keep
-        their copy until they reconnect. Older apps may keep copies. This can't be undone.
+        An older backup can restore this chat's text on this brain. Devices that saw the deletion
+        may still hide it. Devices that are offline keep their copy until they reconnect. Older apps
+        may keep copies. This can't be undone.
       </p>
     </>
   );

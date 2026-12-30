@@ -4,7 +4,7 @@
 "@schlessera/brain-ui-server": minor
 ---
 
-Owners can review and delete a chat from its Sessions menu. The Sessions header keeps unfinished requests across reloads. Check now reads the original request without sending it again. A confirmed retirement clears that chat's local copies and stops queued work. Saved files, effects, provider copies and backups remain. Offline devices can keep copies until they reconnect.
+Owners can review and delete a chat from its Sessions menu. The Sessions header keeps unfinished requests across reloads. Check now reads the original request without sending it again. A confirmed retirement clears that chat's local copies and stops queued work. Saved files, effects, provider copies and backups remain. An older backup can restore the chat's text on the host, but devices that saw the deletion may still hide it. Offline devices can keep copies until they reconnect.
 
 When another login takes over an open page, an unfinished new chat leaves the view. It comes back once the same login returns or the host confirms the same account.
 

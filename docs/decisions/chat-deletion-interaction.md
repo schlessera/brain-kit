@@ -26,7 +26,12 @@ independent evidence has already closed it.
 Messages, replies, tool results, voice transcripts and bound drafts and
 attachments are local copies. Saved notes, files, recordings, changes,
 continued chats, Inbox, Activity, audit and journal records, provider copies,
-exports and backups survive. An old backup can bring the chat back. Offline
+exports and backups survive. An older backup can restore the chat's text on
+the host, as the [recovery limits](../inbox-recovery.md) describe. It does not
+restore the chat everywhere. A browser that saw the retirement keeps its own
+permanent fence and can still hide the chat, while a browser without that fence
+shows it. A chat the host lists again or a history it answers does not prove a
+restore, so neither lifts the fence. The review says this before consent. Offline
 devices can keep text until they reconnect and old clients can keep caches.
 A new live conversation requires its own disclosed Start.
 

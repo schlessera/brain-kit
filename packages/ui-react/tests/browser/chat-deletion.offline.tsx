@@ -355,6 +355,77 @@ test("desktop exact review, keyboard cancel, stale review, then removal restores
   expect(indicator()).toBeNull();
 });
 
+// The host's copy and this browser's fence are separate facts. The review may
+// not promise that a restored host brings the chat back everywhere.
+for (const width of [320, 1280])
+  test(`the review says what an older backup restores and where the chat stays hidden – ${width}`, async (ctx) => {
+    const s = await scene(ctx, width);
+    await review();
+    const sheet = find("[data-delete-review][open]")!;
+    const text = () => sheet.textContent!.replace(/\s+/g, " ");
+    expect(text(), "ONLY_THE_TEXT_ON_THIS_BRAIN").toContain(
+      "An older backup can restore this chat's text on this brain.",
+    );
+    expect(text(), "DEVICES_MAY_STILL_HIDE_IT").toContain(
+      "Devices that saw the deletion may still hide it.",
+    );
+    expect(text(), "NO_PROMISED_RETURN").not.toMatch(/brings? (this|the) chat back/i);
+    expect(text(), "THE_OFFLINE_WARNING_STAYS").toContain(
+      "Devices that are offline keep their copy until they reconnect. Older apps may keep copies. This can't be undone.",
+    );
+    expect(sheet.scrollWidth).toBeLessThanOrEqual(sheet.clientWidth);
+    for (const label of ["Cancel", "Delete chat"]) {
+      const box = byText(label)!.getBoundingClientRect();
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(width);
+      expect(box.bottom, label + " is on screen").toBeLessThanOrEqual(window.innerHeight);
+    }
+    expect((await axe.run(sheet)).violations.map((v) => v.id)).toEqual([]);
+
+    s.model.post = (op) => receipt(op.operationId, "removed");
+    await press("Delete chat");
+    await expect.poll(() => s.ui.stores.deletions.known(target)).toBe(true);
+    s.dispose();
+
+    // An older backup: the host lists the chat and answers its text again.
+    const messages = [{ role: "user", content: "Penelope sees the sail", toolCalls: [] }];
+    s.model.history = (id) => Response.json({ id, messages });
+    const shown = { type: "session_history", sessionId: target, messages };
+    const again = await s.tab();
+    const { deletions, sessions, chat } = again.ui.stores;
+    await expect.poll(() => !!find(`[data-session="${control}"]`)).toBe(true);
+    await sessions.getState().refresh();
+    expect(sessions.getState().refreshFailed).toBe(false);
+    chat.getState().setActiveSession(target);
+    again.socket.deliver(shown);
+    await frame();
+    expect(
+      sessions.getState().sessions.map((r) => r.id),
+      "THE_SAME_STORAGE_STILL_HIDES_IT",
+    ).toEqual([control]);
+    expect(document.body.innerHTML).not.toContain(marker);
+    expect(document.body.innerHTML).not.toContain("Penelope sees the sail");
+    expect(chat.getState().buffers[target]).toBeUndefined();
+    expect(deletions.blocked(target), "A_LIST_LIFTS_NO_FENCE").toBe(true);
+    again.dispose();
+
+    // The same host, seen by a browser that never saw the deletion.
+    const other = await s.tab(undefined, true);
+    await expect
+      .poll(() => find(`[data-session="${target}"]`)?.textContent ?? "", {
+        message: "INDEPENDENT_STORAGE_SHOWS_IT",
+      })
+      .toContain(marker);
+    expect(other.ui.stores.deletions.blocked(target)).toBe(false);
+    other.ui.stores.chat.getState().setActiveSession(target);
+    other.draw(false);
+    other.socket.deliver(shown);
+    await expect
+      .poll(() => document.body.textContent, { message: "its text is readable there" })
+      .toContain("Penelope sees the sail");
+    expect(s.posts, "nothing is sent again").toHaveLength(1);
+  });
+
 test("30,32 – retirement three seconds into checking, ten second bound, then same-operation retries", async (ctx) => {
   const s = await scene(ctx);
   await delayedDrop(s);
@@ -852,6 +923,65 @@ test("the current voice chat closes without authorizing another provider transfe
   expect(s.socket.frames("chat_message")).toHaveLength(0);
   expect(s.net.sockets.flatMap((socket) => socket.frames("conversation_start"))).toHaveLength(0);
 });
+
+test(
+  "a host restored from an older backup stays hidden after a reload of this browser and shows in another",
+  async (ctx) => {
+    const open = async () => {
+      const page = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      ctx.onTestFinished(() => page.close());
+      await expect.poll(() => page.call("ready")).toBe(true);
+      return page;
+    };
+    const saw = await open();
+    const peer = await saw.sibling();
+    ctx.onTestFinished(() => peer.close());
+    await expect.poll(() => peer.call("ready")).toBe(true);
+    // This list is asked for while the chat exists and answers after it is gone.
+    expect(await peer.call("holdList"), "the peer's list is on its way").toBe(true);
+    for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+      await expect.poll(() => saw.call("click", name)).toBe(true);
+    await expect.poll(() => saw.call("evidence")).toMatchObject({ local: true, listed: false });
+    await expect.poll(() => peer.call("evidence")).toMatchObject({ closed: true });
+    await peer.call("releaseValidation");
+    expect(await peer.call("evidence"), "A_STALE_LIST_REVIVES_NOTHING").toMatchObject({
+      listed: false,
+      blocked: true,
+      visible: false,
+    });
+
+    await saw.call("restoreHost");
+    for (const page of [saw, peer]) {
+      await page.reload();
+      await expect.poll(() => page.call("ready")).toBe(true);
+      expect(await page.call("readList")).toBe(true);
+      expect(await page.call("evidence"), "THE_SAME_STORAGE_STILL_HIDES_IT").toMatchObject({
+        listed: false,
+        blocked: true,
+        visible: false,
+        old: false,
+        republished: false,
+        submitted: 0,
+        started: 0,
+        sent: 0,
+      });
+      expect(await page.call("fences"), "THE_FENCE_STAYS").toEqual([[target, "removed"]]);
+    }
+
+    // Another browser: its own storage, the same restored host.
+    const fresh = await open();
+    await fresh.call("restoreHost");
+    await fresh.reload();
+    await expect.poll(() => fresh.call("ready")).toBe(true);
+    await expect
+      .poll(() => fresh.call("evidence"), { message: "INDEPENDENT_STORAGE_SHOWS_IT" })
+      .toMatchObject({ listed: true, blocked: false, visible: true, old: true, submitted: 0 });
+    expect(await fresh.call("fences")).toEqual([]);
+  },
+  watchdogMs(90_000),
+);
 
 test("an unavailable recovery store stops before POST, with equal reachable phone actions", async (ctx) => {
   const s = await scene(ctx, 320);
