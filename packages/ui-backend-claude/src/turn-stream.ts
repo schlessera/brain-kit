@@ -4,8 +4,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AccountInfo, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ServerMessage, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
-import { isMcpTimingServerName } from "@schlessera/brain-ui-sdk/internal";
-import { safeStartupTiming } from "@schlessera/brain-ui-sdk/server";
+import { safeStartupTiming, isMcpTimingServerName } from "@schlessera/brain-ui-sdk/server";
 
 import type { StreamAdapter } from "./stream-adapter.js";
 import type { BackendLogFn } from "./options.js";

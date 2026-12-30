@@ -4,18 +4,173 @@
 # Names marked `type` are type-only exports; the rest are runtime values.
 
 export "." (./src/index.ts)
+  ANTHROPIC_INFERENCE_ROUTES
+  type CleanupNotice
+  type CleanupReconciler
+  type CompiledRule
   type CompiledWorkerCommandPolicy
+  type Controller
+  type EgressChargeFailure
+  type EgressChargeResult
+  type EgressDestinationPolicy
+  type EgressFailureReason
+  type EgressOperationTerminal
+  type EgressProxyOptions
+  type EgressRecipientAuthority
+  type EgressRecord
+  type EgressRefusal
+  INFERENCE_PLACEHOLDER
   type ImageMaskHandlerOptions
+  type InferenceRefusalClaim
+  InferenceRefusalEvidence
+  type InferenceRelay
+  type InferenceRelayEvent
+  type InferenceRelayForwarding
+  type InferenceRelayOperation
+  type InferenceRelayOptions
+  type InferenceTimingMark
+  type InferenceUsage
+  type LaunchedWorker
+  type LimitsInput
+  type MaintenanceEnvelope
+  type MaintenanceHost
+  type MaintenanceTempDomain
+  type NamespaceExposure
+  type NativeCheckpoint
+  type NativeFileVersion
+  NativeFileVersions
+  type NativeObservationStorage
+  OUTWARD_VOICE_REFUSAL
+  type ObservedWorkerFile
+  type OutwardActionKind
+  type OutwardClassification
+  type OutwardPlan
+  type PrepareWorkerSandboxOptions
+  type PreparedWorkerOutput
+  type ProtectedWorkerPath
   RTK_WORKER_ENV
+  type RemovalRun
+  type Reservation
+  type RestrictedEnvelope
+  type RetainedCleanup
+  type RlimitName
+  type SessionRetirement
+  type SessionRetirementOptions
+  type StateLedger
+  TURN_TEMP_LEFT_FACT
+  TURN_TEMP_ROOT
+  type TurnTempLeftoverOptions
+  type TurnTempLeftovers
+  type TurnTempPromoterOptions
+  type TurnTempPromotionCandidate
+  type TurnTempPromotionGate
+  type TurnTempPromotionRecord
+  type TurnTempSpace
+  type VisibleOutwardAction
+  WORKER_AREA_ROOT
+  WORKER_EGRESS_DIR
+  WORKER_EMPTY_HOME
+  WORKER_INFERENCE_SOCKET
+  WORKER_SCRATCH
+  WORKER_STATE
+  WORKER_STATE_BYTES_ENV
+  WORKER_TMP_MOUNT_ROOTS
+  WORKER_XDG_DIRS
+  type WorkerArea
+  type WorkerAreaName
+  type WorkerCgroupHost
   type WorkerCommandPolicy
   type WorkerCommandRule
+  type WorkerDataTree
+  type WorkerFileArea
+  type WorkerHome
+  WorkerHostError
+  type WorkerHostLaunchFailureOptions
+  type WorkerHostProbe
+  type WorkerHostProbeOptions
+  type WorkerHostQualificationConsumeExpectation
+  type WorkerHostQualificationHandoff
+  type WorkerLaunch
+  type WorkerLimitHit
+  type WorkerLimitReport
+  type WorkerLimitsPlan
+  type WorkerMount
+  type WorkerNoteFacts
+  type WorkerNoteLimit
+  type WorkerOutputStorage
+  type WorkerOutwardRule
+  type WorkerPrivateStateError
+  type WorkerPrivateStateReason
+  type WorkerProfile
+  type WorkerProtection
+  type WorkerProviderMasks
+  WorkerResourceLimitError
+  type WorkerResourceLimits
+  type WorkerSandbox
+  type WorkerSessionTaint
+  type WorkerStartupStorage
+  type WorkerStartupView
+  type WorkerStateHandle
+  type WorkerStateLimits
+  combineRemovalOutcomes
+  commitOutwardPlan
   compileWorkerCommandPolicy
+  consumeWorkerHostQualification
+  createLimitTracker
+  createSessionRetirement
+  createTurnTempPressure
+  createTurnTempPromoter
+  createWorkerFileObserver
   denyWorkerCommand
+  egressBootstrapEntry
   handleRequestImageMask
+  inferenceRefusalText
+  invalidateWorkerHostOnLaunchFailure
+  invalidateWorkerHostQualification
+  launchAgentWorker
+  launchAgentWorkerAsync
+  launchLimits
+  limitFailureMessage
+  mib
+  nativeObservationIdentity
+  nativeStartupCheckpoint
+  observeOutwardPlan
+  outputStagingLimit
+  ownedNames
+  prepareNativeWorkerOutput
+  prepareOutwardPlan
+  prepareRecoveredWorkerFiles
+  prepareWorkerSandbox
+  prepareWorkerSandboxAsync
+  privateStateRefusalOf
+  processCleanupReconciler
+  processStateLedger
+  recordWorkerHostLaunchProbeFailure
+  recoveredWorkerFile
+  recoveredWorkerFiles
+  removeMetadataFile
+  removeOwnedArtifact
+  reportStrandedWorkerCleanup
   requestPolicyPermission
+  requireWorkerHost
+  requireWorkerHostAsync
+  resolveTurnTempLimits
+  resolveWorkerStateLimits
+  restrictedReadPaths
+  retainWorkerStartupView
+  rewriteWorkerRtk
+  startInferenceRelay
+  turnTempLeftFact
+  turnTempLeftovers
+  turnTempLimit
+  workerCleanupUnconfirmed
   workerCommandPolicyNote
   workerExecHelpers
+  workerNoteLimits
+  workerOutwardNote
   workerProviderCredentials
+  workerSandboxNote
+  workerSandboxWarnings
   workspaceWriteRefusal
 
 export "./internal" (./src/internal.ts)
@@ -113,15 +268,11 @@ export "./internal" (./src/internal.ts)
   WORKER_DATA_ROOT
   WORKER_EGRESS_DIR
   WORKER_EGRESS_TRANSPORT_ENV
-  WORKER_EMPTY_HOME
   WORKER_HOST_QUALIFICATION_TTL_MS
   WORKER_INFERENCE_SOCKET
   WORKER_REFERENCE_ROOT
   WORKER_SCRATCH
   WORKER_SECRET_RELAY_SOCKET
-  WORKER_STATE
-  WORKER_STATE_BYTES_ENV
-  WORKER_TMP_MOUNT_ROOTS
   WORKER_WORKTREE_ROOT
   WORKER_XDG_DIRS
   type WorkerDataTree
@@ -147,8 +298,6 @@ export "./internal" (./src/internal.ts)
   type WorkerPrivateStateEvent
   type WorkerPrivateStateProvider
   type WorkerPrivateStateReason
-  type WorkerProviderMasks
-  WorkerResourceLimitError
   type WorkerSandbox
   type WorkerStartupView
   WorkerStateError
@@ -158,12 +307,9 @@ export "./internal" (./src/internal.ts)
   assertManagedTurnStartupView
   assertScratchMaskAsync
   canonicalEgressHost
-  claudeMaskFilename
-  claudeReportedMaskPath
   combineRemovalOutcomes
   commitOutwardPlan
   conformingPrivateSocket
-  consumeWorkerHostQualification
   createCleanupReconciler
   createLimitTracker
   createNativeBrainManagerClient
@@ -172,9 +318,7 @@ export "./internal" (./src/internal.ts)
   createStateLedger
   createTurnTempPressure
   createTurnTempPromoter
-  createWorkerFileObserver
   egressAddressRefusal
-  egressBootstrapEntry
   egressChargeRefusal
   egressWorkerReadPaths
   envMaskedPaths
@@ -185,8 +329,6 @@ export "./internal" (./src/internal.ts)
   hostMaintenanceTempLimits
   hostOutputStagingLimits
   inferenceRefusalText
-  invalidateWorkerHostOnLaunchFailure
-  invalidateWorkerHostQualification
   isEgressAllowRange
   isExactSecretOrigin
   isManagedWorkerStartupView
@@ -197,13 +339,10 @@ export "./internal" (./src/internal.ts)
   launchAgentWorkerAsync
   launchLimits
   launchMaintenanceWorkerAsync
-  limitFailureMessage
   liveDescendantMounts
   liveViewBarrierLapsed
   maintenanceGitEntry
   maintenanceLaunch
-  mergeLimitReports
-  mib
   mountPointsUnder
   nativeFileVersion
   nativeObservationIdentity
@@ -217,14 +356,11 @@ export "./internal" (./src/internal.ts)
   parseMountinfo
   parseNativeBrainDelta
   parseWorkerStateBytes
-  piMaskFilename
-  piReportedMaskPath
   prepareMaintenanceGitInput
   prepareMaintenanceWorker
   prepareNativeWorkerOutput
   prepareNativeWorkerStartupView
   prepareOutwardPlan
-  prepareRecoveredWorkerFiles
   prepareWorkerSandbox
   prepareWorkerSandboxAsync
   privateStateRefusalOf
@@ -233,9 +369,6 @@ export "./internal" (./src/internal.ts)
   processCleanupReconciler
   processStateLedger
   qualifyWorkerHostForTurnAsync
-  recordWorkerHostLaunchProbeFailure
-  recoveredWorkerFile
-  recoveredWorkerFiles
   registerWorkerPrivateHomes
   registerWorkerPrivateState
   relayedProviderKeys
@@ -252,7 +385,6 @@ export "./internal" (./src/internal.ts)
   resolveWorkspacesMount
   restrictedReadPaths
   retainWorkerStartupView
-  rewriteWorkerRtk
   rootBindAclPassage
   rootBindBarrier
   runMaintenanceWorker
@@ -302,9 +434,14 @@ export "./internal/proc-identity" (./src/server/proc-identity.ts)
   procTasks
   readProcStat
 
-export "./internal/worker-runtime" (./src/worker-runtime.ts)
+export "./package.json" (./package.json) [asset]
+
+export "./worker" (./src/worker-runtime.ts)
+  type NativeFileVersion
   NativeFileVersions
   RTK_WORKER_ENV
+  TURN_TEMP_ROOT
+  type TurnTempSpace
   WORKER_DATA_ROOT
   WORKER_EGRESS_TRANSPORT_ENV
   WORKER_INFERENCE_DIR
@@ -313,11 +450,40 @@ export "./internal/worker-runtime" (./src/worker-runtime.ts)
   createTurnTempPressure
   nativeFileVersion
 
-export "./package.json" (./package.json) [asset]
-
 signatures (every public export and the types it is made of)
+  ANTHROPIC_INFERENCE_ROUTES (packages/host-runtime/src/server/inference-relay.ts)
+    const ANTHROPIC_INFERENCE_ROUTES: readonly string[];
+  CONTROLLERS (packages/host-runtime/src/server/worker-cgroup.ts)
+    const CONTROLLERS: readonly ["memory", "pids", "cpu"];
+  CleanupNotice (packages/host-runtime/src/server/cleanup-reconciler.ts)
+    export interface CleanupNotice {
+        state: "retrying" | "resolved";
+        bytes: number;
+        turnTempBytes: number;
+        errorClass?: string;
+        errorCode?: string;
+        message?: string;
+    }
+  CleanupReconciler (packages/host-runtime/src/server/cleanup-reconciler.ts)
+    export interface CleanupReconciler {
+        retain(cleanup: RetainedCleanup, error?: unknown, options?: {
+            now?: boolean;
+            owner?: object;
+        }): void;
+        readonly held: number;
+        close(): {
+            held: number;
+            bytes: number;
+            turnTempBytes: number;
+        };
+        stop(owner: object): {
+            held: number;
+            bytes: number;
+            turnTempBytes: number;
+        };
+    }
   CompiledRule (packages/host-runtime/src/server/command-policy.ts)
-    type CompiledRule = CompiledConfirmPattern & {
+    export type CompiledRule = CompiledConfirmPattern & {
         readonly rule: WorkerCommandRule;
     };
   CompiledWorkerCommandPolicy (packages/host-runtime/src/server/command-policy.ts)
@@ -326,12 +492,324 @@ signatures (every public export and the types it is made of)
         readonly deny: readonly CompiledRule[];
         readonly confirm: readonly CompiledRule[];
     }
+  Controller (packages/host-runtime/src/server/worker-cgroup.ts)
+    export type Controller = (typeof CONTROLLERS)[number];
+  EgressChargeFailure (packages/ui-sdk/src/server/host-types.ts)
+    export type EgressChargeFailure = {
+        ok: false;
+        reason: EgressFailureReason;
+    };
+  EgressChargeResult (packages/ui-sdk/src/server/host-types.ts)
+    export type EgressChargeResult = {
+        ok: true;
+    } | EgressChargeFailure;
+  EgressDestinationPolicy (packages/host-runtime/src/server/egress-proxy.ts)
+    export interface EgressDestinationPolicy {
+        allowRanges?: readonly string[];
+        ports?: readonly number[];
+    }
+  EgressFailureReason (packages/ui-sdk/src/server/host-types.ts)
+    export type EgressFailureReason = "budget" | "safety_changed" | "policy_denied" | "unavailable" | "cancelled";
+  EgressOperationTerminal (packages/ui-sdk/src/server/host-types.ts)
+    export interface EgressOperationTerminal {
+        outcome: "completed" | "denied" | "failed" | "cancelled";
+        reason?: string;
+        dispatched: boolean;
+    }
+  EgressProxyOptions (packages/host-runtime/src/server/egress-proxy.ts)
+    export interface EgressProxyOptions {
+        admissionSafety?: AdmissionSafety;
+        pendingReservations?(connectionId: string): readonly string[];
+        inputCurrent?(connectionId: string): boolean;
+        mode: "record" | "allowlist";
+        allow: readonly string[];
+        deny: readonly string[];
+        maxBytes: number;
+        outwardHosts: readonly string[];
+        outwardPorts?: readonly number[];
+        approveOutward?(destination: {
+            host: string;
+            port: number;
+            method: string;
+            secret?: string;
+        }, signal: AbortSignal): Promise<boolean>;
+        outwardCovered?(destination: {
+            host: string;
+            port: number;
+            method: string;
+        }): boolean;
+        observe(record: EgressRecord): void;
+        taint?: {
+            allow: readonly string[];
+            tainted(connectionId?: string): boolean;
+            contacted(host: string): boolean;
+            approvalRevision?(connectionId?: string, kind?: "network" | "outward"): string;
+            recipient?(destination: {
+                host: string;
+                port: number;
+                method: string;
+                protocol: string;
+                managedReference: boolean;
+            }): boolean | Extract<EgressRecipientAuthority, {
+                kind: "rule";
+            }>["admission"];
+            standingGrant?(destination: {
+                host: string;
+                port: number;
+                method: string;
+                protocol: string;
+                managedReference: boolean;
+            }): {
+                kind: "standing";
+                scope: "origin" | "session";
+                grantId: string;
+            } | {
+                kind: "suspended";
+                scope: "origin" | "session";
+                grantId: string;
+                newClasses: readonly string[];
+            } | null;
+            onStandingGrantApplied?(info: {
+                connectionId: string;
+                destination: {
+                    host: string;
+                    port: number;
+                    method: string;
+                    protocol: string;
+                    managedReference: boolean;
+                };
+                scope: "origin" | "session";
+                grantId: string;
+            }): void;
+            grantCurrent?(connectionId: string, destination: {
+                host: string;
+                port: number;
+                method: string;
+                protocol: string;
+                managedReference: boolean;
+            }, scope: "once" | "origin" | "session" | "legacy" | undefined): "ok" | "new_class" | "refuse";
+            cleanRaceOnly?(): boolean;
+            approve?(destination: {
+                host: string;
+                port: number;
+                method: string;
+                protocol: string;
+                managedReference: boolean;
+            }, signal: AbortSignal, connectionId?: string, replacement?: boolean): Promise<boolean | "once" | "origin" | "session" | "legacy" | "recheck" | "superseded" | "expired" | "unconfirmed">;
+            cause?(): string | null;
+        };
+        admitted?(destination: {
+            host: string;
+            port: number;
+            method: string;
+            inference: boolean;
+            provider: boolean;
+            managedReference: boolean;
+            connectionId: string;
+            protocol?: string;
+        }): unknown;
+        settleAdmission?(signal: AbortSignal): Promise<string | null>;
+        recordingGap?(): boolean;
+        hostCard?(host: string): boolean;
+        preparing?(destination: {
+            host: string;
+            port: number;
+            method: string;
+            protocol: string;
+            connectionId: string;
+            inference: boolean;
+            provider: boolean;
+            managedReference: boolean;
+            recipientApproved: boolean;
+        }): void;
+        committed?(destination: {
+            host: string;
+            port: number;
+            method: string;
+            protocol: string;
+            connectionId: string;
+            inference: boolean;
+            provider: boolean;
+            managedReference: boolean;
+            recipientApproved: boolean;
+            approvalScope?: "once" | "origin" | "session" | "legacy";
+            recipientAuthority: EgressRecipientAuthority;
+        }): void;
+        signal?: AbortSignal;
+        turnEnded?(): boolean;
+        destinations?: EgressDestinationPolicy;
+    }
+  EgressRecipientAuthority (packages/host-runtime/src/server/egress-proxy.ts)
+    export type EgressRecipientAuthority = {
+        kind: "rule";
+        admission: {
+            ruleId: string;
+            policyHash: string;
+            trustRevision: string;
+            collectionRevision: string;
+            instance: string;
+        };
+    } | {
+        kind: "approval" | "allowance";
+    };
+  EgressRecord (packages/host-runtime/src/server/egress-proxy.ts)
+    export interface EgressRecord extends Partial<Record<InferenceTimingMark | "loopLagMaxMs", number>>, InferenceUsage {
+        connectionId?: string;
+        inference?: true;
+        provider?: true;
+        managedReference?: true;
+        recipientApproved?: true;
+        approvalScope?: "once" | "origin" | "session" | "legacy";
+        dispatched?: boolean;
+        failureReason?: EgressFailureReason;
+        method: string;
+        host: string;
+        port: number;
+        path?: string;
+        bytes: number;
+        accounting: "http_wire_bound" | "opaque_bytes";
+        durationMs: number;
+        outcome: "completed" | "denied" | "failed" | "cancelled";
+        reason?: string;
+    }
+  EgressRefusal (packages/ui-sdk/src/server/host-types.ts)
+    export interface EgressRefusal {
+        cause: "denied_host" | "not_allowlisted" | "byte_cap" | "taint_allowlist" | "outward_not_approved" | "private_destination" | "destination_port" | "call_not_admitted" | "safety_changed" | "egress_unavailable" | "recording_gap";
+        message: string;
+    }
+  INFERENCE_PLACEHOLDER (packages/host-runtime/src/server/inference-relay.ts)
+    const INFERENCE_PLACEHOLDER: "brain-inference-relay-placeholder";
   ImageMaskHandlerOptions (packages/host-runtime/src/server/bridge-tools/mask.ts)
     export interface ImageMaskHandlerOptions {
         brainPath: string;
         maintenance?: import("../maintenance-worker.js").MaintenanceHost;
         maskFilename(submittedImagePath: string, canonicalImagePath: string): string;
         reportMaskPath(brainPath: string, maskPath: string, absoluteMaskPath: string, canonicalMaskPath: string): string;
+    }
+  InferenceRefusalClaim (packages/host-runtime/src/server/inference-relay.ts)
+    export interface InferenceRefusalClaim {
+        reason: string | undefined;
+        status: number | undefined;
+    }
+  InferenceRefusalEvidence (packages/host-runtime/src/server/inference-relay.ts)
+    export class InferenceRefusalEvidence {
+        observe(event: InferenceRelayEvent): void;
+        forwarding(sent: InferenceRelayForwarding): void;
+        claim(text: string, requestId?: string): InferenceRefusalClaim | undefined;
+        claimStop(): InferenceRefusalClaim | undefined;
+    }
+  InferenceRelay (packages/host-runtime/src/server/inference-relay.ts)
+    export interface InferenceRelay {
+        dir: string;
+        socketPath: string;
+        stop(): void;
+    }
+  InferenceRelayEvent (packages/host-runtime/src/server/inference-relay.ts)
+    export interface InferenceRelayEvent {
+        method: string;
+        path: string;
+        outcome: "forwarded" | "refused" | "failed";
+        status: number;
+        reason?: string;
+        denialReason?: string;
+        refusal?: string;
+        recording?: "unsettled";
+        overlapped?: true;
+    }
+  InferenceRelayForwarding (packages/host-runtime/src/server/inference-relay.ts)
+    export interface InferenceRelayForwarding {
+        head: string;
+        body: Uint8Array;
+    }
+  InferenceRelayOperation (packages/host-runtime/src/server/inference-relay.ts)
+    export type InferenceRelayOperation = ReturnType<Awaited<ReturnType<typeof startEgressProxy>>["inference"]> & {
+        recording?(): InferenceRelayEvent["recording"];
+    };
+  InferenceRelayOptions (packages/host-runtime/src/server/inference-relay.ts)
+    export interface InferenceRelayOptions {
+        upstream: string;
+        routes: readonly string[];
+        credentials: Readonly<Record<string, string>> | ((signal: AbortSignal, target: URL) => Promise<Readonly<Record<string, string>>>);
+        publicHeader?(name: string, value: string): boolean;
+        egress?: {
+            inference(method: string, target: URL, signal: AbortSignal): InferenceRelayOperation;
+            resultHold?: {
+                paused(): Promise<void> | undefined;
+                dispatching(): Promise<void> | undefined;
+                answering(): void;
+                recorded?(): Promise<void>;
+            };
+        } & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
+        observe?(event: InferenceRelayEvent): void;
+        forwarding?(sent: InferenceRelayForwarding): void;
+        received?(path: string): void;
+        recipientOrigin?: string;
+    }
+  InferenceTimingMark (packages/ui-sdk/src/server/host-types.ts)
+    export type InferenceTimingMark = "admitMs" | "bodyMs" | "credentialMs" | "dispatchMs" | "headersMs" | "firstChunkMs";
+  InferenceUsage (packages/ui-sdk/src/server/inference-usage.ts)
+    export interface InferenceUsage {
+        inputTokens?: number;
+        cacheReadTokens?: number;
+        cacheCreationTokens?: number;
+    }
+  LaunchedWorker (packages/host-runtime/src/server/worker-launcher.ts)
+    export type LaunchedWorker = ReturnType<ReturnType<typeof createWorkerPipes>["streams"]> & {
+        readonly configurationRoot?: string;
+        readonly tmpMounts?: readonly string[];
+        observeFile?: (path: string) => ObservedWorkerFile | undefined;
+        pid: number;
+        exited: Promise<number>;
+        released(): Promise<void>;
+        kill(signal?: NodeJS.Signals): void;
+        killAsync?(signal?: NodeJS.Signals): Promise<void>;
+        freeze(): boolean | void;
+        resume(): boolean | void;
+        limits: WorkerLimitsPlan;
+        limitReport(): WorkerLimitReport;
+        state?: WorkerStateHandle;
+        turnTemp?: WorkerStateHandle;
+    };
+  LimitsInput (packages/host-runtime/src/server/worker-state-limits.ts)
+    export interface LimitsInput {
+        allowanceBytes?: number;
+        budgetBytes?: number;
+        maxConcurrentSessions?: number;
+        names?: {
+            allowance: string;
+            budget: string;
+        };
+    }
+  MaintenanceEnvelope (packages/host-runtime/src/server/worker-launcher.ts)
+    export interface MaintenanceEnvelope {
+        git?: {
+            source: string;
+            target: string;
+            entry: string;
+            binary: string;
+        };
+        output?: {
+            source: string;
+            target: string;
+            storage?: WorkerOutputStorage;
+        };
+        readOnlyMasks?: boolean;
+        readOnlyBrain?: boolean;
+        tempBytes?: number;
+        network: boolean;
+        credentials: boolean;
+        maskEnvFiles?: boolean;
+        providerRelay?: string;
+        githubRelay?: string;
+        home?: {
+            path: string;
+        };
+        readPaths: readonly string[];
+        maskPaths?: readonly string[];
+        exactMaskPaths?: readonly string[];
+        writeFiles?: readonly string[];
+        writeDirectories?: readonly string[];
+        separateIdentity?: boolean;
     }
   MaintenanceHost (packages/ui-sdk/src/server/host-types.ts)
     export interface MaintenanceHost {
@@ -343,20 +821,238 @@ signatures (every public export and the types it is made of)
     export interface MaintenanceTempDomain {
         statePath: string;
     }
+  NamespaceExposure (packages/host-runtime/src/server/namespace-qualification.ts)
+    export interface NamespaceExposure {
+        setting: string;
+        path: string;
+        name: string;
+        row: string;
+    }
+  NativeCheckpoint (packages/host-runtime/src/server/native-brain-manager-protocol.ts)
+    export interface NativeCheckpoint {
+        id: string;
+        sourceUuid: string;
+        path: string;
+        fsid: string;
+        rootId: string;
+        uuid: string;
+        transaction: string;
+        readOnly: true;
+    }
+  NativeFileVersion (packages/host-runtime/src/server/native-file-versions.ts)
+    export type NativeFileVersion = {
+        status: "known";
+        hash: string;
+    } | {
+        status: "missing";
+    } | {
+        status: "unavailable";
+    };
+  NativeFileVersions (packages/host-runtime/src/server/native-file-versions.ts)
+    export class NativeFileVersions {
+        static restore(storage: NativeObservationStorage): Promise<NativeFileVersions>;
+        retain(storage: NativeObservationStorage): Promise<void>;
+        settled(): Promise<void>;
+        beginRead(toolUseId: string, key: string, before: NativeFileVersion): Promise<void>;
+        finishRead(toolUseId: string, after: NativeFileVersion, success: boolean): Promise<void>;
+        beginWrite(key: string): Promise<void>;
+        remember(key: string, hash: string): Promise<void>;
+        finishWrite(key: string, after: NativeFileVersion): Promise<void>;
+        restorable(): boolean;
+        hasObservation(key: string): boolean;
+        check(key: string, current: NativeFileVersion): string | null;
+        cancelPending(): void;
+    }
+  NativeObservationStorage (packages/host-runtime/src/server/native-observation-storage.ts)
+    export interface NativeObservationStorage {
+        directory: string;
+        brainPath: string;
+        sessionId: string;
+    }
+  OUTWARD_VOICE_REFUSAL (packages/host-runtime/src/server/outward-policy.ts)
+    const OUTWARD_VOICE_REFUSAL: "Voice cannot approve an outward action. Nothing ran; use an interactive turn to review it.";
+  ObservedWorkerFile (packages/host-runtime/src/server/worker-file-observer.ts)
+    export interface ObservedWorkerFile {
+        key: string;
+        version: NativeFileVersion;
+    }
+  OutwardActionKind (packages/ui-sdk/src/server/outward-actions.ts) recorded in api-report/ui-sdk.txt
+  OutwardClassification (packages/ui-sdk/src/server/outward-actions.ts) recorded in api-report/ui-sdk.txt
+  OutwardPlan (packages/host-runtime/src/server/outward-policy.ts)
+    export interface OutwardPlan {
+        classification: OutwardClassification;
+        rules: Array<WorkerOutwardRule | null>;
+        tainted: boolean;
+        needsApproval: boolean;
+        voiceRefusal: boolean;
+        pattern?: CompiledConfirmPattern;
+    }
+  PrepareWorkerSandboxOptions (packages/host-runtime/src/server/worker-launcher.ts)
+    export interface PrepareWorkerSandboxOptions {
+        profile?: "governed" | "strict";
+        protectedPaths?: readonly string[];
+        folderPaths?: readonly string[];
+        appearedPaths?: readonly string[];
+        readPaths?: readonly string[];
+        maskPaths?: readonly string[];
+        maintenance?: import("./maintenance-worker.js").MaintenanceHost;
+        restricted?: boolean;
+        areas?: readonly WorkerAreaName[];
+        codeChanges?: boolean;
+        legacyWorkspaceNote?: boolean;
+    }
+  PreparedWorkerOutput (packages/host-runtime/src/server/worker-native-output.ts)
+    export interface PreparedWorkerOutput {
+        readonly view: WorkerStartupView;
+        readonly output: {
+            source: string;
+            storage: WorkerOutputStorage;
+        };
+        discardGit(): void;
+        publish(): Promise<void>;
+        publishLocked(lock: KeyedLock): Promise<void>;
+        cleanup(): Promise<void>;
+    }
   ProtectedWorkerPath (packages/ui-sdk/src/server/host-types.ts)
     export interface ProtectedWorkerPath {
         readonly rel: string;
         readonly reason: string;
         readonly mode: "read_only" | "mask_file" | "mask_directory" | "absent";
     }
+  RLIMIT_ROWS (packages/host-runtime/src/server/worker-limits.ts)
+    const RLIMIT_ROWS: Record<"processes" | "data" | "file_size" | "open_files", string>;
   RTK_WORKER_ENV (packages/ui-sdk/src/server/rtk.ts)
     const RTK_WORKER_ENV: {
         readonly RTK_SUPPRESS_HOOK_WARNING: "1";
     };
+  RemovalRun (packages/host-runtime/src/server/native-history-removal.ts)
+    export interface RemovalRun {
+        remove(sessionId: string): SessionHistoryRemovalOutcome;
+        stillListed(sessionId: string): Promise<boolean>;
+        release?(sessionId: string): void | Promise<void>;
+    }
+  Reservation (packages/host-runtime/src/server/worker-state-budget.ts)
+    export interface Reservation {
+        readonly bytes: number;
+        readonly turnTempBytes: number;
+        readonly outputStagingBytes: number;
+        release(): void;
+    }
+  RestrictedEnvelope (packages/host-runtime/src/server/worker-launcher.ts)
+    export interface RestrictedEnvelope {
+        readPaths: readonly string[];
+        inferenceDir: string;
+    }
+  RetainedCleanup (packages/host-runtime/src/server/cleanup-reconciler.ts)
+    export interface RetainedCleanup {
+        report?(notice: CleanupNotice): void;
+        readonly bytes: number;
+        readonly turnTempBytes: number;
+        close(stopped?: AbortSignal): Promise<void>;
+        release(): void;
+    }
+  RlimitName (packages/host-runtime/src/server/worker-limits.ts)
+    export type RlimitName = keyof typeof RLIMIT_ROWS;
+  SessionRetirement (packages/host-runtime/src/server/native-history-removal.ts)
+    export type SessionRetirement = ReturnType<typeof createSessionRetirement>;
+  SessionRetirementOptions (packages/host-runtime/src/server/native-history-removal.ts)
+    export interface SessionRetirementOptions {
+        directory: () => string;
+        validSessionId: (id: string) => boolean;
+    }
+  StateLedger (packages/host-runtime/src/server/worker-state-budget.ts)
+    export interface StateLedger {
+        reserve(limits: WorkerStateLimits | undefined, turnTemp?: WorkerStateLimits, outputStaging?: WorkerStateLimits): Reservation;
+        readonly held: number;
+        readonly turnTempHeld: number;
+        readonly outputStagingHeld: number;
+        readonly live: number;
+    }
+  TURN_TEMP_LEFT_FACT (packages/host-runtime/src/server/worker-turn-temp-leftovers.ts)
+    const TURN_TEMP_LEFT_FACT: "turnTemp";
+  TURN_TEMP_ROOT (packages/ui-sdk/src/server/turn-temp-access.ts)
+    const TURN_TEMP_ROOT: "/tmp";
+  TurnTempLeftoverOptions (packages/host-runtime/src/server/worker-turn-temp-leftovers.ts)
+    export interface TurnTempLeftoverOptions {
+        tmp: string;
+        exclude?: readonly string[];
+        runtime?: RegExp;
+    }
+  TurnTempLeftovers (packages/host-runtime/src/server/worker-turn-temp-leftovers.ts)
+    export interface TurnTempLeftovers {
+        count: number;
+        more: boolean;
+        shown: string[];
+    }
+  TurnTempPromoterOptions (packages/host-runtime/src/server/worker-turn-temp.ts)
+    export interface TurnTempPromoterOptions {
+        brain: string;
+        tmp: string;
+        turnId: string | undefined;
+        scratch: string;
+        exclude?: readonly string[];
+        scratchWritable: boolean;
+        limits?: {
+            fileBytes?: number;
+            turnBytes?: number;
+            files?: number;
+        };
+        gate?: TurnTempPromotionGate;
+        beforeCopy?: (source: string) => void;
+        duringCheck?: (source: string) => void;
+        afterCheckRead?: (source: string) => void;
+    }
+  TurnTempPromotionCandidate (packages/host-runtime/src/server/worker-turn-temp.ts)
+    export interface TurnTempPromotionCandidate {
+        readonly source: string;
+        readonly destination: string;
+        readonly content: Buffer;
+    }
+  TurnTempPromotionGate (packages/host-runtime/src/server/worker-turn-temp.ts)
+    export interface TurnTempPromotionGate {
+        readonly reason: TurnTempPromotionRefusal;
+        readonly maxBytes?: number;
+        check(file: TurnTempPromotionCandidate): Promise<boolean>;
+        checkUnread?(file: Omit<TurnTempPromotionCandidate, "content">): Promise<boolean>;
+    }
+  TurnTempPromotionRecord (packages/host-runtime/src/server/worker-turn-temp.ts)
+    export type TurnTempPromotionRecord = Extract<BackendActivityEvent, {
+        kind: "promotion" | "promotion_refused";
+    }>;
+  TurnTempSpace (packages/ui-sdk/src/server/turn-temp-access.ts) recorded in api-report/ui-sdk.txt
+  VisibleOutwardAction (packages/ui-sdk/src/server/outward-actions.ts) recorded in api-report/ui-sdk.txt
   WORKER_AREAS (packages/ui-sdk/src/server/host-types.ts)
     const WORKER_AREAS: {
         readonly scratch: ".brain/scratch";
         readonly workspaces: "workspaces";
+    };
+  WORKER_AREA_ROOT (packages/host-runtime/src/server/worker-sandbox.ts)
+    const WORKER_AREA_ROOT: "/tmp/brain-worker-areas";
+  WORKER_DATA_ROOT (packages/host-runtime/src/server/worker-constants.ts)
+    const WORKER_DATA_ROOT: "/tmp/brain-worker-data";
+  WORKER_EGRESS_DIR (packages/host-runtime/src/server/egress-paths.ts)
+    const WORKER_EGRESS_DIR: "/run/brain-egress";
+  WORKER_EGRESS_TRANSPORT_ENV (packages/host-runtime/src/server/worker-constants.ts)
+    const WORKER_EGRESS_TRANSPORT_ENV: readonly string[];
+  WORKER_EMPTY_HOME (packages/host-runtime/src/server/worker-xdg.ts)
+    const WORKER_EMPTY_HOME: "/tmp/brain-worker-empty-home";
+  WORKER_INFERENCE_DIR (packages/host-runtime/src/server/worker-constants.ts)
+    const WORKER_INFERENCE_DIR: "/run/brain-inference";
+  WORKER_INFERENCE_SOCKET (packages/host-runtime/src/server/worker-constants.ts)
+    const WORKER_INFERENCE_SOCKET: "/run/brain-inference/relay.sock";
+  WORKER_SCRATCH (packages/host-runtime/src/server/worker-constants.ts)
+    const WORKER_SCRATCH: "/tmp/brain-worker-scratch";
+  WORKER_STATE (packages/host-runtime/src/server/worker-sandbox.ts)
+    const WORKER_STATE: "/tmp/brain-worker-state";
+  WORKER_STATE_BYTES_ENV (packages/host-runtime/src/server/worker-state-limits.ts)
+    const WORKER_STATE_BYTES_ENV: "BRAIN_UI_WORKER_STATE_BYTES";
+  WORKER_TMP_MOUNT_ROOTS (packages/host-runtime/src/server/worker-sandbox.ts)
+    const WORKER_TMP_MOUNT_ROOTS: readonly string[];
+  WORKER_XDG_DIRS (packages/host-runtime/src/server/worker-xdg.ts)
+    const WORKER_XDG_DIRS: {
+        readonly XDG_CACHE_HOME: "/tmp/brain-worker-home/cache";
+        readonly XDG_CONFIG_HOME: "/tmp/brain-worker-home/config";
+        readonly XDG_DATA_HOME: "/tmp/brain-worker-home/data";
     };
   WorkerArea (packages/ui-sdk/src/server/host-types.ts)
     export interface WorkerArea {
@@ -366,6 +1062,15 @@ signatures (every public export and the types it is made of)
     }
   WorkerAreaName (packages/ui-sdk/src/server/host-types.ts)
     export type WorkerAreaName = keyof typeof WORKER_AREAS;
+  WorkerCgroupHost (packages/host-runtime/src/server/worker-cgroup.ts)
+    export type WorkerCgroupHost = {
+        available: true;
+        workers: string;
+        controllers: readonly Controller[];
+    } | {
+        available: false;
+        reason: string;
+    };
   WorkerCommandPolicy (packages/ui-sdk/src/server/host-types.ts)
     export interface WorkerCommandPolicy {
         readonly outwardAllow?: readonly WorkerOutwardRule[];
@@ -379,10 +1084,131 @@ signatures (every public export and the types it is made of)
         readonly reason?: string;
         readonly index: number;
     }
+  WorkerDataTree (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerDataTree {
+        readonly root: string;
+        readonly index: string;
+        readonly masked?: readonly string[];
+    }
+  WorkerFileArea (packages/host-runtime/src/server/worker-file-observer.ts)
+    export interface WorkerFileArea {
+        worker: string;
+        host: string;
+        rel: string;
+    }
   WorkerHome (packages/ui-sdk/src/server/host-types.ts)
     export type WorkerHome = {
         mode: "xdg";
     };
+  WorkerHostError (packages/host-runtime/src/server/worker-launcher.ts)
+    export class WorkerHostError extends BackendRequestError {
+        readonly errorClass: "worker_host_unsupported";
+        constructor(readonly requirement: string);
+    }
+  WorkerHostLaunchFailureOptions (packages/host-runtime/src/server/worker-host-handoff.ts)
+    export interface WorkerHostLaunchFailureOptions {
+        restricted?: boolean;
+        stateBytes?: number;
+        turnTempBytes?: number;
+        profile?: "governed" | "strict";
+        signal?: AbortSignal;
+    }
+  WorkerHostProbe (packages/host-runtime/src/server/worker-launcher.ts)
+    export type WorkerHostProbe = {
+        ok: true;
+        identity?: "separate_uid";
+        workerUid?: number;
+    } | {
+        ok: false;
+        requirement: string;
+    };
+  WorkerHostProbeOptions (packages/host-runtime/src/server/worker-launcher.ts)
+    export interface WorkerHostProbeOptions {
+        identitySentinelDirectory?: string;
+        profile?: "governed" | "strict";
+        restricted?: boolean;
+        stateBytes?: number;
+        turnTempBytes?: number;
+    }
+  WorkerHostQualificationConsumeExpectation (packages/host-runtime/src/server/worker-host-handoff.ts)
+    export interface WorkerHostQualificationConsumeExpectation {
+        brainPath: string;
+        turnId: string | undefined;
+        probeOptions?: WorkerHostProbeOptions;
+        signal?: AbortSignal;
+        allowOutsideSentinelDirectory?: boolean;
+    }
+  WorkerHostQualificationHandoff (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerHostQualificationHandoff {
+        invalidate(): void;
+    }
+  WorkerLaunch (packages/host-runtime/src/server/worker-launcher.ts)
+    export interface WorkerLaunch {
+        brainPath: string;
+        readOnlyBrain?: boolean;
+        startupView?: WorkerStartupView;
+        preparedOutput?: PreparedWorkerOutput;
+        areaOutput?: {
+            source: string;
+            storage?: WorkerOutputStorage;
+        };
+        outputLock?: import("@schlessera/brain-ui-sdk/server").KeyedLock;
+        scratchPath?: string;
+        stateBytes?: number;
+        populateState?: (root: string) => void;
+        command: readonly string[];
+        env: Readonly<Record<string, string>>;
+        hostHome?: string;
+        credentialEnv?: readonly string[];
+        restricted?: RestrictedEnvelope;
+        egress?: {
+            proxyDir: string;
+            directLoopback?: boolean;
+        };
+        sandbox?: WorkerSandbox;
+        limits?: WorkerLimitsPlan;
+        turnTempBytes?: number;
+        maintenance?: MaintenanceEnvelope;
+        transport?: {
+            mirror: string;
+            readPaths: readonly string[];
+            writePaths?: readonly string[];
+            tempBytes?: number;
+            network?: boolean;
+        };
+        maintenanceReservation?: {
+            id: string;
+            directory: string;
+            statePath?: string;
+        };
+    }
+  WorkerLimitHit (packages/host-runtime/src/server/worker-limits.ts)
+    export interface WorkerLimitHit {
+        limit: Exclude<WorkerLimitName, "open_files">;
+        source: WorkerLimitSource;
+        value: number;
+        events: number | null;
+    }
+  WorkerLimitReport (packages/host-runtime/src/server/worker-limits.ts)
+    export interface WorkerLimitReport {
+        hits: WorkerLimitHit[];
+        fatal: boolean;
+        peak?: {
+            memoryBytes?: number;
+            tasks?: number;
+        };
+    }
+  WorkerLimitsPlan (packages/host-runtime/src/server/worker-limits.ts)
+    export interface WorkerLimitsPlan {
+        limits: WorkerResourceLimits;
+        rlimits: Array<{
+            limit: RlimitName;
+            value: number;
+        }>;
+        prlimit: string | null;
+        cgroup: WorkerCgroupHost;
+        status: WorkerLimitsStatus;
+    }
   WorkerMount (packages/ui-sdk/src/server/host-types.ts)
     export type WorkerMount = {
         writable: true;
@@ -393,18 +1219,82 @@ signatures (every public export and the types it is made of)
         missing?: true;
         readOnlyPath?: string;
     };
+  WorkerNoteFacts (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerNoteFacts {
+        readonly legacyWorkspaces?: WorkerMount;
+        readonly identity?: {
+            readonly kind: "separate_uid";
+            readonly workerUid: number;
+        };
+        readonly limits?: readonly WorkerNoteLimit[];
+        readonly history?: {
+            readonly journal: boolean;
+            readonly userRevert: boolean;
+        };
+        readonly hardTimeoutMs?: number;
+        readonly hardTimeoutFact?: string;
+        readonly egress?: boolean;
+        readonly providerKeys?: readonly string[];
+    }
+  WorkerNoteLimit (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerNoteLimit {
+        readonly name: string;
+        readonly value: string;
+        readonly onHit: string;
+    }
+  WorkerOutputStorage (packages/host-runtime/src/server/worker-native-output.ts)
+    export interface WorkerOutputStorage {
+        readonly root: string;
+        readonly mount: string;
+        readonly namespacePid: number;
+        readonly allowanceBytes: number;
+        readonly identityTicketFd?: number;
+        readonly namespaceStart?: string;
+        retain(): void;
+        release(): void | Promise<void>;
+    }
   WorkerOutwardRule (packages/ui-sdk/src/server/host-types.ts)
     export interface WorkerOutwardRule {
         readonly command: string;
         readonly remotes: readonly string[];
         readonly index: number;
     }
+  WorkerPrivateStateError (packages/host-runtime/src/server/worker-private-state.ts)
+    export class WorkerPrivateStateError extends Error {
+        readonly errorClass: WorkerPrivateStateReason;
+        readonly [REFUSAL_BRAND]: true;
+        constructor(readonly reason: WorkerPrivateStateReason, message: string, readonly exposure?: NamespaceExposure);
+    }
+  WorkerPrivateStateReason (packages/host-runtime/src/server/worker-private-state.ts)
+    export type WorkerPrivateStateReason = "private_state_exposed" | "private_state_in_brain" | "database_in_brain" | "private_state_unverified";
   WorkerProfile (packages/ui-sdk/src/server/host-types.ts)
     export type WorkerProfile = "governed" | "strict" | "restricted";
   WorkerProtection (packages/ui-sdk/src/server/host-types.ts)
     export interface WorkerProtection {
         readonly paths: readonly ProtectedWorkerPath[];
         readonly ancestors: readonly string[];
+    }
+  WorkerProviderMasks (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerProviderMasks {
+        readonly folders: readonly string[];
+        readonly index?: string;
+        readonly visible?: readonly string[];
+    }
+  WorkerResourceLimitError (packages/host-runtime/src/server/worker-launcher.ts)
+    export class WorkerResourceLimitError extends BackendRequestError {
+        readonly errorClass: "worker_resource_limit";
+        constructor(readonly hits: WorkerLimitHit[]);
+    }
+  WorkerResourceLimits (packages/host-runtime/src/server/worker-limits.ts)
+    export interface WorkerResourceLimits {
+        processes: number | null;
+        data: number | null;
+        file_size: number | null;
+        open_files: number | null;
+        memory: number | null;
+        pids: number | null;
+        cpu: number | null;
+        cgroup: boolean;
     }
   WorkerSandbox (packages/ui-sdk/src/server/host-types.ts)
     export interface WorkerSandbox {
@@ -428,13 +1318,102 @@ signatures (every public export and the types it is made of)
         readonly scratchAliasesRemoved: readonly string[];
         readonly home?: WorkerHome;
     }
+  WorkerSessionTaint (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerSessionTaint {
+        readonly eventId: number;
+        readonly source: string;
+    }
+  WorkerStartupStorage (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerStartupStorage {
+        readonly root: string;
+        retain(): void;
+        release(): void | Promise<void>;
+        readonly cleanupPid?: number;
+    }
+  WorkerStartupView (packages/ui-sdk/src/server/host-types.ts)
+    export interface WorkerStartupView {
+        readonly brain: string;
+        readonly root: string;
+        readonly storage: WorkerStartupStorage;
+        cleanup(): void | Promise<void>;
+    }
+  WorkerStateHandle (packages/host-runtime/src/server/worker-launcher.ts)
+    export interface WorkerStateHandle {
+        readonly root: string;
+        space(): {
+            total: number;
+            free: number;
+        };
+        close(): void;
+        closeAsync(): Promise<void>;
+    }
   WorkerStateLimits (packages/ui-sdk/src/server/host-types.ts)
     export interface WorkerStateLimits {
         allowanceBytes: number;
         budgetBytes: number;
     }
+  combineRemovalOutcomes (packages/host-runtime/src/server/native-history-removal.ts)
+    export function combineRemovalOutcomes(outcomes: readonly SessionHistoryRemovalOutcome[]): SessionHistoryRemovalOutcome;
+  commitOutwardPlan (packages/host-runtime/src/server/outward-policy.ts)
+    export function commitOutwardPlan(plan: OutwardPlan, options: {
+        bridge?: BackendBridge | null;
+        safety?: AdmissionSafety;
+        before?: AdmissionSafetySnapshot;
+        approved: boolean;
+        signal?: AbortSignal | null;
+    }): string | null;
   compileWorkerCommandPolicy (packages/host-runtime/src/server/command-policy.ts)
     export function compileWorkerCommandPolicy(policy?: WorkerCommandPolicy): CompiledWorkerCommandPolicy;
+  consumeWorkerHostQualification (packages/host-runtime/src/server/worker-host-handoff.ts)
+    export function consumeWorkerHostQualification(handoff: WorkerHostQualificationHandoff | undefined, expected: WorkerHostQualificationConsumeExpectation): Extract<WorkerHostProbe, {
+        ok: true;
+    }> | undefined;
+  createLimitTracker (packages/host-runtime/src/server/worker-limits.ts)
+    export function createLimitTracker(): (report: WorkerLimitReport) => WorkerLimitHit[];
+  createSessionRetirement (packages/host-runtime/src/server/native-history-removal.ts)
+    export function createSessionRetirement(options: SessionRetirementOptions): {
+        filter<T extends {
+            id: string;
+        }>(sessions: readonly T[]): T[];
+        hold(sessionId: string): () => void;
+        isRetired: (sessionId: string) => boolean;
+        remove(req: SessionHistoryRemovalRequest, run: RemovalRun): Promise<SessionHistoryRemovalResult>;
+    };
+  createTurnTempPressure (packages/host-runtime/src/server/worker-constants.ts)
+    export function createTurnTempPressure(allowanceBytes: number, tool: string): (space: Pick<TurnTempSpace, "freeBytes" | "usedBytes">) => string | undefined;
+  createTurnTempPromoter (packages/host-runtime/src/server/worker-turn-temp.ts)
+    export function createTurnTempPromoter(options: TurnTempPromoterOptions): {
+        check(text: string): Promise<void>;
+        prepareRecovery(text: string, signal?: AbortSignal): Promise<void>;
+        records: TurnTempPromotionRecord[];
+        rewrite(text: string): string;
+    };
+  createWorkerFileObserver (packages/host-runtime/src/server/worker-file-observer.ts)
+    export function createWorkerFileObserver(options: {
+        brain: string;
+        configurationRoot: string;
+        areas: readonly WorkerFileArea[];
+        maskPaths?: readonly string[];
+    }): (workerPath: string) => ObservedWorkerFile | undefined;
+  createWorkerPipes (packages/host-runtime/src/server/worker-pipes.ts)
+    export function createWorkerPipes(): {
+        child: readonly [number, number, number];
+        cleanup: () => void;
+        closeChild: () => void;
+        closeInput: () => void;
+        parent: readonly [number, number, number];
+        released: () => Promise<void>;
+        streams: () => {
+            stderr: Readable;
+            stdin: import("node:fs").WriteStream;
+            stdout: Readable;
+        };
+        take: () => {
+            stderr: number;
+            stdin: number;
+            stdout: number;
+        };
+    };
   denyWorkerCommand (packages/host-runtime/src/server/command-policy.ts)
     export function denyWorkerCommand(policy: CompiledWorkerCommandPolicy, options: {
         bridge?: Pick<BackendBridge, "activity"> | null;
@@ -443,8 +1422,99 @@ signatures (every public export and the types it is made of)
         input: unknown;
         toolUseId: string;
     }): string | null;
+  egressBootstrapEntry (packages/host-runtime/src/server/egress-proxy.ts)
+    export function egressBootstrapEntry(): string;
   handleRequestImageMask (packages/host-runtime/src/server/bridge-tools/mask.ts)
     export function handleRequestImageMask(input: RequestImageMaskInput, bridge: BackendBridge, options: ImageMaskHandlerOptions): Promise<ImageMaskPayload>;
+  inferenceRefusalText (packages/host-runtime/src/server/inference-relay.ts)
+    export function inferenceRefusalText(text: string): boolean;
+  invalidateWorkerHostOnLaunchFailure (packages/host-runtime/src/server/worker-host-handoff.ts)
+    export function invalidateWorkerHostOnLaunchFailure(handoff: WorkerHostQualificationHandoff | undefined, options?: WorkerHostLaunchFailureOptions): Promise<WorkerHostProbe | undefined>;
+  invalidateWorkerHostQualification (packages/host-runtime/src/server/worker-host-handoff.ts)
+    export function invalidateWorkerHostQualification(handoff: WorkerHostQualificationHandoff | undefined): void;
+  isRetired (packages/host-runtime/src/server/native-history-removal.ts)
+    function isRetired(sessionId: string): boolean;
+  launchAgentWorker (packages/host-runtime/src/server/worker-launcher.ts)
+    export function launchAgentWorker(input: WorkerLaunch): LaunchedWorker;
+  launchAgentWorkerAsync (packages/host-runtime/src/server/worker-launcher.ts)
+    export function launchAgentWorkerAsync(input: WorkerLaunch): Promise<LaunchedWorker>;
+  launchLimits (packages/host-runtime/src/server/worker-launcher.ts)
+    export function launchLimits(input: Pick<WorkerLaunch, "limits">): WorkerLimitsPlan;
+  limitFailureMessage (packages/host-runtime/src/server/worker-limits.ts)
+    export function limitFailureMessage(hits: readonly WorkerLimitHit[]): string;
+  mib (packages/host-runtime/src/server/worker-state-limits.ts)
+    const mib: (bytes: number) => string;
+  nativeFileVersion (packages/host-runtime/src/server/native-file-versions.ts)
+    export function nativeFileVersion(path: string | undefined): NativeFileVersion;
+  nativeObservationIdentity (packages/host-runtime/src/server/native-observation-storage.ts)
+    export function nativeObservationIdentity(realBrainPath: string, sessionId: string): string;
+  nativeStartupCheckpoint (packages/host-runtime/src/server/worker-startup-view.ts)
+    export function nativeStartupCheckpoint(view: WorkerStartupView): NativeCheckpoint;
+  observeOutwardPlan (packages/host-runtime/src/server/outward-policy.ts)
+    export function observeOutwardPlan(plan: OutwardPlan, options: {
+        bridge?: Pick<BackendBridge, "activity"> | null;
+        toolName: string;
+        toolUseId: string;
+        input: unknown;
+        decision: PermissionDecision | "refused";
+    }): void;
+  outputStagingLimit (packages/host-runtime/src/server/worker-state-limits.ts)
+    export function outputStagingLimit(limits?: WorkerStateLimits): import("./worker-sandbox.js").WorkerNoteLimit;
+  ownedNames (packages/host-runtime/src/server/native-history-removal.ts)
+    export function ownedNames(root: string, owned: (name: string) => boolean): string[];
+  pendingRecording (packages/host-runtime/src/server/egress-proxy.ts)
+    function* pendingRecording(): Generator<Promise<void>, void, any>;
+  prepareNativeWorkerOutput (packages/host-runtime/src/server/worker-native-output.ts)
+    export function prepareNativeWorkerOutput(brain: string, options: {
+        startupView: WorkerStartupView;
+        areas?: readonly string[];
+        folderPaths?: readonly string[];
+        signal?: AbortSignal;
+    }): Promise<PreparedWorkerOutput>;
+  prepareOutwardPlan (packages/host-runtime/src/server/outward-policy.ts)
+    export function prepareOutwardPlan(options: {
+        toolName: string;
+        shellToolName: string;
+        input: unknown;
+        allow?: readonly WorkerOutwardRule[];
+        autonomous?: boolean;
+        voice?: boolean;
+        configurationRoot?: string;
+        maskPaths?: readonly string[];
+        maintenance?: MaintenanceHost;
+        taint?: () => WorkerSessionTaint | null;
+        safety?: AdmissionSafety;
+    }): OutwardPlan;
+  prepareRecoveredWorkerFiles (packages/host-runtime/src/server/worker-identity-reader.ts)
+    export function prepareRecoveredWorkerFiles(path: string, signal?: AbortSignal): Promise<boolean>;
+  prepareWorkerSandbox (packages/host-runtime/src/server/worker-launcher.ts)
+    export function prepareWorkerSandbox(brainPath: string, options?: PrepareWorkerSandboxOptions): WorkerSandbox;
+  prepareWorkerSandboxAsync (packages/host-runtime/src/server/worker-launcher.ts)
+    export function prepareWorkerSandboxAsync(brainPath: string, options?: PrepareWorkerSandboxOptions): Promise<WorkerSandbox>;
+  privateStateRefusalOf (packages/host-runtime/src/server/worker-private-state.ts)
+    export function privateStateRefusalOf(error: unknown): WorkerPrivateStateError | undefined;
+  processCleanupReconciler (packages/host-runtime/src/server/cleanup-reconciler.ts)
+    export function processCleanupReconciler(): CleanupReconciler;
+  processStateLedger (packages/host-runtime/src/server/worker-state-budget.ts)
+    export function processStateLedger(): StateLedger;
+  recordWorkerHostLaunchProbeFailure (packages/host-runtime/src/server/worker-host-handoff.ts)
+    export function recordWorkerHostLaunchProbeFailure(handoff: WorkerHostQualificationHandoff | undefined, error: unknown): void;
+  recoveredWorkerFile (packages/host-runtime/src/server/worker-identity-reader.ts)
+    export function recoveredWorkerFile(path: string, maxBytes: number, onRead?: (bytes: number) => void): Buffer | undefined;
+  recoveredWorkerFiles (packages/host-runtime/src/server/worker-identity-reader.ts)
+    export function recoveredWorkerFiles(path: string): string[] | undefined;
+  removeMetadataFile (packages/host-runtime/src/server/native-history-removal.ts)
+    export function removeMetadataFile(location: {
+        dir: string;
+        name: string;
+    }): SessionHistoryRemovalOutcome;
+  removeOwnedArtifact (packages/host-runtime/src/server/native-history-removal.ts)
+    export function removeOwnedArtifact(root: string, name: string): SessionHistoryRemovalOutcome;
+  reportStrandedWorkerCleanup (packages/host-runtime/src/server/worker-identity.ts)
+    export function reportStrandedWorkerCleanup(backend: string, charge: {
+        bytes: number;
+        turnTempBytes: number;
+    }, error: unknown): void;
   requestPolicyPermission (packages/host-runtime/src/server/command-policy.ts)
     export function requestPolicyPermission(policy: CompiledWorkerCommandPolicy, options: {
         bridge?: BackendBridge | null;
@@ -453,14 +1523,124 @@ signatures (every public export and the types it is made of)
         permission: RequestToolPermissionOptions;
         signal?: AbortSignal | null;
     }): Promise<PermissionDecision>;
+  requireWorkerHost (packages/host-runtime/src/server/worker-launcher.ts)
+    export function requireWorkerHost(brainPath: string, options?: WorkerHostProbeOptions): Extract<WorkerHostProbe, {
+        ok: true;
+    }>;
+  requireWorkerHostAsync (packages/host-runtime/src/server/worker-launcher.ts)
+    export function requireWorkerHostAsync(brainPath: string, options?: WorkerHostProbeOptions): Promise<Extract<WorkerHostProbe, {
+        ok: true;
+    }>>;
+  resolveTurnTempLimits (packages/host-runtime/src/server/worker-state-limits.ts)
+    export function resolveTurnTempLimits(input: LimitsInput): WorkerStateLimits;
+  resolveWorkerStateLimits (packages/host-runtime/src/server/worker-state-limits.ts)
+    export function resolveWorkerStateLimits(input: LimitsInput): WorkerStateLimits;
+  restrictedReadPaths (packages/host-runtime/src/server/worker-launcher.ts)
+    export function restrictedReadPaths(entries: readonly string[]): string[];
+  retainWorkerStartupView (packages/host-runtime/src/server/worker-startup-view.ts)
+    export function retainWorkerStartupView(view: WorkerStartupView): WorkerStartupView;
+  rewriteWorkerRtk (packages/host-runtime/src/server/worker-rtk.ts)
+    export function rewriteWorkerRtk(worker: LaunchedWorker | undefined, command: string): Promise<string>;
+  startEgressProxy (packages/host-runtime/src/server/egress-proxy.ts)
+    export function startEgressProxy(options: EgressProxyOptions): Promise<{
+        dir: string;
+        inference(method: string, target: URL, signal: AbortSignal): {
+            admit: () => Promise<boolean>;
+            charge: (count: number) => EgressChargeResult;
+            dispatch: (send: () => void) => EgressChargeResult;
+            failure: () => EgressChargeFailure | undefined;
+            finish: (outcome: import("@schlessera/brain-ui-sdk/internal").EgressOperationTerminal["outcome"], reason?: string) => void;
+            mark: (name: InferenceTimingMark) => void;
+            observeUsage: (reported: InferenceUsage) => void;
+            outcome: () => "cancelled" | "completed" | "denied" | "failed" | undefined;
+            pendingRecording?: (() => Generator<Promise<void>, void, any>) | undefined;
+            prepare: () => EgressChargeResult;
+            reason: () => string | undefined;
+            refusal: () => EgressRefusal | undefined;
+            signal: AbortSignal;
+        };
+        inferenceInFlight: () => boolean;
+        invalidateInputs(): void;
+        managedReference(target: URL, signal: AbortSignal): {
+            admit: () => Promise<boolean>;
+            charge: (count: number) => EgressChargeResult;
+            dispatch: (send: () => void) => EgressChargeResult;
+            failure: () => EgressChargeFailure | undefined;
+            finish: (outcome: import("@schlessera/brain-ui-sdk/internal").EgressOperationTerminal["outcome"], reason?: string) => void;
+            mark: (name: InferenceTimingMark) => void;
+            observeUsage: (reported: InferenceUsage) => void;
+            outcome: () => "cancelled" | "completed" | "denied" | "failed" | undefined;
+            pendingRecording?: (() => Generator<Promise<void>, void, any>) | undefined;
+            prepare: () => EgressChargeResult;
+            reason: () => string | undefined;
+            refusal: () => EgressRefusal | undefined;
+            signal: AbortSignal;
+        };
+        relayed(method: string, target: URL, signal: AbortSignal): {
+            admit: () => Promise<boolean>;
+            charge: (count: number) => EgressChargeResult;
+            dispatch: (send: () => void) => EgressChargeResult;
+            failure: () => EgressChargeFailure | undefined;
+            finish: (outcome: import("@schlessera/brain-ui-sdk/internal").EgressOperationTerminal["outcome"], reason?: string) => void;
+            mark: (name: InferenceTimingMark) => void;
+            observeUsage: (reported: InferenceUsage) => void;
+            outcome: () => "cancelled" | "completed" | "denied" | "failed" | undefined;
+            pendingRecording?: (() => Generator<Promise<void>, void, any>) | undefined;
+            prepare: () => EgressChargeResult;
+            reason: () => string | undefined;
+            refusal: () => EgressRefusal | undefined;
+            signal: AbortSignal;
+        };
+        remainingBytes: () => number;
+        secretRelayed(method: string, target: URL, signal: AbortSignal, name: string): {
+            admit: () => Promise<boolean>;
+            charge: (count: number) => EgressChargeResult;
+            dispatch: (send: () => void) => EgressChargeResult;
+            failure: () => EgressChargeFailure | undefined;
+            finish: (outcome: import("@schlessera/brain-ui-sdk/internal").EgressOperationTerminal["outcome"], reason?: string) => void;
+            mark: (name: InferenceTimingMark) => void;
+            observeUsage: (reported: InferenceUsage) => void;
+            outcome: () => "cancelled" | "completed" | "denied" | "failed" | undefined;
+            pendingRecording?: (() => Generator<Promise<void>, void, any>) | undefined;
+            prepare: () => EgressChargeResult;
+            reason: () => string | undefined;
+            refusal: () => EgressRefusal | undefined;
+            signal: AbortSignal;
+        };
+        settled(): Promise<void>;
+        socketPath: string;
+        stop: () => void;
+        usedBytes: () => number;
+    }>;
+  startInferenceRelay (packages/host-runtime/src/server/inference-relay.ts)
+    export function startInferenceRelay(options: InferenceRelayOptions): InferenceRelay;
+  turnTempLeftFact (packages/host-runtime/src/server/worker-turn-temp-leftovers.ts)
+    export function turnTempLeftFact(left: TurnTempLeftovers): string | undefined;
+  turnTempLeftovers (packages/host-runtime/src/server/worker-turn-temp-leftovers.ts)
+    export function turnTempLeftovers(options: TurnTempLeftoverOptions): TurnTempLeftovers;
+  turnTempLimit (packages/host-runtime/src/server/worker-turn-temp.ts)
+    export function turnTempLimit(allowanceBytes: number, tool?: string): WorkerNoteLimit;
+  workerCleanupUnconfirmed (packages/host-runtime/src/server/worker-identity.ts)
+    export function workerCleanupUnconfirmed(error: unknown): error is {
+        cleanupUnconfirmed: true;
+        close?: () => Promise<void>;
+    };
   workerCommandPolicyNote (packages/host-runtime/src/server/command-policy.ts)
     export function workerCommandPolicyNote(policy: WorkerCommandPolicy | undefined, configured: readonly CompiledConfirmPattern[]): string;
   workerExecHelpers (packages/host-runtime/src/server/worker-exec-helpers.ts)
     export function workerExecHelpers(config: ExecWrapperConfig): string[];
+  workerNoteLimits (packages/host-runtime/src/server/worker-limits.ts)
+    export function workerNoteLimits(status: WorkerLimitsStatus): WorkerNoteLimit[];
+  workerOutwardNote (packages/host-runtime/src/server/outward-policy.ts)
+    export function workerOutwardNote(egressActive?: boolean, taint?: WorkerSessionTaint | null): string;
   workerProviderCredentials (packages/host-runtime/src/server/worker-provider-credentials.ts)
     export function workerProviderCredentials(env: Readonly<Record<string, string | undefined>>, keep: readonly string[]): {
         kept: string[];
         withheld: string[];
     };
+  workerSandboxNote (packages/host-runtime/src/server/worker-sandbox.ts)
+    export function workerSandboxNote(sandbox: WorkerSandbox, facts?: WorkerNoteFacts, legacyWorkspace?: boolean): string;
+  workerSandboxWarnings (packages/host-runtime/src/server/worker-sandbox.ts)
+    export function workerSandboxWarnings(sandbox: WorkerSandbox): string[];
   workspaceWriteRefusal (packages/host-runtime/src/server/workspace-refusal.ts)
     export function workspaceWriteRefusal(sandbox: WorkerSandbox | undefined, _toolName: string, _input: unknown, _cwd?: string, failure?: unknown): string | undefined;

@@ -9,6 +9,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { OUTER_SANDBOX } from "./helpers/outer-sandbox";
 
 const ROOT = join(import.meta.dir, "..");
 const ORIGIN_HOST = "ithaca.odysseus.test";
@@ -56,15 +57,7 @@ async function measure() {
     writeFileSync(hosts, `127.0.0.1 localhost\n127.0.0.1 ${ORIGIN_HOST}\n::1 localhost\n`);
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...OUTER_SANDBOX,
         "--tmpfs",
         "/run",
         "--ro-bind",

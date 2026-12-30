@@ -245,3 +245,59 @@ for (const name of ["bash", "grep"] as const)
         await brain.cleanup();
       }
     });
+
+/** A wrapper that logs its pid and process group before it becomes the program. */
+function groupWrapper(): { path: string; log: string } {
+  const dir = mkdtempSync(join(tmpdir(), "pi-exec-group-"));
+  temps.push(dir);
+  const log = join(dir, "group.log");
+  const path = join(dir, "group-wrapper.sh");
+  writeFileSync(
+    path,
+    `#!/bin/sh\nread -r _ _ _ _ group _ < /proc/$$/stat\nprintf '%s %s\\n' "$$" "$group" >> '${log}'\nexec "$@"\n`,
+    { mode: 0o755 },
+  );
+  return { path, log };
+}
+
+// `killWrapped` signals the wrapper's whole group, so a wrapped child has to lead one (#2772).
+test("a wrapped child leads its own process group; an unwrapped one stays in this process's", async () => {
+  const brain = await makeEmptyBrain();
+  const access: ReturnType<typeof createBrainAccess>[] = [];
+  try {
+    for (const name of ["bash", "grep", "brain_search"] as const) {
+      const { path, log } = groupWrapper();
+      const wrapped = createBrainAccess(brain.root, { exec: { wrapper: path } });
+      access.push(wrapped);
+      const tool = createBrainTools({
+        brain: wrapped,
+        exec: { wrapper: path },
+        turn: createTurnContext(),
+        lock: toolLockFromKeyed(createKeyedLock()),
+      }).find((candidate) => candidate.name === name)!;
+      const params = {
+        bash: { command: "true" },
+        grep: { pattern: "Ithaca" },
+        brain_search: { query: "Ithaca" },
+      }[name];
+      // The empty brain has no index, so the search itself fails; its child still started.
+      await Promise.resolve(tool.execute(name, params, undefined, undefined, CTX)).catch(() => {});
+      const [pid, group] = readFileSync(log, "utf-8").trim().split(" ");
+      expect(group, `WRAPPED_CHILD_LEADS_ITS_GROUP: ${name}`).toBe(pid!);
+    }
+    delete process.env.BRAIN_UI_EXEC_WRAPPER;
+    const plain = await toolsFor(brain.root, {}).bash!.execute(
+      "plain",
+      { command: "read -r _ _ _ _ group _ < /proc/$$/stat; echo $$ $group" },
+      undefined,
+      undefined,
+      CTX,
+    );
+    const [pid, group] = resultText(plain).trim().split(/\s+/);
+    expect(group, "UNWRAPPED_CHILD_STAYS_IN_OUR_GROUP").toMatch(/^\d+$/);
+    expect(group, "UNWRAPPED_CHILD_STAYS_IN_OUR_GROUP").not.toBe(pid!);
+  } finally {
+    await Promise.all(access.map((one) => one.close()));
+    brain.cleanup();
+  }
+}, 30_000);

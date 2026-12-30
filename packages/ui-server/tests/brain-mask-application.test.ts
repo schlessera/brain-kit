@@ -1,3 +1,5 @@
+import { claudeMaskFilename } from "@schlessera/brain-backend-claude";
+import { piMaskFilename } from "@schlessera/brain-backend-pi";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
@@ -50,6 +52,7 @@ function app(protectedPaths?: string[], workspaceReadOnly = false) {
   const maintenance = createFixtureMaintenanceHost(root);
   maintenanceOwners.push(maintenance);
   return createMaskApplication({
+    maskFilename: claudeMaskFilename,
     root,
     maintenance,
     principalId: "odysseus",
@@ -68,7 +71,7 @@ function request(overrides: Record<string, unknown> = {}) {
   return {
     principalId: "odysseus",
     turnId: "raft-turn",
-    base: readMaskBase(root, imagePath),
+    base: readMaskBase(root, imagePath, claudeMaskFilename),
     input: { imagePath, maskPath, png },
     ...overrides,
   };
@@ -146,7 +149,7 @@ test("mask hardlink and symlink aliases cannot change policy", async () => {
     [symlinkSync, "is a symlink"],
   ] as const) {
     alias(join(root, "context/policies/crew.md"), join(root, maskPath));
-    expect(() => readMaskBase(root, imagePath)).toThrow(refusal);
+    expect(() => readMaskBase(root, imagePath, claudeMaskFilename)).toThrow(refusal);
     expect(readFileSync(join(root, "context/policies/crew.md"), "utf8")).toBe(
       "Athena owns these policy bytes.\n",
     );
@@ -172,7 +175,7 @@ test("scratch mask prunes under the same authority and records actual removals",
   const result = await app()({
     principalId: "odysseus",
     turnId: "raft-turn",
-    base: readMaskBase(root, imagePath),
+    base: readMaskBase(root, imagePath, claudeMaskFilename),
     input: { imagePath, maskPath, png },
   });
   expect(result.ok, result.message).toBe(true);
@@ -203,7 +206,7 @@ test("retained pins over the cap do not let the scratch mask's own prune delete 
   const result = await app()({
     principalId: "odysseus",
     turnId: "raft-turn",
-    base: readMaskBase(root, imagePath),
+    base: readMaskBase(root, imagePath, claudeMaskFilename),
     input: { imagePath, maskPath, png },
   });
   expect(result.ok, result.message).toBe(true);
@@ -227,7 +230,7 @@ test.each([
     {
       principalId: "odysseus",
       turnId: "raft-turn",
-      base: readMaskBase(root, "assets/raft.png"),
+      base: readMaskBase(root, "assets/raft.png", claudeMaskFilename),
       input: { imagePath, maskPath, png },
     },
     code,
@@ -235,8 +238,12 @@ test.each([
 });
 test("non-image source and missing image refuse", () => {
   writeFileSync(join(root, "assets/raft.txt"), png);
-  expect(() => readMaskBase(root, "assets/raft.txt")).toThrow("submitted image");
-  expect(() => readMaskBase(root, "assets/missing.png")).toThrow("does not exist");
+  expect(() => readMaskBase(root, "assets/raft.txt", claudeMaskFilename)).toThrow(
+    "submitted image",
+  );
+  expect(() => readMaskBase(root, "assets/missing.png", claudeMaskFilename)).toThrow(
+    "does not exist",
+  );
 });
 test("unexpected mask request keys refuse", async () => {
   await refused(
@@ -256,6 +263,7 @@ test("a stale previous mask refuses and preserves its bytes", async () => {
 test("validated PNG bytes are owned before lock admission", async () => {
   const bytes = Uint8Array.from(png);
   const apply = createMaskApplication({
+    maskFilename: claudeMaskFilename,
     root,
     principalId: "odysseus",
     turnId: "raft-turn",
@@ -284,13 +292,15 @@ test("mask membership is rechecked immediately before commit", async () => {
 });
 
 test("mask base reader independently refuses traversal before resolving a mask shape", () => {
-  expect(() => readMaskBase(root, "assets/../assets/raft.png")).toThrow("without traversal");
+  expect(() => readMaskBase(root, "assets/../assets/raft.png", claudeMaskFilename)).toThrow(
+    "without traversal",
+  );
 });
 
 test("trusted pi mask identity refuses the Claude filename and accepts only the pi filename", async () => {
   const apply = createMaskApplication({
     root,
-    backend: "pi",
+    maskFilename: piMaskFilename,
     principalId: "odysseus",
     turnId: "raft-turn",
     signal: controller.signal,
@@ -299,7 +309,7 @@ test("trusted pi mask identity refuses the Claude filename and accepts only the 
     isAvailable: () => available,
     record: (result) => records.push(result),
   });
-  const base = readMaskBase(root, imagePath, "pi");
+  const base = readMaskBase(root, imagePath, piMaskFilename);
   const wrong = await apply({ ...request(), base });
   expect(wrong.code, "worker input cannot select the other adapter's filename").toBe(
     "invalid_target",
@@ -324,6 +334,7 @@ test.each(["ignored", "nonignored", "unavailable", "failed", "timeout", "launch"
     writeFileSync(join(root, imagePath), png);
     let queries = 0;
     const apply = createMaskApplication({
+      maskFilename: claudeMaskFilename,
       root,
       principalId: "odysseus",
       turnId: "raft-turn",
@@ -355,7 +366,7 @@ test.each(["ignored", "nonignored", "unavailable", "failed", "timeout", "launch"
     const result = await apply({
       principalId: "odysseus",
       turnId: "raft-turn",
-      base: readMaskBase(root, imagePath),
+      base: readMaskBase(root, imagePath, claudeMaskFilename),
       input: { imagePath, maskPath, png },
     });
     expect(queries, "HOSTED_MASK_QUERY_ACTUALLY_AWAITED").toBe(1);
@@ -396,6 +407,7 @@ test.each(["directory", "image", "mask", "authority", "cancel"] as const)(
     writeFileSync(join(root, imagePath), png);
     const changed = Buffer.from("Odysseus newer bytes");
     const apply = createMaskApplication({
+      maskFilename: claudeMaskFilename,
       root,
       principalId: "odysseus",
       turnId: "raft-turn",
@@ -422,7 +434,7 @@ test.each(["directory", "image", "mask", "authority", "cancel"] as const)(
     const result = await apply({
       principalId: "odysseus",
       turnId: "raft-turn",
-      base: readMaskBase(root, imagePath),
+      base: readMaskBase(root, imagePath, claudeMaskFilename),
       input: { imagePath, maskPath, png },
     });
     expect(result.ok).toBe(false);
@@ -451,7 +463,7 @@ test("workspace inspection protection refuses the host mask write", async () => 
   )({
     principalId: "odysseus",
     turnId: "raft-turn",
-    base: readMaskBase(root, imagePath),
+    base: readMaskBase(root, imagePath, claudeMaskFilename),
     input: { imagePath, maskPath, png },
   });
   expect(result.message, "IMPLICIT_INSPECTION_WRITE_NAMES_REMEDIES").toContain(
@@ -476,7 +488,7 @@ test("implicit inspection preserves secret target protection outside the checkou
   )({
     principalId: "odysseus",
     turnId: "raft-turn",
-    base: readMaskBase(root, imagePath),
+    base: readMaskBase(root, imagePath, claudeMaskFilename),
     input: { imagePath, maskPath, png },
   });
   expect(result.code, "IMPLICIT_INSPECTION_RETAINS_SECRET_TARGET_GUARD").toBe("policy_denied");

@@ -45,7 +45,7 @@ export function applications(root: string, mock = makeMockBridge()) {
       startedAt: 1,
       abortController: new AbortController(),
     } as unknown as Parameters<typeof createBridgeContext>[1],
-    { backendId: "pi", promptText: "Return to Ithaca" },
+    { backendId: "pi", bridgeToolPrefix: "", promptText: "Return to Ithaca" },
   );
   const { bridge } = mock;
   Object.assign(

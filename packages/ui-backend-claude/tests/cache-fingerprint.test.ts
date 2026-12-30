@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import * as reads from "@schlessera/brain/internal/read-definitions";
+import * as reads from "@schlessera/brain/read-definitions";
 import { sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
 import { installTestHome } from "../../../scripts/test-home.js";
 import type { BrainBridgeInventory, ModuleToolDefinition } from "../src/brain-module-tools";

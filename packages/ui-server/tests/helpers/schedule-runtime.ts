@@ -44,6 +44,7 @@ export function scriptedBackend(script: Script) {
   const calls: StartTurnRequest[] = [];
   const backend: AgentBackend = {
     id: POLICY.backendId,
+    bridgeToolPrefix: POLICY.backendId === "claude" ? "mcp__brain-ui__" : "",
     capabilities: {
       autonomous: true,
       restrictedAutonomous: true,

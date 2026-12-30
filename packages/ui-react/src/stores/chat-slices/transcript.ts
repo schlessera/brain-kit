@@ -27,7 +27,7 @@ import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.
  * the tool of a question drawn on a running turn's empty answer. Otherwise it
  * learns only the binding. The host still says which questions await answers.
  */
-function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: SessionChat) {
+export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: SessionChat) {
   let slot = page?.askUser ?? null;
   const known = new Map<string, AskUserExchange>();
   // Drawn on a row that does not hold its tool yet, such as a running turn's empty answer.
@@ -53,7 +53,7 @@ function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: Sess
     const exchanges = row.askUserExchanges.map((saved) => {
       const live = known.get(saved.requestId);
       if (!live || !sameAskKind(live, saved)) return saved;
-      if (!row.toolCalls.some((t) => t.id === saved.requestId && isAskExchangeTool(t.name))) {
+      if (!row.toolCalls.some((t) => t.id === saved.requestId && isAskExchangeTool(t))) {
         if (saved === live) temporary.set(live, i);
         return saved;
       }

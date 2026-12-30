@@ -3,6 +3,7 @@ import { DEADLINE_FACTOR_ENV, watchdogMs } from "../../scripts/test-deadlines.js
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { directory as maintenanceLedger } from "../../packages/host-runtime/src/server/maintenance-temp-ledger.ts";
 import { TEST_MANAGED_SETTINGS } from "../../scripts/claude-launch.ts";
 import { WSL_SYSTEM32, wslPolicyMasks } from "../../scripts/measure/claude-runtime-isolation.ts";
 
@@ -346,6 +347,10 @@ export function offlineArgv(
  * that `exists`, the masks the measurement isolation lays (#6117). With
  * `windowsSystem32` the probe sees that directory at `/mnt/c/Windows/System32`
  * on an otherwise empty `/mnt` in their place, whatever the host has.
+ * The probe gets a maintenance ledger of its own: the default one belongs to
+ * every process of this user on the host, and a worker that cannot reserve in
+ * time tells its model that scratch is read-only (#6387).
+ * Like `OUTER_SANDBOX`, it lays no `--proc` over the inherited /proc (#1710).
  */
 export function offlineIsolation(
   scratch: string,
@@ -369,6 +374,9 @@ export function offlineIsolation(
     : options.isolateManagedSettings
       ? wslPolicyMasks(exists).flatMap((path) => ["--tmpfs", path])
       : [];
+  const ledger = join(scratch, "maintenance-ledger");
+  for (const path of [ledger, maintenanceLedger()])
+    mkdirSync(path, { recursive: true, mode: 0o700 });
   const inner = join(scratch, "managed-settings");
   const etc = options.isolateManagedSettings ? privateEtc(inner, options.managedSettings) : [];
   if (options.isolateManagedSettings && options.managedSettings)
@@ -380,10 +388,11 @@ export function offlineIsolation(
     "--bind",
     "/",
     "/",
+    "--bind",
+    ledger,
+    maintenanceLedger(),
     ...etc,
     ...windows,
-    "--proc",
-    "/proc",
     "--dev",
     "/dev",
   ];

@@ -9,6 +9,10 @@ import {
   REQUEST_SECRET_TOOL_NAME,
   WEB_TOOL_NAME_LIST,
 } from "@schlessera/brain-ui-sdk/server";
+
+/** Pi registers bridge tools under their canonical names. */
+export const PI_BRIDGE_TOOL_PREFIX = "";
+
 /**
  * The curated brain tool surface for the pi backend.
  *
@@ -269,7 +273,7 @@ export const DEFAULT_PI_ALLOWED_TOOLS: readonly string[] = [
   "write_file",
   "edit_file",
   "bash",
-  ...BRIDGE_TOOL_POSTURE.allowedTools("pi"),
+  ...BRIDGE_TOOL_POSTURE.allowedTools(PI_BRIDGE_TOOL_PREFIX),
   // Apify (#3162): the host decides every call and asks per exact run; a tool
   // card would add a rememberable grant that authorizes nothing.
   ...Object.values(APIFY_TOOL_NAMES),

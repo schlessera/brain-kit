@@ -156,8 +156,8 @@ type Tool = "search" | "read";
 /** The names a Gmail call arrives under: the Claude bridge name and Pi's bare one. */
 const spellings = (tool: Tool) =>
   [
-    [visibleToolName(GMAIL_TOOL_NAMES[tool], "claude"), "claude"],
-    [visibleToolName(GMAIL_TOOL_NAMES[tool], "pi"), "pi"],
+    [visibleToolName(GMAIL_TOOL_NAMES[tool], "mcp__brain-ui__"), "claude"],
+    [visibleToolName(GMAIL_TOOL_NAMES[tool], ""), "pi"],
   ] as const;
 /** The pre-rename prefix: older than the Gmail tools, and refused by the detail route. */
 const legacy = (tool: Tool) => `mcp__brain_ui__${GMAIL_TOOL_NAMES[tool]}`;
@@ -179,7 +179,10 @@ function call(name: string, output: unknown, over: Partial<ToolCallView> = {}): 
 
 function renderer(tool: Tool, backend: "claude" | "pi" = "pi") {
   registerBuiltinRenderers();
-  const name = visibleToolName(GMAIL_TOOL_NAMES[tool], backend);
+  const name = visibleToolName(
+    GMAIL_TOOL_NAMES[tool],
+    backend === "claude" ? "mcp__brain-ui__" : "",
+  );
   return { name, renderer: resolveToolRenderer(call(name, undefined), backend)! };
 }
 
@@ -263,7 +266,7 @@ function Transcript() {
 function transcript(
   output: string,
   call: { name: string; input: Record<string, unknown> } = {
-    name: visibleToolName(GMAIL_TOOL_NAMES.read, "claude"),
+    name: visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__"),
     input: { target: "thread", id: THREAD, view: "content" },
   },
   setup?: (root: BrainUiRoot) => void,
@@ -845,7 +848,7 @@ describe("the transcript's Copy output", () => {
   }
 
   const SEARCH_CALL = {
-    name: visibleToolName(GMAIL_TOOL_NAMES.search, "claude"),
+    name: visibleToolName(GMAIL_TOOL_NAMES.search, "mcp__brain-ui__"),
     input: SEARCH_INPUT,
   };
   const kinds: {
@@ -901,7 +904,7 @@ describe("the transcript's Copy output", () => {
     (over: Partial<ToolRenderer> = {}) =>
     (root: BrainUiRoot) => {
       registerBuiltinRenderers(root.renderers);
-      const name = visibleToolName(GMAIL_TOOL_NAMES.read, "claude");
+      const name = visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__");
       const original = root.renderers.resolve(call(name, "{}"), "claude")!;
       root.renderers.register({
         renderers: [
@@ -990,7 +993,7 @@ describe("the tool row: effect class and view", () => {
     const tools: ToolCall[] = [
       {
         id: "s1",
-        name: visibleToolName(GMAIL_TOOL_NAMES.search, "claude"),
+        name: visibleToolName(GMAIL_TOOL_NAMES.search, "mcp__brain-ui__"),
         input: SEARCH_INPUT,
         inputJson: JSON.stringify(SEARCH_INPUT),
         output: JSON.stringify(searchPage("content")),
@@ -999,7 +1002,7 @@ describe("the tool row: effect class and view", () => {
       },
       {
         id: "r1",
-        name: visibleToolName(GMAIL_TOOL_NAMES.read, "claude"),
+        name: visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__"),
         input: { target: "thread", id: "19a1c0de0f2b4a01", view: "structured" },
         inputJson: "{}",
         output: JSON.stringify(threadRead("structured")),

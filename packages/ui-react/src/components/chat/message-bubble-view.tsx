@@ -424,14 +424,14 @@ function groupParts(
     if (part.kind === "tool") {
       const tool = toolCalls[part.toolIndex];
       if (!tool) continue;
-      if (isAskExchangeTool(tool.name)) {
+      if (isAskExchangeTool(tool)) {
         const exchange = byPart.get(partIndex);
         if (exchange) {
           groups.push({ kind: "askUser", exchange, isLast: false });
         }
         continue;
       }
-      if (isShowBlockTool(tool.name)) {
+      if (isShowBlockTool(tool)) {
         const payload = cachedShowBlockPayload(tool);
         if (payload?.block.kind === "suggestions") continue;
         if (payload) {

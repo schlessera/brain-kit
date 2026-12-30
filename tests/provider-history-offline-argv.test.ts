@@ -87,8 +87,6 @@ test("a stand-in System32 replaces the host's Windows side whatever exists", () 
     "--bind",
     "/srv/ithaca/system32",
     SYSTEM32,
-    "--proc",
-    "/proc",
     "--dev",
     "/dev",
   ]);

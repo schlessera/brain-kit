@@ -6,6 +6,7 @@
  * descendants, and the refusal is the hosted application's. A target outside
  * the set still writes.
  */
+import { claudeMaskFilename } from "@schlessera/brain-backend-claude";
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
@@ -161,6 +162,7 @@ async function autonomousApply(
     escalations = 0;
   const backend: AgentBackend = {
     id: "pi",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     startTurn: async (req) => {
       applied = await req.bridge.applyBrain!(proposal);
@@ -412,6 +414,7 @@ test("an image mask refuses a target a protected link names, and still writes be
   const view = createFixtureWorkerStartupView(brain);
   cleanup.push(() => view.cleanup());
   const apply = createMaskApplication({
+    maskFilename: claudeMaskFilename,
     maintenance: {
       startupView: view,
       tempDomain: { statePath: join(view.storage.root, "maintenance-state.db") },
@@ -429,7 +432,7 @@ test("an image mask refuses a target a protected link names, and still writes be
   const refused = await apply({
     principalId: "odysseus",
     turnId: "mask",
-    base: readMaskBase(brain, "assets/raft.png"),
+    base: readMaskBase(brain, "assets/raft.png", claudeMaskFilename),
     input: { imagePath: "assets/raft.png", maskPath: "assets/raft-mask.png", png },
   });
   expect({ ok: refused.ok, code: refused.code }, "MASK_PROTECTED_LINK_TARGET_REFUSED").toEqual({
@@ -441,7 +444,7 @@ test("an image mask refuses a target a protected link names, and still writes be
   const written = await apply({
     principalId: "odysseus",
     turnId: "mask",
-    base: readMaskBase(brain, "notes/raft.png"),
+    base: readMaskBase(brain, "notes/raft.png", claudeMaskFilename),
     input: { imagePath: "notes/raft.png", maskPath: "notes/raft-mask.png", png },
   });
   expect(written.ok, written.message).toBe(true);
@@ -460,6 +463,7 @@ test("an image mask's scratch prune keeps the expired file a protected link name
   const view = createFixtureWorkerStartupView(brain);
   cleanup.push(() => view.cleanup());
   const apply = createMaskApplication({
+    maskFilename: claudeMaskFilename,
     maintenance: {
       startupView: view,
       tempDomain: { statePath: join(view.storage.root, "maintenance-state.db") },
@@ -477,7 +481,7 @@ test("an image mask's scratch prune keeps the expired file a protected link name
   const result = await apply({
     principalId: "odysseus",
     turnId: "prune",
-    base: readMaskBase(brain, ".brain/scratch/raft.png"),
+    base: readMaskBase(brain, ".brain/scratch/raft.png", claudeMaskFilename),
     input: { imagePath: ".brain/scratch/raft.png", maskPath: ".brain/scratch/raft-mask.png", png },
   });
   expect(result.ok, result.message).toBe(true);

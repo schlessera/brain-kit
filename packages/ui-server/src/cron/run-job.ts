@@ -10,12 +10,11 @@ import { createActivityStore } from "../activity/store.js";
 import { openSharedUiDb } from "../db/client.js";
 import { startCronSpan } from "./activity.js";
 import { recordCronRun } from "./scheduler.js";
-import type { ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
+import { execWrapperSpawnOptions, type ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 import { isSyncJob, TRUSTED_JOB_NAMES } from "./emit.js";
 import type { MaintenanceGitPublication } from "../brain/maintenance-git-publication.js";
 import { cronJobClass, type HostBoundary } from "../brain/host-boundary.js";
 import { parseSyncResult, syncActivityAttrs, syncMessage } from "../brain/sync-result.js";
-import { execWrapperSpawnOptions } from "@schlessera/brain-ui-sdk/internal";
 import type { JobRepositories } from "./job-repositories.js";
 import {
   githubRepositoryOf,

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
+import { createWorkerFileObserver } from "@schlessera/brain-host-runtime";
 import * as host from "@schlessera/brain-host-runtime/internal";
 import {
   BackendRequestError,
@@ -225,7 +226,7 @@ export function scriptedWorkers() {
         await current.launch?.();
         const brain = options.brainPath;
         return Object.assign(scriptedWorkerPeer(current), {
-          observeFile: host.createWorkerFileObserver({
+          observeFile: createWorkerFileObserver({
             brain,
             configurationRoot: brain,
             areas: [],

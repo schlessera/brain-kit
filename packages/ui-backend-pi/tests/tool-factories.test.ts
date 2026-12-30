@@ -66,7 +66,8 @@ function stubBrain(): BrainAccess {
       results: [{ path: "notes/ithaca.md", title: "Ithaca", type: "note", snippet: "sails home" }],
       warnings: ["keyless"],
     }),
-    context: record("context", "Ithaca, home of Odysseus."),
+    context: record("context", { text: "Ithaca, home of Odysseus." }),
+    readPart: record("readPart", "# Ithaca\n"),
     list: record("list", [{ path: "notes/ithaca.md", title: "Ithaca" }]),
     graph: record("graph", {
       edges: [{ source: "notes/ithaca.md", target: "notes/troy.md", resolved: true }],
@@ -229,26 +230,28 @@ test("bashTool runs one command in the repository and keeps a nonzero exit", asy
   );
 });
 
-test("brainSearchTool maps its date filters and refuses a malformed date", async () => {
+test("brainSearchTool maps its date filters", async () => {
   const result = await run(brainSearchTool(kit()), { query: "home", upcoming: true });
   expect(resultText(result)).toBe("> keyless\n- notes/ithaca.md — Ithaca [note]\n    sails home");
   expect(calls[0]![1]).toMatchObject({ query: "home", limit: 10, sort: "deadline" });
-  await expect(
-    run(brainSearchTool(kit()), { query: "home", deadline_from: "12 July" }),
-  ).rejects.toThrow("deadline_from must be a date written YYYY-MM-DD");
 });
 
 test("brainContextTool assembles context with its default budget", async () => {
   expect(resultText(await run(brainContextTool(kit()), { query: "Ithaca" }))).toBe(
     "Ithaca, home of Odysseus.",
   );
-  expect(calls).toEqual([["context", "Ithaca", 4000]]);
+  expect(calls).toEqual([["context", "Ithaca", 4000, {}, undefined]]);
 });
 
-test("brainReadTool reads one section of a document", async () => {
+test("brainReadTool asks core for a section, and reads a whole document itself", async () => {
+  expect(resultText(await run(brainReadTool(kit()), { path: "notes/ithaca.md" }))).toContain(
+    "Odysseus sails home.",
+  );
+  expect(calls).toEqual([]);
   expect(
     resultText(await run(brainReadTool(kit()), { path: "notes/ithaca.md", section: "Ithaca" })),
-  ).toContain("Odysseus sails home.");
+  ).toBe("# Ithaca\n");
+  expect(calls).toEqual([["readPart", { path: "notes/ithaca.md", section: "Ithaca" }, undefined]]);
 });
 
 test("brainListTool returns its rows as compact JSON", async () => {

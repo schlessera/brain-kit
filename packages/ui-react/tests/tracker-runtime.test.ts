@@ -37,6 +37,7 @@ beforeAll(async () => {
   if (!executablePath) return;
   backend = {
     id: "trackers-scripted",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: false,

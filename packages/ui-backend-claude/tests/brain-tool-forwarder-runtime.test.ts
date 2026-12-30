@@ -22,10 +22,10 @@ import type { BrainBridgeInventory } from "../src/brain-module-tools.js";
 import { openDatabase } from "@schlessera/brain/internal";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { restrictedReadPaths } from "@schlessera/brain-host-runtime";
 import {
   launchLimits,
   processStateLedger,
-  restrictedReadPaths,
   resolveTurnTempLimits,
 } from "@schlessera/brain-host-runtime/internal";
 import {

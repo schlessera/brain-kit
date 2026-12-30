@@ -38,6 +38,7 @@ import { MIN_BRAIN_CLI_VERSION } from "../src/brain/client";
 import { installFakeBrain } from "./helpers/fake-brain-cli";
 import * as referenceTransport from "../src/brain/reference-transport";
 import { readdirSync } from "node:fs";
+import { OUTER_SANDBOX } from "../../../tests/helpers/outer-sandbox";
 const roots: string[] = [];
 const nativeCleanup: (() => Promise<void>)[] = [];
 const cleanupsAfter: (() => void)[] = [];
@@ -346,8 +347,6 @@ describe("operational state boot refusal (#1649)", () => {
             "--bind",
             f.state,
             mounted,
-            "--proc",
-            "/proc",
             "--dev",
             "/dev",
             process.execPath,
@@ -391,15 +390,7 @@ describe("operational state boot refusal (#1649)", () => {
     // namespace. /tmp or a home mask cannot hide a broken resolved-target mask.
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...OUTER_SANDBOX,
         "--tmpfs",
         "/opt",
         "--bind",

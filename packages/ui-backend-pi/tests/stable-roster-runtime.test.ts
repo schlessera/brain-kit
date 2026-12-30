@@ -2,20 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { OUTER_SANDBOX } from "../../../tests/helpers/outer-sandbox";
 test("Pi native workers retain full schemas across no-grant, typed and missing-handler turns without authority widening", async () => {
   const root = resolve(import.meta.dir, "../../.."),
     scratch = mkdtempSync(join(tmpdir(), "odysseus-pi-roster-"));
   const child = Bun.spawn(
     [
-      "bwrap",
-      "--unshare-net",
-      "--bind",
-      "/",
-      "/",
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
+      ...OUTER_SANDBOX,
       process.execPath,
       "--preload",
       join(root, "scripts/test-network-child-preload.ts"),

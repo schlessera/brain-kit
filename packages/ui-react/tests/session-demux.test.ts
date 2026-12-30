@@ -105,6 +105,34 @@ describe("session demux (handleServerMessage)", () => {
     expect(state.buffers["B"].isStreaming).toBe(true);
   });
 
+  test("a result keeps its state room unless its turn never ran or passed the limit (#2492)", () => {
+    const stateRoom = { usedBytes: 6, allowanceBytes: 16, observedAt: 1 };
+    const result = (sessionId: string, errorClass?: string) => {
+      useChatStore.getState().setMessages(sessionId, []);
+      handleServerMessage({
+        type: "result",
+        sessionId,
+        durationMs: 1,
+        numTurns: 1,
+        isError: errorClass !== undefined,
+        ...(errorClass ? { outcome: "error", failure: { errorClass, message: "Ended" } } : {}),
+        stateRoom,
+      } as ServerMessage);
+      return useChatStore.getState().stateRooms[sessionId]?.observation;
+    };
+    try {
+      expect(result("room-ok")).toEqual(stateRoom);
+      expect(result("room-overloaded", "overloaded")).toEqual(stateRoom);
+      for (const errorClass of ["worker_state_busy", "session_too_large", "worker_state_exceeded"])
+        expect(
+          result(`room-${errorClass}`, errorClass),
+          `NO_ROOM_KEPT: ${errorClass}`,
+        ).toBeUndefined();
+    } finally {
+      useChatStore.setState({ stateRooms: {} });
+    }
+  });
+
   test("message_blocks arrives after the result and never reopens a finished session", () => {
     const store = useChatStore.getState();
     store.setMessages("A", []);

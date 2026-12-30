@@ -9,6 +9,7 @@ import type {
   TurnFailure,
   TurnUsage,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { TurnGovernancePolicy } from "../../brain/governance-policy.js";
 import type { TurnDataTree } from "../../brain/turn-data-tree.js";
 import {
@@ -46,6 +47,8 @@ export interface GoogleInferenceGate {
 export interface MakeBridgeOptions {
   promptText: string;
   backendId: string;
+  /** The backend's declared `bridgeToolPrefix`; null when it exposes no bridge tools. */
+  bridgeToolPrefix: string | null;
   recorder?: TurnRecorder | undefined;
   /**
    * Called once, with the first session id `session_info` names. A new
@@ -133,6 +136,7 @@ export interface BridgeContext {
   readonly host: WsHost;
   readonly turn: RunningTurn;
   readonly backendId: string;
+  readonly bridgeToolPrefix: string | null;
   readonly turnId: string;
   readonly requestId: string | undefined;
   readonly principalId: string;
@@ -168,7 +172,7 @@ export interface BridgeContext {
   afterHolds<T>(effect: () => T, holds?: boolean | AuthorityHold): Promise<Awaited<T>>;
   /** Share state is a server record, not Markdown: a hold that begins mid-call does not void it. */
   current(): boolean;
-  /** The name a backend registers a brain-ui bridge tool under. */
+  /** The name a backend registers a brain-ui bridge tool under; the bare name, as a label, where it registers none. */
   toolName(name: string): string;
   /**
    * Host bridge tools run outside the worker's mounts, so they refuse the
@@ -184,7 +188,8 @@ export function createBridgeContext(
   turn: RunningTurn,
   options: MakeBridgeOptions,
 ): BridgeContext {
-  const { backendId, recorder, mainModel, workerProfile, providerMasks } = options;
+  const { backendId, bridgeToolPrefix, recorder, mainModel, workerProfile, providerMasks } =
+    options;
   const turnId = turn.turnId;
   const principalId = turn.principalId;
   const activityQuery = host.activity?.query;
@@ -341,6 +346,7 @@ export function createBridgeContext(
     host,
     turn,
     backendId,
+    bridgeToolPrefix,
     turnId,
     requestId: turn.requestId,
     principalId,
@@ -368,7 +374,7 @@ export function createBridgeContext(
     assertAuthority,
     afterHolds,
     current,
-    toolName: (name: string) => (backendId === "claude" ? `mcp__brain-ui__${name}` : name),
+    toolName: (name: string) => visibleToolName(name, bridgeToolPrefix ?? ""),
     maskGuard,
     admissionSafety: safety,
   };

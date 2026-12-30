@@ -185,6 +185,7 @@ signatures (every public export and the types it is made of)
   BackendInfo (packages/ui-react/src/lib/api-client.ts)
     export interface BackendInfo {
         id: string;
+        bridgeToolPrefix?: string | null;
         stateRoomAllowance?: {
             bytes: number;
             observedAt: number;
@@ -1007,6 +1008,7 @@ signatures (every public export and the types it is made of)
         policyChange?: PolicyChangeReview;
         id: string;
         name: string;
+        bridgeTool?: string | null;
         input: Record<string, unknown>;
         inputJson: string;
         output?: string;

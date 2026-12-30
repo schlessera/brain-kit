@@ -11,6 +11,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { MEASURED_RUNTIME } from "../src/measured-runtime";
 import { backendModule } from "../src/module";
@@ -195,14 +196,12 @@ describe("probeClaudeRuntime", () => {
 });
 
 describe("installedAgentSdkVersion", () => {
-  test("reads the version of the SDK copy it resolved, not the measured constant", () => {
-    const dir = tempDir("sdk-copy-");
-    writeFileSync(
-      join(dir, "package.json"),
-      JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: "0.3.999" }),
-    );
-    writeFileSync(join(dir, "sdk.mjs"), "");
-    expect(installedAgentSdkVersion(join(dir, "sdk.mjs"))).toBe("0.3.999");
+  test("reads the installed SDK's own manifest", () => {
+    // Which copy is read, and its range, are the SDK's tests (loaded-sdk.test.ts).
+    const entry = fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk"));
+    const manifest = JSON.parse(readFileSync(join(dirname(entry), "package.json"), "utf8"));
+    expect(manifest.name).toBe("@anthropic-ai/claude-agent-sdk");
+    expect(installedAgentSdkVersion()).toBe(manifest.version);
   });
 });
 

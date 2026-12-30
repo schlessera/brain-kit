@@ -71,6 +71,8 @@ export function autonomousCapabilities(
 
 export function makeFakeBackend(options: {
   id: string;
+  /** Default: what the first-party backend of that id declares, else bare names. */
+  bridgeToolPrefix?: string | null;
   profiles?: ProviderInfo[];
   sessions?: ChatSession[];
   histories?: Record<string, SessionHistoryMessage[]>;
@@ -83,6 +85,12 @@ export function makeFakeBackend(options: {
 }): AgentBackend {
   return {
     id: options.id,
+    bridgeToolPrefix:
+      options.bridgeToolPrefix !== undefined
+        ? options.bridgeToolPrefix
+        : options.id === "claude"
+          ? "mcp__brain-ui__"
+          : "",
     capabilities: fakeCapabilities(options.capabilities),
     listProfiles: () => options.profiles ?? [{ id: options.id, label: options.id.toUpperCase() }],
     startTurn: options.startTurn ?? (async () => {}),

@@ -150,6 +150,7 @@ beforeAll(
       });
       const backend: AgentBackend = {
         id: "drafts-scripted",
+        bridgeToolPrefix: "",
         capabilities: {
           resume: true,
           permissions: false,

@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { WORKER_EMPTY_HOME } from "@schlessera/brain-host-runtime";
 import * as internal from "@schlessera/brain-host-runtime/internal";
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
 import {
@@ -158,7 +159,7 @@ for (const mode of ["inventory", "forwarder"] as const)
       expect(input.env.PATH, "BRAIN_SUBPROCESS_USES_WORKER_PATH").toBe(
         brainWorkerPath(f.brain, f.input.env.PATH),
       );
-      expect(input.env.HOME).toBe(internal.WORKER_EMPTY_HOME);
+      expect(input.env.HOME).toBe(WORKER_EMPTY_HOME);
       expect(input.hostHome).toBe(f.root);
       expect(input.env.ODYSSEUS).toBe("retained");
       for (const name of [

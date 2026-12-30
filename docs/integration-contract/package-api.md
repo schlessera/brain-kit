@@ -2361,7 +2361,6 @@ private member is.
 
 Entry points named `/internal` (`@schlessera/brain/internal`,
 `@schlessera/brain/internal/graph`, `@schlessera/brain/internal/apify` (additive, #3162),
-`@schlessera/brain/internal/read-definitions` (additive, #4325: the read tools' static definitions, loading no database),
 `@schlessera/brain/internal/module-tool-inventory` (additive, #4381: the active modules' MCP tool definitions),
 `@schlessera/brain-apify/internal` and `@schlessera/brain-apify/internal/catalog` (additive, #3162; moved out of `brain-common` by #5256),
 `@schlessera/brain-host-runtime/internal` (#5256),
@@ -2369,9 +2368,13 @@ Entry points named `/internal` (`@schlessera/brain/internal`,
 `@schlessera/brain-scrape/internal`, `@schlessera/brain-render-template/internal`,
 `@schlessera/brain-ui-kit/internal`, `@schlessera/brain-ui-sdk/internal`,
 `@schlessera/brain-ui-sdk/internal/client`, `@schlessera/brain-ui-server/internal`,
-`@schlessera/brain-geo/internal` and the two backends' `/internal`)
+and `@schlessera/brain-backend-pi/internal`)
 are first-party implementation sharing with no compatibility guarantee. Use
-them only with the same lockstep version, if at all.
+them only with the same lockstep version, if at all. One exists only while
+something outside its package imports it: #1401 removed
+`@schlessera/brain/internal/read-definitions`, `@schlessera/brain-geo/internal`
+and `@schlessera/brain-backend-claude/internal`
+([the ruling](../decisions/unused-internal-entries.md)).
 
 **Breaking pre-1.0 narrowing (#1053).** The surfaces #534 left public because
 a public declaration reached them, or because their classification was
@@ -2412,13 +2415,13 @@ uncertain, follow a maintainer ruling per item:
   `LocationHandlerOptions`), `wrapCommand` and `execWrapperSpawnOptions` from
   `/server`; `describeRetry`, `canonicalModelId` and `resolveThinkingLevel`
   from every SDK entry (to `/internal`, and browser-safe to
-  `/internal/client`); `createToolRendererRegistry` from `/client`,
+  `/internal/client`; `canonicalModelId` is on `/server` since #6814); `createToolRendererRegistry` from `/client`,
   `pruneStoredShares`, `ShareTargetError`, `isShareTargetRequest` and
   `handleShareTargetRequest` from `/share-target` (to `/internal/client`;
   `registerShareTarget` and `readShareLaunchParams` stay); the kit's `TOKENS`,
   `LIGHT_TOKENS`, `canvas` and their `TokenName` key type; render-template's
   `applyExportLinkPolicy` and `protectExportLinkDestinations`; geo's
-  `MAX_ROUTE_BYTES`, in the new `@schlessera/brain-geo/internal`.
+  `MAX_ROUTE_BYTES` (public again since #6814).
 
 **Breaking pre-1.0 (0.45.0, #5256): the host runtime package.** The Linux
 worker sandbox and launcher, the maintenance worker, the egress proxy, the
@@ -2466,6 +2469,135 @@ Claude backend's display-title helper `stripHostContextFromTitle` moved into
 that backend. A test (`packages/ui-sdk/tests/backend-toolkit.test.ts`) fails
 when a name on the SDK's `/internal` is imported by both backends, or by one
 backend alone without the SDK, the host server or the host runtime sharing it.
+
+**Additive (0.47.0, #2490): which bridge tools a turn can run.**
+`@schlessera/brain-ui-sdk/server` gains `bridgeToolAvailabilityRefusal` with
+`BridgeToolTurn` and `BridgeToolAvailabilityOptions`,
+`bridgeToolOutsideCapabilities`, `VISUAL_BRIDGE_TOOLS`,
+`INTERACTIVE_BRIDGE_TOOLS` and `BRIDGE_TOOL_HANDLERS`, all `@experimental`
+([the ruling](../decisions/bridge-tool-availability.md)). Both shipped backends
+decide with it; which tools a posture refuses is unchanged.
+
+**Fix (0.47.0, #2538): the host's turn limits hold for every backend.** The
+live authority check on a bridge's effects, the voice limits, the recheck
+before a card's answer is applied and the Google note rule no longer depend on
+the backend's id being `claude` or `pi`. A backend passed through
+`CreateAppOptions.registry` needs no change: a refused call rejects or returns
+`deny`, as it already did for the shipped ones. An embedder that constructs
+`WsHost` itself with such a backend must now pass
+`WsHostOptions.isPrincipalAuthorized`; without it nobody is authorized and
+those effects are refused. `createApp` always passes it.
+
+**Additive (0.47.0, #2492): geocoding settings and the state-room rule.**
+`@schlessera/brain-ui-sdk/server` gains `resolveReverseGeocodeConfig(env)` and
+`REVERSE_GEOCODE_ENV_VARS` with `ReverseGeocodeEnvVar`, so every backend reads
+`BRAIN_UI_REVERSE_GEOCODE` and the `NOMINATIM_*` variables with the same
+defaults. `@schlessera/brain-ui-sdk/protocol` gains `stateRoomEligible(failure)`:
+false for `worker_state_busy`, `session_too_large` and `worker_state_exceeded`,
+whose `result` carries no `stateRoom`, and true otherwise. All are
+`@experimental`. Variable names, defaults and which results carry `stateRoom`
+are unchanged.
+
+**Additive (0.47.0, #2772): spawn option, probe timeout and mask names.**
+`@schlessera/brain-ui-sdk/server` gains `execWrapperSpawnOptions` and
+`VERSION_PROBE_TIMEOUT_MS`. `@schlessera/brain-backend-claude` gains
+`claudeMaskFilename` and `claudeReportedMaskPath`, and
+`@schlessera/brain-backend-pi` gains `piMaskFilename` and
+`piReportedMaskPath`; the server reads the naming rule from the loaded backend
+package. All are `@experimental`, and they leave the `/internal` entries
+([the ruling](../decisions/host-and-one-backend-helpers.md)). Spawn behaviour,
+the timeout and mask paths are unchanged.
+
+**Additive (0.47.0, #2491): the application policy.**
+`@schlessera/brain-ui-sdk/server` gains `brainApplicationPolicyFor`
+(`@experimental`), which builds the result of
+`AgentBackend.brainApplicationPolicy` from the request's allowlist, the names
+that grant each operation, and the write lock. It considers every operation in
+`BRAIN_APPLICATION_TOOLS`. Both shipped backends use it; which operations a
+request may run is unchanged.
+
+**Additive (0.47.0, #2489): the rest of the shared worker toolkit.** What both
+shipped backends still imported from `@schlessera/brain-host-runtime/internal`
+is public and `@experimental` until 1.0
+([the ruling](../decisions/host-runtime-toolkit.md)). On
+`@schlessera/brain-host-runtime`:
+
+- sandbox and launch: `prepareWorkerSandbox`, `prepareWorkerSandboxAsync`,
+  `requireWorkerHost`, `requireWorkerHostAsync`, `launchAgentWorker`,
+  `launchAgentWorkerAsync`, `launchLimits`, `workerSandboxNote`,
+  `workerSandboxWarnings`, `retainWorkerStartupView`, `WORKER_SCRATCH`,
+  `WORKER_XDG_DIRS`;
+- limits, state and cleanup: `createLimitTracker`, `workerNoteLimits`,
+  `processStateLedger`, `processCleanupReconciler`,
+  `reportStrandedWorkerCleanup`, `workerCleanupUnconfirmed`;
+- output and turn temp: `prepareNativeWorkerOutput`, `outputStagingLimit`,
+  `NativeFileVersions`, `resolveTurnTempLimits`, `turnTempLimit`,
+  `createTurnTempPressure`, `createTurnTempPromoter`, `TURN_TEMP_ROOT`,
+  `TURN_TEMP_LEFT_FACT`, `turnTempLeftFact`, `turnTempLeftovers`;
+- the inference relay and egress: `startInferenceRelay`,
+  `ANTHROPIC_INFERENCE_ROUTES`, `INFERENCE_PLACEHOLDER`,
+  `WORKER_INFERENCE_SOCKET`, `InferenceRefusalEvidence`,
+  `inferenceRefusalText`, `WORKER_EGRESS_DIR`;
+- outward actions: `prepareOutwardPlan`, `commitOutwardPlan`,
+  `observeOutwardPlan`, `workerOutwardNote`, `OUTWARD_VOICE_REFUSAL`;
+- native history: `createSessionRetirement`, `removeOwnedArtifact`,
+  `removeMetadataFile`, `ownedNames`, `combineRemovalOutcomes`,
+  `nativeObservationIdentity`;
+
+and every type their signatures reach, by name, here or on a public entry of
+the SDK that declares it. `reportStrandedWorkerCleanup` takes any backend's id,
+and `EgressOperationTerminal` names how an `InferenceRelayOperation` finishes.
+The new entry
+`@schlessera/brain-host-runtime/worker` has the part code inside the worker
+needs, without loading the host's modules: `WORKER_SCRATCH`,
+`WORKER_DATA_ROOT`, `TURN_TEMP_ROOT`, `WORKER_INFERENCE_DIR`,
+`WORKER_INFERENCE_SOCKET`, `WORKER_EGRESS_TRANSPORT_ENV`, `RTK_WORKER_ENV`,
+`createTurnTempPressure`, `NativeFileVersions`, `nativeFileVersion` and their
+types. It replaces `/internal/worker-runtime`, which carried no promise.
+Behaviour is unchanged. The test above now also covers the host runtime's
+`/internal` entries, by shared name across both packages.
+
+**Additive (0.47.0, #6814): the last private helpers extensions imported.**
+A helper one extension shares with its home package or the host is public on
+the owning package, `@experimental` until 1.0
+([the ruling](../decisions/extension-public-imports.md)). Behaviour is unchanged.
+
+- `@schlessera/brain-host-runtime`:
+  - host errors and paths: `WorkerHostError`, `WorkerResourceLimitError`,
+    `privateStateRefusalOf`, `restrictedReadPaths`, `WORKER_AREA_ROOT`,
+    `WORKER_EMPTY_HOME`, `WORKER_STATE`, `WORKER_TMP_MOUNT_ROOTS`;
+  - limits: `resolveWorkerStateLimits`, `WORKER_STATE_BYTES_ENV`,
+    `limitFailureMessage`, `mib`;
+  - a verified host handed from the admission check to a launch:
+    `consumeWorkerHostQualification`, `invalidateWorkerHostQualification`,
+    `invalidateWorkerHostOnLaunchFailure`, `recordWorkerHostLaunchProbeFailure`;
+  - files and the worker's start: `createWorkerFileObserver`,
+    `prepareRecoveredWorkerFiles`, `recoveredWorkerFile`,
+    `recoveredWorkerFiles`, `rewriteWorkerRtk`, `egressBootstrapEntry`;
+  - `nativeStartupCheckpoint(view)`, a copy of the snapshot identity a live
+    managed startup view was mounted from. It throws for a released or
+    unmanaged view and never exposes the native store's manager;
+  - and every type those signatures reach, with `WorkerDataTree`,
+    `WorkerProviderMasks` and `WorkerHostQualificationHandoff`.
+- `@schlessera/brain-ui-sdk/server`: `canonicalModelId`,
+  `isMcpTimingServerName`, `acquireHostCredentialExclusion`,
+  `HostCredentialExclusionError`, `HostCredentialDomain`, `turnTempSpace` with
+  `TurnTempSpace`, `classifyOutwardCall` with its types,
+  `outwardAdmissionRefusal` and `WORKER_PROVIDER_CREDENTIAL_ENV`. They leave
+  `/internal`.
+- `@schlessera/brain/read-definitions`: `brainReadDefinitions` and
+  `BRAIN_READ_DEFINITION_VERSION`, the read tools' static definitions. The entry
+  loads no database.
+- `@schlessera/brain-scrape`: `hostOf` and `Semaphore`.
+- `@schlessera/brain-geo`: `MAX_ROUTE_BYTES`.
+
+**Additive (0.47.0, #1398): the CLI as a resolvable program.**
+`@schlessera/brain/cli` (`@experimental`) resolves to the `brain` program: the
+source under Bun, the build otherwise
+([the ruling](../decisions/brain-cli-entry.md)). It is for launching a
+subprocess only: resolve it and run `brain` or `brain mcp` as a child, with the
+[CLI](cli.md) or [MCP](mcp.md) contract. It exports no names, and importing it
+runs the CLI and can exit the calling process. The `brain` bin is unchanged.
 
 **Additive (0.46.0, #5715): once-per-chat facts.** The store
 `sessionPromptContext` returns gains `queueOnce(key, value)`. It queues a fact
@@ -2622,9 +2754,10 @@ the subprocess environment filter (`filterSubprocessEnv`,
 `assertLoadedSdk`, `rtkRewriteCommand`; and the bundled
 `DEFAULT_CONFIRM_BASH_PATTERNS`, whose entries may still evolve as a documented
 user-visible change. Their behavior is unchanged; they leave
-`@schlessera/brain-ui-sdk/internal`. Helpers only one backend, or the host and
-one backend, import stay internal (`bashCommand`, `SUBPROCESS_ENV`,
-`execWrapperSpawnOptions`, `GIT_LOCK_KEY`, `canonicalModelId`). The
+`@schlessera/brain-ui-sdk/internal`. Helpers no backend
+imports stay internal (`SUBPROCESS_ENV`, `GIT_LOCK_KEY`); one backend's shared
+helpers are public since #6814. `bashCommand` joined the toolkit later (#1372):
+it returns a Bash call's command as sent, or null when there is none. The
 [toolkit record](../decisions/backend-authoring-toolkit.md) has the inventory.
 
 **Additive: ui-react share and stats exports (#1382).** For shells that
@@ -3857,7 +3990,7 @@ through `COMPUTE_COLLECT_CONTRACT`), their names, the strict input schemas
 and the types `ComputeToolCall`, `ComputeToolResult`, `ComputeToolRefusalCode`,
 `ComputeToolName` and the three input types. The contracts join
 `BRIDGE_TOOL_CONTRACTS` after the reference tools, so
-`BRIDGE_TOOL_POSTURE.names` and `allowedTools(adapter)` end with them, and
+`BRIDGE_TOOL_POSTURE.names` and `allowedTools(prefix)` end with them, and
 `SurfaceTools` gains `computeHealth` through `computeCollect`. `/server` gains
 `handleComputeTool(name, input, bridge, toolUseId?)`, which validates the
 input and returns `{ text, isError }`, and `BackendBridge.compute?(call)`,
@@ -5159,8 +5292,9 @@ never genuine empty matches. Attribution accompanies usable OSM replies.
 
 ### Shared background geometry and SDK adapters
 
-The geo root exports the existing SDK pure coastline helpers/types, without server
-I/O. SDK server exports retain their names/types and alias the shared implementation.
+The geo root exports the pure coastline helpers/types, without server I/O;
+`fetchCoastline` is on geo's `./server` entry. The SDK server entry no longer
+repeats them ([migration](#geo-names-left-the-sdk-server-entry-2770)).
 `CoastlineConfig` additively accepts optional canonical `geo: GeoConfigInput` and
 shared runtime `admissionDir`. Required legacy enabled/url/User-Agent and optional
 timeout/fetch injection remain supported. `fetchCoastline(request, config)` retains
@@ -5215,8 +5349,7 @@ images' `imagesDir`) validates with it, which refuses absolute, `~`,
 backslash and `..` paths before the module resolves the value under the brain
 root.
 
-SDK server additively exports `GeoConfig`, `GeoConfigInput` and `geoConfigSchema`
-from the concrete geo library. UI server `CoastlineConfig.geo` is optional for
+`GeoConfig`, `GeoConfigInput` and `geoConfigSchema` come from the geo root. UI server `CoastlineConfig.geo` is optional for
 existing explicit configurations; `BRAIN_GEO_CONFIG_JSON` supplies it from the
 environment, validated at startup. Relative response-cache paths resolve from
 `BRAIN_PATH`; invalid/empty/malformed configuration fails rather than silently
@@ -5224,6 +5357,25 @@ using legacy public endpoints. Canonical service settings take precedence over
 legacy Overpass settings. Legacy disabled prevents requests. Existing permanent
 geometry cache keys/results and 5-degree route bounds remain unchanged.
 The server environment setting is not forwarded to child processes by default.
+
+<a id="geo-names-left-the-sdk-server-entry-2770"></a>
+
+### Geo names left the SDK server entry (#2770)
+
+Breaking import migration. `@schlessera/brain-ui-sdk/server` no longer re-exports
+anything from `@schlessera/brain-geo`. Names, types and behavior are the same at
+the new entry; add `@schlessera/brain-geo` to your dependencies at the same
+version. There is no deprecated alias.
+
+| Removed from `@schlessera/brain-ui-sdk/server` | Import it from |
+| --- | --- |
+| `OSM_ATTRIBUTION`, `clipLine`, `closeAgainstViewport`, `closedRings`, `detailFor`, `prepare`, `prepareLand`, `signedArea`, `simplify`, `stitch`, `toleranceMetres` | `@schlessera/brain-geo` |
+| types `BBox`, `Coord`, `CoastlineConfig`, `CoastlineRequest`, `CoastlineResult`, `FetchLike`, `LandOptions`, `MapDetail` | `@schlessera/brain-geo` |
+| `geoConfigSchema`, types `GeoConfig`, `GeoConfigInput` | `@schlessera/brain-geo` |
+| `fetchCoastline` | `@schlessera/brain-geo/server` |
+
+`reverseGeocode`, `resolveReverseGeocodeConfig`, `REVERSE_GEOCODE_ENV_VARS` and
+their types stay on the SDK server entry: they are SDK behavior, not aliases.
 
 <a id="local-vector-static-maps"></a>
 
@@ -9070,3 +9222,68 @@ The optional `ChatMessage.fromHistory` flag marks rows reconstructed from
 native history for display ordering. It grants no turn identity. The SDK's
 `DialogueEvidence` includes the negotiated tool positions described in
 [the wire contract](wire.md).
+
+<a id="bridge-tool-naming"></a>
+
+## Bridge tool naming (breaking, #1371)
+
+A backend declares how its runtime spells the host's bridge tools, as one
+serializable prefix on its `AgentBackend`:
+`bridgeToolPrefix: string | null`. Every bridge tool's visible name is that
+prefix and the canonical name: `""` means bare names, null means the backend
+exposes no bridge tools. The registry checks it for discovered and injected
+backends alike and refuses one that is missing, is neither a string nor null,
+holds anything but letters, digits, `_` and `-` or more than 64 of them, or
+makes one tool read as another. The error names the backend and the reason.
+
+`/api/providers` carries it per backend ([wire contract](wire.md)), and the
+browser's `ToolCallView` gains optional `bridgeTool?: string | null`: the
+canonical tool a call is on the backend that ran it, null for a name that only
+looks like one, absent where the streamed name already says so. A renderer
+registered globally under a canonical name therefore draws the tool on every
+backend. `/tool-contracts` gains `HOST_BRIDGE_TOOL_NAMES`,
+`bridgeToolNameFor(visibleName, prefix)` (exact, or null) and
+`bridgeToolPrefixProblem(prefix)`. The names Claude and pi stream are unchanged.
+
+The closed adapter union is gone. There is no overload or default for the old
+calls:
+
+| Removed | Use instead |
+| --- | --- |
+| `type ToolAdapter = "claude" \| "pi"` | the backend's `bridgeToolPrefix` |
+| `visibleToolName(name, adapter)` | `visibleToolName(name, prefix)` |
+| `BRIDGE_TOOL_POSTURE.visibleName(name, adapter)` | `BRIDGE_TOOL_POSTURE.visibleName(name, prefix)` |
+| `BRIDGE_TOOL_POSTURE.allowedTools(adapter)` | `BRIDGE_TOOL_POSTURE.allowedTools(prefix)` |
+| `bridgeContractForToolName(name)`, which matched either spelling | `bridgeContractForToolName(name, prefix)` |
+| an `AgentBackend` without `bridgeToolPrefix` | declare it; it is required |
+
+Replace `"claude"` with `BRIDGE_MCP_PREFIX` and `"pi"` with `""`. Both arguments
+are strings, so a call left as `visibleToolName(name, "claude")` still compiles
+and names a tool `claudeask_user`: search for the old ids rather than relying on
+the compiler.
+
+## Pi web-search settings adapter (additive, #1374)
+
+`@schlessera/brain-backend-pi` exports `webSearchSettings` (`@experimental`),
+what a host needs to show and edit `web-search.json` without knowing pi's
+provider catalog. Its functions are pure over the parsed file: the host reads
+and writes it.
+
+| Member | What it gives |
+| --- | --- |
+| `envNames` | the environment variables the functions read from `env` |
+| `configPath(env)` | where the file is |
+| `status(config, env)` | the enabled chain, a single-provider override and each provider's state; whether a key exists, never its value |
+| `update(config, change, env)` | the changed config with every key it does not manage kept, or `{ ok: false, error }` |
+| `brief(config, { toolName, env })` | the SDK's `WebSearchBrief` for the system prompt |
+
+The types `WebSearchSettings`, `WebSearchStatus`, `WebSearchProviderStatus`,
+`WebSearchChange` and `WebSearchUpdate` are exported with it. A change applies
+to conversations started afterwards, with no restart.
+
+The UI server loads the adapter only when pi is configured. If the package is
+missing or does not export the adapter, `GET` and `PUT /api/web-search` answer
+503 with the reason, and everything else keeps working. The file's format,
+location and precedence and the two routes' other answers are unchanged. The
+helpers this replaces were on the SDK's `/internal` entry only, so no public
+name is removed. This ships in a minor.

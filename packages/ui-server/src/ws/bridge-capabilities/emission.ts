@@ -8,6 +8,7 @@ import {
 import type { ContextSizeObservation } from "@schlessera/brain-ui-sdk/protocol";
 import { isHostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { hostToolFrame, hostToolName } from "../../agent/host-tool-names.js";
 import { TurnTextCollector } from "../../classification/classify-turn.js";
 import type { ClaudeUsageEvidence } from "../claude-usage-accounting.js";
 import { acceptDraft } from "../drafts.js";
@@ -636,7 +637,7 @@ export function createEmission(
         host.journal?.toolStarted(
           turnId,
           msg.toolUseId,
-          msg.toolName,
+          hostToolName(msg.toolName, ctx.bridgeToolPrefix),
           msg.type === "tool_use_start",
         );
         host.scope?.toolCall(turnId, msg.toolUseId);
@@ -657,7 +658,7 @@ export function createEmission(
       // it commits off the event loop (#2814), and the live Activity stream
       // pumps it once committed. Late frames through a previous turn's bridge
       // stay un-recorded — the recorder belongs to ONE turn identity.
-      if (turn.turnId === turnId) recorder?.observeFrame(msg);
+      if (turn.turnId === turnId) recorder?.observeFrame(hostToolFrame(msg, ctx.bridgeToolPrefix));
       const scoped = withTurnScope(msg, turn, turnId);
       if (msg.type === "session_info") work?.observe(scoped);
       host.sendToTurnAudience(principalId, scoped);
@@ -676,7 +677,7 @@ export function createEmission(
         host.scope?.bindSession(turnId, msg.sessionId);
         host.networkTurns?.bindSession(turnId, msg.sessionId);
       }
-      if (msg.type !== "session_info") work?.observe(scoped);
+      if (msg.type !== "session_info") work?.observe(hostToolFrame(scoped, ctx.bridgeToolPrefix));
       if (msg.type === "result") afterResult(msg);
     },
   };

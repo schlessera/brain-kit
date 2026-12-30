@@ -24,6 +24,7 @@ const granted: (boolean | undefined)[] = [];
 
 const backend: AgentBackend = {
   id: "notice-scripted",
+  bridgeToolPrefix: "",
   capabilities: {
     resume: true,
     permissions: false,
