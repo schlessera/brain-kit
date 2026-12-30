@@ -1,3 +1,4 @@
+import { VoicePreviews } from "../voice/preview.js";
 import { approvalSession } from "../google/calendar-card.js";
 import { withinStorageBudget } from "../db/settlement.js";
 import { isGoogleToolCall, projectLiveHistoryFor, readLiveHistorySource } from "./live-history.js";
@@ -202,6 +203,10 @@ function bounded(text: string, max: number): string {
 }
 
 export class ConversationHost {
+  readonly previews = new VoicePreviews(
+    (id) => this.live.get(id),
+    () => this.byConnection.size > 0 || this.host.closing,
+  );
   private readonly conversations = new Map<string, Conversation>();
   private readonly byConnection = new Map<ConnectionState, Conversation>();
 
@@ -280,6 +285,7 @@ export class ConversationHost {
     const { voices, defaultVoice, personaInstructionBytes } = provider;
     return {
       ...this.disclosureOf(provider, contextualTasks),
+      ...(provider.preview ? { voicePreview: true as const } : {}),
       ...(voices && defaultVoice && personaInstructionBytes !== undefined
         ? { voices: voices.map((voice) => ({ ...voice })), defaultVoice, personaInstructionBytes }
         : {}),
@@ -677,6 +683,7 @@ export class ConversationHost {
     conversation.persona ??= persona;
     conversation.connection = connection;
     conversation.ws = ws;
+    this.previews.stop();
     this.byConnection.set(connection, conversation);
 
     // A new epoch: the previous one's capture, pending native requests and
@@ -2415,6 +2422,7 @@ export class ConversationHost {
 
   /** Host teardown: end every epoch, close every provider session, forget all. */
   closeAll(): void {
+    this.previews.stop();
     for (const conversation of this.conversations.values()) {
       this.endEpoch(conversation, "stopped", "The server is shutting down.");
       this.detach(conversation);

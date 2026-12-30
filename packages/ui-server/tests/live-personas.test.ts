@@ -34,6 +34,7 @@ import {
   standardPersona,
   type LivePersonaService,
 } from "../src/voice/personas";
+import { VoicePreviews } from "../src/voice/preview";
 import { testPrincipal } from "./helpers/principal";
 
 const temps: string[] = [];
@@ -576,4 +577,163 @@ describe("containment", () => {
     expect(existsSync(join(outside, "sirens-1.md"))).toBe(false);
     expect(readFileSync(join(outside, "sirens.md"), "utf8")).toBe(STEWARD);
   });
+});
+
+test("preview phrases round-trip per persona, survive older clients and never change live instructions", async () => {
+  const previewPhrase = "é".repeat(250);
+  const fields = { name: "Penelope", voices: {}, instructions: "Speak slowly." };
+  const created = await call("POST", "/voice/personas", {
+    ...fields,
+    previewPhrase: " " + previewPhrase + " ",
+  });
+  expect(created.status).toBe(201);
+  const saved = (await created.json()) as {
+    revision: string;
+    previewPhrase: string;
+    instructions: string;
+  };
+  expect(saved.previewPhrase).toBe(previewPhrase);
+  expect(saved.instructions).toBe(fields.instructions);
+  const updated = await call("PUT", "/voice/personas/penelope", {
+    ...fields,
+    baseRevision: saved.revision,
+  });
+  expect(await updated.json()).toMatchObject({ previewPhrase, instructions: fields.instructions });
+  const current = await personas.read("penelope");
+  expect(current?.previewPhrase).toBe(previewPhrase);
+  expect(await personas.create({ ...fields, name: "Eumaeus" })).not.toHaveProperty("previewPhrase");
+  expect(await personas.read("standard")).not.toHaveProperty("previewPhrase");
+  expect(
+    (
+      await call("POST", "/voice/personas", {
+        ...fields,
+        name: "Athena",
+        previewPhrase: previewPhrase + "a",
+      })
+    ).status,
+  ).toBe(400);
+  const reset = await personas.update("penelope", current!.revision, {
+    ...fields,
+    previewPhrase: "  ",
+  });
+  expect(reset.previewPhrase).toBeUndefined();
+  expect(readFileSync(join(dir(), "penelope.md"), "utf8")).toBe(serializePersona(fields));
+});
+
+function previewApp(preview: NonNullable<LiveConversationProvider["preview"]>, busy = () => false) {
+  const previews = new VoicePreviews(
+    (id) => (id === GEMINI.id ? { ...GEMINI, preview } : undefined),
+    busy,
+  );
+  app = new Hono<AppEnv>()
+    .use("*", async (c, next) => {
+      if (principal) c.set("principal", principal);
+      await next();
+    })
+    .route("/api", createVoicePersonaRoutes(personas, undefined, previews));
+  return previews;
+}
+const previewDraft = {
+  providerId: "gemini-live",
+  draft: { voice: "Puck", instructions: "Quietly.", previewPhrase: "Ithaca." },
+};
+const hear = (body: unknown = previewDraft) => call("POST", "/voice/preview", body);
+test("preview is owner-only and refuses stale voices, providers, oversize text and a running conversation without substitution", async () => {
+  let calls = 0;
+  let busy = true;
+  previewApp(
+    async () => {
+      calls++;
+    },
+    () => busy,
+  );
+  expect((await hear()).status).toBe(409);
+  busy = false;
+  expect((await hear({ ...previewDraft, providerId: "gpt-live" })).status).toBe(409);
+  for (const field of [
+    { voice: "stale" },
+    { instructions: "é".repeat(3001) },
+    { previewPhrase: "é".repeat(251) },
+  ]) {
+    expect(
+      (await hear({ ...previewDraft, draft: { ...previewDraft.draft, ...field } })).status,
+    ).toBe(400);
+  }
+  principal = { ...testPrincipal(), kind: "agent", authMethod: "delegated" };
+  expect((await hear()).status).toBe(403);
+  expect(calls).toBe(0);
+});
+test("list uses the revision's own phrase, draft and Standard stay separate and preview writes nothing", async () => {
+  const heard: unknown[] = [];
+  previewApp(async ({ phrase, instructions, voice, onAudio }) => {
+    heard.push({ phrase, instructions, voice });
+    onAudio(new Uint8Array([0, 0]));
+  });
+  const saved = await personas.create({
+    name: "Penelope",
+    voices: {},
+    instructions: "Calm.",
+    previewPhrase: "The harbour.",
+  });
+  const before = readFileSync(join(dir(), "penelope.md"));
+  const selection = personas.selection();
+  const read = (id: string, revision: string) =>
+    hear({ providerId: GEMINI.id, persona: { id, revision } });
+  expect((await read(saved.id, "old")).status).toBe(409);
+  expect(await (await read(saved.id, saved.revision)).json()).toEqual({
+    audio: "AAA=",
+    truncated: false,
+  });
+  expect((await hear()).status).toBe(200);
+  expect((await read("standard", "builtin")).status).toBe(200);
+  expect(heard).toEqual([
+    { phrase: "The harbour.", instructions: "Calm.", voice: "Kore" },
+    { phrase: "Ithaca.", instructions: "Quietly.", voice: "Puck" },
+    {
+      phrase: "The quick brown fox jumps over the lazy dog. One, two, three. Testing, testing.",
+      instructions: "",
+      voice: "Kore",
+    },
+  ]);
+  expect(personas.selection()).toEqual(selection);
+  expect(readFileSync(join(dir(), "penelope.md"))).toEqual(before);
+  expect(existsSync(join(dir(), "standard.md"))).toBe(false);
+});
+test("30 seconds of PCM closes the reading, and start eleven is refused across owner logins", async () => {
+  let calls = 0;
+  const signals: AbortSignal[] = [];
+  previewApp(async ({ signal, onAudio }) => {
+    signals.push(signal);
+    onAudio(new Uint8Array(++calls === 1 ? 1_440_002 : 2));
+  });
+  const result = (await (await hear()).json()) as { audio: string; truncated: boolean };
+  expect(result.truncated).toBe(true);
+  expect(Buffer.from(result.audio, "base64").length).toBe(1_440_000);
+  for (let i = 1; i < 10; i++) expect((await hear()).status).toBe(200);
+  principal = testPrincipal("penelope");
+  const limited = await hear();
+  expect(limited.status).toBe(429);
+  expect(await limited.json()).toMatchObject({
+    error: "PREVIEW_RATE",
+    retrySeconds: expect.any(Number),
+  });
+  expect(calls).toBe(10);
+  expect(signals.every((s) => s.aborted)).toBe(true);
+});
+test("replacement, disconnect and failure close the isolated reading", async () => {
+  const signals: AbortSignal[] = [];
+  const previews = previewApp(async ({ signal }) => {
+    signals.push(signal);
+    if (signals.length === 3) throw new Error("provider refused");
+    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+  });
+  const disconnect = new AbortController();
+  const pending = previews.run(previewDraft, personas, new AbortController().signal);
+  const next = previews.run(previewDraft, personas, disconnect.signal);
+  expect(signals[0]!.aborted).toBe(true);
+  disconnect.abort();
+  expect((await pending).status).toBe(409);
+  expect((await next).status).toBe(409);
+  expect((await hear()).status).toBe(502);
+  expect(signals.map((s) => s.aborted)).toEqual([true, true, true]);
 });

@@ -3603,6 +3603,7 @@ export const conversationProfileSchema = /* @__PURE__ */ lazySchema(() =>
     providerId: id,
     capabilities: conversationCapabilitiesSchema,
     disclosure: conversationDisclosureSchema,
+    voicePreview: z.literal(true).optional().catch(undefined),
     // Persona support (#3617). A malformed value means "no voice control", never a refused profile.
     voices: z.array(conversationVoiceSchema).max(128).optional().catch(undefined),
     defaultVoice: z.string().min(1).max(64).optional().catch(undefined),
@@ -3688,6 +3689,13 @@ export const livePersonaSummarySchema = /* @__PURE__ */ lazySchema(() =>
 
 export const livePersonaSchema = /* @__PURE__ */ lazySchema(() =>
   livePersonaSummarySchema.extend({
+    previewPhrase: z
+      .string()
+      .refine(
+        (value) =>
+          new TextEncoder().encode(value.trim()).length <= LIVE_PERSONA_LIMITS.maxPreviewBytes,
+      )
+      .optional(),
     instructions: z.string().max(LIVE_PERSONA_LIMITS.maxFileBytes),
   }),
 ) satisfies z.ZodType<LivePersona>;

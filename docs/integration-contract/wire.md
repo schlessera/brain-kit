@@ -4724,6 +4724,14 @@ declare 30 Gemini Live voices (default `Kore`, 6,000 bytes) and 38 GPT-Live
 voices (default `marin`, 2,000 bytes), checked against the providers'
 documentation. The byte caps are application limits, not provider guarantees.
 
+**Preview (#3974).** Optional `ConversationProfile.voicePreview: true`
+advertises `LiveConversationProvider.preview({ phrase, voice, instructions,
+signal, onAudio })`. It opens an isolated session on the requested model and
+forwards mono PCM16 little-endian 24 kHz chunks to the host until completion or
+abort. Only [the owner HTTP operation](http.md#isolated-voice-preview-additive-3974)
+uses the phrase. Neither the Start disclosure nor live instructions, summaries,
+hello or status frames carry the text.
+
 **Status.** `LivePersonaStatus` is `{ selected, selectedMissing,
 selectedInvalid, persona, personaRef: { id, revision }, providers }`. `persona`
 is the selected `LivePersonaSummary` (Standard when the selected file is

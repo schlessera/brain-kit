@@ -1,3 +1,4 @@
+import { readPreview } from "./preview.js";
 /** OpenAI Live v1 primary WebSocket; client delegation, never vendor tools. */
 import { liveContext, STARTUP_CONTEXT_LIMITS } from "./conversation-history.js";
 import { liveInstructions, taskStatusText, taskRefusalText } from "./conversation-guidance.js";
@@ -159,6 +160,50 @@ export function createGptLiveConversationProvider(apiKey: string): LiveConversat
         "At Start, selected brain/user guidance, domain names, a bounded observed partial content map and identity/current-focus context go to OpenAI GPT-Live. Missing or withheld sources stay with the host.",
         "Conversation tasks use the independently configured host agent backend and its ordinary permissions.",
       ],
+    },
+    preview(input) {
+      let ready = false;
+      // The Live API has no output-done event. Stop this isolated reading after
+      // an audio gap, without drawing any conclusion about model finality.
+      return readPreview(
+        input,
+        () =>
+          new (WebSocket as unknown as new (
+            url: string,
+            options: Bun.WebSocketOptions,
+          ) => WebSocket)(ENDPOINT, { headers: { Authorization: `Bearer ${apiKey}` } }),
+        {
+          type: "session.start",
+          session: {
+            model: MODEL,
+            store: false,
+            delegation: null,
+            audio: { format: { type: "audio/pcm", rate: 24000 }, output: { voice: input.voice } },
+            instructions: `Read only the supplied commentary aloud once, then stop. Speaking style:\n${input.instructions}`,
+          },
+        },
+        (raw, send, audio) => {
+          const m = eventSchema.parse(raw);
+          if (m.type === "session.started") {
+            if (
+              ready ||
+              m.session.model !== MODEL ||
+              m.session.store === true ||
+              m.session.delegation
+            )
+              throw new Error();
+            ready = true;
+            send({ type: "session.input_audio.mute" });
+            send({ type: "session.commentary.append", delegation_id: null, content: input.phrase });
+            return false;
+          }
+          if (!ready || m.type === "error" || m.type === "session.delegation.created")
+            throw new Error();
+          if (m.type === "session.output_audio.delta") audio(m.delta);
+          return m.type === "session.closed" && m.reason === "remote_hangup";
+        },
+        2000,
+      );
     },
     open: (scope, options) => openGptLive(apiKey, scope, options),
   };

@@ -153,6 +153,8 @@ import type {
   LivePersonaListResponse,
   LivePersonaUpdateRequest,
   VoiceSettingsResponse,
+  VoicePreviewRequest,
+  VoicePreviewResponse,
   PronunciationOverride,
   ProviderInfo,
   UnavailableProfileInfo,
@@ -1100,6 +1102,13 @@ export function createBrainApi(
         voiceSettingsInFlight = null;
       });
     },
+    previewVoice: (request: VoicePreviewRequest, signal: AbortSignal) =>
+      fetchJson<VoicePreviewResponse>("/voice/preview", {
+        method: "POST",
+        body: JSON.stringify(request),
+        signal,
+        cache: "no-store",
+      }),
     /** Live-conversation personas (#3617): Standard first, then by name. Never instruction text. */
     livePersonas: () =>
       fetchJson<LivePersonaListResponse>("/voice/personas", { cache: "no-store" }),

@@ -1,3 +1,4 @@
+import { readPreview } from "./preview.js";
 /** Gemini Developer API raw-wire adapter. Authority stays in ConversationHost. */
 import { liveContext, STARTUP_CONTEXT_LIMITS } from "./conversation-history.js";
 import { liveInstructions, taskStatusText } from "./conversation-guidance.js";
@@ -150,6 +151,45 @@ export function createGeminiConversationProvider(apiKey: string): LiveConversati
         "At Start, selected brain/user guidance, domain names, a bounded observed partial content map and identity/current-focus context go to Google Gemini Live. Missing or withheld sources stay with the host.",
         "Conversation tasks use the independently configured host agent backend and its ordinary permissions.",
       ],
+    },
+    preview(input) {
+      let ready = false;
+      return readPreview(
+        input,
+        () => new WebSocket(`${ENDPOINT}?key=${encodeURIComponent(apiKey)}`),
+        {
+          setup: {
+            model: `models/${MODEL}`,
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: input.voice } } },
+            },
+            systemInstruction: {
+              parts: [
+                {
+                  text: `Read only the supplied phrase aloud, then stop. Speaking style:\n${input.instructions}`,
+                },
+              ],
+            },
+          },
+        },
+        (raw, send, audio) => {
+          const m = messageSchema.parse(raw);
+          if (m.error || m.toolCall || m.goAway) throw new Error();
+          if (m.setupComplete && !ready) {
+            ready = true;
+            send({ realtimeInput: { text: input.phrase } });
+            return false;
+          }
+          if (!ready || m.serverContent?.interrupted) throw new Error();
+          for (const part of m.serverContent?.modelTurn?.parts ?? []) {
+            if (!part.inlineData) continue;
+            if (part.inlineData.mimeType !== "audio/pcm;rate=24000") throw new Error();
+            audio(part.inlineData.data);
+          }
+          return m.serverContent?.turnComplete === true;
+        },
+      );
     },
     open: (scope, options) => openGemini(apiKey, scope, options),
   };

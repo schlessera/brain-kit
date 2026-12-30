@@ -44,8 +44,22 @@ const SECRET = "persona-settings-runtime-secret-0123456789";
 const SHOTS = process.env.BRAIN_PERSONA_SCREENSHOTS;
 const hook = runtimeHookPhases("persona-settings-runtime");
 const live = fakeLiveProvider();
+const readings: { phrase: string; voice: string; instructions: string }[] = [];
+let rejectReading = false;
 Object.assign(live.provider, {
   id: "ithaca-live",
+  async preview({
+    voice,
+    phrase,
+    instructions,
+    onAudio,
+  }: Parameters<
+    NonNullable<import("@schlessera/brain-ui-sdk/server").LiveConversationProvider["preview"]>
+  >[0]) {
+    readings.push({ voice, phrase, instructions });
+    if (rejectReading) throw new Error("unavailable");
+    onAudio(new Uint8Array(48_000));
+  },
   voices: [
     { id: "Kore", label: "Kore" },
     { id: "Calypso", label: "Calypso" },
@@ -421,11 +435,125 @@ describe.skipIf(!executablePath)(
           await Bun.sleep(20);
         }
         expect("persona" in live.sessions.at(-1)!.options, "STANDARD_SENDS_NO_PERSONA").toBe(false);
+        const busy = await api("POST", "/voice/preview", {
+          providerId: "ithaca-live",
+          persona: { id: "standard", revision: "builtin" },
+        });
+        expect(busy.status).toBe(409);
+        expect(await busy.json()).toEqual({ error: "PREVIEW_LIVE" });
         await page.evaluate(() => (window as unknown as Hooks).__personas.leave());
       } finally {
         await closeAll();
       }
     }, 120_000);
+
+    for (const width of [320, 1280])
+      test(`${width}px: explicit service, saved and draft voice preview, Stop, Cancel and Save`, async () => {
+        await reset();
+        const saved = {
+          name: "Penelope",
+          voices: {},
+          instructions: "Quietly.",
+          previewPhrase: "Ithaca.",
+        };
+        expect((await api("POST", "/voice/personas", saved)).ok).toBe(true);
+        const bytes = readFileSync(personaFile("penelope"));
+        const before = await (await api("GET", "/settings/voice")).json();
+        const page = await open(width);
+        try {
+          const pane = await settings(page);
+          const picker = pane.getByLabel("Hear on");
+          const standard = pane.getByRole("button", { name: /Preview Standard/ });
+          expect(await standard.isDisabled()).toBe(true);
+          expect(await pane.getByLabel("Preview phrase").count()).toBe(0);
+          await picker.selectOption("ithaca-live");
+          await standard.click();
+          await pane.getByText("Playing preview").waitFor();
+          expect(readings.at(-1)).toEqual({
+            voice: "Kore",
+            instructions: "",
+            phrase:
+              "The quick brown fox jumps over the lazy dog. One, two, three. Testing, testing.",
+          });
+          await pane.getByRole("button", { name: "Stop preview" }).click();
+          await pane.getByText("Preview stopped", { exact: true }).waitFor();
+          await pane.getByRole("button", { name: /Preview Penelope/ }).click();
+          await pane.getByText("Preview ended").waitFor();
+          expect(readings.at(-1)).toEqual({
+            voice: "Kore",
+            instructions: saved.instructions,
+            phrase: saved.previewPhrase,
+          });
+          await fits(page, width, "[data-persona-row] .bk-preview button");
+          const edit = async () => {
+            await pane.getByRole("button", { name: "More for Penelope" }).click();
+            await pane.getByRole("menuitem", { name: "Edit" }).click();
+          };
+          await edit();
+          const phrase = pane.getByRole("textbox", { name: "Preview phrase" });
+          expect(await phrase.inputValue()).toBe(saved.previewPhrase);
+          await pane.getByRole("button", { name: "Reset preview phrase" }).click();
+          expect(await phrase.inputValue()).toContain("quick brown fox");
+          const draft = pane.getByRole("button", { name: "Preview draft" });
+          await phrase.fill("é".repeat(251));
+          expect(await draft.isDisabled()).toBe(true);
+          await phrase.fill("The loom.");
+          await pane.locator("[data-persona-voice]").selectOption("Calypso");
+          await pane.locator("[data-persona-instructions]").fill("Slowly.");
+          await draft.click();
+          await pane.getByText("Preview ended").waitFor();
+          expect(readings.at(-1)).toEqual({
+            voice: "Calypso",
+            instructions: "Slowly.",
+            phrase: "The loom.",
+          });
+          rejectReading = true;
+          await draft.click();
+          await pane.getByText(/Couldn't play this preview/).waitFor();
+          rejectReading = false;
+          expect(readFileSync(personaFile("penelope")), "PREVIEW_NEVER_WRITES").toEqual(bytes);
+          expect(await (await api("GET", "/settings/voice")).json()).toEqual(before);
+          await pane.getByRole("button", { name: "Cancel" }).click();
+          await pane.getByRole("button", { name: "Discard and leave" }).click();
+          await edit();
+          expect(await phrase.inputValue()).toBe(saved.previewPhrase);
+          await phrase.fill("The harbour.");
+          await pane.getByRole("button", { name: "Save", exact: true }).click();
+          await pane.locator('[data-persona-row="penelope"]').waitFor();
+          expect(readFileSync(personaFile("penelope"), "utf8")).toContain(
+            'previewPhrase: "The harbour."',
+          );
+        } finally {
+          rejectReading = false;
+          await closeAll();
+        }
+      }, 120_000);
+
+    test("saved service is preselected and a pending preview stops when Settings closes", async () => {
+      const { revision } = (await (await api("GET", "/settings/voice")).json()) as {
+        revision: number;
+      };
+      expect(
+        (await api("PUT", "/settings/voice", { revision, defaultProvider: "ithaca-live" })).ok,
+      ).toBe(true);
+      const page = await open(320);
+      try {
+        const pane = await settings(page);
+        expect(await pane.getByLabel("Hear on").inputValue()).toBe("ithaca-live");
+        const requested = page.waitForRequest("**/api/voice/preview");
+        const cancelled = page.waitForEvent("requestfailed", (request) =>
+          request.url().endsWith("/api/voice/preview"),
+        );
+        await page.route("**/api/voice/preview", () => {});
+        await pane.getByRole("button", { name: /Preview Standard/ }).click();
+        await requested;
+        await pane.getByText("Preparing preview…").waitFor();
+        await page.evaluate(() => (window as unknown as Hooks).__personas.closeSettings());
+        await cancelled;
+      } finally {
+        await closeAll();
+      }
+    }, 60_000);
 
     test("a delegated agent session sees neither personas nor their text", async () => {
       const page = await open(1280, "reader");

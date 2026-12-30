@@ -8153,6 +8153,16 @@ exports their zod schemas. In `@schlessera/brain-ui-react`, the conversation
 client's state gains `livePersona: LivePersonaStatus | null` and its Start
 echoes `livePersona.personaRef`; Settings › Voice gains the Persona group.
 
+## Voice previews (additive, #3974)
+
+`@schlessera/brain-ui-sdk/protocol` exports `VoicePreviewRequest`,
+`VoicePreviewResponse` and `DEFAULT_VOICE_PREVIEW_PHRASE`. The persona limits
+include `maxPreviewBytes`. Full persona reads and write requests gain
+`previewPhrase?: string`. Profiles advertise optional `voicePreview: true`.
+The SDK server provider's optional [preview operation](wire.md#live-conversation-personas-additive-0450-3617)
+receives a required abort signal and an audio callback. The React API client
+adds `previewVoice(request, signal)` for the [isolated reading](http.md#isolated-voice-preview-additive-3974).
+
 ## Observed live content map (additive, 0.45.0, #3630)
 
 `ConversationOrientation.knowledge[].topic` gains `content_map`. It carries

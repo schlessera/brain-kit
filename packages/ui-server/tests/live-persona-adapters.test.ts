@@ -44,7 +44,8 @@ afterEach(() => {
 });
 
 type Engine = "gemini" | "gpt";
-function loopback(engine: Engine) {
+function loopback(engine: Engine, preview = false) {
+  let closed = 0;
   const sockets: any[][] = [];
   const server = Bun.serve<{ frames: any[] }>({
     hostname: "127.0.0.1",
@@ -56,6 +57,9 @@ function loopback(engine: Engine) {
       return new Response(null, { status: 400 });
     },
     websocket: {
+      close() {
+        closed++;
+      },
       message(ws, raw) {
         const m = JSON.parse(String(raw));
         ws.data.frames.push(m);
@@ -69,10 +73,25 @@ function loopback(engine: Engine) {
                 id: "live-ithaca",
                 model: "gpt-live-1",
                 store: false,
-                delegation: { type: "client" },
+                delegation: preview ? null : { type: "client" },
               },
             }),
           );
+        if (preview && m.realtimeInput?.text)
+          ws.send(
+            JSON.stringify({
+              serverContent: {
+                modelTurn: {
+                  parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "AAA=" } }],
+                },
+                turnComplete: true,
+              },
+            }),
+          );
+        if (preview && m.type === "session.commentary.append") {
+          ws.send(JSON.stringify({ type: "session.output_audio.delta", delta: "AAA=" }));
+          ws.send(JSON.stringify({ type: "session.closed", reason: "remote_hangup" }));
+        }
         if (m.type === "session.close")
           ws.send(JSON.stringify({ type: "session.closed", reason: "close_requested" }));
       },
@@ -92,7 +111,7 @@ function loopback(engine: Engine) {
     engine === "gemini"
       ? createGeminiConversationProvider("keyless-odyssey-placeholder")
       : createGptLiveConversationProvider("keyless-odyssey-placeholder");
-  return { provider, sockets };
+  return { provider, sockets, closed: () => closed };
 }
 
 async function open(
@@ -172,6 +191,58 @@ for (const engine of ["gemini", "gpt"] as const) {
   const defaultVoice = engine === "gemini" ? "Kore" : "marin";
   const otherVoice = engine === "gemini" ? "Puck" : "cedar";
   const cap = engine === "gemini" ? GEMINI_PERSONA_BYTES : GPT_PERSONA_BYTES;
+
+  test(`${engine}: isolated reading sends only the selected voice, style and phrase, then closes`, async () => {
+    const { provider, sockets, closed } = loopback(engine, true);
+    const audio: number[] = [];
+    await provider.preview!({
+      voice: otherVoice,
+      instructions: "Slowly.",
+      phrase: "Return to Ithaca.",
+      signal: new AbortController().signal,
+      onAudio: (pcm) => audio.push(...pcm),
+    });
+    expect(audio).toEqual([0, 0]);
+    const frames = sockets[0]!;
+    if (engine === "gemini") {
+      expect(frames).toEqual([
+        {
+          setup: {
+            model: "models/gemini-3.8-live",
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: otherVoice } } },
+            },
+            systemInstruction: {
+              parts: [
+                {
+                  text: "Read only the supplied phrase aloud, then stop. Speaking style:\nSlowly.",
+                },
+              ],
+            },
+          },
+        },
+        { realtimeInput: { text: "Return to Ithaca." } },
+      ]);
+    } else {
+      expect(frames).toEqual([
+        {
+          type: "session.start",
+          session: {
+            model: "gpt-live-1",
+            store: false,
+            delegation: null,
+            audio: { format: { type: "audio/pcm", rate: 24000 }, output: { voice: otherVoice } },
+            instructions:
+              "Read only the supplied commentary aloud once, then stop. Speaking style:\nSlowly.",
+          },
+        },
+        { type: "session.input_audio.mute" },
+        { type: "session.commentary.append", delegation_id: null, content: "Return to Ithaca." },
+      ]);
+    }
+    await until(() => closed() === 1, "preview socket closes");
+  });
 
   test(`${engine}: Standard sends exactly the payload from before personas`, async () => {
     const standard = await startup(engine, {});

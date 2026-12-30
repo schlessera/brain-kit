@@ -72,7 +72,14 @@ export function personaFieldsInvalid(fields: {
   name: unknown;
   voices: unknown;
   instructions: unknown;
+  previewPhrase?: unknown;
 }): LivePersonaInvalidReason | null {
+  if (
+    fields.previewPhrase !== undefined &&
+    (typeof fields.previewPhrase !== "string" ||
+      bytes(fields.previewPhrase.trim()) > LIVE_PERSONA_LIMITS.maxPreviewBytes)
+  )
+    return "front_matter";
   if (typeof fields.name !== "string") return "name";
   const name = fields.name.trim();
   if (!name || [...name].length > LIVE_PERSONA_LIMITS.maxNameChars || CONTROL.test(name))
@@ -96,6 +103,7 @@ export function personaFieldsInvalid(fields: {
 
 /** Canonical file bytes: JSON-quoted scalars are valid YAML and never reinterpreted. */
 export function serializePersona(fields: {
+  previewPhrase?: string;
   name: string;
   voices: Record<string, string>;
   instructions: string;
@@ -105,7 +113,8 @@ export function serializePersona(fields: {
     ? `\n${voices.map((key) => `  ${key}: ${JSON.stringify(fields.voices[key])}`).join("\n")}`
     : " {}";
   const body = normalizeInstructions(fields.instructions);
-  return `---\nschema: 1\nname: ${JSON.stringify(fields.name.trim())}\nvoices:${map}\n---\n${body ? `${body}\n` : ""}`;
+  const phrase = fields.previewPhrase?.trim();
+  return `---\nschema: 1\nname: ${JSON.stringify(fields.name.trim())}\nvoices:${map}${phrase ? `\npreviewPhrase: ${JSON.stringify(phrase)}` : ""}\n---\n${body ? `${body}\n` : ""}`;
 }
 
 /** Decode one file. Never throws: an unusable file is listed with its reason. */
@@ -139,13 +148,17 @@ export function parsePersona(id: string, data: Uint8Array): LivePersona {
   const name = typeof data_.name === "string" ? data_.name.trim() : "";
   const voices = data_.voices === undefined || data_.voices === null ? {} : data_.voices;
   const instructions = normalizeInstructions(parsed.content);
-  const reason = personaFieldsInvalid({ name, voices, instructions });
+  const previewPhrase = data_.previewPhrase ?? undefined;
+  const reason = personaFieldsInvalid({ name, voices, instructions, previewPhrase });
   const shown = reason === "name" ? id : name;
   if (reason) return { ...invalid(reason, shown), instructionBytes: bytes(instructions) };
   return {
     id,
     name,
     voices: { ...(voices as Record<string, string>) },
+    ...(typeof previewPhrase === "string" && previewPhrase.trim()
+      ? { previewPhrase: previewPhrase.trim() }
+      : {}),
     instructionBytes: bytes(instructions),
     revision,
     instructions,
@@ -195,7 +208,11 @@ export function providerStatus(
   return out;
 }
 
-const summary = ({ instructions: _text, ...rest }: LivePersona): LivePersonaSummary => rest;
+const summary = ({
+  instructions: _text,
+  previewPhrase: _phrase,
+  ...rest
+}: LivePersona): LivePersonaSummary => rest;
 
 /** Files beyond the cap, ordered by name, stay listed but cannot be selected. */
 function capped(personas: LivePersona[]): LivePersona[] {
@@ -254,6 +271,7 @@ async function writeTemporary(dir: Directory, id: string, text: string): Promise
 // --- the service ---
 
 export interface LivePersonaWriteFields {
+  previewPhrase?: string;
   name: string;
   voices: Record<string, string>;
   instructions: string;
@@ -400,6 +418,7 @@ export function createLivePersonaService(options: {
     if (reason) throw new PersonaError(400, "PERSONA_INVALID", reason);
     return {
       name: fields.name.trim(),
+      ...(fields.previewPhrase !== undefined ? { previewPhrase: fields.previewPhrase.trim() } : {}),
       voices: { ...fields.voices },
       instructions: normalizeInstructions(fields.instructions),
     };
@@ -476,13 +495,18 @@ export function createLivePersonaService(options: {
         const fields = validated(input);
         const chain = await directoryChain(root, PERSONA_DIR, false, refuse);
         if (!chain) throw new PersonaError(404, "PERSONA_NOT_FOUND");
-        const text = serializePersona(fields);
+        let text: string;
         try {
           const dir = chain.at(-1)!,
             final = dir.at(`${id}.md`);
           const current = await readContained(final);
           if (!current) throw new PersonaError(404, "PERSONA_NOT_FOUND");
           if (revisionOf(current) !== baseRevision) throw new PersonaError(409, "PERSONA_CHANGED");
+          // Older clients omit the field. Read from the same revision we are replacing.
+          text = serializePersona({
+            ...fields,
+            previewPhrase: fields.previewPhrase ?? parsePersona(id, current).previewPhrase,
+          });
           await assertChain(chain, refuse);
           const temporary = await writeTemporary(dir, id, text);
           try {

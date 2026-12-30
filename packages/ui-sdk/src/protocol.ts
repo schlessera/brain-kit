@@ -3154,6 +3154,8 @@ export interface ConversationDisclosure {
 
 /** Provider-free voice disclosure. Start must echo this exact effective profile. */
 export interface ConversationProfile {
+  /** An isolated, owner-started preview is available on this service. */
+  voicePreview?: true;
   providerId: string;
   capabilities: ConversationCapabilities;
   disclosure: ConversationDisclosure;
@@ -3194,10 +3196,25 @@ export const STANDARD_PERSONA_ID = "standard";
 /** `revision` of the built-in Standard persona. File personas use a sha-256 hex digest. */
 export const STANDARD_PERSONA_REVISION = "builtin";
 
+/** Fileless Standard and the fallback for a missing or blank authored phrase. */
+export const DEFAULT_VOICE_PREVIEW_PHRASE =
+  "The quick brown fox jumps over the lazy dog. One, two, three. Testing, testing.";
+
+export type VoicePreviewRequest = { providerId: string } & (
+  | { persona: { id: string; revision: string } }
+  | { draft: { voice?: string; instructions: string; previewPhrase?: string } }
+);
+/** Base64 mono PCM16 little endian at 24 kHz. */
+export interface VoicePreviewResponse {
+  audio: string;
+  truncated: boolean;
+}
+
 /** Bounds on authored personas (`_voice/personas/<id>.md`, #3617). */
 export const LIVE_PERSONA_LIMITS = {
   /** Personas listed as usable; files beyond this, ordered by name, cannot be selected. */
   maxPersonas: 20,
+  maxPreviewBytes: 500,
   /** `[a-z0-9-]`, from the file name, never changed. */
   maxIdChars: 48,
   /** Characters of `name`, after trimming. */
@@ -3237,6 +3254,7 @@ export interface LivePersonaSummary {
 
 /** One persona with its plain-text instructions. Never render them as markup. */
 export interface LivePersona extends LivePersonaSummary {
+  previewPhrase?: string;
   instructions: string;
 }
 
@@ -3247,6 +3265,7 @@ export interface LivePersonaListResponse {
 
 /** `POST /api/voice/personas`. Without `id`, one is derived from `name`. */
 export interface LivePersonaCreateRequest {
+  previewPhrase?: string;
   id?: string;
   name: string;
   voices: Record<string, string>;
@@ -3255,6 +3274,7 @@ export interface LivePersonaCreateRequest {
 
 /** `PUT /api/voice/personas/:id`. `baseRevision` must match the file's current revision. */
 export interface LivePersonaUpdateRequest {
+  previewPhrase?: string;
   baseRevision: string;
   name: string;
   voices: Record<string, string>;

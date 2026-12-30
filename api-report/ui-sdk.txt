@@ -197,6 +197,7 @@ export "." (./src/index.ts)
   type ConversationWorkState
   type CronJobSchedule
   type CronJobStatus
+  DEFAULT_VOICE_PREVIEW_PHRASE
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
   DRAFT_SAVE_AND_SEND_CAPABILITY
@@ -653,6 +654,8 @@ export "." (./src/index.ts)
   type VoiceLiveSettings
   type VoiceLiveSettingsUpdate
   type VoiceMode
+  type VoicePreviewRequest
+  type VoicePreviewResponse
   type VoiceProvidersResponse
   type VoiceSessionRequest
   type VoiceSessionResponse
@@ -1001,6 +1004,7 @@ export "./client" (./src/client/index.ts)
   type ConversationWorkState
   type CronJobSchedule
   type CronJobStatus
+  DEFAULT_VOICE_PREVIEW_PHRASE
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
   DRAFT_SAVE_AND_SEND_CAPABILITY
@@ -1785,6 +1789,8 @@ export "./client" (./src/client/index.ts)
   type VoiceLiveSettings
   type VoiceLiveSettingsUpdate
   type VoiceMode
+  type VoicePreviewRequest
+  type VoicePreviewResponse
   type VoiceProvidersResponse
   type VoiceSessionRequest
   type VoiceSessionResponse
@@ -2381,6 +2387,7 @@ export "./protocol" (./src/protocol.ts)
   type ConversationWorkState
   type CronJobSchedule
   type CronJobStatus
+  DEFAULT_VOICE_PREVIEW_PHRASE
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
   DRAFT_SAVE_AND_SEND_CAPABILITY
@@ -2831,6 +2838,8 @@ export "./protocol" (./src/protocol.ts)
   type VoiceLiveSettings
   type VoiceLiveSettingsUpdate
   type VoiceMode
+  type VoicePreviewRequest
+  type VoicePreviewResponse
   type VoiceProvidersResponse
   type VoiceSessionRequest
   type VoiceSessionResponse
@@ -3508,6 +3517,7 @@ export "./server" (./src/server/index.ts)
   type CronJobSchedule
   type CronJobStatus
   DEFAULT_CONFIRM_BASH_PATTERNS
+  DEFAULT_VOICE_PREVIEW_PHRASE
   DEPLOYMENT_CAPABILITIES
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
@@ -4357,6 +4367,8 @@ export "./server" (./src/server/index.ts)
   type VoiceLiveSettings
   type VoiceLiveSettingsUpdate
   type VoiceMode
+  type VoicePreviewRequest
+  type VoicePreviewResponse
   type VoiceProvidersResponse
   type VoiceSessionRequest
   type VoiceSessionResponse
@@ -10282,6 +10294,7 @@ signatures (every public export and the types it is made of)
     export type ConversationPlayback = "played" | "discarded" | "unknown";
   ConversationProfile (packages/ui-sdk/src/protocol.ts)
     export interface ConversationProfile {
+        voicePreview?: true;
         providerId: string;
         capabilities: ConversationCapabilities;
         disclosure: ConversationDisclosure;
@@ -10438,6 +10451,8 @@ signatures (every public export and the types it is made of)
     const DEFAULT_CONFIRM_BASH_PATTERNS: readonly ConfirmPattern[];
   DEFAULT_SHARE_TARGET_PATH (packages/ui-sdk/src/client/share-target-handler.ts)
     const DEFAULT_SHARE_TARGET_PATH: "/share-target";
+  DEFAULT_VOICE_PREVIEW_PHRASE (packages/ui-sdk/src/protocol.ts)
+    const DEFAULT_VOICE_PREVIEW_PHRASE: "The quick brown fox jumps over the lazy dog. One, two, three. Testing, testing.";
   DEPLOYMENT_CAPABILITIES (packages/ui-sdk/src/server/deployment-capabilities.ts)
     const DEPLOYMENT_CAPABILITIES: readonly DeploymentCapability[];
   DOWNSCALE_MAX_EDGE (packages/ui-sdk/src/protocol.ts)
@@ -17921,6 +17936,7 @@ signatures (every public export and the types it is made of)
         readonly maxInstructionBytes: 6000;
         readonly maxNameChars: 40;
         readonly maxPersonas: 20;
+        readonly maxPreviewBytes: 500;
         readonly maxVoices: 16;
     };
   LOCAL_ANSWER_CLOSE (packages/ui-sdk/src/protocol.ts)
@@ -18023,6 +18039,13 @@ signatures (every public export and the types it is made of)
         voices?: readonly ConversationVoice[];
         defaultVoice?: string;
         personaInstructionBytes?: number;
+        preview?(input: {
+            voice: string;
+            phrase: string;
+            instructions: string;
+            signal: AbortSignal;
+            onAudio: (pcm: Uint8Array) => void;
+        }): Promise<void>;
         open(scope: ConversationScope, options: LiveConversationOpenOptions): Promise<LiveConversationSession>;
     }
   LiveConversationSession (packages/ui-sdk/src/server/conversation.ts)
@@ -18065,10 +18088,12 @@ signatures (every public export and the types it is made of)
     }
   LivePersona (packages/ui-sdk/src/protocol.ts)
     export interface LivePersona extends LivePersonaSummary {
+        previewPhrase?: string;
         instructions: string;
     }
   LivePersonaCreateRequest (packages/ui-sdk/src/protocol.ts)
     export interface LivePersonaCreateRequest {
+        previewPhrase?: string;
         id?: string;
         name: string;
         voices: Record<string, string>;
@@ -18112,6 +18137,7 @@ signatures (every public export and the types it is made of)
     }
   LivePersonaUpdateRequest (packages/ui-sdk/src/protocol.ts)
     export interface LivePersonaUpdateRequest {
+        previewPhrase?: string;
         baseRevision: string;
         name: string;
         voices: Record<string, string>;
@@ -23037,6 +23063,26 @@ signatures (every public export and the types it is made of)
     }
   VoiceMode (packages/ui-sdk/src/protocol.ts)
     export type VoiceMode = "idle" | "dictate" | "conversation";
+  VoicePreviewRequest (packages/ui-sdk/src/protocol.ts)
+    export type VoicePreviewRequest = {
+        providerId: string;
+    } & ({
+        persona: {
+            id: string;
+            revision: string;
+        };
+    } | {
+        draft: {
+            voice?: string;
+            instructions: string;
+            previewPhrase?: string;
+        };
+    });
+  VoicePreviewResponse (packages/ui-sdk/src/protocol.ts)
+    export interface VoicePreviewResponse {
+        audio: string;
+        truncated: boolean;
+    }
   VoiceProvidersResponse (packages/ui-sdk/src/protocol.ts)
     export interface VoiceProvidersResponse {
         providers: Array<{

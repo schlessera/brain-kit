@@ -3312,12 +3312,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     );
     app.route(
       "/api",
-      createVoicePersonaRoutes(livePersonas, {
-        read: () => getLiveDefaultProvider(db),
-        save: (revision, id) => settingsWrites.saveLiveDefaultProvider(revision, id),
-        known: (id) => host.liveProviders.get(id) !== undefined,
-        changed: () => host.conversations?.broadcastSettings(),
-      }),
+      createVoicePersonaRoutes(
+        livePersonas,
+        {
+          read: () => getLiveDefaultProvider(db),
+          save: (revision, id) => settingsWrites.saveLiveDefaultProvider(revision, id),
+          known: (id) => host.liveProviders.get(id) !== undefined,
+          changed: () => host.conversations?.broadcastSettings(),
+        },
+        host.conversations?.previews,
+      ),
     );
     const transcriptions = createTranscriptionWrites(
       db,

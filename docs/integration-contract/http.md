@@ -2537,6 +2537,31 @@ the file atomically inside the brain and never follow a link out of
 bodies are fixed codes, never persona text. Route paths, request and response
 schemas, revision semantics and error codes are supported HTTP promises.
 
+### Isolated voice preview (additive, #3974)
+
+Full persona reads, create and update accept the optional string `previewPhrase`
+in schema 1 Markdown frontmatter. Trim before enforcing 500 UTF-8 bytes.
+Omitting the field on update preserves the current value. An explicit blank
+clears it. Summaries omit it. Standard and missing phrases always use
+`DEFAULT_VOICE_PREVIEW_PHRASE`.
+
+`POST /api/voice/preview` requires the live-settings owner write grant before
+reading the body (empty 403 otherwise). `VoicePreviewRequest` contains
+`providerId` and exactly one of `persona: { id, revision }` or
+`draft: { voice?, instructions, previewPhrase? }`. Success returns a no-store
+`VoicePreviewResponse` of `{ audio, truncated }` with base64 mono PCM16 little
+endian at 24 kHz. The host stops at 30 seconds of audio and marks that limit
+with `truncated: true`. Disconnect, replacement or live Start aborts the request.
+The operation never changes files or settings.
+
+Errors carry `{ error }`. Invalid input, stale voice or excessive text return
+400 (`PREVIEW_INVALID`, `PREVIEW_VOICE`, `PREVIEW_LIMIT`). An unavailable service,
+active conversation, changed persona or cancelled reading returns 409
+(`PREVIEW_UNAVAILABLE`, `PREVIEW_LIVE`, `PREVIEW_CHANGED`, `PREVIEW_STOPPED`).
+After ten starts in a rolling minute per brain the host returns 429
+`PREVIEW_RATE` with integer `retrySeconds`. A provider failure returns 502
+`PREVIEW_FAILED`. No error retries with a different service, voice or style.
+
 ### Checkpoint cleanup diagnostics (additive, #3815)
 
 Authenticated `GET /api/status` adds `journalCleanup`: `retained` contains

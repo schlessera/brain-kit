@@ -335,6 +335,15 @@ export interface LiveConversationProvider {
   voices?: readonly ConversationVoice[];
   defaultVoice?: string;
   personaInstructionBytes?: number;
+  /** Isolated, cancellable reading. Emit mono 24 kHz little-endian PCM16 only.
+   * Close on return, failure or signal abort. No tools, history, microphone or chat scope. */
+  preview?(input: {
+    voice: string;
+    phrase: string;
+    instructions: string;
+    signal: AbortSignal;
+    onAudio: (pcm: Uint8Array) => void;
+  }): Promise<void>;
   open(
     scope: ConversationScope,
     options: LiveConversationOpenOptions,

@@ -1483,6 +1483,7 @@ signatures (every public export and the types it is made of)
             turnId: string;
             warnings: string[];
         }>;
+        previewVoice: (request: VoicePreviewRequest, signal: AbortSignal) => Promise<VoicePreviewResponse>;
         pricingState: () => Promise<PricingState>;
         principalMint: (label: string, ttlDays: number) => Promise<MintedAgent>;
         principalRevoke: (id: string) => Promise<{
@@ -3656,6 +3657,7 @@ signatures (every public export and the types it is made of)
             turnId: string;
             warnings: string[];
         }>;
+        previewVoice: (request: import("@schlessera/brain-ui-sdk").VoicePreviewRequest, signal: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").VoicePreviewResponse>;
         pricingState: () => Promise<import("./lib/api-client.js").PricingState>;
         principalMint: (label: string, ttlDays: number) => Promise<import("./lib/api-client.js").MintedAgent>;
         principalRevoke: (id: string) => Promise<{

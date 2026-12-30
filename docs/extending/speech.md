@@ -417,6 +417,30 @@ captures no audio and reads no history. A client that only reads the legacy
 is effective. See [the wire contract](../integration-contract/wire.md#live-service-selection-additive-3616)
 and [the HTTP route](../http-api.md#live-conversation-service-default).
 
+## Preview a voice
+
+In Settings → Voice, **Hear on** starts with the saved live service. Choose
+one explicitly if it is missing or unavailable. The choice lasts only for
+previewing. The play button reads a saved persona. In the editor, **Preview
+draft** uses the unsaved voice, style and phrase. Only Save writes the
+optional `previewPhrase` in that persona’s Markdown frontmatter. Standard
+always uses the same default as a missing or blank phrase, “The quick brown
+fox jumps over the lazy dog. One, two, three. Testing, testing.”
+
+The selected live service bills the owner for a separate session. It receives
+the phrase, effective voice and “How it speaks” text. The model may paraphrase
+or vary the delivery. No microphone, chat history, brain orientation or host
+tools participate. A missing voice or oversized style is refused. Previews
+are unavailable during live conversations. Stop or leave the editor to
+cancel. Starting another reading replaces the previous one.
+
+The [preview route](../integration-contract/http.md#isolated-voice-preview-additive-3974)
+limits the trimmed phrase to 500 UTF-8 bytes, audio to 30 seconds and starts
+to ten per minute per brain. The host bounds each request to 45 seconds. The
+GPT-Live adapter treats a two-second gap after audio as the end of a reading,
+so a long pause can cut it short. A preview cannot establish listening
+quality or prove model behaviour.
+
 ## Live conversation in Chat
 
 The shipped conversation client uses the separately registered
