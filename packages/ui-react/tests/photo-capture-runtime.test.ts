@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { BrowserContext, Page } from "playwright";
+import type { BrowserContext, Page, Request as BrowserRequest } from "playwright";
 import { DOWNSCALE_MAX_EDGE, type PhotoSetPhotosResponse } from "@schlessera/brain-ui-sdk/protocol";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
@@ -558,6 +558,151 @@ describe.skipIf(!executablePath)("taking photos", () => {
       expect(readBack(scene), "NO_PREVIEW_OF_A_REMOVED_SET").toEqual([]);
     });
   }, 60_000);
+
+  test.each(["open", "finished"])(
+    "after a discarded upload loses to another page's %s set, capture continues (#6846)",
+    async (state) => {
+      await withPhone(async (scene) => {
+        const { page, calls } = scene;
+        const before = turns.length;
+        const original = "List every label.";
+        const edit = "Which jar is cracked?";
+        await field(page).fill(original);
+        await page.locator('[data-draft-save="saved"]').waitFor();
+
+        const offered = Promise.withResolvers<BrowserRequest>();
+        const held = Promise.withResolvers<void>();
+        const uploads: BrowserRequest[] = [];
+        await page.route(/\/photos\/\d+(?:\?|$)/, async (route) => {
+          const request = route.request();
+          if (request.method() === "PUT") {
+            uploads.push(request);
+            if (uploads.length === 1) {
+              offered.resolve(request);
+              await held.promise;
+            }
+          }
+          await route.continue();
+        });
+        await openCamera(page);
+        await take(page, 1);
+        const discarded = await offered.promise;
+        const base = discarded.url().split("/photos/")[0]!;
+        const remote = (await picture(page)).buffer;
+        const key = crypto.randomUUID();
+        try {
+          await finish(page).click();
+          await item(page).getByRole("button", { name: "Remove 1 photo" }).click();
+          await item(page).waitFor({ state: "detached" });
+          await field(page).fill(edit);
+          expect(await set(page)).toBeNull();
+          expect((await page.evaluate(() => photosPage.urls())).now).toBe(0);
+          const won = await page.request.put(`${base}/photos/1`, {
+            headers: { "Content-Type": "image/jpeg", "Idempotency-Key": key },
+            data: remote,
+          });
+          expect(won.status()).toBe(201);
+          if (state === "finished")
+            expect((await page.request.post(`${base}/finish`)).status()).toBe(200);
+        } finally {
+          held.resolve();
+        }
+        const late = (await discarded.response())!;
+        expect(late.status()).toBe(409);
+        expect(await late.json()).toMatchObject(
+          state === "finished"
+            ? { error: "PHOTO_SET_CLOSED", reason: "finished" }
+            : { error: "PHOTO_NUMBER_TAKEN", lastNumber: 1 },
+        );
+        await page.locator('[data-draft-save="conflict"]').waitFor();
+        expect(await field(page).inputValue()).toBe(edit);
+        expect(await item(page).count()).toBe(0);
+        expect(readBack(scene)).toEqual([]);
+
+        // Give the new camera shot different pixels from both earlier pictures.
+        await page.evaluate(() => photosPage.fixedPhotos());
+        await openCamera(page);
+        const creates = () => calls.filter((call) => call.endsWith("/photo-set"));
+        await shutter(page).click();
+        await until(
+          () => stored(scene).includes(2) || creates().length >= 4,
+          () => calls,
+          20_000,
+        );
+        expect(stored(scene), "NEW_CAPTURE_GOES_THROUGH").toContain(2);
+        await line(page).getByText("2 photos · all stored").waitFor();
+        await finish(page).click();
+        await page.waitForFunction(() => photosPage.set()?.state === "finished");
+        const setId = base.split("/").at(-1)!;
+        expect(await set(page)).toMatchObject({ fileId: setId, count: 2, lastNumber: 2 });
+        expect(creates()).toHaveLength(2);
+        expect(creates()[1]).toBe(creates()[0]);
+        expect(calls.filter((call) => call.endsWith("/reopen"))).toHaveLength(
+          state === "finished" ? 1 : 0,
+        );
+        expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
+        expect(stored(scene), "ONE_NEW_UPLOAD").toEqual([1, 1, 2]);
+        expect(uploads).toHaveLength(2);
+        const fresh = uploads[1]!;
+        expect((await fresh.response())!.status()).toBe(201);
+        const keys = uploads.map((request) => request.headers()["idempotency-key"]);
+        expect(keys.every(Boolean)).toBe(true);
+        expect(new Set([key, ...keys]).size).toBe(3);
+        const bytes = fresh.postDataBuffer()!;
+        expect(discarded.postDataBuffer()!.equals(remote)).toBe(false);
+        expect(bytes.equals(discarded.postDataBuffer()!)).toBe(false);
+        expect(bytes.equals(remote)).toBe(false);
+        const saved = await onHost(page, setId);
+        expect(saved.photos.map((p) => p.number)).toEqual([1, 2]);
+        expect(saved.deleted).toEqual([]);
+        for (const [number, expected] of [
+          [1, remote],
+          [2, bytes],
+        ] as const) {
+          const response = await page.request.get(`${base}/photos/${number}`);
+          expect(response.status()).toBe(200);
+          expect((await response.body()).equals(expected)).toBe(true);
+        }
+
+        // A later edit meets the other page's revision. Only a choice can replace it.
+        const url = `${host.origin}/api/drafts/${saved.draft!.draftId}`;
+        const keepEdit = async () => {
+          await page
+            .getByRole("button", { name: /^Draft: Draft changed on another device/ })
+            .click();
+          await page.getByRole("button", { name: "Compare drafts" }).click();
+          const sheet = page.locator("[data-compare-drafts]");
+          expect(await sheet.locator('[data-compare-side="this"] p').textContent()).toBe(edit);
+          expect(await sheet.locator('[data-compare-side="other"] p').textContent()).toBe(original);
+          const save = page.waitForResponse(
+            (r) => r.url() === url && r.request().method() === "PUT",
+          );
+          await sheet.getByRole("button", { name: "Keep this device's" }).click();
+          return save;
+        };
+        let answer = await keepEdit();
+        if (answer.status() === 409) {
+          // Reopening moves the draft on again after the first comparison was offered.
+          expect(state).toBe("finished");
+          expect(await answer.json()).toMatchObject({
+            error: "DRAFT_CONFLICT",
+            current: { revision: saved.draft!.revision, text: original },
+          });
+          answer = await keepEdit();
+        }
+        expect(answer.status()).toBe(200);
+        await page.locator('[data-draft-save="saved"]').waitFor();
+        const draft = await page.request.get(url);
+        expect(await draft.json()).toMatchObject({
+          text: edit,
+          revision: saved.draft!.revision + 1,
+          files: [{ fileId: setId }],
+        });
+        expect(turns).toHaveLength(before);
+      });
+    },
+    60_000,
+  );
 
   test("the shutter stops at the set's size limit, and every photo it took is stored", async () => {
     // Two stored photos and two reservations of 1.25 need 4.5 photos'
