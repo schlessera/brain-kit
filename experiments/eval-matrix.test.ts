@@ -1,5 +1,12 @@
 import { test, expect, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  appendFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -502,7 +509,7 @@ test("a stub subscription exercises the actual conflict harness and reuses contr
     type: "result",
     is_error: false,
     structured_output: { label: "unknown", conflicts: [] },
-    modelUsage: { "fixture-version": {} },
+    modelUsage: { [subscriptionTarget.model]: {} },
     usage: { input_tokens: 40, output_tokens: 8 },
   });
   const dispatch = scenarioDispatch(input, { env, send: fake });
@@ -511,7 +518,7 @@ test("a stub subscription exercises the actual conflict harness and reuses contr
   expect(row.reason).toBeNull();
   expect(row.current?.calls).toHaveLength(32);
   expect(row.current?.rows.every((r) => r.arm === "current" && r.rep === 0)).toBe(true);
-  expect(row.current?.calls[0].models).toEqual(["fixture-version"]);
+  expect(row.current?.calls[0].models).toEqual([subscriptionTarget.model]);
   expect(row).toMatchObject({
     status: "complete",
     physicalRequests: null,
@@ -741,4 +748,52 @@ test("retry receipts preserve known usage without inventing unknown totals", asy
     delete cell.target.price;
     expect((await probe(cell, new AbortController().signal, env, fake)).status).toBe("unavailable");
   }
+});
+
+test("changing a CLI or independent product implementation cannot resume completed cells", async () => {
+  const { input, dir, env, stub } = fakeSubscription();
+  const executable = join(dir, "packages/core/src/cli");
+  mkdirSync(executable, { recursive: true });
+  const brain = join(executable, "brain.ts");
+  writeFileSync(brain, "// original");
+  stub({ type: "result" });
+  for (const issue of [845, 849]) {
+    const p = { ...input, issue };
+    const dispatch = scenarioDispatch(p, { env: { ...env, EVAL_RUNTIME: dir }, send: fake });
+    const identify = async () =>
+      (await matrix(p, dir, "stub", dispatch, AbortSignal.abort())).report.rows[0].cell.id;
+    const before = await identify();
+    stub({ type: "result", issue });
+    const revised = await identify();
+    expect(revised).not.toBe(before);
+    writeFileSync(brain, "// revised " + issue);
+    expect(await identify()).not.toBe(revised);
+  }
+});
+
+import { singleSummary } from "../evals/subscription";
+test("no singleton summary claims agreement or stability across repetitions", () => {
+  expect(
+    singleSummary({
+      agreement: 18,
+      agreementDenominator: 18,
+      fieldAgreement: 18,
+      unstable: 0,
+      routingAgreement: 18,
+      unanimous: 18,
+      effectAgreement: 18,
+      perRep: [{ unanimous: 18 }],
+      correct: 15,
+    }),
+  ).toEqual({ correct: 15 });
+});
+test("an unrelated reported subscription model stops the first invocation", async () => {
+  const { env, dir, input, stub } = fakeSubscription();
+  stub({ type: "result", is_error: false, modelUsage: { different: {} } });
+  const { report } = await matrix(input, dir, "stub", scenarioDispatch(input, { env, send: fake }));
+  expect(report.rows[0]).toMatchObject({
+    status: "partial",
+    reason: "wrong_model",
+    current: { calls: [{ models: ["different"] }] },
+  });
 });

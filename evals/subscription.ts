@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
-import { repo, verifiedBytes, type Scenario } from "./catalog";
+import { repo, sha256, verifiedBytes, type Scenario } from "./catalog";
 import { canonical, importResult } from "./results";
 import { incomplete, reserve, type Cell, type Dispatch, type Receipt } from "./matrix";
 
@@ -81,6 +81,43 @@ function runtime(issue: number, env: Env, dir: string) {
   }
 }
 
+// Bind actual executable bytes without starting a CLI, disclosing local paths
+// or recording a guessed version. Include the separately installed product.
+function dependencies(issue: number, env: Env) {
+  const binary = (name: string) => {
+    const file = Bun.which(name, { PATH: env.PATH });
+    return file ? sha256(readFileSync(file)) : null;
+  };
+  const runtime = env.EVAL_RUNTIME;
+  const product: string[][] = [];
+  if ((issue === 845 || issue === 849) && runtime && existsSync(runtime)) {
+    const files = [
+      "bun.lock",
+      "package.json",
+      "packages/*/package.json",
+      "packages/*/src/**/*.{ts,tsx,json,js}",
+      "packages/*/skills/**/*.md",
+    ]
+      .flatMap((pattern) => Array.from(new Bun.Glob(pattern).scanSync({ cwd: runtime })))
+      .sort();
+    for (const file of files) product.push([file, sha256(readFileSync(join(runtime, file)))]);
+  }
+  return sha256(canonical({ claude: binary("claude"), bun: binary("bun"), product }));
+}
+export function singleSummary(input: Record<string, unknown>) {
+  const {
+    agreement: _agreement,
+    routingAgreement: _routing,
+    effectAgreement: _effects,
+    unanimous: _unanimous,
+    perRep: _singleton,
+    agreementDenominator: _denominator,
+    fieldAgreement: _fields,
+    unstable: _unstable,
+    ...summary
+  } = input;
+  return summary;
+}
 export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch {
   const set = home.sets[0];
   const baseline = set.records.find((r) => r.path.endsWith("/results-2026-10-11.json"))!;
@@ -97,7 +134,7 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
   const controls = importResult(home, set, baseline)
     .filter((r) => r.identity.arm !== arm)
     .map((r) => r.id);
-  return async (cell, dir, signal) => {
+  const dispatch: Dispatch = async (cell, dir, signal) => {
     if (!supported(cell) || cell.issue !== set.issue)
       return incomplete("Unsupported subscription target", "unavailable");
     const error = env && authorization(cell, env);
@@ -197,16 +234,7 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
         const measured = await Bun.file(join(dir, "current.json")).json();
         current.rows = measured.rows;
         // A single repetition is not agreement evidence.
-        if (measured.summary) {
-          const {
-            agreement: _agreement,
-            agreementDenominator: _denominator,
-            fieldAgreement: _fields,
-            unstable: _unstable,
-            ...summary
-          } = measured.summary;
-          current.summary = summary;
-        }
+        if (measured.summary) current.summary = singleSummary(measured.summary);
       }
       if (existsSync(stopped(dir))) return fail(readFileSync(stopped(dir), "utf8"));
       if (code !== 0 || !existsSync(join(dir, "cases.json")))
@@ -254,6 +282,8 @@ export function subscriptionDispatch(home: Scenario, env: Env | null): Dispatch 
       if (ledger) rmSync(lock, { recursive: true });
     }
   };
+  if (env) dispatch.dependencies = () => dependencies(set.issue, env);
+  return dispatch;
 }
 
 // A single CLI invocation, including a retry, must reserve before starting.
@@ -336,17 +366,19 @@ async function invoke(dir: string, argv: string[]) {
   )
     stop(dir, "Subscription limit or active overage");
   else if (code || !result || result.is_error) stop(dir, "Invalid subscription response");
+  const models = [
+    ...new Set([
+      ...Object.keys(result?.modelUsage ?? {}),
+      ...events.flatMap((e) =>
+        e.type === "assistant" && typeof e.message?.model === "string" ? [e.message.model] : [],
+      ),
+    ]),
+  ].filter((v): v is string => typeof v === "string" && !!v.trim());
+  if (models.length && !models.includes(cell.target.model)) stop(dir, "wrong_model");
   appendFileSync(
     log(dir),
     JSON.stringify({
-      models: [
-        ...new Set([
-          ...Object.keys(result?.modelUsage ?? {}),
-          ...events.flatMap((e) =>
-            e.type === "assistant" && typeof e.message?.model === "string" ? [e.message.model] : [],
-          ),
-        ]),
-      ],
+      models,
       inputTokens: counts(result?.usage?.input_tokens),
       outputTokens: counts(result?.usage?.output_tokens),
       latencyMs: performance.now() - start,

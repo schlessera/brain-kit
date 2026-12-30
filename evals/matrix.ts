@@ -65,10 +65,12 @@ export interface Cell {
   rubric: string;
   revision: string;
   runtime: string;
+  implementation: string;
+  concurrency: number;
   repetitions: number;
   timeoutMs: number;
 }
-export function expand(input: Plan) {
+export function expand(input: Plan, external: string | null = null) {
   const plan = planSchema.parse(input);
   const home = discover().find((s) => s.sets.some((set) => set.issue === plan.issue));
   if (!home) throw Error("Unknown eval case set #" + plan.issue);
@@ -78,6 +80,9 @@ export function expand(input: Plan) {
   const fixtureSha = sha256(canonical(set.cases));
   const sources = [
     "evals/matrix.ts",
+    "evals/catalog.ts",
+    "bun.lock",
+    "package.json",
     "evals/results.ts",
     "evals/judge.ts",
     "evals/wire.ts",
@@ -107,6 +112,12 @@ export function expand(input: Plan) {
   if (subscriptions.includes(plan.issue)) {
     sources.push(
       "evals/current.ts",
+      ...Array.from(new Bun.Glob("packages/*/package.json").scanSync({ cwd: repo })).sort(),
+      ...Array.from(
+        new Bun.Glob("packages/{common,core,module-*}/src/**/*.{ts,js,json}").scanSync({
+          cwd: repo,
+        }),
+      ).sort(),
       "evals/subscription.ts",
       ...Array.from(new Bun.Glob("evals/" + home.id + "/*.ts").scanSync({ cwd: repo })).sort(),
       ...Array.from(
@@ -118,6 +129,13 @@ export function expand(input: Plan) {
   }
   const code = sources.map((p) => [p, sha256(readFileSync(join(repo, p)))]);
 
+  const implementation = sha256(
+    canonical({
+      code,
+      external,
+      evidence: set.records.map((r) => [r.sha256, r.review?.sha256 ?? null]),
+    }),
+  );
   const cells: Cell[] = [];
   for (const target of plan.targets)
     for (const effort of plan.efforts) {
@@ -132,18 +150,13 @@ export function expand(input: Plan) {
         protocol: plan.protocol,
         rubric: plan.rubric,
         revision: plan.revision,
-        runtime: Bun.version,
+        runtime: Bun.version + "+" + Bun.revision,
+        implementation,
+        concurrency: plan.concurrency,
         repetitions: plan.repetitions,
         timeoutMs: plan.timeoutMs,
       };
-      const configuration = sha256(
-        canonical({
-          ...details,
-          concurrency: plan.concurrency,
-          code,
-          evidence: set.records.map((r) => [r.sha256, r.review?.sha256 ?? null]),
-        }),
-      );
+      const configuration = sha256(canonical(details));
       for (let rep = 0; rep < plan.repetitions; rep++)
         cells.push({ ...details, configuration, rep, id: sha256(configuration + "/" + rep) });
     }
@@ -336,7 +349,10 @@ function summarize(cell: Cell, r: Receipt) {
     p95Ms: latency[Math.ceil(latency.length * 0.95) - 1] ?? null,
   };
 }
-export type Dispatch = (cell: Cell, dir: string, signal: AbortSignal) => Promise<Receipt>;
+export type Dispatch = {
+  (cell: Cell, dir: string, signal: AbortSignal): Promise<Receipt>;
+  dependencies?: () => string;
+};
 function validateReceipt(value: unknown) {
   const r = receipt.parse(value);
   if (
@@ -359,7 +375,8 @@ export async function matrix(
   dispatch: Dispatch,
   signal = new AbortController().signal,
 ) {
-  const cells = expand(input);
+  const dependencies = dispatch.dependencies?.();
+  const cells = expand(input, dependencies);
   const halted = new AbortController();
   const active = AbortSignal.any([signal, halted.signal]);
   if (mode === "wire")
@@ -379,6 +396,7 @@ export async function matrix(
       const home = join(dir, mode + "-" + cell.id);
       mkdirSync(home, { recursive: true });
       const saved = join(home, "complete.json");
+      if (dispatch.dependencies?.() !== dependencies) throw Error("Runtime changed during matrix");
       if (existsSync(saved)) {
         const row = JSON.parse(readFileSync(saved, "utf8"));
         const r = validateReceipt(row.result);
@@ -400,6 +418,8 @@ export async function matrix(
       let result: Receipt;
       try {
         result = validateReceipt(await dispatch(cell, scratch, active));
+        if (dispatch.dependencies?.() !== dependencies)
+          result = { ...result, status: "partial", reason: "Runtime changed during dispatch" };
       } catch {
         result = incomplete("dispatch failed");
       }

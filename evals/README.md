@@ -167,6 +167,11 @@ checks remain pinned. #845 and #849 require the independently installed
 product tree in an external `EVAL_RUNTIME` as described in the
 [extraction harness](849-candidate-extraction/README.md). Use a new measurement
 and revision for any change of source, installed product, CLI or protocol.
+The implementation digest binds Bun's revision, product sources (including
+the briefing generator), skills, package metadata and lockfile, plus the
+external runtime sources, lockfile and resolved executable bytes when used.
+The runner rechecks external inputs between repetitions. Use a fixed,
+independently installed tree and immutable CLI throughout the run.
 
 The `current` field includes structured observations, available held-out
 scores, source and control IDs, and a separate list of CLI invocations.
