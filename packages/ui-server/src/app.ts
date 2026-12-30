@@ -182,7 +182,7 @@ import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
-import { mayActOnSession } from "./ws/session-recovery.js";
+import { announcedSession, mayActOnSession } from "./ws/session-recovery.js";
 import { hostActivityViewer } from "./ws/activity-viewer.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
 import { createDraftWrites } from "./drafts/writes.js";
@@ -2088,6 +2088,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         return !!current && isUsablePrincipal(current, Date.now());
       },
       () => writer.idle(),
+      Date.now,
+      (sessionId, principalId) => announcedSession(host, sessionId, principalId),
     );
     const accountSeed = await accountWrites(db).partitionSeed();
     const accountKeys = createAccountPartitionKeys(db, config.brainPath, authMode, accountSeed);
@@ -2851,6 +2853,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
         owns: (id, sessionId) =>
           ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
+        announced: (id, sessionId) => announcedSession(host, sessionId, id),
         log: brainLog,
       }),
     );
@@ -2904,6 +2907,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
         owns: (id, sessionId) =>
           ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
+        announced: (id, sessionId) => announcedSession(host, sessionId, id),
         context: (principalId, sessionId) =>
           googleReadContext.context({
             principalId,
@@ -3253,6 +3257,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         isPrincipalValid: (principal) => host.isPrincipalValid(principal),
         onGrantsChanged: (sessionId) => host.broadcastNetworkGrants(sessionId),
         owns: ownsSession,
+        announced: (sessionId, principalId) => announcedSession(host, sessionId, principalId),
       }),
     );
 

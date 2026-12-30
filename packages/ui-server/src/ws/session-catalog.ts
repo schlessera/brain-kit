@@ -170,6 +170,12 @@ export interface SessionCatalog {
    * when the read fails.
    */
   sessionOwnedBy?(sessionId: string, principalId: string): boolean | null;
+  /**
+   * @internal While session `sessionId` has no committed row, the write that is to create it (#6829): settles once
+   * that write has settled, stored or not, and never follows another write. Undefined for every other session. It
+   * promises no row and no access: the caller asks both again after it.
+   */
+  pendingSession?(sessionId: string): Promise<void> | undefined;
   saveConversationEpoch?(
     state: import("./conversation-storage.js").StoredConversationEpoch,
   ): Promise<void>;
@@ -637,6 +643,8 @@ export function createSessionCatalog(
           /** The creator binding this write records with a new row (#3337). */
           creator?: string;
         };
+        /** Settles once this effect no longer counts, its write stored or not (#6829). */
+        settled: Promise<void>;
       }
     | { label: { label: string; source: string } };
   const rowEffects = new Map<string, RowEffect[]>();
@@ -669,6 +677,15 @@ export function createSessionCatalog(
     for (const effect of rowEffects.get(sessionId) ?? [])
       if ("upsert" in effect && effect.upsert.outputSpeed) return effect.upsert.outputSpeed;
     return null;
+  };
+  /** Keeps the effect of a submitted row write until `done` settles, and says when it no longer counts. */
+  const trackUpsert = <T>(
+    sessionId: string,
+    upsert: Extract<RowEffect, { upsert: unknown }>["upsert"],
+    done: Promise<T>,
+  ): Promise<T> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    return trackPendingEffect(rowEffects, sessionId, { upsert, settled: promise }, done, resolve);
   };
   const pendingRow = (sessionId: string) =>
     (rowEffects.get(sessionId) ?? []).some((effect) => "upsert" in effect);
@@ -706,16 +723,13 @@ export function createSessionCatalog(
       ...(ownerPrincipalId ? { ownerPrincipalId, creatorTurnId } : {}),
       ...(outputSpeed ? { outputSpeed } : {}),
     };
-    return trackPendingEffect(
-      rowEffects,
+    return trackUpsert(
       sessionId,
       {
-        upsert: {
-          providerId,
-          backendId,
-          ...(outputSpeed ? { outputSpeed } : {}),
-          ...(ownerPrincipalId ? { creator: ownerPrincipalId } : {}),
-        },
+        providerId,
+        backendId,
+        ...(outputSpeed ? { outputSpeed } : {}),
+        ...(ownerPrincipalId ? { creator: ownerPrincipalId } : {}),
       },
       submit("upsertSession", row),
     );
@@ -780,6 +794,12 @@ export function createSessionCatalog(
       // so the row and its binding may have landed after the read above; they commit together, so read again.
       const committed = resolveChat(db(), { sessionId }, { ownershipOnly: true });
       return owned("refused" in committed ? [] : committed.owners);
+    },
+    pendingSession: (sessionId) => {
+      // The first pending row write creates the row; a later one belongs to a chat already announced.
+      for (const effect of rowEffects.get(sessionId) ?? [])
+        if ("upsert" in effect) return committedRow(sessionId) ? undefined : effect.settled;
+      return undefined;
     },
     dialogueOwnerForId: (ownerId, principalId) =>
       isRetired(db(), "dialogue_owner", ownerId)
@@ -1333,16 +1353,13 @@ export function createSessionCatalog(
             }
           })
         : submitted;
-      trackPendingEffect(
-        rowEffects,
+      trackUpsert(
         input.sessionId,
         {
-          upsert: {
-            providerId: input.providerId,
-            backendId: input.backendId,
-            ...(input.outputSpeed ? { outputSpeed: input.outputSpeed } : {}),
-            ...(input.ownerPrincipalId ? { creator: input.ownerPrincipalId } : {}),
-          },
+          providerId: input.providerId,
+          backendId: input.backendId,
+          ...(input.outputSpeed ? { outputSpeed: input.outputSpeed } : {}),
+          ...(input.ownerPrincipalId ? { creator: input.ownerPrincipalId } : {}),
         },
         tracked.then((res) => {
           if (res?.thinkingError) {
@@ -1425,15 +1442,9 @@ export function createSessionCatalog(
             submitted,
           )
         : submitted;
-      trackPendingEffect(
-        rowEffects,
+      trackUpsert(
         input.sessionId,
-        {
-          upsert: {
-            providerId: input.providerId,
-            backendId: input.backendId,
-          },
-        },
+        { providerId: input.providerId, backendId: input.backendId },
         tracked.then((res) => {
           if (res?.claudeUsageError) {
             reportWriteFailure(input.sessionId, new Error(res.claudeUsageError));

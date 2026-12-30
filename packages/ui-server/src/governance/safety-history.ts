@@ -118,6 +118,11 @@ export class SafetyHistory {
     private readonly valid: (principal: Principal) => boolean,
     private readonly settled: () => Promise<void>,
     private readonly now: () => number = Date.now,
+    /** The caller's own new chat, until its row is written (`announcedSession`, #6829); nothing to wait for otherwise. */
+    private readonly announced?: (
+      sessionId: string,
+      principalId: string,
+    ) => Promise<void> | undefined,
   ) {}
 
   private clock(): number {
@@ -468,10 +473,17 @@ export class SafetyHistory {
       (cursor !== null && cursor.length > 512)
     )
       throw new SafetyReadUnavailable();
-    this.authorize(principal, target);
+    const announced =
+      "sessionId" in target && !this.closed && this.valid(principal)
+        ? this.announced?.(target.sessionId, principal.id)
+        : undefined;
+    // A chat announced and not yet written has no identity to authorize: that waits for its row, below (#6829).
+    if (!announced) this.authorize(principal, target);
     const release = this.reserveRead(principal);
     try {
-      await this.settled();
+      // The new chat's own write settles after every write submitted before it, so it stands in for the writer's
+      // barrier, which would also wait for writes submitted since, another chat's included.
+      await (announced ?? this.settled());
       return readSnapshot(this.db, () => {
         const identity = this.authorize(principal, target);
         this.prune();
