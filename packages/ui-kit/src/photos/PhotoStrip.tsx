@@ -39,7 +39,9 @@ const STEPS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 
 /**
  * One thumbnail: a picture with its number, and a radio of the strip. A mark
  * stands in for a picture that did not load. The picture is asked for again
- * when the thumbnail is mounted again, or when its photo is no longer lost.
+ * when the thumbnail is mounted again, when its address changes or comes back,
+ * or when its photo is no longer lost. A suspended review has no address: it
+ * keeps the numbers and asks for nothing.
  */
 function Thumb(p: {
   photo: PhotoStripPhoto;
@@ -51,10 +53,11 @@ function Thumb(p: {
   onSelect: (number: number) => void;
 }) {
   const { photo, selected, buttonRef } = p;
-  const [broken, setBroken] = useState(false);
+  /** The address that did not load. A new one gets its own try. */
+  const [broken, setBroken] = useState<string | null>(null);
   const lost = notShown(photo);
-  if (lost && broken) setBroken(false);
-  const noPicture = lost || broken;
+  if (broken !== null && (lost || broken !== photo.thumb)) setBroken(null);
+  const noPicture = lost || broken === photo.thumb;
   const failed = failureOf(photo.state);
   return (
     // raw-button: kit — A thumbnail is a picture with its number, and a radio of the strip.
@@ -76,9 +79,9 @@ function Thumb(p: {
         <span className="bk-photo-lost">
           <Icon icon="camera-off" size={20} />
         </span>
-      ) : (
-        <img src={photo.thumb} alt="" draggable={false} onError={() => setBroken(true)} />
-      )}
+      ) : photo.thumb ? (
+        <img src={photo.thumb} alt="" draggable={false} onError={() => setBroken(photo.thumb)} />
+      ) : null}
       <span className="bk-photo-number">{photo.number}</span>
       {failed ? (
         <span className="bk-photo-failed">

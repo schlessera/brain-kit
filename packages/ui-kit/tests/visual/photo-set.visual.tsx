@@ -25,6 +25,7 @@ import {
   baseline,
   draw,
   focusedName,
+  frame,
   heard,
   inRegions,
   installPhotoScene,
@@ -323,6 +324,137 @@ describe("viewer: focus and speech", () => {
     await expect.poll(title).toBe("Photo 13");
     expect(stage().querySelector("[alt='Photo 13']")).not.toBeNull();
   });
+
+  // While its page is in the browser's history, the photos have no address (#6834).
+  const suspended = <P extends { src: string; thumb: string }>(photos: readonly P[]): P[] =>
+    photos.map((p) => ({ ...p, src: "", thumb: "" }));
+  const lostMarks = () =>
+    [...strip().querySelectorAll(".bk-photo-lost")].map((el) => el.parentElement!.textContent);
+
+  test("a suspended review keeps its place, numbers and zoom without a picture, and gets them back", async () => {
+    const photos: ReviewPhoto[] = photosOf(numbers(1, 30, 7)).map((p) =>
+      p.number === 13 ? { ...p, state: "not-uploaded" } : p,
+    );
+    const at = (shown: readonly ReviewPhoto[]) => (
+      <PhotoSetViewer
+        open
+        mode="review"
+        from="camera"
+        photos={shown}
+        selected={12}
+        onSelect={nothing}
+        onClose={nothing}
+        onCamera={nothing}
+        onDelete={nothing}
+        onRetry={nothing}
+      />
+    );
+    await atSize("390");
+    draw(at(photos));
+    const picture = () => stage().querySelector<HTMLImageElement>("[alt='Photo 12']");
+    await expect.poll(() => picture()!.naturalWidth).toBe(900);
+    await userEvent.dblClick(picture()!);
+    await expect.poll(() => stage().hasAttribute("data-zoomed")).toBe(true);
+    const thumbs = () =>
+      [...strip().querySelectorAll("button")].map((b) => {
+        const { left, width, height } = b.getBoundingClientRect();
+        return [b.textContent, b.ariaLabel, b.ariaDescription, left, width, height];
+      });
+    const before = { thumbs: thumbs(), zoom: picture()!.style.transform, focus: focusedName() };
+
+    draw(at(suspended(photos)));
+    await frame();
+    expect(document.querySelectorAll("[data-photo-set-viewer] img")).toHaveLength(0);
+    expect(thumbs()).toEqual(before.thumbs);
+    expect(title()).toBe("Photo 12");
+    expect(focusedName()).toBe(before.focus);
+    expect(lostMarks()).toEqual([]);
+
+    draw(at(photos));
+    await expect.poll(() => picture()!.naturalWidth).toBe(900);
+    expect(picture()!.style.transform).toBe(before.zoom);
+    expect(strip().querySelectorAll("img")).toHaveLength(before.thumbs.length);
+    expect(lostMarks()).toEqual([]);
+  });
+
+  test("a thumbnail whose local address ended is drawn from its next one", async () => {
+    const photos = photosOf([11, 12, 13]);
+    const local = async () => {
+      const blob = await (await fetch(photos[1]!.thumb)).blob();
+      return URL.createObjectURL(blob);
+    };
+    const at = (thumb: string) => (
+      <PhotoSetViewer
+        open
+        mode="review"
+        from="message"
+        photos={photos.map((p) => (p.number === 12 ? { ...p, thumb } : p))}
+        selected={11}
+        onSelect={nothing}
+        onClose={nothing}
+        onDelete={nothing}
+        onRetry={nothing}
+      />
+    );
+    const width = () => named("Photo 12").querySelector("img")?.naturalWidth;
+    const ended = await local();
+    URL.revokeObjectURL(ended);
+    draw(at(ended));
+    await expect.poll(lostMarks).toEqual(["12"]);
+    const back = await local();
+    draw(at(back));
+    await expect.poll(width, { message: "a new local address" }).toBe(900);
+    expect(lostMarks()).toEqual([]);
+    URL.revokeObjectURL(back);
+
+    draw(at(ended));
+    await expect.poll(lostMarks).toEqual(["12"]);
+    draw(at(photos[1]!.thumb));
+    await expect.poll(width, { message: "the drawn thumbnail" }).toBe(900);
+
+    // The same address is asked for again after a stay in the history.
+    draw(at("data:image/png,broken"));
+    await expect.poll(lostMarks).toEqual(["12"]);
+    draw(at(""));
+    expect(lostMarks()).toEqual([]);
+    draw(at("data:image/png,broken"));
+    expect(named("Photo 12").querySelector("img"), "asked for again").not.toBeNull();
+    await expect.poll(lostMarks).toEqual(["12"]);
+  });
+
+  test.each(["missing", "failed"] as const)(
+    "a %s photo keeps its mark and Try again while the set has no addresses",
+    async (reason) => {
+      const onReload = vi.fn();
+      const photos = photosOf([11, 12, 13]).map((p) =>
+        p.number === 13 ? p : { ...p, [reason]: true },
+      );
+      const at = (shown: typeof photos) => (
+        <PhotoSetViewer
+          open
+          mode="sent"
+          size="14.2 MB"
+          photos={shown}
+          selected={12}
+          onSelect={nothing}
+          onClose={nothing}
+          onReload={onReload}
+        />
+      );
+      draw(at(photos));
+      const again = named("Try again");
+      expect(focusedName()).toBe("Try again");
+      for (const shown of [suspended(photos), photos]) {
+        draw(at(shown));
+        expect(named("Try again"), "the same button").toBe(again);
+        expect(focusedName()).toBe("Try again");
+        expect(lostMarks()).toEqual(["11", "12"]);
+        expect(named("Photo 12").getAttribute("aria-description")).toBe("Picture not loaded");
+        await userEvent.click(named("Try again"));
+      }
+      expect(onReload.mock.calls).toEqual([[12], [12]]);
+    },
+  );
 
   test("deleting the only photo returns to the camera, on its shutter", async () => {
     function App() {

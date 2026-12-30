@@ -6,11 +6,13 @@
  */
 import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { PhotoSetResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
 import { photoSetOf, photosFor } from "../../src/lib/draft-photos.ts";
 
 const cameras: MediaStreamTrack[] = [];
 const urls = new Set<string>();
+const revocations = new Map<string, number>();
 /** Every full-size picture this page got, from the camera or from the processing, while it can still be read. */
 const pictures: WeakRef<Blob>[] = [];
 let mostUrls = 0;
@@ -57,7 +59,8 @@ URL.createObjectURL = (source) => {
   return url;
 };
 URL.revokeObjectURL = (url) => {
-  urls.delete(url);
+  if (urls.delete(url) || revocations.has(url))
+    revocations.set(url, (revocations.get(url) ?? 0) + 1);
   revokeUrl(url);
 };
 const takePhoto = ImageCapture.prototype.takePhoto;
@@ -106,19 +109,22 @@ const root = createBrainUiRoot({
   config: { appName: "Odysseus’s notebook", assistantName: "Brain" },
 });
 let setMounted: (mounted: boolean) => void = () => {};
+let remountChat: () => void = () => {};
 function Page() {
   const [mounted, set] = useState(true);
+  const [key, setKey] = useState(0);
   setMounted = set;
-  return mounted ? createElement(ChatPage) : createElement("p", null, "Actions");
+  remountChat = () => setKey((n) => n + 1);
+  return mounted ? createElement(ChatPage, { key }) : createElement("p", null, "Actions");
 }
 const chat = createElement(ConnectionGate, { children: createElement(Page) });
 createRoot(document.getElementById("app")!).render(
   createElement(BrainUiProvider, { root, children: chat }),
 );
 
-const photosOnScreen = () =>
-  photosFor(root, root.stores.drafts.getState().idFor(root.stores.chat.getState().activeSessionId))
-    ?.summary;
+const draftPhotos = () =>
+  photosFor(root, root.stores.drafts.getState().idFor(root.stores.chat.getState().activeSessionId));
+const photosOnScreen = () => draftPhotos()?.summary;
 
 /** Needs `--expose-gc`. */
 async function collectGarbage() {
@@ -181,7 +187,7 @@ const photosPage = {
     spoiled?.go();
     spoiled = null;
   },
-  urls: () => ({ now: urls.size, most: mostUrls }),
+  urls: () => ({ now: urls.size, most: mostUrls, revocations: [...revocations.values()] }),
   /** Full-size pictures that something on this page still holds. */
   async heldPictures() {
     await collectGarbage();
@@ -196,6 +202,24 @@ const photosPage = {
       sides.push(Math.max(width, height));
     }
     return sides;
+  },
+  /** Count the actual drawings independently of the uploads and the URL spy. */
+  thumbnails: () =>
+    draftPhotos()
+      ?.capture?.state()
+      .photos.filter((photo) => photo.thumb.startsWith("data:image/")).length ?? 0,
+  /** Follow the same capture after removal without keeping it alive. */
+  watchThumbnails() {
+    const ref = new WeakRef(draftPhotos()!.capture!);
+    return async () => {
+      await collectGarbage();
+      const state = ref.deref()?.state();
+      return {
+        strip:
+          state?.photos.filter((photo) => photo.thumb.startsWith("data:image/jpeg")).length ?? 0,
+        last: state?.last?.src?.startsWith("data:image/jpeg") ?? false,
+      };
+    };
   },
   /** The work kept on this device is up to date. */
   saved: () => !root.localWork!.status.getState().pending,
@@ -218,6 +242,10 @@ const photosPage = {
     const { drafts, idFor } = root.stores.drafts.getState();
     const file = photoSetOf(drafts[idFor(sessionId)]);
     return file ? { fileId: file.fileId, ...file.photoSet! } : null;
+  },
+  /** The draft hears of another page's change to its set. */
+  seen({ file }: PhotoSetResponse) {
+    draftPhotos()!.capture!.seen(file);
   },
   /** The host's limits, with another one for a photo set. */
   limit(maxPhotoSetBytes: number | undefined) {
@@ -253,6 +281,8 @@ const photosPage = {
   /** Another page of the app takes the chat's place. */
   leaveChat: () => setMounted(false),
   openChat: () => setMounted(true),
+  /** Replace the chat in one commit without changing its draft. */
+  remountChat: () => remountChat(),
   dispose: () => root.dispose(),
   /** What a sign-out would delete, as its warning says it. */
   loss: () => root.localWorkFlow.loss(),
