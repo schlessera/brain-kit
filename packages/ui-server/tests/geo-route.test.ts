@@ -17,7 +17,7 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { CoastlineResult } from "@schlessera/brain-ui-sdk/server";
+import type { CoastlineResult } from "@schlessera/brain-geo";
 
 import type { CoastlineConfig } from "../src/config/env.js";
 import { cacheKey, createGeoRoutes, parseBBox } from "../src/routes/geo.js";

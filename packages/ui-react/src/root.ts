@@ -1,4 +1,5 @@
 import { bootstrapTransport } from "./lib/bootstrap.js";
+import { watchBridgeTools } from "./lib/bridge-tools.js";
 import { browserRequest, type ProgressRequestInit } from "./lib/upload-request.js";
 import { createToolRendererRegistry } from "@schlessera/brain-ui-sdk/internal/client";
 import {
@@ -307,6 +308,7 @@ export function createRoot(
         chat.invalidateStateRoom(id, measuredAt);
     }
   };
+  const stopBridgeTools = watchBridgeTools(stores);
   const stopStateRoomRoster = stores.provider.subscribe((next, prior) => {
     if (next.backends !== prior.backends) reconcileStateRoom();
   });
@@ -458,6 +460,7 @@ export function createRoot(
     dispose() {
       cancelStartup(services);
       stopStateRoomRoster();
+      stopBridgeTools();
       stopStateRoomHistory();
       stopContentRendererScope();
       stores.contentRenderers.getState().reset();

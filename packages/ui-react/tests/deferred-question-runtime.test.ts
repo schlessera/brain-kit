@@ -120,6 +120,7 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "deferred-scripted",
+    bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: {
       resume: true,
       permissions: false,

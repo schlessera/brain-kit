@@ -17,9 +17,17 @@
  * limit could run out before a question asked 200 ms into startTurn, and the
  * case then tested a question raised after its turn's drain (#3553). Both
  * orders are now cases of their own.
+ *
+ * The clock holds timers by their delay, so the limit is one no other timer in
+ * the process uses, and each case checks that the one timer held is the host's
+ * own (#6797). A 250 ms limit also held an activity write's flush timer and
+ * the network counts an earlier test file left running.
  */
 import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   HOST_TIMEOUT_OUTCOME_DETAIL,
   type AskUserFormSpec,
@@ -30,15 +38,28 @@ import {
   type ServerMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { createOffloopActivityStore } from "../src/activity/store-writes";
+import { createActivityStream } from "../src/activity/stream";
+import { createUiDb } from "../src/db/client";
+import { openSqliteWriter } from "../src/db/write-worker";
 import { createWsHandlers } from "../src/ws/connection";
 import { handleClientMessage as dispatch } from "../src/ws/dispatch";
 import { fakeClient } from "./helpers/fake-socket";
-import { closeDb, resetForTests, setBackendForTests, testHost } from "./helpers/test-host";
+import {
+  closeDb,
+  resetForTests,
+  setActivityForTests,
+  setBackendForTests,
+  testHost,
+} from "./helpers/test-host";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 import { until as waitFor } from "../../../tests/helpers/until";
 
 type Kind = "ask_user" | "ask_user_list" | "ask_user_rank" | "ask_user_form";
 const KINDS: Kind[] = ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"];
+
+/** The turn limit, a delay no other timer in the process uses. It passes on the test clock only. */
+const LIMIT = 7_654_321;
 
 const QUESTIONS: AskUserQuestion[] = [
   {
@@ -168,9 +189,6 @@ function turnLimitClock(limitMs: number) {
   });
   return {
     registrations,
-    get now() {
-      return now;
-    },
     advanceTo(ms: number) {
       now = ms;
       for (const timer of registrations) {
@@ -198,11 +216,17 @@ function gate() {
 }
 
 /**
- * A backend that waits `askAfterMs` (or its `askWhen` gate), asks, and ends its turn the way the
- * Claude turn runner does: an aborted turn emits `status: cancelled` and a
- * cancelled `result`; an answered one waits `answerHoldMs` and succeeds.
+ * A backend that names its session (after its `nameWhen` gate), waits `askAfterMs` (or its
+ * `askWhen` gate), asks, and ends its turn the way the Claude turn runner does: an aborted
+ * turn emits `status: cancelled` and a cancelled `result`; an answered one waits
+ * `answerHoldMs` and succeeds.
  */
-type Timing = { askAfterMs?: number; askWhen?: Promise<void>; answerHoldMs?: number };
+type Timing = {
+  nameWhen?: Promise<void>;
+  askAfterMs?: number;
+  askWhen?: Promise<void>;
+  answerHoldMs?: number;
+};
 
 function askingBackend(kind: Kind, timing: Timing) {
   const settlements: unknown[] = [];
@@ -210,6 +234,7 @@ function askingBackend(kind: Kind, timing: Timing) {
   const clock: { startedAt?: number; askedAt?: number; abortedAt?: number } = {};
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge, signal }) {
@@ -221,6 +246,7 @@ function askingBackend(kind: Kind, timing: Timing) {
         },
         { once: true },
       );
+      if (timing.nameWhen) await timing.nameWhen;
       bridge.emit({ type: "session_info", sessionId: "s1", isNew: true, providerId: "default" });
       await (timing.askWhen ?? Bun.sleep(timing.askAfterMs ?? 0));
       clock.askedAt = performance.now();
@@ -277,12 +303,12 @@ const asPrincipal = (id: string) => ({
   authorization: testAuthorization(id),
 });
 
-async function dispatched(kind: Kind, turnTimeoutMs: number, timing: Timing) {
+async function dispatched(kind: Kind, timing: Timing) {
   const fixture = askingBackend(kind, timing);
   setBackendForTests(fixture.backend);
   const host = testHost();
   // The configured value, as an operator sets it; nothing here changes it later.
-  host.turnTimeoutMs = turnTimeoutMs;
+  host.turnTimeoutMs = LIMIT;
   const c = fakeClient();
   await createWsHandlers(host, testPrincipal()).onOpen({} as Event, c.ws);
   await dispatch(
@@ -306,14 +332,70 @@ async function dispatched(kind: Kind, turnTimeoutMs: number, timing: Timing) {
 const requestTypeOf = (kind: Kind) =>
   kind === "ask_user" ? "ask_user_request" : `${kind}_request`;
 
-async function started(kind: Kind, turnTimeoutMs: number, timing: Timing) {
-  const fixture = await dispatched(kind, turnTimeoutMs, timing);
+async function started(kind: Kind, timing: Timing) {
+  const fixture = await dispatched(kind, timing);
   await waitFor(() => fixture.c.sent.some((f) => f.type === requestTypeOf(kind)));
   const request = fixture.c.sent.find((f) => f.type === requestTypeOf(kind)) as {
     turnId: string;
     sessionId: string;
   };
   return { ...fixture, request };
+}
+
+/** The turn's own limit, once it runs: the timer the host armed for it, and the only one the clock holds. */
+function hostLimit(
+  clock: ReturnType<typeof turnLimitClock>,
+  host: Awaited<ReturnType<typeof dispatched>>["host"],
+) {
+  const turns = [...host.coordinator.running];
+  expect(turns, "ONE_TURN_RUNS").toHaveLength(1);
+  const armed = turns[0]!.timeoutHandle as unknown;
+  expect(
+    clock.registrations.map((timer) => ({ delay: timer.delay, hosts: timer === armed })),
+    "ONLY_THE_HOSTS_TURN_LIMIT_IS_HELD",
+  ).toEqual([{ delay: LIMIT, hosts: true }]);
+  return clock.registrations[0]!;
+}
+
+/**
+ * The host records activity in a real store whose writes commit in the write
+ * worker. The write that opens the turn's record commits; every later write to
+ * it is held until `release`, then committed.
+ */
+function heldActivity() {
+  const root = mkdtempSync(join(tmpdir(), "ask-turn-limit-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const real = createOffloopActivityStore(db, writer, { writer: "odysseus" });
+  const gated = gate();
+  const writes = { started: 0, settled: 0 };
+  const store: typeof real = Object.create(real, {
+    writeLifecycle: {
+      value: async (...args: Parameters<typeof real.writeLifecycle>) => {
+        if (writes.started++ > 0) await gated.opened;
+        try {
+          return await real.writeLifecycle(...args);
+        } finally {
+          writes.settled++;
+        }
+      },
+    },
+  });
+  const stream = createActivityStream(store);
+  setActivityForTests({ store, stream });
+  return {
+    writer,
+    writes,
+    release: gated.open,
+    async close() {
+      gated.open();
+      await waitFor(() => writes.started === writes.settled);
+      stream.close();
+      await writer.close();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
 }
 
 const receipts = (frames: ServerMessage[]) => frames.filter((f) => f.type === "ask_answer_receipt");
@@ -353,19 +435,19 @@ describe("a pending question when the host's turn limit runs out", () => {
     describe(kind, () => {
       test("expires at the original elapsed deadline, counting the wait, and says the host's limit ended it", async () => {
         // The question arrives two thirds of the way in. A limit restarted
-        // by the question would end the turn no sooner than 300 ms after it.
-        const TIMEOUT = 300;
-        clock = turnLimitClock(TIMEOUT);
+        // by the question would end the turn a whole limit after it.
+        clock = turnLimitClock(LIMIT);
         const asks = gate();
-        const f = await dispatched(kind, TIMEOUT, { askWhen: asks.opened });
+        const f = await dispatched(kind, { askWhen: asks.opened });
         const { host, c, send, failures, settlements, terminal } = f;
         // The limit is armed once, at the configured value, before the backend runs.
         await waitFor(() => f.clock.startedAt !== undefined);
         expect(
           clock.registrations.map((timer) => timer.delay),
           "TURN_LIMIT_ARMED_ONCE_AT_CONFIGURED_VALUE",
-        ).toEqual([TIMEOUT]);
-        clock.advanceTo(200);
+        ).toEqual([LIMIT]);
+        const limit = hostLimit(clock, host);
+        clock.advanceTo(Math.floor((LIMIT * 2) / 3));
         asks.open();
         await waitFor(() => c.sent.some((frame) => frame.type === requestTypeOf(kind)));
         const request = c.sent.find((frame) => frame.type === requestTypeOf(kind)) as {
@@ -380,14 +462,14 @@ describe("a pending question when the host's turn limit runs out", () => {
             fired,
           })),
           "TURN_LIMIT_NOT_RESTARTED_BY_QUESTION",
-        ).toEqual([{ delay: TIMEOUT, due: TIMEOUT, cleared: false, fired: false }]);
-        clock.advanceTo(TIMEOUT - 1);
-        expect(clock.registrations[0]!.fired, "TURN_LIMIT_NOT_EARLY").toBe(false);
+        ).toEqual([{ delay: LIMIT, due: LIMIT, cleared: false, fired: false }]);
+        clock.advanceTo(LIMIT - 1);
+        expect(limit.fired, "TURN_LIMIT_NOT_EARLY").toBe(false);
         expect(pendingAsks(host)).toBe(1);
         expect(terminal()).toBeUndefined();
-        // The original deadline, 100 ms after the question, ends it.
-        clock.advanceTo(TIMEOUT);
-        expect(clock.registrations[0]!.fired, "TURN_LIMIT_FIRES_AT_ORIGINAL_DEADLINE").toBe(true);
+        // The original deadline, a third of the limit after the question, ends it.
+        clock.advanceTo(LIMIT);
+        expect(limit.fired, "TURN_LIMIT_FIRES_AT_ORIGINAL_DEADLINE").toBe(true);
         await waitFor(() => terminal() !== undefined);
 
         // The pending question was drained, not answered.
@@ -420,13 +502,13 @@ describe("a pending question when the host's turn limit runs out", () => {
       test("a question raised after the limit ran out is refused at once, and the turn still ends with the host's limit", async () => {
         // The order a loaded runner produced (#3553): the limit is armed before
         // startTurn and runs out before the backend reaches its question.
-        const TIMEOUT = 300;
-        clock = turnLimitClock(TIMEOUT);
+        clock = turnLimitClock(LIMIT);
         const asks = gate();
-        const f = await dispatched(kind, TIMEOUT, { askWhen: asks.opened });
+        const f = await dispatched(kind, { askWhen: asks.opened });
         const { host, c, send, failures, settlements, terminal } = f;
         await waitFor(() => f.clock.startedAt !== undefined);
-        clock.advanceTo(TIMEOUT);
+        hostLimit(clock, host);
+        clock.advanceTo(LIMIT);
         expect(
           clock.registrations.map((timer) => timer.fired),
           "TURN_LIMIT_RAN_OUT_BEFORE_QUESTION",
@@ -469,20 +551,23 @@ describe("a pending question when the host's turn limit runs out", () => {
   // The remaining cases hold their limit too: none of them may depend on the
   // backend reaching its question before a real limit runs out.
   test("a cancel someone asked for is not reported as a timeout", async () => {
-    clock = turnLimitClock(5_000);
-    const { host, c, failures, terminal } = await started("ask_user", 5_000, { askAfterMs: 0 });
+    clock = turnLimitClock(LIMIT);
+    const { host, c, failures, terminal } = await started("ask_user", { askAfterMs: 0 });
+    const limit = hostLimit(clock, host);
     host.coordinator.cancelTurn(host.coordinator.bySession.get("s1")!, "Cancelled by user");
     await waitFor(() => failures.length === 1 && terminal() !== undefined);
     expect(terminal()!.outcome).toBe("cancelled");
     expect(terminal()!.outcomeDetail).toBeUndefined();
     expect(cancelledStatuses(c.sent).map((f) => f.detail)).toEqual([undefined]);
+    expect(limit.fired).toBe(false);
   });
 
   test("a timely answer is receipt-confirmed and the turn completes without a timeout", async () => {
-    clock = turnLimitClock(5_000);
-    const { request, send, settlements, terminal } = await started("ask_user_list", 5_000, {
+    clock = turnLimitClock(LIMIT);
+    const { host, request, send, settlements, terminal } = await started("ask_user_list", {
       askAfterMs: 0,
     });
+    const limit = hostLimit(clock, host);
     const frames = await send(
       answerFrame("ask_user_list", {
         submissionId: "sub-a",
@@ -495,24 +580,33 @@ describe("a pending question when the host's turn limit runs out", () => {
     expect(settlements).toHaveLength(1);
     expect(terminal()).toMatchObject({ outcome: "success" });
     expect(terminal()!.outcomeDetail).toBeUndefined();
+    expect(limit.fired).toBe(false);
   });
 
-  test("an answer that wins the race stays accepted when the limit then ends the turn", async () => {
-    clock = turnLimitClock(250);
-    const { host, request, send, settlements, failures, terminal } = await started(
-      "ask_user_rank",
-      250,
-      { askAfterMs: 0, answerHoldMs: 5_000 },
-    );
-    const frames = await send(
-      answerFrame("ask_user_rank", {
-        submissionId: "sub-a",
-        turnId: request.turnId,
-        sessionId: "s1",
-      }),
-    );
-    expect(receipts(frames)[0]).toMatchObject({ state: "accepted" });
-    clock.advanceTo(250);
+  /** An accepted answer, then the limit. `beforeAsk` runs once the turn is dispatched. */
+  async function answerThenLimit(
+    timing: Timing,
+    beforeAsk?: (f: Awaited<ReturnType<typeof dispatched>>) => Promise<void>,
+  ) {
+    clock = turnLimitClock(LIMIT);
+    const f = await dispatched("ask_user_rank", { ...timing, answerHoldMs: 5_000 });
+    await beforeAsk?.(f);
+    const { host, c, send, settlements, failures, terminal } = f;
+    await waitFor(() => c.sent.some((frame) => frame.type === "ask_user_rank_request"));
+    const request = c.sent.find((frame) => frame.type === "ask_user_rank_request") as {
+      turnId: string;
+    };
+    const answer = () =>
+      send(
+        answerFrame("ask_user_rank", {
+          submissionId: "sub-a",
+          turnId: request.turnId,
+          sessionId: "s1",
+        }),
+      );
+    expect(receipts(await answer())[0]).toMatchObject({ state: "accepted" });
+    hostLimit(clock, host);
+    clock.advanceTo(LIMIT);
     expect(
       clock.registrations.map((timer) => timer.fired),
       "RACE_LIMIT_FIRES_AFTER_ACCEPTED_ANSWER",
@@ -529,13 +623,38 @@ describe("a pending question when the host's turn limit runs out", () => {
       state: "accepted",
       submissionId: "sub-a",
     });
-    const repeat = await send(
-      answerFrame("ask_user_rank", {
-        submissionId: "sub-a",
-        turnId: request.turnId,
-        sessionId: "s1",
-      }),
-    );
-    expect(receipts(repeat)[0]).toMatchObject({ state: "accepted", submissionId: "sub-a" });
+    expect(receipts(await answer())[0]).toMatchObject({
+      state: "accepted",
+      submissionId: "sub-a",
+    });
+    return f;
+  }
+
+  test("an answer that wins the race stays accepted when the limit then ends the turn", async () => {
+    await answerThenLimit({ askAfterMs: 0 });
+  });
+
+  test("an answer that wins the race stays accepted when the limit ends the turn while an activity write is held (#6797)", async () => {
+    const activity = heldActivity();
+    try {
+      expect(activity.writer.offloop, "ACTIVITY_WRITES_IN_THE_WORKER").toBe(true);
+      const { writes } = activity;
+      const named = gate();
+      const f = await answerThenLimit({ nameWhen: named.opened }, async ({ clock: backend }) => {
+        // The backend runs and the opening write has committed, so the turn's
+        // next change waits on the store's flush timer. Naming the session
+        // then submits it, and that write is held.
+        await waitFor(() => writes.settled === 1, "the opening write");
+        await waitFor(() => backend.startedAt !== undefined, "the backend");
+        await Bun.sleep(0);
+        named.open();
+        await waitFor(() => writes.started > 1, "a held write");
+      });
+      expect(writes.settled, "WRITE_HELD_PAST_THE_LIMIT").toBe(1);
+      activity.release();
+      await waitFor(() => f.host.coordinator.running.size === 0);
+    } finally {
+      await activity.close();
+    }
   });
 });

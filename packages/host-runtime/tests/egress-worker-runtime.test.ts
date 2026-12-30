@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { startEgressProxy, type EgressRecord } from "../src/server/egress-proxy.js";
+import { until } from "../../../tests/helpers/until.js";
 import { belowEphemeral } from "./helpers/below-ephemeral-port.js";
 import { launchFixtureAgentWorker } from "./helpers/worker-startup-view-fixture.js";
 import type { WorkerSandbox } from "../src/server/worker-sandbox.js";
@@ -126,15 +127,25 @@ test.each(["strict", "governed"] as const)(
       expect(result.hostSocket, "EGRESS_HOST_HOME_SOCKET_MASKED").toBe(false);
       expect(socketConnections).toBe(0);
       expect(result.capabilities).toBe("0000000000000000");
-      expect(
-        records.filter((record) => record.outcome === "completed").length,
-      ).toBeGreaterThanOrEqual(2);
-      expect(
+      // The proxy records a tunnel when its client socket closes, which it may observe after the worker exited (#4049).
+      const tunnels = () =>
         records.filter(
-          (record) => record.method === "CONNECT" && record.bytes > 0 && record.path === undefined,
-        ).length,
+          (record) =>
+            record.method === "CONNECT" &&
+            record.outcome === "completed" &&
+            record.bytes > 0 &&
+            record.path === undefined,
+        );
+      await until(
+        () => tunnels().length > 0,
+        () => `EGRESS_COMPLETED_CONNECT_RECORD: ${JSON.stringify(records)}`,
+      );
+      expect(tunnels(), "EGRESS_ONE_RECORD_PER_TUNNEL").toHaveLength(1);
+      expect(
+        records.filter((record) => record.method === "GET" && record.outcome === "completed")
+          .length,
         JSON.stringify(records),
-      ).toBeGreaterThan(0);
+      ).toBeGreaterThanOrEqual(2);
       console.log(`EGRESS_MEASUREMENT_${profile}=${JSON.stringify(result)}`);
     } finally {
       worker?.turnTemp?.close();

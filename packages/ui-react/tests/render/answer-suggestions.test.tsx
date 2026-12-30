@@ -69,7 +69,7 @@ afterEach(cleanup);
 afterAll(unregisterAnswerSuggestionsDom);
 
 const SESSION = "s-40";
-const SHOW_BLOCK = visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude");
+const SHOW_BLOCK = visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__");
 const ANSWER =
   "Circe warned you on day 2,871: keep close to Scylla's cliff and lose six rather than all.";
 const PROMPT = "What did Circe say about the strait?";

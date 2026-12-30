@@ -9,7 +9,12 @@ export interface ObservedWorkerFile {
   key: string;
   version: NativeFileVersion;
 }
-interface Source {
+/**
+ * One place a worker can write files: its path in the worker, on the host and relative to the brain.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
+export interface WorkerFileArea {
   worker: string;
   host: string;
   rel: string;
@@ -21,11 +26,15 @@ const EMPTY: NativeFileVersion = {
   hash: createHash("sha256").update("").digest("hex"),
 };
 
-/** Sources come only from the launcher's resolved mounts, and live only until worker exit. */
+/**
+ * Sources come only from the launcher's resolved mounts, and live only until worker exit.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function createWorkerFileObserver(options: {
   brain: string;
   configurationRoot: string;
-  areas: readonly Source[];
+  areas: readonly WorkerFileArea[];
   maskPaths?: readonly string[];
 }): (workerPath: string) => ObservedWorkerFile | undefined {
   const sources = [

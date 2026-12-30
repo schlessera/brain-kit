@@ -96,6 +96,7 @@ function world(
   const scripts: Script[] = [];
   const backend: AgentBackend = {
     id: "pi",
+    bridgeToolPrefix: "",
     capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],

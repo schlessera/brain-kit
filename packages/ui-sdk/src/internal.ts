@@ -16,14 +16,13 @@ export {
   conversationOrientation,
   ORIENTATION_MAX_BYTES,
 } from "./server/interaction-guidance.js";
-export { archivesDocument, bashCommand } from "./server/confirm-patterns.js";
+export { archivesDocument } from "./server/confirm-patterns.js";
 export {
   SUBPROCESS_ENV,
   HOST_ONLY_SECRET_ENV,
   HOST_ONLY_ENV_PREFIXES,
   isHostOnlyEnv,
   HOST_GIT_CREDENTIAL_ENV,
-  WORKER_PROVIDER_CREDENTIAL_ENV,
 } from "./server/subprocess-env.js";
 export { loadedSdkIdentity } from "./server/loaded-sdk.js";
 export { nativeMessageIdentity } from "./server/native-message-identity.js";
@@ -39,28 +38,13 @@ export type {
   QuestionObservation,
 } from "./classification/index.js";
 export { GIT_LOCK_KEY } from "./server/lock-keys.js";
-export { VERSION_PROBE_TIMEOUT_MS } from "./server/version-probe.js";
 export type { WebToolUnavailableFeature } from "./server/web-search.js";
-export {
-  WEB_SEARCH_FALLBACK_ON,
-  WEB_SEARCH_PROVIDERS,
-  WEB_SEARCH_PROVIDER_KEYS,
-  WEB_TOOL_UNAVAILABLE_FEATURES,
-  hasWebSearchCredential,
-  webSearchKeySource,
-  readWebSearchOverride,
-  readWebSearchRouting,
-  resolveWebSearchConfigPath,
-  webSearchBrief,
-  webSearchProvider,
-} from "./server/web-search.js";
-export { canonicalModelId, isMcpTimingServerName } from "./protocol-helpers.js";
+export { WEB_TOOL_UNAVAILABLE_FEATURES } from "./server/web-search.js";
 export {
   addNetworkTurnTally,
   countNetworkTurnEntry,
   type NetworkTurnEntry,
 } from "./network-turns.js";
-export { execWrapperSpawnOptions } from "./server/exec-wrapper.js";
 
 export { hostProviderCredential, hostComputeCredential } from "./config/env.js";
 // What the host runtime (`@schlessera/brain-host-runtime`, #5256) reads from
@@ -70,8 +54,8 @@ export { inferenceUsageObserver } from "./server/inference-usage.js";
 export { resolveInRepo } from "./server/bridge-tools/resolve-in-repo.js";
 export { wrapUntrustedData } from "./server/bridge-tools/activity.js";
 export {
-  classifyOutwardCall,
   outwardTarget,
+  type OutwardActionKind,
   type OutwardClassification,
   type VisibleOutwardAction,
 } from "./server/outward-actions.js";
@@ -98,7 +82,6 @@ export {
   TURN_TEMP_ROOT,
   TURN_TEMP_WALK_LIMIT,
   turnTempPath,
-  turnTempSpace,
   turnTempUsage,
   within,
   type TurnTempEntry,
@@ -120,7 +103,6 @@ export {
   retainSettledAdmission,
   sameAuthority,
   sameSafetyAdmission,
-  outwardAdmissionRefusal,
   SAFETY_ADMISSION_REFUSALS,
   safetyAdmissionRefusalCause,
   STALE_SAFETY_ADMISSION,
@@ -130,12 +112,6 @@ export {
 export { ProtectedMaintenanceOutputError } from "./server/protected-output-error.js";
 
 export { RTK_WORKER_ENV } from "./server/rtk.js";
-
-export {
-  acquireHostCredentialExclusion,
-  HostCredentialExclusionError,
-  type HostCredentialDomain,
-} from "./server/credential-exclusion.js";
 
 export { SESSION_PROMPT_CONTEXT_MAX_BYTES } from "./server/session-prompt-context.js";
 

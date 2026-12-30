@@ -193,6 +193,7 @@ function restrictedBackend(
 ): AgentBackend {
   return {
     id: "claude",
+    bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: autonomousCapabilities(),
     brainApplicationPolicy: () => ({
       available: ["write", "edit", "add", "update", "archive", "staged"],

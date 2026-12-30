@@ -33,7 +33,7 @@ workerHostBoundary.probe = () => ({ ok: true });
 let sequence = 0;
 /** Every turn the backend ran: its chat, its first line, and how it ended. */
 const turns: Array<{ sessionId: string; prompt: string; outcome: string }> = [];
-const backend: AgentBackend = { id: "pi", capabilities: { resume: true, permissions: true, thinking: false, attachments: false, askUser: false,
+const backend: AgentBackend = { id: "pi", bridgeToolPrefix: "", capabilities: { resume: true, permissions: true, thinking: false, attachments: false, askUser: false,
   costReporting: false, concurrentSessions: true, followUp: false },
   listProfiles: () => [{ id: "fixture", label: "Fixture" }], listSessions: async () => [], getHistory: async () => [],
   async startTurn({ prompt: contextPrompt, bridge, sessionId: resumed, signal }) {

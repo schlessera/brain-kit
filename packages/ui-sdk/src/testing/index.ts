@@ -20,6 +20,7 @@
  * importable by plain Node consumers without depending on a test runner.
  */
 
+import { bridgeToolPrefixProblem } from "../tool-contracts/bridge-names.js";
 import type { ProviderInfo, ServerMessage } from "../protocol.js";
 import type {
   AgentBackend,
@@ -212,6 +213,14 @@ export function runBackendContract(
   const { describe, expect, test } = primitives;
 
   describe(`AgentBackend contract: ${harness.name}`, () => {
+    test("declares a usable bridge tool prefix, and one only", () => {
+      const declared = harness.hanging().bridgeToolPrefix;
+      expect(bridgeToolPrefixProblem(declared)).toBe(null);
+      expect(harness.scripted({ sessionId: "declared", textDeltas: [] }).bridgeToolPrefix).toBe(
+        declared,
+      );
+    });
+
     async function permissionTurn(
       scenario: PermissionScenario,
       posture: Pick<StartTurnRequest, "enforceAllowedTools" | "noGrantSurface">,

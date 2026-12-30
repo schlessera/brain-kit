@@ -17,6 +17,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 
 import { frontmatterBounds, readScalar, type ScalarToken as Token } from "./frontmatter-edit.js";
+import { recordMtimes } from "./mtime-operations.js";
 import { getMarkdownFiles, indexAll } from "./indexer.js";
 import { inCanonicalDir, writeFileSafely } from "./safe-path.js";
 import type { Database } from "bun:sqlite";
@@ -54,7 +55,7 @@ interface TagApplyResult {
 }
 
 /** The content hash the indexer stores for a file (`content_hash`). */
-export function contentHash(text: string): string {
+export function contentHash(text: string | Uint8Array): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
@@ -366,7 +367,7 @@ function commitIfUnchanged(
     writeFileSafely(inCanonicalDir(fullPath), text, {
       beforePublish: () => {
         beforeRename?.();
-        if (contentHash(readFileSync(fullPath, "utf-8")) !== expectedHash) {
+        if (contentHash(readFileSync(fullPath)) !== expectedHash) {
           changed = true;
           throw new Error("changed during apply");
         }
@@ -405,7 +406,8 @@ export function applyTagChanges(
   for (const path of getMarkdownFiles(root, taxonomy).sort()) {
     const fullPath = resolve(root, path);
     try {
-      const text = readFileSync(fullPath, "utf-8");
+      const bytes = readFileSync(fullPath);
+      const text = bytes.toString("utf-8");
       let type: string | null = null;
       try {
         const data = parseFrontmatter(text, { dataOnly: true }).data;
@@ -444,7 +446,7 @@ export function applyTagChanges(
       }
       if (!opts.dryRun) {
         if (
-          !commitIfUnchanged(fullPath, contentHash(text), outcome.text, () =>
+          !commitIfUnchanged(fullPath, contentHash(bytes), outcome.text, () =>
             opts.beforeCommit?.(path),
           )
         ) {
@@ -475,12 +477,9 @@ export async function indexAndAccept(
   written: Map<string, string>,
 ): Promise<string[]> {
   await indexAll(db, { root, taxonomy, force: false, quiet: true });
-  const accept = db.prepare(
-    "UPDATE documents SET accepted_mtime = file_mtime WHERE path = ? AND content_hash = ? AND file_mtime IS NOT NULL",
-  );
   const warnings: string[] = [];
   for (const [path, hash] of written) {
-    if (accept.run(path, hash).changes === 1) continue;
+    if (recordMtimes(db, "accept", path, hash) === 1) continue;
     warnings.push(`${path} changed after its tags were rewritten; its mtime was not accepted`);
   }
   return warnings;

@@ -23,7 +23,7 @@ import type {
   LaunchedWorker,
   NativeFileVersions,
   WorkerSandbox,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 
 import type { SessionCaps } from "./backend-options.js";
 import {

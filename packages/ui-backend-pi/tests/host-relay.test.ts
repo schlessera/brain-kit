@@ -9,6 +9,7 @@ import {
   piCredentialOrigins,
   sanitized,
 } from "../src/host-inference.js";
+import { OUTER_SANDBOX } from "../../../tests/helpers/outer-sandbox.js";
 
 type Result = {
   hostFetches: string[];
@@ -40,18 +41,10 @@ beforeAll(async () => {
     mkdirSync(join(scratch, "opt"));
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
+        ...OUTER_SANDBOX,
         "--bind",
         join(scratch, "opt"),
         "/opt",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
         process.execPath,
         "--preload",
         join(root, "scripts/test-network-child-preload.ts"),

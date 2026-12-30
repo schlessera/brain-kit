@@ -62,12 +62,9 @@ if (!executablePath)
 
 type Kind = "ask_user" | "ask_user_list" | "ask_user_rank" | "ask_user_form";
 const KINDS: Kind[] = ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"];
-const TOOL: Record<Kind, string> = {
-  ask_user: "mcp__brain-ui__ask_user",
-  ask_user_list: "mcp__brain-ui__ask_user_list",
-  ask_user_rank: "mcp__brain-ui__ask_user_rank",
-  ask_user_form: "mcp__brain-ui__ask_user_form",
-};
+const SHIPPED_PREFIX = "mcp__brain-ui__";
+/** What this backend declares and spells its bridge tools with; one case swaps it. */
+let toolPrefix = SHIPPED_PREFIX;
 const HARBOUR = "Ithaca — Ἰθάκη";
 const NOTE = "Timber and rope, σχεδία for the raft";
 const EXPECTED_RESULTS = {
@@ -182,6 +179,9 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "answers-scripted",
+    get bridgeToolPrefix() {
+      return toolPrefix;
+    },
     capabilities: {
       resume: true,
       permissions: false,
@@ -208,18 +208,18 @@ beforeAll(async () => {
         type: "tool_use_start",
         sessionId,
         toolUseId: requestId,
-        toolName: TOOL[kind],
+        toolName: toolPrefix + kind,
       });
       bridge.emit({
         type: "tool_use_complete",
         sessionId,
         toolUseId: requestId,
-        toolName: TOOL[kind],
+        toolName: toolPrefix + kind,
         input,
       });
       const call = {
         id: requestId,
-        name: TOOL[kind],
+        name: toolPrefix + kind,
         input,
       } as SessionHistoryMessage["toolCalls"][number];
       histories.set(sessionId, [
@@ -1415,6 +1415,53 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
       await context.close();
     }
   });
+
+  // The roster names the prefix that says which calls are questions, and it can
+  // arrive after the replay. Held here, so the order is the test's.
+  test.each([
+    ["the shipped", SHIPPED_PREFIX],
+    ["its backend's own", "odyssey_"],
+  ])(
+    "two tabs: a replayed question with %s prefix keeps its card and its answer when the backend roster arrives after it",
+    async (_, prefix) => {
+      const { context } = await newContext();
+      const roster = Promise.withResolvers<void>();
+      toolPrefix = prefix;
+      try {
+        const a = await openPage(context);
+        const requestId = await ask(a, "ask_user");
+        const held = Promise.withResolvers<void>();
+        await context.route(/\/api\/bootstrap(\?|$)/, async (route) => {
+          held.resolve();
+          await roster.promise;
+          await route.continue();
+        });
+        const b = await openPage(context);
+        await held.promise;
+        const active = () => b.evaluate<string[]>("window.__answers.activeCardRequestIds()");
+        await b.waitForFunction("window.__answers.activeCardTurns().some(Boolean)");
+        expect(await active()).toEqual([requestId]);
+        expect(await b.evaluate<boolean>("window.__answers.rosterKnown()"), "ROSTER_HELD").toBe(
+          false,
+        );
+        const turns = await b.evaluate<string[]>("window.__answers.activeCardTurns()");
+        roster.resolve();
+        await b.waitForFunction("window.__answers.rosterKnown()");
+        expect(await active(), "LATE_ROSTER_KEEPS_CARD").toEqual([requestId]);
+        expect(
+          await b.evaluate<string[]>("window.__answers.activeCardTurns()"),
+          "LATE_ROSTER_KEEPS_TURN",
+        ).toEqual(turns);
+        await answer(b, "ask_user");
+        await waitForState(b, requestId, "answered");
+        expect(settlements.get(requestId)).toEqual([EXPECTED_RESULTS.ask_user]);
+      } finally {
+        toolPrefix = SHIPPED_PREFIX;
+        roster.resolve();
+        await context.close();
+      }
+    },
+  );
 
   test("two tabs: a delayed cancellation reaches the mirror after an empty takeover read", async () => {
     const { context, net } = await newContext();

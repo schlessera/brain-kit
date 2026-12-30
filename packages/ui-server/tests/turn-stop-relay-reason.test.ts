@@ -110,6 +110,7 @@ async function requestAfter(ending: Ending | "live", gate?: typeof unconfirmedGa
   await writes.safetyReady("voyage", "claude", 1);
   const bridge = await makeBridge(host, turn, {
     backendId: "claude",
+    bridgeToolPrefix: "mcp__brain-ui__",
     promptText: "Plan the return to Ithaca.",
   });
   const records: Array<{ reason?: string; outcome?: string; inference?: boolean }> = [];

@@ -1206,9 +1206,11 @@ Rules a consumer may rely on:
 - **Payload schemas are additive and parsed loosely.** Unknown keys survive, so
   a newer server may add fields; a consumer that cannot parse a payload falls
   back to the generic tool view rather than failing the message.
-- **The name the model sees is adapter-derived**, not a second constant:
-  `visibleToolName(name, "claude")` prefixes `mcp__brain-ui__`, `"pi"` uses the
-  bare name. `bridgeContractForToolName()` resolves either spelling.
+- **The name the model sees is the backend's declared prefix and the canonical
+  name**, not a second constant: `visibleToolName(name, prefix)` with
+  `AgentBackend.bridgeToolPrefix`, which is `mcp__brain-ui__` on Claude and
+  empty on pi. `bridgeContractForToolName(name, prefix)` is the exact reverse
+  ([bridge tool naming](package-api.md#bridge-tool-naming)).
 - **`BRAIN_UI_SYSTEM_PROMPT_APPEND`'s tool paragraph is generated** from the
   contract list: every contract carries its own `brief`, so a tool cannot be
   schema'd without being described to the model.

@@ -70,8 +70,10 @@ on, links to or describes them.
   implementation is plausible within a year. The not-pluggable list in
   `docs/extending/README.md` is final.
 - **Markdown is the source of truth; `brain.db` is disposable.** `brain index
-  --force` regenerates everything. Never design anything that writes `brain.db`
-  as authoritative state.
+  --force` regenerates all indexed content. The [only exception](docs/decisions/mechanical-edit-checkpoints.md)
+  is silent-edit acknowledgement state. Erasing the database can lose accepts,
+  revocations and causal metadata since the last committed sync checkpoint.
+  Never make the database authoritative for anything else.
 - **Provider history is append-only.** Within a session, the tools, the system
   prompt and every earlier message sent to a model provider stay byte-identical
   from turn to turn; brain-kit only adds new content at the end. Budgets,
@@ -124,6 +126,12 @@ on, links to or describes them.
   directly, which shares one cached object between byte-identical documents.
   `bun run lint` refuses a direct import
   ([docs/decisions/frontmatter-parsing.md](docs/decisions/frontmatter-parsing.md)).
+- Extension packages (`packages/module-*`, `packages/ui-backend-*`) import
+  other packages through public entries only. The one exception is the
+  `./internal/*` entries `@schlessera/brain-common` exports: shared
+  infrastructure with no compatibility promise. `bun run lint` refuses any
+  other `/internal` or `/internal/*` import in their `src/`
+  ([docs/decisions/extension-import-gate.md](docs/decisions/extension-import-gate.md)).
 - Config-driven taxonomy: document types are runtime-validated strings (zod),
   not compile-time unions.
 - Modules own content domains (types, skills, one CLI namespace) and are

@@ -10,11 +10,8 @@ import {
 } from "@schlessera/brain-common/internal/provider-unavailable";
 import { PROVIDER_RELAY_SOCKET_ENV } from "@schlessera/brain-common/internal/provider-relay";
 import { SECRET_RELAY_SOCKET_ENV } from "./secret-relay.js";
-import {
-  HOST_GIT_CREDENTIAL_ENV,
-  WORKER_PROVIDER_CREDENTIAL_ENV,
-  isHostOnlyEnv,
-} from "@schlessera/brain-ui-sdk/internal";
+import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
+import { HOST_GIT_CREDENTIAL_ENV, isHostOnlyEnv } from "@schlessera/brain-ui-sdk/internal";
 import { workerProviderCredentials } from "./worker-provider-credentials.js";
 import { hostProviderCredentialNames } from "@schlessera/brain-ui-sdk/internal/env";
 

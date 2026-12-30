@@ -8,16 +8,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  DefaultResourceLoader,
-  ModelRuntime,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { startEgressProxy } from "@schlessera/brain-host-runtime/internal";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 
 import { createBrainAccess } from "../src/brain-access.js";
-import { invalidateExtensionCache } from "../src/extension-cache.js";
 import { piRelayOrigin, preparePiHostInference } from "../src/host-inference.js";
 import { createSessionRuntime } from "../src/native-session-runtime.js";
 import { createSessionResources } from "../src/session-resources.js";
@@ -33,57 +28,6 @@ function tempDir(prefix: string): string {
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
-
-test("invalidateExtensionCache returns true and clears Pi 1.8.0 cached extension modules", async () => {
-  const root = tempDir("odysseus-pi-ext-cache-");
-  const cwd = join(root, "brain");
-  const agentDir = join(root, "agent");
-  const extDir = join(agentDir, "extensions");
-  mkdirSync(cwd, { recursive: true });
-  mkdirSync(extDir, { recursive: true });
-
-  const configPath = join(root, "route.txt");
-  const seenPath = join(root, "seen.log");
-  writeFileSync(configPath, "ithaca-v1");
-  // Reads config once at module evaluation time, mirroring pi-web-access config caching.
-  writeFileSync(
-    join(extDir, "route-ext.ts"),
-    [
-      'import { appendFileSync, readFileSync } from "node:fs";',
-      `const value = readFileSync(${JSON.stringify(configPath)}, "utf8").trim();`,
-      `appendFileSync(${JSON.stringify(seenPath)}, value + "\\n");`,
-      "export default function () {}",
-      "",
-    ].join("\n"),
-  );
-
-  const loadOnce = async () => {
-    const loader = new DefaultResourceLoader({
-      cwd,
-      agentDir,
-      settingsManager: SettingsManager.inMemory({ cacheWarming: "off" }),
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
-    });
-    await loader.reload();
-    return loader.getExtensions();
-  };
-
-  const first = await loadOnce();
-  expect(first.errors).toEqual([]);
-  expect(first.extensions.length).toBe(1);
-
-  writeFileSync(configPath, "ithaca-v2");
-  // Without invalidating the cache, Pi reuses the cached module and does not re-evaluate.
-  await loadOnce();
-  expect(await Bun.file(seenPath).text()).toBe("ithaca-v1\n");
-
-  expect(await invalidateExtensionCache(), "EXTENSION_CACHE_INVALIDATED").toBe(true);
-  await loadOnce();
-  expect(await Bun.file(seenPath).text()).toBe("ithaca-v1\nithaca-v2\n");
-});
 
 test("preparePiHostInference handles Pi 1.8.0 symlinked auth.json locking, command-key refusal, relay and settlement", async () => {
   const root = tempDir("odysseus-pi-symlink-auth-");

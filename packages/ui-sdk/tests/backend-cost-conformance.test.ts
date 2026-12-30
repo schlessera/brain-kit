@@ -19,6 +19,7 @@ function costLifecycle(costReporting: boolean, cost: { value: unknown } | undefi
     scripted(script): AgentBackend {
       return {
         id: "fixture",
+        bridgeToolPrefix: "",
         capabilities: {
           resume: false,
           permissions: false,

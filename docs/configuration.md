@@ -512,7 +512,7 @@ response-cache directory, so separate brains/processes do not each gain their
 own public allowance. Caches are not content and never make `brain.db`
 authoritative.
 
-SDK `ReverseGeocodeConfig.geo` and `CoastlineConfig.geo` accept the same canonical
+The SDK's `ReverseGeocodeConfig.geo` and the geo library's `CoastlineConfig.geo` accept the same canonical
 input. UI servers accept `BRAIN_GEO_CONFIG_JSON`, or explicit `coastline.geo` in
 `ServerConfig`. JSON settings override legacy `OVERPASS_URL`/`OVERPASS_USER_AGENT`
 service settings; relative response-cache paths resolve from `BRAIN_PATH`.
@@ -950,6 +950,12 @@ apply operation is left untouched. Local derived-cache changes are set aside
 and restored or unioned with the integrated cache. If an abort cannot restore
 the original HEAD and clear operation state, the pull reports `merge-failed`
 with a reason and leaves that operation for its owner.
+
+Sync also uses the merge path when a replay could drop an acknowledgement of
+a [mechanical edit](cli.md#acknowledging-a-mechanical-edit): both sides wrote
+the [checkpoint](integration-contract/cli.md#mechanical-edit-checkpoints), a
+local merge combined versions of it, or a side lacks an operation. An
+acknowledgement that only this clone recorded is rebased like other commits.
 
 The two judgments are whether an `UNKNOWN` file is an artifact or content to
 track, and how two edits of one passage relate: the same fact, one replacing

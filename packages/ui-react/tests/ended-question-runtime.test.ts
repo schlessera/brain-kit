@@ -153,6 +153,7 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "ended-scripted",
+    bridgeToolPrefix: "mcp__brain-ui__",
     capabilities: {
       resume: true,
       permissions: false,

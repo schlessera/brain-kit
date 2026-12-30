@@ -1,5 +1,24 @@
 # The supported backend-authoring toolkit
 
+> **2026-12-30:** the names one extension shares with a home package or the
+> host are public too ([the ruling](extension-public-imports.md)).
+
+> **2026-12-29:** `bashCommand` is public and `loadedSdkIdentity` stays private
+> ([the ruling](bash-command-toolkit.md)).
+
+> **2026-12-29:** three families the host and one backend shared have public
+> homes ([the ruling](host-and-one-backend-helpers.md)).
+
+> **2026-12-29:** which bridge tools a turn can run is one public check
+> ([the ruling](bridge-tool-availability.md)).
+
+> **2026-12-29:** the worker helpers both backends share are public on the host
+> runtime, and the boundary test covers its `/internal` entries too
+> ([the ruling](host-runtime-toolkit.md)).
+
+> **2026-12-29:** pi owns its web-search configuration helpers
+> ([the ruling](pi-web-search-ownership.md)); they left the SDK's `/internal`.
+
 > **2026-12-03:** `handleRequestImageMask` and `ImageMaskHandlerOptions` moved
 > from `@schlessera/brain-ui-sdk/server` to `@schlessera/brain-host-runtime`
 > under the [maintainer's ruling on #5256](https://github.com/schlessera/brain-kit/issues/5256#issuecomment-7390799303),
