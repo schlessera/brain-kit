@@ -485,6 +485,57 @@ describe.skipIf(!executablePath)("taking photos", () => {
     });
   }, 60_000);
 
+  test("offline removal holds only the first photo whose upload answer was lost (#6834)", async () => {
+    await withPhone(async (scene) => {
+      const { page, context } = scene;
+      const first = /\/photos\/1(?:\?|$)/;
+      let accepted = false;
+      await page.route(
+        first,
+        async (route) => {
+          accepted = (await route.fetch()).ok();
+          await context.setOffline(true);
+          await route.abort("failed");
+        },
+        { times: 1 },
+      );
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · 1 waiting for connection").waitFor();
+      expect(accepted).toBe(true);
+      await take(page, 2, 10);
+      await page.waitForFunction(() => photosPage.thumbnails() === 10);
+      expect(await page.evaluate(() => photosPage.heldPictures())).toBe(10);
+      await finish(page).click();
+      await item(page).getByRole("button", { name: "Remove 10 photos" }).click();
+      await item(page).getByRole("button", { name: "Remove", exact: true }).click();
+      await item(page).waitFor({ state: "detached" });
+      expect(stored(scene)).toEqual([1]);
+      expect(
+        await page.evaluate(() => photosPage.heldPictures()),
+        "ONLY_THE_UNCERTAIN_UPLOAD",
+      ).toBe(1);
+      expect((await page.evaluate(() => photosPage.urls())).now).toBe(0);
+      expect(await page.evaluate(() => photosPage.heldCopies())).toEqual([]);
+      await field(page).fill("List every label.");
+      expect(await page.locator('[data-draft-save="saved"]').count()).toBe(0);
+      const retry = page.waitForResponse(
+        (response) => first.test(response.url()) && response.request().method() === "PUT",
+      );
+      await context.setOffline(false);
+      const response = await retry;
+      expect(response.ok()).toBe(true);
+      await response.finished();
+      await page.locator('[data-draft-save="saved"]').waitFor();
+      expect(await field(page).inputValue()).toBe("List every label.");
+      expect(stored(scene)).toEqual([1, 1]);
+      expect(scene.calls.filter((call) => call.startsWith("DELETE"))).toEqual([]);
+      expect(await page.evaluate(() => photosPage.heldPictures())).toBe(0);
+      expect(await item(page).count()).toBe(0);
+      expect(readBack(scene), "NO_PREVIEW_OF_A_REMOVED_SET").toEqual([]);
+    });
+  }, 60_000);
+
   test("the shutter stops at the set's size limit, and every photo it took is stored", async () => {
     // Two stored photos and two reservations of 1.25 need 4.5 photos'
     // worth of space. After measuring the third, one more needs only 4.25.
@@ -696,6 +747,67 @@ describe.skipIf(!executablePath)("taking photos", () => {
           most: 1,
           revocations: [1],
         });
+      });
+    },
+    60_000,
+  );
+
+  test.each(["before", "after"])(
+    "replacing the chat %s upload acknowledgement keeps both previews local (#6834)",
+    async (when) => {
+      await withPhone(async (scene) => {
+        const { page } = scene;
+        await openCamera(page);
+        const thumbnail = await holdThumbnail(page);
+        try {
+          if (when === "before") scene.hold(/PUT .*\/photos\/1$/);
+          await take(page, 1);
+          if (when === "before") await until(() => scene.waiting() === 1, "the first upload");
+          else await line(page).getByText("1 photo · all stored").waitFor();
+          // Keep the finished set's separate inline image out of the preview counts.
+          if (when === "after") scene.hold(/POST .*\/finish$/);
+          await finish(page).click();
+          const preview = item(page).locator("img");
+          const original = await preview.elementHandle();
+          await original.evaluate((img: HTMLImageElement) => img.decode());
+          await page.evaluate(() => photosPage.remountChat());
+          await original.waitForElementState("hidden");
+          await original.dispose();
+          await item(page).getByRole("button", { name: "Open 1 photo" }).click();
+          const strip = page.getByRole("radio", { name: "Photo 1", exact: true }).locator("img");
+          const sources = async () => [
+            await preview.getAttribute("src"),
+            await strip.getAttribute("src"),
+          ];
+          const local = [expect.stringMatching(/^blob:/), expect.stringMatching(/^blob:/)];
+          expect(await sources(), "REMOUNTED_PREVIEWS_LOCAL").toEqual(local);
+          if (when === "before") {
+            scene.release();
+            scene.hold(/POST .*\/finish$/);
+          }
+          await page.waitForFunction(() => photosPage.set()?.count === 1);
+          expect(await thumbnail.evaluate((t) => t.held())).toBe(1);
+          expect(await sources()).toEqual(local);
+          for (const image of [preview, strip])
+            await image.evaluate((img: HTMLImageElement) => img.decode());
+          expect(readBack(scene)).toEqual([]);
+          // The old view's open review must not keep the new view from finishing.
+          if (when === "before") await page.evaluate(() => photosPage.remountChat());
+          else await page.keyboard.press("Escape");
+          await strip.waitFor({ state: "detached" });
+          expect(await item(page).innerText(), "THE_REVIEW_ENDED").toContain("preparing overview");
+        } finally {
+          await thumbnail.evaluate((t) => t.draw());
+          await thumbnail.dispose();
+        }
+        await page.waitForFunction(() => photosPage.thumbnails() === 1);
+        expect(await page.evaluate(() => photosPage.urls())).toEqual({
+          now: 0,
+          most: 1,
+          revocations: [1],
+        });
+        expect(readBack(scene)).toEqual([]);
+        scene.release();
       });
     },
     60_000,

@@ -108,10 +108,13 @@ const root = createBrainUiRoot({
   config: { appName: "Odysseus’s notebook", assistantName: "Brain" },
 });
 let setMounted: (mounted: boolean) => void = () => {};
+let remountChat: () => void = () => {};
 function Page() {
   const [mounted, set] = useState(true);
+  const [key, setKey] = useState(0);
   setMounted = set;
-  return mounted ? createElement(ChatPage) : createElement("p", null, "Actions");
+  remountChat = () => setKey((n) => n + 1);
+  return mounted ? createElement(ChatPage, { key }) : createElement("p", null, "Actions");
 }
 const chat = createElement(ConnectionGate, { children: createElement(Page) });
 createRoot(document.getElementById("app")!).render(
@@ -260,6 +263,8 @@ const photosPage = {
   /** Another page of the app takes the chat's place. */
   leaveChat: () => setMounted(false),
   openChat: () => setMounted(true),
+  /** Replace the chat in one commit without changing its draft. */
+  remountChat: () => remountChat(),
   dispose: () => root.dispose(),
   /** What a sign-out would delete, as its warning says it. */
   loss: () => root.localWorkFlow.loss(),

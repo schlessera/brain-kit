@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   PhotoCapture as PhotoCaptureScreen,
   PhotoSetItem,
@@ -34,13 +34,9 @@ export function DraftPhotos(props: DraftPhotosProps) {
   const root = useBrainUiRoot();
   const [capture, setCapture] = useState<PhotoCapture | null>(null);
   const set = useRootStore("drafts", (s) => photoSetOf(s.drafts[draftId]));
-  // The camera never outlives this view, and may start right here, before the view has drawn anything.
-  // One that is mounted again at once (React's strict mode) is the same view, so the end is read after it.
-  const mounted = useRef(false);
   useEffect(() => {
-    mounted.current = true;
     const capture = captureFor(root, draftId, sessionId);
-    capture.showPreviews();
+    const unmount = capture.mountView();
     setCapture(capture);
     const hidden = () => {
       if (document.visibilityState === "hidden") capture.stopCamera();
@@ -50,12 +46,10 @@ export function DraftPhotos(props: DraftPhotosProps) {
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("pagehide", leaving);
     return () => {
-      mounted.current = false;
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("pagehide", leaving);
-      queueMicrotask(() => {
-        if (!mounted.current) capture.close("leave");
-      });
+      // Strict mode or a keyed replacement can mount another view of this draft in the same commit.
+      queueMicrotask(unmount);
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mounted per set (`key`); its draft may get another id, and stays its draft.
   }, [root]);
@@ -91,6 +85,13 @@ function Photos({
   const [review, setReview] = useState<{ from: "camera" | "message"; selected: number } | null>(
     null,
   );
+  // The review belongs to this view. A replacement keeps the draft but starts without the strip.
+  const reviewing = review !== null;
+  useLayoutEffect(() => {
+    if (!reviewing) return;
+    capture.review(true);
+    return () => capture.review(false);
+  }, [capture, reviewing]);
   // A wide screen has no Camera in the attach menu either: a set from the phone never opens its webcam.
   const canTakeMore = !useMediaQuery("(min-width: 900px)");
   const item = useRef<HTMLDivElement>(null);
@@ -110,13 +111,9 @@ function Photos({
     const failed = s.photos.find((p) => s.failures.some((f) => f.number === p.number));
     const photo = from === "camera" ? s.photos.at(-1) : (failed ?? s.photos[0]);
     if (!photo) return;
-    capture.review(true);
     setReview({ from, selected: photo.number });
   };
-  const closeReview = () => {
-    setReview(null);
-    capture.review(false);
-  };
+  const closeReview = () => setReview(null);
   const takeMore = () => {
     finished.current = false;
     capture.open();

@@ -119,8 +119,8 @@ export interface PhotoCaptureState {
 export interface PhotoCapture {
   state(): PhotoCaptureState;
   subscribe(changed: () => void): () => void;
-  /** The draft is on screen again, even if the camera stays closed. */
-  showPreviews(): void;
+  /** Show the draft's previews. The last view to leave also closes the camera. */
+  mountView(): () => void;
   /** Opens the capture screen and asks for the camera. */
   open(): void;
   /** Finish, X, back and Escape keep the preview in the composer. Navigation unmounts it. */
@@ -247,6 +247,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let space: number | null = null;
 
   let screen = false;
+  let views = 0;
   let previews = true;
   let reviewing = false;
   let added: number | undefined;
@@ -259,6 +260,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let finishing: AbortController | null = null;
   /** A call that moves the draft's revision is out. */
   let moving = false;
+  /** The first upload can need the same photo again even after the set is discarded. */
+  let binding: Photo | undefined;
   let deleting = false;
   /** The set whose photos are being read from the host. */
   let listing: string | null = null;
@@ -544,6 +547,12 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     newest = { lastNumber, held };
     finished = state === "finished";
     draft.answered(answer, moved);
+    // The answer advances the draft and can put its removed set back. Detach it
+    // before yielding, or the composer will start a new preview from the host.
+    if (discarded && moved && setId && bound) {
+      draft.remove(setId);
+      bound = false;
+    }
   }
 
   const revoke = (photo: Photo) => {
@@ -568,9 +577,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     revoke(photo);
     photo.drawing = undefined;
   };
-  const release = (photo: Photo) => {
+  const release = (photo: Photo, keepUpload = false) => {
     discardPreview(photo);
-    photo.blob = null;
+    if (!keepUpload) photo.blob = null;
     photo.copy = undefined;
   };
   const drop = (photo: Photo) => {
@@ -689,8 +698,6 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     moving = true;
     await draft.alone(async (target) => {
       let unknown = false;
-      /** Stays the same until the host says whether it has it, whatever else could be sent by then. */
-      let photo: Photo | undefined;
       while (!ended.signal.aborted && (unknown || !discarded)) {
         if (setId && bound) {
           const opened = await api.reopen(setId);
@@ -701,9 +708,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
           unknown = true;
         } else {
           if (!setId && !(await create(target))) return;
-          photo ??= toSend();
-          if (!photo) return;
-          const sent = await send(photo, true);
+          binding ??= toSend();
+          if (!binding) return;
+          const sent = await send(binding, true);
           if (sent === "settled") return;
           if (sent !== "unknown") {
             setId = null;
@@ -716,6 +723,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         await reached();
       }
     });
+    binding = undefined;
     moving = false;
     if (discarded) leave();
     work();
@@ -995,7 +1003,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   current = read();
   if (setId) void list();
 
-  return {
+  const capture: PhotoCapture = {
     state: () => current,
     subscribe(listener) {
       listeners.add(listener);
@@ -1003,7 +1011,13 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         listeners.delete(listener);
       };
     },
-    showPreviews,
+    mountView() {
+      views++;
+      showPreviews();
+      return () => {
+        if (--views === 0) capture.close("leave");
+      };
+    },
     open() {
       showPreviews();
       finishing?.abort();
@@ -1096,8 +1110,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     },
     discard() {
       discarded = true;
-      // A lost first upload answer still needs the same blob and key for its retry.
-      for (const photo of photos) discardPreview(photo);
+      // No more previews or sheets. Only the upload that can move the draft may be retried.
+      for (const photo of photos) release(photo, photo === binding);
       finishing?.abort();
       camera.stop();
       if (!moving) leave();
@@ -1133,4 +1147,5 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     ],
     dispose,
   };
+  return capture;
 }
