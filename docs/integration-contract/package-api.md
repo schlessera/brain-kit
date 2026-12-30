@@ -1590,6 +1590,9 @@ additive; nothing existing changes shape.
   `write_record_unreadable` or `undo_record_unreadable`; `at` a host-formatted
   `GmailDate`), and the list then says under that change that Brain could not
   read its record, or its undo's, when it restarted, and set it aside then.
+  Additively since #5968, it takes an optional `reads:
+  GoogleUndoAnsweredRead[]`: the read requests that change's undo answered,
+  drawn under it as under a journal row.
 
 `@schlessera/brain-ui-sdk/protocol` exports the routes' shapes:
 `GoogleUndoListing`, `GoogleUndoEntry`, `GoogleUndoUnknownChange`,
