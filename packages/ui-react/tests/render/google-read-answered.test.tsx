@@ -5025,6 +5025,49 @@ describe("the grant list's other answers from the host (#5384)", () => {
       }
     });
 
+    for (const outcome of ["ended", "failed"] as const)
+      test(`an End from before the loss, ${outcome} after the restore, does not settle a new End of the same grant (#3231)`, async () => {
+        const ends = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+        let pressed = 0;
+        const { root } = throughAnInjectedApi(
+          () => ({ grants: [threads()] }),
+          () => ends[pressed++]!.promise,
+        );
+        const page = openChat(root);
+        const press = () =>
+          fireEvent.click(within(row(page, "grant-threads")!).getByRole("button", { name: END }));
+        try {
+          await answeredLive(page);
+          press();
+          await settle();
+          expect(grantsStore(root)?.ending).toEqual(["grant-threads"]);
+          const after = await loseAndRestore(root);
+          after.say("t2", "Reading the loom thread again.");
+          after.answered(record("a2", "t2", AT + 2, "Wool for the shroud", GRANT));
+          await settle();
+          expect(grantsStore(root)?.ending, "THE_LOSS_LEFT_NOTHING").toEqual([]);
+          press();
+          await settle();
+          expect(pressed, "A_NEW_END_IS_SENT").toBe(2);
+
+          if (outcome === "ended") ends[0]!.resolve({ ended: true });
+          else ends[0]!.reject(new TypeError("Failed to fetch"));
+          await settle();
+          expect(grantsStore(root), "THE_NEW_END_IS_STILL_ON_ITS_WAY").toMatchObject({
+            verified: true,
+            ending: ["grant-threads"],
+            ended: [],
+          });
+          ends[1]!.resolve({ ended: true });
+          await settle();
+          expect(grantsStore(root)?.ending).toEqual([]);
+          expect(grantsStore(root)?.ended).toEqual(["grant-threads"]);
+          after.release();
+        } finally {
+          page.done();
+        }
+      });
+
     test("an earlier read still on its way when sign-in is lost does not decide the first list after the restore", async () => {
       const held = deferred<unknown>();
       let call = 0;

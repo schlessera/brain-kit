@@ -1151,6 +1151,131 @@ for (const status of [200, 503]) {
   );
 }
 
+const END_GRANT = "End this chat's grant for searching your mail";
+const endButton = () => find(`[role="button"][aria-label="${END_GRANT}"]`);
+for (const how of ["refused 503", "lost", "answered ended"] as const)
+  for (const during of ["an unconfirmed deletion", "a change of login"] as const)
+    test(`an End ${how} during ${during}, with the chat still there, leaves no grant stuck`, async (ctx) => {
+      const s = await scene(ctx);
+      const { chat, deletions } = s.ui.stores;
+      let live = true;
+      let ends = 0;
+      const first = Promise.withResolvers<Response>();
+      s.model.grants = () =>
+        Response.json({
+          grants: live
+            ? [
+                {
+                  id: "oar",
+                  operation: "gmail.search",
+                  grantedAt: Date.now() - 60_000,
+                  expiresAt: Date.now() + 3_600_000,
+                  answeredCount: 2,
+                  limit: 100,
+                },
+              ]
+            : [],
+        });
+      s.model.endGrant = async () => {
+        if (++ends === 1) return first.promise;
+        live = false;
+        return Response.json({ ended: true });
+      };
+      const open = () => {
+        chat.getState().setActiveSession(target);
+        if (!chat.getState().buffers[target]?.messages.length)
+          chat.getState().addUserMessage(target, "Who watches the loom?");
+      };
+      open();
+      await expect.poll(() => !!endButton()).toBe(true);
+      await userEvent.click(endButton()!);
+      await expect.poll(() => ends).toBe(1);
+      expect(chat.getState().googleReadGrants[target]!.ending).toEqual(["oar"]);
+
+      if (during === "an unconfirmed deletion") {
+        await drop();
+        expect(deletions.blocked(target)).toBe(true);
+        await press("Close");
+      } else {
+        s.model.login = "telemachus";
+        s.socket.deliver(hello("telemachus"));
+        await expect.poll(() => deletions.getState().principal).toBe("telemachus");
+      }
+      if (how === "lost") first.reject(new TypeError("reply lost"));
+      else {
+        live = how !== "answered ended";
+        first.resolve(Response.json({ ended: !live }, { status: live ? 503 : 200 }));
+      }
+      await expect.poll(() => chat.getState().googleReadGrants[target]?.ending ?? []).toEqual([]);
+      if (during === "an unconfirmed deletion") {
+        s.model.read = missing;
+        await deletions.check(deletions.getState().operations[0]!);
+        await expect.poll(() => deletions.blocked(target)).toBe(false);
+      }
+      await expect.poll(() => deletions.getState().validating.has(target)).toBe(false);
+      if (chat.getState().activeSessionId !== target) open();
+      await expect
+        .poll(() => chat.getState().googleReadGrants[target]?.verified, {
+          message: "THE_LIST_IS_READ_AGAIN",
+        })
+        .toBe(true);
+      await frame();
+      if (how === "answered ended") {
+        expect(endButton(), "AN_ENDED_GRANT_HAS_NO_END").toBeNull();
+        expect(ends).toBe(1);
+        return;
+      }
+      await expect.poll(() => !!endButton() && endButton()!.ariaDisabled !== "true").toBe(true);
+      await userEvent.click(endButton()!);
+      await expect.poll(() => ends, { message: "THE_NEXT_PRESS_REACHES_THE_HOST" }).toBe(2);
+      await expect.poll(() => chat.getState().googleReadGrants[target]?.ending).toEqual([]);
+      await expect.poll(() => endButton()).toBeNull();
+    });
+
+for (const change of ["changes", "is first named"] as const)
+  test(`a grant list on its way when the login ${change} is read again for that login`, async (ctx) => {
+    const s = await scene(ctx);
+    let { ui, socket } = s;
+    if (change === "is first named") {
+      // The page opened on an older host, which offers no deletion and so names no login for it.
+      s.dispose();
+      s.model.capable = false;
+      ({ ui, socket } = await s.tab());
+    }
+    const { chat, deletions } = ui.stores;
+    const first = Promise.withResolvers<Response>();
+    const grants = (id: string) =>
+      Response.json({
+        grants: [
+          {
+            id,
+            operation: "gmail.search",
+            grantedAt: Date.now() - 60_000,
+            expiresAt: Date.now() + 3_600_000,
+            answeredCount: 2,
+            limit: 100,
+          },
+        ],
+      });
+    let lists = 0;
+    s.model.grants = () => (++lists === 1 ? first.promise : grants("sail"));
+    chat.getState().setActiveSession(target);
+    chat.getState().addUserMessage(target, "Who watches the loom?");
+    await expect.poll(() => lists).toBe(1);
+    s.model.login = "telemachus";
+    socket.deliver(hello("telemachus"));
+    await expect.poll(() => deletions.getState().principal).toBe("telemachus");
+    first.resolve(grants("oar"));
+    await expect.poll(() => deletions.getState().validating.has(target)).toBe(false);
+    if (chat.getState().activeSessionId !== target) chat.getState().setActiveSession(target);
+    await expect
+      .poll(() => chat.getState().googleReadGrants[target], {
+        message: "THE_NEW_LOGIN_GETS_ITS_OWN_LIST",
+      })
+      .toMatchObject({ verified: true, grants: [{ id: "sail" }] });
+    await expect.poll(() => !!endButton()).toBe(true);
+  });
+
 for (const opened of [true, false])
   test(
     "retirement ends voice before a fresh disclosed Start: " +

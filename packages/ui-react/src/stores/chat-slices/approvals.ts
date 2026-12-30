@@ -314,7 +314,8 @@ export function createApprovalsSlice(
       }),
     markGoogleReadGrant: (sessionId, grantId, mark) =>
       set((state) => {
-        if (blocked?.(sessionId)) return state;
+        if (mark === "unsettled" ? !state.googleReadGrants[sessionId] : blocked?.(sessionId))
+          return state;
         const current = state.googleReadGrants[sessionId] ?? NO_GOOGLE_READ_GRANTS;
         const ending = current.ending.filter((id) => id !== grantId);
         if (mark === "ending") ending.push(grantId);
@@ -339,7 +340,13 @@ export function createApprovalsSlice(
         return {
           googleReadGrants: {
             ...state.googleReadGrants,
-            [sessionId]: { ...current, grants, ending, ended },
+            [sessionId]: {
+              ...current,
+              grants,
+              ending,
+              ended,
+              ...(mark === "unsettled" ? { verified: false } : {}),
+            },
           },
         };
       }),
