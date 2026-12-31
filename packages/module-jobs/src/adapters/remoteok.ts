@@ -1,26 +1,32 @@
-import { BaseAdapter } from "./base.js";
+import { BaseAdapter, amount, newestPublished, text, textList, textOrNumber } from "./base.js";
 import type { RawJob } from "../types.js";
 import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
 const API_URL = "https://remoteok.com/api";
 
 interface RemoteOKJob {
-  id?: string;
-  slug?: string;
-  epoch?: number;
-  date?: string;
-  company?: string;
-  position?: string;
-  location?: string;
-  tags?: string[];
-  description?: string;
-  salary_min?: number;
-  salary_max?: number;
-  url?: string;
-  apply_url?: string;
-  logo?: string;
-  company_logo?: string;
-  original?: boolean;
+  id?: unknown;
+  slug?: unknown;
+  epoch?: unknown;
+  date?: unknown;
+  company?: unknown;
+  position?: unknown;
+  location?: unknown;
+  tags?: unknown;
+  description?: unknown;
+  salary_min?: unknown;
+  salary_max?: unknown;
+  url?: unknown;
+  apply_url?: unknown;
+  logo?: unknown;
+  company_logo?: unknown;
+  original?: unknown;
+}
+
+/** The feed's epoch in milliseconds. `0` is no date, and a wrong type stays wrong. */
+function milliseconds(epoch: unknown): unknown {
+  if (typeof epoch !== "number" && typeof epoch !== "string") return epoch;
+  return epoch ? Number(epoch) * 1000 : undefined;
 }
 
 /** The feed's first element: its terms, not a posting. */
@@ -35,7 +41,7 @@ export class RemoteOKAdapter extends BaseAdapter {
 
   protected async scrapePages(opts: AdapterRunOptions) {
     const pages = this.ledger();
-    const jobs: RawJob[] = [];
+    let jobs: RawJob[] = [];
 
     try {
       this.ctx.log("[remoteok] Fetching API...");
@@ -59,43 +65,37 @@ export class RemoteOKAdapter extends BaseAdapter {
       // even when it is unusable, so a feed of nulls counts as a feed with
       // records in it and cannot be reported as one with no jobs in it.
       const entries = Array.isArray(data) ? data.filter((d) => !isLegalNotice(d)) : [];
-      const jobEntries = entries.filter((d) => d?.position && d?.company);
 
       // The FULL feed is ingested every run (single cheap request) so the
       // upsert refreshes last_seen_at on jobs that are still live. The cursor
       // only tracks the newest publication date for run metadata.
-      let newestDate = opts.incremental && opts.cursor ? opts.cursor : "";
-
-      for (const entry of jobEntries) {
-        const pubDate =
-          entry.date || (entry.epoch ? new Date(entry.epoch * 1000).toISOString() : undefined);
-
-        if (pubDate && pubDate > newestDate) newestDate = pubDate;
-
-        jobs.push({
+      jobs = pages.postings(API_URL, entries, (entry, date) => {
+        const url = text("url", entry.url);
+        const slug = text("slug", entry.slug);
+        const salaryMin = amount("salary_min", entry.salary_min);
+        const salaryMax = amount("salary_max", entry.salary_max);
+        return {
           source: "remoteok",
-          source_id: String(entry.id || entry.slug || ""),
-          title: entry.position || "",
-          company: entry.company || "",
-          description: entry.description,
-          url: entry.apply_url || entry.url,
-          source_url:
-            entry.url ||
-            (entry.slug ? `https://remoteok.com/remote-jobs/${entry.slug}` : undefined),
-          location: entry.location || "Remote",
+          source_id: textOrNumber("id", entry.id || slug) ?? "",
+          title: text("title", entry.position) ?? "",
+          company: text("company", entry.company) ?? "",
+          description: text("description", entry.description),
+          url: text("apply_url", entry.apply_url) || url,
+          source_url: url || (slug ? `https://remoteok.com/remote-jobs/${slug}` : undefined),
+          location: text("location", entry.location) || "Remote",
           remote_type: "fully_remote",
           job_type: "full_time",
-          tags: entry.tags,
-          salary_min: entry.salary_min && entry.salary_min > 0 ? entry.salary_min : undefined,
-          salary_max: entry.salary_max && entry.salary_max > 0 ? entry.salary_max : undefined,
-          salary_currency: entry.salary_min && entry.salary_min > 0 ? "USD" : undefined,
-          salary_raw:
-            entry.salary_min && entry.salary_min > 0
-              ? `$${entry.salary_min.toLocaleString("en-US")} - $${(entry.salary_max || 0).toLocaleString("en-US")}`
-              : undefined,
-          published_at: pubDate,
-        });
-      }
+          tags: textList("tags", entry.tags),
+          salary_min: salaryMin,
+          salary_max: salaryMax,
+          salary_currency: salaryMin ? "USD" : undefined,
+          salary_raw: salaryMin
+            ? `$${salaryMin.toLocaleString("en-US")} - $${(salaryMax ?? 0).toLocaleString("en-US")}`
+            : undefined,
+          published_at: date(entry.date) ?? date(milliseconds(entry.epoch)),
+        };
+      });
+      const newestDate = newestPublished(jobs, opts.incremental && opts.cursor ? opts.cursor : "");
 
       // `Array.isArray` is the envelope check, and it is load-bearing: the
       // endpoint answering `{"error":"maintenance"}` is valid JSON that

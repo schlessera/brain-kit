@@ -1,4 +1,4 @@
-import { BaseAdapter } from "./base.js";
+import { BaseAdapter, isoDate, text, textList, textOrNumber } from "./base.js";
 import type { RawJob } from "../types.js";
 import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -30,17 +30,17 @@ const CRAWL_DELAY_MS = 2000;
 
 /** One record of `/api/v1/jobs`; every field is optional on the wire. */
 interface JobgetherOffer {
-  id?: string;
-  title?: string;
-  company?: string;
-  url?: string;
-  location?: string;
-  remote?: string;
-  contractType?: string;
-  experience?: string;
-  salaryRange?: string;
-  jobFunctions?: string[];
-  postedAt?: string;
+  id?: unknown;
+  title?: unknown;
+  company?: unknown;
+  url?: unknown;
+  location?: unknown;
+  remote?: unknown;
+  contractType?: unknown;
+  experience?: unknown;
+  salaryRange?: unknown;
+  jobFunctions?: unknown;
+  postedAt?: unknown;
 }
 
 interface JobgetherResponse {
@@ -48,7 +48,7 @@ interface JobgetherResponse {
 }
 
 /** `"70000-90000 USD"` → the pieces `RawJob` stores separately. */
-function parseSalaryRange(raw: string | undefined): {
+function parseJobgetherRange(raw: string | undefined): {
   min?: number;
   max?: number;
   currency?: string;
@@ -114,40 +114,56 @@ export class JobgetherAdapter extends BaseAdapter {
       // A record that cannot name its own employer is not a job posting; drop
       // it and say which field was missing rather than storing "Unknown".
       const missing = { title: 0, company: 0, url: 0 };
+      let badDates = 0;
+      let unreadable = 0;
+      let firstCause: unknown;
 
       for (const offer of offers) {
-        const title = offer.title?.trim() ?? "";
-        const company = offer.company?.trim() ?? "";
-        const url = offer.url?.trim() ?? "";
-        if (!title) missing.title++;
-        if (!company) missing.company++;
-        if (!url) missing.url++;
-        if (!title || !company || !url) continue;
+        try {
+          const title = (text("title", offer.title) ?? "").trim();
+          const company = (text("company", offer.company) ?? "").trim();
+          const url = (text("url", offer.url) ?? "").trim();
+          if (!title) missing.title++;
+          if (!company) missing.company++;
+          if (!url) missing.url++;
+          if (!title || !company || !url) continue;
 
-        const salary = parseSalaryRange(offer.salaryRange);
+          const salaryRange = text("salary", offer.salaryRange);
+          const salary = parseJobgetherRange(salaryRange);
+          const tags = textList("tags", offer.jobFunctions);
+          const published = isoDate(offer.postedAt);
 
-        jobs.push({
-          source: "jobgether",
-          source_id: offer.id?.trim() || url,
-          title,
-          company,
-          url,
-          source_url: url,
-          location: offer.location?.trim() || "Remote",
-          remote_type: mapRemoteType(offer.remote),
-          job_type: mapJobType(offer.contractType),
-          tags: offer.jobFunctions?.length ? offer.jobFunctions : undefined,
-          salary_min: salary.min,
-          salary_max: salary.max,
-          salary_currency: salary.currency,
-          salary_raw: offer.salaryRange?.trim() || undefined,
-          published_at: offer.postedAt,
-        });
+          jobs.push({
+            source: "jobgether",
+            source_id: (textOrNumber("id", offer.id) ?? "").trim() || url,
+            title,
+            company,
+            url,
+            source_url: url,
+            location: text("location", offer.location)?.trim() || "Remote",
+            remote_type: mapRemoteType(text("remote type", offer.remote)),
+            job_type: mapJobType(text("job type", offer.contractType)),
+            tags: tags?.length ? tags : undefined,
+            salary_min: salary.min,
+            salary_max: salary.max,
+            salary_currency: salary.currency,
+            salary_raw: salaryRange?.trim() || undefined,
+            published_at: published,
+          });
+          if (offer.postedAt && !published) badDates++;
+        } catch (err) {
+          firstCause ??= err;
+          unreadable++;
+        }
       }
 
+      if (unreadable > 0) {
+        pages.note(`Jobgether: ${unreadable} offer(s) could not be read: ${firstCause}`);
+      }
       for (const [field, count] of Object.entries(missing)) {
         if (count > 0) pages.note(`Jobgether: ${count} offer(s) carried no ${field}`);
       }
+      if (badDates > 0) pages.note(`Jobgether: ${badDates} date(s) could not be read`);
       pages.read(API_URL, jobs.length, { declaredEmpty: envelope && offers.length === 0 });
 
       this.ctx.log(`[jobgether] Found ${jobs.length} jobs`);
