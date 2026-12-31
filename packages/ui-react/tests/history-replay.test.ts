@@ -4294,3 +4294,256 @@ for (const [name, late] of [
       late ? ["Row", "Rowing{sail}"] : ["Rowing{sail}", "Row", ""],
     );
   });
+
+for (const [name, request, row] of [
+  ["a question", sailRequest, "{sail}"],
+  ["a deferred question", { ...sailRequest, awaiting: true }, "{sail}"],
+  ["an approval", waxApproval("two"), "[wax]"],
+] as [string, object, string][])
+  for (const running of [true, false])
+    test(`#6832 ${name} sent before history keeps one prompt below a reply saved in steps, running=${running}`, () => {
+      const { h } = severalSteps();
+      h.socket.deliver(status(undefined, "idle"));
+      h.chat().addUserMessage(h.sessionId, "Row", "typed", undefined, { requestId: "sent" });
+      h.chat().startAssistantMessage(h.sessionId, undefined, "sent");
+      const own = { ...request, turnId: "three" };
+      const saved = [step("Oars. ", [STOWED]), step("Mast. ", [], "two"), user("Row")];
+      const state = status("three", "thinking");
+      comeBack(h, [...EARLIER, sailPrompt, ...saved], [own, state], running ? [own, state] : [own]);
+      expect(drawnRows(h), "ONE_PROMPT").toEqual([
+        "Set sail",
+        "Oars. [oars]",
+        "Mast. ",
+        "Row",
+        row,
+      ]);
+    });
+
+for (const waits of [true, false])
+  test(`#6832 a reply whose end the page missed stays above the next turn's question, deferred=${waits}`, () => {
+    const { h, turn } = severalSteps(false);
+    turn.call("two", "hull", "Dry");
+    turn.say("two", "Keel. ");
+    const first = [
+      ...EARLIER,
+      sailPrompt,
+      step("Oars. ", [STOWED]),
+      step("Mast. ", [savedCall("hull", "Dry")]),
+    ];
+    const state = status("two", "thinking");
+    comeBack(h, first, [state], [state]).say("two", "Pitch. ");
+    const own = { ...sailRequest, turnId: "three", ...(waits ? { awaiting: true } : {}) };
+    const saved = [
+      ...first,
+      step("Keel. Wax. Pitch. ", [], "two"),
+      user("Row"),
+      step("Pull. ", [savedCall("rope", "Tied")]),
+      { ...answer(""), toolCalls: [waits ? deferredSail : sailTool] },
+    ];
+    comeBack(h, saved, [own, status("three", "thinking")], [own]);
+    expect(drawnRows(h), "ENDED_ABOVE").toEqual([
+      "Set sail",
+      "Oars. [oars]",
+      "Mast. [hull]",
+      "Keel. Wax. Pitch. ",
+      "Row",
+      "Pull. [rope]",
+      "[sail]{sail}",
+    ]);
+  });
+
+for (const [name, before, after] of [
+  ["alone", [], []],
+  ["below an earlier step", ["Oars first."], []],
+  ["above another saved step", ["Oars first."], ["keel"]],
+] as [string, string[], string[]][])
+  test(`#6832 a later call stays below an approval history has saved, ${name}`, () => {
+    const h = replayingCards();
+    const above = before.map((text) => step(text, [STOWED]));
+    h.history([...EARLIER, sailPrompt, ...above]);
+    h.socket.deliver(waxApproval("two"));
+    h.status("two");
+    const turn = turnFrames(h, h.socket);
+    turn.frame("two", { type: "tool_result", toolUseId: "wax", output: "Waxed", isError: false });
+    for (const id of [...after, "hull"]) turn.call("two", id, "Done");
+    const steps = [
+      ...above,
+      step("", [savedCall("wax", "Waxed")]),
+      ...after.map((id) => step("", [savedCall(id, "Done")])),
+    ];
+    for (const state of [status("two", "thinking"), status(undefined, "idle")]) {
+      comeBack(h, [...EARLIER, sailPrompt, ...steps], [state], [state]);
+      if (state.turnId)
+        expect(drawnCalls(h, "hull"), "LATER_CALL").toMatchObject([{ output: "Done" }]);
+      for (const id of ["wax", ...after]) expect(drawnCalls(h, id), "ONCE").toHaveLength(1);
+    }
+  });
+
+/** The page drew an approval and the call after it in one row. */
+function approvalAndCall() {
+  const h = replayingCards();
+  h.history([...EARLIER, sailPrompt]);
+  h.socket.deliver(waxApproval("two"));
+  h.status("two");
+  const turn = turnFrames(h, h.socket);
+  turn.frame("two", { type: "tool_result", toolUseId: "wax", output: "Waxed", isError: false });
+  turn.call("two", "hull", "Done");
+  return { h, turn };
+}
+
+test("#6832 an approval and a later call saved in two steps are drawn once below a follow-up", () => {
+  const { h, turn } = approvalAndCall();
+  turn.frame("two", { ...succeeded });
+  h.status("two", "idle");
+  const steps = [step("", [savedCall("wax", "Waxed")]), step("", [savedCall("hull", "Done")])];
+  const rows = [...EARLIER, sailPrompt, ...steps, user("Row")];
+  for (const _ of [1, 2]) {
+    comeBack(h, rows, [status("three", "thinking")], [status("three", "thinking")]);
+    for (const id of ["wax", "hull"]) expect(drawnCalls(h, id), "ONCE").toHaveLength(1);
+  }
+});
+
+test("#6832 an approval does not take a saved call that has another input", () => {
+  const { h } = approvalAndCall();
+  const other = { ...savedCall("wax", "Read"), input: { file_path: "sail.md" } };
+  const state = status("two", "thinking");
+  comeBack(h, [...EARLIER, sailPrompt, step("", [other])], [state], [state]);
+  expect(h.buffer().messages[3]!.toolCalls, "OTHER_INPUT").toMatchObject([other]);
+});
+
+for (const waits of [true, false])
+  test(`#6832 a question's row that a reconnect kept joins its reply once saved, deferred=${waits}`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, sailPrompt]);
+    h.socket.deliver(sailRequest);
+    h.status("two");
+    const turn = turnFrames(h, h.socket);
+    const output = waits ? deferredSail.output : JSON.stringify({ answers: { course: "Pylos" } });
+    turn.frame("two", { ...deferredResult, output });
+    turn.call("two", "wax", "Waxed");
+    const state = status("two", "thinking");
+    const asks = waits ? [{ ...sailRequest, awaiting: true }] : [];
+    const next = comeBack(h, [...EARLIER, sailPrompt], [...asks, state], [state, ...asks]);
+    next.say("two", "Rowing. ");
+    const reply = {
+      ...answer("Rowing. "),
+      toolCalls: [{ ...sailTool, output }, savedCall("wax", "Waxed")],
+    };
+    next.say("two", "Pulling. ");
+    comeBack(h, [...EARLIER, sailPrompt, reply], [...asks, state], [state, ...asks]);
+    expect(
+      h
+        .buffer()
+        .messages.map((m) => m.content)
+        .slice(-2),
+      "ONE_REPLY",
+    ).toEqual(["Set sail", "Rowing. Pulling. "]);
+    expect(drawnCalls(h, "wax"), "ONE_CALL").toHaveLength(1);
+    expect(h.cards(), "ONE_CARD").toHaveLength(1);
+  });
+
+for (const steps of [1, 2])
+  test(`#6832 a later turn's call is drawn once when it comes before history says a reply ended, steps=${steps}`, () => {
+    const { h } = severalSteps(false);
+    const reply =
+      steps === 1
+        ? [step("Oars. Mast. ", [STOWED], "two")]
+        : [step("Oars. ", [STOWED]), step("Mast. ", [], "two")];
+    const saved = step("", [savedCall("hull", "Dry")]);
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    socket.deliver({ type: "status", status: "idle" });
+    turnFrames(h, socket).call("three", "hull", "Dry");
+    const rows = [...EARLIER, sailPrompt, ...reply, user("Row"), saved];
+    for (const data of replyTo(socket.resumes().at(-1)!, rows)) socket.raw(data);
+    socket.deliver(status("three", "thinking"));
+    expect(drawnRows(h), "LATER_TURN_CALL").toEqual([
+      "Set sail",
+      ...(steps === 1 ? ["Oars. Mast. [oars]"] : ["Oars. [oars]", "Mast. "]),
+      "Row",
+      "[hull]",
+    ]);
+  });
+
+for (const text of ["", "Oars. "])
+  test(`#6832 a call history has not saved stays when the page missed the calls before it, text=${!!text}`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, sailPrompt]);
+    h.status("two");
+    if (text) turnFrames(h, h.socket).say("two", text);
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    socket.deliver(status("two", "thinking"));
+    turnFrames(h, socket).call("two", "hull", "Dry");
+    for (const at of [1, 2]) {
+      const calls = [STOWED, ...(at === 2 ? [savedCall("hull", "Dry")] : [])];
+      const rows = [...EARLIER, sailPrompt, step("Oars. ", calls)];
+      const resume = at === 1 ? socket : reconnect(h.root, hello());
+      for (const data of replyTo(resume.resumes().at(-1)!, rows)) resume.raw(data);
+      resume.deliver(status("two", "thinking"));
+      expect(drawnRows(h), `UNSAVED_CALL ${at}`).toEqual(["Set sail", "Oars. [oars][hull]"]);
+    }
+  });
+
+for (const [name, last, drawn] of [
+  ["in one row", step("Oars. Mast. ", [STOWED, deferredSail as never], "two"), 1],
+  ["in steps", { ...answer("Mast. ", "two"), toolCalls: [deferredSail] }, 2],
+] as [string, SessionHistoryMessage, number][])
+  test(`#6832 a deferred question sent before history joins the started reply that asked it, saved ${name}`, () => {
+    const h = replayingCards();
+    const started = step("Oars. ", [STOWED]);
+    h.history(EARLIER);
+    h.chat().addUserMessage(h.sessionId, "Set sail", "typed", undefined, { requestId: "sent" });
+    h.chat().startAssistantMessage(h.sessionId, undefined, "sent");
+    comeBack(h, [...EARLIER, sailPrompt, started], [status("two", "thinking")]);
+    const rows = [...EARLIER, sailPrompt, ...(drawn === 2 ? [started] : []), last];
+    for (const _ of [1, 2]) {
+      const waiting = { ...sailRequest, awaiting: true };
+      comeBack(
+        h,
+        rows,
+        [waiting, status(undefined, "idle")],
+        [{ type: "status", status: "idle" }, waiting],
+      );
+      expect(drawnRows(h), "STARTED_REPLY").toEqual([
+        "Set sail",
+        ...(drawn === 2
+          ? ["Oars. [oars]", "Mast. [sail]{sail}"]
+          : ["Oars. Mast. [oars][sail]{sail}"]),
+      ]);
+    }
+  });
+
+test("#6832 a waiting question does not join a saved reply with other text", () => {
+  const h = replayingCards();
+  h.history(EARLIER);
+  h.chat().addUserMessage(h.sessionId, "Sail on", "typed", undefined, { requestId: "sent" });
+  h.chat().startAssistantMessage(h.sessionId, undefined, "sent");
+  comeBack(h, [...EARLIER, user("Sail on"), answer("Oars. ")], [status(undefined, "thinking")]);
+  const waiting = { ...sailRequest, awaiting: true };
+  const rows = [...EARLIER, user("Sail on"), answer("Pylos first. ", "two")];
+  comeBack(
+    h,
+    rows,
+    [waiting, status(undefined, "idle")],
+    [{ type: "status", status: "idle" }, waiting],
+  );
+  const asked = h.buffer().messages.filter((m) => m.askUserExchanges?.length);
+  expect(asked.map((m) => m.content).join(), "OTHER_REPLY").not.toContain("Oars");
+  expect(h.cards(), "ONE_QUESTION").toHaveLength(1);
+});
+
+test("#6832 a running reply does not join another reply to the same words", () => {
+  const h = replayingCards();
+  h.history([...EARLIER, user("Sail on")]);
+  h.status("three");
+  const turn = turnFrames(h, h.socket);
+  turn.say("three", "Rowing. ");
+  turn.call("three", "hull", "Dry");
+  const state = status("three", "thinking");
+  comeBack(h, [...EARLIER, user("Sail on"), step("Pylos first. ", [STOWED])], [state], [state]);
+  expect(
+    drawnRows(h)
+      .filter((row) => /Pylos/.test(row))
+      .join(),
+    "OTHER_REPLY",
+  ).toBe("Pylos first. [oars]");
+});

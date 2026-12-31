@@ -14,7 +14,7 @@ import type { ChatMessage, MessagePart, ToolCall } from "../chat-state.js";
 export function unownedReplyIndex(
   msgs: readonly ChatMessage[],
   turnId: string | undefined,
-  ownerOf: (message: ChatMessage) => string | undefined = (m) => m.turnId ?? m.streamTurnId,
+  ownerOf: (message: ChatMessage) => string | undefined = drawnTurnOf,
 ): number {
   const unowned = (m: ChatMessage) =>
     m.role === "assistant" && [undefined, turnId].includes(ownerOf(m));
@@ -25,6 +25,10 @@ export function unownedReplyIndex(
     ? last
     : -1;
 }
+
+/** The turn a row was drawn for. A replay that lacks a running row keeps the row
+ * and moves its turn to `streamTurnId`. */
+export const drawnTurnOf = (m: ChatMessage): string | undefined => m.turnId ?? m.streamTurnId;
 
 /** The host can name a saved reply only on its final step. A prompt
  * or a temporary shell starts a different reply. */
@@ -191,7 +195,7 @@ export function joinShell(shell: ChatMessage, reply: ChatMessage, below = false)
  * a question of that turn drawn before the host said so, are one reply. */
 export function joinRunningShell(rows: ChatMessage[], turnId: string): ChatMessage[] {
   const at = rows.findLastIndex((m) => m.isStreaming);
-  const shell = rows.findLastIndex((m) => m.turnShell && m.turnId === turnId);
+  const shell = rows.findLastIndex((m) => m.turnShell && drawnTurnOf(m) === turnId);
   const reply = rows[at];
   if (shell === -1 || !reply || reply.turnId || reply.streamTurnId) return rows;
   return rows.with(at, { ...joinShell(rows[shell]!, reply), turnId }).filter((_, i) => i !== shell);
@@ -202,7 +206,7 @@ export function joinRunningShell(rows: ChatMessage[], turnId: string): ChatMessa
  * One it opened later waits for its own turn. */
 export function joinOpenReply(rows: ChatMessage[], turnId: string): ChatMessage[] {
   const reply = rows.findLast((m) => m.isStreaming);
-  const shell = rows.findLast((m) => m.turnShell && m.turnId === turnId);
+  const shell = rows.findLast((m) => m.turnShell && drawnTurnOf(m) === turnId);
   return reply && shell?.openReplyId === reply.id ? joinRunningShell(rows, turnId) : rows;
 }
 
@@ -214,7 +218,7 @@ export function joinEndedShell(rows: ChatMessage[]): ChatMessage[] {
   if (at === -1 || rows[at]!.parts.length) return rows;
   const above = rows[at - 1]?.role === "user" ? at - 2 : at - 1;
   const shell = [rows[at + 1], rows[above - 1]?.role === "user" ? undefined : rows[above]].find(
-    (m) => m?.turnShell && m.turnId && m.askUserExchanges?.some((e) => e.awaiting),
+    (m) => m?.turnShell && drawnTurnOf(m) && m.askUserExchanges?.some((e) => e.awaiting),
   );
-  return shell ? joinRunningShell(rows, shell.turnId!) : rows;
+  return shell ? joinRunningShell(rows, drawnTurnOf(shell)!) : rows;
 }
