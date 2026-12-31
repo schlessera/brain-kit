@@ -229,16 +229,12 @@ export const chatFrameHandlers = {
   text_delta: (msg, context) => {
     // Opening the bubble stays immediate — the first token should show a
     // message starting, and every later delta needs isStreaming to be true.
-    if (!context.buffer()?.isStreaming) {
-      context.state.startAssistantMessage(context.key, context.frameTurnId);
-    }
+    context.state.openTurnReply(context.key, context.frameTurnId);
     if (context.frameTurnId) context.state.stampTurn(context.key, context.frameTurnId);
     context.enqueueDelta(context.key, "text", msg.text, context.frameTurnId);
   },
   thinking_delta: (msg, context) => {
-    if (!context.buffer()?.isStreaming) {
-      context.state.startAssistantMessage(context.key, context.frameTurnId);
-    }
+    context.state.openTurnReply(context.key, context.frameTurnId);
     if (context.frameTurnId) context.state.stampTurn(context.key, context.frameTurnId);
     context.enqueueDelta(context.key, "thinking", msg.text, context.frameTurnId);
   },
@@ -249,14 +245,7 @@ export const chatFrameHandlers = {
     if (msg.parentToolUseId) return;
     // As a delta does. A page that reconnects can get a turn's tool before the history that shows
     // its answer: an earlier turn's finished answer is not the one that uses it (#6269).
-    const chat = context.buffer();
-    if (
-      chat &&
-      !chat.isStreaming &&
-      context.frameTurnId &&
-      unownedReplyIndex(chat.messages, context.frameTurnId) === -1
-    )
-      context.state.startAssistantMessage(context.key, context.frameTurnId);
+    context.state.openTurnReply(context.key, context.frameTurnId, msg.toolUseId);
     context.state.startToolCall(context.key, msg.toolUseId, msg.toolName, context.frameTurnId);
     // As a delta does: a tool-only reply still belongs to its turn (#4565).
     if (context.frameTurnId)

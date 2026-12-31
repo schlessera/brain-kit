@@ -5,7 +5,7 @@
  */
 import { isAskDeferredOutput } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { settleReceivedAsk } from "./ask-user.js";
-import type { ChatState, SessionChat } from "../chat-state.js";
+import type { ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, withoutRetry } from "./buffers.js";
 
@@ -172,21 +172,27 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
     startToolCall: (key, toolUseId, toolName, turnId) =>
       mutateLastAssistant(
         key,
-        (last) => ({
-          ...last,
-          parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
-          toolCalls: [
-            ...last.toolCalls,
-            {
-              id: toolUseId,
-              name: toolName,
-              input: {},
-              inputJson: "",
-              status: "streaming",
-              startedAt: Date.now(),
-            },
-          ],
-        }),
+        (last) => {
+          const call: ToolCall = {
+            id: toolUseId,
+            name: toolName,
+            input: {},
+            inputJson: "",
+            status: "streaming",
+            startedAt: Date.now(),
+          };
+          // A step can be saved, and loaded here, before its calls start.
+          const saved = last.toolCalls.findIndex(
+            (t) => t.id === toolUseId && t.status === "complete" && t.output === undefined,
+          );
+          if (saved !== -1 && turnId)
+            return { ...last, toolCalls: last.toolCalls.with(saved, call) };
+          return {
+            ...last,
+            parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
+            toolCalls: [...last.toolCalls, call],
+          };
+        },
         undefined,
         turnId,
       ),

@@ -3820,3 +3820,477 @@ test("#6832 a call without a place in the text survives a later step", () => {
   }
   expect(drawnCalls(h, "oars"), "CALL_KEPT").toHaveLength(1);
 });
+
+/** What the page shows below `EARLIER`: each prompt, and each reply's text,
+ * calls and questions. */
+const drawnRows = (h: ReturnType<typeof replayingCards>) =>
+  h
+    .buffer()
+    .messages.slice(2)
+    .map((m) =>
+      [
+        m.content,
+        ...m.toolCalls.map((t) => `[${t.id}]`),
+        ...(m.askUserExchanges ?? []).map((e) => `{${e.requestId}}`),
+      ].join(""),
+    );
+/** The page comes back: history, the requests that wait, then the status. */
+function comeBack(
+  h: ReturnType<typeof replayingCards>,
+  rows: SessionHistoryMessage[],
+  frames: object[] = [],
+  greeting: object[] = [],
+) {
+  const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  for (const frame of greeting) socket.deliver(frame);
+  for (const data of replyTo(socket.resumes().at(-1)!, rows)) socket.raw(data);
+  for (const frame of frames) socket.deliver(frame);
+  return turnFrames(h, socket);
+}
+const status = (turnId: string | undefined, value: string) => ({
+  type: "status",
+  sessionId: "s1",
+  status: value,
+  ...(turnId ? { turnId } : {}),
+});
+
+/** Turn "two" says "Oars. ", makes a call, and says "Mast. ". The host saves
+ * two steps. The page drew one reply. */
+function severalSteps(ended = true) {
+  const h = replayingCards();
+  h.history([...EARLIER, sailPrompt]);
+  h.chat().startAssistantMessage(h.sessionId);
+  h.status("two");
+  const turn = turnFrames(h, h.socket);
+  turn.say("two", "Oars. ");
+  turn.call("two", "oars", "Stowed");
+  turn.say("two", "Mast. ");
+  if (ended) turn.frame("two", { ...succeeded });
+  return { h, turn };
+}
+const TWO_STEPS = [...EARLIER, sailPrompt, step("Oars. ", [STOWED]), step("Mast. ", [], "two")];
+const TWO_DRAWN = ["Set sail", "Oars. [oars]", "Mast. "];
+
+for (const [name, frames] of [
+  ["nothing runs", [status(undefined, "idle")]],
+  ["a later turn runs", [status("three", "thinking")]],
+] as [string, object[]][])
+  test(`#6832 an ended reply is drawn once in the steps history saved, ${name}`, () => {
+    const { h } = severalSteps();
+    for (const again of [1, 2]) {
+      comeBack(h, TWO_STEPS, frames);
+      expect(drawnRows(h).slice(0, 3), `STEPS_ONCE ${again}`).toEqual(TWO_DRAWN);
+    }
+  });
+
+test("#6832 a reply saved in several steps leaves the next turn's prompt and live text alone", () => {
+  const { h, turn } = severalSteps();
+  h.chat().addUserMessage(h.sessionId, "And then?");
+  h.chat().startAssistantMessage(h.sessionId);
+  comeBack(h, TWO_STEPS, [status("three", "thinking")]).say("three", "Hull. ");
+  expect(drawnRows(h), "NEXT_PROMPT").toEqual([...TWO_DRAWN, "And then?", "Hull. "]);
+  comeBack(h, [...TWO_STEPS, user("And then?")], [status("three", "thinking")]);
+  expect(drawnRows(h), "NEXT_TEXT").toEqual([...TWO_DRAWN, "And then?", "Hull. "]);
+  expect(turn).toBeDefined();
+});
+
+test("#6832 a question keeps its draft when its row and the text below it become one", () => {
+  const h = replayingCards();
+  const rows = [...EARLIER, sailPrompt];
+  h.history([...rows, { ...answer("Oars. "), toolCalls: [sailTool] }]);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  const draft = draftOwner(h.buffer().askUser!);
+  const turn = turnFrames(h, h.socket);
+  turn.frame("two", deferredResult);
+  turn.say("two", "Mast. ");
+  turn.frame("two", { ...succeeded });
+  const saved = { ...answer("Oars. Mast. ", "two"), toolCalls: [deferredSail] };
+  const waiting = { ...sailRequest, awaiting: true };
+  comeBack(h, [...rows, saved, user("And then?")], [waiting, status("three", "thinking")]);
+  expect(drawnRows(h), "FOLDED").toEqual(["Set sail", "Oars. Mast. [sail]{sail}", "And then?"]);
+  expect(draftOwner(h.cards()[0]!), "FOLDED_DRAFT").toBe(draft);
+});
+
+test("#6832 an ended reply whose rows repeat each other keeps all its saved text", () => {
+  const h = replayingCards();
+  const rows = [...EARLIER, sailPrompt];
+  h.history([...rows, step("", [STOWED])]);
+  h.status("two");
+  const turn = turnFrames(h, h.socket);
+  turn.say("two", "Oars. ");
+  turn.call("two", "wax", "Waxed");
+  turn.say("two", "Row. ");
+  const calls = [STOWED, savedCall("wax", "Waxed")];
+  comeBack(h, [...rows, step("Oars. ", calls)], [status("two", "thinking")]);
+  const whole = "Oars. Row. Mast. ";
+  comeBack(h, [...rows, step(whole, calls, "two")], [status(undefined, "idle")]);
+  expect(drawnRows(h), "ALL_SAVED").toEqual(["Set sail", `${whole}[oars][wax]`]);
+});
+
+test("#6832 a question whose turn the host stopped is not opened again by its saved call", () => {
+  const h = replayingCards();
+  const rows = [...EARLIER, sailPrompt, { ...answer("Oars. "), toolCalls: [sailTool] }];
+  h.history(rows);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  h.chat().endTurnQuestions(h.sessionId, "two", "timeout");
+  comeBack(h, rows, [status("three", "thinking")]);
+  expect(h.cards(), "HOST_ENDED").toMatchObject([{ terminal: true, endedBy: "timeout" }]);
+});
+
+test("#6832 steps the page already drew keep their rows when the turn ends", () => {
+  const h = replayingCards();
+  const rows = [...EARLIER, sailPrompt, step("Oars. ", [STOWED])];
+  h.history(rows);
+  h.status("two");
+  const turn = turnFrames(h, h.socket);
+  turn.say("two", "Mast. ");
+  turn.call("two", "wax", "Waxed");
+  turn.say("two", "Row. ");
+  turn.frame("two", { ...succeeded });
+  const drawn = h.buffer().messages.map((m) => m.id);
+  const saved = [step("Mast. ", [savedCall("wax", "Waxed")]), step("Row. ", [], "two")];
+  comeBack(h, [...rows, ...saved, user("And then?")], [status("three", "thinking")]);
+  expect(drawnRows(h), "STEPS_BELOW").toEqual([
+    "Set sail",
+    "Oars. [oars]",
+    "Mast. [wax]",
+    "Row. ",
+    "And then?",
+  ]);
+  const ids = h.buffer().messages.map((m) => m.id);
+  expect(ids[3], "DRAWN_STEP").toBe(drawn[3]!);
+  expect(ids[5], "DRAWN_END").toBe(drawn[4]!);
+});
+
+test("#6832 a turn without a prompt takes no rows of the turn above it", () => {
+  const { h } = severalSteps();
+  h.status("three");
+  const turn = turnFrames(h, h.socket);
+  turn.say("three", "Hull. ");
+  turn.call("three", "wax", "Waxed");
+  turn.say("three", "Row. ");
+  turn.frame("three", { ...succeeded });
+  const saved = [step("Hull. ", [savedCall("wax", "Waxed")]), step("Row. ", [], "three")];
+  h.chat().addUserMessage(h.sessionId, "And then?");
+  h.chat().startAssistantMessage(h.sessionId);
+  turn.say("four", "Deck. ");
+  comeBack(h, [...TWO_STEPS, ...saved], [status("four", "thinking")]);
+  expect(drawnRows(h), "NO_PROMPT_BETWEEN").toEqual([
+    ...TWO_DRAWN,
+    "Hull. [wax]",
+    "Row. ",
+    "And then?",
+    "Deck. ",
+  ]);
+});
+
+test("#6832 a reply that ended while away is drawn in its steps above the next prompt", () => {
+  const { h } = severalSteps(false);
+  comeBack(h, [...TWO_STEPS, user("And then?")], [status("three", "thinking")]);
+  expect(drawnRows(h), "ENDED_AWAY").toEqual([...TWO_DRAWN, "And then?"]);
+});
+
+test("#6832 a chunk that ends a turn places what an earlier chunk drew", () => {
+  const { h } = severalSteps();
+  h.chat().addUserMessage(h.sessionId, "And then?");
+  h.chat().startAssistantMessage(h.sessionId);
+  const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  const [frame] = replyTo(socket.resumes().at(-1)!, TWO_STEPS).map((raw) => JSON.parse(raw));
+  socket.deliver({ ...frame, messages: TWO_STEPS.slice(0, 4), done: false });
+  socket.deliver({ ...frame, messages: TWO_STEPS.slice(4), append: true });
+  socket.deliver(status("three", "thinking"));
+  expect(drawnRows(h), "CHUNKS").toEqual([...TWO_DRAWN, "And then?", ""]);
+});
+
+for (const kind of KINDS)
+  test(`#6832 a waiting ${kind} is drawn once when its reply is saved in several steps`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, sailPrompt]);
+    h.chat().startAssistantMessage(h.sessionId);
+    h.status("two");
+    const turn = turnFrames(h, h.socket);
+    const request = requestFrame(kind, "sail", "two");
+    const tool = { toolUseId: "sail", toolName: TOOL[kind] };
+    turn.say("two", "Oars. ");
+    turn.call("two", "oars", "Stowed");
+    turn.frame("two", { type: "tool_use_start", ...tool });
+    turn.frame("two", { type: "tool_use_complete", ...tool, input: INPUT[kind] });
+    h.socket.deliver(request);
+    turn.frame("two", deferredResult);
+    h.chat().addUserMessage(h.sessionId, "Row", "typed", undefined, { requestId: "queued" });
+    const asked = { ...deferredSail, name: TOOL[kind], input: INPUT[kind] };
+    const rows = [
+      ...EARLIER,
+      sailPrompt,
+      step("Oars. ", [STOWED]),
+      { ...answer("", "two"), toolCalls: [asked] },
+    ];
+    const waiting = { ...request, awaiting: true };
+    const queue = {
+      type: "session_queue",
+      sessionId: "s1",
+      followUps: [
+        { id: "next", requestId: "queued", text: "Row", queuedAt: 1, delivery: "after_turn" },
+      ],
+    };
+    for (const again of [1, 2]) {
+      comeBack(h, rows, [waiting, queue, status(undefined, "idle")], [waiting]);
+      expect(drawnRows(h), `ONE_CARD ${again}`).toEqual([
+        "Set sail",
+        "Oars. [oars]",
+        "[sail]{sail}",
+      ]);
+      expect(h.cards(), "STILL_WAITS").toMatchObject([{ turnId: "two", awaiting: true }]);
+    }
+  });
+
+for (const later of [false, true])
+  test(`#6832 rows of an ended turn become the one row it is saved as${later ? ", above a later turn" : ""}`, () => {
+    const h = replayingCards();
+    const rows = [...EARLIER, sailPrompt];
+    h.history([...rows, step("Oars. ", [])]);
+    h.socket.deliver(sailRequest);
+    h.status("two");
+    turnFrames(h, h.socket).say("two", "Mast. ");
+    if (later) {
+      turnFrames(h, h.socket).frame("two", { ...succeeded });
+      h.chat().addUserMessage(h.sessionId, "And then?");
+      h.chat().startAssistantMessage(h.sessionId);
+    }
+    const saved = { ...answer("Oars. Mast. ", "two"), toolCalls: [deferredSail] };
+    const below = later ? ["And then?", "Hull. "] : [];
+    for (const again of [1, 2]) {
+      const history = later && again === 2 ? [...rows, saved, user("And then?")] : [...rows, saved];
+      const turn = comeBack(h, history, [status("three", "thinking")]);
+      if (later && again === 1) turn.say("three", "Hull. ");
+      expect(drawnRows(h), `ONE_ROW ${again}`).toEqual([
+        "Set sail",
+        "Oars. Mast. [sail]{sail}",
+        ...below,
+      ]);
+    }
+  });
+
+for (const [name, first, drawn, below, latest, rest] of [
+  ["one letter", "Oars. a", ["Oars. ", "a", "#oars"], "Mast. ", "Mast. ", "Mast. "],
+  ["a missed start", "Oars. a", ["a", "#oars"], "Mast. Row. ", "Mast. ", "Mast. Row. "],
+  ["a missed middle", "Oars. Wax. a", ["Oars. ", "a", "#oars"], "Ma", "Ma", "Ma"],
+  ["a missed opening", "Oars. a", ["a", "#oars"], "Row. ", "Mast. Row. ", "Mast. Row. "],
+  [
+    "a missed opening, more to come",
+    "Oars. a",
+    ["a", "#oars"],
+    "Row. Hull",
+    "Mast. Row. ",
+    "Mast. Row. Hull",
+  ],
+] as [string, string, string[], string, string, string][])
+  test(`#6832 short text above a saved call is saved with it: ${name}`, () => {
+    const h = replayingCards();
+    const rows = [...EARLIER, sailPrompt];
+    h.history(rows);
+    h.chat().startAssistantMessage(h.sessionId);
+    h.status("two");
+    const turn = turnFrames(h, h.socket);
+    for (const text of drawn)
+      if (text === "#oars") turn.call("two", "oars", "Stowed");
+      else turn.say("two", text);
+    turn.say("two", below);
+    const parts = [
+      { kind: "text" as const, text: first },
+      { kind: "tool" as const, toolIndex: 0 },
+    ];
+    const saved = [{ ...step(first, [STOWED]), parts }, step(latest, [])];
+    comeBack(h, [...rows, ...saved], [status("two", "thinking")]);
+    expect(drawnRows(h), "SHORT_ONCE").toEqual(["Set sail", `${first}[oars]`, rest]);
+  });
+
+for (const [name, saved, want] of [
+  ["missed", "Oars. ", "Oars. Mast. Row. [oars]"],
+  ["saved in full", "Oars. Mast. Row. ", "Oars. Mast. Row. [oars]"],
+  ["clipped", "\n…[300 chars elided]", "Mast. Row. [oars]"],
+] as [string, string, string][])
+  test(`#6832 text below a saved call survives when the text above it was ${name}`, () => {
+    const h = replayingCards();
+    const rows = [...EARLIER, sailPrompt];
+    h.history(rows);
+    h.chat().startAssistantMessage(h.sessionId);
+    h.status("two");
+    const turn = turnFrames(h, h.socket);
+    turn.call("two", "oars", "Stowed");
+    turn.say("two", "Mast. Row. ");
+    const parts = [
+      { kind: "text" as const, text: saved },
+      { kind: "tool" as const, toolIndex: 0 },
+    ];
+    for (const again of ["once", "twice"]) {
+      comeBack(h, [...rows, { ...step(saved, [STOWED]), parts }], [status("two", "thinking")]);
+      expect(drawnRows(h), `UNSAVED_KEPT ${again}`).toEqual(["Set sail", want]);
+    }
+    expect(
+      h
+        .buffer()
+        .messages.at(-1)!
+        .parts.map((p) => (p.kind === "text" ? p.text : "#")),
+      "MISSED_ABOVE",
+    ).toEqual(name === "missed" ? ["Oars. ", "#", "Mast. Row. "] : expect.any(Array));
+  });
+
+test("#6832 a call saved before it starts is drawn once, and later text survives", () => {
+  const h = replayingCards();
+  const saved = step("Oars. ", [STOWED, savedCall("wax")]);
+  const rows = [...EARLIER, sailPrompt, saved];
+  h.history([...EARLIER, sailPrompt]);
+  h.chat().startAssistantMessage(h.sessionId);
+  h.status("two");
+  const first = turnFrames(h, h.socket);
+  first.say("two", "Oars. ");
+  first.call("two", "oars", "Stowed");
+  const turn = comeBack(h, rows, [status("two", "thinking")]);
+  turn.call("two", "wax", "Waxed");
+  expect(drawnRows(h), "STARTED_ONCE").toEqual(["Set sail", "Oars. [oars][wax]"]);
+  expect(drawnCalls(h, "wax"), "STARTED").toMatchObject([{ status: "complete", output: "Waxed" }]);
+  turn.say("two", "Mast. ");
+  comeBack(h, rows, [status("two", "thinking")]);
+  expect(drawnRows(h), "TEXT_KEPT").toEqual(["Set sail", "Oars. Mast. [oars][wax]"]);
+});
+
+test("#6832 a finished call with a later call's ID is not started again", () => {
+  const { h, turn } = severalSteps(false);
+  turn.call("two", "oars", "Stowed twice");
+  expect(drawnCalls(h, "oars"), "BOTH_CALLS").toMatchObject([
+    { output: "Stowed" },
+    { output: "Stowed twice" },
+  ]);
+});
+
+for (const kind of KINDS)
+  for (const greeting of [
+    "",
+    ", greeted idle",
+    ", greeted idle and asked again",
+    ", greeted idle before its call is saved",
+  ])
+    test(`#6832 a ${kind} on a saved step stays open after a reconnect${greeting}`, () => {
+      const h = replayingCards();
+      const rows = [...EARLIER, sailPrompt];
+      const asked = { id: "sail", name: TOOL[kind], input: INPUT[kind] };
+      const request = requestFrame(kind, "sail", "two");
+      h.history([...rows, step("Oars. ", [STOWED])]);
+      const turn = turnFrames(h, h.socket);
+      const tool = { toolUseId: "sail", toolName: TOOL[kind] };
+      turn.frame("two", { type: "tool_use_start", ...tool });
+      turn.frame("two", { type: "tool_use_complete", ...tool, input: INPUT[kind] });
+      h.socket.deliver(request);
+      expect(drawnRows(h), "ON_ITS_CALL").toEqual(["Set sail", "Oars. [oars][sail]{sail}"]);
+      const draft = draftOwner(h.buffer().askUser!);
+      const saved = {
+        ...answer("Oars. "),
+        toolCalls: greeting.endsWith("saved") ? [STOWED] : [STOWED, asked],
+      };
+      const greets = [
+        ...(greeting ? [status(undefined, "idle")] : []),
+        ...(greeting.endsWith("again") ? [request] : []),
+      ];
+      comeBack(h, [...rows, saved], [request, status("two", "thinking")], greets);
+      expect(h.cards(), "STILL_OPEN").toHaveLength(1);
+      expect(h.cards()[0]!.cancelled ?? h.cards()[0]!.terminal, "STILL_OPEN").toBeUndefined();
+      expect(h.buffer().askUser, "ANSWERABLE").toMatchObject({ requestId: "sail", turnId: "two" });
+      expect(draftOwner(h.buffer().askUser!), "DRAFT_KEPT").toBe(draft);
+    });
+
+test("#6832 an approval stands on its own call when the page missed that the turn above it ended", () => {
+  const { h, turn } = severalSteps(false);
+  const call = { toolUseId: "wax", toolName: "Write" };
+  // The page is back, and its history is not here yet.
+  h.socket.deliver({ type: "session_info", sessionId: "s1", turnId: "three", isNew: false });
+  turn.frame("three", { type: "tool_use_start", ...call });
+  turn.frame("three", { type: "tool_use_complete", ...call, input: { file_path: "wax.md" } });
+  h.socket.deliver(waxApproval("three"));
+  expect(drawnCalls(h, "wax"), "ONE_APPROVAL").toMatchObject([
+    { status: "pending_approval", requestTurnId: "three" },
+  ]);
+  expect(drawnRows(h), "OTHER_REPLY_KEPT").toEqual(["Set sail", "Oars. Mast. [oars]", "[wax]"]);
+  expect(h.approvals(), "ANSWERS_ITS_TURN").toHaveLength(1);
+});
+
+for (const [name, input, output] of [
+  ["another command", "bow.md", undefined],
+  ["a finished call", "wax.md", "Waxed"],
+] as const)
+  test(`#6832 an approval leaves ${name} with its ID where it is`, () => {
+    const { h, turn } = severalSteps(false);
+    const call = { toolUseId: "wax", toolName: "Write" };
+    turn.frame("two", { type: "tool_use_start", ...call });
+    turn.frame("two", { type: "tool_use_complete", ...call, input: { file_path: input } });
+    if (output) turn.frame("two", { type: "tool_result", ...call, output, isError: false });
+    h.socket.deliver({ type: "session_info", sessionId: "s1", turnId: "three", isNew: false });
+    h.socket.deliver(waxApproval("three"));
+    expect(drawnCalls(h, "wax"), "OTHER_CALL_KEPT").toMatchObject([
+      { status: "complete", input: { file_path: input } },
+      { status: "pending_approval", input: { file_path: "wax.md" } },
+    ]);
+  });
+
+test("#6832 a question does not join its call in a reply that names another turn", () => {
+  const { h, turn } = severalSteps(false);
+  const call = { toolUseId: "sail", toolName: TOOL.ask_user };
+  h.socket.deliver({ type: "session_info", sessionId: "s1", turnId: "three", isNew: false });
+  turn.frame("three", { type: "tool_use_start", ...call });
+  turn.frame("three", { type: "tool_use_complete", ...call, input: INPUT.ask_user });
+  h.socket.deliver(requestFrame("ask_user", "sail", "three"));
+  expect(drawnRows(h), "OWN_QUESTION_ROW").toEqual([
+    "Set sail",
+    "Oars. Mast. [oars][sail]",
+    "{sail}",
+  ]);
+});
+
+test("#6832 a question the reader dismissed stays dismissed after a reconnect", () => {
+  const h = replayingCards();
+  const rows = [...EARLIER, sailPrompt, { ...answer("Oars. "), toolCalls: [sailTool] }];
+  h.history(rows);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  h.chat().cancelAskUser(h.sessionId, "sail");
+  comeBack(h, rows, [sailRequest, status("two", "thinking")], [status(undefined, "idle")]);
+  expect(h.cards(), "DISMISSED").toMatchObject([{ cancelled: true }]);
+});
+
+test("#6832 a question's row keeps a later call that history does not hold", () => {
+  const h = replayingCards();
+  const rows = [...EARLIER, sailPrompt];
+  h.history(rows);
+  h.socket.deliver(sailRequest);
+  h.status("two");
+  const turn = turnFrames(h, h.socket);
+  turn.frame("two", deferredResult);
+  turn.call("two", "wax", "Waxed");
+  const waiting = { ...sailRequest, awaiting: true };
+  comeBack(h, rows, [waiting, status("two", "thinking")], [waiting]);
+  expect(drawnCalls(h, "wax"), "CALL_KEPT").toHaveLength(1);
+  expect(h.cards(), "ONE_QUESTION").toHaveLength(1);
+});
+
+for (const [name, late] of [
+  ["came after the message", true],
+  ["was there before the message", false],
+] as [string, boolean][])
+  test(`#6832 text of a turn whose question ${name} goes to that turn's own row`, () => {
+    const h = replayingCards();
+    h.history(EARLIER);
+    const waiting = { ...sailRequest, awaiting: true };
+    const send = () => {
+      h.chat().addUserMessage(h.sessionId, "Row", "typed", undefined, { requestId: "sent" });
+      h.chat().startAssistantMessage(h.sessionId, undefined, "sent");
+    };
+    if (late) send();
+    h.socket.deliver(waiting);
+    if (!late) send();
+    turnFrames(h, h.socket).say("two", "Rowing");
+    expect(drawnRows(h), "OWN_TEXT").toEqual(
+      late ? ["Row", "Rowing{sail}"] : ["Rowing{sail}", "Row", ""],
+    );
+  });

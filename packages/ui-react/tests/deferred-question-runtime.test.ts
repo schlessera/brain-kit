@@ -79,6 +79,8 @@ let finishReply = Promise.withResolvers<void>();
 let deferOnly = false;
 /** Holds that turn before it asks, until the test lets it. */
 let beforeAsking: Promise<void> | undefined;
+/** Whether the host saves the reply that asks as one row per step. */
+let inSteps = false;
 const WITH_TOOL = "Save the sailing plan and ask.";
 /** Its turn goes on after the question is deferred: when the test lets it, it
  * makes one more call, which is refused, and then fails. */
@@ -383,18 +385,32 @@ beforeAll(async () => {
         await finishReply.promise;
         bridge.emit({ type: "text_delta", sessionId, text: " for your answer." });
       } else bridge.emit({ type: "text_delta", sessionId, text: " I will wait for your answer." });
+      const asked = [{ id: requestId, name: TOOL, input, output, isError: false }];
+      const [before, call, after] = [
+        { kind: "text", text: "Before we sail: " },
+        { kind: "tool", toolIndex: 0 },
+        { kind: "text", text: " I will wait for your answer." },
+      ] as const;
       histories.set(sessionId, [
         { role: "user", content: prompt.split("\n", 1)[0]!, toolCalls: [] },
-        {
-          role: "assistant",
-          content: "Before we sail:  I will wait for your answer.",
-          toolCalls: [{ id: requestId, name: TOOL, input, output, isError: false }],
-          parts: [
-            { kind: "text", text: "Before we sail: " },
-            { kind: "tool", toolIndex: 0 },
-            { kind: "text", text: " I will wait for your answer." },
-          ],
-        },
+        ...(inSteps
+          ? ([
+              {
+                role: "assistant",
+                content: before.text,
+                toolCalls: asked,
+                parts: [before, call],
+              },
+              { role: "assistant", content: after.text, toolCalls: [], parts: [after] },
+            ] satisfies SessionHistoryMessage[])
+          : ([
+              {
+                role: "assistant",
+                content: before.text + after.text,
+                toolCalls: asked,
+                parts: [before, call, after],
+              },
+            ] satisfies SessionHistoryMessage[])),
       ]);
       bridge.emit({
         type: "result",
@@ -1323,6 +1339,59 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       }
     }, 120_000);
   }
+
+  test("#6832 a reply saved in steps is drawn once above a later turn that runs", async () => {
+    inSteps = true;
+    const { context, down, drop, waitForQuestionTurn } = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      const send = async (text: string) => {
+        await page.locator("textarea.bk-composer").fill(text);
+        await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      };
+      await send("Ask me where to sail");
+      const { requestId } = await page
+        .locator("[data-ask-awaiting]")
+        .waitFor()
+        .then(() => waitForQuestionTurn(page));
+      await page.getByRole("radio", { name: /Pylos/ }).press("Space");
+      await send(HOLD);
+      const live = page.getByText("Checking the rigging.", { exact: false });
+      await live.first().waitFor();
+      const texts = [
+        "Before we sail:",
+        "I will wait for your answer.",
+        HOLD,
+        "Checking the rigging.",
+      ];
+      for (const again of [1, 2]) {
+        const settled = await page.evaluate<number>("window.__answers.historySettles()");
+        drop();
+        await page.waitForFunction(`window.__answers.historySettles() > ${settled}`);
+        const drawn = await Promise.all(
+          texts.map((text) => page.getByText(text, { exact: false }).count()),
+        );
+        expect(drawn, `STEPS_ONCE ${again}`).toEqual([1, 1, 1, 1]);
+        expect(
+          await page.evaluate<string[]>("window.__answers.activeCardRequestIds()"),
+          `STEPS_ONE_CARD ${again}`,
+        ).toEqual([requestId]);
+        const places = await Promise.all(
+          texts.map(async (text) => (await page.getByText(text).first().boundingBox())!.y),
+        );
+        expect(places, `STEPS_ORDER ${again}`).toEqual(places.toSorted((a, b) => a - b));
+      }
+      const saved = down.findLast((f) => f.type === "session_history" && !f.unchanged)!;
+      expect(saved.roles, "SAVED_IN_STEPS").toEqual(["user", "assistant", "assistant"]);
+      expect(
+        await page.getByRole("radio", { name: /Pylos/ }).getAttribute("aria-checked"),
+        "STEPS_DRAFT_PICK",
+      ).toBe("true");
+    } finally {
+      inSteps = false;
+      await context.close();
+    }
+  }, 120_000);
 
   test("#6832 a reply that follows a restored question stays one reply after a disconnect", async () => {
     finishReply = Promise.withResolvers();

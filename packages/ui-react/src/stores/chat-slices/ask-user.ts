@@ -22,12 +22,23 @@ export function isSettledExchange(exchange: AskUserExchange): boolean {
   return !!(exchange.answers || exchange.order || exchange.formAnswers || exchange.cancelled);
 }
 
+/** An idle greeting closes the questions a page still shows, before the host
+ * says which one it waits for. Such a close is no outcome of the question. */
+export function closedUnheard(e: AskUserExchange): boolean {
+  return !!e.terminal && !e.endedBy;
+}
+
 /** Show a question whose tool has not arrived yet, including across page
  * boundaries. A shell keeps it separate from an earlier turn's answer. */
 export function drawAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
-  const at = exchange.turnId
-    ? requestReplyIndex(rows, exchange.turnId, exchange.awaiting)
-    : rows.findLastIndex((m) => m.role === "assistant");
+  const last = rows.findLastIndex((m) => m.role === "assistant");
+  let at = exchange.turnId ? requestReplyIndex(rows, exchange.turnId, exchange.awaiting) : last;
+  // Its call can already stand on a saved step that does not name its turn.
+  if (at === -1 && last > rows.findLastIndex((m) => m.role === "user")) {
+    const step = rows[last]!;
+    const asked = step.toolCalls.some((t) => t.id === exchange.requestId && t.output === undefined);
+    if (asked && !step.turnId && !step.streamTurnId) at = last;
+  }
   const row = rows[at];
   if (row) rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), exchange] };
   else drawAskShell(rows, exchange);
@@ -172,10 +183,12 @@ function priorAsk(chat: SessionChat, exchange: AskUserExchange): AskUserExchange
   if (!exchange.turnId) return undefined;
   const same = (e: AskUserExchange) =>
     e.requestId === exchange.requestId && e.turnId === exchange.turnId && sameAskKind(e, exchange);
-  return (
+  const prior =
     chat.replay?.base.messages.flatMap((m) => m.askUserExchanges ?? []).findLast(same) ??
-    chat.carried?.asks.find(same)
-  );
+    chat.carried?.asks.find(same);
+  if (!prior || !closedUnheard(prior)) return prior;
+  const { cancelled: _c, terminal: _t, ...open } = prior;
+  return keepAskDraft(prior, open);
 }
 
 /** Only one occurrence of an id can be pending at the host. An unanswered

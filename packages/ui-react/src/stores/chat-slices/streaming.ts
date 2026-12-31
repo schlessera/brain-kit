@@ -9,7 +9,13 @@ import type { ChatMessage, ChatState } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { withoutRetry } from "./buffers.js";
 import { textsOf } from "./transcript.js";
-import { joinEndedShell, joinRunningShell, unownedReplyIndex } from "./turn-reply.js";
+import {
+  joinEndedShell,
+  joinOpenReply,
+  joinRunningShell,
+  requestReplyIndex,
+  unownedReplyIndex,
+} from "./turn-reply.js";
 
 type StreamingSliceSlice = Pick<
   ChatState,
@@ -23,11 +29,12 @@ type StreamingSliceSlice = Pick<
   | "stampTurn"
   | "stampToolTurn"
   | "joinRunningReply"
+  | "openTurnReply"
   | "setStreaming"
 >;
 
 export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice {
-  const { nextId, mutateBuffer, mutateLastAssistant, mutateToolHolder } = ctx;
+  const { get, nextId, mutateBuffer, mutateLastAssistant, mutateToolHolder } = ctx;
   return {
     // A later turn's request can stand below the reply that ends.
     finishAssistantMessage: (key) =>
@@ -246,6 +253,29 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             ? chat.messages
             : joinEndedShell(chat.messages),
       })),
+
+    openTurnReply: (key, turnId, callId) => {
+      if (turnId)
+        mutateBuffer(key, (chat) => {
+          const messages = joinOpenReply(chat.messages, turnId);
+          return messages === chat.messages ? {} : { messages };
+        });
+      const chat = key === null ? get().draft : get().buffers[key];
+      const rows = chat?.messages ?? [];
+      const at = turnId ? requestReplyIndex(rows, turnId) : -1;
+      const shell = rows[at]?.turnShell ? rows[at] : undefined;
+      if (chat?.isStreaming && !shell?.isStreaming) return;
+      // A call of a turn stands with its question, and its text in a row of its
+      // own. The question's row runs until then: a replay that lacks the call
+      // keeps the row.
+      if (shell && !!shell.isStreaming !== (callId !== undefined))
+        mutateBuffer(key, () => ({
+          messages: rows.with(at, { ...shell, isStreaming: callId !== undefined }),
+          isStreaming: callId !== undefined,
+        }));
+      if (callId === undefined || (chat && turnId && unownedReplyIndex(rows, turnId) === -1))
+        get().startAssistantMessage(key, turnId);
+    },
 
     stampToolTurn: (key, toolUseId, turnId) =>
       mutateToolHolder(key, toolUseId, (holder) =>

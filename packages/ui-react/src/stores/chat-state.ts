@@ -121,6 +121,8 @@ export interface ChatMessage {
    * never the client clock (#1072).
    */
   turnShell?: true;
+  /** On a request's row: the reply this page had open when the request came. */
+  openReplyId?: string;
   /**
    * The /stats answer (#97), drawn from the kit in place of text. The
    * command answers from REST, not from a turn; `localExchange` says whether
@@ -1079,6 +1081,8 @@ export interface ChatState {
   /** The host says `turnId` runs: join its waiting request shell with the unnamed streaming reply.
    * Without a turn nothing runs: join the question of the turn that ended. */
   joinRunningReply: (key: ChatKey, turnId?: string) => void;
+  /** Before `turnId` streams text, thinking or the call `callId`: make sure a reply of its own can take it. */
+  openTurnReply: (key: ChatKey, turnId?: string, callId?: string) => void;
   setStreaming: (key: ChatKey, streaming: boolean) => void;
   /** Replace a session's transcript (first replayed history chunk). Creates the buffer. */
   setMessages: (key: ChatKey, messages: ChatMessage[], page?: SessionChat["historyPage"]) => void;

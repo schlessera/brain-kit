@@ -135,7 +135,11 @@ export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage, runn
   const drawnTurn = at === -1 ? undefined : replyTurnAt(rows, at);
   if (at === -1 || (running && shell.turnId && drawnTurn && drawnTurn !== shell.turnId))
     at = rows.length;
-  else if (rows[at - 1]?.role === "user") at--;
+  else {
+    const reply = rows[at]!;
+    shell = { ...shell, openReplyId: reply.id };
+    if (rows[at - 1]?.role === "user") at--;
+  }
   rows.splice(at, 0, shell);
 }
 
@@ -193,9 +197,18 @@ export function joinRunningShell(rows: ChatMessage[], turnId: string): ChatMessa
   return rows.with(at, { ...joinShell(rows[shell]!, reply), turnId }).filter((_, i) => i !== shell);
 }
 
+/** A turn goes on after its question was sent again. The host runs one turn at
+ * a time, so a reply this page opened before that question came is this turn's.
+ * One it opened later waits for its own turn. */
+export function joinOpenReply(rows: ChatMessage[], turnId: string): ChatMessage[] {
+  const reply = rows.findLast((m) => m.isStreaming);
+  const shell = rows.findLast((m) => m.turnShell && m.turnId === turnId);
+  return reply && shell?.openReplyId === reply.id ? joinRunningShell(rows, turnId) : rows;
+}
+
 /** The host says that nothing runs. A reply that names no turn and holds
- * nothing, and a question beside it, whose turn ended, are one reply. A question right below another prompt
- * answers that prompt. */
+ * nothing, and a question beside it, whose turn ended, are one reply. A
+ * question right below another prompt answers that prompt. */
 export function joinEndedShell(rows: ChatMessage[]): ChatMessage[] {
   const at = rows.findLastIndex((m) => m.isStreaming);
   if (at === -1 || rows[at]!.parts.length) return rows;
