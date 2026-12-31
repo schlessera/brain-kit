@@ -317,4 +317,32 @@ describe("GoogleUnknownChanges (#4217)", () => {
       "UNKNOWN_NOT_SET_ASIDE_SAYS_NOTHING",
     ).toBeNull();
   });
+
+  test("an unknown undo draws the reads it answered; one that answered none draws nothing (#5968)", () => {
+    const doc = drawUnknown([
+      change({
+        cause: "undo",
+        reads: [
+          { tool: "get_message", target: "19a0c3d2e4f50602", answer: "allowed_once", reason: null },
+          { tool: "get_thread", target: null, answer: "declined", reason: "not_undo_target" },
+        ],
+      }),
+      change({ id: "inv-2", cause: "undo", reads: [] }),
+      change({ id: "inv-3", cause: "undo" }),
+    ]);
+    expect(
+      [...doc.querySelectorAll("[data-google-unknown-change]")].map((el) =>
+        [...el.querySelectorAll("[data-google-answered-toggle]")].map((line) => line.textContent),
+      ),
+      "UNKNOWN_UNDO_READS",
+    ).toEqual([
+      [
+        "Google asked to read an email: allowed with the change",
+        "Google asked to read a thread: not allowed",
+      ],
+      [],
+      [],
+    ]);
+    expect(doc.querySelectorAll("[data-google-undo-reads]")).toHaveLength(1);
+  });
 });

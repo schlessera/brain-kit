@@ -127,6 +127,21 @@ test("Calendar roster membership stays with the first append, independent of cus
   );
   expect(c1.store().retainAppend("New brief", {}, true)).toBe("Ithaca");
   expect(c1.store().calendarRoster(), "CALENDAR_INVITATION_ROSTER").toBe("invitations");
+  // A session opened before a trash could run without a card (#6003), then one opened after.
+  const opened = {
+    append: "Ithaca",
+    calendarTools: true,
+    calendarWrites: true,
+    calendarInvitations: true,
+    calendarFreeBusyGuidance: true,
+    delivered: {},
+    turns: {},
+  };
+  writeFileSync(join(dir, name), JSON.stringify(opened));
+  expect(c1.store().retainAppend("New brief", {}, true)).toBe("Ithaca");
+  expect(c1.store().calendarRoster(), "TRASH_ASKS_ROSTER").toBe("trash-asks");
+  writeFileSync(join(dir, name), JSON.stringify({ ...opened, gmailTrashByPolicy: true }));
+  expect(c1.store().calendarRoster(), "TRASH_BY_POLICY_ROSTER").toBe(true);
 });
 
 test("unacknowledged facts survive retries; acknowledged unchanged facts add no tail", () => {

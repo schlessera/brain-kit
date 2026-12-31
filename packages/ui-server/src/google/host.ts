@@ -562,8 +562,8 @@ export interface GoogleCallAudit {
    * only: the tool, the choices offered, and the host's answer, `card` only
    * once Allow once was sent. A request the transport declined itself
    * (`confirmation_unreadable`, `confirmation_repeated`) is kept too. Google's
-   * text is never kept. At most 26: one per call of a modify's 25, and one
-   * asked again.
+   * text is never kept. At most 26 for a write, one per call of a modify's 25 and one
+   * asked again, and 51 for an undo, two per message of a trash's (#6003).
    */
   confirmations?: GoogleWriteConfirmationAudit[];
   /** Owner-only causes for unreadable search hits; at most 25, with no ids or mail text. */

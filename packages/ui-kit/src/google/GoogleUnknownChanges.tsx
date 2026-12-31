@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 
 import { color } from "../var-tokens.js";
 import { googleOperationWords } from "./GoogleJournalCalls.js";
+import { GoogleUndoReads, type GoogleUndoAnsweredRead } from "./GoogleUndoControl.js";
 import { When, type GmailDate } from "./shared.js";
 
 /**
@@ -33,6 +34,8 @@ export interface GoogleUnknownChange {
    * and kept as stored (#5604): why, and when, as the host formatted it.
    */
   setAside?: { reason: GoogleUnknownSetAsideReason; at: GmailDate };
+  /** The read requests its undo answered (#5774), drawn as under its journal row: the list also holds changes no row reaches. */
+  reads?: readonly GoogleUndoAnsweredRead[];
 }
 
 export interface GoogleUnknownChangesProps {
@@ -67,7 +70,8 @@ const IDS: CSSProperties = {
  * The journal's list of Gmail changes that may have happened (#4217): every
  * change whose outcome is unknown, with the messages and drafts it may have
  * touched and their count, so the owner can check them in Gmail. A change
- * host start set aside also says why and when (#5604). Nothing in it offers
+ * host start set aside also says why and when (#5604), and an undo that
+ * answered Google's read requests names them (#5968). Nothing in it offers
  * Undo. Renders nothing when there are none. Inherits the surrounding
  * journal's type, as the reversible calls do.
  */
@@ -139,6 +143,7 @@ export function GoogleUnknownChanges({ changes, headingLevel = 3 }: GoogleUnknow
                   and set it aside on <When date={change.setAside.at} />.
                 </span>
               ) : null}
+              <GoogleUndoReads reads={change.reads} />
             </li>
           );
         })}

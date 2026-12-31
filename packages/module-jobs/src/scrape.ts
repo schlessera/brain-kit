@@ -8,13 +8,14 @@ import {
   runDedup,
 } from "./dedup.js";
 import { scoreNewJobs, autoClassify, type ScoringConfig } from "./score.js";
-import { ScrapeClient, runAdapters, stripHtml } from "@schlessera/brain-scrape";
+import { ScrapeClient, runAdapters } from "@schlessera/brain-scrape";
 
 import { resolveEnv as resolveScrapeEnv } from "@schlessera/brain-scrape";
 import { resolveEnv } from "./config/env.js";
 import type { RawJob, Source, SourceStatus } from "./types.js";
 import { SOURCES } from "./types.js";
 import { eurRates } from "./salary.js";
+import { htmlToText } from "./html-text.js";
 import { createEnricher, type EnrichmentConfig, type EnrichmentStats } from "./enrich.js";
 
 // Adapter registry
@@ -398,7 +399,7 @@ export function ingestJobs(
 
       // Strip HTML for plain text. A description with no text in it is no
       // description, so it does not replace one stored earlier.
-      const stripped = job.description ? stripHtml(job.description) : "";
+      const stripped = job.description ? htmlToText(job.description) : "";
       const descText = stripped.trim() ? stripped : null;
 
       // Convert salary to EUR cents

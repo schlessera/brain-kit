@@ -18,18 +18,18 @@ export { desktop, widthOf } from "./_gmail.js";
 /** A phone: the 320px viewport, where no single key is printed (a coarse pointer). */
 export const narrow = { ...gmailNarrow, args: { shortcuts: false } };
 
-/** The card's effect, as the host knows it from the card: send, delete and trash are always irreversible. */
+/** The card's effect, as the host knows it from the card: a send is always irreversible, and a trash unless its card says otherwise. */
 export const effectOf = (p: GoogleMailApprovalCardProps) =>
-  p.operation === "gmail.modify" || p.operation === "gmail.draft.save" ? p.effect : "irreversible";
+  p.operation === "gmail.draft.send" ? "irreversible" : (p.effect ?? "irreversible");
 
 /**
  * The card as ui-react will host it (#4216): a focusable approval group that
  * answers to exactly the keys `googleApprovalKeys` gives for the card's
- * effect, the same keys the card prints. An irreversible card has no allow
- * key, so `a` does nothing; `d` denies.
+ * effect and operation, the same keys the card prints. An irreversible card
+ * and a trash have no allow key, so `a` does nothing; `d` denies.
  */
 export function Hosted(props: GoogleMailApprovalCardProps) {
-  const keys = googleApprovalKeys(effectOf(props));
+  const keys = googleApprovalKeys(effectOf(props), props.operation);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey)
       return;
