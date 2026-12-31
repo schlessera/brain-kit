@@ -492,17 +492,30 @@ function keepDrawnMessages(
   // its old position also copies every later tool onto the first step.
   const drawn = previous.messages.at(-1);
   const start = previous.messages.length - 1;
+  const drawnTurn = drawn?.turnId ?? drawn?.streamTurnId;
+  // Steps drawn above the row from an earlier replay can have grown since.
+  const first = 1 + next.slice(0, start).findLastIndex((m) => m.role === "user" || !!m.turnId);
   const split =
     previous.isStreaming &&
     drawn?.isStreaming &&
     start >= kept.length &&
-    start < tail &&
+    start <= tail &&
+    first < tail &&
     next
       .slice(start)
       .every((m, i) => m.role === "assistant" && (!m.turnId || start + i === tail)) &&
-    (!next[tail]!.turnId ||
-      !(drawn.turnId ?? drawn.streamTurnId) ||
-      next[tail]!.turnId === (drawn.turnId ?? drawn.streamTurnId));
+    (!next[tail]!.turnId || !drawnTurn || next[tail]!.turnId === drawnTurn);
+  const promptAbove = (rows: ChatMessage[]) =>
+    rows.slice(0, start).findLast((m) => m.role === "user")?.content;
+  const sameReply =
+    !!split &&
+    ((!!drawnTurn && drawnTurn === next[tail]!.turnId) ||
+      promptAbove(previous.messages) === promptAbove(next));
+  const steps = split
+    ? next
+        .slice(first, tail)
+        .map((m, i) => (first + i < start ? grownStep(m, previous.messages[first + i]!) : m))
+    : [];
   const messages = [
     ...kept,
     ...next.slice(kept.length).map((received, at) => {
@@ -510,7 +523,7 @@ function keepDrawnMessages(
       if (split && i >= start && i < tail) return received;
       const old =
         split && i === tail
-          ? afterPublishedSteps(drawn, next.slice(start, tail), next[tail]!)
+          ? afterPublishedSteps(drawn!, steps, next[tail]!, sameReply)
           : previous.messages[i];
       // A request shell stands for the entire reply. Its cards can belong
       // to any saved step, so never merge it into the first by position.
@@ -900,57 +913,102 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
   };
 }
 
-/** Whether `text` is `saved` with parts of it missing. */
-function isDrawnFrom(text: string, saved: string): boolean {
-  let at = 0;
-  for (const char of text) {
-    const found = saved.indexOf(char, at);
-    if (found < 0) return false;
-    at = found + char.length;
+/** Text this long is placed in the saved text on its own. Shorter text can
+ * match by chance, and text under `SHORT` always counts as that. */
+const PIECE = 16;
+const SHORT = 4;
+
+/**
+ * How much of `drawn` is in `saved`. The page can miss text while it is away,
+ * so it drew pieces of the reply, in order. A short piece counts if it opens
+ * the reply, if a longer one follows it, or if it ends what was drawn or saved.
+ */
+function savedLength(drawn: string, saved: string): number {
+  if (drawn.startsWith(saved)) return saved.length;
+  let end = 0;
+  for (let at = 0, from = 0; at < drawn.length && from < saved.length;) {
+    // The page drew text the host left out of a long block.
+    const elided = saved.slice(from, from + 40).match(/^\n…\[(\d+) chars elided\]/);
+    if (elided) {
+      at += Number(elided[1]);
+      from += elided[0].length;
+      end = Math.min(at, drawn.length);
+      continue;
+    }
+    const left = drawn.length - at;
+    let size = Math.min(PIECE, left);
+    let found = saved.indexOf(drawn.slice(at, at + size), from);
+    while (found < 0 && size > SHORT) found = saved.indexOf(drawn.slice(at, at + --size), from);
+    if (found < 0) break;
+    while (size < left && found + size < saved.length && drawn[at + size] === saved[found + size])
+      size++;
+    const opens = !at && !found;
+    at += size;
+    from = found + size;
+    if (opens || size >= PIECE || at === drawn.length || from === saved.length) end = at;
+    // After missed text, a new word can start with letters the saved one has.
+    if (end === at && from < saved.length && /^\w/.test(drawn.slice(at)))
+      end -= drawn.slice(Math.max(at - size, at - 40), at).match(/\w*$/)![0].length;
   }
-  return true;
+  return end;
+}
+
+const unclip = (part: MessagePart): MessagePart =>
+  part.kind === "tool"
+    ? part
+    : { ...part, text: part.text.replace(/\n…\[\d+ (?:chars|tool calls) elided\]$/, "") };
+
+/** What a saved step gained since it was drawn. */
+function grownStep(saved: ChatMessage, drawn: ChatMessage): ChatMessage {
+  const since = (now: string, before: string) =>
+    now.startsWith(before) ? now.slice(before.length) : now;
+  return {
+    ...saved,
+    content: since(drawnText(saved), drawnText(drawn)),
+    thinking: since(saved.thinking ?? "", drawn.thinking ?? ""),
+    parts: [],
+    toolCalls: saved.toolCalls.filter((t) => !drawn.toolCalls.some((own) => own.id === t.id)),
+  };
 }
 
 /** Some backends publish an answer in steps, with the turn ID only on
- * the last one. Remove the already published steps from the single live
- * row before merging its still-growing tail. */
+ * the last one. Reduce the single live row to its last saved step and
+ * what is not saved yet, before merging the two. */
 function afterPublishedSteps(
   live: ChatMessage,
   steps: ChatMessage[],
   last: ChatMessage,
+  sameReply: boolean,
 ): ChatMessage {
-  if (!steps.length) return live;
+  // What the page drew continues a clipped block in full.
+  const own = last.parts.map(unclip);
+  const saved = [...steps, { ...last, parts: own }];
   const ids = new Set(steps.flatMap((m) => m.toolCalls.map((t) => t.id)));
-  // The host may have published more than this client saw before
-  // disconnection. In that case all of the drawn text is already here.
-  const published = (drawn: string, saved: string, latest: string) => {
-    if (drawn.startsWith(saved)) return saved.length;
-    if (saved.includes(drawn)) return drawn.length;
-    // This client missed part of the answer. What it drew before the text of
-    // the last saved step belongs to the steps before, so it is saved too.
-    const at = latest ? drawn.indexOf(latest) : -1;
-    return at > 0 && isDrawnFrom(drawn.slice(0, at), saved) ? at : 0;
-  };
   const skip = {
-    text: published(drawnText(live), steps.map(drawnText).join(""), drawnText(last)),
-    thinking: published(
-      live.thinking ?? "",
-      steps.map((m) => m.thinking ?? "").join(""),
-      last.thinking ?? "",
-    ),
+    text: savedLength(drawnText(live), saved.map(drawnText).join("")),
+    thinking: savedLength(live.thinking ?? "", saved.map((m) => m.thinking ?? "").join("")),
   };
-  const toolCalls = live.toolCalls.filter((t) => !ids.has(t.id));
-  const parts: MessagePart[] = [];
+  // Text that repeats nothing saved can be another reply's.
+  const joins = sameReply || skip.text > 0;
+  const grows = skip.text < drawnText(live).length;
+  const toolCalls = (joins ? last.toolCalls : []).map(
+    (t) => live.toolCalls.find((d) => d.id === t.id) ?? t,
+  );
+  const parts = joins ? [...(grows ? own : last.parts)] : [];
   for (const part of live.parts) {
     if (part.kind === "tool") {
-      const index = toolCalls.indexOf(live.toolCalls[part.toolIndex]!);
-      if (index >= 0) parts.push({ kind: "tool", toolIndex: index });
+      const call = live.toolCalls[part.toolIndex]!;
+      if (ids.has(call.id) || toolCalls.includes(call)) continue;
+      parts.push({ kind: "tool", toolIndex: toolCalls.push(call) - 1 });
     } else {
       const remaining = part.text.slice(skip[part.kind]);
       skip[part.kind] -= part.text.length - remaining.length;
       if (remaining) parts.push({ ...part, text: remaining });
     }
   }
+  // A call can stand on its row without a place in the text.
+  for (const call of live.toolCalls)
+    if (!ids.has(call.id) && !toolCalls.includes(call)) toolCalls.push(call);
   return {
     ...live,
     parts,
@@ -1076,7 +1134,9 @@ function reconcilePage(
     (sameTurn || samePrompt || next.length > base.startIndex + count)
   ) {
     const steps = next.slice(Math.max(start + 1, base.startIndex + count), -1);
-    const remaining = afterPublishedSteps(live, steps, last);
+    const remaining = steps.length
+      ? afterPublishedSteps(live, steps, last, sameTurn || samePrompt)
+      : live;
     const match = keepDrawnMessages([last], { messages: [remaining], isStreaming: true }, false);
     if (match.isStreaming) {
       next[next.length - 1] = match.messages[0]!;

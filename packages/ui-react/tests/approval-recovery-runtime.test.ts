@@ -43,6 +43,11 @@ const NEXT_LEG = "Ask before the next leg:";
 const STEPS = "Stow the oars, then ask:";
 const unsavedCalls = new Map<string, () => void>();
 
+/** A prompt whose reply is written in stages that the test starts. Nothing is
+ * saved before the last one. */
+const STAGES = "Row home in stages:";
+let stages: Array<ReturnType<typeof Promise.withResolvers<void>>> = [];
+
 /** A prompt whose turn asks the real compute host for a run, on a fake vendor. */
 const SURVEY = "Survey the coast";
 const surveys: string[] = [];
@@ -163,6 +168,35 @@ beforeAll(async () => {
         await finishReply.promise;
         transcript.push({ role: "assistant", content: "Land lies ahead.", toolCalls: [] });
         bridge.emit({ type: "text_delta", sessionId, text: " ahead." });
+        end();
+        return;
+      }
+      if (prompt.startsWith(STAGES)) {
+        const id = `${sessionId}-log`;
+        const input = { file_path: "log.md" };
+        const say = (text: string) => bridge.emit({ type: "text_delta", sessionId, text });
+        const step = (content: string): SessionHistoryMessage => ({
+          role: "assistant",
+          content,
+          toolCalls: [],
+        });
+        const read = { sessionId, toolUseId: id, toolName: "Read" };
+        bridge.emit({ type: "tool_use_start", ...read });
+        bridge.emit({ type: "tool_use_complete", ...read, input });
+        bridge.emit({ type: "tool_result", ...read, output: "Calm seas.", isError: false });
+        say("Cast off at dawn. ");
+        await stages[0]!.promise;
+        say("Row past the rocks. ");
+        await stages[1]!.promise;
+        say("Count the oars, wake the crew and wax every rope. ");
+        // The text of this stage is not saved yet.
+        transcript.push(
+          { ...step(""), toolCalls: [{ id, name: "Read", input, output: "Calm seas." }] },
+          // Some backends name the turn on its last saved step only.
+          { ...step("Cast off at dawn. Row past the rocks. "), turnId: request.turnId },
+        );
+        await stages[2]!.promise;
+        transcript.push(step("Count the oars, wake the crew and wax every rope. "));
         end();
         return;
       }
@@ -320,6 +354,40 @@ async function transcript(page: Page) {
 }
 
 describe.skipIf(!executablePath)("mounted approval recovery", () => {
+  test("#6832 a running reply that missed text shows its saved text and what is not saved", async () => {
+    const context = await localContext();
+    stages = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    try {
+      const page = await context.newPage();
+      const wire = await cuttable(page);
+      await page.goto(origin);
+      await connected(page);
+      await send(page, STAGES);
+      await page.getByText("Cast off at dawn.", { exact: false }).first().waitFor();
+      await wire.leave();
+      stages[0]!.resolve();
+      await wire.back();
+      await page.waitForFunction("window.__recoveryFixture.settled()");
+      stages[1]!.resolve();
+      await page.getByText("Count the oars, wake the crew", { exact: false }).first().waitFor();
+      await wire.leave();
+      const before = wire.replays();
+      await wire.back();
+      await until(() => wire.replays() > before, "the saved reply to arrive");
+      await page.waitForFunction("window.__recoveryFixture.settled()");
+      const { text } = await transcript(page);
+      for (const said of ["Cast off at dawn.", "Row past the rocks.", "Count the oars, wake"])
+        expect([said, text.split(said).length - 1], "SAVED_ONCE").toEqual([said, 1]);
+      expect(
+        await page.evaluate<number>("window.__recoveryFixture.streaming()"),
+        "STILL_RUNNING",
+      ).toBe(1);
+    } finally {
+      for (const waiting of stages) waiting.resolve();
+      await context.close();
+    }
+  }, 120_000);
+
   test("a reload whose replay ends on the user's message restores the pending card, marked restored and answerable", async () => {
     // The backend's decisions outlive each test: count only this test's own.
     const decided = decisions.size;
@@ -427,6 +495,7 @@ describe.skipIf(!executablePath)("mounted approval recovery", () => {
   async function cuttable(page: Page) {
     let away = false;
     let cut = () => {};
+    let replays = 0;
     await page.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
       if (away) return void route.close({ code: 1006 });
       const upstream = route.connectToServer();
@@ -435,9 +504,14 @@ describe.skipIf(!executablePath)("mounted approval recovery", () => {
         void upstream.close();
       };
       route.onMessage((message) => upstream.send(message));
-      upstream.onMessage((message) => route.send(message));
+      upstream.onMessage((message) => {
+        route.send(message);
+        // The host names the running turn after the whole history.
+        if (String(message).includes("Session in progress")) replays++;
+      });
     });
     return {
+      replays: () => replays,
       leave: async () => {
         away = true;
         cut();

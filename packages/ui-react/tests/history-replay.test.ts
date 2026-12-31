@@ -3250,6 +3250,32 @@ test("#6832 a settled approval is not an earlier call saved under its ID", () =>
   ).toEqual(["Waxed yesterday", "Waxed"]);
 });
 
+test("#6832 a settled approval stays when the step below an earlier call with its ID is saved", () => {
+  const h = replayingCards();
+  const before = [STOWED, savedCall("wax", "Waxed yesterday")];
+  const rows = [...EARLIER, sailPrompt, step("Oars first.", before)];
+  h.history(rows);
+  h.status("two");
+  h.socket.deliver({
+    type: "tool_approval_request",
+    sessionId: "s1",
+    turnId: "two",
+    toolUseId: "wax",
+    toolName: "Write",
+    input: { file_path: "wax.md" },
+  });
+  const turn = turnFrames(h, h.socket);
+  turn.frame("two", { type: "tool_result", toolUseId: "wax", output: "Waxed", isError: false });
+  turn.say("two", "Row. ");
+  const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  for (const data of replyTo(socket.resumes().at(-1)!, [...rows, step("Mast. ", [])]))
+    socket.raw(data);
+  expect(
+    drawnCalls(h, "wax").map((t) => t.output),
+    "BOTH_CALLS",
+  ).toEqual(["Waxed yesterday", "Waxed"]);
+});
+
 test("#6832 a running status never moves a request to a reply that has a turn", () => {
   const h = replayingCards();
   h.history([...EARLIER, sailPrompt]);
@@ -3295,8 +3321,8 @@ for (const [name, before, after, first, latest, rest, named] of [
   ["middle, still growing", "Oars. ", "Mast. Row. ", "Oars. Wax. ", "Mast. ", "Mast. Row. "],
   // All it drew is saved, and it never saw the step after.
   ["later step", "Wax. ", "", "Oars. Wax. ", "Mast. ", "Mast. ", "two"],
-  // Text no saved step holds stays.
-  ["nothing repeated", "Hull. ", "Mast. ", "Oars. Wax. ", "Mast. ", "Hull. Mast. "],
+  // The saved steps are all text it missed. What it drew is not saved yet.
+  ["nothing repeated", "Hull. ", "Row. ", "Oars. Wax. ", "Mast. ", "Mast. Hull. Row. "],
 ] as const)
   test(`#6832 a running reply that missed text repeats none of its saved steps: ${name}`, () => {
     const h = replayingCards();
@@ -3325,3 +3351,263 @@ for (const [name, before, after, first, latest, rest, named] of [
     ).toEqual([first, rest]);
     expect(drawnCalls(h, "oars"), "CALL_ONCE").toHaveLength(1);
   });
+
+const ELIDED = "x".repeat(300);
+/** `drawn` lists the text and calls the page saw. A call starts with `#`. */
+const missedText: [
+  name: string,
+  drawn: string[],
+  saved: [text: string, ...calls: string[]][],
+  want: string[],
+  options?: { first?: [string, ...string[]][]; ended?: boolean; thinking?: boolean },
+][] = [
+  [
+    "an ended reply keeps its last step",
+    ["Oars. ", "#a", "Mast. ", "#b"],
+    [["Oars. Wax. ", "a"], ["Rope. Mast. ", "b"], ["Row home. "]],
+    ["Oars. Wax. #a", "Rope. Mast. #b", "Row home. "],
+    { ended: true },
+  ],
+  [
+    "an ended reply it drew across two steps",
+    ["Oars. ", "Mast. "],
+    [["Oars. Wax. ", "a"], ["Rope. Mast. "]],
+    ["Oars. Wax. #a", "Rope. Mast. "],
+    { ended: true },
+  ],
+  [
+    "a running reply after a step without text",
+    ["#a", "Oars. ", "Row. "],
+    [["", "a"], ["Oars. Wax. "]],
+    ["#a", "Oars. Wax. Row. "],
+  ],
+  [
+    "words that a saved step also has",
+    ["Oars. ", "the mast is up. "],
+    [["Oars. Wax the rope. ", "a"], ["Row past the rocks. "]],
+    ["Oars. Wax the rope. #a", "Row past the rocks. the mast is up. "],
+  ],
+  [
+    "a long piece from the middle of a step",
+    ["Stow the last rope below. ", "Row north. "],
+    [["Wax it. Stow the last rope below. Then rest. ", "a"], ["Wake the crew. "]],
+    ["Wax it. Stow the last rope below. Then rest. #a", "Wake the crew. Row north. "],
+  ],
+  [
+    "a piece that goes on past the saved text",
+    ["Oars. ", "Wake the crew. Row north. "],
+    [["Oars. Wax. ", "a"], ["Wake the crew. "]],
+    ["Oars. Wax. #a", "Wake the crew. Row north. "],
+  ],
+  [
+    "a clipped block in an earlier step",
+    [`Oars. ${ELIDED}`, "#a", "Wax. ", "Row. "],
+    [["Oars. \n…[300 chars elided]", "a"], ["Wax. "]],
+    ["Oars. \n…[300 chars elided]#a", "Wax. Row. "],
+  ],
+  [
+    "a clipped block in the last step",
+    ["Wax. ", "#a", `Oars. ${ELIDED}`, "Row. "],
+    [["Wax. ", "a"], ["Oars. \n…[300 chars elided]"]],
+    ["Wax. #a", `Oars. ${ELIDED}Row. `],
+  ],
+  [
+    "a step drawn before the row, and grown since",
+    ["Wax. ", "Rope. "],
+    [["Oars. Wax. ", "a", "b"], ["Rope. Mast. "]],
+    ["Oars. Wax. #a#b", "Rope. Mast. "],
+    { first: [["Oars. ", "a"]] },
+  ],
+  [
+    "a call in a step drawn before the row, and grown since",
+    ["#b", "Rope. "],
+    [["Oars. ", "a", "b"], ["Rope. Mast. "]],
+    ["Oars. #a#b", "Rope. Mast. "],
+    { first: [["Oars. ", "a"]] },
+  ],
+  [
+    "a call it missed, before one not saved yet",
+    ["Oars. ", "#c", "Row. "],
+    [
+      ["Oars. ", "a"],
+      ["Wax. ", "b"],
+    ],
+    ["Oars. #a", "Wax. Row. #b#c"],
+  ],
+  [
+    "a call saved before in a step drawn above",
+    ["Row. "],
+    [["Row. ", "a"], ["Mast. "]],
+    ["Row. #a", "Mast. Row. "],
+    { first: [["Row. ", "a"]] },
+  ],
+  [
+    "one step that grew below a step drawn above",
+    ["Wax. ", "Row. "],
+    [["Oars. ", "a"], ["Wax. Rope. "]],
+    ["Oars. #a", "Wax. Rope. Row. "],
+    { first: [["Oars. ", "a"]] },
+  ],
+  ["a very short step", ["#a", "Ay. Row. "], [["", "a"], ["Ay."]], ["#a", "Ay. Row. "]],
+  [
+    "one letter that the saved text ends with",
+    ["Oars. ", "now rest. "],
+    [["Oars. Wax. ", "a"], ["Row on"]],
+    ["Oars. Wax. #a", "Row onnow rest. "],
+  ],
+  [
+    "a clipped block it saw only the start of",
+    ["Wax. ", "#a", "Oars. "],
+    [["Wax. ", "a"], ["Oars. \n…[300 chars elided]"]],
+    ["Wax. #a", "Oars. \n…[300 chars elided]"],
+  ],
+  [
+    "thinking",
+    ["Oars. ", "Mast. Row. "],
+    [["Oars. Wax. ", "a"], ["Mast. "]],
+    ["Oars. Wax. #a", "Mast. Row. "],
+    { thinking: true },
+  ],
+];
+for (const [name, drawn, saved, want, { first = [], ended, thinking } = {}] of missedText)
+  test(`#6832 text missed while the page was away repeats and hides nothing saved: ${name}`, () => {
+    const h = replayingCards();
+    const rows = [...EARLIER, sailPrompt];
+    const steps = (list: [string, ...string[]][], turnId?: string) =>
+      list.map(([text, ...ids], i) => ({
+        ...step(
+          thinking ? "" : text,
+          ids.map((id) => savedCall(id, "Done")),
+          i === list.length - 1 ? turnId : undefined,
+        ),
+        ...(thinking ? { thinking: text } : {}),
+      }));
+    h.history([...rows, ...steps(first)]);
+    if (!first.length) h.chat().startAssistantMessage(h.sessionId);
+    h.status("two");
+    const turn = turnFrames(h, h.socket);
+    for (const event of drawn)
+      if (event.startsWith("#")) turn.call("two", event.slice(1), "Done");
+      else turn.say("two", event, thinking ? "thinking_delta" : undefined);
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    const replay = [...rows, ...steps(saved, ended ? "two" : undefined)];
+    for (const data of replyTo(socket.resumes().at(-1)!, replay)) socket.raw(data);
+    socket.deliver({
+      type: "status",
+      sessionId: "s1",
+      turnId: "two",
+      status: ended ? "idle" : "thinking",
+    });
+    expect(
+      h
+        .buffer()
+        .messages.slice(3)
+        .map(
+          (m) =>
+            (thinking ? (m.thinking ?? "") : m.content) +
+            m.toolCalls.map((t) => `#${t.id}`).join(""),
+        ),
+      "SAVED_ONCE",
+    ).toEqual(want);
+  });
+
+test("#6832 a running reply never takes the text of another prompt's reply", () => {
+  const h = replayingCards();
+  h.history([...EARLIER, sailPrompt]);
+  h.chat().startAssistantMessage(h.sessionId);
+  const turn = turnFrames(h, h.socket);
+  turn.say("two", "Hull. ");
+  const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  const saved = [...EARLIER, user("Who rows?"), step("Oars. ", [STOWED]), step("Wax. ", [])];
+  for (const data of replyTo(socket.resumes().at(-1)!, saved)) socket.raw(data);
+  expect(
+    h.buffer().messages.filter((m) => m.content.includes("Wax. ") && m.content !== "Wax. "),
+    "OTHER_REPLY",
+  ).toEqual([]);
+});
+
+for (const kind of ["question", "approval"] as const)
+  test(`#6832 another client's ${kind} stays with its turn when this page's message is queued`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, sailPrompt]);
+    h.socket.deliver(
+      kind === "question"
+        ? sailRequest
+        : {
+            type: "tool_approval_request",
+            sessionId: "s1",
+            turnId: "two",
+            toolUseId: "wax",
+            toolName: "Write",
+            input: { file_path: "wax.md" },
+          },
+    );
+    // This page sends before it hears that the other client's turn runs.
+    h.chat().addUserMessage(h.sessionId, "And then?", "typed", undefined, { requestId: "mine" });
+    h.chat().startAssistantMessage(h.sessionId, undefined, "mine");
+    h.status("two");
+    const entry = { id: "f1", requestId: "mine", text: "And then?", source: "typed", queuedAt: 1 };
+    h.socket.deliver({ type: "session_queue", sessionId: "s1", followUps: [entry] });
+    turnFrames(h, h.socket).say("two", "Oars.");
+    const rows = h.buffer().messages.slice(2);
+    expect(
+      rows.map((m) => [m.role, m.content]),
+      "QUEUED_MESSAGE_LEFT",
+    ).toEqual([
+      ["user", "Set sail"],
+      ["assistant", "Oars."],
+    ]);
+    expect(rows[1]!.turnId, "OWN_TURN").toBe("two");
+    expect((kind === "question" ? h.cards() : h.approvals()).length, "ONE_CARD").toBe(1);
+  });
+
+for (const named of [true, false])
+  test(`#6832 a prompt saved in other words still takes its reply, named=${named}`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, sailPrompt]);
+    h.chat().startAssistantMessage(h.sessionId);
+    turnFrames(h, h.socket).say("two", named ? "Hull. " : "Oars. Hull. ");
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    const steps = [step("Oars. ", [STOWED]), step("Wax. ", [], named ? "two" : undefined)];
+    for (const data of replyTo(socket.resumes().at(-1)!, [...EARLIER, user("Set sail."), ...steps]))
+      socket.raw(data);
+    expect(
+      h
+        .buffer()
+        .messages.slice(3)
+        .map((m) => m.content),
+      "REWORDED_PROMPT",
+    ).toEqual(["Oars. ", "Wax. Hull. "]);
+  });
+
+test("#6832 a reply without a prompt never takes the text saved after another turn", () => {
+  const h = replayingCards();
+  h.history([...EARLIER]);
+  h.chat().startAssistantMessage(h.sessionId);
+  turnFrames(h, h.socket).say("two", "Hull. ");
+  const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+  for (const data of replyTo(socket.resumes().at(-1)!, [...EARLIER, step("Oars. ", [])]))
+    socket.raw(data);
+  expect(h.buffer().messages.at(-1)!.content, "NO_PROMPT").toBe("Oars. ");
+});
+
+test("#6832 a call without a place in the text survives a later step", () => {
+  const h = replayingCards();
+  const rows = [...EARLIER, sailPrompt];
+  h.history(rows);
+  h.chat().startAssistantMessage(h.sessionId);
+  turnFrames(h, h.socket).say("two", "Oars. ");
+  const first = {
+    ...step("Oars. Wax. ", [STOWED]),
+    parts: [{ kind: "text", text: "Oars. Wax. " }],
+  };
+  for (const steps of [[first], [step("Oars. Wax. ", []), step("Rope. ", [])]]) {
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    for (const data of replyTo(socket.resumes().at(-1)!, [
+      ...rows,
+      ...steps,
+    ] as SessionHistoryMessage[]))
+      socket.raw(data);
+  }
+  expect(drawnCalls(h, "oars"), "CALL_KEPT").toHaveLength(1);
+});

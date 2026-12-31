@@ -3838,6 +3838,38 @@ test("a stale range replacement during a turn preserves the pending card's live 
   expect(buffer(root).isStreaming).toBe(true);
 });
 
+test("#6832 an older page keeps the saved steps of a running reply and what is not saved", () => {
+  const { root, socket, page, earlier } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.addUserMessage("s1", "Set sail");
+  chat.startAssistantMessage("s1");
+  chat.appendText("s1", "Hull. Row. ");
+  earlier();
+  const said = (role: "user" | "assistant", content: string) => ({ role, content, toolCalls: [] });
+  const saved = [
+    ...voyage,
+    said("user", "Set sail"),
+    said("assistant", "Oars. "),
+    said("assistant", "Wax. "),
+  ];
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    totalMessages: saved.length,
+    startIndex: 0,
+    chunkIndex: 0,
+    hasMore: false,
+    messages: saved,
+  });
+  expect(
+    buffer(root)
+      .messages.slice(300)
+      .map((m) => m.content),
+    "OLDER_PAGE_STEPS",
+  ).toEqual(["Set sail", "Oars. ", "Wax. Hull. Row. "]);
+  expect(buffer(root).isStreaming).toBe(true);
+});
+
 test("a failed older read can be retried without accepting the first response", () => {
   const { root, socket, page, earlier } = openTail();
   earlier();
