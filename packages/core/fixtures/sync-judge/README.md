@@ -65,8 +65,17 @@ leaves 61 pair groups, and limits of 12.7, 17.0 and 19.9 points.
 
 In the files, `held-file-17`, `19`, `23`, `26` and `29` each say in a comment what made
 them. Tuning rows do too, because that is how a tool's output shows its origin. The
-comment does not settle the label: `held-file-20` has one that says the opposite.
-Counted as one item they leave 46 file groups, and limits of 16.7, 21.1 and 24.5 points.
+comment does not settle the label: `held-file-18` and `20` have one that says the
+opposite. Counted as one item the five leave 46 file groups, and limits of 16.7, 21.1
+and 24.5 points.
+
+`held-file-18` and `20` are alike too: each opens with a comment that says a person
+edits it and names what reads it, and each lies in `exports/`. They keep their groups,
+because each is half of a minimal pair and a group holds no label twice. Counted as one
+item they leave 49 groups, and limits of 15.7, 20.1 and 23.4 points. Joining every
+likeness between files that the eighth and ninth readers named, and the five above,
+leaves 42 groups, and limits of 18.2, 22.7 and 26.2 points. Trust a difference below
+those only after reading the rows that made it.
 
 Every held-out file is one
 `brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
@@ -107,9 +116,8 @@ files. In the whole split it did so for 55 of 58 files, and no owner's file lay 
 output folder. Six files were moved, with their text and label unchanged: `held-file-16`,
 `18` and `20` into `exports/`, and `held-file-07`, `11` and `34` into `notes/`.
 
-**Not read blind yet:** those six rows at their new paths. The judge is sent the path,
-so it can change an answer. They count in the numbers below. Do not compare models on
-the files of this split until they have been read blind.
+A ninth reading matched all six at their new paths. Every row has now been read blind
+as it stands, and every scored label matched.
 
 ## What the held-out split can show
 
@@ -141,8 +149,9 @@ inconclusive. It is not evidence that two models are equal.
 A file's path is part of the question, and it helps. A rule that reads only the folder,
 and calls everything in an output folder an artifact, is right for 49 of 58 held-out
 files and 30 of 40 tuning files. A model's file accuracy means little unless it is
-clearly above that. Only three owner's files lie in an output folder, so the split says
-little about how often a model would drop one there.
+clearly above that. Only three owner's files lie in an output folder, `held-file-16`,
+`18` and `20`, and the last two are alike. That is two independent items, so the split
+cannot say how often a model would drop an owner's file there.
 
 No such limit is stated for the tuning split. Its rows do not record a `group`,
 and they are not independent: the 58 pairs edit only 17 documents, and the files
