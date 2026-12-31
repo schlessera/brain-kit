@@ -464,6 +464,88 @@ describe("activity store: detail retention window", () => {
     expect(rollup.failure_reason).toBe("digest coverage gap");
   });
 
+  /** A maintenance receipt of no turn (#5924): its parent span never exists and nothing rolls it up. */
+  function seedReceipt(store: ActivityStore, runId: string, attempt: number, endedAt?: number) {
+    const spanId = `${runId}:native_stage_deletion:${attempt}`;
+    store.startSpan({
+      spanId,
+      parentSpanId: `${runId}:turn`,
+      runId,
+      name: "Native stage deletion",
+      kind: "tool",
+      origin: "session",
+      startedAt: (endedAt ?? NOW - 20 * DAY) - 1_000,
+    });
+    store.appendEvent(spanId, "native_stage_deletion", { attempt }, NOW - 20 * DAY);
+    if (endedAt !== undefined) store.endSpan(spanId, { outcome: "error", endedAt });
+  }
+  const left = (db: Database) => ({
+    runs: (
+      db.query("SELECT DISTINCT run_id FROM activity_spans ORDER BY run_id").all() as {
+        run_id: string;
+      }[]
+    ).map((row) => row.run_id),
+    events: (db.query("SELECT COUNT(*) AS n FROM activity_events").get() as { n: number }).n,
+    changes: (
+      db.query("SELECT DISTINCT run_id FROM activity_changes ORDER BY run_id").all() as {
+        run_id: string;
+      }[]
+    ).map((row) => row.run_id),
+  });
+
+  test("a run without a rollup is pruned by its newest span under the same cutoffs (#5924)", () => {
+    const { store, db } = freshStore();
+    seedReceipt(store, "native-stage:argo", 1, NOW - 12 * DAY);
+    seedReceipt(store, "native-stage:argo", 2, NOW - 10 * DAY);
+    // Its newest receipt is inside the window, whatever its first one says.
+    seedReceipt(store, "native-stage:raft", 1, NOW - 10 * DAY);
+    seedReceipt(store, "native-stage:raft", 2, NOW - 2 * DAY);
+    // One receipt ended long ago, another never did.
+    seedReceipt(store, "native-stage:scylla", 1, NOW - 100 * DAY);
+    seedReceipt(store, "native-stage:scylla", 2);
+    seedEnded(store, "nightly", NOW - 10 * DAY);
+    seedEnded(store, "today", NOW - 2 * DAY);
+    const options = {
+      digestFloorAt: NOW,
+      detailRetentionMs: WEEK,
+      hardCeilingMs: CEILING,
+      now: NOW,
+    };
+    expect(store.prune(options), "UNROLLED_RUN_PRUNED").toEqual({
+      runsPruned: 2,
+      spansDeleted: 3,
+    });
+    expect(left(db)).toEqual({
+      runs: ["native-stage:raft", "native-stage:scylla", "today"],
+      events: 4,
+      changes: ["native-stage:raft", "native-stage:scylla", "today"],
+    });
+    // Nothing invents a rollup for it.
+    expect(db.query("SELECT run_id FROM activity_run_rollups ORDER BY run_id").all()).toEqual([
+      { run_id: "nightly" },
+      { run_id: "today" },
+    ]);
+    expect(store.prune(options)).toEqual({ runsPruned: 0, spansDeleted: 0 });
+  });
+
+  test("a run without a rollup waits for the digest up to the ceiling, inside one batch (#5924)", () => {
+    const { store, db } = freshStore();
+    seedReceipt(store, "native-stage:argo", 1, NOW - 10 * DAY);
+    seedReceipt(store, "native-stage:raft", 1, NOW - 95 * DAY);
+    seedReceipt(store, "native-stage:troy", 1, NOW - 96 * DAY);
+    seedEnded(store, "ancient", NOW - 100 * DAY);
+    const options = { digestFloorAt: 0, detailRetentionMs: WEEK, hardCeilingMs: CEILING, now: NOW };
+    expect(store.prune({ ...options, batch: 1 }).runsPruned).toBe(1);
+    expect(left(db).runs, "ROLLED_UP_RUN_FIRST").toEqual([
+      "native-stage:argo",
+      "native-stage:raft",
+      "native-stage:troy",
+    ]);
+    expect(store.prune({ ...options, batch: 1 }).runsPruned).toBe(1);
+    expect(store.prune(options).runsPruned).toBe(1);
+    expect(left(db).runs, "UNCOVERED_RECEIPT_KEPT").toEqual(["native-stage:argo"]);
+  });
+
   test("window 0 reproduces the old floor-only behavior", () => {
     const { store } = freshStore();
     seedEnded(store, "fresh", NOW - 60 * 60 * 1000);

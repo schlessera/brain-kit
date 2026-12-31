@@ -112,6 +112,21 @@ export const ACTIVITY_SQL = {
                  WHERE s.run_id = r.run_id AND s.outcome IS NULL
                )
              LIMIT ?`,
+  /**
+   * Ended runs that never got a rollup, such as a maintenance receipt of no
+   * turn (#5924), by their newest span and the same cutoffs. Every span of
+   * such a run started before the latest cutoff (the first parameter), which
+   * the run index answers without reading a span.
+   */
+  pruneUnrolledCandidates: `SELECT s.run_id, MAX(s.ended_at) AS ended FROM activity_spans s
+             WHERE s.run_id IN (
+                 SELECT o.run_id FROM activity_spans o WHERE o.started_at < ?
+                   AND NOT EXISTS (SELECT 1 FROM activity_run_rollups r WHERE r.run_id = o.run_id)
+               )
+             GROUP BY s.run_id
+             HAVING COUNT(*) = COUNT(s.outcome)
+               AND ((ended < ? AND ended < ?) OR ended < ?)
+             LIMIT ?`,
   markDetailPruned: "UPDATE activity_run_rollups SET detail_pruned = 1 WHERE run_id = ?",
   markDigestCoverageGap:
     "UPDATE activity_run_rollups SET failure_reason = COALESCE(failure_reason, 'digest coverage gap') WHERE run_id = ?",

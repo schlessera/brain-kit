@@ -1511,11 +1511,23 @@ export function createActivityStore(
       const ceiling = now - options.hardCeilingMs;
       return inWrite(() => {
         // Candidates come from the rollups (they exist for every finished
-        // run — that terminal write is what made the run prunable), guarded
-        // against any run that still has an open span.
+        // turn and job), guarded against any run that still has an open span.
         const candidates = db
           .query(ACTIVITY_SQL.pruneCandidates)
           .all(floor, retentionCutoff, ceiling, batch) as Array<{ run_id: string; ended: number }>;
+        // A run without a rollup has no other owner (#5924); it takes what is left of the batch.
+        if (candidates.length < batch)
+          candidates.push(
+            ...(db
+              .query(ACTIVITY_SQL.pruneUnrolledCandidates)
+              .all(
+                Math.max(Math.min(floor, retentionCutoff), ceiling),
+                floor,
+                retentionCutoff,
+                ceiling,
+                batch - candidates.length,
+              ) as typeof candidates),
+          );
         let spansDeleted = 0;
         for (const { run_id, ended } of candidates) {
           db.query(ACTIVITY_SQL.markDetailPruned).run(run_id);
