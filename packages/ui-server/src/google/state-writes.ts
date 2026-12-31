@@ -291,6 +291,9 @@ export type GoogleDecisionEvent =
 export const url = import.meta.url;
 
 export function setup(db: Database) {
+  // The rows the last statement itself wrote. Bun 1.4.2's run().changes adds
+  // what the `google_inverse_keys` triggers wrote (#6947).
+  const written = () => (db.query("SELECT changes() AS n").get() as { n: number }).n;
   const live = (sessionId: string) => {
     id.parse(sessionId);
     assertLive(db, [["session", sessionId]]);
@@ -549,21 +552,19 @@ export function setup(db: Database) {
             throw unreadableRecord();
           // A confirmed modify or trash keeps its whole inverse and drops its record of the calls (#5520).
           const { returnedTarget, ...reply } = result ?? {};
-          const changed = db
-            .query(`UPDATE google_inverses SET state='confirmed',
+          db.query(`UPDATE google_inverses SET state='confirmed',
         precondition_json=CASE WHEN ? IS NULL THEN precondition_json ELSE json_set(precondition_json,'$.returnedTarget',?) END,
         inverse_json=CASE WHEN ? IS NULL THEN json_remove(inverse_json,'$.changed_message_ids') ELSE json_set(inverse_json,'$.result',json(?)) END
-        WHERE session_id=? AND inverse_id=? AND state='prepared' AND expires_at>?`)
-            .run(
-              returnedTarget ?? null,
-              returnedTarget ?? null,
-              result === null ? null : JSON.stringify(reply),
-              JSON.stringify(reply),
-              sessionId,
-              inverseId,
-              Date.now(),
-            );
-          if (changed.changes !== 1) throw new Error("Google inverse is not prepared and live");
+        WHERE session_id=? AND inverse_id=? AND state='prepared' AND expires_at>?`).run(
+            returnedTarget ?? null,
+            returnedTarget ?? null,
+            result === null ? null : JSON.stringify(reply),
+            JSON.stringify(reply),
+            sessionId,
+            inverseId,
+            Date.now(),
+          );
+          if (written() !== 1) throw new Error("Google inverse is not prepared and live");
         })
         .immediate(),
     /**
@@ -651,18 +652,16 @@ export function setup(db: Database) {
           const unknown = inverse.unknown_message_ids;
           const resolved =
             unknown === undefined || (Array.isArray(unknown) && unknown.length === 0);
-          const changed = db
-            .query(
-              `UPDATE google_inverses SET state=?, inverse_json=? WHERE session_id=? AND inverse_id=? AND state='prepared' AND expires_at>?`,
-            )
-            .run(
-              resolved ? "confirmed" : "unknown",
-              JSON.stringify(inverse),
-              sessionId,
-              inverseId,
-              Date.now(),
-            );
-          if (changed.changes !== 1) throw new Error("Google inverse is not prepared and live");
+          db.query(
+            `UPDATE google_inverses SET state=?, inverse_json=? WHERE session_id=? AND inverse_id=? AND state='prepared' AND expires_at>?`,
+          ).run(
+            resolved ? "confirmed" : "unknown",
+            JSON.stringify(inverse),
+            sessionId,
+            inverseId,
+            Date.now(),
+          );
+          if (written() !== 1) throw new Error("Google inverse is not prepared and live");
         })
         .immediate(),
     /**
@@ -863,11 +862,10 @@ export function setup(db: Database) {
         .transaction(() => {
           id.parse(sessionId);
           id.parse(inverseId);
-          return db
-            .query(
-              "DELETE FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared'",
-            )
-            .run(sessionId, inverseId).changes;
+          db.query(
+            "DELETE FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared'",
+          ).run(sessionId, inverseId);
+          return written();
         })
         .immediate(),
     // A failed settlement may leave only the original target visible.
@@ -1042,11 +1040,10 @@ export function setup(db: Database) {
           db.query(
             `UPDATE google_inverses SET snapshot=NULL WHERE expires_at<=? AND snapshot IS NOT NULL AND state IN ('confirmed','undone','unknown') AND ${CALENDAR_INVERSE_SQL}`,
           ).run(now);
-          let removed = db
-            .query(
-              `DELETE FROM google_inverses WHERE expires_at<=? AND state IN ('confirmed','undone') AND NOT ${CALENDAR_INVERSE_SQL}`,
-            )
-            .run(now).changes;
+          db.query(
+            `DELETE FROM google_inverses WHERE expires_at<=? AND state IN ('confirmed','undone') AND NOT ${CALENDAR_INVERSE_SQL}`,
+          ).run(now);
+          let removed = written();
           const calendar = db.query<
             {
               rowid: string;
@@ -1063,7 +1060,10 @@ export function setup(db: Database) {
           for (const row of calendar.iterate(now))
             if (calendarTargetVerified(row)) expired.push(row.rowid);
           const drop = db.query("DELETE FROM google_inverses WHERE rowid=?");
-          for (const rowid of expired) removed += drop.run(rowid).changes;
+          for (const rowid of expired) {
+            drop.run(rowid);
+            removed += written();
+          }
           return removed;
         })
         .immediate(),
@@ -1110,12 +1110,14 @@ export function setup(db: Database) {
             (row.calendar && !calendarTargetVerified(row))
           )
             return false;
-          return (
-            db
-              .query(`UPDATE google_inverses SET state='undoing', host_epoch=?, inverse_json=json_set(inverse_json,'$.undo',json(?))
-        WHERE session_id=? AND inverse_id=? AND state='confirmed'`)
-              .run(hostEpoch, JSON.stringify(undo), sessionId, inverseId).changes === 1
+          db.query(`UPDATE google_inverses SET state='undoing', host_epoch=?, inverse_json=json_set(inverse_json,'$.undo',json(?))
+        WHERE session_id=? AND inverse_id=? AND state='confirmed'`).run(
+            hostEpoch,
+            JSON.stringify(undo),
+            sessionId,
+            inverseId,
           );
+          return written() === 1;
         })
         .immediate(),
     /**
@@ -1150,10 +1152,9 @@ export function setup(db: Database) {
           id.parse(inverseId);
           id.parse(callId);
           if (claimedBy(sessionId, inverseId) !== callId) return 0;
-          return db
-            .query(`UPDATE google_inverses SET state='confirmed', inverse_json=json_remove(inverse_json,'$.undo')
-        WHERE session_id=? AND inverse_id=? AND state='undoing'`)
-            .run(sessionId, inverseId).changes;
+          db.query(`UPDATE google_inverses SET state='confirmed', inverse_json=json_remove(inverse_json,'$.undo')
+        WHERE session_id=? AND inverse_id=? AND state='undoing'`).run(sessionId, inverseId);
+          return written();
         })
         .immediate(),
     /**

@@ -24,6 +24,8 @@ afterEach(() => {
 const MIGRATION = "114_google_inverse_undo_states.sql";
 /** 115 (#5604) runs after 114 on the same upgrade and adds these columns to the table. */
 const LEASE_MIGRATION = "115_google_host_leases.sql";
+/** 147 (#6947) reads the table through a view and triggers of its own. */
+const LOOKUP_MIGRATION = "147_google_inverse_keys.sql";
 const LEASE_COLUMNS = ["host_epoch", "set_aside_reason", "set_aside_at"];
 const DAY = 86_400_000;
 const AT = Date.now();
@@ -127,10 +129,11 @@ const declaredIndexes = (db: Database) =>
       "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='google_inverses' AND sql IS NOT NULL ORDER BY name",
     )
     .all();
+/** All but the lookup 147 adds, which has its own test (google-calendar-evidence.test.ts). */
 const triggers = (db: Database) =>
   db
     .query(
-      "SELECT name, sql FROM sqlite_master WHERE type IN ('trigger','view') AND sql LIKE '%google_inverses%' ORDER BY name",
+      "SELECT name, sql FROM sqlite_master WHERE type IN ('trigger','view') AND sql LIKE '%google_inverses%' AND name NOT GLOB 'google_inverse_key*' ORDER BY name",
     )
     .all();
 const foreignKeys = (db: Database) =>
@@ -166,6 +169,9 @@ test("an existing database with inverses in every 111 state upgrades through 114
   const before = createUiDb(path);
   // Closed on every path, an assertion that fails before its own close included; closing twice is a no-op.
   cleanup.push(() => before.close());
+  // 147's lookup and the view it is derived by came later still.
+  before.exec("DROP VIEW google_inverse_key_values; DROP TABLE google_inverse_keys");
+  before.query("DELETE FROM _migrations WHERE filename = ?").run(LOOKUP_MIGRATION);
   before.exec(`DROP TABLE google_inverses; DROP TABLE google_host_leases; ${tableOf111()}`);
   before.query("DELETE FROM _migrations WHERE filename IN (?, ?)").run(MIGRATION, LEASE_MIGRATION);
   before.exec(
