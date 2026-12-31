@@ -14,13 +14,10 @@ matched
 That checks the labels, not a model. A case that changes needs a new blind
 reading.
 
-Later versions replaced cases that repeated a tuning case. Two more blind readings
-matched every answer on the first 14 replacements and on the 6 after those. A review
-of every case in both splits then found two more repeats, and a third list in the
-form of one of them.
-**These 3 cases have not been read blind yet**: `held-19`, `21` and `28`, with 6 of
-the 313 answers. Only their author has labelled them. Do not compare classifiers on
-the held-out split until they have been read blind.
+Later versions replaced 23 cases that repeated a tuning case or its form. Three more
+blind readings covered them, 14, then 6, then 3 (`held-19`, `21` and `28`), and
+matched every answer. So every case has been read blind in its present wording. That
+does not prove that the splits are independent, which stays a judgment.
 
 ## What is in it
 
@@ -44,9 +41,10 @@ Apart from that prose, which no classifier is sent, no text, group, subject or
 template is in both splits. A translation counts as the same text. What a question
 asks is not a template: both splits have a recipe, a callout with a bold label and a
 list with one stage in progress, because the criteria name them. The number, order
-and wording of the lines are not in the criteria, so they have to differ. A test pins
-the overlaps that were found. It cannot see a new one, so read a new case against
-both splits.
+and wording of the lines are not in the criteria, so they have to differ. A common
+layout alone, such as a table with the options as columns, is not a template either.
+A test pins the overlaps that were found. It cannot see a new one, so read a new
+case against both splits.
 
 Each case in `cases.json` holds:
 
