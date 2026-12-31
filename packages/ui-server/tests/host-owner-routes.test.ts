@@ -408,6 +408,63 @@ test("an owner rule only the google field of GET /api/status asks for is logged 
   );
 });
 
+test("GET /api/status omits google when the owner rule stops naming the caller, or cannot be read, while the answer waits (#5972)", async () => {
+  const f = fixture("password");
+  const logs = createRecordingLoggerProvider();
+  const LOSSES = {
+    kept: () => true,
+    lost: () => false,
+    unreadable: () => {
+      throw Object.assign(new Error("disk I/O error at the suitors' ledger"), {
+        name: "SQLiteError",
+      });
+    },
+  } satisfies Record<string, () => boolean>;
+  for (const wait of ["getContentRenderers", "getGoogle"] as const)
+    for (const [change, rule] of Object.entries(LOSSES)) {
+      logs.clear();
+      let hostOwner: HostOwner = () => true;
+      const during = (name: typeof wait) => {
+        if (name === wait) hostOwner = rule;
+      };
+      const routes = new Hono<AppEnv>()
+        .use("*", async (c, next) => {
+          c.set("principal", f.odysseus);
+          await next();
+        })
+        .route(
+          "/api",
+          createStatusRoutes({
+            sourceCommit: "dev",
+            getCronStatus: () => [],
+            isTurnActive: () => false,
+            getContentRenderers: async () => {
+              await Promise.resolve();
+              during("getContentRenderers");
+              return undefined as never;
+            },
+            getGoogle: async () => {
+              await Promise.resolve();
+              during("getGoogle");
+              return GOOGLE;
+            },
+            hostOwner: (principal) => hostOwner(principal),
+            log: logs.getLogger("auth"),
+          }),
+        );
+      const response = await routes.request("/api/status");
+      const status = await response.json();
+      expect(
+        [response.status, status.activeSession, status.google],
+        `STATUS_GOOGLE_${change}_DURING_${wait}`,
+      ).toEqual([200, false, change === "kept" ? GOOGLE : undefined]);
+      expect(
+        logs.records().map((r) => [r.severity, r.attributes["error.class"]]),
+        `STATUS_GOOGLE_${change}_DURING_${wait}_LOGGED`,
+      ).toEqual(change === "unreadable" ? [["WARN", "SQLiteError"]] : []);
+    }
+});
+
 test("a status router built without the host's owner rule has no owner: an owner login neither sees the recorder nor recovers it", async () => {
   const f = fixture("password");
   const recovered: string[] = [];

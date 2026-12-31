@@ -141,7 +141,8 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
       // sees them (#5945), and a failed read omits only that diagnostic.
       let safetyRecording: SafetyRecordingStatus | undefined;
       let computeRecovery: SystemStatus["computeRecovery"];
-      // One reading decides every owner-only field, so an unreadable rule is logged once (#5972).
+      // One reading decides what is read for the owner; only an owner is asked about again below, so an unreadable
+      // rule is logged once (#5972).
       const owner =
         (deps.getSafetyRecording || deps.getComputeRecovery || deps.getGoogle) !== undefined &&
         isHostOwnerRequest(c, deps.hostOwner, deps.log);
@@ -160,7 +161,10 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
       const contentRenderers = await deps
         .getContentRenderers?.(c.req.raw.signal)
         .catch(() => undefined);
-      const google = owner ? await deps.getGoogle?.().catch(() => undefined) : undefined;
+      const googleStatus = owner ? await deps.getGoogle?.().catch(() => undefined) : undefined;
+      // The owner rule is read again after both waits: an owner that lost it meanwhile gets no Google state (#5972).
+      const google =
+        googleStatus && isHostOwnerRequest(c, deps.hostOwner, deps.log) ? googleStatus : undefined;
       return c.json({
         ...(journalRecovery ? { journalRecovery } : {}),
         ...(nativeRecovery ? { nativeRecovery } : {}),
