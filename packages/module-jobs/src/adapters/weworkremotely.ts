@@ -1,4 +1,4 @@
-import { BaseAdapter } from "./base.js";
+import { BaseAdapter, newestPublished } from "./base.js";
 import type { RawJob } from "../types.js";
 import { parseRssItems, type AdapterRunOptions } from "@schlessera/brain-scrape";
 
@@ -11,7 +11,7 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
 
   protected async scrapePages(opts: AdapterRunOptions) {
     const pages = this.ledger();
-    const jobs: RawJob[] = [];
+    let jobs: RawJob[] = [];
 
     try {
       this.ctx.log("[weworkremotely] Fetching RSS feed...");
@@ -27,14 +27,7 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
       // The FULL feed is ingested every run (single cheap request) so the
       // upsert refreshes last_seen_at on jobs that are still live. The cursor
       // only tracks the newest publication date for run metadata.
-      let newestDate = opts.incremental && opts.cursor ? opts.cursor : "";
-
-      for (const item of items) {
-        const pubDate = item.pubDate ? new Date(item.pubDate).toISOString() : undefined;
-        if (pubDate && pubDate > newestDate) newestDate = pubDate;
-
-        const expiresAt = item.expires_at ? new Date(item.expires_at).toISOString() : undefined;
-
+      jobs = pages.postings(RSS_URL, items, (item, date) => {
         // Extract company from title pattern "Company: Job Title"
         let title = item.title || "";
         let company = "";
@@ -70,7 +63,7 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
         // Generate source_id from guid or link
         const sourceId = item.guid || item.link || `${company}-${title}`;
 
-        jobs.push({
+        return {
           source: "weworkremotely",
           source_id: sourceId,
           title,
@@ -83,18 +76,17 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
           job_type: jobType,
           category: item.category,
           tags,
-          published_at: pubDate,
-          expires_at: expiresAt,
-        });
-      }
+          published_at: date(item.pubDate),
+          expires_at: date(item.expires_at),
+        };
+      });
+      const newestDate = newestPublished(jobs, opts.incremental && opts.cursor ? opts.cursor : "");
 
       // A feed document with a channel and no item markup at all is the board
-      // saying it has no postings. Two other things parse to no items and must
+      // saying it has no postings. Two other things yield no postings and must
       // not be mistaken for it: an HTML error page served with a 200, which
-      // carries no channel; and a populated feed whose item tags have grown an
-      // attribute, which `parseRssItems` matches by bare tag and therefore
-      // skips entirely. The second is not hypothetical — it is the defect #33
-      // found in remotely.de's JSON-LD, one document type over.
+      // carries no channel; and a feed whose items `parseRssItems` cannot read
+      // or whose fields have moved, which still carries item markup.
       const channel = /<channel[\s>]/i.test(page.body);
       const anyItemMarkup = /<item[\s>]/i.test(page.body);
       pages.read(RSS_URL, jobs.length, {

@@ -1,0 +1,33 @@
+{
+  "0-legal-notice": "Remotive API. Attribution required.",
+  "job-count": 2,
+  "total_job_count": 2,
+  "jobs": [
+    {
+      "id": 7101,
+      "url": "https://remotive.com/remote-jobs/software-dev/principal-raft-engineer-7101",
+      "title": "Principal Raft Engineer",
+      "company_name": "Phaeacian Harbour",
+      "category": "Software Development",
+      "tags": ["shipbuilding"],
+      "job_type": "full_time",
+      "publication_date": "2026-07-12T04:40:00",
+      "candidate_required_location": "Worldwide",
+      "salary": "",
+      "description": "<p>Lead the hull review and keep the night watch rota honest.</p>"
+    },
+    {
+      "id": 7102,
+      "url": "https://remotive.com/remote-jobs/software-dev/lead-signal-fire-operator-7102",
+      "title": "Lead Signal Fire Operator",
+      "company_name": "Palace of Pylos",
+      "category": "Software Development",
+      "tags": ["operations"],
+      "job_type": "contract",
+      "publication_date": "2026-07-11T04:40:00",
+      "candidate_required_location": "Europe",
+      "salary": "",
+      "description": "<p>Own the relay from hill to hill and staff the night watch.</p>"
+    }
+  ]
+}
