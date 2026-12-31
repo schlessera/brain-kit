@@ -1,4 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
+
+/** How long hover or focus lasts before the hint shows: a minimum, never less. */
+const SHOW_DELAY_MS = 300;
 
 /**
  * The hover-hint trigger: a control that shows a tooltip after 300 ms of hover
@@ -28,19 +38,33 @@ export function useHintTrigger<T extends HTMLElement = HTMLButtonElement>() {
   const pointerAtOpen = useRef(false);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
 
-  const clear = () => {
+  const clear = useCallback(() => {
     clearTimeout(pending.current);
-  };
-  const hide = () => {
+    pending.current = undefined;
+  }, []);
+  const hide = useCallback(() => {
     clear();
     setShown(false);
-  };
+  }, [clear]);
   const enter = () => {
     clear();
     suppressed.current = false;
-    pending.current = setTimeout(() => {
+    const since = performance.now();
+    // A timer callback alone does not prove the delay has passed: one that
+    // runs early waits for the rest, and one that is no longer the pending
+    // request does nothing (#6857).
+    const wake = () => {
+      if (pending.current !== timer) return;
+      const left = SHOW_DELAY_MS - (performance.now() - since);
+      if (left > 0) {
+        // Timers drop fractions of a millisecond, so ask for the next whole one.
+        timer = pending.current = setTimeout(wake, Math.ceil(left));
+        return;
+      }
+      pending.current = undefined;
       if (!suppressed.current && !open) setShown(true);
-    }, 300);
+    };
+    let timer = (pending.current = setTimeout(wake, SHOW_DELAY_MS));
   };
   const leave = () => {
     clear();
@@ -49,7 +73,7 @@ export function useHintTrigger<T extends HTMLElement = HTMLButtonElement>() {
         setShown(false);
     }, 150);
   };
-  useEffect(() => () => clearTimeout(pending.current), []);
+  useEffect(() => clear, [clear]);
   useEffect(() => {
     if (!open) return;
     const doc = trigger.current?.ownerDocument;
@@ -89,8 +113,7 @@ export function useHintTrigger<T extends HTMLElement = HTMLButtonElement>() {
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       suppressed.current = true;
-      clearTimeout(pending.current);
-      setShown(false);
+      hide();
       event.preventDefault();
       event.stopPropagation();
     };
@@ -103,13 +126,14 @@ export function useHintTrigger<T extends HTMLElement = HTMLButtonElement>() {
       doc.removeEventListener("scroll", place, true);
       doc.removeEventListener("keydown", escape, true);
     };
-  }, [shown]);
+  }, [shown, hide]);
 
   return {
     trigger,
     tooltip,
     shown,
-    setShown,
+    /** Hides the tooltip and cancels a pending one, for a trigger that goes away. */
+    hide,
     open,
     setOpen,
     position,
@@ -118,11 +142,15 @@ export function useHintTrigger<T extends HTMLElement = HTMLButtonElement>() {
     },
     /** Spread on the trigger; a component that also reacts to focus calls `onFocus` itself. */
     triggerProps: {
-      onPointerEnter: (event: PointerEvent) => {
-        if (event.pointerType !== "touch") {
-          hovered.current = true;
-          if (!rearm.current) enter();
-        }
+      // Not `onPointerEnter`: React dispatches that from the `pointerout` of
+      // the element the pointer came from, before it has arrived here, and a
+      // page that stalls in between would cut the delay short (#6857).
+      onPointerOver: (event: PointerEvent) => {
+        if (event.pointerType === "touch") return;
+        // A move between the trigger's own children is not an arrival.
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        hovered.current = true;
+        if (!rearm.current) enter();
       },
       onPointerLeave: () => {
         hovered.current = false;
