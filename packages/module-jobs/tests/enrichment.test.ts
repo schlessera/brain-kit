@@ -19,7 +19,6 @@ import {
   ScrapeClient,
   extractJsonLd,
   jsonLdByType,
-  stripHtml,
   type FetchOptions,
   type FetchedPage,
   type RateLimiterClock,
@@ -30,6 +29,7 @@ import type { BrowserJobRecord } from "../src/adapters/browser-base";
 import { openDatabase } from "../src/db";
 import { DEFAULT_DETAIL_DELAY_MS, createEnricher, type BoardEnrichment } from "../src/enrich";
 import { setReviewStatus } from "../src/review";
+import { htmlToText } from "../src/html-text";
 import { getAdapter, ingestJobs } from "../src/scrape";
 import { autoClassify, loadScoringConfig, scoreNewJobs } from "../src/score";
 import type { RawJob, Source } from "../src/types";
@@ -128,7 +128,9 @@ describe("each board's stored rows carry the description its detail page has", (
       const rawDescription = jsonLdByType(documents, "JobPosting")
         .map((posting) => posting.description)
         .find((value): value is string => typeof value === "string" && value.trim().length > 0);
-      const expected = rawDescription ? stripHtml(rawDescription) : undefined;
+      const expected = rawDescription ? htmlToText(rawDescription) : undefined;
+      // No recorded page writes an entity as text, so none may be left (#6911).
+      expect(expected).not.toMatch(/&#?\w+;/);
       expect(expected?.length).toBeGreaterThan(100);
 
       const http = stubHttp((url) => (url === capture.url ? html : new Error(`unexpected ${url}`)));

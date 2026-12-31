@@ -309,12 +309,20 @@ not be read stops advancing its cursor. The exact `--json` shape is in
 ## Descriptions and detail pages
 
 Scoring reads a job's description, and five boards publish none on their
-listings: `nodesk`, `simplyhired`, `dice`, `remotelyde` and `jobgether`. For
-their rows, a scrape follows the job to its own page on the board and takes the
-description from the `JobPosting` structured data there. It fetches only rows
-that have no description yet, so a feed's description is never replaced and a
-row described by an earlier run is not fetched again. `builtin` reads its
-descriptions off its own listing's structured data and needs no detail page.
+listings: `nodesk`, `simplyhired`, `dice`, `jobgether` and most `remotelyde`
+cards. A featured `remotelyde` card has a short teaser, which is kept as its
+description. For the other rows, a scrape follows the job to its own page on
+the board and takes the description from the `JobPosting` structured data
+there. It fetches only rows that have no description yet, so a feed's
+description is never replaced and a row described by an earlier run is not
+fetched again. `builtin` reads its descriptions off its own listing's
+structured data and needs no detail page.
+
+A description is stored as text, for search and scoring: tags are removed and
+each HTML entity is decoded once. An unknown entity stays as written.
+
+When a job is listed again, a description in the listing replaces the stored
+one. A description taken from a job page stays as it was first stored.
 
 Only the board's own page for a job is followed: its `source_url`, and only on
 the hosts the adapter names for its job pages, never an apply link on another

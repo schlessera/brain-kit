@@ -22,10 +22,17 @@ export type GoogleEffect = "reversible" | "irreversible";
  * The single keys a Google card answers to, printed and bound alike (M4).
  * An irreversible card has no allow key at all: `a` is neither printed nor
  * bound, so a stray key press can never send, delete or trash. `d` stays.
- * A reversible card keeps both.
+ * A trash has none either, even one an undo can put back (#6003): moving mail
+ * to Trash is always an explicit press of the button. Every other reversible
+ * card keeps both. Pass the card's `operation`: without it only the effect decides.
  */
-export function googleApprovalKeys(effect: GoogleEffect): { allow?: "a"; deny: "d" } {
-  return effect === "reversible" ? { allow: "a", deny: "d" } : { deny: "d" };
+export function googleApprovalKeys(
+  effect: GoogleEffect,
+  operation?: string,
+): { allow?: "a"; deny: "d" } {
+  return effect === "reversible" && operation !== "gmail.trash"
+    ? { allow: "a", deny: "d" }
+    : { deny: "d" };
 }
 
 /**
