@@ -37,7 +37,7 @@ design, not an afterthought.
    chat, record, allowance or backend that the failure actually touches. A
    brain-wide or process-wide state is justified only when the failure really
    is brain-wide, such as the evidence store itself being unwritable.
-   - Proportionate: a lost taint record marks _that chat_ with a permanent gap.
+   - Proportionate: a lost taint record marks *that chat* with a permanent gap.
    - Disproportionate: a lost taint record refuses every chat in the brain.
 2. **Restrict before refusing.** Where a restricted mode satisfies the threat
    model (the tainted policy, read-only, degraded health, one item dropped),
@@ -90,7 +90,7 @@ design, not an afterthought.
 
 A PR that adds or changes a fail-closed guard answers these in its body:
 
-- What exactly triggers it, and which failures does it _not_ cover?
+- What exactly triggers it, and which failures does it *not* cover?
 - What does it restrict, and why is nothing narrower enough?
 - What restricted mode was considered before refusing, and why was it rejected?
 - How does it clear: automatically (where?), or by which owner action, and

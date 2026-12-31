@@ -106,11 +106,11 @@ not inherited. No Jev tag floor exists, because Jev does not tag.
 Tag metrics are micro-averaged over every emitted tag. Out-of-vocabulary tags
 count as false positives.
 
-| Arm                          | Type  | Target | Tag precision / recall | Wrong-target appends | Content loss | Agreement (full / routing) |
-| ---------------------------- | ----- | ------ | ---------------------- | -------------------- | ------------ | -------------------------- |
-| Current skill, Sonnet 5.5    | 78/78 | 78/78  | 46.8% / 98.5%          | 0                    | 0            | 24/26 / 26/26              |
-| Code + Jev routing, LLM tags | 72/78 | 75/78  | 76.7% / 100%           | 0                    | 0            | 24/26 / 26/26              |
-| Deterministic baseline       | 36/78 | 60/78  | 7.8% / 36.4%           | 0                    | 0            | 26/26 / 26/26              |
+| Arm | Type | Target | Tag precision / recall | Wrong-target appends | Content loss | Agreement (full / routing) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Current skill, Sonnet 5.5 | 78/78 | 78/78 | 46.8% / 98.5% | 0 | 0 | 24/26 / 26/26 |
+| Code + Jev routing, LLM tags | 72/78 | 75/78 | 76.7% / 100% | 0 | 0 | 24/26 / 26/26 |
+| Deterministic baseline | 36/78 | 60/78 | 7.8% / 36.4% | 0 | 0 | 26/26 / 26/26 |
 
 **The candidate's misses** fall on two cases, in all three repetitions each:
 

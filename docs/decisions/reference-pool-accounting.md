@@ -328,14 +328,14 @@ configured limits stand in for the defaults: 256 MiB combined and 32 MiB per
 operation. The fixture cannot demonstrate a 10 GiB exhaustion run. Observations
 from the qualifying run follow (kernel 6.18 WSL2, btrfs-progs 6.6.3).
 
-| Case                                                                                           | Physical Δ (charged) |    Owner Δ | Ratio |
-| ---------------------------------------------------------------------------------------------- | -------------------: | ---------: | ----: |
-| 20 MiB random data plus a 64-file Git commit and branch                                        |           21,663,744 | 21,303,296 | 1.017 |
-| 4 MiB COW overwrite in a snapshot, plus a truncation                                           |            4,259,840 |  4,210,688 | 1.012 |
-| 8,700,000-byte compressible text, zstd                                                         |              274,432 |    274,432 | 1.000 |
-| 1,000 inline files                                                                             |            1,048,576 |    524,288 | 2.000 |
-| Mixed root (compressed, sparse, inline, preallocated, hardlinked, reflinked, partially cloned) |           26,558,464 | 25,985,024 | 1.022 |
-| 4,000 empty files in 40 directories                                                            |            3,538,944 |  1,736,704 | 2.038 |
+| Case | Physical Δ (charged) | Owner Δ | Ratio |
+| --- | ---: | ---: | ---: |
+| 20 MiB random data plus a 64-file Git commit and branch | 21,663,744 | 21,303,296 | 1.017 |
+| 4 MiB COW overwrite in a snapshot, plus a truncation | 4,259,840 | 4,210,688 | 1.012 |
+| 8,700,000-byte compressible text, zstd | 274,432 | 274,432 | 1.000 |
+| 1,000 inline files | 1,048,576 | 524,288 | 2.000 |
+| Mixed root (compressed, sparse, inline, preallocated, hardlinked, reflinked, partially cloned) | 26,558,464 | 25,985,024 | 1.022 |
+| 4,000 empty files in 40 directories | 3,538,944 | 1,736,704 | 2.038 |
 
 Every ratio stayed below the reservation factor of 2.125 for single data with
 DUP metadata. Metadata-only growth comes closest. The run also observed the

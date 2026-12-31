@@ -12,7 +12,7 @@ already make, sequentially and in parallel. The result has three parts:
   all, and parallel reads add up with no limit. The contract below is the input
   [#3642](https://github.com/schlessera/brain-kit/issues/3642) builds.
 - **No-go for any efficiency claim.** For the same content the prototype's
-  answer is _larger_ than the individual reads: its per-item version and size
+  answer is *larger* than the individual reads: its per-item version and size
   metadata cost more than the ~75-character MCP envelope or the Pi transcript
   wrapping it replaces. Parallel `brain_read` calls already return in one
   assistant message and one follow-up request, which is the grouping a batch
@@ -43,27 +43,27 @@ The scenarios are [`experiments/bounded-read/scenarios.ts`](../../experiments/bo
 same bytes on every run, written into a copy of the core fixture corpus with
 the pinned date `2026-07-12`:
 
-| Scenario             | What it stresses                                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| small files          | four corpus project, focus and identity notes                                                                             |
-| large frontmatter    | a crew ledger with 600 frontmatter entries (20,015 chars) and a two-heading body                                          |
-| many headings        | a 241-heading passage log                                                                                                 |
-| huge lines           | 70,612 chars of star bearings on one line, no headings                                                                    |
-| mixed scripts        | Greek, CJK, an astral emoji, quotes, backslashes and tabs (3,978 chars, 5,118 UTF-8 bytes, 4,418 chars once JSON-escaped) |
-| late-document update | a raft build log that gains a `2026-07-12 Launch` section between an outline and its follow-up                            |
-| missing and refused  | a missing file, `..`, an absolute path, a symlink out of the root, a directory and an unknown section                     |
-| sections             | three sections, matched case-insensitively                                                                                |
-| duplicates           | the same path spelled twice and the same section in different case                                                        |
-| aggregate overflow   | twenty 1,450-char notes, more than one default result holds                                                               |
+| Scenario | What it stresses |
+| --- | --- |
+| small files | four corpus project, focus and identity notes |
+| large frontmatter | a crew ledger with 600 frontmatter entries (20,015 chars) and a two-heading body |
+| many headings | a 241-heading passage log |
+| huge lines | 70,612 chars of star bearings on one line, no headings |
+| mixed scripts | Greek, CJK, an astral emoji, quotes, backslashes and tabs (3,978 chars, 5,118 UTF-8 bytes, 4,418 chars once JSON-escaped) |
+| late-document update | a raft build log that gains a `2026-07-12 Launch` section between an outline and its follow-up |
+| missing and refused | a missing file, `..`, an absolute path, a symlink out of the root, a directory and an unknown section |
+| sections | three sections, matched case-insensitively |
+| duplicates | the same path spelled twice and the same section in different case |
+| aggregate overflow | twenty 1,450-char notes, more than one default result holds |
 
 **Tasks.** All four are known-path retrieval. Discovery is not measured here;
 it is #3643 and #3645. One task is a dependent follow-up:
 
-| Task                   | Reads                                                                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `overview-small`       | 4 small files                                                                                   |
-| `sections`             | 3 sections                                                                                      |
-| `overflow-20`          | 20 notes                                                                                        |
+| Task | Reads |
+| --- | --- |
+| `overview-small` | 4 small files |
+| `sections` | 3 sections |
+| `overflow-20` | 20 notes |
 | `outline-then-section` | an outline (`max_tokens: 500` for `brain_read`), then the `Day 17` section, which depends on it |
 
 **Arms.** Sequential `brain_read` calls, parallel `brain_read` calls and the
@@ -100,12 +100,12 @@ Characters are UTF-16 code units. Byte counts are listed where they differ.
 
 ### MCP stdio
 
-| Task                 | Calls (individual / batch) | Individual payload | Individual responses on the wire | Envelope per call | Batch payload | Batch response, modelled | Latency ms, median (seq / par / batch) |
-| -------------------- | -------------------------- | ------------------ | -------------------------------- | ----------------- | ------------- | ------------------------ | -------------------------------------- |
-| overview-small       | 4 / 1                      | 3,540              | 3,963                            | 74                | 4,530         | 9,406                    | 1.3 / 0.8 / 0.3                        |
-| sections             | 3 / 1                      | 645                | 886                              | 74                | 1,404         | 3,018                    | 8.0 / 5.0 / 3.5                        |
-| overflow-20          | 20 / 1                     | 29,022             | 30,762                           | 75                | 23,982        | 48,865                   | 7.1 / 2.6 / 5.8                        |
-| outline-then-section | 2 / 2                      | 6,923              | 7,332                            | 75                | 8,399         | 18,455                   | 45 / 39 / 31                           |
+| Task | Calls (individual / batch) | Individual payload | Individual responses on the wire | Envelope per call | Batch payload | Batch response, modelled | Latency ms, median (seq / par / batch) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| overview-small | 4 / 1 | 3,540 | 3,963 | 74 | 4,530 | 9,406 | 1.3 / 0.8 / 0.3 |
+| sections | 3 / 1 | 645 | 886 | 74 | 1,404 | 3,018 | 8.0 / 5.0 / 3.5 |
+| overflow-20 | 20 / 1 | 29,022 | 30,762 | 75 | 23,982 | 48,865 | 7.1 / 2.6 / 5.8 |
+| outline-then-section | 2 / 2 | 6,923 | 7,332 | 75 | 8,399 | 18,455 | 45 / 39 / 31 |
 
 - Parallel calls still send one JSON-RPC request per read. They overlap on the
   pipe and save wall time, nothing else.
@@ -124,12 +124,12 @@ Characters are UTF-16 code units. Byte counts are listed where they differ.
 
 ### Pi agent loop (scripted provider)
 
-| Task                 | All calls in one message                            | One call per message        | Prototype batch            | Max concurrent `brain_read` executions |
-| -------------------- | --------------------------------------------------- | --------------------------- | -------------------------- | -------------------------------------- |
-| overview-small       | 2 requests, 5,768 transcript chars, Σ context 7,669 | 5 requests, 6,751, Σ 20,641 | 2 requests, 6,024, Σ 8,538 | 4                                      |
-| sections             | 2, 2,508, Σ 4,411                                   | 4, 3,164, Σ 10,055          | 2, 2,799, Σ 5,314          | 3                                      |
-| overflow-20          | 2, 36,612, Σ 38,513                                 | 21, 42,879, Σ 469,565       | 2, 26,678, Σ 29,192        | 20                                     |
-| outline-then-section | 3, 8,985, Σ 19,865                                  | 3, 8,985, Σ 19,865          | 3, 11,656, Σ 25,783        | 1                                      |
+| Task | All calls in one message | One call per message | Prototype batch | Max concurrent `brain_read` executions |
+| --- | --- | --- | --- | --- |
+| overview-small | 2 requests, 5,768 transcript chars, Σ context 7,669 | 5 requests, 6,751, Σ 20,641 | 2 requests, 6,024, Σ 8,538 | 4 |
+| sections | 2, 2,508, Σ 4,411 | 4, 3,164, Σ 10,055 | 2, 2,799, Σ 5,314 | 3 |
+| overflow-20 | 2, 36,612, Σ 38,513 | 21, 42,879, Σ 469,565 | 2, 26,678, Σ 29,192 | 20 |
+| outline-then-section | 3, 8,985, Σ 19,865 | 3, 8,985, Σ 19,865 | 3, 11,656, Σ 25,783 | 1 |
 
 "Transcript chars" is everything after the prompt: tool calls and their
 results. "Σ context" adds up the context the scripted provider received on
@@ -238,16 +238,16 @@ The paging primitive it shares with `brain_read_base` moves out of `ui-sdk`
 
 **Input.**
 
-| Field                        | Type and bounds                                                                           | Default                                |
-| ---------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------- |
-| `requests`                   | array of 1–20 request objects; more or fewer is rejected, never clamped                   | required                               |
-| `requests[].path`            | string, 1–1,024 chars, repo-relative                                                      | required                               |
-| `requests[].section`         | string, at most 512 chars; the heading's visible text, matched as `brain_read` matches it | the whole document                     |
-| `requests[].offset`          | integer ≥ 1: the line of the requested scope (document or section) to page from           | none                                   |
-| `requests[].column`          | integer ≥ 0: column inside the `offset` line; only with `offset`                          | 0                                      |
-| `requests[].expected_sha256` | the `sha256` of an earlier item of this file                                              | none                                   |
-| `max_total_chars`            | integer 2,000–40,000                                                                      | 24,000                                 |
-| `max_item_chars`             | integer 512 – `max_total_chars`                                                           | 8,000, or `max_total_chars` if smaller |
+| Field | Type and bounds | Default |
+| --- | --- | --- |
+| `requests` | array of 1–20 request objects; more or fewer is rejected, never clamped | required |
+| `requests[].path` | string, 1–1,024 chars, repo-relative | required |
+| `requests[].section` | string, at most 512 chars; the heading's visible text, matched as `brain_read` matches it | the whole document |
+| `requests[].offset` | integer ≥ 1: the line of the requested scope (document or section) to page from | none |
+| `requests[].column` | integer ≥ 0: column inside the `offset` line; only with `offset` | 0 |
+| `requests[].expected_sha256` | the `sha256` of an earlier item of this file | none |
+| `max_total_chars` | integer 2,000–40,000 | 24,000 |
+| `max_item_chars` | integer 512 – `max_total_chars` | 8,000, or `max_total_chars` if smaller |
 
 A call is rejected whole, with no reads and a validation error, when the
 schema fails or when the envelope plus a `budget_exhausted` stub for every
@@ -266,13 +266,13 @@ priority.
 **Items.** Every item has `index`, `path` (as given) and, when asked,
 `section`, plus a `kind`:
 
-| `kind`      | When                                                                                                 | Fields                                                                                                                                                                                                                                                         |
-| ----------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `full`      | the requested document or section fits the item budget                                               | `sha256`, `content` (byte for byte what `brain_read` returns for the same path and section)                                                                                                                                                                    |
-| `outline`   | it does not fit and the scope has headings to choose between (a section needs a subheading)          | `sha256`, `bytes`, `chars`, `est_tokens`, `frontmatter` (whole document only, and only if it fits whole; otherwise `frontmatter_chars`), `headings: [{ level, text, est_tokens }]` in document order while they fit, `omitted_headings`, `next: { offset: 1 }` |
-| `partial`   | it does not fit and has no headings to choose between, or `offset` was given                         | `sha256`, `bytes`, `chars`, `est_tokens`, `offset`, `column?`, `lines`, `returned_lines`, `text`, `next?: { offset, column? }`                                                                                                                                 |
-| `duplicate` | an earlier request resolves to the same file, section (casefolded), offset, column and expected hash | `of`: the earlier item's index; that item stands for both, whatever its kind                                                                                                                                                                                   |
-| `error`     | see the codes below                                                                                  | `code`, `message`, `sha256?`, `headings?`                                                                                                                                                                                                                      |
+| `kind` | When | Fields |
+| --- | --- | --- |
+| `full` | the requested document or section fits the item budget | `sha256`, `content` (byte for byte what `brain_read` returns for the same path and section) |
+| `outline` | it does not fit and the scope has headings to choose between (a section needs a subheading) | `sha256`, `bytes`, `chars`, `est_tokens`, `frontmatter` (whole document only, and only if it fits whole; otherwise `frontmatter_chars`), `headings: [{ level, text, est_tokens }]` in document order while they fit, `omitted_headings`, `next: { offset: 1 }` |
+| `partial` | it does not fit and has no headings to choose between, or `offset` was given | `sha256`, `bytes`, `chars`, `est_tokens`, `offset`, `column?`, `lines`, `returned_lines`, `text`, `next?: { offset, column? }` |
+| `duplicate` | an earlier request resolves to the same file, section (casefolded), offset, column and expected hash | `of`: the earlier item's index; that item stands for both, whatever its kind |
+| `error` | see the codes below | `code`, `message`, `sha256?`, `headings?` |
 
 The prototype also put `bytes`, `chars` and `est_tokens` on `full` items. #3642
 should drop them there: they are derivable from `content` and account for
@@ -399,12 +399,12 @@ executes pi's roster tool; the prototype is gone.
 **Re-measured** on 2026-11-08 with the served tool, the same scenarios and
 five repeats (MCP stdio, characters):
 
-| Task                 | Calls (individual / batch) | Individual payload | Individual responses on the wire | Batch payload | Batch response on the wire | Latency ms, median (seq / par / batch) |
-| -------------------- | -------------------------- | ------------------ | -------------------------------- | ------------- | -------------------------- | -------------------------------------- |
-| overview-small       | 4 / 1                      | 3,540              | 3,963                            | 4,362         | 4,661                      | 1.9 / 1.8 / 10.2                       |
-| sections             | 3 / 1                      | 645                | 886                              | 1,283         | 1,452                      | 8.1 / 5.1 / 4.1                        |
-| overflow-20          | 20 / 1                     | 29,022             | 30,762                           | 23,921        | 24,592                     | 7.4 / 2.3 / 20.2                       |
-| outline-then-section | 2 / 2                      | 6,923              | 7,332                            | 8,358         | 9,965                      | 39 / 33 / 44                           |
+| Task | Calls (individual / batch) | Individual payload | Individual responses on the wire | Batch payload | Batch response on the wire | Latency ms, median (seq / par / batch) |
+| --- | --- | --- | --- | --- | --- | --- |
+| overview-small | 4 / 1 | 3,540 | 3,963 | 4,362 | 4,661 | 1.9 / 1.8 / 10.2 |
+| sections | 3 / 1 | 645 | 886 | 1,283 | 1,452 | 8.1 / 5.1 / 4.1 |
+| overflow-20 | 20 / 1 | 29,022 | 30,762 | 23,921 | 24,592 | 7.4 / 2.3 / 20.2 |
+| outline-then-section | 2 / 2 | 6,923 | 7,332 | 8,358 | 9,965 | 39 / 33 / 44 |
 
 - The conclusion stands: for the same content the batch is larger (4,362
   against 3,540 chars for four small files), and smaller only where its cap

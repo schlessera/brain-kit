@@ -41,18 +41,18 @@ Node-side Playwright observers collected CSS responses and CDP
 font load or extra screenshot. A later observer retained the buffers from the
 existing locator screenshot calls. All temporary instrumentation was restored.
 
-| Measurement at print figures         | Shared browser after picker failure               | Isolated subject browser                                 |
-| ------------------------------------ | ------------------------------------------------- | -------------------------------------------------------- |
-| Computed mono family                 | `"JetBrains Mono", ui-monospace, monospace`       | identical                                                |
-| Computed weight for advice text      | 400                                               | 400                                                      |
-| Actual advice-text face              | Liberation Mono, `LiberationMono`, 14 glyphs      | WenQuanYi Zen Hei Mono, `WenQuanYiZenHeiMono`, 14 glyphs |
-| Actual bold sans face                | Liberation Sans, `LiberationSans-Bold`, 17 glyphs | identical                                                |
-| Custom platform face                 | false                                             | false                                                    |
-| FontFaceSet status / entries         | loaded / empty                                    | identical                                                |
-| Kit stylesheet / declared font faces | 67915 characters / none                           | identical                                                |
-| CSS module response                  | 200, 70529 bytes                                  | identical                                                |
-| Font requests / request failures     | none / none                                       | identical                                                |
-| Iframe / parent scale                | 414 × 896 / 0.8035714285714286                    | identical                                                |
+| Measurement at print figures | Shared browser after picker failure | Isolated subject browser |
+| --- | --- | --- |
+| Computed mono family | `"JetBrains Mono", ui-monospace, monospace` | identical |
+| Computed weight for advice text | 400 | 400 |
+| Actual advice-text face | Liberation Mono, `LiberationMono`, 14 glyphs | WenQuanYi Zen Hei Mono, `WenQuanYiZenHeiMono`, 14 glyphs |
+| Actual bold sans face | Liberation Sans, `LiberationSans-Bold`, 17 glyphs | identical |
+| Custom platform face | false | false |
+| FontFaceSet status / entries | loaded / empty | identical |
+| Kit stylesheet / declared font faces | 67915 characters / none | identical |
+| CSS module response | 200, 70529 bytes | identical |
+| Font requests / request failures | none / none | identical |
+| Iframe / parent scale | 414 × 896 / 0.8035714285714286 | identical |
 
 The nonempty CSS response SHA-256 was
 `b34705efed2eadfc08cd4ffa171af95a3004bbfd832c2940fa43caaeaf13fcc0` in both arms.

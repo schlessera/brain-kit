@@ -48,12 +48,12 @@ LLM judgment, push notification or automatic remediation is introduced.
 
 Compatibility is explicit rather than an unbounded semver assumption:
 
-| Recorded version                                    | Coverage semantics                                     | Broken links and orphans             |
-| --------------------------------------------------- | ------------------------------------------------------ | ------------------------------------ |
-| 0.37.0, 0.38.0                                      | Total chunks/vectors                                   | Reviewed original health definitions |
-| 0.39.0                                              | Ambiguous development provenance; incomparable         | Same health definitions              |
-| 0.40.0                                              | Eligible chunks/vectors, approved for the next release | Same health definitions              |
-| Missing, malformed, prerelease or any other version | Unsupported; incomparable                              | Unsupported; incomparable            |
+| Recorded version | Coverage semantics | Broken links and orphans |
+| --- | --- | --- |
+| 0.37.0, 0.38.0 | Total chunks/vectors | Reviewed original health definitions |
+| 0.39.0 | Ambiguous development provenance; incomparable | Same health definitions |
+| 0.40.0 | Eligible chunks/vectors, approved for the next release | Same health definitions |
+| Missing, malformed, prerelease or any other version | Unsupported; incomparable | Unsupported; incomparable |
 
 Source history shows the history implementation in `878e6cfa` and the
 eligibility implementation in `fa6a62c7` both recording manifest version

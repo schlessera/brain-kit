@@ -13,7 +13,7 @@ The full proposal is not kept — the shipped stores are the answer. Summarised 
 
 **D13 (proposed) — layered answer, not a single pattern.** The four pains do not
 share one cause: instancing fixes test leakage and multi-root, while
-_not importing stores into presentational components_ fixes invisible
+*not importing stores into presentational components* fixes invisible
 dependencies. Doing only one leaves half the pain. So:
 
 - **`ui-kit` is 100% prop-driven** — no zustand, no `fetch`, no `uiConfig`, no
@@ -41,7 +41,7 @@ store work twice; (c) a single sliced store — ~2,000 lines of merged state, an
 `graph-store`'s module LRU plus request tokens, `activity`'s run-keyed spans and
 `chat`'s ~30 `ChatKey`-keyed mutators do not merge; a `DataSource` interface —
 refused under the no-new-seams rule. The one type introduced, `BrainApi = typeof
-api`, is _derived from_ the existing concrete object. That is injection, not
+api`, is *derived from* the existing concrete object. That is injection, not
 pluggability, so it does not go in `docs/extending/`.
 
 <a id="two-findings-that-change-the-d3-design"></a>
@@ -58,7 +58,7 @@ So the D3 seam is: one React-free `ToolComponentContract { name, description,
 input, payload }` living in `ui-sdk` (server-importable), the component in
 `ui-kit` typed as `z.infer<contract["payload"]>`, and a `bind(contract,
 Component)` in `ui-react` that makes drift a `tsc` error rather than a runtime
-surprise. The `BRAIN_UI_SYSTEM_PROMPT_APPEND` paragraph is _generated_ from the
+surprise. The `BRAIN_UI_SYSTEM_PROMPT_APPEND` paragraph is *generated* from the
 contract list, so "schema'd but never described to the model" is unreachable.
 
 <a id="a-real-bug-found-on-the-way"></a>
@@ -92,15 +92,15 @@ Only S9 touches the compatibility contract.
 Full report kept out of tree. Method was AST-based, not grep: a Bun script
 walking every `.ts`/`.tsx` under `packages/ui-react/src` with the TypeScript
 compiler API, counting `CallExpression` nodes. Two claims were checked by
-_executing_ code in a fresh Bun process. Verdicts:
+*executing* code in a fresh Bun process. Verdicts:
 
-| Claim                                             | Verdict        |
-| ------------------------------------------------- | -------------- |
-| 1. Zero component call-site churn                 | PARTIALLY TRUE |
-| 2. 55 `getState()` in 17 non-component files      | PARTIALLY TRUE |
-| 3. No `PROTOCOL_REV` bump needed for D3           | PARTIALLY TRUE |
-| 4. `registerBuiltinRenderers` flag survives reset | **CONFIRMED**  |
-| 5. Shim keeps every export identical → minor      | **REFUTED**    |
+| Claim | Verdict |
+|---|---|
+| 1. Zero component call-site churn | PARTIALLY TRUE |
+| 2. 55 `getState()` in 17 non-component files | PARTIALLY TRUE |
+| 3. No `PROTOCOL_REV` bump needed for D3 | PARTIALLY TRUE |
+| 4. `registerBuiltinRenderers` flag survives reset | **CONFIRMED** |
+| 5. Shim keeps every export identical → minor | **REFUTED** |
 
 <a id="corrections-that-change-the-plan"></a>
 
@@ -125,7 +125,7 @@ destructure the whole store. No zustand middleware anywhere, no `.subscribe`,
 > still binds; the following present tense is the audit's historical finding.
 
 **But "zero component edits" is false.** Five component call sites reach the
-store through a static and would silently bind to the _default_ root while
+store through a static and would silently bind to the *default* root while
 rendering under a provider — `chat-page.tsx:142,158,168` (tool approval,
 ask-user submit, ask-user cancel), `composer.tsx:205` (message submit + draft
 correlation), `pi-accounts.tsx:71` (provider refresh). Plus one indirect:
@@ -152,7 +152,7 @@ structure in `details`. Worse: **the Pi adapter sends text content only and drop
 `details`** (`type: "tool_result"`, `event-adapter.ts`; `toolResultText`,
 `event-adapter.ts`), and Claude uses MCP `content` arrays via a different path
 (`const output =`, `stream-adapter.ts`). So "JSON payload in the output
-string" is a _convention we would be establishing_, not one we are following.
+string" is a *convention we would be establishing*, not one we are following.
 The no-bump conclusion still holds — `Additions never bump it`,
 `packages/ui-sdk/src/protocol.ts` states additions do not bump the rev, only semantics changes
 do — and `ToolCallView.output?: string` already lets a renderer parse
@@ -165,7 +165,7 @@ only the selector form, which the TypeScript compiler rejects against the real
 `UIState`: `TS2554 Expected 1 arguments, but got 0` and `TS2322 not assignable to
 UseBoundStore<StoreApi<UIState>>`. That hits **all nine exported store hooks**.
 No current source component calls the zero-arg form, so runtime is fine — this is
-a pure _type_ break, and a type break is a breaking change for TS consumers. Fix
+a pure *type* break, and a type break is a breaking change for TS consumers. Fix
 is cheap (declare both overloads), but the "therefore it is a minor" reasoning
 does not stand on its own and must be re-argued after the wrapper is written.
 
@@ -215,8 +215,8 @@ code sketches is type-incorrect.
 
 ## 2026-09-15 — D15: the default-root shim is a type-design bug, not a migration aid
 
-On the six sites that "compile and are wrong": _that sounds like a bad type
-design._ Correct, and it invalidates the shape of D13's shim rather than just
+On the six sites that "compile and are wrong": *that sounds like a bad type
+design.* Correct, and it invalidates the shape of D13's shim rather than just
 its details.
 
 A default root that any `useXStore.getState()` silently resolves against is a
@@ -242,7 +242,7 @@ and closed over**, not looked up ambiently:
   cannot express.
 
 That is not a shim. It is the correct decomposition, and it is what makes the
-six known-bad sites _unrepresentable_ rather than merely documented.
+six known-bad sites *unrepresentable* rather than merely documented.
 
 <a id="what-the-statics-become"></a>
 
@@ -267,7 +267,7 @@ deprecation window then has a real end: the statics go at 1.0 with the shim.
 ### Consequence for sequencing
 
 D13's S2/S3 split changes. "Thread the root through non-React code" stops being
-a mechanical bulk step that can lag behind — it is the step that _earns_ the
+a mechanical bulk step that can lag behind — it is the step that *earns* the
 type safety, and it lands with or immediately after the store factories. The
 lint ban is what holds the line afterwards, and it is cheap to write.
 

@@ -7,7 +7,6 @@ Before this, `bumpSessionsEpoch()` was the only instrument of revocation, so
 cutting off one agent signed out every device — and nothing was attributable.
 The migration that advanced the legacy epoch once, and what that means for a
 rollback, is the part most worth reading before touching auth.
-
 ## Summary
 
 > **2026-09-30 — Implementation context (Summary and Problem frame).** The
@@ -25,8 +24,8 @@ A brain-ui session carries no identity. The signed cookie is
 `<issuedAt>.<epoch>` (`middleware/auth.ts:253`), validity is "the signature is
 ours, it is younger than 30 days, and its epoch equals the one global integer in
 `settings`" (`auth.ts:265-296`), and every passkey belongs to one logical user by
-construction (`migrations/005_passkey_credentials.sql`: _"single-user app: no
-user_id column"_).
+construction (`migrations/005_passkey_credentials.sql`: *"single-user app: no
+user_id column"*).
 
 Two consequences, both felt the moment a second actor — a phone, a second
 laptop, an agent — holds a session:
@@ -91,28 +90,28 @@ Both reviewers verified every row below against the source.
 > replace them under the key decisions below. Other anchored rows remain
 > maintained citations, not a claim that this whole table is current.
 
-| Thing                    | Where                                                                                                                                                                                                                | Shape                                                                                                                                        |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cookie mint              | `middleware/auth.ts:253`                                                                                                                                                                                             | `setSignedCookie(..., \`${Date.now()}.${epoch}\`, secret, { httpOnly, sameSite: "Strict", secure: true, path: "/", maxAge: 30d })`           |
-| Cookie verify            | `auth.ts:265-296`                                                                                                                                                                                                    | strict `^(\d+)\.(\d+)$`, safe integers, future/expired rejection, `cookieEpoch === sessionsEpoch(db)`                                        |
-| Global epoch             | `auth.ts:302-318`                                                                                                                                                                                                    | `settings` row; missing = 0; non-integer **throws**                                                                                          |
-| Global revoke            | `auth.ts:321-330`                                                                                                                                                                                                    | `setSetting` (overflow-guarded) + `clients.closeAll(1008, …)`                                                                                |
-| Auth routes              | `authRoutes`, `app.ts`                                                                                                                                                                                               | mounted **before** the guard at `authGuard(authMode`, `app.ts`; logout guards itself (`resolveCookiePrincipal(c, auth, deps.db)`, `auth.ts`) |
-| Passkey management       | `passkeyManagementRoutes`, `app.ts`                                                                                                                                                                                  | mounted **after** the guard ("Mount AFTER the auth guard")                                                                                   |
-| WS guard                 | `"/ws"`, `app.ts`                                                                                                                                                                                                    | origin → `isWsAuthorized` (returns a boolean, `auth.ts:221-237`) → capacity → upgrade                                                        |
-| WS upgrade               | `ws/connection.ts:262-264`                                                                                                                                                                                           | `createWsUpgrade` ignores the request context                                                                                                |
-| WS admission             | `ws/connection.ts:84`                                                                                                                                                                                                | `clients.add(ws)` — the socket's identity is unknown                                                                                         |
-| Turn record              | `ws/run-session.ts:136-144`                                                                                                                                                                                          | recorder built from `{turnId, sessionId, billing}`; `RunningTurn` (`ws/turns.ts:55-77`) has no actor                                         |
-| Follow-up queue          | `QueuedFollowUp`, `ws/turns.ts`; [`slot.queue.push(entry)` in `run-session.ts`](https://github.com/schlessera/brain-kit/blob/e83964853e21c2cbddf91927adfa41238c103cf8/packages/ui-server/src/ws/run-session.ts#L480) | queued entries re-mint `turnId` in the same slot and may come from another socket                                                            |
-| Password login           | `acquirePasswordVerification(key)`, `auth.ts`                                                                                                                                                                        | argon2id verify, failure counting, in-flight reservation, then `issueSessionCookie`                                                          |
-| Passkey login            | `issueLoginSession`, `packages/ui-server/src/middleware/passkeys.ts`                                                                                                                                                 | assertion verified, then `issueSessionCookie`; `row.id` is in scope                                                                          |
-| Passkey **registration** | `INSERT INTO passkey_credentials`, `packages/ui-server/src/db/account-writes.ts`                                                                                                                                     | inserts a credential; calls **neither** helper                                                                                               |
-| Passkey delete           | `passkeys.ts:578-586`                                                                                                                                                                                                | deletes the credential, then a **global** bump                                                                                               |
-| Sockets                  | `ClientSet`, `ws/clients.ts`                                                                                                                                                                                         | `ClientSet` keyed on `ws.raw` — hono mints a fresh `WSContext` per callback                                                                  |
-| Activity subscriptions   | `activity/stream.ts:153`                                                                                                                                                                                             | a **separate** registry keyed on the wrapper, not `ws.raw`                                                                                   |
-| Rollups                  | `migrations/007_activity.sql`; `upsertRollup`, `activity/sql.ts`                                                                                                                                                     | `activity_run_rollups` survives span pruning and carries its own origin/session/job                                                          |
-| Client logout            | `logout: () =>`, `packages/ui-react/src/lib/api-client.ts`; `Sign out everywhere`, `passkey-list.tsx`                                                                                                                | "Sign out everywhere" POSTs `/auth/logout` with no arguments                                                                                 |
-| Unauthorized in the UI   | `status === 401`, `ui-react/src/hooks/use-vpn-status.ts`                                                                                                                                                             | reached by `/api/vpn-check` returning 401, not by a close code                                                                               |
+| Thing | Where | Shape |
+| --- | --- | --- |
+| Cookie mint | `middleware/auth.ts:253` | `setSignedCookie(..., \`${Date.now()}.${epoch}\`, secret, { httpOnly, sameSite: "Strict", secure: true, path: "/", maxAge: 30d })` |
+| Cookie verify | `auth.ts:265-296` | strict `^(\d+)\.(\d+)$`, safe integers, future/expired rejection, `cookieEpoch === sessionsEpoch(db)` |
+| Global epoch | `auth.ts:302-318` | `settings` row; missing = 0; non-integer **throws** |
+| Global revoke | `auth.ts:321-330` | `setSetting` (overflow-guarded) + `clients.closeAll(1008, …)` |
+| Auth routes | `authRoutes`, `app.ts` | mounted **before** the guard at `authGuard(authMode`, `app.ts`; logout guards itself (`resolveCookiePrincipal(c, auth, deps.db)`, `auth.ts`) |
+| Passkey management | `passkeyManagementRoutes`, `app.ts` | mounted **after** the guard ("Mount AFTER the auth guard") |
+| WS guard | `"/ws"`, `app.ts` | origin → `isWsAuthorized` (returns a boolean, `auth.ts:221-237`) → capacity → upgrade |
+| WS upgrade | `ws/connection.ts:262-264` | `createWsUpgrade` ignores the request context |
+| WS admission | `ws/connection.ts:84` | `clients.add(ws)` — the socket's identity is unknown |
+| Turn record | `ws/run-session.ts:136-144` | recorder built from `{turnId, sessionId, billing}`; `RunningTurn` (`ws/turns.ts:55-77`) has no actor |
+| Follow-up queue | `QueuedFollowUp`, `ws/turns.ts`; [`slot.queue.push(entry)` in `run-session.ts`](https://github.com/schlessera/brain-kit/blob/e83964853e21c2cbddf91927adfa41238c103cf8/packages/ui-server/src/ws/run-session.ts#L480) | queued entries re-mint `turnId` in the same slot and may come from another socket |
+| Password login | `acquirePasswordVerification(key)`, `auth.ts` | argon2id verify, failure counting, in-flight reservation, then `issueSessionCookie` |
+| Passkey login | `issueLoginSession`, `packages/ui-server/src/middleware/passkeys.ts` | assertion verified, then `issueSessionCookie`; `row.id` is in scope |
+| Passkey **registration** | `INSERT INTO passkey_credentials`, `packages/ui-server/src/db/account-writes.ts` | inserts a credential; calls **neither** helper |
+| Passkey delete | `passkeys.ts:578-586` | deletes the credential, then a **global** bump |
+| Sockets | `ClientSet`, `ws/clients.ts` | `ClientSet` keyed on `ws.raw` — hono mints a fresh `WSContext` per callback |
+| Activity subscriptions | `activity/stream.ts:153` | a **separate** registry keyed on the wrapper, not `ws.raw` |
+| Rollups | `migrations/007_activity.sql`; `upsertRollup`, `activity/sql.ts` | `activity_run_rollups` survives span pruning and carries its own origin/session/job |
+| Client logout | `logout: () =>`, `packages/ui-react/src/lib/api-client.ts`; `Sign out everywhere`, `passkey-list.tsx` | "Sign out everywhere" POSTs `/auth/logout` with no arguments |
+| Unauthorized in the UI | `status === 401`, `ui-react/src/hooks/use-vpn-status.ts` | reached by `/api/vpn-check` returning 401, not by a close code |
 
 Two findings that are true today, independent of this plan:
 
@@ -140,14 +139,14 @@ Two findings that are true today, independent of this plan:
 **1. One authority: the `principals` table. The epoch goes.** Revision 2 kept
 the global epoch alongside per-row state; review killed that. With a row per
 login, a principal never has a second live cookie, so a per-principal epoch is
-dead weight — and a global epoch bumped _without_ setting `revoked_at` produces
+dead weight — and a global epoch bumped *without* setting `revoked_at` produces
 rows the verifier treats as dead while the UI lists them as live and pruning
 never collects them. Two mechanisms for one concept is how that divergence
 ships. Validity becomes: **signature valid ∧ row exists ∧ `revoked_at IS NULL` ∧
 `now < expires_at`**.
 
-This reverses the hardening plan's decision 3, _"Sessions epoch, not a session
-table"_ (decision 3 in [hardening.md](hardening.md)) — said
+This reverses the hardening plan's decision 3, *"Sessions epoch, not a session
+table"* (decision 3 in [hardening.md](hardening.md)) — said
 out loud, because that decision was correct for what it solved. The epoch bought
 global invalidation with no schema; it cannot buy per-actor revocation or
 attribution, which is what this plan is for.
@@ -298,6 +297,7 @@ Attribution and principal checks remain separate from actual credential,
 filesystem and egress containment. Cron's system identity cannot stand in for
 the schedule's creator or approver.
 
+
 ## 2026-10-08 — Device-local account partitions and auth transitions (#1023)
 
 The [September 30 retention ruling](https://github.com/schlessera/brain-kit/issues/578#issuecomment-5907064902),
@@ -317,14 +317,14 @@ The [real-auth proof](https://github.com/schlessera/brain-kit/pull/1209) establi
 this table; the scope function covers every principal kind
 (`accountScope`, `packages/ui-server/src/middleware/account-partition.ts`):
 
-| Auth mode / principal                | Local account scope              | Reauthentication identity                       |
-| ------------------------------------ | -------------------------------- | ----------------------------------------------- |
-| Password owner login                 | Single owner                     | Same key across logins                          |
-| Passkey owner login in password mode | Same owner as password login     | Same key as password login                      |
-| Tailscale admitted ambient client    | Owner                            | Stable for the same host/root; no app login     |
-| Proxy admitted ambient client        | Upstream user's ambient identity | Stable per upstream user; distinct users differ |
-| None admitted ambient client         | Owner                            | Stable for the same host/root; no app login     |
-| Agent or system principal, any mode  | No account key                   | Cannot open an account partition                |
+| Auth mode / principal | Local account scope | Reauthentication identity |
+| --- | --- | --- |
+| Password owner login | Single owner | Same key across logins |
+| Passkey owner login in password mode | Same owner as password login | Same key as password login |
+| Tailscale admitted ambient client | Owner | Stable for the same host/root; no app login |
+| Proxy admitted ambient client | Upstream user's ambient identity | Stable per upstream user; distinct users differ |
+| None admitted ambient client | Owner | Stable for the same host/root; no app login |
+| Agent or system principal, any mode | No account key | Cannot open an account partition |
 
 This does not add roles or a multi-user authorization model. Host-owned
 sessions/drafts keep the single-owner model; partitioning device-local work is

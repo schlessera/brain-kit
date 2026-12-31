@@ -45,17 +45,17 @@ commit (`2efd725e`): its description plus its input schema, both as
 `JSON.stringify` writes them. D44's count also included the prefixed tool
 name (23–35 characters), which the intercept absorbs.
 
-| tool                   | chars (description + schema) | counted tokens | fitted | residual |
-| ---------------------- | ---------------------------- | -------------- | ------ | -------- |
-| `show_block`           | 2117 + 10,653 = 12,770       | 5270           | 5269   | 1        |
-| `ask_user`             | 684 + 1313 = 1997            | 756            | 778    | −22      |
-| `query_activity`       | 905 + 525 = 1430             | 552            | 542    | 10       |
-| `request_image_mask`   | 665 + 371 = 1036             | 383            | 378    | 5        |
-| `get_current_location` | 768 + 246 = 1014             | 374            | 369    | 5        |
+| tool | chars (description + schema) | counted tokens | fitted | residual |
+| --- | --- | --- | --- | --- |
+| `show_block` | 2117 + 10,653 = 12,770 | 5270 | 5269 | 1 |
+| `ask_user` | 684 + 1313 = 1997 | 756 | 778 | −22 |
+| `query_activity` | 905 + 525 = 1430 | 552 | 542 | 10 |
+| `request_image_mask` | 665 + 371 = 1036 | 383 | 378 | 5 |
+| `get_current_location` | 768 + 246 = 1014 | 374 | 369 | 5 |
 
 Least squares gives **tokens = 0.4168 × chars − 54.1**. The slope is the
 marginal cost of one more character of tool definition, and that is what a
-change to the schema moves, so it is the rate to apply to a _difference_ in
+change to the schema moves, so it is the rate to apply to a *difference* in
 characters. It is not a rate to apply to a whole tool on its own: the
 intercept is not zero, and schema characters alone at 0.4168 would put
 D44's `show_block` at about 4,440, not 5270, because the description is part
@@ -81,20 +81,20 @@ numbers", the `bars` tone's "class of work" sentence (word for word), the
 `steps` variant legend, "Reserved for the one event still happening", "What is
 coming, grouped by day", and "pre-formatted" on four value fields.
 
-| variant      | chars      | prose    | repeated structure | irreducible | ≈ tokens        | prose that restates the description |
-| ------------ | ---------- | -------- | ------------------ | ----------- | --------------- | ----------------------------------- |
-| `comparison` | 1704       | 866      | 184                | 654         | 664–711         | 296                                 |
-| `receipt`    | 1173       | 625      | 277                | 271         | 457–489         | 100                                 |
-| `contact`    | 1108       | 523      | 197                | 388         | 432–462         | 0                                   |
-| `trend`      | 991        | 555      | 80                 | 356         | 386–413         | 269                                 |
-| `stats`      | 983        | 559      | 92                 | 332         | 383–410         | 148                                 |
-| `table`      | 887        | 242      | 80                 | 565         | 346–370         | 37                                  |
-| `schedule`   | 838        | 280      | 80                 | 478         | 327–350         | 48                                  |
-| `quote`      | 761        | 454      | 0                  | 307         | 297–317         | 48                                  |
-| `steps`      | 753        | 319      | 0                  | 434         | 294–314         | 186                                 |
-| `bars`       | 747        | 331      | 80                 | 336         | 291–312         | 331                                 |
-| `timeline`   | 653        | 224      | 80                 | 349         | 255–272         | 101                                 |
-| **all 11**   | **10,598** | **4978** | **1150**           | **4470**    | **≈ 4133–4420** | **1564**                            |
+| variant | chars | prose | repeated structure | irreducible | ≈ tokens | prose that restates the description |
+| --- | --- | --- | --- | --- | --- | --- |
+| `comparison` | 1704 | 866 | 184 | 654 | 664–711 | 296 |
+| `receipt` | 1173 | 625 | 277 | 271 | 457–489 | 100 |
+| `contact` | 1108 | 523 | 197 | 388 | 432–462 | 0 |
+| `trend` | 991 | 555 | 80 | 356 | 386–413 | 269 |
+| `stats` | 983 | 559 | 92 | 332 | 383–410 | 148 |
+| `table` | 887 | 242 | 80 | 565 | 346–370 | 37 |
+| `schedule` | 838 | 280 | 80 | 478 | 327–350 | 48 |
+| `quote` | 761 | 454 | 0 | 307 | 297–317 | 48 |
+| `steps` | 753 | 319 | 0 | 434 | 294–314 | 186 |
+| `bars` | 747 | 331 | 80 | 336 | 291–312 | 331 |
+| `timeline` | 653 | 224 | 80 | 349 | 255–272 | 101 |
+| **all 11** | **10,598** | **4978** | **1150** | **4470** | **≈ 4133–4420** | **1564** |
 
 The token column is each variant's characters times the 0.390–0.417 range.
 It is the marginal cost of that many characters, not a share of 5270.
@@ -191,12 +191,12 @@ keyed work: price the patch with `--tokens`, send it once per backend, and A/B
 it in the loaded configuration. D44's 5270 stands until that entry supersedes
 it.
 
-**Rejected.** _Zod's `reused: "ref"`:_ unreachable through the SDK's path, and
-a fifth larger when forced. _Sharing the `{k, v, tone}` fact row:_ 197 characters
+**Rejected.** *Zod's `reused: "ref"`:* unreachable through the SDK's path, and
+a fifth larger when forced. *Sharing the `{k, v, tone}` fact row:* 197 characters
 at two sites, where `receipt`'s copy carries two descriptions `contact`'s
 does not, so there is nothing identical left to share once the descriptions
-are counted. _Moving `blocks.ts` to plain JSON Schema to escape Zod's `allOf`
-wrapper:_ the SDK's `tool()` takes a Zod shape, and one source of truth for the
+are counted. *Moving `blocks.ts` to plain JSON Schema to escape Zod's `allOf`
+wrapper:* the SDK's `tool()` takes a Zod shape, and one source of truth for the
 schema, the parser and the renderer's types is worth more than eleven
 characters per reference.
 
@@ -217,11 +217,11 @@ tokens. The flat arm is byte-identical to the production listing. The shared
 forms contain three definitions and sixteen reference sites; the trimmed
 form removes the same 23 descriptions pinned by the parser/listing tests.
 
-| form           | input-schema JSON characters | loaded tokens | change from flat |
-| -------------- | ---------------------------: | ------------: | ---------------: |
-| flat           |                       16,702 |         8,723 |                0 |
-| shared         |                       15,136 |         8,157 |      −566 (6.5%) |
-| shared-trimmed |                       13,344 |         7,577 |   −1,146 (13.1%) |
+| form | input-schema JSON characters | loaded tokens | change from flat |
+| --- | ---: | ---: | ---: |
+| flat | 16,702 | 8,723 | 0 |
+| shared | 15,136 | 8,157 | −566 (6.5%) |
+| shared-trimmed | 13,344 | 7,577 | −1,146 (13.1%) |
 
 The full block brief costs 254 counted tokens, nine lines and 705 characters.
 These are the endpoint's counts of the frozen definitions, not a claim that
@@ -261,11 +261,11 @@ without a newline and error-result receipts even when a consumer throws.
 block in a completed turn. Parse rate counts every attempted block call,
 including a rejected call followed by a valid retry.
 
-| form           | completed / attempted | turns with parsed block | call rate | parsed / attempted calls | parse rate |
-| -------------- | --------------------: | ----------------------: | --------: | -----------------------: | ---------: |
-| flat           |               27 / 27 |                      21 |     77.8% |                  22 / 22 |       100% |
-| shared         |               27 / 27 |                      21 |     77.8% |                  23 / 24 |      95.8% |
-| shared-trimmed |               27 / 27 |                      21 |     77.8% |                  22 / 22 |       100% |
+| form | completed / attempted | turns with parsed block | call rate | parsed / attempted calls | parse rate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| flat | 27 / 27 | 21 | 77.8% | 22 / 22 | 100% |
+| shared | 27 / 27 | 21 | 77.8% | 23 / 24 | 95.8% |
+| shared-trimmed | 27 / 27 | 21 | 77.8% | 22 / 22 | 100% |
 
 The shared form's compare-long turn in repetition two first sent `block` as a
 string, which failed the object parser, then sent a valid block. Every contact
@@ -339,11 +339,11 @@ and read-only source/runtime mounts bounded private-data access; the live
 network namespace was shared and the selected fetch route was guarded.
 Actual isolated-network server/parser/handler controls preceded inference.
 
-| Pi form        | logical turn completed              | parsed comparison calls | unique physical requests | strict transport guard                          |
-| -------------- | ----------------------------------- | ----------------------: | -----------------------: | ----------------------------------------------- |
-| flat           | yes, after local prefix rehydration |                       1 |                        2 | failed; historical natural upstream EOF unknown |
-| shared         | yes                                 |                       1 |                        2 | passed, natural upstream EOF observed           |
-| shared-trimmed | yes                                 |                       1 |                        2 | passed, natural upstream EOF observed           |
+| Pi form | logical turn completed | parsed comparison calls | unique physical requests | strict transport guard |
+| --- | --- | ---: | ---: | --- |
+| flat | yes, after local prefix rehydration | 1 | 2 | failed; historical natural upstream EOF unknown |
+| shared | yes | 1 | 2 | passed, natural upstream EOF observed |
+| shared-trimmed | yes | 1 | 2 | passed, natural upstream EOF observed |
 
 **Retained failures and continuation.** The original flat request returned a
 completed exact-model comparison but its observer rejected its required

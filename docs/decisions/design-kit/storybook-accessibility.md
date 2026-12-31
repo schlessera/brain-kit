@@ -8,7 +8,7 @@ and relationships with [other subjects](../design-kit.md#subjects).
 
 ## 2026-09-15 — Storybook stack decisions
 
-Grounded in a Storybook-stack research pass whose findings were _executed_,
+Grounded in a Storybook-stack research pass whose findings were *executed*,
 not read: a throwaway two-package Bun workspace was built and `storybook build`,
 `storybook dev` and browser-mode Vitest were all run green under Bun 1.3.14.
 
@@ -58,13 +58,12 @@ project.
 VR via Vitest 4's `toMatchScreenshot` called from a story's `play` is verified
 working (run 1 writes the baseline, run 2 compares). The cost is that baselines
 are named `-chromium-linux.png` and rendering is not deterministic across
-environments, so _both_ local baseline generation and CI must run inside
+environments, so *both* local baseline generation and CI must run inside
 `mcr.microsoft.com/playwright:v1.63.0-noble`. That is real infrastructure. Ship
 interaction + a11y first; add VR once the component set has stopped moving,
 which also avoids churning baselines during design iteration.
 
 **D11 — adopt `@storybook/addon-mcp@10.6.0` (Preview) and `sb.mock`.**
-
 - `addon-mcp` serves an MCP endpoint at `localhost:6006/mcp` while `storybook
   dev` runs, with `docs` / `development` / `testing` toolsets, so an agent reuses
   the real components instead of inventing markup and can run and self-heal its
@@ -82,7 +81,7 @@ show `setProjectAnnotations` there, but the addon applies it automatically since
 10.3 and the 10.6 scaffold emits no `setupFiles` at all.
 
 **Tailwind v4 trap to verify against, not assume past:** Tailwind v4 silently
-emits _zero_ utilities for components in a sibling workspace package — preflight
+emits *zero* utilities for components in a sibling workspace package — preflight
 present, utilities absent, build exits 0. The fix is an `@source "../<pkg>/src";`
 line. Under D1 the components and the Storybook share one package so this may not
 bite, but any story that renders a `ui-react` component will hit it. Verify by
@@ -100,7 +99,6 @@ components are fluid: no hardcoded 390px, nothing that breaks in a wide
 container. Stories carry a mobile viewport by default plus a desktop one.
 
 Consequences:
-
 - **`PhoneFrame` becomes a Storybook decorator, not a shipped `ui-kit`
   component.** It is a device mock for presenting screens, not a thing the app
   renders. It still gets ported — as story furniture.
@@ -130,7 +128,6 @@ flagged. Two things follow, and both are requirements, not suggestions:
    know the gate is real and not merely configured.
 
 What the a11y wave owns:
-
 - One focus-ring token, applied consistently across every interactive component.
 - Real semantics: the source attaches `onClick` to plain `<div>`/`<span>` in
   `Button`, `ListRow`, `ChoiceOption`, `FileRow`, `QueueItemRow`, `FilterRow`,
@@ -149,11 +146,11 @@ What the a11y wave owns:
 `parameters.a11y.test` is `'error'`. D17's condition for closing itself was not
 that the flip be made but that it be **shown to matter first**, and it was:
 
-| Run, whole suite                                            | Result                           |
-| ----------------------------------------------------------- | -------------------------------- |
+| Run, whole suite | Result |
+|---|---|
 | seeded `<img>` with no `alt` in `Callout`, gate at `'todo'` | 503 passed, 0 failed, **exit 0** |
-| same seed, gate at `'error'`                                | 497 passed, **6 failed, exit 1** |
-| seed removed, gate at `'error'`                             | 503 passed, 0 failed, exit 0     |
+| same seed, gate at `'error'` | 497 passed, **6 failed, exit 1** |
+| seed removed, gate at `'error'` | 503 passed, 0 failed, exit 0 |
 
 The first row is the point. A textbook defect in a real component, rendering in
 six stories, passed CI completely green — so every accessibility claim waves 1-4
@@ -261,6 +258,7 @@ invalid at computed-value time and resets the border to `currentColor`.
 move its border on hover — it has to restate it. `Placeholder`'s retry sets
 `--hv-bd` to its own rest border for exactly this reason, and the reason is
 written next to it, because the code looks like a redundant no-op and is not.
+
 
 ## 2026-10-14 — Central theme parity narrows runtime matrices (#1850)
 

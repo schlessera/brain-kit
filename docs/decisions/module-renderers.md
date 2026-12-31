@@ -1,7 +1,7 @@
 # Module renderers and the diagrams module
 
-**Maintainer decision, 2026-10-16.** A module may contribute _content
-renderers_: code that draws a markdown fence or a file type in the chat, the
+**Maintainer decision, 2026-10-16.** A module may contribute *content
+renderers*: code that draws a markdown fence or a file type in the chat, the
 file viewer and every export path. The first new consumer is a diagrams
 module that adapts the editorial method of the MIT-licensed
 [diagram-design](https://github.com/cathrynlavery/diagram-design) agent skill to
@@ -136,7 +136,7 @@ content-repo config change into code execution in every signed-in browser.
 
 ### 3. Diagrams are a declarative spec in a fence, and geometry is computed
 
-A diagram is a ` ```diagram ` fence holding a versioned YAML spec: type,
+A diagram is a ```` ```diagram ```` fence holding a versioned YAML spec: type,
 nodes, groups, edges, roles and focal marks. For free-layout types it also
 holds node positions on a 4px grid, chosen by the model. Axis types (sequence,
 swimlane, timeline) derive position from order.
@@ -232,10 +232,10 @@ That pair is a derived artifact, never the source.
 
 The seam defines three themes, and a pack must implement all three.
 
-| Theme              | Used for                                                                                                   |
-| ------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `light` and `dark` | Screen only, following the app's `[data-theme]`                                                            |
-| `print`            | Every artifact made to leave the screen: browser print, share as PNG or PDF, `brain render`, `/api/render` |
+| Theme | Used for |
+| --- | --- |
+| `light` and `dark` | Screen only, following the app's `[data-theme]` |
+| `print` | Every artifact made to leave the screen: browser print, share as PNG or PDF, `brain render`, `/api/render` |
 
 The kit already says this of its print theme: "Paper that is printed rather than
 looked at: what a shared PNG or PDF is drawn in"
@@ -243,7 +243,6 @@ looked at: what a shared PNG or PDF is drawn in"
 `light` and `dark` reach an export only when a CLI caller asks for them by name.
 
 In the print theme a pack draws:
-
 - on the document's white ground
 - with the print token values
 - with no washes or translucent fills
@@ -263,7 +262,6 @@ uses the kit's generated print values and white paper for exports
 (`Every export uses`, `packages/ui-react/src/lib/mermaid-theme.ts`).
 
 Rejected:
-
 - **Leave each pack to choose its export palette.** That is exactly how the
   mismatch above happened.
 - **Use `light` for exports.** The kit's light ground is a warm off-white
@@ -302,7 +300,6 @@ neither strips a required notice, which would breach the licence, nor widens
 the gate.
 
 Rejected:
-
 - **A separate `NOTICE` or `THIRD_PARTY_LICENSES.md` file.** It would need a new
   file exemption in the gate for no gain over the licence file.
 - **No notice, by authoring every rule and grammar independently.** That is

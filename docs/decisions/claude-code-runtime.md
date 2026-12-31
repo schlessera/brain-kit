@@ -128,15 +128,15 @@ from the SDK, which the server's default override makes the normal case.
 Run on 2026-09-23 on a Linux x64 workstation, from a worktree of `fe5a225`
 after `bun install`:
 
-| Command                                                                                                                                      | Reported                                                                                                                                                                                |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude --version` (standalone native install on `PATH`)                                                                                     | `2.1.280 (Claude Code)`                                                                                                                                                                 |
-| `node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude --version`                                                                     | `2.1.278 (Claude Code)`                                                                                                                                                                 |
-| `ls -l ~/.local/share/claude/versions` (the standalone install's own store)                                                                  | four files, `2.1.270`, `2.1.271`, `2.1.278`, `2.1.280`, modified 2026-09-12, 09-15, 09-21 and 09-22; the `claude` on `PATH` links to `2.1.280`                                          |
-| a `query()` under Bun with no `pathToClaudeCodeExecutable`, an empty `HOME` and no credentials, stopped at the first `system`/`init` message | `claude_code_version: "2.1.278"`                                                                                                                                                        |
-| the same `query()` with `pathToClaudeCodeExecutable` set to the standalone binary                                                            | `claude_code_version: "2.1.280"`                                                                                                                                                        |
-| a `query()` with no `pathToClaudeCodeExecutable` whose `spawnClaudeCodeProcess` records what it is handed and throws a sentinel error        | the sentinel reaches the caller; `command` is the absolute path of `node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude`, `args` begin `--output-format stream-json --verbose` |
-| `time claude --version`                                                                                                                      | 0.009 s                                                                                                                                                                                 |
+| Command | Reported |
+| --- | --- |
+| `claude --version` (standalone native install on `PATH`) | `2.1.280 (Claude Code)` |
+| `node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude --version` | `2.1.278 (Claude Code)` |
+| `ls -l ~/.local/share/claude/versions` (the standalone install's own store) | four files, `2.1.270`, `2.1.271`, `2.1.278`, `2.1.280`, modified 2026-09-12, 09-15, 09-21 and 09-22; the `claude` on `PATH` links to `2.1.280` |
+| a `query()` under Bun with no `pathToClaudeCodeExecutable`, an empty `HOME` and no credentials, stopped at the first `system`/`init` message | `claude_code_version: "2.1.278"` |
+| the same `query()` with `pathToClaudeCodeExecutable` set to the standalone binary | `claude_code_version: "2.1.280"` |
+| a `query()` with no `pathToClaudeCodeExecutable` whose `spawnClaudeCodeProcess` records what it is handed and throws a sentinel error | the sentinel reaches the caller; `command` is the absolute path of `node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude`, `args` begin `--output-format stream-json --verbose` |
+| `time claude --version` | 0.009 s |
 
 The versions directory shows a host-installed binary that took four versions
 in ten days on one workstation. It does not show who or what installed each
@@ -186,14 +186,14 @@ unnecessary.
 
 ### The alternatives, and why each lost
 
-| Mechanism                                                                                                | Failure mode                                                                                                                                                                                                                                                                                             | Why it lost                                                                                                                                                                                                                                                             |
-| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Keep a host-installed binary, pinned** (`claude install <version>` in the image build, bumped by hand) | The pin and the SDK lockfile drift apart in either direction, and nothing checks that they agree.                                                                                                                                                                                                        | The runner-up, and what the `CLAUDE_CODE_PATH` override still allows. Lost because it adds a second pin to coordinate, in a file this repo's tests cannot read.                                                                                                         |
-| **Rebuild on release, installing `latest`**                                                              | The version is whatever was newest at build time. Two builds of one commit can differ; a rollback cannot rebuild the old binary.                                                                                                                                                                         | Not reproducible.                                                                                                                                                                                                                                                       |
-| **Entrypoint updates before serving** (`claude update`)                                                  | Boot needs the network and fails or stalls when the download does; the version changes on a restart with no code change; a partial download at boot.                                                                                                                                                     | The executable prefix is immutable at runtime ("Immutable executable prefix" in the container privilege record, brain-hosting-template), so the entrypoint would have to write it; and a version that moves on restart is exactly the invisibility this spike is about. |
-| **Sidecar or scheduled updater**                                                                         | The binary changes under a running server, possibly between two turns of one conversation, with no deploy event to attach a re-check to.                                                                                                                                                                 | Same immutability conflict, and the worst observability of the set.                                                                                                                                                                                                     |
-| **`npx`/`bunx` resolution at spawn**                                                                     | Unless run with `--no-install` against a preinstalled package, a spawn can download (`bunx --help`: "automatically installing into a global shared cache if not installed"), and the resolved version can change between turns; the package cache is a writable place the spawned executable comes from. | Without `--no-install` it makes the registry a runtime dependency. With it, over a preinstalled Claude Code package, it is the pinned host install above plus a resolution step on every turn — still a second pin, and no longer the SDK's binary.                     |
-| **Do nothing**                                                                                           | Today's state: whatever binary the host installs, pinned or not, and nothing in this repo knows which.                                                                                                                                                                                                   | The problem this record exists to fix.                                                                                                                                                                                                                                  |
+| Mechanism | Failure mode | Why it lost |
+| --- | --- | --- |
+| **Keep a host-installed binary, pinned** (`claude install <version>` in the image build, bumped by hand) | The pin and the SDK lockfile drift apart in either direction, and nothing checks that they agree. | The runner-up, and what the `CLAUDE_CODE_PATH` override still allows. Lost because it adds a second pin to coordinate, in a file this repo's tests cannot read. |
+| **Rebuild on release, installing `latest`** | The version is whatever was newest at build time. Two builds of one commit can differ; a rollback cannot rebuild the old binary. | Not reproducible. |
+| **Entrypoint updates before serving** (`claude update`) | Boot needs the network and fails or stalls when the download does; the version changes on a restart with no code change; a partial download at boot. | The executable prefix is immutable at runtime ("Immutable executable prefix" in the container privilege record, brain-hosting-template), so the entrypoint would have to write it; and a version that moves on restart is exactly the invisibility this spike is about. |
+| **Sidecar or scheduled updater** | The binary changes under a running server, possibly between two turns of one conversation, with no deploy event to attach a re-check to. | Same immutability conflict, and the worst observability of the set. |
+| **`npx`/`bunx` resolution at spawn** | Unless run with `--no-install` against a preinstalled package, a spawn can download (`bunx --help`: "automatically installing into a global shared cache if not installed"), and the resolved version can change between turns; the package cache is a writable place the spawned executable comes from. | Without `--no-install` it makes the registry a runtime dependency. With it, over a preinstalled Claude Code package, it is the pinned host install above plus a resolution step on every turn — still a second pin, and no longer the SDK's binary. |
+| **Do nothing** | Today's state: whatever binary the host installs, pinned or not, and nothing in this repo knows which. | The problem this record exists to fix. |
 
 ### What this costs
 
@@ -349,18 +349,17 @@ so it holds itself to these rules:
   depends on the property.** Every case first needs the model to have requested
   the tool under test and the hooks and callback it involves to have been seen
   firing or not firing as the case expects. Then:
-  - _a bypass_ (the tool runs without `canUseTool`): the control is the same
+  - *a bypass* (the tool runs without `canUseTool`): the control is the same
     call with the `ask` registered, where the callback must be consulted;
-  - _an override_ (the `ask`, or an in-process `deny`, stops it): the control
+  - *an override* (the `ask`, or an in-process `deny`, stops it): the control
     is the same call without the overriding hook, where the tool must run;
-  - _not a bypass_ (`touch <path>`, `permissions.allow`,
+  - *not a bypass* (`touch <path>`, `permissions.allow`,
     `defaultMode: "bypassPermissions"`): the observation is that the callback
     was consulted, and the control is an allowing callback, under which the
     tool must run.
 
   Anything else — no tool request, an auth or `init` failure, a hook that never
   fired — is **inconclusive**, and an inconclusive case fails the probe.
-
 - **Both command shapes, as #154 learned.** The classifier case runs `echo hi`
   and `touch <path>` in the same harness; one probe command proves nothing
   about another.
@@ -391,14 +390,14 @@ restating the behaviour with no version — plus historical anchors that are
 deliberately left alone. D44's CLI version was not recorded, so it is unknown
 until re-measured.
 
-| Site                                                                                                   | What it asserts                                                                                                                                                                                                                                                                                                                              | Re-checked by                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `DO NOT WEAKEN THIS INTO A FALLTHROUGH`, `packages/ui-backend-claude/src/permission-hooks.ts`          | Three things admit a tool before `canUseTool` — the safe-command classifier (`echo hi` with an empty allowlist), a built-in tool's own check (`ToolSearch`), a project-settings `PreToolUse` hook returning `allow` — and an explicit `ask` beats all three. `permissions.allow` rules and `defaultMode: "bypassPermissions"` do not bypass. | Probe cases for each of the three, each with and without the `ask`, plus the two negative controls.                            |
-| `Both hooks exist to rewrite`, `packages/ui-backend-claude/src/input-rewrite-hooks.ts`                 | A hook's `updatedInput` applies with no decision, and the permission path sees the rewritten input.                                                                                                                                                                                                                                          | Probe case: rewrite with no decision; assert the executed input and the `canUseTool` input.                                    |
-| `The runtime precedence modelled by`, `packages/ui-backend-claude/tests/allowlist-enforcement.test.ts` | The precedence `runToolCall` models, (a)–(e). The test cannot re-measure it.                                                                                                                                                                                                                                                                 | The cases above plus the composition case. A changed result changes the model in the test in the same PR.                      |
-| `the one answer that beats`, `packages/ui-backend-claude/tests/no-grant-surface.test.ts`               | The same three opinions, and that `ask` is what forces the decision.                                                                                                                                                                                                                                                                         | Same probe cases.                                                                                                              |
-| `That third vector is stated here`, `docs/decisions/voice-permission.md`                               | An in-process `deny` beats a project-settings `allow`.                                                                                                                                                                                                                                                                                       | Probe case: settings `allow` against in-process `deny`, with the positive control of the settings hook alone running the tool. |
-| `Three measured examples from the Claude SDK`, `docs/extending/agent-backends.md`                      | The same three mechanisms and the `ask`, restated for backend authors with no version attached.                                                                                                                                                                                                                                              | Updated in the same PR as the constant whenever a probe result changes.                                                        |
+| Site | What it asserts | Re-checked by |
+| --- | --- | --- |
+| `DO NOT WEAKEN THIS INTO A FALLTHROUGH`, `packages/ui-backend-claude/src/permission-hooks.ts` | Three things admit a tool before `canUseTool` — the safe-command classifier (`echo hi` with an empty allowlist), a built-in tool's own check (`ToolSearch`), a project-settings `PreToolUse` hook returning `allow` — and an explicit `ask` beats all three. `permissions.allow` rules and `defaultMode: "bypassPermissions"` do not bypass. | Probe cases for each of the three, each with and without the `ask`, plus the two negative controls. |
+| `Both hooks exist to rewrite`, `packages/ui-backend-claude/src/input-rewrite-hooks.ts` | A hook's `updatedInput` applies with no decision, and the permission path sees the rewritten input. | Probe case: rewrite with no decision; assert the executed input and the `canUseTool` input. |
+| `The runtime precedence modelled by`, `packages/ui-backend-claude/tests/allowlist-enforcement.test.ts` | The precedence `runToolCall` models, (a)–(e). The test cannot re-measure it. | The cases above plus the composition case. A changed result changes the model in the test in the same PR. |
+| `the one answer that beats`, `packages/ui-backend-claude/tests/no-grant-surface.test.ts` | The same three opinions, and that `ask` is what forces the decision. | Same probe cases. |
+| `That third vector is stated here`, `docs/decisions/voice-permission.md` | An in-process `deny` beats a project-settings `allow`. | Probe case: settings `allow` against in-process `deny`, with the positive control of the settings hook alone running the tool. |
+| `Three measured examples from the Claude SDK`, `docs/extending/agent-backends.md` | The same three mechanisms and the `ask`, restated for backend authors with no version attached. | Updated in the same PR as the constant whenever a probe result changes. |
 
 | `createSdkMcpServer({ alwaysLoad: true })`, `docs/decisions/design-kit/tool-loading.md` (D44) | Two different kinds of claim. That `createSdkMcpServer({ alwaysLoad })` stamps `_meta["anthropic/alwaysLoad"]` is SDK behaviour, asserted keylessly by `"anthropic/alwaysLoad"`, `packages/ui-backend-claude/tests/sdk-options-mcp.test.ts` and `every bridge tool ships ALWAYS LOADED`, `tests/bridge-tools.test.ts` and `the same tool registered without the flag`, `tests/bridge-tools.test.ts`. That the CLI honours the stamp, and that first-frame latency did not move, is CLI behaviour. | The SDK half by the existing tests. The CLI half needs a live run of both arms — stamp set and unset — on the new pair, recording the pair from `init` and observing whether the bridge tools reached the model undeferred. `scripts/measure/measure-show-block.ts` can run either arm (with and without `--always-load`; `ALWAYS_LOAD`, [pre-#209 harness lines 304 and 369](https://github.com/schlessera/brain-kit/blob/af2affb2e939cc39446abeaccc704b617d9e6fd7/scripts/measure-show-block.ts#L304-L369)), but it records no version and nothing in it compares the two arms or checks deferral, so it does not re-check this as it stands. Extending it is part of #209. `--tokens` prices schemas through the API and never runs the CLI, so it re-checks nothing here. |
 
@@ -418,17 +417,17 @@ container privilege record's own version anchors moved with it to
 brain-hosting-template.
 
 None of the live sites is accepted as unverifiable. What stays unverifiable is
-the absence of a _fourth_ mechanism — `AT LEAST three`,
+the absence of a *fourth* mechanism — `AT LEAST three`,
 `permission-hooks.ts` already says three is what has been measured, not a
 closed set — and no probe can close that.
 
 ## Where the work goes
 
-| Repository             | What                                                                                                                                                                                                                                                                                          |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| brain-kit              | #209: the measured-runtime constant, the guard test and the probe. #211: the per-turn version record and the boot probe. #213: `CLAUDE_CODE_PATH` unset runs the built-in binary, after both. #210: whether to pin the SDK exactly — a question, not yet a task.                              |
+| Repository | What |
+| --- | --- |
+| brain-kit | #209: the measured-runtime constant, the guard test and the probe. #211: the per-turn version record and the boot probe. #213: `CLAUDE_CODE_PATH` unset runs the built-in binary, after both. #210: whether to pin the SDK exactly — a question, not yet a task. |
 | brain-hosting-template | [brain-hosting-template#1](https://github.com/schlessera/brain-hosting-template/issues/1): the image installs no separate Claude Code, commits its lockfile, installs optional dependencies for the image's libc, and rebuilds when the lockfile moves. That rebuild is the update mechanism. |
-| Each deployment        | Applying the release, and removing any deployment-specific Claude Code install or `CLAUDE_CODE_PATH` setting. Tracked by the deployment; not restated here.                                                                                                                                   |
+| Each deployment | Applying the release, and removing any deployment-specific Claude Code install or `CLAUDE_CODE_PATH` setting. Tracked by the deployment; not restated here. |
 
 ## 2026-09-23 — Subscription billing and authentication
 
@@ -501,12 +500,12 @@ binary was found that picks the credential differently for a non-default base
 URL. That is a static reading, not a wire observation against the real
 endpoint.
 
-| Credentials in the CLI's environment | `init.apiKeySource`     | `accountInfo().tokenSource` | What `/v1/messages` carried                                       |
-| ------------------------------------ | ----------------------- | --------------------------- | ----------------------------------------------------------------- |
-| OAuth token only                     | `none`                  | `CLAUDE_CODE_OAUTH_TOKEN`   | `Authorization: Bearer sk-ant-oat01-…` plus the OAuth beta header |
-| API key only                         | `ANTHROPIC_API_KEY`     | `none`                      | `x-api-key`                                                       |
-| **Both**                             | **`ANTHROPIC_API_KEY`** | `CLAUDE_CODE_OAUTH_TOKEN`   | **`x-api-key` only**                                              |
-| Neither                              | `none`                  | `none`                      | no request; the turn ends "Not logged in · Please run /login"     |
+| Credentials in the CLI's environment | `init.apiKeySource` | `accountInfo().tokenSource` | What `/v1/messages` carried |
+| --- | --- | --- | --- |
+| OAuth token only | `none` | `CLAUDE_CODE_OAUTH_TOKEN` | `Authorization: Bearer sk-ant-oat01-…` plus the OAuth beta header |
+| API key only | `ANTHROPIC_API_KEY` | `none` | `x-api-key` |
+| **Both** | **`ANTHROPIC_API_KEY`** | `CLAUDE_CODE_OAUTH_TOKEN` | **`x-api-key` only** |
+| Neither | `none` | `none` | no request; the turn ends "Not logged in · Please run /login" |
 
 **The API key silently wins.** With both present the OAuth token is not sent at
 all, and nothing warns: `accountInfo()` still reports the OAuth token as the
@@ -595,7 +594,6 @@ subscription authenticates.
   into the CLI's prompt — works across machines, but it needs an interactive
   terminal to paste into. Probes of the login flow are credential-minting
   actions and are not run by agents.
-
 - **Rotation is a restart.** The token lives in the environment, so replacing
   it means changing the host's secret and restarting. `claude auth login`
   (subscription by default, `--console` for API billing) stores refreshable
@@ -682,7 +680,6 @@ subscription authenticates.
    profile requires — subscription for a credential-free profile — not with
    `classifyBilling`, since both can regress together. A mismatch flags the run
    and logs a warning. Tracked in #211.
-
 3. **An auth failure is its own outcome.** `authentication_failed` (and the
    other account classes the SDK names — `oauth_org_not_allowed`,
    `account_on_hold`, `billing_error`; `sdk.d.ts:3484`) ends a turn as a
@@ -1030,6 +1027,7 @@ stay absent, and the billing receipt is explicitly unknown. Application price
 provenance remains #1206. Live model rates, classifier choices, latency and
 first-party-only behavior remain outside this keyless evidence.
 
+
 ## 2026-10-08 — Haiku 5.5 and the 293 runtime (#1238)
 
 The [official model configuration](https://code.claude.com/docs/en/model-config#model-aliases)
@@ -1073,6 +1071,7 @@ No default chat profile or core completion model changes. No live inference,
 new billing policy, authentication fallback or usage-provenance contract is
 part of this upgrade.
 
+
 ## 2026-10-08 — Explicit default permissions in the core runner (#1275)
 
 The [separate core permission ruling](https://github.com/schlessera/brain-kit/issues/1275#issuecomment-6066625612)
@@ -1107,12 +1106,12 @@ synthetic credentials and a scripted loopback Messages origin. Two serial
 `query()` calls shared a session through `resume`; each completed exactly one
 response with one input and one output token and no cache tokens.
 
-| Measurement                      | First turn | Resumed turn |
-| -------------------------------- | ---------: | -----------: |
-| Completed response input/output  |      1 / 1 |        1 / 1 |
-| Raw result `usage` input/output  |      1 / 1 |        1 / 1 |
-| Result `modelUsage` input/output |      1 / 1 |        2 / 2 |
-| Result `total_cost_usd`          |   0.000018 |     0.000036 |
+| Measurement | First turn | Resumed turn |
+| --- | ---: | ---: |
+| Completed response input/output | 1 / 1 | 1 / 1 |
+| Raw result `usage` input/output | 1 / 1 | 1 / 1 |
+| Result `modelUsage` input/output | 1 / 1 | 2 / 2 |
+| Result `total_cost_usd` | 0.000018 | 0.000036 |
 
 The model was `claude-sonnet-4-6` in both requests. This reproduces CLI
 session-cumulative cost/modelUsage without a provider call. It makes no claim
@@ -1168,6 +1167,7 @@ the documented setting avoids relying on that undocumented switch.
 and does not meet the absence requirement. These receipts establish assembly
 at a local origin, not first-party request bytes, subscription eligibility or
 provider cache hits. No live-provider measurement is implied.
+
 
 ### Host-owned stored-login refresh (2026-10-16 amendment)
 
@@ -1252,6 +1252,7 @@ concurrent refresh and cancellation, and prove that worker environment, files,
 logs and reachable sockets contain no provider credential. The broader network,
 policy, socket masking and first-party tool qualification in #1665 also remains
 required. No acceptance criterion is waived by delivering this resolver first.
+
 
 ### First-party host-relay native protocol qualification (2026-10-16)
 
@@ -1410,6 +1411,7 @@ qualification. Those limits remain open and do not create a dependency on
 closing every other acceptance criterion of #1665 before #1666 can consume
 this concrete delivered prerequisite.
 
+
 ### Prepared transport through ordinary SDK assembly
 
 The existing SDK turn builder accepts the same concrete host-prepared proxy
@@ -1545,13 +1547,13 @@ provider cache hits or savings.
 New hosted sessions remove these process-local built-ins and retain the
 selection in host prompt-context storage for every later resume:
 
-| Built-in                               | Hosted reason                                                                                                     |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `CronCreate`, `CronDelete`, `CronList` | Native jobs belong to a per-turn process; the host owns durable schedules.                                        |
-| `ScheduleWakeup`                       | Native wakeups end with that process.                                                                             |
-| `RemoteTrigger`                        | The pinned runtime reports that the tool is disabled.                                                             |
-| `SendMessage`                          | The maintainer chose removal: hosted Agent calls are foreground, so no live background agent remains to continue. |
-| `ListAgents`                           | No live background worker remains to address after the foreground Agent call.                                     |
+| Built-in | Hosted reason |
+| --- | --- |
+| `CronCreate`, `CronDelete`, `CronList` | Native jobs belong to a per-turn process; the host owns durable schedules. |
+| `ScheduleWakeup` | Native wakeups end with that process. |
+| `RemoteTrigger` | The pinned runtime reports that the tool is disabled. |
+| `SendMessage` | The maintainer chose removal: hosted Agent calls are foreground, so no live background agent remains to continue. |
+| `ListAgents` | No live background worker remains to address after the foreground Agent call. |
 
 NotebookEdit remains registered for governed typed native writes; a strict-mode
 refusal is not evidence that the governed contract is unusable. Reference tools

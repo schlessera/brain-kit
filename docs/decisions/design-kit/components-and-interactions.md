@@ -34,16 +34,15 @@ non-negotiable rules. Porting without them would mean deliberately discarding
 part of the source.
 
 The specification, verbatim enough to implement against:
-
 - **Hover**: surface one step up (`#1a1d22`), border to `#3a3e47` on controls.
   The tone never changes — "a control that looks like something else on hover
   has lied about what it does".
 - **Pressed**: `translateY(1px)` + `brightness(.94)`. No colour change, no ripple.
 - **Focus**: 2px `#e8e4df` outline, offset **+2 on controls / −2 on full-width
-  rows** so nothing clips it. Ink, not amber or teal, because focus says _where
-  you are_, not what a thing means. `:focus-visible`, not `:focus`.
+  rows** so nothing clips it. Ink, not amber or teal, because focus says *where
+  you are*, not what a thing means. `:focus-visible`, not `:focus`.
 - **Disabled**: `opacity .45` + `pointer-events:none` + `aria-disabled`, plus a
-  mono line saying _why_.
+  mono line saying *why*.
 - **Interactive treatment appears only when a handler is passed** — a row with
   no `onClick` is not focusable and gets no hover, so a static list never
   pretends to be clickable. This is an API contract, not styling.
@@ -60,8 +59,8 @@ part of its accessible name ("Approve this edit, enqueue"); `aria-live="polite"`
 on StreamingAnswer's phase line and InlineToast; `prefers-reduced-motion` drops
 `breathe` to a static dot; and hit targets are not visual size.
 
-**The hit-target rule has teeth.** 44px minimum on touch, but a 44px _target_ is
-not a 44px _box_ — small visuals stay small and extend their target past the
+**The hit-target rule has teeth.** 44px minimum on touch, but a 44px *target* is
+not a 44px *box* — small visuals stay small and extend their target past the
 paint. The constraint: expansion per side must be ≤ half the distance to the
 nearest interactive neighbour, so a row of expanded targets needs `gap` ≥ 2× the
 inset. The README records what happens otherwise: a neighbour's invisible
@@ -82,14 +81,14 @@ A full light theme now exists with a published token contract, so
 `initialGlobals: { theme }` across two Vitest projects is back on. The important
 part is that **a light theme is not the dark theme inverted** — every dark
 accent was chosen to glow against `#0c0e12` and collapses on paper (amber is
-2.2:1 against white, gold 1.8:1). The rule is _hue carries the meaning,
-lightness carries the contrast_.
+2.2:1 against white, gold 1.8:1). The rule is *hue carries the meaning,
+lightness carries the contrast*.
 
 **Accents carry two values in light mode**, where dark needed one: a darkened
 **ink** for text, icons and borders, and the original **fill** for solid
 surfaces that take near-black text. Fill-as-text is illegible; ink-as-fill turns
 the primary button to mud. Small marks need a third step — at 6-8px a darkened
-accent reads black, so status dots use a mid value. Tints use the _fill_ hue at
+accent reads black, so status dots use a mid value. Tints use the *fill* hue at
 8-14%, never the ink hue, which reads as dirt. Alpha ink stays banned in both
 themes, and the focus ring is ink in both.
 
@@ -106,18 +105,18 @@ D16 kept desktop chrome in `ui-react` because the design was mobile-only. The
 design now has two full desktop layouts and two new components, so `SideRail`
 and `CommandPalette` join the kit and the breakpoint ladder is specified:
 
-| Breakpoint      | Nav                       | Layout                          |
-| --------------- | ------------------------- | ------------------------------- |
-| ≤ 479 phone     | TabBar, 5 slots           | one pane, pushes                |
-| 480-899 tablet  | SideRail collapsed (60px) | list + detail                   |
-| 900-1279 laptop | SideRail expanded (208px) | list + detail                   |
-| ≥ 1280 desktop  | SideRail + ⌘K palette     | rail + list + detail + evidence |
+| Breakpoint | Nav | Layout |
+|---|---|---|
+| ≤ 479 phone | TabBar, 5 slots | one pane, pushes |
+| 480-899 tablet | SideRail collapsed (60px) | list + detail |
+| 900-1279 laptop | SideRail expanded (208px) | list + detail |
+| ≥ 1280 desktop | SideRail + ⌘K palette | rail + list + detail + evidence |
 
 Same component files as mobile; only frame and density change. Body 13.5 → 13px
 (meta stays 9-12px mono); serif titles step 17 → 19 → 21 per pane width; answer
 prose caps at **720px measure** however wide the window; StatTiles 3-up at 720px
 and 4-up past 1100px; ComparisonTable may take a fourth column past 1100px,
-never at 390px. Desktop may reveal _secondary_ actions on row hover — never
+never at 390px. Desktop may reveal *secondary* actions on row hover — never
 state, provenance or effect chips, because those are what the row means. Focus
 order is rail → list → detail → composer, and a resolved decision moves focus to
 the next list item, never to the top of the document.
@@ -149,7 +148,6 @@ counterpart.
 <a id="also-noted"></a>
 
 ### Also noted
-
 - `Composer` is a display component in the design — a styled span, not a live
   input. The README says to wire it to a real `<textarea>` with `:focus-visible`
   when implementing. That is net-new work, not a port.
@@ -212,7 +210,7 @@ Decisions made inside the wave that bind later ones:
   (`--bk-button-hover-bg-ghost: var(--bk-color-raised)`). `--bk-hover-surface`
   was deleted outright as a duplicate of `raised`: **a second name for one
   colour is how two colours start.** The primary button lifts to
-  `--bk-color-amber-lift`, _not_ to gold — identical value in this palette, but
+  `--bk-color-amber-lift`, *not* to gold — identical value in this palette, but
   "amber one step up" is what the hover means, and a theme that moved gold must
   not drag the primary button's hover behind it.
 - **A token that refers to another must name one that exists** — asserted by a
@@ -245,7 +243,7 @@ Disproved two ways before the fix was written:
   `scrollWidth` 448 in `clientWidth` 448 — **the DC runtime does not overflow.**
 
 **The actual cause is the `sc-host` decision.** Under DC the flex items were the
-_wrapper divs_, and each Button was a block child inside one, so `width: 100%`
+*wrapper divs*, and each Button was a block child inside one, so `width: 100%`
 resolved against a shrink-to-fit box and came out content-sized. Wave 1 dropped
 the wrapper deliberately, and recorded that those declarations "become live,
 doing exactly what their author wrote them to do". Here what the author wrote
@@ -286,7 +284,7 @@ DC actually draws ApprovalCard's buttons **content-sized at 155/65**;
 `block={false}` would have been byte-identical parity. The 50/50 split is a
 deliberate divergence, kept because the content-sized result is an accident of
 the wrapper rather than anyone's decision, and the `hint-size="50%"` annotation
-is the only _stated_ intent. It shows in parity as one property on two nodes.
+is the only *stated* intent. It shows in parity as one property on two nodes.
 
 Note the ambiguity honestly: in the DC **editor** the designer saw 50/50
 (hints apply while streaming); in the settled **catalog** they would have seen
@@ -299,7 +297,7 @@ resolved.
 ### The test
 
 `overflowing()` in `stories/_stage.tsx` compares `scrollWidth` to `clientWidth`
-_and_ names which element escaped. Proven failing first:
+*and* names which element escaped. Proven failing first:
 
 ```
 content is 686px wide inside a 360px box
@@ -330,7 +328,7 @@ Wave 1's `Toggle` is correct only because its track has no border.
 
 Deliberately reported rather than silently fixed: `inset: -10px` would need
 `gap ≥ 20`, and the design's gap is 18 — so "fixing" it reintroduces the click
-theft the gap rule exists to prevent. The stories assert the _real_ measured
+theft the gap rule exists to prevent. The stories assert the *real* measured
 numbers, and `NarrowGapStealsTheClick` reproduces the theft at `gap: 10` on
 demand. **This needs the designer, not a patch.**
 
@@ -421,11 +419,11 @@ and the reason to change it lives outside.
 
 Three modes, and the middle one is the design's, untouched:
 
-| Props passed            | Mode         | Behaviour                                           |
-| ----------------------- | ------------ | --------------------------------------------------- |
-| neither                 | uncontrolled | starts closed, toggles itself                       |
-| `open`                  | **seeded**   | **the design's exactly** — seeds once, then ignored |
-| `open` + `onOpenChange` | controlled   | the parent owns the value                           |
+| Props passed | Mode | Behaviour |
+|---|---|---|
+| neither | uncontrolled | starts closed, toggles itself |
+| `open` | **seeded** | **the design's exactly** — seeds once, then ignored |
+| `open` + `onOpenChange` | controlled | the parent owns the value |
 
 **The presence of BOTH props is what hands over control**, not `open` alone.
 That is the whole reason the divergence is cheap: every existing call site
@@ -570,7 +568,7 @@ rather than by coherence:
   real brands and real people. No exceptions.
 - **Runtime fallbacks are developer-facing defaults and parity anchors.** They
   are visible only to a consumer who renders a component with no props. They
-  stay verbatim _unless they carry a real brand or a real person_, because
+  stay verbatim *unless they carry a real brand or a real person*, because
   divergence costs us the ability to parity-compare — and that has repeatedly
   paid, including twice in wave 4.
 
@@ -643,21 +641,21 @@ desktop layout honestly, without pretending to be a browser.
 All 58 sources swept. **254 props carry a non-empty `data-props` default; 12
 diverge** between DC's propless render and ours. The rest are identical
 (reachable `??`/`||` fallbacks, booleans read as `!== false`, or equality checks
-where the default _is_ the un-passed branch), or already covered by wave 1's
+where the default *is* the un-passed branch), or already covered by wave 1's
 "genuinely optional props stay bare".
 
 **Decision: keep the port as it is. Do not resolve `data-props` defaults into
 React defaults.**
 
-The deciding argument is what those twelve defaults actually _are_. Nine of them
+The deciding argument is what those twelve defaults actually *are*. Nine of them
 are booleans and enums whose default makes the component render its **emphasised**
 state: `ChoiceOption.selected`, `ListRow.selected`, `FileRow.active`,
 `StatusDot.pulse`, `ActionCard.footPulse`, `Callout.italic`,
 `ScreenHeader.metaTone='teal'`, `ActionCard.rightMetaTone='red'`,
 `TrendChart.deltaTone='red'`.
 
-Reproducing DC would make a propless `ChoiceOption` render _selected_ and a
-propless `TrendChart` render _red_. The sharpest case is `TrendChart.deltaTone`:
+Reproducing DC would make a propless `ChoiceOption` render *selected* and a
+propless `TrendChart` render *red*. The sharpest case is `TrendChart.deltaTone`:
 `'red'` as a React default would make **every un-toned delta read as bad news**.
 
 So the `data-props` defaults are optimised for a catalog preview — "show me what
@@ -681,7 +679,7 @@ reachable, so the port is right by any reading.)
 `AgentRunCard.progress` is the only case where a `??` **exists and is
 unreachable**: `Number(p.progress ?? 72)` sits beside
 `showProgress: p.progress !== undefined`. Every other divergence is honestly
-signalled by having no fallback at all; this one _looks_ like a kept fallback
+signalled by having no fallback at all; this one *looks* like a kept fallback
 while behaving like the rest. That is a readability trap in the source — dead
 code that reads as live — and it is why this whole question looked like a new
 policy rather than an old one.
@@ -800,6 +798,7 @@ without the pointer-gated hints. The alternatives were weighed and rejected:
 What would reopen this is a signal that says a hardware keyboard is present,
 not a better guess from the pointer.
 
+
 <a id="2026-09-22--the-composer-follows-soft-wrap"></a>
 
 ## 2026-09-22 — the composer follows soft wrap
@@ -828,10 +827,10 @@ ceiling. Scaling 96px by `maxRows` instead was tried first and rejected: it
 spreads the default's deliberate ~4.90-line shortfall to every other row count,
 so a three-row field clipped by a pixel that no shipped behaviour had clipped.
 
-**Alternatives refused.** _Measuring `scrollHeight` in a layout effect:_ a
+**Alternatives refused.** *Measuring `scrollHeight` in a layout effect:* a
 forced synchronous layout per keystroke, and either a `setState` that commits
 twice per character or a direct style write that makes the height a thing the
-render does not know about. _The stacked-grid replica_ (a hidden copy of the
+render does not know about. *The stacked-grid replica* (a hidden copy of the
 value in the same grid cell): works everywhere, but doubles the text in the
 DOM, and its correctness rests on two elements' text metrics never diverging.
 Both buy back browsers that will have `field-sizing` before either would ship
@@ -877,11 +876,11 @@ document.
 - **A message with no block sends exactly what it sent before**, so the
   common case cannot regress.
 
-**Rejected.** _Capturing the rendered DOM:_ the ref covered only the last text
+**Rejected.** *Capturing the rendered DOM:* the ref covered only the last text
 group, the app's Tailwind classes do not exist in the render template, and a
-phone-width dark screen is not a page. _Server-side rendering:_ it would put
+phone-width dark screen is not a page. *Server-side rendering:* it would put
 React and the kit into `ui-server`, or into `render-template` and so into
-`core`. _Reusing the light theme for print:_ its washes and translucent
+`core`. *Reusing the light theme for print:* its washes and translucent
 borders assume a screen, and fade or turn muddy on a grayscale printer.
 
 **One layout change the ruling did not name.** It placed per-format layout in
@@ -1045,6 +1044,7 @@ pre-1.0 API break ships in a minor: callers pass identity and optional facts
 explicitly. This is an approved exception to D30's parity defaults; examples
 remain in stories. No attachment protocol or persistence contract changes.
 
+
 <a id="2026-10-07--code-fences-compose-codeblock-1142"></a>
 
 ## 2026-10-07 — Code fences compose CodeBlock (#1142)
@@ -1067,6 +1067,7 @@ command or copy glyph when the corresponding input/action is absent; the
 maintainer accepted these pre-1.0 breaking changes in a minor. Other hosts
 must pass `lang`, `code` or `children`, and their real `action` explicitly.
 No tool schema, protocol or permission semantics change.
+
 
 <a id="2026-10-07--recorded-subagents-use-state-rings-1145"></a>
 
@@ -1104,6 +1105,7 @@ This is an approved exception to D30 parity defaults; examples live in
 fixtures and stories. Hosts pass compact and real navigation callbacks;
 no new wire contract, telemetry or extension seam is introduced.
 
+
 <a id="2026-10-09--d55-native-icon-and-text-actions-1379"></a>
 
 ## 2026-10-09 — D55: native icon and text actions (#1379)
@@ -1135,15 +1137,15 @@ a pressed translation, and native disabled behaviour at opacity .45.
 
 Composite hit areas remain raw with a closed reason vocabulary:
 
-| Code      | Reason                                                                          |
-| --------- | ------------------------------------------------------------------------------- |
-| `row`     | Composite full-width list, menu or disclosure content that ListRow cannot draw. |
-| `select`  | Selection with its own ARIA role or state; no fitting kit segment/tab control.  |
-| `surface` | A kit card or rendered page is the hit area.                                    |
-| `canvas`  | Canvas/media tool with that surface's own palette.                              |
-| `kit`     | Already uses kit tokens and bk-control, with a reason the component cannot fit. |
-| `api`     | Requires a native capability absent from the kit control; name that capability. |
-| `dev`     | Dev-only harness.                                                               |
+| Code | Reason |
+| --- | --- |
+| `row` | Composite full-width list, menu or disclosure content that ListRow cannot draw. |
+| `select` | Selection with its own ARIA role or state; no fitting kit segment/tab control. |
+| `surface` | A kit card or rendered page is the hit area. |
+| `canvas` | Canvas/media tool with that surface's own palette. |
+| `kit` | Already uses kit tokens and bk-control, with a reason the component cannot fit. |
+| `api` | Requires a native capability absent from the kit control; name that capability. |
+| `dev` | Dev-only harness. |
 
 The marker grammar is `raw-button: <code> — <reason>` (a hyphen also separates
 code and reason); the reason has at least 12 characters. Put the comment
@@ -1153,6 +1155,7 @@ allowlist drifts and a per-file count cannot explain a second button.
 Row and select sites use bk-row interaction, preserving selected/rest paint.
 The raw-button lint and consumer migrations are separate batches; this
 ruling approves only new primitive baselines for the kit batch.
+
 
 ## 2026-10-14 — Focus frames follow rounded clipping boundaries (#1775)
 
@@ -1271,15 +1274,15 @@ under a coarse one. The bordered binary-file download link takes `.bk-hit`.
 
 A 44px box stays where it is the design, or where it draws no visible box:
 
-| Kept at 44px                                                                                                                                                                                           | Why                                                                                                                                                                                                                                   |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Text inputs, selects and search fields                                                                                                                                                                 | 44px is the field's own box, and a replaced element cannot carry a pseudo-element.                                                                                                                                                    |
-| Rows: `bk-row` list rows, `ListRow`, the mobile sheet rows, the untrusted-marks entry and list rows, trace rows in run detail, label rows around a `Toggle`, and the storage indicator strip           | The row is the target, as for kit rows.                                                                                                                                                                                               |
-| Borderless links and `Disclosure` triggers given 44px through a host rule                                                                                                                              | They paint no box, so nothing visible is inflated. D57 records the `Disclosure` case.                                                                                                                                                 |
-| Icon controls the size of an `md` `IconButton`: the mask and markup editors' tools, swatches and widths, the viewer toolbar's link and share trigger, the zoom toolbar, and the graph's floating discs | 44px is the kit's `md` icon size.                                                                                                                                                                                                     |
-| `ApprovalCard`'s Deny mount (96 × 44) and `Send bug report`                                                                                                                                            | Approved designs specify 44px.                                                                                                                                                                                                        |
-| The live conversation strip                                                                                                                                                                            | Its bar is laid out around 44px controls (its 44/52px rows). It is a touch-first surface, not inflated `sm` or `md` Buttons. (The dictation sheet's primary button was here too until #3694 replaced the sheet with the voice field.) |
-| The crash fallback (`app-error-boundary`)                                                                                                                                                              | It renders without the kit and uses system colours.                                                                                                                                                                                   |
+| Kept at 44px | Why |
+| --- | --- |
+| Text inputs, selects and search fields | 44px is the field's own box, and a replaced element cannot carry a pseudo-element. |
+| Rows: `bk-row` list rows, `ListRow`, the mobile sheet rows, the untrusted-marks entry and list rows, trace rows in run detail, label rows around a `Toggle`, and the storage indicator strip | The row is the target, as for kit rows. |
+| Borderless links and `Disclosure` triggers given 44px through a host rule | They paint no box, so nothing visible is inflated. D57 records the `Disclosure` case. |
+| Icon controls the size of an `md` `IconButton`: the mask and markup editors' tools, swatches and widths, the viewer toolbar's link and share trigger, the zoom toolbar, and the graph's floating discs | 44px is the kit's `md` icon size. |
+| `ApprovalCard`'s Deny mount (96 × 44) and `Send bug report` | Approved designs specify 44px. |
+| The live conversation strip | Its bar is laid out around 44px controls (its 44/52px rows). It is a touch-first surface, not inflated `sm` or `md` Buttons. (The dictation sheet's primary button was here too until #3694 replaced the sheet with the voice field.) |
+| The crash fallback (`app-error-boundary`) | It renders without the kit and uses system colours. |
 
 Two sites drew a visible pill 44px tall, and neither had a kit size to move
 to: the file viewer's Preview/Raw `FilterRow` pills, which could not reach
@@ -1385,7 +1388,6 @@ mark in a 28px header row made every marked step 16px taller than its
 neighbours. As a reaching `sm` button it paints at the row's own height.
 Under a coarse pointer only, the timeline spaces the reach from its
 neighbours, in px where the reach is px:
-
 - an 8px inline-start margin from the header button beside it;
 - 8px of padding below a marked header row, because what follows may be the
   next message cell's rail, which owns the gap between steps;
@@ -1413,15 +1415,15 @@ approved a pattern per job rather than mapping every site to `Disclosure`.
 
 ### The patterns
 
-| Pattern                 | Use it for                                                                                    | Not for                                                                       | Kit component                                  | Summary anatomy                                                                                                             |
-| ----------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Evidence                | Supplementary detail, raw values, traces and receipts that support something already visible. | A control the user needs, a validation error, uncertainty or a whole section. | `Disclosure`, unchanged                        | `{what} · {count}` in mono, then badge, then caret; the body hangs off a 2px rail.                                          |
-| Panel                   | A bounded list or tray whose collapsed header is useful on its own.                           | Rows that are the screen's main content, or a header that needs actions.      | `Tray` (new, public)                           | A 44px header row: icon or swatch, `{what} · {count} · {size}`, caret. The body scrolls under it; actions live in the body. |
-| Editable item           | Repeated editable records in a form.                                                          | Read-only lists (`ListRow`), a single record, evidence.                       | `ItemCard` (new, public)                       | Caret, title (two lines, then ellipsis), meta or `■ {n} to fix`, note; a separate `⋯` actions menu.                         |
-| Settings section        | Every Settings section. A long one becomes a drill-in.                                        | Never collapse a Settings section behind a summary.                           | Section heading, `ListRow` drill-in            | A visible heading; a drill-in row is title, mono meta, `›`.                                                                 |
-| Optional control        | A control that exists because something happened.                                             | Static options.                                                               | `Callout` and `Button`                         | The notice states the situation and what the action does; the action sits under it.                                         |
-| Show more / pane toggle | Long-text clamps and showing a whole pane.                                                    | Content inside a pane.                                                        | `TextButton`, `IconButton`, unchanged          | `Show all ({n} lines)`, `Show tree`.                                                                                        |
-| Crash fallback          | `AppErrorBoundary` only, because the kit may be what failed.                                  | Anywhere the kit loads.                                                       | Native `<details>` with token-or-system styles | `Details for a bug report · {n} lines`.                                                                                     |
+| Pattern | Use it for | Not for | Kit component | Summary anatomy |
+| --- | --- | --- | --- | --- |
+| Evidence | Supplementary detail, raw values, traces and receipts that support something already visible. | A control the user needs, a validation error, uncertainty or a whole section. | `Disclosure`, unchanged | `{what} · {count}` in mono, then badge, then caret; the body hangs off a 2px rail. |
+| Panel | A bounded list or tray whose collapsed header is useful on its own. | Rows that are the screen's main content, or a header that needs actions. | `Tray` (new, public) | A 44px header row: icon or swatch, `{what} · {count} · {size}`, caret. The body scrolls under it; actions live in the body. |
+| Editable item | Repeated editable records in a form. | Read-only lists (`ListRow`), a single record, evidence. | `ItemCard` (new, public) | Caret, title (two lines, then ellipsis), meta or `■ {n} to fix`, note; a separate `⋯` actions menu. |
+| Settings section | Every Settings section. A long one becomes a drill-in. | Never collapse a Settings section behind a summary. | Section heading, `ListRow` drill-in | A visible heading; a drill-in row is title, mono meta, `›`. |
+| Optional control | A control that exists because something happened. | Static options. | `Callout` and `Button` | The notice states the situation and what the action does; the action sits under it. |
+| Show more / pane toggle | Long-text clamps and showing a whole pane. | Content inside a pane. | `TextButton`, `IconButton`, unchanged | `Show all ({n} lines)`, `Show tree`. |
+| Crash fallback | `AppErrorBoundary` only, because the kit may be what failed. | Anywhere the kit loads. | Native `<details>` with token-or-system styles | `Details for a bug report · {n} lines`. |
 
 ### Ownership and the rejected alternatives
 
@@ -1480,25 +1482,25 @@ implements them with the session store:
 
 ### Source mapping
 
-| Site                                                                                 | Was                                         | Now                                                                                                                                                                                                                                                                         |
-| ------------------------------------------------------------------------------------ | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage/storage-history-table.tsx` `StorageHistoryTable`                            | `<details>` section, then a visible section | Evidence: `Disclosure`, "Measurements behind this chart", under the visible **Available space over time** section ([#4537 D3](storage.md#2026-11-25--the-composed-pane-volumes-history-breakdown-and-tools-4537-4549)).                                                     |
-| `storage/storage-alerts.tsx` `StorageAlertsRow`                                      | `<details>` section, then a visible section | Optional control: the visible Alerts row's **Change** reveals the push switch and devices; the receipts are Evidence: `Disclosure`, "Delivery receipts" (#4549).                                                                                                            |
-| `settings/modules-tab.tsx` complete source values                                    | `<details>`                                 | Evidence: `Complete source values · {n} keys`.                                                                                                                                                                                                                              |
-| `settings/module-settings-fields.tsx` collapsible lists                              | `Surface` and `<details>`                   | Editable item: `ItemCard`.                                                                                                                                                                                                                                                  |
-| `voice/conversation-unassigned.tsx`                                                  | `<details>` "Optional voice review"         | Optional control: `Callout` and "Review in composer".                                                                                                                                                                                                                       |
-| `voice/conversation-field.tsx` background tasks                                      | `<details>`                                 | Removed from the live field (#3699); each task is a `VoiceToolChip` in the chat (#3700).                                                                                                                                                                                    |
-| `voice/recordings-tray.tsx` header                                                   | raw `aria-expanded` button                  | Panel: `Tray`, `On this device · {n} recordings · {size}`.                                                                                                                                                                                                                  |
-| `graph/graph-maintenance.tsx` finding groups                                         | `TextButton` and dot                        | Panel: `Tray` with the lens swatch; the label keeps the kind's name.                                                                                                                                                                                                        |
-| `graph/graph-scene.tsx` `ClusterLegend`                                              | raw `aria-expanded` row                     | Panel: `Tray`, `Topics · {n}`.                                                                                                                                                                                                                                              |
-| `activity/activity-run-detail.tsx` raw trace                                         | `TextButton`                                | Evidence: controlled `Disclosure`, `Raw trace · {n} spans`.                                                                                                                                                                                                                 |
-| `activity/hygiene-private-details.tsx`                                               | `TextButton` and region                     | Evidence, **documented exception**: #2734 requires a native toggle and a region that stays mounted (hidden) for `aria-controls`, which `Disclosure`'s role-button summary and unmounted body do not provide. It already draws the evidence anatomy (meta toggle, 2px rail). |
-| `layout/app-error-boundary.tsx`                                                      | `<details>`                                 | Crash fallback, **documented exception**: native, with the line count.                                                                                                                                                                                                      |
-| `chat/turn-journal.tsx`                                                              | `Disclosure`                                | Evidence, unchanged here; #3254 restructures it.                                                                                                                                                                                                                            |
-| `chat/handoff-links.tsx`, `chat/tool-views.tsx`                                      | `TextButton` show all                       | Show more, unchanged.                                                                                                                                                                                                                                                       |
-| `files/file-panel.tsx` tree; `graph/graph-scene.tsx` node list and unreachable count | toggles                                     | Pane toggle, unchanged.                                                                                                                                                                                                                                                     |
-| `settings/web-search-chain.tsx` key editor                                           | `TextButton`                                | Optional control's inline editor reveal, unchanged.                                                                                                                                                                                                                         |
-| `chat/tool-call-timeline.tsx`, `activity/activity-run-detail.tsx` span rows          | row expansion                               | Trace rows, not a collapsible pattern.                                                                                                                                                                                                                                      |
+| Site | Was | Now |
+| --- | --- | --- |
+| `storage/storage-history-table.tsx` `StorageHistoryTable` | `<details>` section, then a visible section | Evidence: `Disclosure`, "Measurements behind this chart", under the visible **Available space over time** section ([#4537 D3](storage.md#2026-11-25--the-composed-pane-volumes-history-breakdown-and-tools-4537-4549)). |
+| `storage/storage-alerts.tsx` `StorageAlertsRow` | `<details>` section, then a visible section | Optional control: the visible Alerts row's **Change** reveals the push switch and devices; the receipts are Evidence: `Disclosure`, "Delivery receipts" (#4549). |
+| `settings/modules-tab.tsx` complete source values | `<details>` | Evidence: `Complete source values · {n} keys`. |
+| `settings/module-settings-fields.tsx` collapsible lists | `Surface` and `<details>` | Editable item: `ItemCard`. |
+| `voice/conversation-unassigned.tsx` | `<details>` "Optional voice review" | Optional control: `Callout` and "Review in composer". |
+| `voice/conversation-field.tsx` background tasks | `<details>` | Removed from the live field (#3699); each task is a `VoiceToolChip` in the chat (#3700). |
+| `voice/recordings-tray.tsx` header | raw `aria-expanded` button | Panel: `Tray`, `On this device · {n} recordings · {size}`. |
+| `graph/graph-maintenance.tsx` finding groups | `TextButton` and dot | Panel: `Tray` with the lens swatch; the label keeps the kind's name. |
+| `graph/graph-scene.tsx` `ClusterLegend` | raw `aria-expanded` row | Panel: `Tray`, `Topics · {n}`. |
+| `activity/activity-run-detail.tsx` raw trace | `TextButton` | Evidence: controlled `Disclosure`, `Raw trace · {n} spans`. |
+| `activity/hygiene-private-details.tsx` | `TextButton` and region | Evidence, **documented exception**: #2734 requires a native toggle and a region that stays mounted (hidden) for `aria-controls`, which `Disclosure`'s role-button summary and unmounted body do not provide. It already draws the evidence anatomy (meta toggle, 2px rail). |
+| `layout/app-error-boundary.tsx` | `<details>` | Crash fallback, **documented exception**: native, with the line count. |
+| `chat/turn-journal.tsx` | `Disclosure` | Evidence, unchanged here; #3254 restructures it. |
+| `chat/handoff-links.tsx`, `chat/tool-views.tsx` | `TextButton` show all | Show more, unchanged. |
+| `files/file-panel.tsx` tree; `graph/graph-scene.tsx` node list and unreachable count | toggles | Pane toggle, unchanged. |
+| `settings/web-search-chain.tsx` key editor | `TextButton` | Optional control's inline editor reveal, unchanged. |
+| `chat/tool-call-timeline.tsx`, `activity/activity-run-detail.tsx` span rows | row expansion | Trace rows, not a collapsible pattern. |
 
 Menus, popovers, dialogs and the side-rail collapse are out of scope.
 `git grep '<details' packages/ui-react/src` returns only the crash fallback.
@@ -1532,16 +1534,16 @@ Every state has its own existing `Icon` key and an existing semantic ink, so
 neither colour nor motion carries meaning alone
 (`STATES`, `packages/ui-kit/src/chrome/StatusIndicator.tsx`).
 
-| State       | Glyph key     | Tone    | Motion                                                  |
-| ----------- | ------------- | ------- | ------------------------------------------------------- |
-| `active`    | `loading`     | amber   | `breathe`, 2s, while the consumer reports real work     |
-| `queued`    | `later`       | neutral | static: waiting on a known prerequisite, not saved      |
-| `success`   | `finished`    | teal    | static: authoritative confirmation from the consumer    |
-| `attention` | `attention`   | gold    | static: known recoverable limitation, such as offline   |
-| `unknown`   | `unproven`    | gold    | static: outcome unconfirmed, never success              |
-| `failed`    | `stopped`     | red     | static: known failure                                   |
-| `refused`   | `unreachable` | red     | static: known refusal, never inferred from a lost reply |
-| `idle`      | `withdrawn`   | neutral | static: nothing pending                                 |
+| State | Glyph key | Tone | Motion |
+| --- | --- | --- | --- |
+| `active` | `loading` | amber | `breathe`, 2s, while the consumer reports real work |
+| `queued` | `later` | neutral | static: waiting on a known prerequisite, not saved |
+| `success` | `finished` | teal | static: authoritative confirmation from the consumer |
+| `attention` | `attention` | gold | static: known recoverable limitation, such as offline |
+| `unknown` | `unproven` | gold | static: outcome unconfirmed, never success |
+| `failed` | `stopped` | red | static: known failure |
+| `refused` | `unreachable` | red | static: known refusal, never inferred from a lost reply |
+| `idle` | `withdrawn` | neutral | static: nothing pending |
 
 - **R1 A, queued is neutral.** Ordinary waiting stays calm, and caution is
   kept for attention and unknown facts. Rejected: gold, which made pending
@@ -1634,14 +1636,14 @@ profile and limits lived in the model picker, and nothing in Chat said what
 The codes D1–D6 are the epic's and are local to this entry. They are not
 the design kit's own D1–D6.
 
-| Code | Question    | Chosen                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1   | Form        | **One disc in the top-left of the transcript**, mirroring the Search and New chat discs on the right. It is a `DiscButton`: a 32px paint in a 44px box, in the same vertical band as the right-hand discs. At rest it shows a glyph and, when inputs wait for review, a count badge. Hover or keyboard focus expands the label "Chat policy" **rightward**. The disc is drawn in every state, including normal. |
-| D2   | Scope       | **The panel holds the safety state and the chat's profile and limits.** The model picker keeps model and effort only. A Strict chat shows a small lock pip on the disc.                                                                                                                                                                                                                                         |
-| D3   | Step marks  | **The shield on a tool step stays as a mark**: amber while an input is open, a check once accepted. A tap opens the panel focused on that input. The per-step popover and its review flow go: there is one review UI.                                                                                                                                                                                           |
-| D4   | Divider     | **No transcript divider** where the chat became restricted. The step marks already show where input arrived.                                                                                                                                                                                                                                                                                                    |
-| D5   | Wide layout | **From 1280px the disc stays top-left of the transcript**, beside the Sessions pane. It is the only disc in the transcript's top band at that width: Search and New chat are not drawn there. Scroll-to-latest, the navigation aid at the bottom, is unchanged.                                                                                                                                                 |
-| D6   | Wording     | **"Accept" and "Accepted"**, replacing "Mark as safe" and "Marked safe by you". The ADR says a human verdict accepts retained input and never proves it objectively safe. The wire value stays `verdict: "safe"`.                                                                                                                                                                                               |
+| Code | Question | Chosen |
+| --- | --- | --- |
+| D1 | Form | **One disc in the top-left of the transcript**, mirroring the Search and New chat discs on the right. It is a `DiscButton`: a 32px paint in a 44px box, in the same vertical band as the right-hand discs. At rest it shows a glyph and, when inputs wait for review, a count badge. Hover or keyboard focus expands the label "Chat policy" **rightward**. The disc is drawn in every state, including normal. |
+| D2 | Scope | **The panel holds the safety state and the chat's profile and limits.** The model picker keeps model and effort only. A Strict chat shows a small lock pip on the disc. |
+| D3 | Step marks | **The shield on a tool step stays as a mark**: amber while an input is open, a check once accepted. A tap opens the panel focused on that input. The per-step popover and its review flow go: there is one review UI. |
+| D4 | Divider | **No transcript divider** where the chat became restricted. The step marks already show where input arrived. |
+| D5 | Wide layout | **From 1280px the disc stays top-left of the transcript**, beside the Sessions pane. It is the only disc in the transcript's top band at that width: Search and New chat are not drawn there. Scroll-to-latest, the navigation aid at the bottom, is unchanged. |
+| D6 | Wording | **"Accept" and "Accepted"**, replacing "Mark as safe" and "Marked safe by you". The ADR says a human verdict accepts retained input and never proves it objectively safe. The wire value stays `verdict: "safe"`. |
 
 **D22 holds.** The label is the act's name, "Chat policy", never the state
 (the rule as restated in `export interface DiscButtonProps`,
@@ -1655,14 +1657,14 @@ review".
 The glyph changes **shape** in every state, so no state relies on colour
 alone. Amber is a second cue, never the only one.
 
-| Code | State                    | Glyph                                                        | State words (accessible name, panel title) | Source in the projection                                                        |
-| ---- | ------------------------ | ------------------------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------- |
-| S1   | Normal                   | shield-check, mute                                           | Normal policy                              | `restriction: "normal"`, coverage complete, nothing unresolved or pending       |
-| S2   | Inputs to review         | shield-alert, amber, count badge                             | N inputs to review                         | reason `unresolved`, coverage complete                                          |
-| S3   | Recording                | shield with dots, amber, pulse (static under reduced motion) | Recording input…                           | `pendingCount > 0`, or an open exposure                                         |
-| S4   | Restricted for this chat | shield-x, amber                                              | Restricted for this chat                   | coverage gap, `recording_failed` or `capacity`: accepting cannot restore normal |
-| S5   | Unknown                  | help circle, dashed outline                                  | Policy state unknown                       | evidence unavailable, disconnected, or history still loading                    |
-| S6   | Strict                   | the S1–S5 glyph plus a lock pip                              | … · Strict                                 | profile `strict`                                                                |
+| Code | State | Glyph | State words (accessible name, panel title) | Source in the projection |
+| --- | --- | --- | --- | --- |
+| S1 | Normal | shield-check, mute | Normal policy | `restriction: "normal"`, coverage complete, nothing unresolved or pending |
+| S2 | Inputs to review | shield-alert, amber, count badge | N inputs to review | reason `unresolved`, coverage complete |
+| S3 | Recording | shield with dots, amber, pulse (static under reduced motion) | Recording input… | `pendingCount > 0`, or an open exposure |
+| S4 | Restricted for this chat | shield-x, amber | Restricted for this chat | coverage gap, `recording_failed` or `capacity`: accepting cannot restore normal |
+| S5 | Unknown | help circle, dashed outline | Policy state unknown | evidence unavailable, disconnected, or history still loading |
+| S6 | Strict | the S1–S5 glyph plus a lock pip | … · Strict | profile `strict` |
 
 The projection is the host's safety sidecar
 (`export const safetyProjectionSchema`, `packages/ui-sdk/src/safety.ts`). The count badge caps at `99+`.

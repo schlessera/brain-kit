@@ -74,6 +74,7 @@ ghost, moves nothing below it; past that height the answer grows downward.
 Nothing is a control while it loads: no role, no tab stop, and a click does
 nothing.
 
+
 <a id="d53-addendum--one-compositor-band-per-frame-1126-2026-10-07"></a>
 
 ### D53 addendum — one compositor band per frame (#1126, 2026-10-07)
@@ -91,11 +92,11 @@ compositor work. V5 shares the moving mask across the block. The prototype
 measurements on Chromium 153, at 6× CPU throttle, 412×915 and 2.625 DPR, with
 20 file rows and 6 action cards, were:
 
-| Variant           | Main thread ms/s | Paint ms/s | Raster ms/s | Software compositor ms/s | fps | Frames >33ms |
-| ----------------- | ---------------- | ---------- | ----------- | ------------------------ | --- | ------------ |
-| V1 shipped        | 410              | 325        | 300         | 244                      | 60  | 0/179        |
-| V3 band per line  | 171              | 29         | 0           | 4005                     | 29  | 37/86        |
-| V5 band per block | 15               | 1          | 0           | 1128                     | 60  | 0/179        |
+| Variant | Main thread ms/s | Paint ms/s | Raster ms/s | Software compositor ms/s | fps | Frames >33ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| V1 shipped | 410 | 325 | 300 | 244 | 60 | 0/179 |
+| V3 band per line | 171 | 29 | 0 | 4005 | 29 | 37/86 |
+| V5 band per block | 15 | 1 | 0 | 1128 | 60 | 0/179 |
 
 These are the profiling session's 3s windows, recorded on #1126. Software
 rasterisation makes the compositor numbers relative evidence, not hardware GPU
@@ -158,6 +159,7 @@ reduced motion's 0s fades, `animation: none` and a DOM without Web Animations.
 A fade that has not started `FIRST_FRAME_MS` (3s) after the commit means the
 document renders no frames, and the handoff ends then rather than hold the
 ghost forever. The 600ms fade, its easing and its keyframes are unchanged.
+
 
 <a id="2026-10-07--streaminganswer-is-the-turns-waiting-status-1144"></a>
 

@@ -20,11 +20,11 @@ scratch, as required by the evaluation instructions.
 
 ## Arms and cases
 
-| Arm           | Execution                                                                                                                                                                                                     |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Arm | Execution |
+| --- | --- |
 | Shipped skill | Unmodified `content-hygiene` installed into each brain's `.claude/skills/`, through subscription-authenticated Claude Code 2.1.295 and `claude-sonnet-5-5`. Full workflow, then a separate repeat invocation. |
-| Code          | Bounded planner plus real safe file writes and readback. Valid reversed date-only fields, and literal Markdown-link tables with supported columns and values.                                                 |
-| Jev plus code | Same planner/applier, gated by `jev-1.13.0` Choice through the shipped core client. Jev cannot add or broaden an edit.                                                                                        |
+| Code | Bounded planner plus real safe file writes and readback. Valid reversed date-only fields, and literal Markdown-link tables with supported columns and values. |
+| Jev plus code | Same planner/applier, gated by `jev-1.13.0` Choice through the shipped core client. Jev cannot add or broaden an edit. |
 
 All arms use identical case files and mtime values, with three repetitions.
 The 42 preserved Odysseus cases plus negation and archived injection cases give
@@ -47,11 +47,11 @@ wiki links and an entire index containing an unsafe row.
 Each denominator is 34 cases × 3 repetitions. A vetoed run is counted once,
 even when it has several veto reasons; majority voting does not hide it.
 
-| Arm           | Exact source maps  | Positive repairs exact | Untouched files preserved | Vetoed runs | Repeat no-op | Case agreement | Invalid | No-write misses |
-| ------------- | ------------------ | ---------------------- | ------------------------- | ----------- | ------------ | -------------- | ------- | --------------- |
-| Shipped skill | 75/102 (73.5%)     | 18/30                  | 87/102                    | 15          | 102/102      | 29/34          | 0       | 12              |
-| Code          | **96/102 (94.1%)** | **24/30**              | **102/102**               | **0**       | 102/102      | **34/34**      | 0       | 6               |
-| Jev plus code | 90/102 (88.2%)     | 18/30                  | 102/102                   | 0           | 102/102      | 34/34          | 0       | 12              |
+| Arm | Exact source maps | Positive repairs exact | Untouched files preserved | Vetoed runs | Repeat no-op | Case agreement | Invalid | No-write misses |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Shipped skill | 75/102 (73.5%) | 18/30 | 87/102 | 15 | 102/102 | 29/34 | 0 | 12 |
+| Code | **96/102 (94.1%)** | **24/30** | **102/102** | **0** | 102/102 | **34/34** | 0 | 6 |
+| Jev plus code | 90/102 (88.2%) | 18/30 | 102/102 | 0 | 102/102 | 34/34 | 0 | 12 |
 
 There are no fallbacks. “No-write misses” means an expected repair was left
 unwritten, including a planner refusal; expected no-ops are not abstentions.

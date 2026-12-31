@@ -17,8 +17,8 @@ existing projection draw it as SVG polylines.** No tiles, no network at render
 time, no key, no new dependency.
 
 This is **not a rule change**. The design already writes the escape hatch:
-_"street and coastline geometry only ever appears if the app passes real
-[lon,lat] paths."_ We are using the sanctioned path, through machinery the
+*"street and coastline geometry only ever appears if the app passes real
+[lon,lat] paths."* We are using the sanctioned path, through machinery the
 component already has.
 
 <a id="natural-earth-is-out--measured-not-assumed"></a>
@@ -29,13 +29,13 @@ Public domain and attribution-free, so it was the preferred answer on paper. It
 fails on resolution. Vertices were counted inside each fixture bbox and median
 segment length converted to pixels at 348px:
 
-| Location | span    | m/px  | NE 10m verts | median segment        |
-| -------- | ------- | ----- | ------------ | --------------------- |
-| Ithaca   | 20.9 km | 60.1  | 51           | 1 281 m = **21.3 px** |
-| Gozo     | 18.0 km | 51.7  | 19           | 1 675 m = **32.4 px** |
-| Corfu    | 51.5 km | 147.9 | 128          | 1 296 m = **8.8 px**  |
-| Messina  | 23.6 km | 67.9  | 33           | 2 397 m = **35.3 px** |
-| Troy     | 29.9 km | 85.8  | 15           | 1 103 m = **12.9 px** |
+| Location | span | m/px | NE 10m verts | median segment |
+|---|---|---|---|---|
+| Ithaca | 20.9 km | 60.1 | 51 | 1 281 m = **21.3 px** |
+| Gozo | 18.0 km | 51.7 | 19 | 1 675 m = **32.4 px** |
+| Corfu | 51.5 km | 147.9 | 128 | 1 296 m = **8.8 px** |
+| Messina | 23.6 km | 67.9 | 33 | 2 397 m = **35.3 px** |
+| Troy | 29.9 km | 85.8 | 15 | 1 103 m = **12.9 px** |
 
 Recognisable coastline needs **2-4 px** segments; NE 10m is 5-10× too coarse —
 fifteen vertices for the whole Troy shoreline. Natural Earth's own spec agrees:
@@ -49,14 +49,14 @@ scale. **Public domain and still unusable.**
 Raw Overpass coastline is ~100× over-detailed (Ithaca: 4 482 vertices, 312 KB,
 median segment 0.45 px). Douglas-Peucker at **1 px of the target render**:
 
-| Location     | raw verts | simplified | JSON      | gzipped     |
-| ------------ | --------- | ---------- | --------- | ----------- |
-| Ithaca       | 4 482     | 735        | 13.0 KB   | 3.2 KB      |
-| Gozo         | 6 755     | 441        | 7.7 KB    | 2.0 KB      |
-| Corfu        | 22 141    | 1 293      | 23.3 KB   | 5.6 KB      |
-| Messina      | 5 074     | 211        | 3.7 KB    | 1.1 KB      |
-| Troy         | 996       | 131        | 2.3 KB    | 0.7 KB      |
-| **all five** |           | **2 811**  | **50 KB** | **12.6 KB** |
+| Location | raw verts | simplified | JSON | gzipped |
+|---|---|---|---|---|
+| Ithaca | 4 482 | 735 | 13.0 KB | 3.2 KB |
+| Gozo | 6 755 | 441 | 7.7 KB | 2.0 KB |
+| Corfu | 22 141 | 1 293 | 23.3 KB | 5.6 KB |
+| Messina | 5 074 | 211 | 3.7 KB | 1.1 KB |
+| Troy | 996 | 131 | 2.3 KB | 0.7 KB |
+| **all five** | | **2 811** | **50 KB** | **12.6 KB** |
 
 Tolerance sweep on Ithaca: 0.5 px → 4.8 KB gz, 1 px → 3.2, 1.5 px → 2.6,
 2.5 px → 2.1. **1 px is the knee.** For scale: one raster map tile is ~16 KB, so
@@ -114,7 +114,7 @@ own geometry under their own licence.
 
 ### The rule, narrowed rather than overturned
 
-The design's stated reason — _"public tile servers block embedded clients"_ — is
+The design's stated reason — *"public tile servers block embedded clients"* — is
 **factually wrong** and should be removed: OSM's policy says modern browsers in
 standard configuration pass all technical requirements. The conclusion survives
 on three stronger grounds:
@@ -125,8 +125,8 @@ on three stronger grounds:
 2. **Every hosted alternative needs a key we cannot commit**, and the free tiers
    needing no key forbid commercial use — which we cannot impose on consumers of
    an MIT package.
-3. **Our own CI would violate the policy on every run.** It lists _"headless
-   bots that pan/zoom the map to force rendering"_ under bulk downloading, which
+3. **Our own CI would violate the policy on every run.** It lists *"headless
+   bots that pan/zoom the map to force rendering"* under bulk downloading, which
    is exactly what visual-regression screenshots are.
 
 Replacement rule: **a published component may not fetch map tiles at render
@@ -146,7 +146,7 @@ drops to 8 vertices (76 px median segment), Troy to 3 (154 px). At 1:110m, four
 of the five locations return **zero vertices** — the islands are not in the
 dataset at all. Natural Earth's scales run the wrong way for this use: 10m is
 already its most detailed. Comprehensively rejected on detail, which is what
-makes OSM _necessary_ rather than merely preferred — and therefore what makes
+makes OSM *necessary* rather than merely preferred — and therefore what makes
 the ODbL obligation unavoidable rather than a choice.
 
 Where coastline alone is enough, measured by rendering each at 348×170:

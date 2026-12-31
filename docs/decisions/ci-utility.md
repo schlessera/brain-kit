@@ -155,6 +155,7 @@ process cleanup. Native probes run against loopback fixtures without live keys.
 The Linux runner setup retains the existing ephemeral namespace prerequisite;
 the test/preload and offline namespace guards remain enabled.
 
+
 Under the maintainer's 2026-11-30 ruling on
 [#4670](https://github.com/schlessera/brain-kit/issues/4670) (Option B), root
 changes under `scripts/**`, `tests/**`, `experiments/**` and `website/**` plan
@@ -258,14 +259,14 @@ selects one additional existing file, `haiku-model-runtime.test.ts`, and adds
 one tooling case: prepared N=8 passed 465 files / 5,917 cases / four skips.
 Its inventory contains every earlier serial file plus that one addition.
 
-| Preparation | Workers | Wall until exit | Minimum available RAM | Host CPU | Start load (1/5/15m) | Other check:pr range | Result                                      |
-| ----------- | ------: | --------------: | --------------------: | -------: | -------------------- | -------------------: | ------------------------------------------- |
-| Serial      |       1 |         58m 30s |              31.1 GiB |     9.8% | 4.61/3.88/3.93       |           0 at start | Pass                                        |
-| Private     |       4 |         34m 29s |              32.6 GiB |    12.6% | 4.96/5.29/5.85       |                  0–1 | Pass                                        |
-| Private     |       8 |         26m 29s |              29.6 GiB |    21.5% | 4.87/5.12/5.94       |                  0–3 | Pass                                        |
-| Private     |      16 |         21m 51s |              21.4 GiB |    30.7% | 8.29/8.22/9.15       |                  0–2 | Known #2701 failure; incomplete             |
-| Prepared    |       8 |         25m 38s |              32.5 GiB |    13.7% | 4.01/5.45/6.84       |                  0–2 | Pass                                        |
-| Prepared    |      16 |          9m 01s |              34.3 GiB |    25.1% | 3.90/5.15/5.95       |                  0–2 | #2737 plus exempt #2701; siblings cancelled |
+| Preparation | Workers | Wall until exit | Minimum available RAM | Host CPU | Start load (1/5/15m) | Other check:pr range | Result |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | --- |
+| Serial | 1 | 58m 30s | 31.1 GiB | 9.8% | 4.61/3.88/3.93 | 0 at start | Pass |
+| Private | 4 | 34m 29s | 32.6 GiB | 12.6% | 4.96/5.29/5.85 | 0–1 | Pass |
+| Private | 8 | 26m 29s | 29.6 GiB | 21.5% | 4.87/5.12/5.94 | 0–3 | Pass |
+| Private | 16 | 21m 51s | 21.4 GiB | 30.7% | 8.29/8.22/9.15 | 0–2 | Known #2701 failure; incomplete |
+| Prepared | 8 | 25m 38s | 32.5 GiB | 13.7% | 4.01/5.45/6.84 | 0–2 | Pass |
+| Prepared | 16 | 9m 01s | 34.3 GiB | 25.1% | 3.90/5.15/5.95 | 0–2 | #2737 plus exempt #2701; siblings cancelled |
 
 The N=16 failed durations are time until failure and cleanup, not successful
 completion times. No timeouts were observed. Private N=16 failed
@@ -280,14 +281,14 @@ bidirectional accounting”: the completion record was absent after a fixed 1ms
 wait ([#2737](https://github.com/schlessera/brain-kit/issues/2737)). That prevents
 choosing N=16 from this sweep. No guard, assertion or deadline was weakened.
 
-| Preparation / N | Common checkout / copy / build | Worker checkout / copy / maximum build or adoption |          Longest test shard |
-| --------------- | -----------------------------: | -------------------------------------------------: | --------------------------: |
-| Serial          |                              — |                                     0 / 0 / 50.3 s |                    3459.4 s |
-| Private / 4     |                              — |                                2.7 / 12.2 / 86.0 s |                    1962.0 s |
-| Private / 8     |                              — |                               5.0 / 25.9 / 126.0 s |                    1423.1 s |
-| Private / 16    |                              — |                              12.1 / 36.2 / 217.8 s | 1022.0 s until cancellation |
-| Prepared / 8    |             0.8 / 6.9 / 75.9 s |                                    9.4 / 0 / 0.1 s |                    1439.7 s |
-| Prepared / 16   |             0.8 / 9.0 / 63.2 s |                                   18.2 / 0 / 0.2 s |  439.3 s until cancellation |
+| Preparation / N | Common checkout / copy / build | Worker checkout / copy / maximum build or adoption | Longest test shard |
+| --- | ---: | ---: | ---: |
+| Serial | — | 0 / 0 / 50.3 s | 3459.4 s |
+| Private / 4 | — | 2.7 / 12.2 / 86.0 s | 1962.0 s |
+| Private / 8 | — | 5.0 / 25.9 / 126.0 s | 1423.1 s |
+| Private / 16 | — | 12.1 / 36.2 / 217.8 s | 1022.0 s until cancellation |
+| Prepared / 8 | 0.8 / 6.9 / 75.9 s | 9.4 / 0 / 0.1 s | 1439.7 s |
+| Prepared / 16 | 0.8 / 9.0 / 63.2 s | 18.2 / 0 / 0.2 s | 439.3 s until cancellation |
 
 Checkout and dependency-copy columns are queue phase durations; build/adoption
 is the maximum per worker. The linked evidence records each worker separately.
@@ -398,16 +399,16 @@ the seed-table edit. An independent name-filtered serial collection confirmed
 that exact 469-file selection; all 6,017 cases were filtered, so it is an
 inventory inspection with exit 1, not passing behavioral proof.
 
-| Worker | Before files | Before known seed / completed seconds | After assigned files | After known seed / reported seconds | After outcome                    |
-| ------ | -----------: | ------------------------------------: | -------------------: | ----------------------------------: | -------------------------------- |
-| 1      |          146 |                     457.258 / 504.853 |                   97 |                   342.236 / 372.476 | Pass, four existing skips        |
-| 2      |            4 |                     434.991 / 257.137 |                   53 |                   392.595 / 436.656 | Pass                             |
-| 3      |            3 |                     616.299 / 526.599 |                    3 |                   420.396 / 500.974 | Cancelled; browser-close errors  |
-| 4      |            5 |                      415.309 / 90.955 |                    7 |                         Unavailable | Cancelled; no JUnit              |
-| 5      |            2 |                     497.009 / 587.738 |                   65 |                   281.932 / 499.886 | Failed rollback-writer readiness |
-| 6      |            4 |                     344.048 / 181.539 |                   51 |                         Unavailable | Cancelled; no JUnit              |
-| 7      |          112 |                    372.275 / 1272.314 |                   83 |                         Unavailable | Cancelled; no JUnit              |
-| 8      |          189 |                    283.692 / 1440.440 |                  110 |                         Unavailable | Cancelled; no JUnit              |
+| Worker | Before files | Before known seed / completed seconds | After assigned files | After known seed / reported seconds | After outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 146 | 457.258 / 504.853 | 97 | 342.236 / 372.476 | Pass, four existing skips |
+| 2 | 4 | 434.991 / 257.137 | 53 | 392.595 / 436.656 | Pass |
+| 3 | 3 | 616.299 / 526.599 | 3 | 420.396 / 500.974 | Cancelled; browser-close errors |
+| 4 | 5 | 415.309 / 90.955 | 7 | Unavailable | Cancelled; no JUnit |
+| 5 | 2 | 497.009 / 587.738 | 65 | 281.932 / 499.886 | Failed rollback-writer readiness |
+| 6 | 4 | 344.048 / 181.539 | 51 | Unavailable | Cancelled; no JUnit |
+| 7 | 112 | 372.275 / 1272.314 | 83 | Unavailable | Cancelled; no JUnit |
+| 8 | 189 | 283.692 / 1440.440 | 110 | Unavailable | Cancelled; no JUnit |
 
 The earlier 25m 38s observation passed. The refreshed arm stopped after
 **599.166 seconds (9m 59s)** at failure and cleanup; it has no successful
@@ -882,12 +883,12 @@ build before the subset implementation and the separately pending stamp work,
 with identical compiler/install identities, nineteen-package path/mode/byte
 inventories and an offline namespace on each four-vCPU Ubuntu runner.
 
-| Compilation arm                   | One private workspace (seconds) | Two private workspaces together (seconds) |
-| --------------------------------- | ------------------------------: | ----------------------------------------: |
-| Serial before / after             |               114.005 / 111.228 |                         112.898 / 115.539 |
-| Two compilers per workspace       |                          81.078 |                                   111.200 |
-| Four compilers per workspace      |                          78.132 |                                   Not run |
-| Incremental cold / unchanged warm |                113.714 / 36.213 |                          115.668 / 39.017 |
+| Compilation arm | One private workspace (seconds) | Two private workspaces together (seconds) |
+| --- | ---: | ---: |
+| Serial before / after | 114.005 / 111.228 | 112.898 / 115.539 |
+| Two compilers per workspace | 81.078 | 111.200 |
+| Four compilers per workspace | 78.132 | Not run |
+| Incremental cold / unchanged warm | 113.714 / 36.213 | 115.668 / 39.017 |
 
 Two compilers reduce the one-workspace build by about 28%; four provide only
 about three seconds more. The two-workspace gain falls within serial bracket
@@ -1014,8 +1015,8 @@ this document with the procedure and remains on that pull request.
 browser or layout domain when an earlier successful run of the same
 contribution had run it on equivalent inputs. Equivalence was a fingerprint
 over the domain's complete input closure. To call a closure complete, each
-runtime edge the static walk could not follow was resolved by an _audited
-binding_: a script that named the exact call site and pinned the SHA-256 of
+runtime edge the static walk could not follow was resolved by an *audited
+binding*: a script that named the exact call site and pinned the SHA-256 of
 every source file involved. The aggregate revalidated a ledger of retained
 categories before accepting their skip.
 
@@ -1153,6 +1154,7 @@ that carried the identity to the browser runner
 ([#4119](https://github.com/schlessera/brain-kit/issues/4119)).
 Local proof is not a hosted baseline or permission to use a failed
 workflow.
+
 
 Discovery has a fixed 30-second wall-clock maximum for the native child to exit
 and both output pipes to drain (`browserInventory`, `scripts/proof-inputs.ts`),
@@ -1986,7 +1988,6 @@ most changes before they landed.
 
   `confirm` checks before it takes the reservation or requests candidate CI,
   like the check receipt, and the merge reads the record again.
-
 - **What keeps a record valid.** Merging the base into the branch adds only a
   merge commit and commits the base already has, so a branch refreshed that
   way, however often, keeps its record. A new commit, a rebase or an amend
@@ -2149,13 +2150,13 @@ jobs produced a report, all on 2026-11-17, all with four burners on four
 CPUs: 32 passed and 3 failed. Five passing jobs repeated at least 90 weighted
 seconds, enough for the weights to dominate the result:
 
-| Run         | Pull request | Cadence      | Files | Count | Estimated (s) | Elapsed (s) | Ratio |
-| ----------- | ------------ | ------------ | ----- | ----- | ------------- | ----------- | ----- |
-| 43989701310 | #4134        | draft        | 8     | 5     | 174.2         | 624.8       | 3.59  |
-| 43991629934 | #4134        | draft        | 16    | 5     | 194.0         | 1,048.2     | 5.40  |
-| 44017250694 | #4134        | confirmation | 14    | 5     | 193.0         | 1,142.1     | 5.92  |
-| 44020374567 | #4132        | confirmation | 7     | 5     | 221.3         | 888.7       | 4.02  |
-| 44039499653 | #4145        | draft        | 2     | 5     | 94.4          | 645.9       | 6.84  |
+| Run | Pull request | Cadence | Files | Count | Estimated (s) | Elapsed (s) | Ratio |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 43989701310 | #4134 | draft | 8 | 5 | 174.2 | 624.8 | 3.59 |
+| 43991629934 | #4134 | draft | 16 | 5 | 194.0 | 1,048.2 | 5.40 |
+| 44017250694 | #4134 | confirmation | 14 | 5 | 193.0 | 1,142.1 | 5.92 |
+| 44020374567 | #4132 | confirmation | 7 | 5 | 221.3 | 888.7 | 4.02 |
+| 44039499653 | #4145 | draft | 2 | 5 | 94.4 | 645.9 | 6.84 |
 
 The first run, 43986946575, failed in its last file after 552 seconds for the
 same 174.2 estimated seconds (3.17). The first confirmation at two
@@ -2225,12 +2226,12 @@ exactly two repetitions and no failures or skips. Report elapsed time includes
 the offline wrapper and the setup/builds inside repetition; the full proof
 step also includes the job command's preparation.
 
-| File                                                            | Two-pass estimate (s) | Report elapsed (s) | Proof step (s) | Hosted job                                                                                            |
-| --------------------------------------------------------------- | --------------------- | ------------------ | -------------- | ----------------------------------------------------------------------------------------------------- |
-| `packages/ui-react/tests/parallel-sessions-runtime.test.ts`     | 874.690               | 1429.3             | 1433           | [job 134317060865](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060865) |
-| `packages/ui-react/tests/association-signout-runtime.test.ts`   | 388.612               | 722.4              | 729            | [job 134317060918](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060918) |
-| `packages/ui-react/tests/connection-continuity-runtime.test.ts` | 290.866               | 511.7              | 525            | [job 134317060892](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060892) |
-| `packages/ui-server/tests/hygiene-review.test.ts`               | 276.280               | 473.0              | 482            | [job 134317060923](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060923) |
+| File | Two-pass estimate (s) | Report elapsed (s) | Proof step (s) | Hosted job |
+| --- | --- | --- | --- | --- |
+| `packages/ui-react/tests/parallel-sessions-runtime.test.ts` | 874.690 | 1429.3 | 1433 | [job 134317060865](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060865) |
+| `packages/ui-react/tests/association-signout-runtime.test.ts` | 388.612 | 722.4 | 729 | [job 134317060918](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060918) |
+| `packages/ui-react/tests/connection-continuity-runtime.test.ts` | 290.866 | 511.7 | 525 | [job 134317060892](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060892) |
+| `packages/ui-server/tests/hygiene-review.test.ts` | 276.280 | 473.0 | 482 | [job 134317060923](https://github.com/schlessera/brain-kit/actions/runs/44161515414/job/134317060923) |
 
 Every job's checkout log and `proof-checkout.json` names synthetic merge
 `7e4008a99199f708b0f71ae01f4d19b615248312`, tree
@@ -2459,14 +2460,14 @@ qualification, so squeezing the work under it was cheaper than moving it.
 
 ### Two kinds of number
 
-|                             | A watchdog                                                                                                                        | A product timing                                                                                                 |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| What it is                  | A timeout that exists to stop a hang and clean up                                                                                 | A time the product promises                                                                                      |
-| Examples                    | Bun's per-test cap, a test's own timeout argument, a timer that stops a test's child processes, the upper bound of a polling loop | The composer microphone's 0.6-second hold, a one-second guard, a five-second readiness limit                     |
-| What a pass says about it   | Nothing: a passing test never reached it                                                                                          | That the product kept the promise                                                                                |
-| How it is asserted          | It is not asserted. It ends the test when something hangs                                                                         | On measured or controlled time: a clock the test advances, or a measured duration compared with the promised one |
-| When it trips on a slow run | It was too tight. Raise it, or let the loaded run scale it                                                                        | The product was too slow. That is a finding                                                                      |
-| Changing it                 | Raise it freely. No lane, no off-main qualification                                                                               | A change to what the product promises, reviewed as one                                                           |
+| | A watchdog | A product timing |
+| --- | --- | --- |
+| What it is | A timeout that exists to stop a hang and clean up | A time the product promises |
+| Examples | Bun's per-test cap, a test's own timeout argument, a timer that stops a test's child processes, the upper bound of a polling loop | The composer microphone's 0.6-second hold, a one-second guard, a five-second readiness limit |
+| What a pass says about it | Nothing: a passing test never reached it | That the product kept the promise |
+| How it is asserted | It is not asserted. It ends the test when something hangs | On measured or controlled time: a clock the test advances, or a measured duration compared with the promised one |
+| When it trips on a slow run | It was too tight. Raise it, or let the loaded run scale it | The product was too slow. That is a finding |
+| Changing it | Raise it freely. No lane, no off-main qualification | A change to what the product promises, reviewed as one |
 
 To tell which kind a number is, ask what a user would notice if it doubled.
 Nothing, for a watchdog: the test only takes longer to give up on a hang. A
@@ -2664,6 +2665,7 @@ The following guidance records the paid-provider investigation which motivated
 jobs are superseded above; its measurements and isolation cautions retain their
 historical context.
 
+
 Depot [bills by the second, weighted by sandbox size](https://depot.dev/docs/ci/overview).
 Compare the sum of `elapsed seconds × plan-minutes multiplier` across every
 attempt, including retries and cancellations. A four-CPU sandbox consumes twice
@@ -2722,6 +2724,7 @@ owning fast tests once, and uses at most its cadence's partition cap (four, or
 eight on ready confirmation and draft heavy feedback), reduced
 only when fewer files exist; no empty partition or duplicate execution substitutes
 for coverage. Selected categories remain required by the unchanged aggregate.
+
 
 ## Fixed CI build output reuse
 

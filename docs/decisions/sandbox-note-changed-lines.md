@@ -31,7 +31,6 @@ change resent both.
    line of the note is a self-contained statement, so where an added line sits in the note carries no meaning the
    model needs. A blank line states nothing and is never listed; a change of blank lines alone sends no `sandbox`
    line at all.
-
 2. **Against the acknowledged note.** The diff is taken against `delivered`, the whole value the last acknowledged
    turn carried, never against what an unacknowledged turn sent. After a missed acknowledgement the next change is
    stated against the same base, so the tail together with the acknowledged note always states the current note.
@@ -59,11 +58,11 @@ internal state the model never sees.
 `FIRST_REQUEST_SURFACE_REPORT` from `packages/ui-backend-claude/tests/first-request-surface.test.ts`, the `variants`
 chat, `sandbox` fact bytes before and after:
 
-| Change                      | Before                     | After                      |
-| --------------------------- | -------------------------- | -------------------------- |
-| Session tainted             | 10,045                     | 160                        |
-| Change journal unavailable  | 9,800                      | 691                        |
-| Code-changes switch         | 9,756                      | 712                        |
+| Change | Before | After |
+| --- | --- | --- |
+| Session tainted | 10,045 | 160 |
+| Change journal unavailable | 9,800 | 691 |
+| Code-changes switch | 9,756 | 712 |
 | Turn budget 30 → 60 minutes | 9,756 (plus `timeout`, 92) | none (`timeout` alone, 92) |
 
 Each in-process production-only input (reference views, worktree generations, provider masks and retained folders,

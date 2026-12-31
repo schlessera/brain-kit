@@ -70,14 +70,14 @@ Before is main at `6fe6947dfc173c11b1ec82c4cac287f438bca587`, after is the
 change that retired `takeTurns` on top of it, both run back to back on
 2026-12-05:
 
-| tree   | phase      | turns taken | waits | timer drift ms p50/p95/max | stalls > 20 ms | `/api/health` ms p50/p95/max | draft saves, p50 ms |
-| ------ | ---------- | ----------- | ----- | -------------------------- | -------------- | ---------------------------- | ------------------- |
-| before | idle       | 0           | 0     | 0.26 / 0.37 / 10.98        | 0              | –                            | –                   |
-| before | load       | 0           | 0     | 0.91 / 18.07 / 59.08       | 66 (1,784 ms)  | 2.91 / 23.3 / 37.96          | 870, 12.11          |
-| before | load+fsync | 0           | 0     | 0.15 / 0.37 / 156.11       | 8 (650 ms)     | 0.66 / 2.8 / 149.62          | 39, 1,701           |
-| after  | idle       | 0           | 0     | 0.23 / 0.36 / 9.79         | 0              | –                            | –                   |
-| after  | load       | 0           | 0     | 0.64 / 15.6 / 48.69        | 51 (1,325 ms)  | 1.58 / 18.49 / 36.46         | 892, 12.51          |
-| after  | load+fsync | 0           | 0     | 0.14 / 0.36 / 145.37       | 5 (281 ms)     | 0.61 / 2.15 / 120.41         | 39, 1,664           |
+| tree | phase | turns taken | waits | timer drift ms p50/p95/max | stalls > 20 ms | `/api/health` ms p50/p95/max | draft saves, p50 ms |
+|---|---|---|---|---|---|---|---|
+| before | idle | 0 | 0 | 0.26 / 0.37 / 10.98 | 0 | – | – |
+| before | load | 0 | 0 | 0.91 / 18.07 / 59.08 | 66 (1,784 ms) | 2.91 / 23.3 / 37.96 | 870, 12.11 |
+| before | load+fsync | 0 | 0 | 0.15 / 0.37 / 156.11 | 8 (650 ms) | 0.66 / 2.8 / 149.62 | 39, 1,701 |
+| after | idle | 0 | 0 | 0.23 / 0.36 / 9.79 | 0 | – | – |
+| after | load | 0 | 0 | 0.64 / 15.6 / 48.69 | 51 (1,325 ms) | 1.58 / 18.49 / 36.46 | 892, 12.51 |
+| after | load+fsync | 0 | 0 | 0.14 / 0.36 / 145.37 | 5 (281 ms) | 0.61 / 2.15 / 120.41 | 39, 1,664 |
 
 No turn and no wait on the serving loop, before or after: `readSnapshot`
 (#5130) had already taken every serving read the workload reaches off the

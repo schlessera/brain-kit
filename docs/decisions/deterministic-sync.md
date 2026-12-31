@@ -32,7 +32,7 @@ back.
    `synced`, `fast-forwarded`, `rebased` and `merged` therefore imply that HEAD contains
    `origin/main`; when a second pass cannot make that true, the result is
    `merge-failed`, never a loop.
-   - _Rejected: option B, refuse any pending state and tell the user._ It is
+   - *Rejected: option B, refuse any pending state and tell the user.* It is
      what the old skill's "Resolve leftover repo state in place" rule already
      asked an agent to do by hand, and an unattended sync has no user to tell.
 
@@ -62,11 +62,11 @@ back.
    rest of the body rather than guessing fence parity. It skips one leading BOM, matching the parser preprocessor. GFM
    footnote definition prefixes also consume source columns. Excess uses the
    existing nesting refusal; the RangeError backstop still covers recursive inline walks.
-   - _Rejected: let an LLM write the merged note._ It is the only option that
+   - *Rejected: let an LLM write the merged note.* It is the only option that
      can drop a fact silently, and a sync's first rule is that it never drops
      content. A merge built from verbatim blocks can at worst keep a
      duplicate, which a person sees and removes.
-   - _Rejected: git's line merge with conflict markers committed._ Markers in
+   - *Rejected: git's line merge with conflict markers committed.* Markers in
      a note break its frontmatter and the index.
 
 3. **Two judgments go to Jev, under D42's rules.** A block both sides
@@ -126,8 +126,8 @@ back.
    for this on 2026-09-28, recorded on #328. Callers keep calling bare
    `brain sync`, the hosted server included, and a sync with nothing to judge
    costs no agent session.
-   - _Rejected: keep bare `brain sync` compatible and let each caller call
-     `run` first._ Every caller, the hosted server and every cron line, would
+   - *Rejected: keep bare `brain sync` compatible and let each caller call
+     `run` first.* Every caller, the hosted server and every cron line, would
      carry the same fallback logic, and one that did not would keep paying
      for an agent session on every sync.
 
@@ -161,10 +161,10 @@ Jev (`jev-1.13.0`) on the two keyless eval sets in
 thresholds above with `bun scripts/measure/measure-sync-judge.ts --set all --repeat 3
 --min-precision 0.9`:
 
-| Set   | Items × repeats | Accuracy | Coverage at the line | Precision at the line | Order consistency | Repeat agreement | p50 / p95    |
-| ----- | --------------- | -------- | -------------------- | --------------------- | ----------------- | ---------------- | ------------ |
-| files | 40 × 3          | 98.3%    | 89.2%                | 100% (107/107)        | —                 | 97.5%            | 331 / 378 ms |
-| pairs | 58 × 3          | 94.8%    | 51.1%                | 100% (89/89)          | 96.6%             | 100%             | 514 / 523 ms |
+| Set | Items × repeats | Accuracy | Coverage at the line | Precision at the line | Order consistency | Repeat agreement | p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| files | 40 × 3 | 98.3% | 89.2% | 100% (107/107) | — | 97.5% | 331 / 378 ms |
+| pairs | 58 × 3 | 94.8% | 51.1% | 100% (89/89) | 96.6% | 100% | 514 / 523 ms |
 
 Accepted pair decisions, by true label: same-fact 36 of 42, distinct 42 of
 45, theirs-supersedes 10 of 45, ours-supersedes 1 of 42. No decision that
@@ -241,7 +241,7 @@ version.
   stdout through untouched. A new wrapper flag would have done the same, but
   the wrapper command is deployment configuration, and a wrapper that did not
   know the flag would have broken the nightly sync.
-  - _Rejected: the child writes the activity span sink._ Core would gain a
+  - *Rejected: the child writes the activity span sink.* Core would gain a
     writer for one server's storage format, and the in-process scheduler,
     which sets no sink, would still record nothing.
 - **Not invoking an agent says nothing about cost.** The sync judge and

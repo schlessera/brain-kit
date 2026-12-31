@@ -52,25 +52,25 @@ combination ran once, except clip B with V1 and with V2 + overview, which ran
 three times each. Drawn scenes are easier to read and to compress than a real room.
 No phone, no Gemini key and no speech provider was used.
 
-| Approach      | What the agent has                                                                                                     |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Overview      | The contact sheets only                                                                                                |
-| V1            | The sheets, and about 2.5 frames per second picked while recording                                                     |
-| V2            | The clip on the host and a command that cuts frames from it, no sheets                                                 |
-| V2 + overview | The sheets, and that command                                                                                           |
-| V3            | Nothing: a video model gets the clip and answers. Not run, [calculated below](#the-video-model-calculated-and-not-run) |
-| V4            | V1 or V2 + overview, and a transcript with times                                                                       |
+| Approach | What the agent has |
+| --- | --- |
+| Overview | The contact sheets only |
+| V1 | The sheets, and about 2.5 frames per second picked while recording |
+| V2 | The clip on the host and a command that cuts frames from it, no sheets |
+| V2 + overview | The sheets, and that command |
+| V3 | Nothing: a video model gets the clip and answers. Not run, [calculated below](#the-video-model-calculated-and-not-run) |
+| V4 | V1 or V2 + overview, and a transcript with times |
 
 Correct answers of all questions, by clip:
 
-| Clip                                | Overview | V1    | V2    | V2 + overview | V4  |
-| ----------------------------------- | -------- | ----- | ----- | ------------- | --- |
-| A, small labels passing by, 40 s    | 6/6      | 6/6   | 6/6   | 6/6           |     |
-| B, events under half a second, 20 s | 3/5      | 4/5   | 5/5   | 5/5           |     |
-| C, animals to count, 34 s           | 4/4      | 4/4   | 4/4   | 4/4           |     |
-| D, order of loading, 46 s           | 5/5      | 2/5 ¹ | 5/5   | 2/5 ¹         |     |
-| E, spoken words, 34 s               | 1/5 ²    | 1/5 ² | 1/5 ² | 1/5 ²         | 5/5 |
-| F, a hurried sweep over cards, 12 s | 5/5      | 5/5   | 5/5   | 5/5           |     |
+| Clip | Overview | V1 | V2 | V2 + overview | V4 |
+| --- | --- | --- | --- | --- | --- |
+| A, small labels passing by, 40 s | 6/6 | 6/6 | 6/6 | 6/6 | |
+| B, events under half a second, 20 s | 3/5 | 4/5 | 5/5 | 5/5 | |
+| C, animals to count, 34 s | 4/4 | 4/4 | 4/4 | 4/4 | |
+| D, order of loading, 46 s | 5/5 | 2/5 ¹ | 5/5 | 2/5 ¹ | |
+| E, spoken words, 34 s | 1/5 ² | 1/5 ² | 1/5 ² | 1/5 ² | 5/5 |
+| F, a hurried sweep over cards, 12 s | 5/5 | 5/5 | 5/5 | 5/5 | |
 
 ¹ Three answers called an unlabelled red cloak a "red box". Order, colour, time
 and count were right. The cloak is drawn as a plain red block, and every approach
@@ -78,12 +78,12 @@ showed the same block, so this says something about the drawing and nothing abou
 the approaches. ² The other four answers are only spoken. All of them said that
 there was no sound.
 
-| Per clip                               | Overview     | V1       | V2        | V2 + overview |
-| -------------------------------------- | ------------ | -------- | --------- | ------------- |
-| Image tokens, first turn               | 5,936–11,872 | same     | none      | 4,982–11,872  |
-| Image tokens opened per question, mean | 0            | 8,400    | 13,400    | 8,200         |
-| Time to answer all its questions       | 15–30 s      | 24–63 s  | 39–188 s  | 41–205 s      |
-| Uploaded for 12–46 s of video          | 0.5–1.4 MB   | 10–51 MB | 4.6–18 MB | 4.6–18 MB     |
+| Per clip | Overview | V1 | V2 | V2 + overview |
+| --- | --- | --- | --- | --- |
+| Image tokens, first turn | 5,936–11,872 | same | none | 4,982–11,872 |
+| Image tokens opened per question, mean | 0 | 8,400 | 13,400 | 8,200 |
+| Time to answer all its questions | 15–30 s | 24–63 s | 39–188 s | 41–205 s |
+| Uploaded for 12–46 s of video | 0.5–1.4 MB | 10–51 MB | 4.6–18 MB | 4.6–18 MB |
 
 - **Tokens are calculated** from the documented rule, one per 28×28 pixels
   ([vision docs](https://platform.claude.com/docs/en/build-with-claude/vision),
@@ -108,12 +108,12 @@ rate or a resolution
 2026-12-28). The chance that such a sample lands in the time the evidence is
 visible:
 
-| Evidence               | Visible for      | 1 per second | 2   | 4    | 30   |
-| ---------------------- | ---------------- | ------------ | --- | ---- | ---- |
-| Stone in flight        | 0.23 s           | 23%          | 46% | 92%  | 100% |
-| Card held up           | 0.40 s           | 40%          | 80% | 100% | 100% |
-| Bird crossing          | 0.43 s           | 43%          | 86% | 100% | 100% |
-| All three lamp flashes | 0.17–0.20 s each | 1%           | 5%  | 44%  | 100% |
+| Evidence | Visible for | 1 per second | 2 | 4 | 30 |
+| --- | --- | --- | --- | --- | --- |
+| Stone in flight | 0.23 s | 23% | 46% | 92% | 100% |
+| Card held up | 0.40 s | 40% | 80% | 100% | 100% |
+| Bird crossing | 0.43 s | 43% | 86% | 100% | 100% |
+| All three lamp flashes | 0.17–0.20 s each | 1% | 5% | 44% | 100% |
 
 A question about 60 seconds would cost about $0.004 of input. Google advises the
 high resolution, four times the tokens, for small text. The provider also offers
@@ -122,11 +122,11 @@ through the module today, and neither was tested.
 
 ## What leaves the host
 
-| Approach         | To the chat's model provider               | To anyone else                                                                                                                                                             |
-| ---------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| V1, V2, overview | The sheets, and each frame the agent opens | Nothing                                                                                                                                                                    |
-| V3               | The answer text                            | Google gets the whole clip with its sound and the question, uploaded again for every question and deleted after it. Google may use free-tier data to improve its products. |
-| V4               | As V1 or V2, and the transcript            | The speech provider gets the sound. Of the built-in ones, only Deepgram transcribes a stored recording today                                                               |
+| Approach | To the chat's model provider | To anyone else |
+| --- | --- | --- |
+| V1, V2, overview | The sheets, and each frame the agent opens | Nothing |
+| V3 | The answer text | Google gets the whole clip with its sound and the question, uploaded again for every question and deleted after it. Google may use free-tier data to improve its products. |
+| V4 | As V1 or V2, and the transcript | The speech provider gets the sound. Of the built-in ones, only Deepgram transcribes a stored recording today |
 
 In V1 and V2 the clip or the stored frames stay on the host.
 
@@ -135,11 +135,11 @@ In V1 and V2 the clip or the stored frames stay on the host.
 Support data is from MDN and from the WebKit and Chromium sources, read
 2026-12-28.
 
-|                        | Safari on iOS                                            | Chrome on Android                                                          |
-| ---------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `MediaRecorder`        | 14; MP4 with H.264. Since 18.4 also WebM with VP8 or VP9 | 47; WebM with VP8, VP9 or AV1. Current versions also MP4 with H.264 or AV1 |
-| Default video bit rate | 10 Mbps, about 75 MB for 60 s                            | 2.5 Mbps, about 19 MB for 60 s                                             |
-| WebCodecs video        | 16.4                                                     | 94                                                                         |
+| | Safari on iOS | Chrome on Android |
+| --- | --- | --- |
+| `MediaRecorder` | 14; MP4 with H.264. Since 18.4 also WebM with VP8 or VP9 | 47; WebM with VP8, VP9 or AV1. Current versions also MP4 with H.264 or AV1 |
+| Default video bit rate | 10 Mbps, about 75 MB for 60 s | 2.5 Mbps, about 19 MB for 60 s |
+| WebCodecs video | 16.4 | 94 |
 
 - **The recorder must be given a bit rate.** At Safari's default, a clip passes
   the 25,000,000-byte limit of an attachment after about 20 seconds.

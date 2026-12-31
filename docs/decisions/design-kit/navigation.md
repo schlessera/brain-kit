@@ -30,7 +30,6 @@ The fifth drop answered the eleven questions the maintainer forwarded
    > `New conversation` at ≥ 1280, and a palette row; still never a slot.
    > Activity as the `done` lens of Actions and More as a `BottomSheet`
    > still bind.
-
 2. **A four-pane screen needs 1440.** 1280 gets rail + list + detail. The
    ladder's 480/900/1280 defaults stand; above 480 the rail may be collapsed
    by the user and it sticks.
@@ -65,7 +64,6 @@ The fifth drop answered the eleven questions the maintainer forwarded
    > (Shift+Enter on the mic, or its "Talk live…" action, for keyboards and
    > screen readers). This supersedes the #3045 note above for live
    > conversation only; the trigger's tooltip and its rules are unchanged.
-
 5. **No snooze on a blocking approval**; "Always allow" has no key.
 6. **Focus after the last decision in a list goes to the `EmptyState` heading
    that replaces the section, with the `InlineToast` receipt above it**; the
@@ -111,6 +109,7 @@ the app:
 11. **The neutral fill and the alpha derivation rule are the design's.**
 12. **Three more screens after the acceptance four:** Actions triage, File
     viewer, First run.
+
 
 ### This chat in the model picker (#1663)
 

@@ -75,12 +75,12 @@ main run [48556454996](https://github.com/schlessera/brain-kit/actions/runs/4855
 Proof seconds, CPU share and sampled peak memory come from each job's
 resource receipt (`tmp/proof-resources.json`).
 
-| Job                     | Proof                                   | CPU    | Peak memory |
-| ----------------------- | --------------------------------------- | ------ | ----------- |
-| main `unit` 1–4         | 730.3, 905.2, 725.6 and 680.5 s         | 60–64% | 3.0–4.0 GiB |
-| confirmation `unit` 1–8 | 394.5–593.5 s                           | 58–71% | 3.0–4.3 GiB |
-| main `runtime_host`     | 790.1 s, serial: 456.6 + 247.1 + 86.4 s | 23%    | 1.9 GiB     |
-| main `layout` 1–3       | 752.4, 606.5 and 654.8 s                | 28–37% | 4.0–6.5 GiB |
+| Job | Proof | CPU | Peak memory |
+| --- | --- | --- | --- |
+| main `unit` 1–4 | 730.3, 905.2, 725.6 and 680.5 s | 60–64% | 3.0–4.0 GiB |
+| confirmation `unit` 1–8 | 394.5–593.5 s | 58–71% | 3.0–4.3 GiB |
+| main `runtime_host` | 790.1 s, serial: 456.6 + 247.1 + 86.4 s | 23% | 1.9 GiB |
+| main `layout` 1–3 | 752.4, 606.5 and 654.8 s | 28–37% | 4.0–6.5 GiB |
 
 - **The unit tier was main's critical path.** `unit (2)` ran 997 s as a job
   and finished 1,062 s into the run, whose aggregate finished at 1,121 s. The

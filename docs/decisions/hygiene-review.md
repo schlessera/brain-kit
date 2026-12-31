@@ -116,16 +116,16 @@ For example, Odysseus has a broken wiki-link in `journeys/return-to-ithaca.md`.
 The examples below bind the required behavior, not a chosen storage schema,
 serialized fingerprint format or complete equivalence map:
 
-| Observation                                                                   | Review consequence                                                            |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Validation and hygiene both report that same unresolved target                | One canonical finding with both sources retained and one disposition.         |
+| Observation | Review consequence |
+| --- | --- |
+| Validation and hygiene both report that same unresolved target | One canonical finding with both sources retained and one disposition. |
 | Odysseus dismisses it; an unrelated heading elsewhere in the document changes | Preserve the dismissal; unchanged relevant evidence does not re-enter review. |
-| The broken-link target changes to another unresolved target                   | The prior disposition no longer suppresses the changed problem.               |
-| Its source severity or explicitly known urgency changes                       | Invalidate the disposition deterministically, even if its path is unchanged.  |
-| Odysseus snoozes it; only its age increases before the due time               | Preserve the snooze until due.                                                |
-| Its relevant evidence stays unchanged and the snooze becomes due              | Make the finding eligible again on schedule.                                  |
-| Its target changes before the snooze is due                                   | Permit review of the changed problem before that previous due time.           |
-| The document also has a missing required field                                | Keep that distinct finding and its disposition separate.                      |
+| The broken-link target changes to another unresolved target | The prior disposition no longer suppresses the changed problem. |
+| Its source severity or explicitly known urgency changes | Invalidate the disposition deterministically, even if its path is unchanged. |
+| Odysseus snoozes it; only its age increases before the due time | Preserve the snooze until due. |
+| Its relevant evidence stays unchanged and the snooze becomes due | Make the finding eligible again on schedule. |
+| Its target changes before the snooze is due | Permit review of the changed problem before that previous due time. |
+| The document also has a missing required field | Keep that distinct finding and its disposition separate. |
 
 ## What the implementation defines
 
@@ -141,16 +141,16 @@ structured detail, so the message is never read (`export interface ValidationDet
 when category, path and evidence agree, and the join does not depend on their
 order (`canonicalFindings`, `packages/core/src/lib/hygiene.ts`).
 
-| Validation rule                                                                         | Category            | ID evidence           | Joins                                                   |
-| --------------------------------------------------------------------------------------- | ------------------- | --------------------- | ------------------------------------------------------- |
-| `link-unresolved`                                                                       | `broken-link`       | the target as written | audit's `broken-link`, the one cross-source equivalence |
-| `required-missing` (`title`, `type`, `created`, `updated`, `tags`), `type-invalid`      | `required-field`    | the field name        | nothing else                                            |
-| `field-invalid` (`status`, `relevance`, `generated_from`, `verification`, `supersedes`) | `invalid-field`     | the field name        | nothing else                                            |
-| `tag-format`, `tag-alias`, `tag-vocabulary`                                             | `tag`               | the tag               | each other, on one tag                                  |
-| `frontmatter-missing`, `frontmatter-invalid`                                            | `frontmatter`       | none                  | each other                                              |
-| `archived-primary`                                                                      | `field-conflict`    | `status/relevance`    | nothing else                                            |
-| `supersedes-unresolved`                                                                 | `broken-supersedes` | the target            | nothing else                                            |
-| `supersedes-cycle`                                                                      | `supersedes-cycle`  | the cycle's members   | nothing else                                            |
+| Validation rule | Category | ID evidence | Joins |
+| --- | --- | --- | --- |
+| `link-unresolved` | `broken-link` | the target as written | audit's `broken-link`, the one cross-source equivalence |
+| `required-missing` (`title`, `type`, `created`, `updated`, `tags`), `type-invalid` | `required-field` | the field name | nothing else |
+| `field-invalid` (`status`, `relevance`, `generated_from`, `verification`, `supersedes`) | `invalid-field` | the field name | nothing else |
+| `tag-format`, `tag-alias`, `tag-vocabulary` | `tag` | the tag | each other, on one tag |
+| `frontmatter-missing`, `frontmatter-invalid` | `frontmatter` | none | each other |
+| `archived-primary` | `field-conflict` | `status/relevance` | nothing else |
+| `supersedes-unresolved` | `broken-supersedes` | the target | nothing else |
+| `supersedes-cycle` | `supersedes-cycle` | the cycle's members | nothing else |
 
 Every audit, module and `--extra` category keeps its existing evidence rule.
 Each finding records its contributing sources, never an empty list:
@@ -164,13 +164,13 @@ category and a hash of each field below (`FINGERPRINT_FIELDS`,
 `packages/core/src/lib/hygiene.ts`). Line numbers, messages, other
 document content and age are never in it.
 
-| Category           | Fingerprint fields                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `broken-link`      | target as written; every link token naming that target, as written (`[[target\|label]]`); severity; urgency                                                                                                                                                                                                                                                                                  |
-| `required-field`   | field; its raw value (`absent` when missing); the rule it breaks; severity; urgency                                                                                                                                                                                                                                                                                                          |
-| `managed-worktree` | the kind of problem (retained, unknown, cleanup-failed); the worktree's native identity and owning principal; its source domain, repository, revision and starting commit; its holder and liveness; its work; any removal failure; its state and last explicit activity; severity; urgency. Host-only: see [managed worktrees](managed-worktrees.md#hygiene-and-cleanup)                     |
-| `media`            | the file's SHA-256 and bytes; its MEDIA/LARGE classes; the matching `media.track`/`media.ignore` entries; the reference-inventory digest (`none`, a digest, or `too-large`/`unscannable` when the bounded scan was refused; #2781); for a scratch file, the sorted session keys whose pins list that exact path; severity; urgency. See [media awaiting review](#media-awaiting-review-2780) |
-| any other          | ID evidence; the validation rules reporting it (empty otherwise); severity; urgency                                                                                                                                                                                                                                                                                                          |
+| Category | Fingerprint fields |
+| --- | --- |
+| `broken-link` | target as written; every link token naming that target, as written (`[[target\|label]]`); severity; urgency |
+| `required-field` | field; its raw value (`absent` when missing); the rule it breaks; severity; urgency |
+| `managed-worktree` | the kind of problem (retained, unknown, cleanup-failed); the worktree's native identity and owning principal; its source domain, repository, revision and starting commit; its holder and liveness; its work; any removal failure; its state and last explicit activity; severity; urgency. Host-only: see [managed worktrees](managed-worktrees.md#hygiene-and-cleanup) |
+| `media` | the file's SHA-256 and bytes; its MEDIA/LARGE classes; the matching `media.track`/`media.ignore` entries; the reference-inventory digest (`none`, a digest, or `too-large`/`unscannable` when the bounded scan was refused; #2781); for a scratch file, the sorted session keys whose pins list that exact path; severity; urgency. See [media awaiting review](#media-awaiting-review-2780) |
+| any other | ID evidence; the validation rules reporting it (empty otherwise); severity; urgency |
 
 Severity is `unknown` when no source gives one, and urgency is `unknown` when
 none states one. The log records each field's hash beside the fingerprint, so
@@ -354,6 +354,7 @@ schemas and frontmatter/disposition semantics require their own assessment under
 and package changesets when implemented. These policies authorize no unspecified
 breaking change and do not establish completion of either tracking epic.
 
+
 ## Bounded repairs and confirmed Undo (R1–R3)
 
 The maintainer [approved the interaction design on 2026-10-05](https://github.com/schlessera/brain-kit/issues/597#issuecomment-5998725797).
@@ -390,6 +391,7 @@ Server Action identity, principal authorization, write serialization and
 interrupted-effect recovery remain C4 responsibilities; a CLI preview grants
 no additional authority.
 
+
 ## Explicit refresh supersedes the premise
 
 The [maintainer ruling on #1493](https://github.com/schlessera/brain-kit/issues/1493)
@@ -412,6 +414,7 @@ requires Resume to admit a card; Refresh cannot resume that path.
 The supported operation and read-only targeted CLI projection are defined in
 [the human-review contract](../integration-contract/package-api.md#human-started-hygiene-review-additive-1027).
 React consumes those operations and never selects or counts the replacement.
+
 
 ## Browser, server and CLI proof
 

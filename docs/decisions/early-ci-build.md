@@ -50,11 +50,11 @@ counting as `pack`'s failure.
 Main run [48556454996](https://github.com/schlessera/brain-kit/actions/runs/48556454996)
 (`3a60e66e`, offsets from the run's creation):
 
-| Job          | Start | End   |
-| ------------ | ----- | ----- |
-| `changeset`  | 4 s   | 66 s  |
-| `build`      | 69 s  | 153 s |
-| `endurance`  | 156 s | 841 s |
+| Job | Start | End |
+| --- | --- | --- |
+| `changeset` | 4 s | 66 s |
+| `build` | 69 s | 153 s |
+| `endurance` | 156 s | 841 s |
 | `layout (1)` | 156 s | 975 s |
 
 - **The build waited about a minute before it started.** On a main push it

@@ -7,7 +7,6 @@ status file.
 Route-aware price resolution shipped as a follow-up (#57) and is recorded
 below. One follow-up from this work is still open and tracked in the issue
 tracker: exact per-generation accounting for OpenRouter.
-
 ## Summary
 
 Build a TTL-cached, remote-refreshed model-pricing service in `ui-server` (mirroring the model-discovery source shape), classify every run's billing mode from its resolved inference profile, compute a frozen `effective_cost_usd` inside the rollup transaction, and surface dual cost (list vs effective, with explicit unknown counts) through the wire protocol, Activity UI, daily digest, and `query_activity` — while fixing the three existing sites that render unknown cost as $0. Rides along: a minimum detail-retention window so nightly cron runs stay drillable instead of losing their span trees to the morning digest's prune (U7).
@@ -52,7 +51,7 @@ Runs record only backend list-price accounting; subscription-billed work is indi
   `resolve(modelId, route)` reads the billing catalog first. Three properties
   hold it together: an unknown route resolves as it did before routes existed
   (OpenRouter leads) rather than going unpriced; a rate borrowed from the
-  catalog the run did _not_ go through still prices the run but is flagged
+  catalog the run did *not* go through still prices the run but is flagged
   `estimate`; and there is deliberately **no ambient route fallback** — this
   process's environment says nothing about which endpoint another
   backend's turn went out on, and a guessed route would freeze the wrong
@@ -68,7 +67,7 @@ Runs record only backend list-price accounting; subscription-billed work is indi
 
 ## High-Level Technical Design
 
-> _This illustrates the intended approach and is directional guidance for review, not implementation specification. The implementing agent should treat it as context, not code to reproduce._
+> *This illustrates the intended approach and is directional guidance for review, not implementation specification. The implementing agent should treat it as context, not code to reproduce.*
 
 ```mermaid
 flowchart LR

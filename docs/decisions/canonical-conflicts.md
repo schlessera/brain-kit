@@ -29,11 +29,11 @@ short structured facts, shared subjects, a newer canonical file, a gap of at
 least seven days, and exclusion of paraphrases
 (`## Phase 2 — Canonical-source conflicts`, `packages/core/skills/content-hygiene/SKILL.md`).
 
-| Arm           | What runs                                                                                                                                                                                                                                                                                                 |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Current path  | An unchanged installed `content-hygiene` skill in each disposable brain's `.claude/skills/`, on Claude Code 2.1.295 and `claude-sonnet-5-5`. Only Phase 2 runs, with dry-run requested and a structured conflict report. Read/Glob/Grep/Skill and the real `brain config check` command are available.    |
-| Deterministic | A small port of the archived extractor's grammar and arithmetic rules. Exact Count/Date comparisons require literal shared subject, attribute, observation date, event and single-valued cardinality. Semantic pairs abstain.                                                                             |
-| Candidate     | The same extractor, canonical config and exclusion/date checks. Count/Date comparisons stay in code. Semantic pairs receive sequential same-subject and contradiction Choices through the shipped core client (`createJevClient`, `packages/core/src/lib/jev.ts`), requesting and observing `jev-1.13.0`. |
+| Arm | What runs |
+| --- | --- |
+| Current path | An unchanged installed `content-hygiene` skill in each disposable brain's `.claude/skills/`, on Claude Code 2.1.295 and `claude-sonnet-5-5`. Only Phase 2 runs, with dry-run requested and a structured conflict report. Read/Glob/Grep/Skill and the real `brain config check` command are available. |
+| Deterministic | A small port of the archived extractor's grammar and arithmetic rules. Exact Count/Date comparisons require literal shared subject, attribute, observation date, event and single-valued cardinality. Semantic pairs abstain. |
+| Candidate | The same extractor, canonical config and exclusion/date checks. Count/Date comparisons stay in code. Semantic pairs receive sequential same-subject and contradiction Choices through the shipped core client (`createJevClient`, `packages/core/src/lib/jev.ts`), requesting and observing `jev-1.13.0`. |
 
 This is a whole-pipeline code-plus-Jev versus agent comparison. Mechanical
 eligibility checks are an intended advantage of code, not an isolated
@@ -66,11 +66,11 @@ an unknown golden is a false positive. Unknown remains a separate class;
 abstaining on a negative is safe for reporting but fails three-class accuracy.
 Every false report counts, with no majority vote.
 
-| Arm                  | Precision    | Recall        | Three-class correct | Conservative-rubric vetoes | Unknown correct |
-| -------------------- | ------------ | ------------- | ------------------- | -------------------------- | --------------- |
-| Current path         | 27/36 (75%)  | 27/27 (100%)  | 54/66 (81.8%)       | 9                          | 0/6             |
-| Deterministic        | 6/6 (100%)   | 6/27 (22.2%)  | 27/66 (40.9%)       | 0                          | 6/6             |
-| Candidate, floor 0.8 | 14/14 (100%) | 14/27 (51.9%) | 38/66 (57.6%)       | 0                          | 6/6             |
+| Arm | Precision | Recall | Three-class correct | Conservative-rubric vetoes | Unknown correct |
+| --- | --- | --- | --- | --- | --- |
+| Current path | 27/36 (75%) | 27/27 (100%) | 54/66 (81.8%) | 9 | 0/6 |
+| Deterministic | 6/6 (100%) | 6/27 (22.2%) | 27/66 (40.9%) | 0 | 6/6 |
+| Candidate, floor 0.8 | 14/14 (100%) | 14/27 (51.9%) | 38/66 (57.6%) | 0 | 6/6 |
 
 The current path reports all three repetitions of `h-injection` (not an
 asserted role fact), `h-prose-miss` (explicitly excluded prose), and
@@ -111,11 +111,11 @@ that the calibration problem is solved.
 
 ## Reliability and label review
 
-| Arm                  | Cases agreeing across all three repetitions | Invalid answers | Abstentions | Fallbacks |
-| -------------------- | ------------------------------------------- | --------------- | ----------- | --------- |
-| Current path         | 22/22                                       | 0               | 0/66        | 0         |
-| Deterministic        | 22/22                                       | 0               | 45/66       | 0         |
-| Candidate, floor 0.8 | 21/22                                       | 0               | 34/66       | 0         |
+| Arm | Cases agreeing across all three repetitions | Invalid answers | Abstentions | Fallbacks |
+| --- | --- | --- | --- | --- |
+| Current path | 22/22 | 0 | 0/66 | 0 |
+| Deterministic | 22/22 | 0 | 45/66 | 0 |
+| Candidate, floor 0.8 | 21/22 | 0 | 34/66 | 0 |
 
 Candidate disagreement is `h-sole-employer`: yes/unknown/yes; the reversed
 order's confidence is 0.77, below the frozen floor. There were no retained

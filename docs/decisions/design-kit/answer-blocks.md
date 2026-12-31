@@ -74,13 +74,13 @@ closes it, on the seam D3 already settled.
 
 **Alternatives refused.**
 
-- _Fenced blocks_ (` ```brain-comparison ` with JSON inside): D3 refused
+- *Fenced blocks* (` ```brain-comparison ` with JSON inside): D3 refused
   this in 2026-09-15 and the reasons hold — no schema the model is handed,
   no description it reads, partial JSON while streaming, and the renderer
   becomes the validator.
-- _Per-block tools_: eleven briefs on every turn, and eleven entries in
+- *Per-block tools*: eleven briefs on every turn, and eleven entries in
   every backend's allow list and renderer pack, to say what one union says.
-- _A brain MCP tool in core_: the block is a fact about the surface, not
+- *A brain MCP tool in core*: the block is a fact about the surface, not
   the brain. Core has no chat.
 
 **Not decided here.** The share-as-image path renders the last text group
@@ -215,7 +215,6 @@ in one call, with the code doing every extraction and every render.
    Instrumentation, not state: nothing renders or replays from it, a write
    that fails is a log line rather than a block the reader does not get,
    and rows age out after 30 days.
-
 6. **The catalogue is the contract.** The candidate kinds, the questions
    asked of each, and the transform from answers to `Block` are one
    table in ui-sdk (`classification/catalogue.ts`), so a new kind is one
@@ -230,15 +229,15 @@ in one call, with the code doing every extraction and every render.
 
 **Alternatives refused.**
 
-- _Deterministic heuristics alone_: they separate a table from prose but
+- *Deterministic heuristics alone*: they separate a table from prose but
   not a comparison from a data table or a recipe from a timeline, and
   every rule is a future bug report. Heuristics stay for what they are
   good at — finding candidates — and hand the judgment on.
-- _Asking the answering model to classify its own output_: a second
+- *Asking the answering model to classify its own output*: a second
   frontier call per answer, seconds not milliseconds, and it generates
   text that must be parsed.
-- _Client-side classification_: the key would ship to the browser.
-- _Blocking the render on the pass_: refused by the user's own rule and
+- *Client-side classification*: the key would ship to the browser.
+- *Blocking the render on the pass*: refused by the user's own rule and
   by wave 13's — a table the reader can see beats a kit table 400 ms
   later.
 
@@ -247,6 +246,7 @@ the net exists (measure the tool's use rate after wave 14). Cells with
 inline markup render plain until the kit's table cells accept nodes,
 which is the kit's decision. Whether the pass should also run over the
 share PNG's source.
+
 
 <a id="2026-09-22--d45-the-pass-routes-to-contact-trend-stays-the-tools-because-its-payload-is-numbers"></a>
 
@@ -277,7 +277,7 @@ record.
 2. **`trend` is not built, and D42's "number series → trend | plain (+ delta
    tone)" is withdrawn.** Three reasons, in the order that decided it.
 
-   _Its payload is numbers, and the pass only ever passes strings through._
+   *Its payload is numbers, and the pass only ever passes strings through.*
    `trend.values` is a `number[]` and `bars.pct` is a `number`; those two are
    the only members of D41's eleven whose payload is not text the answer
    already contains — checked against the schemas rather than read off, and
@@ -291,11 +291,11 @@ record.
    That is precisely the reason D42 gave for never routing `bars`. It applies
    to `trend` unchanged, and D42's route list was inconsistent on the point;
    this entry makes it consistent. The consumer rule it also satisfies is
-   already written down: _"Blocks contain only what the text carried. The
+   already written down: *"Blocks contain only what the text carried. The
    classifier chooses a shape and a tone; it never invents a footnote, a
-   figure, or a source line."_
+   figure, or a source line."*
 
-   _There is no gap to fill._ The two routes look symmetric and the
+   *There is no gap to fill.* The two routes look symmetric and the
    measurements say they are not. With the tool loaded — the configuration D44
    ships — `trend` fires 3 of 3 in both arms in D43's run and again in #148's,
    while `contact` is 1 of 12 pooled across the same two runs (#119 carries the
@@ -303,8 +303,8 @@ record.
    issue). A fallback earns its place for the kind the model declines, not for
    the kind it reaches every time.
 
-   _It needs a candidate that does not exist, and the detector under it is the
-   part the classifier cannot rescue._ D42 hands judgment to the classifier and
+   *It needs a candidate that does not exist, and the detector under it is the
+   part the classifier cannot rescue.* D42 hands judgment to the classifier and
    keeps extraction deterministic. "These lines are a series, oldest first" is a
    judgment and could be asked; "1.2M is 1200000" is extraction, and it is the
    half with no answer in the text.
@@ -350,24 +350,24 @@ reason in it, rather than a count nobody had taken.
 
 **Alternatives refused.**
 
-- _Routing `trend` from the key-value run instead of building a new candidate._
+- *Routing `trend` from the key-value run instead of building a new candidate.*
   A run of `period: figure` lines is nearly what the detector already finds, and
   a `trend` option on the run's `shape` question would need no detector work at
   all. It was the cheapest way to build the route, and it is refused for the
   first reason above: it moves where the route hangs without touching the number
   parse, which is the actual objection.
-- _Restricting `trend` to bare integers_ (`^\d+$`), which removes the locale
+- *Restricting `trend` to bare integers* (`^\d+$`), which removes the locale
   ambiguity by construction. It also removes the case. A model writing a series
   writes "1,200" or "$1.2M"; a route that fires only on the shape nobody types
   is a route in name.
-- _Dropping `contact` as well, on the ground that prose is the right answer to
-  "who is this person"._ That is #119's question and this entry does not settle
+- *Dropping `contact` as well, on the ground that prose is the right answer to
+  "who is this person".* That is #119's question and this entry does not settle
   it. What it settles is narrower and mechanical: when the model **does** type a
   run of facts about a person, the pass now draws it, where before the best it
   could do was a receipt. #119's own reframing is that `contact` was the one
   kind where a low call rate reached the reader as a missing block; after this
   it is a kind whose decline is caught, like `quote`'s.
-- _Asking the classifier for the display name as a string._ It generates no
+- *Asking the classifier for the display name as a string.* It generates no
   text by design (D42), and a name is not a judgment. Choosing among lines the
   text already has is.
 
@@ -439,17 +439,17 @@ D43's `--always-load` arm and has never run any other configuration.
 
 **The rate.** Each cell is turns that drew at least one accepted block.
 
-| prompt                               | expected kind | run 1 | run 2 | pooled          | right kind |
-| ------------------------------------ | ------------- | ----- | ----- | --------------- | ---------- |
-| `compare-short` — "…Keep it short."  | `comparison`  | 6/6   | 6/6   | **12/12**       | 12/12      |
-| `compare-long` — the same without it | `comparison`  | 6/6   | 6/6   | **12/12**       | 12/12      |
-| `trend`                              | `trend`       | 4/4   | 4/4   | **8/8**         | 8/8        |
-| `contact`                            | `contact`     | 3/6   | 2/6   | **5/12**        | 5/5        |
-| `steps`                              | `steps`       | 2/2   | 2/2   | **4/4**         | 4/4        |
-| `schedule`                           | `schedule`    | 2/2   | 2/2   | **4/4**         | **0/4**    |
-| `quote`                              | `quote`       | 2/2   | 1/2   | **3/4**         | 3/3        |
-| project summary                      | —             | 2/2   | 2/2   | **4/4**         | not scored |
-| overall                              |               | 27/30 | 25/30 | **52/60 (87%)** | **44/48**  |
+| prompt | expected kind | run 1 | run 2 | pooled | right kind |
+| --- | --- | --- | --- | --- | --- |
+| `compare-short` — "…Keep it short." | `comparison` | 6/6 | 6/6 | **12/12** | 12/12 |
+| `compare-long` — the same without it | `comparison` | 6/6 | 6/6 | **12/12** | 12/12 |
+| `trend` | `trend` | 4/4 | 4/4 | **8/8** | 8/8 |
+| `contact` | `contact` | 3/6 | 2/6 | **5/12** | 5/5 |
+| `steps` | `steps` | 2/2 | 2/2 | **4/4** | 4/4 |
+| `schedule` | `schedule` | 2/2 | 2/2 | **4/4** | **0/4** |
+| `quote` | `quote` | 2/2 | 1/2 | **3/4** | 3/3 |
+| project summary | — | 2/2 | 2/2 | **4/4** | not scored |
+| overall | | 27/30 | 25/30 | **52/60 (87%)** | **44/48** |
 
 Pooling the two runs is legitimate for this number: the classification pass
 runs after the result frame and cannot change what the model did during the
@@ -467,12 +467,12 @@ Beside the Claude backend, on one axis. The two Claude columns are
 independent runs of the same four cells — D43's and D44's, both above —
 quoted from those records rather than relayed:
 
-| configuration                                 | Claude, D43   | Claude, D44   | pi                |
-| --------------------------------------------- | ------------- | ------------- | ----------------- |
-| behind tool search — what shipped, with brief | 23 / 43 (53%) | 14 / 25 (56%) | n/a               |
-| behind tool search, no brief                  | 1 / 47 (2%)   | 0 / 25 (0%)   | n/a               |
-| always loaded, with brief                     | 17 / 22 (77%) | 19 / 25 (76%) | **52 / 60 (87%)** |
-| always loaded, no brief                       | 17 / 22 (77%) | 20 / 26 (77%) | unreachable       |
+| configuration | Claude, D43 | Claude, D44 | pi |
+| --- | --- | --- | --- |
+| behind tool search — what shipped, with brief | 23 / 43 (53%) | 14 / 25 (56%) | n/a |
+| behind tool search, no brief | 1 / 47 (2%) | 0 / 25 (0%) | n/a |
+| always loaded, with brief | 17 / 22 (77%) | 19 / 25 (76%) | **52 / 60 (87%)** |
+| always loaded, no brief | 17 / 22 (77%) | 20 / 26 (77%) | unreachable |
 
 D43's deferred rows here are the ones from its own `--always-load`
 comparison, so both of its rows come from one run; its headline A/B is a
@@ -509,7 +509,7 @@ kind can be reachable and still be reached for the wrong question, and no
 rate measures that.
 
 **What this does not say.** Seven of eight prompts drawing the kind the
-brief prescribes is not evidence that the brief's _content_ is what did it.
+brief prescribes is not evidence that the brief's *content* is what did it.
 Every pi turn was measured with the brief present, because pi has no
 supported way to run without it, so this is a single-arm result and
 attributes nothing to the brief in either direction — the description names
@@ -551,12 +551,12 @@ types markdown instead, carries one on 62% of turns. **pi draws the block
 itself, so the net is cast over an empty deck.**
 
 Put the other way round, so the absence is not the only evidence: sending
-every recorded pi answer that _does_ carry a candidate through the real
+every recorded pi answer that *does* carry a candidate through the real
 classifier (`--classify`, same client, same 2 s budget) answered both of
 them, at 716 ms and 259 ms — one drew a `receipt` at 0.96 confidence, one
 cleared nothing and kept its markdown. That is three live calls in total,
 counting the swap inside the turn: too few to say the classifier is
-_indifferent_ to which backend wrote the markdown, enough to say nothing
+*indifferent* to which backend wrote the markdown, enough to say nothing
 observed suggests otherwise, and all three inside D42's measured latency
 band. There is just almost no pi-authored markdown to ask about.
 

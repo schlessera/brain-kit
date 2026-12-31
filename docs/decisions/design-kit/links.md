@@ -70,27 +70,27 @@ goes and fetches nothing.
 
 **Alternatives refused.**
 
-- _A fetched preview_ (title, favicon, image from the destination): it is an
+- *A fetched preview* (title, favicon, image from the destination): it is an
   egress channel opened on the model's say-so, plus a caching and
   failure-handling service. The renderer is denied every egress channel, and
   this would be the first hole. If a real preview is ever wanted, it gets its
   own issue and its own egress discussion.
-- _A model-supplied `host` or `source` field_: a field that can disagree with
+- *A model-supplied `host` or `source` field*: a field that can disagree with
   the URL is a field that can lie.
-- _Echoing a refused payload with a note in the tool result_, the spec's
+- *Echoing a refused payload with a note in the tool result*, the spec's
   first draft: the model learns nothing it can act on, and the reader gets a
   withheld card for a mistake the model could have fixed.
-- _The classifier in ui-sdk, with the kit receiving derived strings_: a kit
+- *The classifier in ui-sdk, with the kit receiving derived strings*: a kit
   consumer that is not the block renderer could then show a host that did not
   come from the `href`.
-- _A "mentions another site" note_ (a title naming `paypal.com` over a link
+- *A "mentions another site" note* (a title naming `paypal.com` over a link
   to another host): detecting a hostname needs a TLD list that goes stale, and
   a heuristic that misses a case reads as "the title matches the
   destination", which is exactly what nothing on the card may imply.
-- _Registrable-domain emphasis_: it needs the Public Suffix List, a bundled
+- *Registrable-domain emphasis*: it needs the Public Suffix List, a bundled
   dataset that goes stale, and a wrong guess (bolding `co.uk`) is worse than
   none.
-- _A confirm dialog after Open_: the anchor is the explicit act, and a second
+- *A confirm dialog after Open*: the anchor is the explicit act, and a second
   yes is one the reader learns to skip.
 
 **Not decided here.** Markdown links in prose are D49. Links in a shared PNG
@@ -130,7 +130,7 @@ found, and what the ruling did not say:
   reports no request. So the test also asserts that the card contains no
   element or style that can load anything, and that assertion is the one
   that fails for the favicon.
-- **One more alternative refused.** _Take a derived `destination` prop_ (the
+- **One more alternative refused.** *Take a derived `destination` prop* (the
   spec's §8): the kit would trust its caller for the host, and the payload
   would stop mirroring the props.
 
@@ -182,16 +182,16 @@ in the place it is easiest to produce.
 
 **Alternatives refused.**
 
-- _Leave prose links as they are, with the block as the supported way to
-  show a link_: it leaves D48's threat open in the one place a model reaches
+- *Leave prose links as they are, with the block as the supported way to
+  show a link*: it leaves D48's threat open in the one place a model reaches
   for without being asked.
-- _Stop rendering prose anchors, and tell the model to use the `link`
-  block_: it kills every link in the user's own notes along with the
+- *Stop rendering prose anchors, and tell the model to use the `link`
+  block*: it kills every link in the user's own notes along with the
   model's, and it leans on prompt text, the lever D42 measured at 0 of 5.
-- _Only model-authored surfaces, with the file viewer keeping plain
-  anchors_: it needs a prop saying who wrote the text, and clipped pages in
+- *Only model-authored surfaces, with the file viewer keeping plain
+  anchors*: it needs a prop saying who wrote the text, and clipped pages in
   the corpus are no more trustworthy than an answer.
-- _Inert `mailto:` like every other refused scheme_: an email address in a
+- *Inert `mailto:` like every other refused scheme*: an email address in a
   note is ordinary content, and showing the address beside the text already
   answers what the link does.
 

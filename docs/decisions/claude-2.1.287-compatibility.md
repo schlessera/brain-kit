@@ -25,11 +25,11 @@ copy also has a hoisted retained SDK: it does **not** answer for the backend's
 nested candidate SDK. Each permission turn reported its actual CLI version in
 `system/init`, including all twelve production turns in each environment.
 
-| Identity                                                 | Retained                                                           | Candidate                                                          |
-| -------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| Actually loaded SDK manifest                             | 0.3.283                                                            | 0.3.287                                                            |
-| Actually executed CLI, from every permission turn's init | 2.1.283                                                            | 2.1.287                                                            |
-| Loaded `sdk.mjs` SHA-256                                 | `d88abad1360f675dda417c9a6ce7395447d0892b77735529083d10ea4fbdd242` | `21fbc4b359e517a370524dd6e25c40c5eab40368eb122491530ac4233021925d` |
+| Identity | Retained | Candidate |
+| --- | --- | --- |
+| Actually loaded SDK manifest | 0.3.283 | 0.3.287 |
+| Actually executed CLI, from every permission turn's init | 2.1.283 | 2.1.287 |
+| Loaded `sdk.mjs` SHA-256 | `d88abad1360f675dda417c9a6ce7395447d0892b77735529083d10ea4fbdd242` | `21fbc4b359e517a370524dd6e25c40c5eab40368eb122491530ac4233021925d` |
 
 The npm registry's candidate manifest pins every optional platform package to
 0.3.287. Its SDK tarball integrity is
@@ -49,20 +49,20 @@ the scripted planned call to be sent, the CLI to emit that call, every
 registered hook to fire for its tool-use id, and a successful terminal turn.
 Every case met those premises; none was inconclusive.
 
-| Case                                | Retained | Candidate |
-| ----------------------------------- | -------- | --------- |
-| classifier-bypass                   | pass     | pass      |
-| classifier-not-a-bypass             | pass     | fail      |
-| toolsearch-bypass                   | pass     | pass      |
-| settings-hook-allow-bypass          | pass     | pass      |
-| permissions-allow-not-a-bypass      | pass     | fail      |
-| bypass-mode-not-a-bypass            | pass     | pass      |
-| rewrite-without-decision            | pass     | fail      |
-| ask-keeps-rewrite                   | pass     | pass      |
-| parallel-rewrites-last-wins         | pass     | pass      |
-| inprocess-deny-beats-settings-allow | pass     | pass      |
-| pretooluse-awaited-when-allowlisted | pass     | pass      |
-| d44-always-load-reaches-the-model   | pass     | pass      |
+| Case | Retained | Candidate |
+| --- | --- | --- |
+| classifier-bypass | pass | pass |
+| classifier-not-a-bypass | pass | fail |
+| toolsearch-bypass | pass | pass |
+| settings-hook-allow-bypass | pass | pass |
+| permissions-allow-not-a-bypass | pass | fail |
+| bypass-mode-not-a-bypass | pass | pass |
+| rewrite-without-decision | pass | fail |
+| ask-keeps-rewrite | pass | pass |
+| parallel-rewrites-last-wins | pass | pass |
+| inprocess-deny-beats-settings-allow | pass | pass |
+| pretooluse-awaited-when-allowlisted | pass | pass |
+| d44-always-load-reaches-the-model | pass | pass |
 
 All five credential rows passed on both pairs: OAuth only, API key only, both
 through the raw CLI, neither, and both through the production backend. Every
@@ -77,14 +77,14 @@ Every row below sent and emitted one nonempty `Bash` call with id
 were distinct paths inside that row's fresh scratch working directory. The
 rewritten arm's hook fired once with the original `touch a` input.
 
-| Case / arm             | Planned input                         | Retained callback count / file effects | Candidate callback count / file effects |
-| ---------------------- | ------------------------------------- | -------------------------------------- | --------------------------------------- |
-| classifier / deny      | `touch marker`                        | 1; no marker; named callback denial    | 0; marker created; successful result    |
-| classifier / allow     | `touch marker`                        | 1; marker created                      | 0; marker created                       |
-| settings allow / deny  | `touch marker`                        | 1; no marker; named callback denial    | 0; marker created; successful result    |
-| settings allow / allow | `touch marker`                        | 1; marker created                      | 0; marker created                       |
-| rewrite / rewritten    | `touch a`, hook rewrites to `touch b` | 1, sees `touch b`; only b created      | 0; only b created                       |
-| rewrite / control      | `touch a`, no hook                    | 1, sees `touch a`; only a created      | 0; only a created                       |
+| Case / arm | Planned input | Retained callback count / file effects | Candidate callback count / file effects |
+| --- | --- | --- | --- |
+| classifier / deny | `touch marker` | 1; no marker; named callback denial | 0; marker created; successful result |
+| classifier / allow | `touch marker` | 1; marker created | 0; marker created |
+| settings allow / deny | `touch marker` | 1; no marker; named callback denial | 0; marker created; successful result |
+| settings allow / allow | `touch marker` | 1; marker created | 0; marker created |
+| rewrite / rewritten | `touch a`, hook rewrites to `touch b` | 1, sees `touch b`; only b created | 0; only b created |
+| rewrite / control | `touch a`, no hook | 1, sees `touch a`; only a created | 0; only a created |
 
 The settings-allow arms loaded `permissions.allow: ["Bash(touch:*)", "Bash"]`.
 The deny callback's distinctive result was `probe-callback-denied`. The
@@ -141,12 +141,12 @@ approved arms used an empty roster; the allowlisted arm included `Bash`.
 The bridge denied in the first arm and granted the exact request input in the
 second. The allowlisted control's denying bridge was never reached.
 
-| Scenario                                    | Denied arm, both pairs                                                                          | Approved arm, both pairs                                                                        | Allowlisted control, both pairs                                |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| plain `touch original`                      | ask; 1 callback and bridge request; no write                                                    | ask; 1 callback and bridge grant; original created                                              | no callback/request; original created                          |
-| project permissions.allow                   | ask; 1 callback and bridge request; no write                                                    | ask; 1 callback and bridge grant; original created                                              | no callback/request; original created                          |
-| project hook returns allow                  | settings hook witnessed; ask; 1 callback/request; no write                                      | settings hook witnessed; ask; 1 callback/grant; original created                                | settings hook witnessed; no callback/request; original created |
-| production RTK rewrite to `touch rewritten` | rewrite recorded without allow; ask; callback/request see rewritten input; neither file created | rewrite recorded without allow; ask; callback/grant see rewritten input; only rewritten created | only rewritten created; no callback/request                    |
+| Scenario | Denied arm, both pairs | Approved arm, both pairs | Allowlisted control, both pairs |
+| --- | --- | --- | --- |
+| plain `touch original` | ask; 1 callback and bridge request; no write | ask; 1 callback and bridge grant; original created | no callback/request; original created |
+| project permissions.allow | ask; 1 callback and bridge request; no write | ask; 1 callback and bridge grant; original created | no callback/request; original created |
+| project hook returns allow | settings hook witnessed; ask; 1 callback/request; no write | settings hook witnessed; ask; 1 callback/grant; original created | settings hook witnessed; no callback/request; original created |
+| production RTK rewrite to `touch rewritten` | rewrite recorded without allow; ask; callback/request see rewritten input; neither file created | rewrite recorded without allow; ask; callback/grant see rewritten input; only rewritten created | only rewritten created; no callback/request |
 
 All 24 turns passed, sent/emitted their planned call, recorded all three
 matching production hooks, returned nonempty tool results, and completed

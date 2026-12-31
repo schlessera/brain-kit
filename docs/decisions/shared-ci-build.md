@@ -54,13 +54,13 @@ run [47270912610](https://github.com/schlessera/brain-kit/actions/runs/472709126
 dispatch [47282645204](https://github.com/schlessera/brain-kit/actions/runs/47282645204)
 (the same browser, layout and endurance selection):
 
-| Job           | Build before       | Before: job     | Shared build after                               | After: job      |
-| ------------- | ------------------ | --------------- | ------------------------------------------------ | --------------- |
-| `build` (new) | —                  | —               | 97.9 s compile, peak RSS 1,024 MB, 46 MB archive | 116 s           |
-| `pack`        | 57 s               | 131 s           | 6.3 s download, 0.1 s unpack                     | 85 s            |
-| `browser` 1–3 | 68.0, 70.8, 99.4 s | 528, 456, 519 s | 3.6 s download, 0.09–0.10 s unpack               | 457, 388, 323 s |
-| `layout` 1–3  | 73.3, 71.2, 57.3 s | 773, 654, 681 s | 0.20–0.25 s unpack                               | 707, 654, 793 s |
-| `endurance`   | 70.6 s             | 735 s           | 0.19 s unpack                                    | 678 s           |
+| Job | Build before | Before: job | Shared build after | After: job |
+| --- | --- | --- | --- | --- |
+| `build` (new) | — | — | 97.9 s compile, peak RSS 1,024 MB, 46 MB archive | 116 s |
+| `pack` | 57 s | 131 s | 6.3 s download, 0.1 s unpack | 85 s |
+| `browser` 1–3 | 68.0, 70.8, 99.4 s | 528, 456, 519 s | 3.6 s download, 0.09–0.10 s unpack | 457, 388, 323 s |
+| `layout` 1–3 | 73.3, 71.2, 57.3 s | 773, 654, 681 s | 0.20–0.25 s unpack | 707, 654, 793 s |
+| `endurance` | 70.6 s | 735 s | 0.19 s unpack | 678 s |
 
 - **Runner time falls.** Eight compiles of 57–99 s become one of 98 s and
   eight downloads of a few seconds: about seven runner-minutes less per run.

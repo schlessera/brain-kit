@@ -30,14 +30,14 @@ The path is the same for all six. Pi's worker forwards the call as a `bridge` RP
 index (`export function readsIndex`, `packages/ui-server/src/brain/index-batch.ts`), so no index barrier writes
 `.brain-index/` before it. The worker runs nothing after the answer.
 
-| Tool                        | What it writes                                                                                                                                                                                                          | Where                                    | What outlasts its result                                                | Verdict |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------- | ------- |
-| `brain_google_gmail_search` | Read approvals and grants, training confirmations, the chat's mark, the note rule's record, the `google_result` taint, mail names, the audit line; cursors in memory; a revocation record when Google refuses a refresh | UI database; Google home                 | An audit line's approval correction; a read grant's withheld-mark retry | Read    |
-| `brain_google_gmail_read`   | As search                                                                                                                                                                                                               | As search                                | As search                                                               | Read    |
-| `brain_google_gmail_modify` | Google; as search, plus write state, allowances and the undo inverse                                                                                                                                                    | Google; UI database; ledger; Google home | A host-state cleanup retry, never a Google request                      | Read    |
-| `brain_google_gmail_trash`  | As modify                                                                                                                                                                                                               | As modify                                | As modify                                                               | Read    |
-| `brain_google_gmail_draft`  | As modify, plus the draft's send lock                                                                                                                                                                                   | As modify                                | As modify                                                               | Read    |
-| `brain_google_gmail_send`   | As modify, plus the send digest in the ledger                                                                                                                                                                           | As modify                                | As modify                                                               | Read    |
+| Tool | What it writes | Where | What outlasts its result | Verdict |
+| --- | --- | --- | --- | --- |
+| `brain_google_gmail_search` | Read approvals and grants, training confirmations, the chat's mark, the note rule's record, the `google_result` taint, mail names, the audit line; cursors in memory; a revocation record when Google refuses a refresh | UI database; Google home | An audit line's approval correction; a read grant's withheld-mark retry | Read |
+| `brain_google_gmail_read` | As search | As search | As search | Read |
+| `brain_google_gmail_modify` | Google; as search, plus write state, allowances and the undo inverse | Google; UI database; ledger; Google home | A host-state cleanup retry, never a Google request | Read |
+| `brain_google_gmail_trash` | As modify | As modify | As modify | Read |
+| `brain_google_gmail_draft` | As modify, plus the draft's send lock | As modify | As modify | Read |
+| `brain_google_gmail_send` | As modify, plus the send digest in the ledger | As modify | As modify | Read |
 
 **Every place is outside the brain root.**
 

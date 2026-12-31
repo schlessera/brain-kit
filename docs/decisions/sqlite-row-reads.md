@@ -45,14 +45,14 @@ gives the median time each check added per row, over at least 140 trials. The
 second size is the same corpus copied 200 times (3,806 documents).
 Bun 1.4.2, zod 4.6.5, one Linux host with other work running.
 
-| Read                                   | Rows  | Cast, ms | zod per row, ns | zod array, ns | Mapper, ns |
-| -------------------------------------- | ----- | -------- | --------------- | ------------- | ---------- |
-| Stored documents, 7 columns (indexing) | 3,806 | 3.15     | 101             | 189           | 58         |
-| Links, 3 columns (indexing)            | 4,813 | 1.44     | 93              | 78            | 49         |
-| Chunks with text, 4 columns            | 3,806 | 2.08     | 92              | 78            | 39         |
-| Search page, 11 columns                | 60    | 0.049    | 132             | 131           | 74         |
-| Stored documents, fixture corpus       | 25    | 0.023    | 150             | 171           | 149        |
-| Search page, fixture corpus            | 25    | 0.020    | 164             | 153           | 79         |
+| Read | Rows | Cast, ms | zod per row, ns | zod array, ns | Mapper, ns |
+| --- | --- | --- | --- | --- | --- |
+| Stored documents, 7 columns (indexing) | 3,806 | 3.15 | 101 | 189 | 58 |
+| Links, 3 columns (indexing) | 4,813 | 1.44 | 93 | 78 | 49 |
+| Chunks with text, 4 columns | 3,806 | 2.08 | 92 | 78 | 39 |
+| Search page, 11 columns | 60 | 0.049 | 132 | 131 | 74 |
+| Stored documents, fixture corpus | 25 | 0.023 | 150 | 171 | 149 |
+| Search page, fixture corpus | 25 | 0.020 | 164 | 153 | 79 |
 
 In context: a full-text search took 1.8 ms on the fixture corpus and 11.6 ms on
 the large one, so checking a page of 60 rows (0.004 ms) is under 0.3% of either. Checking all

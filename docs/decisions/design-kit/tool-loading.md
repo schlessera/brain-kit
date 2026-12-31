@@ -53,14 +53,14 @@ beside a tool-search tool. Both columns are measured against the same floor (a
 search tool plus one undeferred tool, 682 tokens), so what is left is what this
 decision is responsible for.
 
-| bridge tool            | in the prompt | its brief | brief lines |
-| ---------------------- | ------------- | --------- | ----------- |
-| `show_block`           | **5270**      | 256       | 11          |
-| `ask_user`             | 756           | 87        | 4           |
-| `query_activity`       | 552           | 108       | 4           |
-| `request_image_mask`   | 383           | 110       | 5           |
-| `get_current_location` | 374           | 94        | 4           |
-| **all five**           | **7335**      | **655**   | 28          |
+| bridge tool | in the prompt | its brief | brief lines |
+| --- | --- | --- | --- |
+| `show_block` | **5270** | 256 | 11 |
+| `ask_user` | 756 | 87 | 4 |
+| `query_activity` | 552 | 108 | 4 |
+| `request_image_mask` | 383 | 110 | 5 |
+| `get_current_location` | 374 | 94 | 4 |
+| **all five** | **7335** | **655** | 28 |
 
 Deferred: **93 tokens** for the whole set, and the same 93 for one deferred
 tool as for five — the API prices the deferred set as a fixed block rather than
@@ -92,12 +92,12 @@ count, subagent frames are skipped, an incomplete turn is excluded from every
 rate. Two columns are new: per-turn input tokens as the SDK reports them, and
 wall time to the first assistant frame.
 
-| configuration           | arm      | a `show_block` call | ran `ToolSearch` | input per round-trip | first frame |
-| ----------------------- | -------- | ------------------- | ---------------- | -------------------- | ----------- |
-| deferred — what shipped | brief    | 14 of 25 (**56%**)  | 15               | 24,087               | 3897 ms     |
-| deferred                | no-brief | 0 of 25 (**0%**)    | 0                | 21,088               | 4549 ms     |
-| always loaded           | brief    | 19 of 25 (**76%**)  | 0                | 26,694               | 4371 ms     |
-| always loaded           | no-brief | 20 of 26 (**77%**)  | 0                | 27,522               | 4716 ms     |
+| configuration | arm | a `show_block` call | ran `ToolSearch` | input per round-trip | first frame |
+| --- | --- | --- | --- | --- | --- |
+| deferred — what shipped | brief | 14 of 25 (**56%**) | 15 | 24,087 | 3897 ms |
+| deferred | no-brief | 0 of 25 (**0%**) | 0 | 21,088 | 4549 ms |
+| always loaded | brief | 19 of 25 (**76%**) | 0 | 26,694 | 4371 ms |
+| always loaded | no-brief | 20 of 26 (**77%**) | 0 | 27,522 | 4716 ms |
 
 **These runs were taken on the harness before `e017715` enforced the 180 s turn
 budget it advertises**, which is the same correction that moved D43's
@@ -133,12 +133,12 @@ to a subagent are excluded from the cost comparison — a subagent's bill is
 several times the turn's own and the two runs drew a different number of them
 (11 and 10), so leaving them in measures delegation rather than loading.
 
-| configuration | arm      | turns | $ / turn    | median $ / turn | rate |
-| ------------- | -------- | ----- | ----------- | --------------- | ---- |
-| deferred      | brief    | 21    | $0.0559     | $0.0550         | 57%  |
-| deferred      | no-brief | 22    | $0.0383     | $0.0327         | 0%   |
-| always loaded | brief    | 23    | **$0.0594** | $0.0472         | 78%  |
-| always loaded | no-brief | 21    | $0.0475     | $0.0419         | 81%  |
+| configuration | arm | turns | $ / turn | median $ / turn | rate |
+| --- | --- | --- | --- | --- | --- |
+| deferred | brief | 21 | $0.0559 | $0.0550 | 57% |
+| deferred | no-brief | 22 | $0.0383 | $0.0327 | 0% |
+| always loaded | brief | 23 | **$0.0594** | $0.0472 | 78% |
+| always loaded | no-brief | 21 | $0.0475 | $0.0419 | 81% |
 
 **Like for like, always loading the tool raised the bill by 6%** — not by the
 ten to one the token ratio implies, and not by the 24% the isolated no-brief
@@ -212,7 +212,7 @@ has to be in the model's context, and each backend says how.**
 D43's pi section above already establishes that pi has no deferral to apply to
 a statically registered tool and that its shipping configuration is therefore
 the structural equivalent of the `--always-load` **brief** arm and of that one
-only — pi has no no-brief arm, so it corroborates the loaded _rate_ and says
+only — pi has no no-brief arm, so it corroborates the loaded *rate* and says
 nothing about whether the brief matters. That ground is not re-covered here. One detail found independently while deciding this and worth
 adding to it: the mechanism is `splitDeferredTools` in pi's shipped bundle,
 which puts a tool in the deferred set only when an earlier tool result added it
@@ -239,8 +239,8 @@ result, but it is a better lead than a rate gap, and it is what #137 and #119
 should be pointed at rather than the ten points.
 
 **The two backends do not fail the same way, and the distinction is on two
-different axes.** The concentration above is a _call-rate_ one: which kinds the
-model declines to draw at all. pi's one _wrong-kind_ error is a different
+different axes.** The concentration above is a *call-rate* one: which kinds the
+model declines to draw at all. pi's one *wrong-kind* error is a different
 dimension — `schedule` prescribed and `timeline` drawn, 4 times out of 4, a
 kind reached reliably and reached for the wrong question, which a call-rate
 metric cannot distinguish from a success. So `contact`/`quote` and `schedule`
@@ -262,7 +262,7 @@ an instrument until that changes — and a per-brief A/B has to score kind on
 both sides, because the two backends' failures do not overlap.
 
 **The prediction, with the condition that would falsify it.** If deferral is
-the whole of the difference, this change moves the Claude backend _toward_ pi's
+the whole of the difference, this change moves the Claude backend *toward* pi's
 87% and not merely upward from 56%. It has already landed at 76–77% in the
 measurement above, which is short of pi on a better-powered comparison than
 #137 was filed with — 60 turns against 47–48 — and the gap did not close. **That shortfall is the prediction
@@ -283,14 +283,14 @@ the lines above it. So every pi number was measured with the brief present. The
 agreeing.
 
 **A consequence for the brief that only exists because of this decision.**
-Deferred, `show_block`'s _description_ was not in the prompt either — it
+Deferred, `show_block`'s *description* was not in the prompt either — it
 arrived with the tool when a search fetched it — which is why D43 found the
 brief was the only enumeration of the eleven kinds the model could see without
 searching. Always-loading puts the description in every prompt, and the
 description names all eleven kinds too: 11 of 11, with nothing in the brief's
 enumeration that the description omits (2107 characters against the brief's
-749). D41's decision 6 divides them — _"The brief says WHEN, the description
-says HOW"_ — and the brief does not honour it, enumerating all eleven with a
+749). D41's decision 6 divides them — *"The brief says WHEN, the description
+says HOW"* — and the brief does not honour it, enumerating all eleven with a
 clause each. Under deferral that duplication was load-bearing. Under this
 decision it is duplication, and the eleven kind names now ride every turn
 twice. That is not a reason to cut anything here — nothing has been measured
@@ -300,7 +300,7 @@ is where it is priced.
 
 **What this changes in D43.** Its decision — the brief stays — stands, and its
 measurement is the evidence this entry rests on; the deferral finding is D43's,
-not this one's. What this supersedes is its _reason_. D43 kept the brief
+not this one's. What this supersedes is its *reason*. D43 kept the brief
 because removing it took the rate to 2%, and that was true only of the
 deferred configuration. With the tools loaded, the brief measures at no effect
 at all: 76% with it and 77% without it here, 77%/77% there, 47–48 turns per
@@ -323,7 +323,7 @@ earn their place. The question is #157.
   as evidence that the surface draws the right block.**
 
   The same distinction applies to the brief, and it is the one most likely to
-  be misused. The brief's text is mostly about _which_ kind to pick rather than
+  be misused. The brief's text is mostly about *which* kind to pick rather than
   whether to pick one, so "the brief measures at no effect once the tools are
   loaded" is a **rate** claim, and reading it as a **content** claim is a
   category error. This entry's runs and D43's both support the first and
@@ -348,13 +348,12 @@ earn their place. The question is #157.
   text, and nobody should read 44 of 48 as licence to keep it. #157 makes
   kind-correctness its metric, and that is a reason to measure before touching
   it rather than a prediction of how the measurement will come out.
-
 - **Every figure here that came from another record was reconciled against
   that record's own primary table before being repeated, and the ones that
   could not be are named.** pi's 87% is read off #50's per-run breakdown (27 of
   30 and 25 of 30) rather than from a summary; D43's cells are read off D43's
   tables. Three of the five figure corrections in this lineage today arrived
-  from _outside_ the record — lifted from another document quoting an earlier
+  from *outside* the record — lifted from another document quoting an earlier
   version, or from one agent's account of one run — rather than drifting inside
   it, which is a different failure from prose disagreeing with its own table
   and needs the same discipline applied to inbound numbers, whoever sent them.

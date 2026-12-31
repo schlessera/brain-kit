@@ -42,7 +42,7 @@ and each closed before the measured runs:
   `packages/ui-backend-claude/src/sdk-options.ts`, makes the CLI walk up
   from the cwd, and at every ancestor it reads `.claude/CLAUDE.md`,
   `.claude/skills/` and `.claude/agents/`. A brain anywhere under a home
-  directory therefore loads `~/.claude/CLAUDE.md` as _project_ instructions,
+  directory therefore loads `~/.claude/CLAUDE.md` as *project* instructions,
   together with that user's skills and agents. An empty `CLAUDE_CONFIG_DIR`
   does not stop this, because the walk never consults it. This is the leak
   #50 put down to the config directory. The brain ran from a path under
@@ -103,11 +103,11 @@ transcript by session id.
 `deferred_tools_delta` announces 16 of those names by name only, so they are
 behind tool search rather than in the prompt as schemas.
 
-|                                  | Claude backend (this run)                                                                                                                                                                                                                     | pi (#50)                                                                                                                               |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| in the prompt as schemas         | 13 CLI tools (`Bash`, `Read`, `Edit`, `Write`, `Glob`, `Grep`, `Agent` (`Task` in `init.tools`), `Skill`, `ToolSearch`, `ListAgents`, `ReportFindings`, `ScheduleWakeup`, `Workflow`) plus the five bridge tools, `show_block` among them: 18 | pi's curated surface: `read_file`, `grep`, `bash`, the file writers, the eight `brain_*` tools, and the bridge tools with `show_block` |
-| behind tool search, by name only | **all eight `mcp__brain__*` tools**, plus 16 CLI tools (`WebFetch`, `WebSearch`, `NotebookEdit`, the cron, plan-mode, worktree and messaging tools and others)                                                                                | nothing; pi cannot defer a registered tool                                                                                             |
-| called, across the counted turns | `Bash` 103, `Read` 72, `show_block` 40, `Grep` 28, `Glob` 5, `ToolSearch` 5, `brain_search` 3, `brain_list` 3                                                                                                                                 | `bash`, `show_block`, `brain_read`, `grep`, `brain_search`, `read_file`, `brain_list`, `brain_graph`                                   |
+| | Claude backend (this run) | pi (#50) |
+| --- | --- | --- |
+| in the prompt as schemas | 13 CLI tools (`Bash`, `Read`, `Edit`, `Write`, `Glob`, `Grep`, `Agent` (`Task` in `init.tools`), `Skill`, `ToolSearch`, `ListAgents`, `ReportFindings`, `ScheduleWakeup`, `Workflow`) plus the five bridge tools, `show_block` among them: 18 | pi's curated surface: `read_file`, `grep`, `bash`, the file writers, the eight `brain_*` tools, and the bridge tools with `show_block` |
+| behind tool search, by name only | **all eight `mcp__brain__*` tools**, plus 16 CLI tools (`WebFetch`, `WebSearch`, `NotebookEdit`, the cron, plan-mode, worktree and messaging tools and others) | nothing; pi cannot defer a registered tool |
+| called, across the counted turns | `Bash` 103, `Read` 72, `show_block` 40, `Grep` 28, `Glob` 5, `ToolSearch` 5, `brain_search` 3, `brain_list` 3 | `bash`, `show_block`, `brain_read`, `grep`, `brain_search`, `read_file`, `brain_list`, `brain_graph` |
 
 **The brain MCP tools are in the Claude roster, but deferred.** The brain's
 `.mcp.json` registers a stdio server without `alwaysLoad`, so the CLI lists its
@@ -121,17 +121,17 @@ to the tools that read the brain.
 accepted block. Right kind is scored against the kind the brief prescribes.
 The excluded turns are out of every cell.
 
-| prompt          | expected kind | Claude, run 1 | Claude, run 2 | Claude, pooled                   | pi, pooled                   |
-| --------------- | ------------- | ------------- | ------------- | -------------------------------- | ---------------------------- |
-| `compare-short` | `comparison`  | 6/6           | 6/6           | **12/12**, right 12              | 12/12, right 12              |
-| `compare-long`  | `comparison`  | 6/6           | 6/6           | **12/12**, right 12              | 12/12, right 12              |
-| `trend`         | `trend`       | 5/5           | 5/5           | **10/10**, right 10              | 8/8, right 8                 |
-| `contact`       | `contact`     | 0/6           | 0/6           | **0/12**                         | 5/12, right 5                |
-| `steps`         | `steps`       | 2/2           | 1/2           | **3/4**, right 3                 | 4/4, right 4                 |
-| `schedule`      | `schedule`    | 2/2           | 0/2           | **2/4**, right 0 (`timeline` ×2) | 4/4, right 0 (`timeline` ×4) |
-| `quote`         | `quote`       | 0/2           | 0/2           | **0/4**                          | 3/4, right 3                 |
-| project summary | —             | 0/2           | 1/2           | **1/4** (`receipt`)              | 4/4                          |
-| overall         |               | 21/31         | 19/31         | **40/62 (65%)**                  | **52/60 (87%)**              |
+| prompt | expected kind | Claude, run 1 | Claude, run 2 | Claude, pooled | pi, pooled |
+| --- | --- | --- | --- | --- | --- |
+| `compare-short` | `comparison` | 6/6 | 6/6 | **12/12**, right 12 | 12/12, right 12 |
+| `compare-long` | `comparison` | 6/6 | 6/6 | **12/12**, right 12 | 12/12, right 12 |
+| `trend` | `trend` | 5/5 | 5/5 | **10/10**, right 10 | 8/8, right 8 |
+| `contact` | `contact` | 0/6 | 0/6 | **0/12** | 5/12, right 5 |
+| `steps` | `steps` | 2/2 | 1/2 | **3/4**, right 3 | 4/4, right 4 |
+| `schedule` | `schedule` | 2/2 | 0/2 | **2/4**, right 0 (`timeline` ×2) | 4/4, right 0 (`timeline` ×4) |
+| `quote` | `quote` | 0/2 | 0/2 | **0/4** | 3/4, right 3 |
+| project summary | — | 0/2 | 1/2 | **1/4** (`receipt`) | 4/4 |
+| overall | | 21/31 | 19/31 | **40/62 (65%)** | **52/60 (87%)** |
 
 Right kind is 37 of 39 scorable turns on Claude and 44 of 48 on pi. Both
 backends make the same kind error: they draw `timeline` where the brief
@@ -225,10 +225,10 @@ for leaving the brain (below), so 61 are counted.**
 read it: the `init` inventory minus the names the session transcript's
 `deferred_tools_delta` announced.
 
-|                                  | Claude backend, eager brain tools (this run)                                                                  | Claude backend, shipping (#137)                                                                               |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| in the prompt as schemas         | the same 13 CLI tools and five bridge tools, **plus all eight `mcp__brain__*` tools**: 26                     | 13 CLI tools and five bridge tools: 18                                                                        |
-| behind tool search, by name only | 16 CLI tools, the same 16 as #137                                                                             | the same 16 CLI tools plus all eight `mcp__brain__*` tools                                                    |
+| | Claude backend, eager brain tools (this run) | Claude backend, shipping (#137) |
+| --- | --- | --- |
+| in the prompt as schemas | the same 13 CLI tools and five bridge tools, **plus all eight `mcp__brain__*` tools**: 26 | 13 CLI tools and five bridge tools: 18 |
+| behind tool search, by name only | 16 CLI tools, the same 16 as #137 | the same 16 CLI tools plus all eight `mcp__brain__*` tools |
 | called, across the counted turns | `brain_read` 61, `show_block` 43, `Bash` 35, `brain_list` 26, `brain_search` 25, `brain_context` 6, `Skill` 1 | `Bash` 103, `Read` 72, `show_block` 40, `Grep` 28, `Glob` 5, `ToolSearch` 5, `brain_search` 3, `brain_list` 3 |
 
 **The change took.** No turn called `ToolSearch`, `Read`, `Grep` or `Glob`.
@@ -258,17 +258,17 @@ answer named Alex Example.
 counts turns that drew at least one accepted block. The excluded turns are
 out of every cell.
 
-| prompt          | expected kind | eager, run 1 | eager, run 2 | eager, pooled                                                            | Claude #137, pooled          | pi, pooled                   |
-| --------------- | ------------- | ------------ | ------------ | ------------------------------------------------------------------------ | ---------------------------- | ---------------------------- |
-| `compare-short` | `comparison`  | 6/6          | 6/6          | **12/12**, right 12                                                      | 12/12, right 12              | 12/12, right 12              |
-| `compare-long`  | `comparison`  | 6/6          | 6/6          | **12/12**, right 12                                                      | 12/12, right 12              | 12/12, right 12              |
-| `trend`         | `trend`       | 3/3          | 6/6          | **9/9**, right 8 (`timeline` ×1; one turn drew `bars` after its `trend`) | 10/10, right 10              | 8/8, right 8                 |
-| `contact`       | `contact`     | 0/6          | 0/6          | **0/12**                                                                 | 0/12                         | 5/12, right 5                |
-| `steps`         | `steps`       | 2/2          | 2/2          | **4/4**, right 4                                                         | 3/4, right 3                 | 4/4, right 4                 |
-| `schedule`      | `schedule`    | 1/2          | 1/2          | **2/4**, right 0 (`timeline`, `receipt`)                                 | 2/4, right 0 (`timeline` ×2) | 4/4, right 0 (`timeline` ×4) |
-| `quote`         | `quote`       | 0/2          | 0/2          | **0/4**                                                                  | 0/4                          | 3/4, right 3                 |
-| project summary | —             | 1/2          | 2/2          | **3/4** (`receipt`)                                                      | 1/4 (`receipt`)              | 4/4                          |
-| overall         |               | 19/29        | 23/32        | **42/61 (69%)**                                                          | **40/62 (65%)**              | **52/60 (87%)**              |
+| prompt | expected kind | eager, run 1 | eager, run 2 | eager, pooled | Claude #137, pooled | pi, pooled |
+| --- | --- | --- | --- | --- | --- | --- |
+| `compare-short` | `comparison` | 6/6 | 6/6 | **12/12**, right 12 | 12/12, right 12 | 12/12, right 12 |
+| `compare-long` | `comparison` | 6/6 | 6/6 | **12/12**, right 12 | 12/12, right 12 | 12/12, right 12 |
+| `trend` | `trend` | 3/3 | 6/6 | **9/9**, right 8 (`timeline` ×1; one turn drew `bars` after its `trend`) | 10/10, right 10 | 8/8, right 8 |
+| `contact` | `contact` | 0/6 | 0/6 | **0/12** | 0/12 | 5/12, right 5 |
+| `steps` | `steps` | 2/2 | 2/2 | **4/4**, right 4 | 3/4, right 3 | 4/4, right 4 |
+| `schedule` | `schedule` | 1/2 | 1/2 | **2/4**, right 0 (`timeline`, `receipt`) | 2/4, right 0 (`timeline` ×2) | 4/4, right 0 (`timeline` ×4) |
+| `quote` | `quote` | 0/2 | 0/2 | **0/4** | 0/4 | 3/4, right 3 |
+| project summary | — | 1/2 | 2/2 | **3/4** (`receipt`) | 1/4 (`receipt`) | 4/4 |
+| overall | | 19/29 | 23/32 | **42/61 (69%)** | **40/62 (65%)** | **52/60 (87%)** |
 
 Right kind is 36 of 39 scorable turns, against 37 of 39 in #137. The handler
 rejected no call, and no turn typed a markdown table. On `quote` the model
@@ -285,10 +285,10 @@ observed improvement: 0 of 16 with eager brain tools, 0 of 16 deferred, and
 points short of pi's 87%.
 
 **What that means for the roster candidate.** Deferral of the brain tools
-explains _how_ the Claude backend read the brain in #137. It went through
+explains *how* the Claude backend read the brain in #137. It went through
 `Bash` and `Read` because the brain tools were behind tool search, and with
 them in the prompt it reads through them, as pi does. It does not explain
-_whether_ it draws. On `contact` and `quote` the model now reads the brain
+*whether* it draws. On `contact` and `quote` the model now reads the brain
 the way pi does and still typed the answer on every turn measured. So
 deferral does not account for the size of pi's lead on those two cells (8 of
 16 against 0 of 16). These counts cannot rule out a smaller effect: a true

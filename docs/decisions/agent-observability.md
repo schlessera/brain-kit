@@ -56,7 +56,7 @@ Plan-local additions:
 
 - **Activity store as a third observability consumer** (`src/activity/` in ui-server, using `@opentelemetry/api` trace vocabulary): keeps the two-dependency promise, reuses the recording-observability test path, no new seam.
 - **Write-at-start spans with persist-then-emit and per-run seq** (R21/R23): the store write is the source of truth; WS deltas are derived from committed rows. This is what makes glance-check, late-join, and crash recovery coherent.
-- **Cron liveness via direct DB write + two-speed server polling**: the cron wrapper writes spans straight into the shared SQLite (WAL, it already opens the DB). The server runs an **always-on low-frequency tick** (15–30s, shared interval machinery with the staleness sweep and watchdog, which also run unconditionally) that sweeps pending notification intents and foreign terminal writes — this is what makes an _unwatched_ failure push fire within a minute — plus a fast poller (1–2s) on the global change cursor that runs only while at least one activity subscription is live, synthesizing live deltas. Chosen over a loopback POST endpoint because it adds no new unauthenticated network surface (fail-closed principle). The boot/staleness sweeper covers the server-was-down case.
+- **Cron liveness via direct DB write + two-speed server polling**: the cron wrapper writes spans straight into the shared SQLite (WAL, it already opens the DB). The server runs an **always-on low-frequency tick** (15–30s, shared interval machinery with the staleness sweep and watchdog, which also run unconditionally) that sweeps pending notification intents and foreign terminal writes — this is what makes an *unwatched* failure push fire within a minute — plus a fast poller (1–2s) on the global change cursor that runs only while at least one activity subscription is live, synthesizing live deltas. Chosen over a loopback POST endpoint because it adds no new unauthenticated network surface (fail-closed principle). The boot/staleness sweeper covers the server-was-down case.
 - **Backend reporting rides the bridge**: `BackendBridge` gains an optional activity reporter; the host persists and emits. Host-side baseline spans (turn, tool call, timing, outcome — R7) are derived in the ws host from frames it already relays, so pi gets a full activity tree with zero pi-SDK work; backends enrich (usage, models, subagent linkage) through the reporter.
 - **`forwardSubagentText: true` in the Claude backend** (confirmed in synthesis): full subagent transcripts for drill-in; subagent tool activity is parent-tagged even without it, so a regression degrades gracefully to activity-only.
 - **Tokens on the wire are additive**: the result frame gains an optional usage block (per-model breakdown included); absent cost renders as unknown, never zero (AE3).
@@ -70,7 +70,7 @@ Plan-local additions:
 
 ## High-Level Technical Design
 
-> _This illustrates the intended approach and is directional guidance for review, not implementation specification. The implementing agent should treat it as context, not code to reproduce._
+> *This illustrates the intended approach and is directional guidance for review, not implementation specification. The implementing agent should treat it as context, not code to reproduce.*
 
 ```mermaid
 flowchart LR

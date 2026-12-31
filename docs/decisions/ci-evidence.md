@@ -76,10 +76,10 @@ issues without a new external service, dashboard host or database.
 
 Write authority is granted only to the individual job that needs it:
 
-| Job responsibility             | Write permission  | Boundary                                                      |
-| ------------------------------ | ----------------- | ------------------------------------------------------------- |
-| Write the measurement data ref | `contents: write` | Only the job that writes `refs/heads/brain-ci-metrics`.       |
-| Post report comments           | `issues: write`   | Only the job that posts reports on the pinned tracking issue. |
+| Job responsibility | Write permission | Boundary |
+| --- | --- | --- |
+| Write the measurement data ref | `contents: write` | Only the job that writes `refs/heads/brain-ci-metrics`. |
+| Post report comments | `issues: write` | Only the job that posts reports on the pinned tracking issue. |
 
 Neither permission is granted at workflow scope or to other jobs. Collectors
 and report-generation jobs do not acquire write authority merely because they

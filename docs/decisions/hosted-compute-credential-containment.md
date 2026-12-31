@@ -14,13 +14,13 @@ which made unfinished hosted jobs recover by themselves.
 
 ## The rule
 
-| What                                                  | While a bound name would reach a worker                                                  |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| New plans, runs and health checks, for every instance | Refused. Readiness names the variable.                                                   |
-| The forwarded name's own value                        | Withheld from every provider call.                                                       |
-| Jobs admitted under that name                         | Held: open, reserved, reported to the owner, and resumed once it is no longer forwarded. |
-| Jobs admitted under other names                       | Checked, collected, cancelled, released, settled and abandoned as usual.                 |
-| Local settlement that needs no credential             | Continues for the other jobs.                                                            |
+| What | While a bound name would reach a worker |
+| --- | --- |
+| New plans, runs and health checks, for every instance | Refused. Readiness names the variable. |
+| The forwarded name's own value | Withheld from every provider call. |
+| Jobs admitted under that name | Held: open, reserved, reported to the owner, and resumed once it is no longer forwarded. |
+| Jobs admitted under other names | Checked, collected, cancelled, released, settled and abandoned as usual. |
+| Local settlement that needs no credential | Continues for the other jobs. |
 
 A job is matched to a name through the instance configuration it was admitted
 under, never the brain's current one (`jobUnusable`,

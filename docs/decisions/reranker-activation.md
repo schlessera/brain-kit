@@ -47,11 +47,11 @@ Jev ordering on a 1,133-document corpus with 27 hand-written and 83 development
 queries, pool 20 and `gemini-embedding-2`. The already-published
 [measurement table](../extending/rerankers.md#measurements) gives hit@1:
 
-| Ordering                              | Hand vector | Hand hybrid | Development vector | Development hybrid |
-| ------------------------------------- | ----------: | ----------: | -----------------: | -----------------: |
-| Retrieval (`none`)                    |       0.667 |       0.556 |              0.711 |              0.675 |
-| Local lifecycle (`heuristic`)         |       0.296 |       0.407 |              0.410 |              0.494 |
-| Jev with lifecycle fields as evidence |       0.852 |       0.741 |              0.783 |              0.807 |
+| Ordering | Hand vector | Hand hybrid | Development vector | Development hybrid |
+| --- | ---: | ---: | ---: | ---: |
+| Retrieval (`none`) | 0.667 | 0.556 | 0.711 | 0.675 |
+| Local lifecycle (`heuristic`) | 0.296 | 0.407 | 0.410 | 0.494 |
+| Jev with lifecycle fields as evidence | 0.852 | 0.741 | 0.783 | 0.807 |
 
 Those results support keeping judgment available. They do not establish a
 universal quality benefit: the corpus, query sets, model and exclusions bound

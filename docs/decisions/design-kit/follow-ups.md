@@ -18,7 +18,7 @@ does a replayed session show?
 1. **A chip fills the composer and never sends.** Its words go below the
    reader's draft, which is kept byte for byte, and the caret goes to the end.
    It is never a `chat_message`, never the answer to a pending question and
-   never an approval. _Rejected: sending on tap._ The model wrote the words,
+   never an approval. *Rejected: sending on tap.* The model wrote the words,
    and a tap would run them before the reader could change them. Zero, one or
    two suggestions per answer. None is a valid answer, and generic filler is
    not offered.
@@ -65,7 +65,7 @@ does a replayed session show?
    alike.** Until it lands there is no error suppression. A cancelled turn is
    never suppressed: the model calls suggestions last, so a turn that reached
    the call has an answer.
-   _Amended 2026-11-03 (#3519, maintainer):_ the description now asks for
+   *Amended 2026-11-03 (#3519, maintainer):* the description now asks for
    the call before the answer's final sentence instead of last, because a
    turn ending on the call returned no text and the Claude CLI's
    no-visible-output nudge made the model write the answer twice. The call
@@ -104,6 +104,7 @@ guard, the test named for it failed when the guard was removed: S1, S3, S4,
 S5 and S6, S7 (in the decision itself; ChatPage's `closing` prop is only a
 render filter), S8, S9, the drops, the last call winning, the empty call
 position, the kept draft, the share omission, and the classified-span filter.
+
 
 <a id="d50-measurement-instruments-description-arms-and-item-accounting-550"></a>
 
@@ -191,6 +192,7 @@ and drive accepted, rejected, malformed, subagent and failed-turn frames
 through the server instrument over a real socket. Removing each guard makes
 its named behavioural assertion fail.
 
+
 <a id="d50-sonnet-55-measurement-and-verdict-550-2026-10-07"></a>
 
 ### D50 Sonnet 5.5 measurement and verdict (#550, 2026-10-07)
@@ -199,11 +201,11 @@ Keep the shipped description and variant. The completed comparison used six
 prompts, both description arms and three repetitions through the SDK, Claude
 server and Pi server: 108 completed turns, with no scored exclusions.
 
-| Instrument                    | Answer turns with suggestions, rule | No-rule | Question controls, each arm |
-| ----------------------------- | ----------------------------------: | ------: | --------------------------: |
-| SDK / Claude subscription     |                                 0/9 |     0/9 |                         0/9 |
-| Claude server / subscription  |                                 0/9 |     0/9 |                         0/9 |
-| Pi server / Anthropic API key |                                 2/9 |     0/9 |                         0/9 |
+| Instrument | Answer turns with suggestions, rule | No-rule | Question controls, each arm |
+| --- | ---: | ---: | ---: |
+| SDK / Claude subscription | 0/9 | 0/9 | 0/9 |
+| Claude server / subscription | 0/9 | 0/9 | 0/9 |
+| Pi server / Anthropic API key | 2/9 | 0/9 | 0/9 |
 
 Actual question-ending turns also had zero calls in every arm. No question
 control emitted a row, so this does not prove active client suppression.

@@ -13,12 +13,12 @@ three largest schemas, it does not defer them.
 Agent SDK 0.3.293) captures a template brain's new hosted chat keylessly. Each
 tool's bytes are its entry in the request's `tools` array:
 
-| Tool            | Before |  After | Proposed budget |
-| --------------- | -----: | -----: | --------------: |
-| `show_block`    | 15,483 | 12,695 |          13,000 |
-| `ask_user_form` |  6,177 |  4,239 |           4,500 |
-| `ask_user_list` |  2,660 |  1,833 |           2,000 |
-| The three       | 24,320 | 18,767 |          19,000 |
+| Tool | Before | After | Proposed budget |
+| --- | ---: | ---: | ---: |
+| `show_block` | 15,483 | 12,695 | 13,000 |
+| `ask_user_form` | 6,177 | 4,239 | 4,500 |
+| `ask_user_list` | 2,660 | 1,833 | 2,000 |
+| The three | 24,320 | 18,767 | 19,000 |
 
 The whole first request went from 166,574 to 161,021 bytes. The budgets are
 the test's limits (`COMPACT_BUDGETS`); a later change that grows a tool past

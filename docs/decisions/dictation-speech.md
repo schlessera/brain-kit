@@ -99,6 +99,7 @@ This additive entry point and published suites require a minor changeset and
 same-commit integration-contract update. They do not schedule or release 1.0,
 remove experimental annotations, or approve paid/live provider experiments.
 
+
 ## 2026-10-08 — Local capture and explicit saved-audio transcription (#1023)
 
 The [September 30 transcription ruling](https://github.com/schlessera/brain-kit/issues/578#issuecomment-5906998794)

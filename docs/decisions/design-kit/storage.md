@@ -44,12 +44,12 @@ and contextual **Open Storage** links target this pane. There is no new rail,
 phone-bar or shortcut slot. Contextual capacity links become available with
 the later low-space feature, not an invented initial alert.
 
-| Alternative                        | Why it was not selected                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| A Storage view within Files        | Files represents canonical content; app state, transcripts and recovery stores would be omitted or misrepresented. |
-| A main-navigation destination      | An occasional management task does not justify amending D52's destination inventory.                               |
-| A separate More/palette panel      | No persistent Settings home and another panel type.                                                                |
-| Ship an inspection-only pane first | S4=B requires the complete review/removal/result journey at first public delivery.                                 |
+| Alternative | Why it was not selected |
+| --- | --- |
+| A Storage view within Files | Files represents canonical content; app state, transcripts and recovery stores would be omitted or misrepresented. |
+| A main-navigation destination | An occasional management task does not justify amending D52's destination inventory. |
+| A separate More/palette panel | No persistent Settings home and another panel type. |
+| Ship an inspection-only pane first | S4=B requires the complete review/removal/result journey at first public delivery. |
 
 The selected placement adds a tab and a compact-strip scroll step. It amends
 #1773's seven-pane inventory; it does not amend D52's main destinations.
@@ -62,17 +62,17 @@ The proposed MiB selector is superseded by S3. Rounding never decides a filter
 or eligibility. Existing owners' byte policies stay unchanged: scratch's
 1,073,741,824-byte cap can be displayed as **1.07 GB** with exact-byte detail.
 
-| Display                                         | Meaning and denominator                                                                                                                                                                                                                                      |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **On disk**, the default map/largest-list basis | Filesystem-reported allocated bytes, `512 × st_blocks` on qualified Linux filesystems. Deduplicate physical objects within the inventory union. This estimates attribution, not exclusive extents or reclaimable bytes.                                      |
-| **File size**, the alternative map basis        | Logical regular-file bytes in that same object union. Directory/link metadata is labelled separately; it is not file content.                                                                                                                                |
-| PDF filter and selection totals                 | Logical bytes **per regular-file entry**, even when entries share a hard-linked object. Also disclose known shared objects/aliases; do not present the entry sum as deduplicated allocation.                                                                 |
-| Tile area / row percentage                      | Known bytes in the active basis divided by the measured parent union in the selected ownership scope. Never divide by whole-volume capacity. An alias is a named row referring to an already-counted object, not another area.                               |
-| **All / Brain / App**                           | Views over one inventory. All is the deduplicated union, not Brain plus App. Staging is App-owned even when physically under the brain root. Configured operator backups have their own ownership label.                                                     |
-| **Disk · data volume**                          | One capacity row per resolved physical/quota identity, with provenance. Bind aliases add no second bar. Unknown identity equivalence never licenses adding capacities.                                                                                       |
-| Capacity segments                               | Measured allocation, other used space, unavailable/reserved free space and available-to-caller. `used + free = total`; available can be less than free. Other is `used − measured` only with compatible, disjoint attribution and valid observations.        |
-| Unknown allocation/capacity                     | Text, not zero and not a logical-size substitute. If allocation cannot be reconciled with volume usage (including shared extents), omit the attributed segments and show known capacity separately. Negative or inconsistent differences never become a bar. |
-| Remote copy / host backups / container stores   | **Not measured** unless explicitly observable through the permitted scope. Local Git bytes cannot stand in for remote usage or quotas.                                                                                                                       |
+| Display | Meaning and denominator |
+| --- | --- |
+| **On disk**, the default map/largest-list basis | Filesystem-reported allocated bytes, `512 × st_blocks` on qualified Linux filesystems. Deduplicate physical objects within the inventory union. This estimates attribution, not exclusive extents or reclaimable bytes. |
+| **File size**, the alternative map basis | Logical regular-file bytes in that same object union. Directory/link metadata is labelled separately; it is not file content. |
+| PDF filter and selection totals | Logical bytes **per regular-file entry**, even when entries share a hard-linked object. Also disclose known shared objects/aliases; do not present the entry sum as deduplicated allocation. |
+| Tile area / row percentage | Known bytes in the active basis divided by the measured parent union in the selected ownership scope. Never divide by whole-volume capacity. An alias is a named row referring to an already-counted object, not another area. |
+| **All / Brain / App** | Views over one inventory. All is the deduplicated union, not Brain plus App. Staging is App-owned even when physically under the brain root. Configured operator backups have their own ownership label. |
+| **Disk · data volume** | One capacity row per resolved physical/quota identity, with provenance. Bind aliases add no second bar. Unknown identity equivalence never licenses adding capacities. |
+| Capacity segments | Measured allocation, other used space, unavailable/reserved free space and available-to-caller. `used + free = total`; available can be less than free. Other is `used − measured` only with compatible, disjoint attribution and valid observations. |
+| Unknown allocation/capacity | Text, not zero and not a logical-size substitute. If allocation cannot be reconciled with volume usage (including shared extents), omit the attributed segments and show known capacity separately. Negative or inconsistent differences never become a bar. |
+| Remote copy / host backups / container stores | **Not measured** unless explicitly observable through the permitted scope. Local Git bytes cannot stand in for remote usage or quotas. |
 
 Give each capacity its own row: Data, Private/app, then Temporary where those
 are distinct. Tmpfs says **memory-backed, not disk**; it is not extra persistent
@@ -410,18 +410,18 @@ disposable `brain.db`. Do not invent polling or retention knobs in this pane.
 
 ### States, accessibility and proof
 
-| State                        | Visible text and behavior                                                                                                                       |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Never measured               | **Not measured yet** and Measure; no numeric chart.                                                                                             |
-| Scanning                     | **Measuring… 18,400 items · 12 s**, Cancel; previous result stays labelled previous.                                                            |
-| Cancelled / budget hit       | **Partial · Stopped after 100,000 items**, known subtotal/count marked at least; the limit text comes from the collector's actual receipt.      |
-| Permission denied / changing | Partial with the unreadable path or changed-item count; unknown geometry omitted.                                                               |
-| Older than 60 seconds        | **Out of date · Measured…**; Review rechecks selected files, not a whole-tree snapshot promise.                                                 |
-| Low space                    | Name the affected capacity and its write targets; eligible owner operations only, with headroom warnings. Automatic signals await later design. |
-| Unsupported capacity         | **Capacity unknown on this filesystem**; preserve known store bytes without a capacity bar.                                                     |
-| Unobserved remote/host store | **Not measured**, never zero.                                                                                                                   |
-| Empty filter                 | **No PDFs larger than 5 MB**, scope and freshness; partial adds “none found in what was measured.”                                              |
-| Unsupported removal          | Explicit unavailable reason; inspection remains available, under the shipping boundary above.                                                   |
+| State | Visible text and behavior |
+| --- | --- |
+| Never measured | **Not measured yet** and Measure; no numeric chart. |
+| Scanning | **Measuring… 18,400 items · 12 s**, Cancel; previous result stays labelled previous. |
+| Cancelled / budget hit | **Partial · Stopped after 100,000 items**, known subtotal/count marked at least; the limit text comes from the collector's actual receipt. |
+| Permission denied / changing | Partial with the unreadable path or changed-item count; unknown geometry omitted. |
+| Older than 60 seconds | **Out of date · Measured…**; Review rechecks selected files, not a whole-tree snapshot promise. |
+| Low space | Name the affected capacity and its write targets; eligible owner operations only, with headroom warnings. Automatic signals await later design. |
+| Unsupported capacity | **Capacity unknown on this filesystem**; preserve known store bytes without a capacity bar. |
+| Unobserved remote/host store | **Not measured**, never zero. |
+| Empty filter | **No PDFs larger than 5 MB**, scope and freshness; partial adds “none found in what was measured.” |
+| Unsupported removal | Explicit unavailable reason; inspection remains available, under the shipping boundary above. |
 
 Pane order is heading/state, capacity, scope, metric, breadcrumb, map, list,
 maintenance; Find large files belongs to the heading. The map is a named
@@ -450,19 +450,19 @@ least 44px, with no overlapping target areas.
 The implementation matrix below is a required proof specification, not a
 receipt that these browser/runtime checks have already passed.
 
-| Scenario                                           | 320 dark | 320 paper | 1280 dark | 1280 paper |
-| -------------------------------------------------- | -------- | --------- | --------- | ---------- |
-| Dense shared-volume overview                       | yes      | yes       | yes       | yes        |
-| Separate volumes and tmpfs                         | yes      |           | yes       |            |
-| Nearly empty brain                                 |          | yes       |           | yes        |
-| Three-level drill-down and N smaller               | yes      |           | yes       |            |
-| PDF filter, exact boundary and uppercase extension | yes      | yes       | yes       | yes        |
-| Partial scan and EACCES                            | yes      |           | yes       |            |
-| Referenced / unknown / protected file sheet        | yes      | yes       | yes       |            |
-| Review heading focus and Escape return             | yes      |           | yes       | yes        |
-| Mixed removal and changed-since-review result      | yes      | yes       | yes       | yes        |
-| Unsupported-host removal                           | yes      |           | yes       |            |
-| Stale, scanning/cancel and low-space states        | yes      | yes       | yes       |            |
+| Scenario | 320 dark | 320 paper | 1280 dark | 1280 paper |
+| --- | --- | --- | --- | --- |
+| Dense shared-volume overview | yes | yes | yes | yes |
+| Separate volumes and tmpfs | yes | | yes | |
+| Nearly empty brain | | yes | | yes |
+| Three-level drill-down and N smaller | yes | | yes | |
+| PDF filter, exact boundary and uppercase extension | yes | yes | yes | yes |
+| Partial scan and EACCES | yes | | yes | |
+| Referenced / unknown / protected file sheet | yes | yes | yes | |
+| Review heading focus and Escape return | yes | | yes | yes |
+| Mixed removal and changed-since-review result | yes | yes | yes | yes |
+| Unsupported-host removal | yes | | yes | |
+| Stale, scanning/cancel and low-space states | yes | yes | yes | |
 
 Each scenario also requires list-only keyboard completion, 200% zoom at 320px,
 accessible-name/screen-reader review and a greyscale capture. Use real browser
@@ -529,19 +529,19 @@ components are the kit's (#4542–#4545); the derivations are ui-react's
 (#4546); the pane composes them
 (`StorageSession`, `packages/ui-react/src/components/settings/storage-tab.tsx`).
 
-| Ruling | What the pane does                                                                                                                                                                                                                                                                | Supersedes                                      |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| D2     | The map and the ranked list sit side by side from 840px of section and stack below it; below 560px the map is a 120px strip. The owner switch (All · Brain · App · Operator), the size basis and search sit above them.                                                           | "list only" and map-above-list ordering         |
-| D3     | **Available space over time** is a main section after the volumes, following the selected volume, with Recent, Daily and Weekly. The exact endpoints sit behind **Measurements behind this chart**.                                                                               | The always-visible observations section         |
-| D4     | One attention banner, only when a volume is Low or Very low: one sentence and one link, **Free up space ↓**.                                                                                                                                                                      | Cleanup prose above the fold                    |
-| D5     | The wording is **available**, never "free": "16.4 GB available of 161 GB".                                                                                                                                                                                                        | —                                               |
-| D6     | Storage is a wide Settings pane (#4538); the pane has no width cap of its own. Prose keeps the 68ch measure.                                                                                                                                                                      | The 720px column                                |
-| D7     | Volumes are named from their contents on the client (Brain disk, App data disk, Backups for a volume holding only Operator backups, Memory (tmpfs), Unidentified volume), never after the loudest store. A sole volume is Disk.                                                   | "Disk · data volume" for every card             |
-| D8     | Ownership is tint, edge and label: Brain solid, App dotted, Operator dashed, the smaller aggregate a neutral outline, an owner letter on tiles large enough to carry it. No hatching.                                                                                             | "App uses hatching" (Exploration and selection) |
-| D9     | One dashed line per qualified window, labelled with its window. The volume card's Runway names the window it comes from the same way (`~40 days · 30-day rate`); see [storage guidance](../storage-guidance.md#2026-11-25--scenario-drawing-and-shared-constants-4537-4539-4549). | —                                               |
-| D10    | The UI derives names, threshold bytes, series, markers, unmeasured rows and before → after deltas. The chart joins those markers with the server's events timeline (#4541, #4548) and keeps the derived ones alone when no timeline is available.                                 | —                                               |
-| D11    | **Find large files** is a mode of the breakdown and the pane's single primary button.                                                                                                                                                                                             | Find large files in the pane heading            |
-| D12    | The chart is hand-rolled SVG in ui-kit with pure, unit-tested geometry.                                                                                                                                                                                                           | —                                               |
+| Ruling | What the pane does | Supersedes |
+| --- | --- | --- |
+| D2 | The map and the ranked list sit side by side from 840px of section and stack below it; below 560px the map is a 120px strip. The owner switch (All · Brain · App · Operator), the size basis and search sit above them. | "list only" and map-above-list ordering |
+| D3 | **Available space over time** is a main section after the volumes, following the selected volume, with Recent, Daily and Weekly. The exact endpoints sit behind **Measurements behind this chart**. | The always-visible observations section |
+| D4 | One attention banner, only when a volume is Low or Very low: one sentence and one link, **Free up space ↓**. | Cleanup prose above the fold |
+| D5 | The wording is **available**, never "free": "16.4 GB available of 161 GB". | — |
+| D6 | Storage is a wide Settings pane (#4538); the pane has no width cap of its own. Prose keeps the 68ch measure. | The 720px column |
+| D7 | Volumes are named from their contents on the client (Brain disk, App data disk, Backups for a volume holding only Operator backups, Memory (tmpfs), Unidentified volume), never after the loudest store. A sole volume is Disk. | "Disk · data volume" for every card |
+| D8 | Ownership is tint, edge and label: Brain solid, App dotted, Operator dashed, the smaller aggregate a neutral outline, an owner letter on tiles large enough to carry it. No hatching. | "App uses hatching" (Exploration and selection) |
+| D9 | One dashed line per qualified window, labelled with its window. The volume card's Runway names the window it comes from the same way (`~40 days · 30-day rate`); see [storage guidance](../storage-guidance.md#2026-11-25--scenario-drawing-and-shared-constants-4537-4539-4549). | — |
+| D10 | The UI derives names, threshold bytes, series, markers, unmeasured rows and before → after deltas. The chart joins those markers with the server's events timeline (#4541, #4548) and keeps the derived ones alone when no timeline is available. | — |
+| D11 | **Find large files** is a mode of the breakdown and the pane's single primary button. | Find large files in the pane heading |
+| D12 | The chart is hand-rolled SVG in ui-kit with pure, unit-tested geometry. | — |
 
 ### Section order and layout
 
@@ -596,12 +596,12 @@ not space freed`, Clear and **Review removal**; with no selection its slot
 shows the last removal and its receipt. On a host that cannot remove, one
 line says so and the rows have no checkboxes.
 
-| Action                | Focus                                                                         | Announced (polite)                     |
-| --------------------- | ----------------------------------------------------------------------------- | -------------------------------------- |
-| Find large files      | the mode's heading                                                            | "Find large files. {n} matching PDFs." |
-| Back to overview      | the Find large files button; owner and breadcrumb restored, search cleared    | "Overview. {folder}."                  |
-| Back with a selection | first "Discard {n} selected files?" with Keep selection (focused) and Discard | —                                      |
-| Changing a filter     | stays on the control                                                          | "{n} matching PDFs"                    |
+| Action | Focus | Announced (polite) |
+| --- | --- | --- |
+| Find large files | the mode's heading | "Find large files. {n} matching PDFs." |
+| Back to overview | the Find large files button; owner and breadcrumb restored, search cleared | "Overview. {folder}." |
+| Back with a selection | first "Discard {n} selected files?" with Keep selection (focused) and Discard | — |
+| Changing a filter | stays on the control | "{n} matching PDFs" |
 
 ### Where every caveat went
 
@@ -630,15 +630,15 @@ button.
 
 ### Rejected alternatives
 
-| Alternative                                 | Why it was not selected                                                                                                |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Map above a full-width list (3250-D1)       | At wide widths the list fell below the fold; side by side shows both, and stacking keeps the narrow layout (D2).       |
-| A **Use list only** switch                  | The list is always present and equivalent; at 320 the map is a 120px strip, so there is nothing to opt out of.         |
-| History behind a closed section (3250-D6)   | "Is it getting worse" is the second question the pane answers; only the exact endpoints are evidence on demand (D3).   |
-| A banner in every state, or one per volume  | Noise when all is well; one sentence and one link suffice (D4).                                                        |
-| Naming a volume after its largest store     | Repeats the bug #3250 reported; contents name it (D7).                                                                 |
-| Full-tile hatching for App                  | Made the map unreadable when App dominated; tint, edge and label survive greyscale (D8).                               |
-| A filter chip on the list instead of a mode | The removal journey needs its own controls, selection and receipt slot; a mode keeps the overview uncluttered (D11).   |
-| A chart library                             | A dependency for one chart, with gap and scope semantics it does not model; the geometry is unit-tested instead (D12). |
-| Keeping the selection silently on Back      | A hidden selection could be reviewed later without the user seeing it; Back asks first.                                |
-| A separate Storage destination for width    | Settings panes go wide instead (D6, #4538).                                                                            |
+| Alternative | Why it was not selected |
+| --- | --- |
+| Map above a full-width list (3250-D1) | At wide widths the list fell below the fold; side by side shows both, and stacking keeps the narrow layout (D2). |
+| A **Use list only** switch | The list is always present and equivalent; at 320 the map is a 120px strip, so there is nothing to opt out of. |
+| History behind a closed section (3250-D6) | "Is it getting worse" is the second question the pane answers; only the exact endpoints are evidence on demand (D3). |
+| A banner in every state, or one per volume | Noise when all is well; one sentence and one link suffice (D4). |
+| Naming a volume after its largest store | Repeats the bug #3250 reported; contents name it (D7). |
+| Full-tile hatching for App | Made the map unreadable when App dominated; tint, edge and label survive greyscale (D8). |
+| A filter chip on the list instead of a mode | The removal journey needs its own controls, selection and receipt slot; a mode keeps the overview uncluttered (D11). |
+| A chart library | A dependency for one chart, with gap and scope semantics it does not model; the geometry is unit-tested instead (D12). |
+| Keeping the selection silently on Back | A hidden selection could be reviewed later without the user seeing it; Back asks first. |
+| A separate Storage destination for width | Settings panes go wide instead (D6, #4538). |

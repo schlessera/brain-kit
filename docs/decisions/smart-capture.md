@@ -78,11 +78,11 @@ concentration, not a correctness guarantee ([TypeSafe confidence documentation](
 Nineteen cases × three repetitions = 57 outcomes per arm. Tag metrics are
 micro-averaged over every emitted tag; out-of-vocabulary tags are false positives.
 
-| Arm                                   | Type correct | Target correct | Tag precision / recall | Wrong-target appends | Destructive content loss | Agreement |
-| ------------------------------------- | ------------ | -------------- | ---------------------- | -------------------- | ------------------------ | --------- |
-| Current shipped skill, Sonnet 5.5     | 57/57        | 57/57          | 50.8% / 92.4%          | 0                    | 0                        | 16/19     |
-| Code + Jev, floor 0.6                 | 57/57        | 57/57          | 100% / 72.7%           | 0                    | 0                        | 19/19     |
-| Always inbox + existing title matcher | 24/57        | 48/57          | 11.4% / 45.5%          | 0                    | 0                        | 19/19     |
+| Arm | Type correct | Target correct | Tag precision / recall | Wrong-target appends | Destructive content loss | Agreement |
+| --- | --- | --- | --- | --- | --- | --- |
+| Current shipped skill, Sonnet 5.5 | 57/57 | 57/57 | 50.8% / 92.4% | 0 | 0 | 16/19 |
+| Code + Jev, floor 0.6 | 57/57 | 57/57 | 100% / 72.7% | 0 | 0 | 19/19 |
+| Always inbox + existing title matcher | 24/57 | 48/57 | 11.4% / 45.5% | 0 | 0 | 19/19 |
 
 All 59 current and 234 baseline false-positive tags are outside the configured
 vocabulary. Within vocabulary, every arm has 100% precision, with recall still

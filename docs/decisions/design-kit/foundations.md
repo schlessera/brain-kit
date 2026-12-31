@@ -9,7 +9,7 @@ and relationships with [other subjects](../design-kit.md#subjects).
 ## Constraints discovered during research
 
 - **These documents are inside the leakage gate, and this bit us.**
-  `scripts/checks/check-leakage.ts` scans the whole tree _including untracked files_,
+  `scripts/checks/check-leakage.ts` scans the whole tree *including untracked files*,
   and there are no exempt directories. Two ways to trip it, both observed:
   1. An absolute home-directory path — the home path contains a banned personal
      string. Use repo-relative paths everywhere.
@@ -18,9 +18,9 @@ and relationships with [other subjects](../design-kit.md#subjects).
      otherwise clean. Fixed by attributing to the role instead. (Writing the
      note about this mistake, with the name quoted as the example, failed the
      gate a second time — the gate does not care about context.)
-     **Standing rule: in any document in this repository, refer to people by role, never by
-     name.** Run `bun scripts/checks/check-leakage.ts` before committing plan docs — it is
-     the same gate CI runs, and it has no exempt directories.
+  **Standing rule: in any document in this repository, refer to people by role, never by
+  name.** Run `bun scripts/checks/check-leakage.ts` before committing plan docs — it is
+  the same gate CI runs, and it has no exempt directories.
 - **There is no bundler in this repo today.** `ui-react` builds with plain `tsc`
   plus one `@tailwindcss/cli` pass; `ui-server` serves a pre-built SPA it does
   not build. The client shell (index.html, mount point, Vite/PWA build, service
@@ -81,8 +81,8 @@ extend, more testable, more consistent. This is not licence for drive-by
 rewrites; every cross-package change needs a stated reason and lands with its
 own tests.
 
-Interaction with D4: D4 still bounds which _components and screens_ get built —
-only what the design shows. D5 bounds the _plumbing underneath_ them, which may
+Interaction with D4: D4 still bounds which *components and screens* get built —
+only what the design shows. D5 bounds the *plumbing underneath* them, which may
 now be reshaped as far as the architecture goals justify.
 
 Consequences this unlocks:
@@ -116,7 +116,7 @@ The rule's sources are `AGENTS.md` ("Hard rules"), `ROADMAP.md` bind #2, and
 > A typed interface in a core package → config accepts a built-in name (string)
 > OR a passed-in implementation (value) → optionally shared as an npm package.
 
-That is a _public pluggability surface for third parties_. The rule is an
+That is a *public pluggability surface for third parties*. The rule is an
 anti-over-abstraction rule about what outsiders can swap, and the not-pluggable
 list is about product identity (SQLite + FTS5 + sqlite-vec, markdown + git as
 source of truth, the frontmatter model).
@@ -134,7 +134,7 @@ that and was right to.
 
 **Two facts that further widen the latitude here:**
 
-1. `ToolRenderer` is _already_ a sanctioned seam — `docs/extending/README.md`
+1. `ToolRenderer` is *already* a sanctioned seam — `docs/extending/README.md`
    lists it among the four `@schlessera/brain-ui-sdk` seams, with its resolution
    order documented (backend-scoped name → global name → scored predicate →
    generic fallback). The D3 in-chat component work therefore **extends an
@@ -144,10 +144,10 @@ that and was right to.
    CHANGELOG entry, not a major-version fight.
 
 **And the rule cuts both ways.** Its own strongest evidence is `SiteAdapter`:
-without a seam that was actually load-bearing, `module-jobs` grew a _second_
+without a seam that was actually load-bearing, `module-jobs` grew a *second*
 scraper with its own site registry and its own browser client, and implemented
 one site twice. The rule's real target is speculative abstraction, and it argues
-just as hard _for_ an interface that is carrying real weight.
+just as hard *for* an interface that is carrying real weight.
 
 **Corrected 2026-09-25.** `SiteAdapter` carries less weight than this says. No
 production adapter implements it: `module-jobs`' ten boards implement that
@@ -161,9 +161,9 @@ now implement the shared seam and production calls its runner; see the
 and the rule against speculative seams remain binding.
 
 **D14 — the test we apply from here.** Not "is this new?" but: does this
-interface exist so a _third party_ can substitute an implementation? If yes it
+interface exist so a *third party* can substitute an implementation? If yes it
 is a seam, needs the second-implementation-within-a-year bar, and belongs in
-`docs/extending/`. If it exists so _our own_ code can be assembled, tested, or
+`docs/extending/`. If it exists so *our own* code can be assembled, tested, or
 rendered in two places, it is internal structure and the rule is silent on it.
 `ROADMAP.md` says reopening a bind needs a reason that did not exist when it was
 made. We are not reopening bind #2 — we are reading its scope correctly.
@@ -185,7 +185,7 @@ to make alone. The answer removes the question rather than answering it:
 
 **What this changes.** The `CONTRACT:` commit prefix and the
 `docs/integration-contract.md` update still stand — they are how the contract
-stays _documented_, which is worth having whether or not anyone is depending on
+stays *documented*, which is worth having whether or not anyone is depending on
 it. What does not stand is the veto: a contract change no longer needs a
 major-version discussion, no longer needs a deprecation window, and no longer
 needs a shim. **D15's "the shim is removed at 1.0" is now free to happen

@@ -11,11 +11,12 @@ Note the licence boundary it creates: geographic data under
 `packages/ui-kit/fixtures/geo/` is **ODbL, not MIT** — see the LICENSE in that
 directory.
 
-**Superseded in part.** §2.4's ruling — _do not hand-roll viewport closure_ —
+**Superseded in part.** §2.4's ruling — *do not hand-roll viewport closure* —
 held until the winding was measured. §7 records what changed and why the
 conclusion moved; read it before §2.4 sends you to `ogr2ogr`.
 
 ---
+
 
 Researched 2026-09-15. Licensing, pricing and API claims were checked against the
 provider's own page or the npm registry on that date; URLs cited inline. The
@@ -25,7 +26,7 @@ below are reproducible.
 Constraint as sharpened by the maintainer: **the map stays static.** No panning,
 no zooming, no interaction. The failure being fixed is legibility — today's
 output is a radar view (graticule, pin, scale bar) from which you cannot tell
-_where_ you are. The reader must recognise real geography: a coastline, an island
+*where* you are. The reader must recognise real geography: a coastline, an island
 shape, a road, a city outline.
 
 Decisive properties, in order: **deterministic** (Storybook runs visual-regression
@@ -40,9 +41,9 @@ Strait of Messina, Gozo, Corfu.
 **Ship simplified OpenStreetMap coastline geometry as fixture data and let the
 projection `MapView` already has draw it.** It costs 0.7–5.6 KB gzipped per
 location, re-themes for free because it is SVG strokes taking design tokens, is
-perfectly deterministic, needs no key, and is _not a rule change_ — the design
-already sanctions it: _"street and coastline geometry only ever appears if the app
-passes real [lon,lat] `paths`."_ This is the escape hatch the design wrote, used.
+perfectly deterministic, needs no key, and is *not a rule change* — the design
+already sanctions it: *"street and coastline geometry only ever appears if the app
+passes real [lon,lat] `paths`."* This is the escape hatch the design wrote, used.
 
 **Natural Earth is not detailed enough** at this scale and has to be ruled out on
 measurements, despite being the cleanest licence available (§2.1).
@@ -58,13 +59,13 @@ re-theme, it costs ~6× more bytes, and it buys detail we do not need at 348px.
 `nvkelso/natural-earth-vector`, vertices counted inside each fixture bbox and
 median segment length converted to pixels at 348px width:
 
-| Location          | span    | m/px @348 | NE 10m verts           | median segment        |
-| ----------------- | ------- | --------- | ---------------------- | --------------------- |
-| Ithaca            | 20.9 km | 60.1      | 51                     | 1 281 m = **21.3 px** |
-| Gozo              | 18.0 km | 51.7      | 19 (+12 minor-islands) | 1 675 m = **32.4 px** |
-| Corfu             | 51.5 km | 147.9     | 128                    | 1 296 m = **8.8 px**  |
-| Strait of Messina | 23.6 km | 67.9      | 33                     | 2 397 m = **35.3 px** |
-| Troy              | 29.9 km | 85.8      | 15                     | 1 103 m = **12.9 px** |
+| Location | span | m/px @348 | NE 10m verts | median segment |
+| --- | --- | --- | --- | --- |
+| Ithaca | 20.9 km | 60.1 | 51 | 1 281 m = **21.3 px** |
+| Gozo | 18.0 km | 51.7 | 19 (+12 minor-islands) | 1 675 m = **32.4 px** |
+| Corfu | 51.5 km | 147.9 | 128 | 1 296 m = **8.8 px** |
+| Strait of Messina | 23.6 km | 67.9 | 33 | 2 397 m = **35.3 px** |
+| Troy | 29.9 km | 85.8 | 15 | 1 103 m = **12.9 px** |
 
 **1:50m and 1:110m are worse, as expected** — measured the same way: at 50m, Gozo
 is **8 vertices** (median segment 76 px), Troy **3** (154 px), Messina **8**
@@ -78,8 +79,8 @@ You get a blob, not an island. Natural Earth's own spec bears this out: it
 separates "islands 2 sq. km or less" into a different file, i.e. 10m is built for
 world and continental scales, not for a 20 km strait.
 
-Public domain (<https://www.naturalearthdata.com/about/terms-of-use/> — _"No
-permission is needed… Crediting the authors is unnecessary"_), which would have
+Public domain (<https://www.naturalearthdata.com/about/terms-of-use/> — *"No
+permission is needed… Crediting the authors is unnecessary"*), which would have
 been ideal. It simply does not have the vertices. **Rejected on detail.**
 
 ### 2.2 OSM coastline, simplified — measured
@@ -89,14 +90,14 @@ more detailed than needed (Ithaca: 4 482 vertices, 312 KB, median segment 27 m =
 **0.45 px**). Douglas–Peucker at a tolerance of **1 px of the target render**
 (implemented in ~20 lines; `mapshaper -simplify` does the same) collapses it:
 
-| Location          | raw verts | simplified | JSON      | gzipped     |
-| ----------------- | --------- | ---------- | --------- | ----------- |
-| Ithaca            | 4 482     | 735        | 13.0 KB   | **3.2 KB**  |
-| Gozo              | 6 755     | 441        | 7.7 KB    | **2.0 KB**  |
-| Corfu             | 22 141    | 1 293      | 23.3 KB   | **5.6 KB**  |
-| Strait of Messina | 5 074     | 211        | 3.7 KB    | **1.1 KB**  |
-| Troy              | 996       | 131        | 2.3 KB    | **0.7 KB**  |
-| **all five**      |           | **2 811**  | **50 KB** | **12.6 KB** |
+| Location | raw verts | simplified | JSON | gzipped |
+| --- | --- | --- | --- | --- |
+| Ithaca | 4 482 | 735 | 13.0 KB | **3.2 KB** |
+| Gozo | 6 755 | 441 | 7.7 KB | **2.0 KB** |
+| Corfu | 22 141 | 1 293 | 23.3 KB | **5.6 KB** |
+| Strait of Messina | 5 074 | 211 | 3.7 KB | **1.1 KB** |
+| Troy | 996 | 131 | 2.3 KB | **0.7 KB** |
+| **all five** | | **2 811** | **50 KB** | **12.6 KB** |
 
 Coordinates rounded to 4 dp (~11 m — a fifth of a pixel here). Tolerance sweep on
 Ithaca: 0.5 px → 1 091 verts / 4.8 KB gz; 1 px → 735 / 3.2 KB; 1.5 px → 593 /
@@ -131,8 +132,8 @@ on Ithaca. The concept is fine; ad-hoc clipping is where it breaks.
 **So do not hand-roll it.** Two off-the-shelf fixes, either acceptable:
 
 - **`osmdata.openstreetmap.de` land polygons** (ODbL) — coastline ways already
-  assembled into polygons, _"Some errors in the OSM data are repaired in the
-  process"_, split variant for larger scales. Clip a bbox with
+  assembled into polygons, *"Some errors in the OSM data are repaired in the
+  process"*, split variant for larger scales. Clip a bbox with
   `ogr2ogr -clipsrc` and the closure is done correctly for you.
 - **`mapshaper@0.7.61`** (MPL-2.0, published 2026-09-09) — `-clip bbox=` plus
   `-simplify` in one pass.
@@ -175,15 +176,15 @@ a lower-contrast tone. Worth it only where coastline alone does not locate you.
 
 ### 2.6 Licences for this route
 
-| Source                                   | Licence           | Attribution                             |
-| ---------------------------------------- | ----------------- | --------------------------------------- |
-| Natural Earth                            | **Public domain** | none required (rejected on detail)      |
-| OSM via Overpass                         | **ODbL**          | `© OpenStreetMap contributors` required |
-| `osmdata.openstreetmap.de` land polygons | **ODbL**          | same                                    |
-| `mapshaper` (tool)                       | MPL-2.0           | n/a — build-time tool, not shipped      |
+| Source | Licence | Attribution |
+| --- | --- | --- |
+| Natural Earth | **Public domain** | none required (rejected on detail) |
+| OSM via Overpass | **ODbL** | `© OpenStreetMap contributors` required |
+| `osmdata.openstreetmap.de` land polygons | **ODbL** | same |
+| `mapshaper` (tool) | MPL-2.0 | n/a — build-time tool, not shipped |
 
 Simplified coastline in a fixture file is a **Derivative Database**, not a Produced
-Work — it is data, intended to be read as data. ODbL share-alike therefore _does_
+Work — it is data, intended to be read as data. ODbL share-alike therefore *does*
 attach to the JSON: the fixture files must be offered under ODbL. That is a
 `packages/ui-kit/fixtures/geo/LICENSE` naming OSM + ODbL; it does not touch the
 MIT licence of the code, and the kit ships both today's mixed-licence way. (The
@@ -194,8 +195,8 @@ rendered SVG output is a Produced Work and carries no share-alike — §3.)
 Kept from the first pass because attribution applies to every option above.
 
 **ODbL does not attach share-alike to a rendered image.** The OSMF Produced Work
-guideline is explicit: _"We can clearly define things that are USUALLY Produced
-Works: .PNG, JPG, .PDF, SVG images and any raster image"_
+guideline is explicit: *"We can clearly define things that are USUALLY Produced
+Works: .PNG, JPG, .PDF, SVG images and any raster image"*
 (<https://osmfoundation.org/wiki/Licence/Community_Guidelines/Produced_Work_-_Guideline>).
 A Produced Work may carry any licence. What attaches is attribution (§4.3) and
 §4.6 — the underlying database must be available, satisfied for unmodified OSM by
@@ -210,18 +211,18 @@ from a shipped component regardless of the static/interactive question:
   itself. **A browser component cannot set `User-Agent` at all.** Every consumer
   of the kit would sit in one anonymous bucket, blocked when any one misbehaves.
 - Both policies say **do not hardcode the tile URL**.
-- _"Headless bots that pan/zoom the map to force rendering"_ is listed by name
+- *"Headless bots that pan/zoom the map to force rendering"* is listed by name
   under prohibited bulk downloading — that is the Storybook screenshot runner.
 
-The README's stated reason, _"public tile servers block embedded clients"_, is
-**false** and should be deleted. The policy says the opposite: _"modern web
-browsers in standard configuration pass all the above technical requirements."_
+The README's stated reason, *"public tile servers block embedded clients"*, is
+**false** and should be deleted. The policy says the opposite: *"modern web
+browsers in standard configuration pass all the above technical requirements."*
 The conclusion survives; the reason must be replaced.
 
 **Hosted providers, for the record** (all rejected — key in an MIT repo):
 Protomaps self-host (no key, ODbL tiles, CC0 styles, BSD-3 code, 5 flavors incl.
 `dark`) is the only keyless one; CARTO vector (5M req/mo, commercial OK, no
-account, `dark-matter`/`positron`) needs no key _today_ but the FAQ says that may
+account, `dark-matter`/`positron`) needs no key *today* but the FAQ says that may
 change; **Stadia, MapTiler and Protomaps-hosted free tiers forbid commercial
 use**, which we cannot impose on downstream consumers; Thunderforest 150k/mo, key.
 MapLibre as a runtime renderer is off the table per the sharpened constraint —
@@ -246,7 +247,7 @@ Still deterministic, still keyless, still legitimate — and now clearly second.
 - Generation must avoid OSM's servers (their policy forbids the prefetch); it
   would come from a Protomaps `pmtiles extract`, rendered offline.
 
-Keep it as the documented path for a _photographic_ backdrop if one is ever
+Keep it as the documented path for a *photographic* backdrop if one is ever
 wanted. It is not the answer to "make this recognisable".
 
 ## 5. Attribution at 348px
@@ -270,14 +271,14 @@ Per-provider extras do not apply on the recommended route (OSM only).
 
 ## 6. Decision
 
-| Option                      | Licence                  | Key     | Deterministic | Dark+paper            | Bytes / 5 loc  | Effort                     |
-| --------------------------- | ------------------------ | ------- | ------------- | --------------------- | -------------- | -------------------------- |
-| Status quo (graticule only) | n/a                      | no      | yes           | yes                   | 0              | none                       |
-| Natural Earth coastline     | public domain            | no      | yes           | yes                   | ~5 KB          | S — **but unrecognisable** |
-| **OSM coastline strokes**   | **ODbL (data)**          | **no**  | **yes**       | **yes**               | **12.6 KB gz** | **S**                      |
-| OSM land polygons, filled   | ODbL (data)              | no      | yes           | yes                   | ~15 KB gz      | M (needs a real clipper)   |
-| Pre-rendered raster         | MIT output, ODbL attrib. | no      | yes           | **no — 2 asset sets** | 400–700 KB     | M                          |
-| MapLibre at runtime         | BSD-3                    | usually | **no**        | yes                   | 300 KB gz lib  | L — out of scope now       |
+| Option | Licence | Key | Deterministic | Dark+paper | Bytes / 5 loc | Effort |
+| --- | --- | --- | --- | --- | --- | --- |
+| Status quo (graticule only) | n/a | no | yes | yes | 0 | none |
+| Natural Earth coastline | public domain | no | yes | yes | ~5 KB | S — **but unrecognisable** |
+| **OSM coastline strokes** | **ODbL (data)** | **no** | **yes** | **yes** | **12.6 KB gz** | **S** |
+| OSM land polygons, filled | ODbL (data) | no | yes | yes | ~15 KB gz | M (needs a real clipper) |
+| Pre-rendered raster | MIT output, ODbL attrib. | no | yes | **no — 2 asset sets** | 400–700 KB | M |
+| MapLibre at runtime | BSD-3 | usually | **no** | yes | 300 KB gz lib | L — out of scope now |
 
 **Do this:**
 
@@ -293,10 +294,10 @@ Per-provider extras do not apply on the recommended route (OSM only).
 3. **Add roads only where coastline does not locate you** — Troy is the one weak
    case of the five.
 4. **Amend the README.** Delete "public tile servers block embedded clients" — it
-   is false. Replace with: _a published component may not fetch map tiles at render
+   is false. Replace with: *a published component may not fetch map tiles at render
    time — no key we can ship, no User-Agent we can set, no determinism in CI.
    Geography comes in as real `[lon,lat]` geometry, which themes with the rest of
-   the kit._ The static rule stands, and it now has a true reason behind it.
+   the kit.* The static rule stands, and it now has a true reason behind it.
 
 The design's instinct was right and its escape hatch was the answer all along.
 What was missing was not permission — it was the fixture data.
@@ -305,7 +306,7 @@ What was missing was not permission — it was the fixture data.
 
 ## 7. Viewport closure, reopened — 2026-09-22
 
-Supersedes §2.4's _"do not hand-roll it"_ and step 2 of §6. The concern was
+Supersedes §2.4's *"do not hand-roll it"* and step 2 of §6. The concern was
 right and the remedy was the wrong shape: what the first attempt was missing was
 not a better clipper, it was **one fact**.
 
@@ -348,7 +349,7 @@ with the coastline strokes drawn over it.
 - **Ways must be stitched in BOTH directions.** The original stitcher only
   walked forward from a way's end. Overpass returns ways in no particular order,
   so a walk that starts in the middle of a shore leaves the half behind it as a
-  separate chain — and both halves then end _inside_ the box, where a closure
+  separate chain — and both halves then end *inside* the box, where a closure
   has nothing to attach to. Capo Peloro is two ways meeting at the lighthouse:
   the strait's first regeneration came out with Calabria filled and Sicily
   missing. An island never showed this, because a loop closes whichever way you
@@ -481,6 +482,8 @@ its measured ceiling: 11 lines and 749 characters, with `map` named once.
 Nothing here needs a key or the network in a test: the render tests answer
 the route themselves, and the stories draw the committed Vathy and Troy
 geometry.
+
+
 
 ## 9. Shared geo ownership — 2026-10-01 (#525)
 

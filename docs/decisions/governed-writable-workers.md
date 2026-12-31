@@ -37,15 +37,15 @@ on 2026-10-11. A hard boundary or added friction exists only where one of them
 applies. Everything else is allowed, observed and revertible, and is tracked as
 a roadblock when it fails.
 
-| Class                                                    | What it prevents                                                                                                                       | How this record enforces it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **G1 — system integrity, including resource exhaustion** | Breaking the host, the server, the policy, git internals or the kernel interface. Starving the host of CPU, memory, disk or processes. | Worker namespaces and the read-only host, with `/proc/sys` covered read-only in #1629. [The host execution boundary](#the-host-execution-boundary): no host process runs repository code, git or the `brain` CLI against a governed brain. Tier A protected paths with self-bound ancestors. Durable quarantine of unexpected protected files. [Per-worker resource limits](#resource-limits-g1).                                                                                                                                                                                                                                       |
-| **G2 — data exfiltration**                               | Secrets or brain content leaving the host unseen, or reaching an inference provider the user did not allow                             | `.env*` is masked, not only read-only. The host home stays read-only under the profile masks; temporary tool writes use per-turn XDG directories. Claude uses an empty read-only runtime HOME (#2984). Egress is recorded, then allow-listed and byte-capped by the policy. Host Unix sockets are masked. Inference and paid providers go through server relays, so a `governed` worker holds no provider credential. [Data-to-provider routing](#data-to-provider-routing-g2). Where the host provides an identity helper, [the worker runs under its own uid](#worker-identity-g2), so the server's own state is denied by ownership. |
-| **G3 — budget runaway**                                  | Cost growing without a stop                                                                                                            | Turn, session and day limits that **block**, not only warn. Refusal at admission, an abort mid-turn, and Claude's `maxBudgetUsd` as a backstop. CLI provider spend is counted through metered relays.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| **G4 — scope runaway**                                   | A turn that goes on and on: too many files changed, too much time, too many tool calls                                                 | Per-turn caps on all three. Reaching a cap **escalates to the user** rather than failing silently.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| **G5 — outward actions as the user**                     | An effect outside the brain in the user's name: git push, GitHub posts, email or messages, bookings, payments                          | [Approval, or a policy allow-list](#outward-actions-g5). Everything inside the brain stays free.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| **G6 — untrusted input and persistence**                 | Content from the web, email, shared documents or cloned repositories steering the turn                                                 | [Taint](#untrusted-input-g6) makes egress and outward-action rules tighter for the rest of the session, and flags the turn's writes to steering artifacts.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| **G7 — self-modification of steering artifacts**         | Skills, instructions, memory, hooks and scheduled tasks changing unnoticed                                                             | Changes are allowed, but [journaled as their own class](#steering-artifacts-g7) with easy review and revert. The policy itself stays unwritable to agents (R35).                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Class | What it prevents | How this record enforces it |
+| --- | --- | --- |
+| **G1 — system integrity, including resource exhaustion** | Breaking the host, the server, the policy, git internals or the kernel interface. Starving the host of CPU, memory, disk or processes. | Worker namespaces and the read-only host, with `/proc/sys` covered read-only in #1629. [The host execution boundary](#the-host-execution-boundary): no host process runs repository code, git or the `brain` CLI against a governed brain. Tier A protected paths with self-bound ancestors. Durable quarantine of unexpected protected files. [Per-worker resource limits](#resource-limits-g1). |
+| **G2 — data exfiltration** | Secrets or brain content leaving the host unseen, or reaching an inference provider the user did not allow | `.env*` is masked, not only read-only. The host home stays read-only under the profile masks; temporary tool writes use per-turn XDG directories. Claude uses an empty read-only runtime HOME (#2984). Egress is recorded, then allow-listed and byte-capped by the policy. Host Unix sockets are masked. Inference and paid providers go through server relays, so a `governed` worker holds no provider credential. [Data-to-provider routing](#data-to-provider-routing-g2). Where the host provides an identity helper, [the worker runs under its own uid](#worker-identity-g2), so the server's own state is denied by ownership. |
+| **G3 — budget runaway** | Cost growing without a stop | Turn, session and day limits that **block**, not only warn. Refusal at admission, an abort mid-turn, and Claude's `maxBudgetUsd` as a backstop. CLI provider spend is counted through metered relays. |
+| **G4 — scope runaway** | A turn that goes on and on: too many files changed, too much time, too many tool calls | Per-turn caps on all three. Reaching a cap **escalates to the user** rather than failing silently. |
+| **G5 — outward actions as the user** | An effect outside the brain in the user's name: git push, GitHub posts, email or messages, bookings, payments | [Approval, or a policy allow-list](#outward-actions-g5). Everything inside the brain stays free. |
+| **G6 — untrusted input and persistence** | Content from the web, email, shared documents or cloned repositories steering the turn | [Taint](#untrusted-input-g6) makes egress and outward-action rules tighter for the rest of the session, and flags the turn's writes to steering artifacts. |
+| **G7 — self-modification of steering artifacts** | Skills, instructions, memory, hooks and scheduled tasks changing unnoticed | Changes are allowed, but [journaled as their own class](#steering-artifacts-g7) with easy review and revert. The policy itself stays unwritable to agents (R35). |
 
 Two principles cut across the classes:
 
@@ -61,14 +61,14 @@ Every sub-issue of #1636 names the class it serves. Work that serves no class
 may not add a block or a confirmation. It may add observation, revert or
 roadblock tracking.
 
-| Ruling | What it selects                                                                                                                                                                                               | What it replaces                                                                                    |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| 1      | `governed` is the default for interactive and voice turns. The brain is writable in the worker, except policy-protected paths, which are mounted read-only. Each turn's changes are journaled and revertible. | The read-only brain for interactive and voice turns. That view becomes the opt-in `strict` profile. |
-| 2      | Policy lives in the brain repository, mounted read-only in every worker. It is changed outside a turn or through an explicit approved action.                                                                 | R33's v1 rule that the host reads no policy. R35 stays: no agent runtime writes policy.             |
-| 3      | Autonomous turns keep the restricted envelope.                                                                                                                                                                | Nothing. A later ruling may widen them.                                                             |
-| 4      | Four monitors: a change journal, cost budgets, a tool and command audit, and egress recording and limits.                                                                                                     | Interactive turns had no budget and no egress record.                                               |
-| 5      | A turn's limits are stated to the agent and in the UI before it starts, generated from the inputs that enforce them.                                                                                          | Limits discovered only through failures.                                                            |
-| 6–7    | Three write areas, each with a lifecycle. A linked turn-temp file is promoted automatically. Every intervention leaves a machine-readable record and no user-facing noise.                                    | The 7-day and 1 GiB scratch prune deleting linked files.                                            |
+| Ruling | What it selects | What it replaces |
+| --- | --- | --- |
+| 1 | `governed` is the default for interactive and voice turns. The brain is writable in the worker, except policy-protected paths, which are mounted read-only. Each turn's changes are journaled and revertible. | The read-only brain for interactive and voice turns. That view becomes the opt-in `strict` profile. |
+| 2 | Policy lives in the brain repository, mounted read-only in every worker. It is changed outside a turn or through an explicit approved action. | R33's v1 rule that the host reads no policy. R35 stays: no agent runtime writes policy. |
+| 3 | Autonomous turns keep the restricted envelope. | Nothing. A later ruling may widen them. |
+| 4 | Four monitors: a change journal, cost budgets, a tool and command audit, and egress recording and limits. | Interactive turns had no budget and no egress record. |
+| 5 | A turn's limits are stated to the agent and in the UI before it starts, generated from the inputs that enforce them. | Limits discovered only through failures. |
+| 6–7 | Three write areas, each with a lifecycle. A linked turn-temp file is promoted automatically. Every intervention leaves a machine-readable record and no user-facing noise. | The 7-day and 1 GiB scratch prune deleting linked files. |
 
 Production showed what the read-only default broke. Scratch, workspaces,
 renders and CLI writes failed ([#1626](https://github.com/schlessera/brain-kit/issues/1626)).
@@ -133,15 +133,15 @@ A profile is the worker's filesystem and network view. Tool membership is a
 separate axis: it is the existing allowlist mechanism and does not change here.
 What a turn can do is the intersection of the two.
 
-|                                             | `governed` (default for interactive and voice)                                                | `strict` (opt-in)                                                                                            | `restricted` (autonomous, fixed)      |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| Brain                                       | Read-write bind, with protected paths read-only                                               | Read-only (the 0.41 view)                                                                                    | Read-only, `.git` masked              |
-| Writable areas                              | The brain, plus #1626's named areas                                                           | #1626's named areas only (scratch, workspaces, turn temp and per-turn XDG directories; HOME stays read-only) | Turn temp only                        |
-| Host root                                   | Read-only, with runtime and home directories masked                                           | Same as `governed`                                                                                           | An explicit read envelope             |
-| Network                                     | Host namespace until the egress monitor lands, then a private namespace with the egress proxy | Same as `governed`                                                                                           | Loopback plus the inference relay     |
-| Claude native `Write`/`Edit`/`NotebookEdit` | Auto-allowed on typed turns; voice calls refuse                                               | Registered but refused at call time. The server tools are used instead.                                      | Not in the roster                     |
-| Server application tools                    | Available                                                                                     | Available                                                                                                    | Proposal route only                   |
-| Journal                                     | Yes                                                                                           | Yes. It only ever sees named-area and server-route changes.                                                  | No authoritative changes are possible |
+| | `governed` (default for interactive and voice) | `strict` (opt-in) | `restricted` (autonomous, fixed) |
+| --- | --- | --- | --- |
+| Brain | Read-write bind, with protected paths read-only | Read-only (the 0.41 view) | Read-only, `.git` masked |
+| Writable areas | The brain, plus #1626's named areas | #1626's named areas only (scratch, workspaces, turn temp and per-turn XDG directories; HOME stays read-only) | Turn temp only |
+| Host root | Read-only, with runtime and home directories masked | Same as `governed` | An explicit read envelope |
+| Network | Host namespace until the egress monitor lands, then a private namespace with the egress proxy | Same as `governed` | Loopback plus the inference relay |
+| Claude native `Write`/`Edit`/`NotebookEdit` | Auto-allowed on typed turns; voice calls refuse | Registered but refused at call time. The server tools are used instead. | Not in the roster |
+| Server application tools | Available | Available | Proposal route only |
+| Journal | Yes | Yes. It only ever sees named-area and server-route changes. | No authoritative changes are possible |
 
 **How a profile is selected:**
 
@@ -166,11 +166,11 @@ interactive work. Voice shows its policy read-only; dictation is interactive.
 > ([D59](design-kit/components-and-interactions.md#2026-11-29--d59-the-chat-policy-disc-and-panel-5092)),
 > fed by the same composer hook and request; the model picker keeps model and
 > effort.
-> The current worker never changes profile because a later save succeeded.
-> Unknown enforcement facts remain unknown, and requested preference is separate
-> from the actual admitted worker, including fallback
-> (`createSessionProfiles`, `packages/ui-server/src/ws/session-profiles.ts`;
-> `async function begin(`, `packages/ui-server/src/brain/governed-turn.ts`).
+The current worker never changes profile because a later save succeeded.
+Unknown enforcement facts remain unknown, and requested preference is separate
+from the actual admitted worker, including fallback
+(`createSessionProfiles`, `packages/ui-server/src/ws/session-profiles.ts`;
+`async function begin(`, `packages/ui-server/src/brain/governed-turn.ts`).
 
 **Where a turn falls back to `strict`.** The launcher refuses to start
 `governed` when a protected path is a symlink, a hardlinked file
@@ -224,35 +224,35 @@ did: the file is host input, not an index document.
 
 ```yaml
 schema_version: 1
-profiles: # governed | strict
+profiles:            # governed | strict
   interactive: governed
   voice: governed
-protect: # added to the built-in protected set
+protect:             # added to the built-in protected set
   - me/identity.md
-release: # may name only built-in tier B paths
+release:             # may name only built-in tier B paths
   - .claude/settings.json
-budgets: # USD at list price and/or tokens; warn and block are separate
-  turn: { warn_usd: 2, block_usd: 10 }
+budgets:             # USD at list price and/or tokens; warn and block are separate
+  turn:    { warn_usd: 2, block_usd: 10 }
   session: { warn_usd: 10 }
-  day: { warn_usd: 25, block_usd: 60, block_tokens: 40000000 }
-scope: # per turn; reaching one escalates to the user
+  day:     { warn_usd: 25, block_usd: 60, block_tokens: 40000000 }
+scope:               # per turn; reaching one escalates to the user
   max_files_changed: 200
   max_minutes: 30
   max_tool_calls: 300
-commands: # anchored regexes matched against Bash input
-  deny: [{ pattern: "^git push (-f|--force)", reason: "No force pushes." }]
+commands:            # anchored regexes matched against Bash input
+  deny:    [{ pattern: "^git push (-f|--force)", reason: "No force pushes." }]
   confirm: [{ pattern: "^git push", reason: "Pushing leaves the host." }]
 egress:
-  mode: record # record | allowlist
+  mode: record       # record | allowlist
   allow: ["github.com", "*.githubusercontent.com"]
   deny: []
   max_bytes_per_turn: 500000000
-outward: # G5; see "Outward actions"
+outward:             # G5; see "Outward actions"
   allow: []
-  hosts: [api.github.com, uploads.github.com] # extends the built-in list
-taint: # G6; see "Untrusted input"
+  hosts: [api.github.com, uploads.github.com]   # extends the built-in list
+taint:               # G6; see "Untrusted input"
   egress: { allow: [] }
-providers: [] # G2; see "Data-to-provider routing"
+providers: []        # G2; see "Data-to-provider routing"
 ```
 
 **Validation rules:**
@@ -650,11 +650,11 @@ Protected paths are what governance and later workers rely on. A write to one
 of them would let a turn change its own rules, or run start-up code or grant
 permissions in another turn.
 
-| Tier                                              | Paths                                                                                                                                                    | Can the policy release it? |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| A — governance, secrets and start-up code         | `context/policies/`, `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, `.git/modules/`, `.env*`, `bunfig.toml`                         | No                         |
-| B — runtime permission and configuration surfaces | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `brain.config.ts`, `brain.config.json`, `package.json`, `bun.lock`, `node_modules/` | Yes                        |
-| Added by the policy                               | Anything listed under `protect`                                                                                                                          | Yes, by deleting the entry |
+| Tier | Paths | Can the policy release it? |
+| --- | --- | --- |
+| A — governance, secrets and start-up code | `context/policies/`, `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, `.git/modules/`, `.env*`, `bunfig.toml` | No |
+| B — runtime permission and configuration surfaces | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `brain.config.ts`, `brain.config.json`, `package.json`, `bun.lock`, `node_modules/` | Yes |
+| Added by the policy | Anything listed under `protect` | Yes, by deleting the entry |
 
 Ignored dependencies inside a checkout get no protection; the brain's root
 `node_modules/` keeps its existing read-only bind and admission alias walk,
@@ -776,15 +776,15 @@ mechanism.
 **Measured on 2026-10-11** with bubblewrap 0.12.0 on Linux 7.2 x86_64, using a
 disposable fixture brain ([probe scripts](https://github.com/schlessera/brain-kit/issues/1636#issuecomment-6112682063)).
 
-| Attempt inside the worker                                                        | Plain read-only sub-mounts                          | With self-bound ancestors                    |
-| -------------------------------------------------------------------------------- | --------------------------------------------------- | -------------------------------------------- |
-| Write a protected file                                                           | `EROFS`                                             | `EROFS`                                      |
-| Hardlink a protected file into a writable path                                   | `EXDEV`                                             | `EXDEV`                                      |
-| Rename or unlink a protected file, or rename another file over it                | `EBUSY`                                             | `EBUSY`                                      |
-| Rename `context/` to `context2/`, then recreate `context/policies/governance.md` | **Succeeds. The host reads the attacker's policy.** | `EBUSY`                                      |
-| Rename `.git/`, then create `.git/hooks/post-commit`                             | **Succeeds**                                        | `EBUSY`                                      |
-| `rename(2)` of an ordinary file across a self-bound ancestor                     | n/a                                                 | `EXDEV`. `mv` falls back to copy and delete. |
-| Create an absent protected file such as `brain.config.ts`                        | Succeeds                                            | Succeeds                                     |
+| Attempt inside the worker | Plain read-only sub-mounts | With self-bound ancestors |
+| --- | --- | --- |
+| Write a protected file | `EROFS` | `EROFS` |
+| Hardlink a protected file into a writable path | `EXDEV` | `EXDEV` |
+| Rename or unlink a protected file, or rename another file over it | `EBUSY` | `EBUSY` |
+| Rename `context/` to `context2/`, then recreate `context/policies/governance.md` | **Succeeds. The host reads the attacker's policy.** | `EBUSY` |
+| Rename `.git/`, then create `.git/hooks/post-commit` | **Succeeds** | `EBUSY` |
+| `rename(2)` of an ordinary file across a self-bound ancestor | n/a | `EXDEV`. `mv` falls back to copy and delete. |
+| Create an absent protected file such as `brain.config.ts` | Succeeds | Succeeds |
 
 The first two columns show why ancestors must be mount points. Read-only
 sub-mounts alone are defeated by renaming a parent. The cost is the `EXDEV` on
@@ -831,7 +831,7 @@ no-escape resolution. Server code must not follow a brain symlink out of the
 brain.
 
 **The probe changes.** `probeWorkerHost` gains a `governed` mode. It proves
-that a protected sentinel is unchanged and that an unprotected sentinel _was_
+that a protected sentinel is unchanged and that an unprotected sentinel *was*
 written, in addition to today's checks.
 
 ## Immutable startup configuration and explicit outputs
@@ -857,14 +857,14 @@ mount point, since that profile masks Git and its daemon sockets anyway.
 External runtime paths stay read-only under the existing explicit envelope;
 the worker cannot reach the live brain through an alternate source path.
 
-| Configuration consumer          | Inputs in the complete startup view                                                                                                              |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Core config and modules         | `brain.config.ts/json`, every imported helper and module, dependency manifests, locks, package resolution trees and data used by config          |
-| Bun child startup               | `bunfig.toml`, preloads and their transitive inputs; `.env*` remains masked in credential-free workers                                           |
-| Git maintenance                 | Local config, worktree config, includes, hooks and configured hook paths, filters, fsmonitor, attributes, ignore files and programs/dependencies |
-| Claude strict                   | Project settings, `.mcp.json`, instructions, skills, hooks, plugins and configured resources; restricted startup retains its existing exclusions |
-| Pi strict                       | Project settings, package/extension/skill/prompt/theme resources, context files, `SYSTEM.md`/`APPEND_SYSTEM.md` and reload inputs                |
-| Host data configuration readers | Immutable parser inputs captured at operation startup; no host config imports, Git or CLI evaluation                                             |
+| Configuration consumer | Inputs in the complete startup view |
+| --- | --- |
+| Core config and modules | `brain.config.ts/json`, every imported helper and module, dependency manifests, locks, package resolution trees and data used by config |
+| Bun child startup | `bunfig.toml`, preloads and their transitive inputs; `.env*` remains masked in credential-free workers |
+| Git maintenance | Local config, worktree config, includes, hooks and configured hook paths, filters, fsmonitor, attributes, ignore files and programs/dependencies |
+| Claude strict | Project settings, `.mcp.json`, instructions, skills, hooks, plugins and configured resources; restricted startup retains its existing exclusions |
+| Pi strict | Project settings, package/extension/skill/prompt/theme resources, context files, `SYSTEM.md`/`APPEND_SYSTEM.md` and reload inputs |
+| Host data configuration readers | Immutable parser inputs captured at operation startup; no host config imports, Git or CLI evaluation |
 
 **Explicit writable outputs.** The execution view receives no write mount.
 Strict persistent areas are mounted at `/tmp/brain-worker-areas/scratch` and
@@ -1135,11 +1135,11 @@ The reusable base is never written: a turn works on its own copy.
 Ruling 6 adopts the maintainer's model. Each area has a lifecycle contract, and
 the capabilities note states all three and says which one to link:
 
-| Area               | Where                                                                | Lifetime                                                                                        | Linkable | Indexed or journaled                                      |
-| ------------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------- |
-| Turn temp          | `$BRAIN_WORKER_SCRATCH`, per-turn XDG directories, `/tmp`            | Deleted at turn end                                                                             | Never    | No                                                        |
-| Persistent scratch | `.brain/scratch/`, which is gitignored and served by the file routes | Survives turns. Pruned by age and size, but never while a retained conversation links the file. | Yes      | Not indexed. Listed in the journal by name and size only. |
-| Canonical brain    | Everything else that is not ignored                                  | Versioned in git                                                                                | Yes      | Indexed and journaled with content                        |
+| Area | Where | Lifetime | Linkable | Indexed or journaled |
+| --- | --- | --- | --- | --- |
+| Turn temp | `$BRAIN_WORKER_SCRATCH`, per-turn XDG directories, `/tmp` | Deleted at turn end | Never | No |
+| Persistent scratch | `.brain/scratch/`, which is gitignored and served by the file routes | Survives turns. Pruned by age and size, but never while a retained conversation links the file. | Yes | Not indexed. Listed in the journal by name and size only. |
+| Canonical brain | Everything else that is not ignored | Versioned in git | Yes | Indexed and journaled with content |
 
 `workspaces/` is a sibling of persistent scratch. It holds clones of external
 repositories, and the journal covers each workspace through its own git
@@ -1244,7 +1244,8 @@ failed or aborted scans never release pins. The server records remaining cap
 overage as a `scratch_overage` governance event, with logging as the fallback
 when the event store is unavailable.
 
-**Expired links.** A link whose file is gone renders as "expired", not as a 404.
+**Expired links.** A link whose file is gone renders as "expired", not as a
+404.
 
 **Why automatic promotion.** The alternative was a visible flag on the link,
 which keeps the agent honest without copying anything. It lost because the
@@ -1407,6 +1408,7 @@ writer's frozen ignores or participate in workspace conflict attribution.
 Installing or building requires the switch or a managed worktree
 ([the install ruling](reference-worktrees.md)).
 
+
 Workspace inspection keeps source-read and destination-write authority separate.
 Strict data roots overlay only a qualified sealed source and reapply every secret
 and provider mask; the copied data tree's exclusions cannot be restored through
@@ -1460,10 +1462,10 @@ symlinks adds `HEAD` and ref movement.
 a lower bound for disk-backed brains
 ([script](https://github.com/schlessera/brain-kit/issues/1636#issuecomment-6112823126)).
 
-| Tree                 | Cold (first snapshot in a process) | Warm, no changes | Warm, 20 changed | Warm, mtime churn |
-| -------------------- | ---------------------------------- | ---------------- | ---------------- | ----------------- |
-| 5,000 files, 79 MB   | 61 ms                              | 19 ms            | 20 ms            | 17 ms (100 files) |
-| 20,000 files, 315 MB | 275 ms                             | 94 ms            | 104 ms           | 87 ms (400 files) |
+| Tree | Cold (first snapshot in a process) | Warm, no changes | Warm, 20 changed | Warm, mtime churn |
+| --- | --- | --- | --- | --- |
+| 5,000 files, 79 MB | 61 ms | 19 ms | 20 ms | 17 ms (100 files) |
+| 20,000 files, 315 MB | 275 ms | 94 ms | 104 ms | 87 ms (400 files) |
 
 That is cheap enough for two snapshots per turn, plus the intermediate
 snapshots that the scope caps use.
@@ -1674,14 +1676,14 @@ classifies that evidence together with the call's name
 `packages/ui-server/src/brain/tool-observation.ts`). A call without
 evidence is unproven.
 
-| Calls                                                                                                                                                                                                                                           | Where they run                                                                                                                                                                                                                                                                                                                                                           | Evidence                                                                                                                        | Result                                                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Host bridge reads: `brain_read_base`, `query_activity`, `inbox_list`, `inbox_get`, `show_block`, `ask_user*`, `get_current_location`                                                                                                            | In the host's handler. They read the UI database, Activity, a Git object or the client, and none reads the index, so no index barrier runs before them                                                                                                                                                                                                                   | The host dispatched that call's `bridge` or `readBase` RPC; it took no lock and reported no file phase                          | Not observed                                                 |
-| Host bridge writers: the application route (`brain_add`, `brain_update`, `brain_archive`, strict `write_file` and `edit_file`), `inbox_add`, `resolve_action`, `complete_share`, `request_image_mask`, `propose_policy_change`, reference tools | In the host's handler; their writes finish before the result                                                                                                                                                                                                                                                                                                             | Same                                                                                                                            | Observed                                                     |
-| Pi `read_file` (direct worker read)                                                                                                                                                                                                             | The curated `readFileSync` in the worker                                                                                                                                                                                                                                                                                                                                 | The governed `read_start` and `read_end` RPCs for that call, and no lock                                                        | Not observed                                                 |
-| Pi `write_file`, `edit_file` (direct worker writers)                                                                                                                                                                                            | The curated write under its path lock                                                                                                                                                                                                                                                                                                                                    | The lock RPC plus `write_check` and `write_end`                                                                                 | Observed                                                     |
-| `bash`, `grep`, `brain_search`, `brain_context`, `brain_read`, `brain_list`, `brain_graph`, `brain_read_many`, extension and subagent tools, anything else                                                                                      | A subprocess, or brain-owned code: `brain.config.ts` evaluated in the worker by the first index query ([`ensureContext`](https://github.com/schlessera/brain-kit/blob/8ee48659a08fa8bceb0e83271be978f907b35007/packages/ui-backend-pi/src/brain-access.ts#L178)), which stays loaded. Index readers also run a host index barrier first, which can write `.brain-index/` | None                                                                                                                            | Observed, and every later result of the turn is observed too |
-| Every Claude tool                                                                                                                                                                                                                               | Built-ins run in the worker next to project settings hooks and the brain's own MCP server, which can run brain-owned code on any tool event                                                                                                                                                                                                                              | None reported; no proof condition holds for a journaled Claude turn ([#2875](#claude-tool-execution-evidence--2026-11-15-2875)) | Observed, as before                                          |
+| Calls | Where they run | Evidence | Result |
+| --- | --- | --- | --- |
+| Host bridge reads: `brain_read_base`, `query_activity`, `inbox_list`, `inbox_get`, `show_block`, `ask_user*`, `get_current_location` | In the host's handler. They read the UI database, Activity, a Git object or the client, and none reads the index, so no index barrier runs before them | The host dispatched that call's `bridge` or `readBase` RPC; it took no lock and reported no file phase | Not observed |
+| Host bridge writers: the application route (`brain_add`, `brain_update`, `brain_archive`, strict `write_file` and `edit_file`), `inbox_add`, `resolve_action`, `complete_share`, `request_image_mask`, `propose_policy_change`, reference tools | In the host's handler; their writes finish before the result | Same | Observed |
+| Pi `read_file` (direct worker read) | The curated `readFileSync` in the worker | The governed `read_start` and `read_end` RPCs for that call, and no lock | Not observed |
+| Pi `write_file`, `edit_file` (direct worker writers) | The curated write under its path lock | The lock RPC plus `write_check` and `write_end` | Observed |
+| `bash`, `grep`, `brain_search`, `brain_context`, `brain_read`, `brain_list`, `brain_graph`, `brain_read_many`, extension and subagent tools, anything else | A subprocess, or brain-owned code: `brain.config.ts` evaluated in the worker by the first index query ([`ensureContext`](https://github.com/schlessera/brain-kit/blob/8ee48659a08fa8bceb0e83271be978f907b35007/packages/ui-backend-pi/src/brain-access.ts#L178)), which stays loaded. Index readers also run a host index barrier first, which can write `.brain-index/` | None | Observed, and every later result of the turn is observed too |
+| Every Claude tool | Built-ins run in the worker next to project settings hooks and the brain's own MCP server, which can run brain-owned code on any tool event | None reported; no proof condition holds for a journaled Claude turn ([#2875](#claude-tool-execution-evidence--2026-11-15-2875)) | Observed, as before |
 
 The pi backend reports evidence only from its own record of each call's RPCs.
 A call that names two tools, takes the write lock as a read, or reports only
@@ -1771,11 +1773,11 @@ writer under 150 ms, and journal begin plus finish stay under 300 ms median.
 Measured on 2026-10-25 at host load 12–17, median added ms with its p95
 (added = round trip minus tool time) and the share of calls whose worker was held:
 
-| Calls                                                                                                     | Before                    | After                     |
-| --------------------------------------------------------------------------------------------------------- | ------------------------- | ------------------------- |
-| Proven reads (`read_file`, `brain_read_base`, `query_activity`, `inbox_list`, `read_file` after a writer) | 546–607, held 19–20 of 20 | 72–98, held 0 of 20       |
-| Writers (`write_file`, `edit_file`)                                                                       | 639–754, held 20 of 20    | 668–774, held 20 of 20    |
-| Unproven (`brain_search`, `bash`, `read_file` after `bash`)                                               | 556–665, held 19–20 of 20 | 571–704, held 18–20 of 20 |
+| Calls | Before | After |
+| --- | --- | --- |
+| Proven reads (`read_file`, `brain_read_base`, `query_activity`, `inbox_list`, `read_file` after a writer) | 546–607, held 19–20 of 20 | 72–98, held 0 of 20 |
+| Writers (`write_file`, `edit_file`) | 639–754, held 20 of 20 | 668–774, held 20 of 20 |
+| Unproven (`brain_search`, `bash`, `read_file` after `bash`) | 556–665, held 19–20 of 20 | 571–704, held 18–20 of 20 |
 
 A proven read no longer waits for an observation: its remaining cost is pi's
 own response handling and the relay, about 20 ms after the result and the rest
@@ -2044,10 +2046,10 @@ open (#2903, below).
 notes) times journal finish for 10 one-write turns in one conversation, each
 after the previous turn's automatic index refresh. On 2026-10-25:
 
-|                                  | Host load (1-min, start → end) | Finish median | Finish p95 | Begin median |
-| -------------------------------- | ------------------------------ | ------------- | ---------- | ------------ |
-| Before (retained index versions) | 7.8 → 14.0                     | 2,531 ms      | 3,019 ms   | 514 ms       |
-| After (metadata-only index)      | 10.0 → 12.7                    | 518 ms        | 563 ms     | 486 ms       |
+| | Host load (1-min, start → end) | Finish median | Finish p95 | Begin median |
+| --- | --- | --- | --- | --- |
+| Before (retained index versions) | 7.8 → 14.0 | 2,531 ms | 3,019 ms | 514 ms |
+| After (metadata-only index) | 10.0 → 12.7 | 518 ms | 563 ms | 486 ms |
 
 Finish now costs about what begin does: the remaining time is the
 observation's native checkpoint and release (#2872), not index bytes. Per-call
@@ -2357,13 +2359,13 @@ shutdown drains and reports
 notes), on 2026-10-25, with the host load recorded. Median added ms with its
 p95, and the median worker hold:
 
-|                    | Host load (1-min, start → end) | `write_file`        | `edit_file`         | Writing `bash`        | Journal begin + finish | Interpreter launches |
-| ------------------ | ------------------------------ | ------------------- | ------------------- | --------------------- | ---------------------- | -------------------- |
-| Before, run 1      | 5.9 → 7.3                      | 278 / 345, held 253 | 326 / 423, held 292 | 285 / 359, held 258   | 547 / 681              | 1,334                |
-| Before, run 2      | 5.7 → 7.9                      | 308 / 396, held 277 | 335 / 385, held 302 | 293 / 347, held 267   | 630 / 684              | 1,334                |
-| After, first slice | 8.9 → 12.1                     | 186 / 208, held 147 | 172 / 232, held 139 | 222 / 341, held 182   | 347 / 779              | 1                    |
-| Paired before      | 8.4 → 10.6                     | 628 / 976, held 574 | 713 / 950, held 662 | 638 / 1,116, held 590 | 1,010 / 1,089          | 1,363                |
-| Paired after       | 9.9 → 11.0                     | 358 / 548, held 300 | 458 / 648, held 391 | 431 / 500, held 374   | 801 / 956              | 1                    |
+| | Host load (1-min, start → end) | `write_file` | `edit_file` | Writing `bash` | Journal begin + finish | Interpreter launches |
+| --- | --- | --- | --- | --- | --- | --- |
+| Before, run 1 | 5.9 → 7.3 | 278 / 345, held 253 | 326 / 423, held 292 | 285 / 359, held 258 | 547 / 681 | 1,334 |
+| Before, run 2 | 5.7 → 7.9 | 308 / 396, held 277 | 335 / 385, held 302 | 293 / 347, held 267 | 630 / 684 | 1,334 |
+| After, first slice | 8.9 → 12.1 | 186 / 208, held 147 | 172 / 232, held 139 | 222 / 341, held 182 | 347 / 779 | 1 |
+| Paired before | 8.4 → 10.6 | 628 / 976, held 574 | 713 / 950, held 662 | 638 / 1,116, held 590 | 1,010 / 1,089 | 1,363 |
+| Paired after | 9.9 → 11.0 | 358 / 548, held 300 | 458 / 648, held 391 | 431 / 500, held 374 | 801 / 956 | 1 |
 
 The first slice was this change before review moved the backlog wait ahead of
 the checkpoint and added the failure generation; neither runs on a healthy
@@ -2411,11 +2413,11 @@ Admission's lifecycle steps gain the same new names (`observe_reserve`,
 ran back to back on one runner. Median added ms / p95 with the median worker
 hold, and journal begin plus finish as the median / p95 of paired totals:
 
-|                         | `write_file`      | `edit_file`       | Writing `bash`    | Begin + finish |
-| ----------------------- | ----------------- | ----------------- | ----------------- | -------------- |
-| This change, run 1      | 71 / 494, held 45 | 59 / 249, held 33 | 86 / 614, held 57 | 218 / 1,577    |
-| Base `3f8ff293`, paired | 67 / 97, held 38  | 69 / 74, held 38  | 76 / 96, held 40  | 62 / 181       |
-| This change, paired     | 68 / 126, held 38 | 68 / 80, held 40  | 72 / 79, held 38  | 68 / 144       |
+| | `write_file` | `edit_file` | Writing `bash` | Begin + finish |
+| --- | --- | --- | --- | --- |
+| This change, run 1 | 71 / 494, held 45 | 59 / 249, held 33 | 86 / 614, held 57 | 218 / 1,577 |
+| Base `3f8ff293`, paired | 67 / 97, held 38 | 69 / 74, held 38 | 76 / 96, held 40 | 62 / 181 |
+| This change, paired | 68 / 126, held 38 | 68 / 80, held 40 | 72 / 79, held 38 | 68 / 144 |
 
 The paired runs show the trace costs nothing measurable. The phases cover
 98 to 99 % of the measured hold, begin and finish by median, and at least
@@ -3104,8 +3106,8 @@ folder like any qualified provider folder:
   it, so peers lacking it are refused. Native publication refuses to remove it
   or replace it with a non-directory. Its contents stay writable, so SQLite's
   cross-process locking and the post-turn shared `index` refresh are
-  unchanged. A refresh renames files _inside_ the directory, which no longer
-  detaches anything mounted _over_ it. Like a provider root, `.brain-index` stays
+  unchanged. A refresh renames files *inside* the directory, which no longer
+  detaches anything mounted *over* it. Like a provider root, `.brain-index` stays
   in the plans an active peer passes on after the policy is removed: a
   scheduled Git publication admitted beside a still-running turn inherits
   `[".brain-index", <provider roots>]` and refuses to remove the directory that
@@ -3159,19 +3161,19 @@ every turn without a proven recipient:
   build as a base and reuses it while it provably equals a clean build of the
   turn's final startup view (`createPrivateIndexCache`,
   `packages/ui-server/src/brain/private-index-cache.ts`):
-  - _Identity._ A base is keyed by the brain's canonical path, the policy
+  - *Identity.* A base is keyed by the brain's canonical path, the policy
     hash, the masked folders, the proven recipient, the operational mask
     paths, the build's argv, the runtime version and the change stamps of any
     absolute file the argv names (`privateIndexCacheKey`,
     `packages/ui-server/src/brain/private-index-cache.ts`). Any change
     to one is another base. The default command is the brain's own CLI, which
     the delta covers.
-  - _Freshness._ A base retains the native checkpoint it was built from. The
+  - *Freshness.* A base retains the native checkpoint it was built from. The
     turn's final view is compared with it through the manager's `--no-data`
     send delta, which the kernel derives from both sealed roots; the parser
     must reach `END` and EOF and the helper must exit 0, or the turn builds
     from nothing. Timestamps and the turn journal play no part.
-  - _Reconciliation._ Changes inside the masked folders, `.brain-index`,
+  - *Reconciliation.* Changes inside the masked folders, `.brain-index`,
     `.brain-cache` (#2725) and `.git` cannot change what the masked build reads, nor can changes inside
     `.brain/` and `.brain-ui/` (scratch, pins, inbox staging): the build sees
     those two as empty folders, as it sees masked ones. A renamed or replaced
@@ -3190,7 +3192,7 @@ every turn without a proven recipient:
     ever leaves through a clean build. Physical non-disclosure is not claimed
     for any other path. A configuration that imports from `.brain/` or
     `.brain-ui/` no longer loads in the private index build.
-  - _Isolation._ The base is a server-owned `0700` directory of read-only
+  - *Isolation.* The base is a server-owned `0700` directory of read-only
     copies under the server's temporary directory, which every worker sees as
     its own empty `/tmp`; on a `TMPDIR` outside `/tmp` and the masked
     operational-state paths, no base is kept and every restricted turn builds
@@ -3198,7 +3200,7 @@ every turn without a proven recipient:
     stamps of the base's files are recorded when it is sealed and checked
     before and after every copy; a base changed anyway is discarded and
     rebuilt.
-  - _Bounds and cleanup._ At most two bases (each one index copy and one
+  - *Bounds and cleanup.* At most two bases (each one index copy and one
     retained checkpoint), least recently used first, enforced when each turn's
     reconciliation finishes; a base a turn is reconciling is never dropped
     under it. A base idle for 30 minutes, and every base at server close,
@@ -3207,7 +3209,7 @@ every turn without a proven recipient:
     its base directories are removed by the next server's cache. A partial
     build is served but never kept. Losing a base costs one clean build;
     `brain.db` stays disposable.
-  - _Advancing off the turn path (maintainer, 2026-10-24, #2833 option B)._
+  - *Advancing off the turn path (maintainer, 2026-10-24, #2833 option B).*
     After each post-turn index refresh, every kept base is brought to a fresh
     checkpoint of the live brain, in its key's chain, so a turn admitted
     meanwhile waits for it and then reuses it (`advanceBase`,
@@ -3228,7 +3230,7 @@ every turn without a proven recipient:
     admission refuses, or changed it, which rebuilds. Closing the server
     aborts an advance in flight. Advancing is not use: a base no turn has
     used for 30 minutes still expires, and an advance never renews it.
-  - _Cost._ The first restricted turn after start, or after a change that
+  - *Cost.* The first restricted turn after start, or after a change that
     drops the base, pays the full build plus one copy of the index. A warm
     turn whose base has advanced pays the delta and one copy, also after
     the previous turn added or edited notes; the incremental run (graph
@@ -3295,15 +3297,15 @@ every turn without a proven recipient:
   rename or recreate a cache under a denied turn's mask, so the caches moved
   into a masked directory, `.brain-cache/` (`contexts.jsonl`, `assets.jsonl`;
   [#2725](https://github.com/schlessera/brain-kit/issues/2725), option B):
-  - _Retained like the index directory._ While the policy names provider
+  - *Retained like the index directory.* While the policy names provider
     folders, the retained topology (`retainedFolderRoots`) adds `.brain-cache`
     beside `.brain-index`, so every governed writer self-binds it read-write,
     shared gate plans carry it, native publication refuses to remove or
     replace it, and the host creates it before admission
-    (`ensureRetainedDirectories`). Renaming or recreating a cache _inside_ it
+    (`ensureRetainedDirectories`). Renaming or recreating a cache *inside* it
     detaches nothing mounted over it; renaming the directory itself fails in
     any retaining worker.
-  - _Masked like a provider folder._ A turn that masks any provider folder,
+  - *Masked like a provider folder.* A turn that masks any provider folder,
     and the private index build, see `.brain-cache` as an empty read-only
     tmpfs (`providerMaskMounts`), and the governed live launcher checks before
     the payload starts that it shows an empty mount rather than the retained
@@ -3311,7 +3313,7 @@ every turn without a proven recipient:
     turn allowed every provider folder keeps the real directory, as it keeps
     `.git` and the real index. A turn's data tree leaves `.brain-cache` out
     while a folder is masked.
-  - _The transition._ No index run from 0.44.0 on writes the root-level
+  - *The transition.* No index run from 0.44.0 on writes the root-level
     names, and `brain sync pull` moves one an older clone's commits brought in
     within the same pull, so a hosted sync never publishes one. A clone can
     still hold them from before the move until an index run moves their lines
@@ -3362,7 +3364,6 @@ every turn without a proven recipient:
   policy existed remains. A memory note that quoted a masked document reaches
   every later denied turn. A resumed session's history, which brain-kit never
   edits ([provider history](provider-history.md)), is re-sent to the provider.
-
 - **Auto-memory and continuation of denied turns (maintainer, 2026-10-23 B,
   amended 2026-10-24 by continuation B and memory-write A, #2726).** A
   provider-denied turn is a hosted interactive or voice turn whose admitted
@@ -3427,7 +3428,6 @@ every turn without a proven recipient:
   which every interactive and voice turn does. A transcript changed outside
   brain-kit, for example by the operator running the native CLI against the
   saved session, is outside it; the operator can read every folder anyway.
-
 - **The activity record and inbox items (audit and maintainer ruling,
   2026-10-23, #2698 option A).** Three bridge reads serve the server's own
   database rather than a brain path, so no path refusal applies to them.
@@ -3456,7 +3456,6 @@ every turn without a proven recipient:
   traced to its source. Such a turn loses the agent's diagnostics over
   earlier runs (failures, cost, roadblocks) and its inbox reads; the user
   still reads both in the app, and turns without masked folders keep them.
-
 - **Autonomous origin threads (audit and maintainer ruling, 2026-10-24,
   #2741 option C).** #2698 left autonomous turns out. Their bridge still
   serves `inbox_list` and `inbox_get` when the exact roster allows them,
@@ -3535,6 +3534,7 @@ every turn without a proven recipient:
   principal and scope checks are unchanged, and turns without masked folders
   are unaffected. The scheduled task's approved definition is not thread
   history and keeps its own approval.
+
 
 **Selectors that map onto folders (maintainer, 2026-10-23, #2694 option C).**
 A type, glob or single-path selector is translated to whole-folder masks when
@@ -3864,7 +3864,7 @@ list.
 it. The exec wrapper runs inside the worker
 (`export function createWorkerSpawn`, `packages/ui-backend-claude/src/worker-spawn.ts`).
 An unprivileged user namespace cannot change its outside uid, and bubblewrap
-cannot either. The uid therefore changes _before_ `bwrap` starts, through a
+cannot either. The uid therefore changes *before* `bwrap` starts, through a
 helper the host provides:
 
 - a setuid helper in a container;
@@ -3893,7 +3893,6 @@ helper the host provides:
   namespaces are covered too. It repeats the walk until a pass finds no
   process it has not already stopped, which catches anything forked during
   the pass.
-
 - **The hosting template owns the packaging.** That means the two fixed uids,
   the setuid identity helper, the kill helper with `STOP` and `CONT`, the
   ownership map, the volume migration and the container proof. Its `docs/decisions/container-privilege.md`
@@ -4015,6 +4014,7 @@ foreign or replaced input still refuses the whole preparation with a bounded
 proof keeps the strict publication in place and indexes over it, with a
 foreign worker-owned directory and a private alias to a server secret as its
 refusal controls.
+
 
 **Verification from inside a real worker.** The probe checks:
 
@@ -4436,7 +4436,6 @@ and a documented "no GitHub here" were both rejected. The rest of the ruling:
   No separate notification exists for a held card. A visible, classified
   read, such as `gh issue view` or a plain `curl` GET, still connects without
   a card under the exception above, but it reaches GitHub unauthenticated.
-
 - **The model is told.** Both backends' fixed system brief names the four
   tools under the backend's visible names. It says that `gh`, `curl` and
   WebFetch cannot act as the user on GitHub. When the tools answer
@@ -4908,16 +4907,16 @@ quoted strings and file extensions do not establish consumption. Seed selection
 is now consumer-qualified independently of reference classification (#2028). The finite mapping is in
 (`steeringReferences`, `packages/ui-server/src/brain/journal-reference-roles.ts`):
 
-| Consumer                                                        | Followed input role                                                           | Resolution and limits                                                                                                                                                                                                                                                                         |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude instruction imports                                      | Standalone unquoted `@path` lines outside code, recursively to four hops      | File-relative literal input, including extensionless text. Inline/escaped/ambiguous forms remain unknown. See the [consumer documentation](https://code.claude.com/docs/en/memory#import-additional-files).                                                                                   |
-| Bun [`bunfig.toml`](https://bun.sh/docs/runtime/bunfig#preload) | Root and `[test]` `preload` arrays                                            | Local module references relative to the config file; other properties such as install caches are not inputs.                                                                                                                                                                                  |
-| `package.json`                                                  | `scripts` executable, known interpreter entry point and preload flags         | A single literal command/argv relative to the manifest directory. Bun/Node entries and `--preload`, `--require`, `-r`, `--import` inputs are followed; ordinary arguments/output paths are not. Shell programs, aliases, substitutions, compound commands and unsupported flags stay unknown. |
-| Claude settings                                                 | `hooks.<event>[].hooks[]` with `type: command`, `command` and optional `args` | Executable roles relative to the scope root; the installed SDK settings schema supplies these fields. Prompt-hook text and arbitrary properties are not file references. Plugins remain unknown.                                                                                              |
-| `.mcp.json`                                                     | `mcpServers.<name>.command` and `args`                                        | Same literal executable/interpreter roles; network server URLs and ordinary arguments are not local steering dependencies.                                                                                                                                                                    |
-| Pi settings                                                     | `extensions`, `skills`, `prompts`, `themes` arrays                            | Relative to the settings directory, matching the installed `DefaultPackageManager.resolve` consumer. Computed/glob/package/directory discovery stays unknown.                                                                                                                                 |
-| Core JSON config                                                | Local `modules` keys                                                          | `<key>/module.ts`, then `module.js`, relative to the config, as the core loader selects. Package modules and TypeScript config evaluation stay unknown.                                                                                                                                       |
-| Local JS/TS inputs                                              | Literal module imports/exports/requires identified by Bun's parser            | File-relative bounded resolution, including genuine text/extensionless resources. Runtime resource reads, computed imports and package resolution remain unknown.                                                                                                                             |
+| Consumer | Followed input role | Resolution and limits |
+| --- | --- | --- |
+| Claude instruction imports | Standalone unquoted `@path` lines outside code, recursively to four hops | File-relative literal input, including extensionless text. Inline/escaped/ambiguous forms remain unknown. See the [consumer documentation](https://code.claude.com/docs/en/memory#import-additional-files). |
+| Bun [`bunfig.toml`](https://bun.sh/docs/runtime/bunfig#preload) | Root and `[test]` `preload` arrays | Local module references relative to the config file; other properties such as install caches are not inputs. |
+| `package.json` | `scripts` executable, known interpreter entry point and preload flags | A single literal command/argv relative to the manifest directory. Bun/Node entries and `--preload`, `--require`, `-r`, `--import` inputs are followed; ordinary arguments/output paths are not. Shell programs, aliases, substitutions, compound commands and unsupported flags stay unknown. |
+| Claude settings | `hooks.<event>[].hooks[]` with `type: command`, `command` and optional `args` | Executable roles relative to the scope root; the installed SDK settings schema supplies these fields. Prompt-hook text and arbitrary properties are not file references. Plugins remain unknown. |
+| `.mcp.json` | `mcpServers.<name>.command` and `args` | Same literal executable/interpreter roles; network server URLs and ordinary arguments are not local steering dependencies. |
+| Pi settings | `extensions`, `skills`, `prompts`, `themes` arrays | Relative to the settings directory, matching the installed `DefaultPackageManager.resolve` consumer. Computed/glob/package/directory discovery stays unknown. |
+| Core JSON config | Local `modules` keys | `<key>/module.ts`, then `module.js`, relative to the config, as the core loader selects. Package modules and TypeScript config evaluation stay unknown. |
+| Local JS/TS inputs | Literal module imports/exports/requires identified by Bun's parser | File-relative bounded resolution, including genuine text/extensionless resources. Runtime resource reads, computed imports and package resolution remain unknown. |
 
 This mapping was checked against core's (`loadModules`,
 `packages/core/src/lib/module-loader.ts`), (`importManifest`,
@@ -5065,11 +5064,11 @@ renders from the resolved mount list, the resolved policy, the worker-state
 budget from #1621 and #1625, and the host status from #1632, so the statement
 and the enforcement cannot drift.
 
-| Profile      | The note states                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `governed`   | The brain is writable, and changes are journaled and revertible by the user. The read-only paths are listed, along with the reason each is protected. The three write areas, and that links must point into the brain or `.brain/scratch/`. The active budgets and how much remains. The blocked and confirmed command patterns. Egress mode, or that egress is unrecorded. The policy hash, and that the policy can be read but not written, with changes proposed through the approval tool. |
-| `strict`     | The brain is read-only. Edits go through `write_file`, `edit_file` and the curated tools, and a direct write fails with `EROFS`. The named writable areas. Budgets, commands and egress as above.                                                                                                                                                                                                                                                                                              |
-| `restricted` | Unchanged: the autonomous system prompt and its roster.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Profile | The note states |
+| --- | --- |
+| `governed` | The brain is writable, and changes are journaled and revertible by the user. The read-only paths are listed, along with the reason each is protected. The three write areas, and that links must point into the brain or `.brain/scratch/`. The active budgets and how much remains. The blocked and confirmed command patterns. Egress mode, or that egress is unrecorded. The policy hash, and that the policy can be read but not written, with changes proposed through the approval tool. |
+| `strict` | The brain is read-only. Edits go through `write_file`, `edit_file` and the curated tools, and a direct write fails with `EROFS`. The named writable areas. Budgets, commands and egress as above. |
+| `restricted` | Unchanged: the autonomous system prompt and its roster. |
 
 The delivered host note (#1654) receives history availability through the
 existing resolved sandbox. The shared renderer is
@@ -5291,7 +5290,6 @@ else here is read through the report.
 - **Policy grants for autonomous turns.** Ruling 3 defers them. This schema has
   no key that reaches autonomous turns, so adding one is a later, separate
   ruling.
-
 ## Settled release defaults
 
 The [maintainer’s later ruling on #1636](https://github.com/schlessera/brain-kit/issues/1636#issuecomment-6114233107)
@@ -5372,6 +5370,7 @@ per-call admission are [#3687](https://github.com/schlessera/brain-kit/issues/36
 Subscription and current-model search is [#3688](https://github.com/schlessera/brain-kit/issues/3688).
 Until those land, the egress and spend-coverage limits above still hold for
 the executor.
+
 
 #### The executor's mandatory egress route — built in #3687
 

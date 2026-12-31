@@ -49,7 +49,6 @@ It does not change what counts as proof, and it does not change any gate.
   `confirm`, the workflow requests that confirmation and waits for it inside
   the merge group. It then squash-merges with `--match-head-commit` and
   verifies the squash's parent, tree, ancestry and milestones.
-
 - **It merges with a GitHub App installation token.** It never merges with
   `GITHUB_TOKEN`. GitHub starts no new workflow runs for events made with
   `GITHUB_TOKEN`, except `workflow_dispatch` and `repository_dispatch`. A

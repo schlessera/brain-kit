@@ -58,7 +58,7 @@ two kinds named below. The rest of that record still stands.
   must not gate product work; only the skill scripts had followed it.
 - **Removal cost more than addition.** Removing a test needed a claim map and
   a mutation run per removed case, while adding one needed neither. The issue
-  counted, in the
+counted, in the
   968 commits before it, 346 `test:` commits against 136 `feat:`
   and 180 `fix:`. Duplicated and implementation-coupled tests accumulated
   because consolidating them was the most expensive change in the audit.

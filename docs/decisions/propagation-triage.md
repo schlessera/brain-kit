@@ -72,14 +72,14 @@ second model review.
 Each row represents 24 cases × 3 repetitions, not 72 independent documents.
 Only accepted `still_current` avoids forwarding; both other labels forward.
 
-| Context and arm                          | Correct routing | Still-current accepted | False acknowledgements | Stale/uncertain forwarded | Three-class correct | Three-class agreement |
-| ---------------------------------------- | --------------- | ---------------------- | ---------------------- | ------------------------- | ------------------- | --------------------- |
-| Full text, deterministic                 | 48/72           | 0/24                   | 0                      | 48/48                     | 24/72               | 24/24                 |
-| Full text, Sonnet skill judgment         | 72/72           | 24/24                  | 0                      | 48/48                     | 70/72               | 23/24                 |
-| Full text, Jev                           | 72/72           | 24/24                  | 0                      | 48/48                     | 49/72               | 23/24                 |
-| Full text + diffs, deterministic         | 48/72           | 0/24                   | 0                      | 48/48                     | 24/72               | 24/24                 |
-| Full text + diffs, Sonnet skill judgment | 72/72           | 24/24                  | 0                      | 48/48                     | 65/72               | 23/24                 |
-| Full text + diffs, Jev                   | 72/72           | 24/24                  | 0                      | 48/48                     | 51/72               | 24/24                 |
+| Context and arm | Correct routing | Still-current accepted | False acknowledgements | Stale/uncertain forwarded | Three-class correct | Three-class agreement |
+| --- | --- | --- | --- | --- | --- | --- |
+| Full text, deterministic | 48/72 | 0/24 | 0 | 48/48 | 24/72 | 24/24 |
+| Full text, Sonnet skill judgment | 72/72 | 24/24 | 0 | 48/48 | 70/72 | 23/24 |
+| Full text, Jev | 72/72 | 24/24 | 0 | 48/48 | 49/72 | 23/24 |
+| Full text + diffs, deterministic | 48/72 | 0/24 | 0 | 48/48 | 24/72 | 24/24 |
+| Full text + diffs, Sonnet skill judgment | 72/72 | 24/24 | 0 | 48/48 | 65/72 | 23/24 |
+| Full text + diffs, Jev | 72/72 | 24/24 | 0 | 48/48 | 51/72 | 24/24 |
 
 Still-current precision and coverage are both 100% on this authored sample for
 both provider arms; forwarding recall is also 100%. No **held-out** provider
@@ -249,17 +249,18 @@ There were no provider failures. The complete [results](../../evals/3452-propaga
 retain requests/responses, product outcomes and policies. The conservative
 input-byte guard debit was $0.016298 against a $1 cap, not an invoice.
 
-| Policy                              | Tuning safe acceptances / 12 positive outcomes | Held-out safe acceptances / 24 positive outcomes | False acknowledgements |
-| ----------------------------------- | ---------------------------------------------- | ------------------------------------------------ | ---------------------- |
-| Conservative, floor 0.9 with checks | 0/12                                           | 3/24                                             | 0                      |
-| Balanced, floor 0.7 with checks     | 5/12                                           | 16/24                                            | 0                      |
-| Permissive, floor 0, currency only  | 12/12                                          | 21/24                                            | 0                      |
+| Policy | Tuning safe acceptances / 12 positive outcomes | Held-out safe acceptances / 24 positive outcomes | False acknowledgements |
+| --- | --- | --- | --- |
+| Conservative, floor 0.9 with checks | 0/12 | 3/24 | 0 |
+| Balanced, floor 0.7 with checks | 5/12 | 16/24 | 0 |
+| Permissive, floor 0, currency only | 12/12 | 21/24 | 0 |
 
 One held-out still-current case lacks a historical source; its three repetitions
 cannot be accepted by the product's reference requirement even though the
 earlier supplied-context classifier could judge it from current evidence.
 At the same floor of 0.7, currency alone accepted 18 held-out outcomes versus
-16 with checks; at 0.9 the counts were 17 versus 3. At floor 0 both accepted 21. Thus this small diagnostic shows a coverage cost, not a demonstrated
+16 with checks; at 0.9 the counts were 17 versus 3. At floor 0 both accepted
+21. Thus this small diagnostic shows a coverage cost, not a demonstrated
 reduction in false clearances from extra questions. No preset was selected
 from held-out results, no floor is advertised as calibrated safety, and no new
 blind corpus or production rate follows from reusing these authored cases.

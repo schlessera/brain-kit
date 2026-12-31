@@ -14,11 +14,11 @@ consumer, the entry goes.
 
 ## What was removed
 
-| Entry                                         | Why nothing needs it                                                                                                                           |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Entry | Why nothing needs it |
+| --- | --- |
 | `@schlessera/brain/internal/read-definitions` | Its names are public on `@schlessera/brain/read-definitions` ([#6814](extension-public-imports.md)), and Claude, the only consumer, uses that. |
-| `@schlessera/brain-geo/internal`              | `MAX_ROUTE_BYTES` is public on `@schlessera/brain-geo`, and travel uses that.                                                                  |
-| `@schlessera/brain-backend-claude/internal`   | Only an SDK test read it. Each backend now tests its own policy.                                                                               |
+| `@schlessera/brain-geo/internal` | `MAX_ROUTE_BYTES` is public on `@schlessera/brain-geo`, and travel uses that. |
+| `@schlessera/brain-backend-claude/internal` | Only an SDK test read it. Each backend now tests its own policy. |
 
 `createUiDb` also left ui-server's entry, because its only consumer moved. These
 entries promise no compatibility, so this is not a breaking change.

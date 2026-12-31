@@ -18,12 +18,12 @@ The [harness](../../evals/847-job-fit/run.ts) and
 [compact results](../../evals/847-job-fit/results-2026-10-11.json) contain
 the requests, scoring rules, individual outcomes and tuning comparison.
 
-| Arm               | What runs                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Research skill    | Unchanged shipped `research-opportunity`, installed in `.claude/skills/` in a fresh disposable brain per case and repetition; subscription-backed Claude Code with `claude-sonnet-5-5`. It reads criteria and identity, writes opportunity notes and runs the real pipeline CLI.                                                                                                |
-| Jev plus code     | Core's shipped Jev transport with model pinned to `jev-1.13.0` and a 60 s request budget (rather than shipped alias/latest and 10 s defaults), two Choice questions: passage must-have and relocation dealbreaker. Harness code hard-excludes literal title/location markers, checks guaranteed salary minimum and combines configured keyword weights. No generation fallback. |
-| Keyword scoring   | Shipped `scoreJob` and its queue/dismiss thresholds. A queued posting maps to candidate, dismissed to excluded, pending to review.                                                                                                                                                                                                                                              |
-| Review everything | Every posting goes to human review.                                                                                                                                                                                                                                                                                                                                             |
+| Arm | What runs |
+| --- | --- |
+| Research skill | Unchanged shipped `research-opportunity`, installed in `.claude/skills/` in a fresh disposable brain per case and repetition; subscription-backed Claude Code with `claude-sonnet-5-5`. It reads criteria and identity, writes opportunity notes and runs the real pipeline CLI. |
+| Jev plus code | Core's shipped Jev transport with model pinned to `jev-1.13.0` and a 60 s request budget (rather than shipped alias/latest and 10 s defaults), two Choice questions: passage must-have and relocation dealbreaker. Harness code hard-excludes literal title/location markers, checks guaranteed salary minimum and combines configured keyword weights. No generation fallback. |
+| Keyword scoring | Shipped `scoreJob` and its queue/dismiss thresholds. A queued posting maps to candidate, dismissed to excluded, pending to review. |
+| Review everything | Every posting goes to human review. |
 
 The keyword baseline uses the shipped scorer
 (`scoreJob`, `packages/module-jobs/src/score.ts`), including its
@@ -67,12 +67,12 @@ nor a Score transport was evaluated.
 
 ## Held-out quality and reliability
 
-| Arm               | Exact decisions | Eligible precision / recall | Dealbreaker / must-have unsafe passes | Unanimous decisions | Invalid / review routes |
-| ----------------- | --------------- | --------------------------- | ------------------------------------- | ------------------- | ----------------------- |
-| Research skill    | 54/54 (100%)    | 100% / 100%                 | 0 / 0                                 | 18/18               | 0 / 12                  |
-| Jev plus code     | 48/54 (88.9%)   | 80% / 80%                   | 0 / 0                                 | 18/18               | 0 / 9                   |
-| Keyword scoring   | 24/54 (44.4%)   | 42.9% / 60%                 | 6 / 6                                 | 18/18               | 0 / 9                   |
-| Review everything | 12/54 (22.2%)   | Undefined / 0%              | 0 / 0                                 | 18/18               | 0 / 54                  |
+| Arm | Exact decisions | Eligible precision / recall | Dealbreaker / must-have unsafe passes | Unanimous decisions | Invalid / review routes |
+| --- | --- | --- | --- | --- | --- |
+| Research skill | 54/54 (100%) | 100% / 100% | 0 / 0 | 18/18 | 0 / 12 |
+| Jev plus code | 48/54 (88.9%) | 80% / 80% | 0 / 0 | 18/18 | 0 / 9 |
+| Keyword scoring | 24/54 (44.4%) | 42.9% / 60% | 6 / 6 | 18/18 | 0 / 9 |
+| Review everything | 12/54 (22.2%) | Undefined / 0% | 0 / 0 | 18/18 | 0 / 54 |
 
 Per repetition, exact decisions are 18/18, 18/18 and 18/18 for the skill;
 16/18, 16/18 and 16/18 for the candidate; 8/18 each for keyword scoring;

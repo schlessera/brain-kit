@@ -37,7 +37,6 @@ jobgether. After #35 (#146), the adapter fetches the site's JSON endpoint
   On `/api/v1/jobs`, `Disallow: /*?*` wins by longest match. The repo's own
   `RobotsCache` agrees: `/api/v1/jobs` is allowed and `/api/v1/jobs?page=2` is
   denied.
-
 - The one query-string allowance is on `/astroapi/ai/jobs.json`. The site's own
   docs list that alias as deprecated, with a **2026-09-28 sunset**, and name
   `/api/v1/jobs` as its successor. After the sunset, no GET query form is
@@ -136,30 +135,30 @@ describe how it plays out were wrong or too strong, found when the record was
 read against the code. Each correction below supersedes the statement it quotes.
 The original text is left as written.
 
-- _"The endpoint pages only through `?page=` / `?limit=`."_ Only a **GET**
+- *"The endpoint pages only through `?page=` / `?limit=`."* Only a **GET**
   pages that way. The same endpoint pages through a POST body too, which is the
   route the rule rules out.
-- _"The site's own docs list that alias as deprecated, with a 2026-09-28
+- *"The site's own docs list that alias as deprecated, with a 2026-09-28
   sunset … After the sunset, no GET query form is allowed anywhere on the
-  API."_ The docs' deprecation names the suffixless `/astroapi/ai/jobs` (as
+  API."* The docs' deprecation names the suffixless `/astroapi/ai/jobs` (as
   recorded in `packages/module-jobs/tests/fixtures/boards/jobgether/capture.json`).
   The robots.txt allowance is on `/astroapi/ai/jobs.json`, which the docs list
   as an alias. Nobody established whether the `.json` alias goes on the same
   date, so the claim that no GET query form will be allowed after it is
   unsupported. The ruling does not depend on it: `/api/v1/jobs?page=` is
   disallowed today either way.
-- _"jobgether returns **ten rows per run** … The cap is set where the adapter
-  makes its one request."_ The limit is **one page per run**, not a count. Ten
+- *"jobgether returns **ten rows per run** … The cap is set where the adapter
+  makes its one request."* The limit is **one page per run**, not a count. Ten
   is the server's page size when measured (the response's own `limit: 10` in
   `packages/module-jobs/tests/fixtures/boards/jobgether/api-v1-jobs.json`). The
   adapter processes the whole page with no numeric cap and keeps every offer
-  that has a title, a company and a URL. _"Runs are daily, so it contributes
-  about ten … rows a day"_ holds only if the host runs the module's advisory
-  daily schedule and the page size stays at ten. Likewise _"any detail-page
-  enrichment (#36) is sized to those ten rows"_: enrichment is sized to the
+  that has a title, a company and a URL. *"Runs are daily, so it contributes
+  about ten … rows a day"* holds only if the host runs the module's advisory
+  daily schedule and the page size stays at ten. Likewise *"any detail-page
+  enrichment (#36) is sized to those ten rows"*: enrichment is sized to the
   qualifying offers on that one page, however many the server returns.
-- _"`ScrapeClient` … checks every request against `RobotsCache` before the rate
-  limiter and the network."_ It checks the URL of each request before that
+- *"`ScrapeClient` … checks every request against `RobotsCache` before the rate
+  limiter and the network."* It checks the URL of each request before that
   request's first attempt. Retries are paced by backoff or `Retry-After`, not by
   `Crawl-delay`, and redirects are followed without checking the target against
   robots.txt. Both are tracked in
@@ -170,7 +169,7 @@ The original text is left as written.
   and checks each hop against its own origin's robots.txt and paces its host.
   `allowDisallowed` covers only the origin that was asked for, so a hop to
   another origin is checked normally.
-- _"`SCRAPE_RESPECT_ROBOTS` … turns enforcement off for a whole process."_ It
+- *"`SCRAPE_RESPECT_ROBOTS` … turns enforcement off for a whole process."* It
   turns enforcement off only for clients built from `resolveEnv()`, which is
   how `runScrape` in `packages/module-jobs/src/scrape.ts` builds its client. A
   `ScrapeClient` constructed directly ignores it and follows its own

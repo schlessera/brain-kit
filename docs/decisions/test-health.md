@@ -131,16 +131,16 @@ Because the gate stands in for review, its refusals are part of the decision:
 Taken at `3aadc8df51294fc32fc14cd3b5552de4d52193fc`, to size the design. They
 are a snapshot, not a baseline for any later claim.
 
-| Measure                                                                  | Value                         |
-| ------------------------------------------------------------------------ | ----------------------------- |
-| Test files in product proof and the experiment tier                      | 1,832                         |
-| Unit cost table: files, and seconds for one pass                         | 1,179 files, 4,354 s          |
-| Share of that time in the 50 slowest files                               | 62%                           |
-| Files costing 120 s or more                                              | 5                             |
-| Open `type: test` issues, and those marked `needs: repro`                | 80, of which 23               |
-| Scanner leads: weak matchers; sleep-shaped call sites; conditional skips | 1,295; 886; 136               |
-| Merges to `main` in the preceding 15 days                                | 259, typically 10 to 25 a day |
-| Median and 90th-percentile time from opening a pull request to its merge | 2.0 h and 14.6 h              |
+| Measure | Value |
+| --- | --- |
+| Test files in product proof and the experiment tier | 1,832 |
+| Unit cost table: files, and seconds for one pass | 1,179 files, 4,354 s |
+| Share of that time in the 50 slowest files | 62% |
+| Files costing 120 s or more | 5 |
+| Open `type: test` issues, and those marked `needs: repro` | 80, of which 23 |
+| Scanner leads: weak matchers; sleep-shaped call sites; conditional skips | 1,295; 886; 136 |
+| Merges to `main` in the preceding 15 days | 259, typically 10 to 25 a day |
+| Median and 90th-percentile time from opening a pull request to its merge | 2.0 h and 14.6 h |
 
 Scanner leads are places to look, not defects: a weak matcher is sometimes the
 whole claim, and a sleep-shaped call is sometimes a failure cap.

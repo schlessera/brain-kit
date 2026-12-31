@@ -47,17 +47,17 @@ Offline capture against SDK 0.3.293 / CLI 2.1.293, with the production turn
 options, the production stream loop, no external network and the host's
 managed settings masked (`packages/ui-backend-claude/tests/fixtures/relayed-title-probe.ts`):
 
-| Question                                            | Result                                                                                                                                                                         |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Before the change: title request on a relayed turn? | None. One relayed request; the list title was the first prompt with its host-context block.                                                                                    |
-| Does the explicit request work with the pin set?    | Yes. One more request, tool-free, through the relay; title returned and listed.                                                                                                |
-| Any other connection?                               | None, in every scenario.                                                                                                                                                       |
-| What is saved?                                      | `ai-title` entries only; a rename adds a `custom-title`, which the list then shows.                                                                                            |
-| Does it reach the main history?                     | No. The resumed turn's request carries three messages and no title text.                                                                                                       |
-| 53,232-character first prompt                       | 2,000 characters sent with the cap; all 53,232 without it.                                                                                                                     |
-| Model with every alias mapped to a proxy's model    | The aliased model, the same as the main request.                                                                                                                               |
-| Session or lane check refusing the request?         | None observed.                                                                                                                                                                 |
-| OTLP title-usage receipt (#2052)                    | Absent: the pinned runtime exports no OTLP log, so title coverage stays `unknown`. The result's `modelUsage` includes the helper's tokens, so overall spend retains them once. |
+| Question | Result |
+| --- | --- |
+| Before the change: title request on a relayed turn? | None. One relayed request; the list title was the first prompt with its host-context block. |
+| Does the explicit request work with the pin set? | Yes. One more request, tool-free, through the relay; title returned and listed. |
+| Any other connection? | None, in every scenario. |
+| What is saved? | `ai-title` entries only; a rename adds a `custom-title`, which the list then shows. |
+| Does it reach the main history? | No. The resumed turn's request carries three messages and no title text. |
+| 53,232-character first prompt | 2,000 characters sent with the cap; all 53,232 without it. |
+| Model with every alias mapped to a proxy's model | The aliased model, the same as the main request. |
+| Session or lane check refusing the request? | None observed. |
+| OTLP title-usage receipt (#2052) | Absent: the pinned runtime exports no OTLP log, so title coverage stays `unknown`. The result's `modelUsage` includes the helper's tokens, so overall spend retains them once. |
 
 The hosted runner suites show the same: the relay carries the title request
 with the turn's own credential (the host login, or an API-billed profile's key

@@ -45,12 +45,12 @@ recovery.
 
 **The cadence.** A failing job pushes:
 
-| Push point                | Rule                                                                                                                                                                                |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| First failure             | The item is created.                                                                                                                                                                |
-| Third consecutive failure | Not while the item is acknowledged.                                                                                                                                                 |
-| Error signature changes   | Titled `<job> is failing differently`; at most one per job per 24 hours, across the job's items. Further changes inside that window update the item only.                           |
-| Weekly reminder           | The first failing run at least 7 days after the run that last pushed for the job, of any kind and on any of its items (or after the item's first failure, if the job never pushed). |
+| Push point | Rule |
+| --- | --- |
+| First failure | The item is created. |
+| Third consecutive failure | Not while the item is acknowledged. |
+| Error signature changes | Titled `<job> is failing differently`; at most one per job per 24 hours, across the job's items. Further changes inside that window update the item only. |
+| Weekly reminder | The first failing run at least 7 days after the run that last pushed for the job, of any kind and on any of its items (or after the item's first failure, if the job never pushed). |
 
 Times are run start times (the `cron_runs` row's, which the span follows by a
 moment), so the cadence follows the job's schedule rather than when the

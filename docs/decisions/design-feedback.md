@@ -35,7 +35,7 @@ border, an `inset: -Mpx` reaches only `M - N` pixels past the visible edge, on
 every side.
 
 The design's comments compute the target from the border box, which is the
-element's _drawn_ size. The two disagree by exactly the border width per side,
+element's *drawn* size. The two disagree by exactly the border width per side,
 so a 1px border costs 2px on each axis.
 
 ### What that costs, measured in a real browser
@@ -43,11 +43,11 @@ so a 1px border costs 2px on each axis.
 Measured with `elementFromPoint` at each target's edges — not computed, and not
 eyeballed — in `FeedbackRow.stories.tsx` and `InlineToast.stories.tsx`.
 
-| Component           | Drawn      | Border     | Design says | **Actually**   | Against the 44px floor    |
-| ------------------- | ---------- | ---------- | ----------- | -------------- | ------------------------- |
-| `FeedbackRow` thumb | 30 x 26    | 1px        | 48 x 44     | **46 x 42**    | **2px under, vertically** |
-| `InlineToast` undo  | text-sized | 1px bottom | 44 tall     | **43.65 tall** | **0.35px under**          |
-| `Toggle` track      | 38 x 22    | none       | 44 x 44     | 44 x 44        | meets it                  |
+| Component | Drawn | Border | Design says | **Actually** | Against the 44px floor |
+|---|---|---|---|---|---|
+| `FeedbackRow` thumb | 30 x 26 | 1px | 48 x 44 | **46 x 42** | **2px under, vertically** |
+| `InlineToast` undo | text-sized | 1px bottom | 44 tall | **43.65 tall** | **0.35px under** |
+| `Toggle` track | 38 x 22 | none | 44 x 44 | 44 x 44 | meets it |
 
 `Toggle` is correct, and the reason is instructive: its track has **no border at
 all**, so its padding box and its paint are the same box and the arithmetic
@@ -104,8 +104,8 @@ derived number that depends on a border the spec may not mention.
 ### The problem
 
 `ContactCard`'s facts are the things the corpus can prove about an entity — last
-contact, open threads, what they are holding. Several of them are _statements
-about a problem_, and the component has no colour to say so.
+contact, open threads, what they are holding. Several of them are *statements
+about a problem*, and the component has no colour to say so.
 
 Its tone table is the **entity** palette: teal a person, blue a company, purple
 a project, amber a host, neutral unremarkable. There is no red and no gold. The
@@ -118,11 +118,11 @@ This surfaced from narrowing the fact tone to the component's own five, which
 turned a fixture naming an unavailable colour into a compile error. Two fixtures
 had to be weakened:
 
-| Fact                                   | Wanted | Had to use |
-| -------------------------------------- | ------ | ---------- |
-| `last spoke: 20 years ago`             | red    | amber      |
-| `holding: estate · herds · 108 guests` | gold   | amber      |
-| `standing: unresolved · 10 years`      | red    | amber      |
+| Fact | Wanted | Had to use |
+|---|---|---|
+| `last spoke: 20 years ago` | red | amber |
+| `holding: estate · herds · 108 guests` | gold | amber |
+| `standing: unresolved · 10 years` | red | amber |
 
 Three facts that mean three different degrees of "this is a problem" now all
 read amber. The card's whole job is to make a relationship's state legible at a
@@ -168,7 +168,7 @@ that a run without a stated progress is 72% done.
 
 The `data-props` block declares `progress` with a default of **72**, and the DC
 runtime injects `data-props` defaults as real props — so the standalone catalog
-page _does_ draw a meter at 72. A React consumer rendering `<AgentRunCard />`
+page *does* draw a meter at 72. A React consumer rendering `<AgentRunCard />`
 with no props draws **no meter**, because React has no runtime to inject an
 editor default. Both are faithful to the source; they just answer different
 questions.
@@ -196,7 +196,7 @@ render does not reproduce — `StatusDot.pulse`, `ChoiceOption.selected`,
 others. D30 rules that this is correct and deliberate: **`data-props` defaults
 are catalog defaults**, answering "show me what this looks like", not "what
 should this be when unspecified". Nine of the twelve make a component render its
-_emphasised_ state, and `TrendChart.deltaTone: 'red'` is the proof — as a React
+*emphasised* state, and `TrendChart.deltaTone: 'red'` is the proof — as a React
 default it would make every un-toned delta read as bad news.
 
 `AgentRunCard.progress` is the only one of the twelve where the source ALSO
@@ -247,18 +247,18 @@ state its reason. The a11y gate is at `'error'` everywhere else.
 `QueueItemRow` fades a `superseded` row to `opacity: .7`; `NotificationCard`
 fades a `dim` one to `.8`; `ScreenHeader` uses `.7` on a meta line. All three are
 the design's own device for "de-emphasised", and all three are correct as
-_visual_ devices.
+*visual* devices.
 
 But `opacity` renders the subtree to a layer and composites the layer against
 the backdrop, so it is not a styling choice that happens to touch contrast — **it
 is a contrast change applied to every colour in the row simultaneously**,
 including the ones that were only just clearing the floor.
 
-| Where                     | Fade | Colour                     | Bare | **Faded** |
-| ------------------------- | ---- | -------------------------- | ---- | --------- |
-| `QueueItemRow` superseded | .7   | ink-mute on surface        | 5.09 | **3.08**  |
-| `QueueItemRow` superseded | .7   | teal-ink on surface        | 7.40 | **4.17**  |
-| `NotificationCard` dim    | .8   | ink-mute on its own ground | 5.09 | **3.72**  |
+| Where | Fade | Colour | Bare | **Faded** |
+|---|---|---|---|---|
+| `QueueItemRow` superseded | .7 | ink-mute on surface | 5.09 | **3.08** |
+| `QueueItemRow` superseded | .7 | teal-ink on surface | 7.40 | **4.17** |
+| `NotificationCard` dim | .8 | ink-mute on its own ground | 5.09 | **3.72** |
 
 The teal row is the one worth looking at twice: teal is not a decorative colour
 there, it is the colour that means something, and it goes under the floor with
@@ -290,7 +290,7 @@ tint, a raised ground or a fade behind it almost everywhere it appears:
   **all 81 fail.** Not a handful — all of them.
 - Over those tints on `surface`: 34 of 81 fail.
 
-The instance axe caught is `ChoiceOption`'s detail line on a _selected_ option —
+The instance axe caught is `ChoiceOption`'s detail line on a *selected* option —
 4.36:1 — which is every `AskUserCard` story, because every one of them shows a
 selection.
 
@@ -333,14 +333,14 @@ palette is sound" are different claims and this is where they come apart.
 `--bk-button-ink-on-solid` is near-black at `.62` alpha, which is a mid grey once
 composited, and a mid grey on a glowing fill is neither:
 
-| Tone   | Effect chip |
-| ------ | ----------- |
-| amber  | **3.30**    |
-| gold   | **3.60**    |
-| teal   | **3.16**    |
-| purple | **3.07**    |
-| blue   | **3.31**    |
-| red    | **2.99**    |
+| Tone | Effect chip |
+|---|---|
+| amber | **3.30** |
+| gold | **3.60** |
+| teal | **3.16** |
+| purple | **3.07** |
+| blue | **3.31** |
+| red | **2.99** |
 
 The label beside it is `--bk-color-canvas` on the bare fill and is fine (amber:
 8.46), so the chip is the only thing on a solid button that fails — which makes
@@ -384,7 +384,7 @@ file distinction the role was carrying. The design's own role-and-keys table say
 `button` / `treeitem` for this component and never mentions `option`, so this
 also moves the port back towards the spec rather than away from it.
 
-Flag if the design meant a flat file _list_ somewhere — that would be a
+Flag if the design meant a flat file *list* somewhere — that would be a
 `listbox` of `option`s with no folders in it, which is a different component and
 a fine thing to want.
 
@@ -393,14 +393,14 @@ a fine thing to want.
 **Status:** not implemented. Needs a design answer, and there is a standards
 reason to want one.
 
-| Table says                     | Status                                                                                                           |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `ActionCard` — `a` / `d` / `s` | **Not implemented.** The component has ONE handler (`onClick`), so approve / deny / snooze have nowhere to go.   |
-| `TabBar` — `1`-`5`             | **Not implemented.** Arrow keys are wired; the digits are not.                                                   |
-| `FileRow` — `←→` to fold       | **Not implemented,** and already recorded: `kind` is a prop and there is no `onToggle` to route an arrow key to. |
+| Table says | Status |
+|---|---|
+| `ActionCard` — `a` / `d` / `s` | **Not implemented.** The component has ONE handler (`onClick`), so approve / deny / snooze have nowhere to go. |
+| `TabBar` — `1`-`5` | **Not implemented.** Arrow keys are wired; the digits are not. |
+| `FileRow` — `←→` to fold | **Not implemented,** and already recorded: `kind` is a prop and there is no `onToggle` to route an arrow key to. |
 
 Every one of these components is fully operable without them — Tab reaches it,
-Enter / Space / arrows work — so this is missing _shortcuts_, not missing
+Enter / Space / arrows work — so this is missing *shortcuts*, not missing
 reachability.
 
 **The reason to ask rather than just build them:** WCAG 2.1 SC 2.1.4 (Character
@@ -457,12 +457,12 @@ option, and it is the common state of the component.
 Each of the four has its own story for it, and each was proven by seeding the
 naive implementation and watching only those four fail:
 
-| Component     | The unreachable case                                                         |
-| ------------- | ---------------------------------------------------------------------------- |
-| `TabBar`      | `AnUnreachableActiveSlotDoesNotStrandTheBar` — the amber slot has no handler |
-| `SideRail`    | `AnUnreachableActiveRowDoesNotStrandTheRail` — same, vertically              |
-| `FilterRow`   | `AnUnreachableSelectedPillDoesNotStrandTheRow`                               |
-| `AskUserCard` | `AnUnansweredQuestionIsStillReachable` — no option selected                  |
+| Component | The unreachable case |
+|---|---|
+| `TabBar` | `AnUnreachableActiveSlotDoesNotStrandTheBar` — the amber slot has no handler |
+| `SideRail` | `AnUnreachableActiveRowDoesNotStrandTheRail` — same, vertically |
+| `FilterRow` | `AnUnreachableSelectedPillDoesNotStrandTheRow` |
+| `AskUserCard` | `AnUnansweredQuestionIsStillReachable` — no option selected |
 
 ### `ChoiceOption` needed a different answer, because it is not a group
 
@@ -485,7 +485,7 @@ know which option the caret is on to keep the stop there.
 
 ### Activation: two components, two opposite answers, both already right
 
-`FilterRow` activates on focus — arrowing through filters _is_ filtering — and
+`FilterRow` activates on focus — arrowing through filters *is* filtering — and
 `TabBar` / `SideRail` do not, because arrowing onto Files must not navigate to
 Files. Both were already implemented that way and neither changed.
 
@@ -519,7 +519,7 @@ on.
 dev warning when a handler is passed and neither is. The prop is net-new: the
 design has no text of any kind on a switch, in any state, anywhere.
 
-The question for the design is whether a switch should ever appear _without_
+The question for the design is whether a switch should ever appear *without*
 adjacent visible text. `ListRow`'s toggle has a row title next to it and should
 probably use `labelledBy` pointing at it; a standalone switch has nothing, and
 `aria-label` is then the only option — which means a name only screen-reader
@@ -548,9 +548,9 @@ are a seven-line change in `theme.css`.
 designer. All six were found by looking at Storybook — none of them failed a
 test, and three of them could not have.
 
-§11 says its four screens are the acceptance test for the component set: _"pure
+§11 says its four screens are the acceptance test for the component set: *"pure
 composition: no new colours, no new type sizes, no bespoke markup beyond
-layout."_ They are, and the set held — no screen needed a new component. What
+layout."* They are, and the set held — no screen needed a new component. What
 assembly surfaced instead were defects in components that each passed their own
 stories, because **a component's own stories put it in a container built for
 it**, and a screen does not.
@@ -662,7 +662,7 @@ one piece of work that stopped being able to continue. Ported as written, every
 segment carried a radius on all four corners, so the solid bar's right cap and
 the hatched bar's left cap rounded away from each other and left a notch: two
 runs butted together rather than one that started waiting on you. Since the
-hatch means _waiting on the user_ and that distinction is the whole reason the
+hatch means *waiting on the user* and that distinction is the whole reason the
 chart exists, the seam was reading against the component's only argument.
 
 A continuation now drops its left rounding, reaches back under its predecessor
@@ -707,7 +707,7 @@ away from the coastline it marked.
 
 It also meant the SVG was letterboxing — the default `xMidYMid meet` scales the
 drawing uniformly and centres it, while `px()` and `py()` map longitude and
-latitude across the full width and height _independently_, with different
+latitude across the full width and height *independently*, with different
 margins on each axis. The projection was already anisotropic; the SVG was not
 being told. `preserveAspectRatio="none"` is what the arithmetic already assumed.
 
@@ -722,7 +722,7 @@ thing a reader trusts to measure with.
 label — on the projected point, so **the dot sat half a label away from the
 place it marks**: 44px in a 238px card, about 19% of the width. Worse, two pins
 with labels of different lengths are displaced by different amounts, so the
-distance _between_ them was wrong, under a scale bar claiming to measure it.
+distance *between* them was wrong, under a scale bar claiming to measure it.
 
 Nothing caught it because `tests/mapview-projection.test.tsx` reads the `left`
 value, which is the row's anchor and was always correct. The gate that catches
@@ -817,6 +817,7 @@ proven by seeding each. It recovers metres-per-pixel from the RENDER — across
 from the two pins' longitudes and their x positions, down from the same two
 pins' latitudes and their y — because the inputs are exactly what was being
 computed wrongly.
+
 
 ---
 
@@ -926,13 +927,11 @@ is now an app-level question for the desktop migration (S5+), not a kit one.
 See `design/desktop.md`.
 
 ## 11. Roving tabindex — unchanged (fixed). `Home` / `End` still absent from
-
 the design's table; still not added (D4).
 
 ## 12. A switch with no name — OPEN. `Toggle.dc.html` still has no text.
 
 ## 13. Derived `Surface` hover values — OPEN. Not addressed; the light theme
-
 derives its hover tints by the same +0.04 step and they are flagged as derived
 in `derive-light.ts`.
 
@@ -944,7 +943,6 @@ as designed: the `Label` is a section label and the group heading is a date,
 and only their counts disagreed, which the drop fixed.
 
 ## 15–17. Wave 6b/7 findings — unchanged. MapView pin-label collision (§16) is
-
 still not addressed by the drop.
 
 ## 18. New in this drop, and derived rather than decided
@@ -997,14 +995,14 @@ They are not the same ground, and the difference is the whole finding. A
 screen's ground is the **canvas** (`#ece7dc`); cards sit on it and carry
 tints. Measured there (`tests/contrast.test.ts`, "§19"):
 
-| Ink                  | On surface (design's claim) | **On canvas** | Over the 12% approval tint on canvas |
-| -------------------- | --------------------------- | ------------- | ------------------------------------ |
-| `ink-meta` `#6e6659` | 5.20                        | **4.59**      | **4.26**                             |
-| `amber` `#94580a`    | 5.27 (quoted 5.3)           | **4.65**      | **4.32**                             |
-| `blue` `#1f6d96`     | 5.24 (quoted 5.3)           | **4.62**      | 4.3 on a teal column                 |
-| `red` `#b8362f`      | 5.35                        | 4.72          | **4.38**                             |
-| `teal` `#1a6b5b`     | 5.85                        | 5.16          | passes                               |
-| `gold`, `purple`     | 5.76 / 5.96                 | 5.08 / 5.26   | pass                                 |
+| Ink | On surface (design's claim) | **On canvas** | Over the 12% approval tint on canvas |
+|---|---|---|---|
+| `ink-meta` `#6e6659` | 5.20 | **4.59** | **4.26** |
+| `amber` `#94580a` | 5.27 (quoted 5.3) | **4.65** | **4.32** |
+| `blue` `#1f6d96` | 5.24 (quoted 5.3) | **4.62** | 4.3 on a teal column |
+| `red` `#b8362f` | 5.35 | 4.72 | **4.38** |
+| `teal` `#1a6b5b` | 5.85 | 5.16 | passes |
+| `gold`, `purple` | 5.76 / 5.96 | 5.08 / 5.26 | pass |
 
 So on paper, **every tint in the kit takes `ink-meta` under 4.5 over the
 canvas** — not a proportion this time, all of them — and the two inks the kit
@@ -1188,6 +1186,7 @@ All twenty visual baselines regenerated in the container: the ink move
 touches every dark screenshot. 544 stories on dark, 544 on paper, no
 exceptions left in either project.
 
+
 ---
 
 # The fifth drop — 2026-09-19, the desktop and the navigation
@@ -1225,7 +1224,7 @@ the filter; the rail and the bar re-map; the More menu becomes a sheet.
 
 ## 3. The palette's contents — ANSWERED, with two new row kinds
 
-Groups are what ⏎ _does_: Jump to (New chat, Sessions, a file, a graph view),
+Groups are what ⏎ *does*: Jump to (New chat, Sessions, a file, a graph view),
 Ask (Search, Statistics, a question), Run (Sync, Daily briefing, Add a note).
 Sync carries `effect: sync`; the briefing carries a **cost chip** `~$0.12`
 (spending is an effect even when nothing is written); Add a note is bare. A
@@ -1537,6 +1536,7 @@ floor. Also new in the truncation table: the card's target IS the record
 (you grant permission against that exact string) and wraps, never
 ellipsises — "a first-ever fetch to a domain cut at `…/space…` is a
 permission nobody can judge."
+
 
 ## 24. Recoverable API error cards — 2026-09-30, corrected ruling (#576)
 

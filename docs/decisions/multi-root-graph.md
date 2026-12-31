@@ -81,13 +81,13 @@ other number is deterministic. The candidate bounds give the whole
 multi-root call one Pi tool-result budget (`MAX_OUTPUT_BYTES`, 30 000
 characters), at most 8 roots, 500 edges, 500 nodes and 2 000 statements.
 
-| scenario                | roots | statements: independent / prototype | duplicates (edges / nodes) | bytes: Pi independent / prototype unbounded / prototype candidate | MCP text / wire bytes | evidence coverage: Pi / fair / sequential |
-| ----------------------- | ----- | ----------------------------------- | -------------------------- | ----------------------------------------------------------------- | --------------------- | ----------------------------------------- |
-| overlap, depth 1, both  | 2     | 6 / 7                               | 0 / 1                      | 2 143 / 2 397 / 2 397                                             | 2 171 / 4 774         | 1 / 1 / 1                                 |
-| disjoint, depth 2, both | 2     | 16 / 17                             | 0 / 0                      | 2 320 / 2 710 / 2 710                                             | 2 348 / 5 158         | 1 / 1 / 1                                 |
-| hub, depth 2, both      | 4     | 56 / 51                             | 36 / 21                    | 37 770 (1 truncated) / 61 230 / 29 655                            | 62 597 / 132 968      | 0.89 / 0.89 / 0.22                        |
-| outgoing, depth 3       | 2     | 28 / 26                             | 8 / 6                      | 32 366 (1 truncated) / 47 314 / 29 649                            | 46 236 / 98 024       | 1 / 1 / 0.75                              |
-| incoming, depth 2       | 2     | 8 / 8                               | 2 / 2                      | 1 842 / 1 767 / 1 767                                             | 1 870 / 4 132         | 1 / 1 / 1                                 |
+| scenario | roots | statements: independent / prototype | duplicates (edges / nodes) | bytes: Pi independent / prototype unbounded / prototype candidate | MCP text / wire bytes | evidence coverage: Pi / fair / sequential |
+| --- | --- | --- | --- | --- | --- | --- |
+| overlap, depth 1, both | 2 | 6 / 7 | 0 / 1 | 2 143 / 2 397 / 2 397 | 2 171 / 4 774 | 1 / 1 / 1 |
+| disjoint, depth 2, both | 2 | 16 / 17 | 0 / 0 | 2 320 / 2 710 / 2 710 | 2 348 / 5 158 | 1 / 1 / 1 |
+| hub, depth 2, both | 4 | 56 / 51 | 36 / 21 | 37 770 (1 truncated) / 61 230 / 29 655 | 62 597 / 132 968 | 0.89 / 0.89 / 0.22 |
+| outgoing, depth 3 | 2 | 28 / 26 | 8 / 6 | 32 366 (1 truncated) / 47 314 / 29 649 | 46 236 / 98 024 | 1 / 1 / 0.75 |
+| incoming, depth 2 | 2 | 8 / 8 | 2 / 2 | 1 842 / 1 767 / 1 767 | 1 870 / 4 132 | 1 / 1 / 1 |
 
 Elapsed time for each scenario was 0.6–3.3 ms for the parallel MCP calls,
 0.7–2.0 ms for the parallel Pi calls, and 0.1–1.1 ms in process. In process,
@@ -102,7 +102,7 @@ What the numbers say:
 - **Duplicate content is small, and provenance takes most of it back.**
   Deduplicating the hub saves 9% of the independent bytes (62 541 to 56 668).
   With each edge's `roots` and the per-root summaries added, the saving is 2%
-  (61 230). When roots barely overlap, the provenanced result is _larger_
+  (61 230). When roots barely overlap, the provenanced result is *larger*
   than the independent calls (overlap +12%, disjoint +17%).
 - **Within one result budget, coverage depends on the cut.** Both the fair
   prototype and the independent Pi calls lose the same task evidence, the
