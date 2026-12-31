@@ -55,6 +55,275 @@ function network(ctx: TestContext, options: FaultNetworkOptions = {}): FaultNetw
   return net;
 }
 
+interface ReplacedGlobal {
+  name: string;
+  target: object;
+  key: PropertyKey;
+}
+
+const FAULT_NETWORK_GLOBALS: readonly ReplacedGlobal[] = [
+  { name: "globalThis.WebSocket", target: globalThis, key: "WebSocket" },
+  { name: "globalThis.fetch", target: globalThis, key: "fetch" },
+  { name: "XMLHttpRequest.prototype.open", target: XMLHttpRequest.prototype, key: "open" },
+  { name: "XMLHttpRequest.prototype.send", target: XMLHttpRequest.prototype, key: "send" },
+  { name: "navigator.sendBeacon", target: navigator, key: "sendBeacon" },
+  { name: "navigator.onLine", target: navigator, key: "onLine" },
+];
+
+function snapshotNetworkGlobals() {
+  return FAULT_NETWORK_GLOBALS.map(({ name, target, key }) => ({
+    name,
+    hasOwn: Object.hasOwn(target, key),
+    descriptor: Object.getOwnPropertyDescriptor(target, key),
+    value: Reflect.get(target, key),
+  }));
+}
+
+function restoreNetworkGlobal(
+  { target, key }: ReplacedGlobal,
+  descriptor: PropertyDescriptor | undefined,
+): void {
+  if (descriptor) Object.defineProperty(target, key, descriptor);
+  else Reflect.deleteProperty(target, key);
+}
+
+async function runWithNetworkCleanup<T>(
+  fn: (net: FaultNetwork) => Promise<T> | T,
+  options?: FaultNetworkOptions,
+): Promise<T> {
+  const cleanups: Array<() => void> = [];
+  const scopedCtx = {
+    onTestFinished(cb: () => void) {
+      cleanups.push(cb);
+    },
+  } as TestContext;
+  try {
+    return await fn(network(scopedCtx, options));
+  } finally {
+    for (let i = cleanups.length - 1; i >= 0; i--) cleanups[i]!();
+  }
+}
+
+test("the fault network restores every replaced global descriptor or its absence on success, throw, and reinstall", async (ctx) => {
+  const initialDescriptors = FAULT_NETWORK_GLOBALS.map((entry) => ({
+    entry,
+    descriptor: Object.getOwnPropertyDescriptor(entry.target, entry.key),
+  }));
+  const restoreInitialGlobals = () => {
+    for (const { entry, descriptor } of initialDescriptors) {
+      restoreNetworkGlobal(entry, descriptor);
+    }
+  };
+  ctx.onTestFinished(restoreInitialGlobals);
+
+  expect(Object.hasOwn(navigator, "sendBeacon"), "Chromium inherits navigator.sendBeacon").toBe(
+    false,
+  );
+  expect(Object.hasOwn(navigator, "onLine"), "Chromium inherits navigator.onLine").toBe(false);
+  const before = snapshotNetworkGlobals();
+  const nativeFetch = globalThis.fetch;
+  const nativeWebSocket = globalThis.WebSocket;
+  const nativeXhrOpen = XMLHttpRequest.prototype.open;
+  const nativeXhrSend = XMLHttpRequest.prototype.send;
+  const nativeSendBeacon = navigator.sendBeacon;
+
+  // 1. Success path with inherited sendBeacon/onLine and default own globals.
+  const firstRequests = await runWithNetworkCleanup(async (net) => {
+    expect(globalThis.WebSocket).not.toBe(nativeWebSocket);
+    expect(globalThis.fetch).not.toBe(nativeFetch);
+    expect(XMLHttpRequest.prototype.open).not.toBe(nativeXhrOpen);
+    expect(XMLHttpRequest.prototype.send).not.toBe(nativeXhrSend);
+    expect(navigator.sendBeacon).not.toBe(nativeSendBeacon);
+    expect(Object.hasOwn(navigator, "onLine")).toBe(true);
+
+    await fetch("/odysseus/descriptor-fetch").catch(() => {});
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/odysseus/descriptor-xhr");
+    xhr.send("hull");
+    xhr.abort();
+    navigator.sendBeacon("/odysseus/descriptor-beacon", "oar");
+    const socket = new WebSocket("wss://ithaca.invalid/descriptor");
+    await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
+    socket.send("chart");
+    expect(net.frames.map((f) => [f.url, f.data])).toEqual([
+      ["wss://ithaca.invalid/descriptor", "chart"],
+    ]);
+    return net.requests.map((r) => [r.via, r.method, new URL(r.url).pathname]);
+  });
+  expect(firstRequests).toEqual([
+    ["fetch", "GET", "/odysseus/descriptor-fetch"],
+    ["xhr", "POST", "/odysseus/descriptor-xhr"],
+    ["beacon", "POST", "/odysseus/descriptor-beacon"],
+  ]);
+  expect(snapshotNetworkGlobals(), "restored after successful case").toEqual(before);
+
+  // 2. Cleanup on a thrown case with inherited globals.
+  let thrownNet: FaultNetwork | undefined;
+  await expect(
+    runWithNetworkCleanup((net) => {
+      thrownNet = net;
+      navigator.sendBeacon("/odysseus/thrown-beacon", "storm");
+      throw new Error("odysseus-aborted-case");
+    }),
+  ).rejects.toThrow("odysseus-aborted-case");
+  expect(thrownNet!.requests.map((r) => [r.via, r.method, new URL(r.url).pathname])).toEqual([
+    ["beacon", "POST", "/odysseus/thrown-beacon"],
+  ]);
+  expect(snapshotNetworkGlobals(), "restored after thrown case").toEqual(before);
+
+  // 3. Second install and restore in the same page with inherited globals.
+  const secondRequests = await runWithNetworkCleanup(async (net) => {
+    navigator.sendBeacon("/odysseus/reinstall-beacon", "rudder");
+    const socket = new WebSocket("wss://ithaca.invalid/reinstall");
+    await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
+    socket.send("compass");
+    expect(net.frames.map((f) => [f.url, f.data])).toEqual([
+      ["wss://ithaca.invalid/reinstall", "compass"],
+    ]);
+    return net.requests.map((r) => [r.via, r.method, new URL(r.url).pathname]);
+  });
+  expect(secondRequests).toEqual([["beacon", "POST", "/odysseus/reinstall-beacon"]]);
+  expect(snapshotNetworkGlobals(), "restored after second install").toEqual(before);
+
+  // 4. Existing non-default own descriptors across success, throw, and reinstall.
+  try {
+    const delegatedFetches: string[] = [];
+    const delegatedBeacons: string[] = [];
+    const delegatedXhrOpens: string[] = [];
+    const delegatedXhrSends: number[] = [];
+
+    const customFetch = (async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      delegatedFetches.push(new URL(url, location.href).pathname);
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const customSendBeacon: Navigator["sendBeacon"] = (url) => {
+      delegatedBeacons.push(new URL(String(url), location.href).pathname);
+      return true;
+    };
+    const customXhrOpen = function (
+      this: XMLHttpRequest,
+      method: string,
+      url: string | URL,
+      ...rest: unknown[]
+    ) {
+      delegatedXhrOpens.push(
+        `${method.toUpperCase()}:${new URL(String(url), location.href).pathname}`,
+      );
+      return (nativeXhrOpen as (...args: unknown[]) => void).call(this, method, url, ...rest);
+    } as typeof XMLHttpRequest.prototype.open;
+    const customXhrSend = function (
+      this: XMLHttpRequest,
+      body?: Document | XMLHttpRequestBodyInit | null,
+    ) {
+      delegatedXhrSends.push(delegatedXhrSends.length + 1);
+      return Reflect.apply(nativeXhrSend, this, [body]);
+    };
+    const customOnLineGet = () => false;
+
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      enumerable: false,
+      writable: false,
+      value: nativeWebSocket,
+    });
+    Object.defineProperty(globalThis, "fetch", {
+      configurable: true,
+      enumerable: false,
+      writable: false,
+      value: customFetch,
+    });
+    Object.defineProperty(XMLHttpRequest.prototype, "open", {
+      configurable: true,
+      enumerable: false,
+      writable: false,
+      value: customXhrOpen,
+    });
+    Object.defineProperty(XMLHttpRequest.prototype, "send", {
+      configurable: true,
+      enumerable: false,
+      writable: false,
+      value: customXhrSend,
+    });
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      enumerable: false,
+      writable: false,
+      value: customSendBeacon,
+    });
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      enumerable: true,
+      get: customOnLineGet,
+      set: undefined,
+    });
+
+    const customBefore = snapshotNetworkGlobals();
+
+    // 4a. Success path with non-default own descriptors.
+    const ownFirstRequests = await runWithNetworkCleanup(async (net) => {
+      const response = await fetch("/odysseus/nondefault-fetch");
+      expect(response.status).toBe(200);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/odysseus/nondefault-xhr");
+      xhr.send("mast");
+      xhr.abort();
+      expect(navigator.sendBeacon("/odysseus/nondefault-beacon", "sail")).toBe(true);
+      const socket = new WebSocket("wss://ithaca.invalid/nondefault");
+      await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
+      socket.send("stars");
+      expect(net.frames.map((f) => [f.url, f.data])).toEqual([
+        ["wss://ithaca.invalid/nondefault", "stars"],
+      ]);
+      return net.requests.map((r) => [r.via, r.method, new URL(r.url).pathname]);
+    });
+    expect(ownFirstRequests).toEqual([
+      ["fetch", "GET", "/odysseus/nondefault-fetch"],
+      ["xhr", "POST", "/odysseus/nondefault-xhr"],
+      ["beacon", "POST", "/odysseus/nondefault-beacon"],
+    ]);
+    expect(delegatedFetches).toEqual(["/odysseus/nondefault-fetch"]);
+    expect(delegatedXhrOpens).toEqual(["POST:/odysseus/nondefault-xhr"]);
+    expect(delegatedXhrSends).toEqual([1]);
+    expect(delegatedBeacons).toEqual(["/odysseus/nondefault-beacon"]);
+    expect(snapshotNetworkGlobals(), "non-default own descriptors restored after success").toEqual(
+      customBefore,
+    );
+
+    // 4b. Cleanup on a thrown case with non-default own descriptors.
+    await expect(
+      runWithNetworkCleanup(() => {
+        navigator.sendBeacon("/odysseus/nondefault-throw", "keel");
+        throw new Error("odysseus-nondefault-abort");
+      }),
+    ).rejects.toThrow("odysseus-nondefault-abort");
+    expect(delegatedBeacons).toEqual(["/odysseus/nondefault-beacon", "/odysseus/nondefault-throw"]);
+    expect(snapshotNetworkGlobals(), "non-default own descriptors restored after throw").toEqual(
+      customBefore,
+    );
+
+    // 4c. Second install and restore with non-default own descriptors.
+    const ownSecondRequests = await runWithNetworkCleanup((net) => {
+      expect(navigator.sendBeacon("/odysseus/nondefault-reinstall", "helm")).toBe(true);
+      return net.requests.map((r) => [r.via, r.method, new URL(r.url).pathname]);
+    });
+    expect(ownSecondRequests).toEqual([["beacon", "POST", "/odysseus/nondefault-reinstall"]]);
+    expect(delegatedBeacons).toEqual([
+      "/odysseus/nondefault-beacon",
+      "/odysseus/nondefault-throw",
+      "/odysseus/nondefault-reinstall",
+    ]);
+    expect(
+      snapshotNetworkGlobals(),
+      "non-default own descriptors restored after reinstall",
+    ).toEqual(customBefore);
+  } finally {
+    restoreInitialGlobals();
+  }
+
+  expect(snapshotNetworkGlobals(), "native descriptors restored at end").toEqual(before);
+});
+
 const stopAll = (stream: MediaStream) => {
   for (const track of stream.getTracks()) track.stop();
 };

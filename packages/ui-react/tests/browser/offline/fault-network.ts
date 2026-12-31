@@ -180,6 +180,20 @@ export interface FaultNetwork {
   restore(): void;
 }
 
+interface SavedPropertyDescriptor {
+  target: object;
+  key: PropertyKey;
+  descriptor: PropertyDescriptor | undefined;
+}
+
+function restorePropertyDescriptor({ target, key, descriptor }: SavedPropertyDescriptor): void {
+  if (descriptor) {
+    Object.defineProperty(target, key, descriptor);
+  } else {
+    Reflect.deleteProperty(target, key);
+  }
+}
+
 export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNetwork {
   let state: NetworkState = "online";
   let announced = false;
@@ -202,19 +216,54 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
   }
 
   // The spy: requests that bypass the root's request function.
-  const original = {
-    WebSocket: globalThis.WebSocket,
-    fetch: globalThis.fetch,
-    xhrOpen: XMLHttpRequest.prototype.open,
-    xhrSend: XMLHttpRequest.prototype.send,
-    sendBeacon: navigator.sendBeacon,
-    onLine: Object.getOwnPropertyDescriptor(navigator, "onLine"),
-  };
-  Object.defineProperty(navigator, "onLine", {
-    configurable: true,
-    get: () => browserOnline && !announced,
-  });
-  globalThis.fetch = function spiedFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const originalFetch = globalThis.fetch;
+  const originalXhrOpen = XMLHttpRequest.prototype.open;
+  const originalXhrSend = XMLHttpRequest.prototype.send;
+  const originalSendBeacon = navigator.sendBeacon;
+
+  const savedDescriptors: SavedPropertyDescriptor[] = [];
+  let restored = false;
+
+  function restoreAll(): void {
+    if (restored) return;
+    restored = true;
+    let firstError: unknown;
+    let hasError = false;
+    for (let i = savedDescriptors.length - 1; i >= 0; i--) {
+      try {
+        restorePropertyDescriptor(savedDescriptors[i]!);
+      } catch (error) {
+        if (!hasError) {
+          firstError = error;
+          hasError = true;
+        }
+      }
+    }
+    if (hasError) throw firstError;
+  }
+
+  function replaceProperty(
+    target: object,
+    key: PropertyKey,
+    replacement: PropertyDescriptor,
+  ): void {
+    const descriptor = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, replacement);
+    savedDescriptors.push({ target, key, descriptor });
+  }
+
+  function replaceValue(target: object, key: PropertyKey, value: unknown): void {
+    const descriptor = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, {
+      configurable: true,
+      writable: true,
+      enumerable: descriptor?.enumerable ?? true,
+      value,
+    });
+    savedDescriptors.push({ target, key, descriptor });
+  }
+
+  const spiedFetch = function spiedFetch(input: RequestInfo | URL, init?: RequestInit) {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
     requests.push({
@@ -222,10 +271,11 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
       method: method.toUpperCase(),
       url: new URL(url, location.href).href,
     });
-    return original.fetch.call(globalThis, input, init);
+    return originalFetch.call(globalThis, input, init);
   } as typeof fetch;
+
   const xhrTargets = new WeakMap<XMLHttpRequest, { method: string; url: string }>();
-  XMLHttpRequest.prototype.open = function spiedOpen(
+  const spiedOpen = function spiedOpen(
     this: XMLHttpRequest,
     method: string,
     url: string | URL,
@@ -235,9 +285,10 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
       method: method.toUpperCase(),
       url: new URL(String(url), location.href).href,
     });
-    return (original.xhrOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
+    return (originalXhrOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
   } as typeof XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.send = function spiedSend(
+
+  const spiedSend = function spiedSend(
     this: XMLHttpRequest,
     body?: Document | XMLHttpRequestBodyInit | null,
   ) {
@@ -245,11 +296,12 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
     if (target) requests.push({ via: "xhr", ...target });
     // Workbox adds the worker XHR overload to the shared test type graph.
     // Forward the browser method unchanged, including its Document overload.
-    return Reflect.apply(original.xhrSend, this, [body]);
+    return Reflect.apply(originalXhrSend, this, [body]);
   };
-  navigator.sendBeacon = function spiedBeacon(url: string | URL, data?: BodyInit | null) {
+
+  const spiedBeacon = function spiedBeacon(url: string | URL, data?: BodyInit | null) {
     requests.push({ via: "beacon", method: "POST", url: new URL(String(url), location.href).href });
-    return original.sendBeacon.call(navigator, url, data);
+    return originalSendBeacon.call(navigator, url, data);
   };
 
   class InstalledSocket extends FaultSocket {
@@ -269,7 +321,21 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
       }, 0);
     }
   }
-  globalThis.WebSocket = InstalledSocket as unknown as typeof WebSocket;
+
+  try {
+    replaceProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => browserOnline && !announced,
+    });
+    replaceValue(globalThis, "fetch", spiedFetch);
+    replaceValue(XMLHttpRequest.prototype, "open", spiedOpen);
+    replaceValue(XMLHttpRequest.prototype, "send", spiedSend);
+    replaceValue(navigator, "sendBeacon", spiedBeacon);
+    replaceValue(globalThis, "WebSocket", InstalledSocket as unknown as typeof WebSocket);
+  } catch (error) {
+    restoreAll();
+    throw error;
+  }
 
   function closeOpen(code: number, reason: string, wasClean: boolean) {
     for (const s of sockets)
@@ -317,13 +383,7 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
     },
     restore() {
       // Sockets are left as they are: dispose the root that owns them first.
-      globalThis.WebSocket = original.WebSocket;
-      globalThis.fetch = original.fetch;
-      XMLHttpRequest.prototype.open = original.xhrOpen;
-      XMLHttpRequest.prototype.send = original.xhrSend;
-      navigator.sendBeacon = original.sendBeacon;
-      if (original.onLine) Object.defineProperty(navigator, "onLine", original.onLine);
-      else delete (navigator as { onLine?: boolean }).onLine;
+      restoreAll();
     },
   };
 }
