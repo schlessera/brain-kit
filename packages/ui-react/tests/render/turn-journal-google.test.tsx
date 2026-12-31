@@ -2905,7 +2905,7 @@ const twoModifies = {
   ],
 };
 const pressUndo = async (scope: ParentNode) => {
-  const undo = [...scope.querySelectorAll<HTMLElement>("[role=button]")].find((el) =>
+  const undo = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
     el.getAttribute("aria-label")?.startsWith("Undo this"),
   )!;
   undo.focus();
@@ -3451,7 +3451,7 @@ test("a Calendar review open when its change is held back closes, and a submitte
   connected = true;
   await clock.pass(1000);
   await review();
-  fireEvent.click(card()!.querySelector("[data-kit-approval-actions] [role=button]")!);
+  fireEvent.click(card()!.querySelector<HTMLButtonElement>("[data-kit-approval-actions] button")!);
   await settle();
   await clock.pass(1000);
   expect(posts).toBe(3);

@@ -218,19 +218,21 @@ for (const width of [320, 1280])
       await expect
         .poll(() => host!.querySelector("[data-calendar-receipt]")?.textContent)
         .toBe("Calendar event creation · Irreversible · Approved · Confirmed.");
-      expect(host.querySelector("[data-calendar-receipt] [role='button']")).toBeNull();
+      expect(
+        host.querySelectorAll("[data-calendar-receipt] :is(button, [role='button'])").length,
+      ).toBe(0);
       await shot("withheld");
       // Nothing is pressed: the open journal asks the host again.
       connected = true;
       await expect
-        .poll(() => host!.querySelector("[data-calendar-receipt] [role='button']")?.textContent, {
+        .poll(() => host!.querySelector("[data-calendar-receipt] button")?.textContent, {
           timeout: 10_000,
         })
         .toBe("Review separate change");
       const receipt = host.querySelector<HTMLElement>("[data-calendar-receipt]")!;
       expect(receipt.textContent).toContain("Confirmed.");
       expect(
-        receipt.querySelector("[role='button']")!.getBoundingClientRect().right,
+        receipt.querySelector("button")!.getBoundingClientRect().right,
         "the review fits its row",
       ).toBeLessThanOrEqual(receipt.getBoundingClientRect().right + 1);
       expect(host.scrollWidth, "journal has no horizontal overflow").toBeLessThanOrEqual(
