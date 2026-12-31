@@ -1,8 +1,9 @@
 /**
- * What the Activity timer, and the audience lookup behind every Activity list,
- * read stays bounded while their history grows (epic #4665). The statements are the ones the call sites executed, planned with
- * the arguments they bound. Every case runs on a fresh database and on a
- * populated one upgraded through the migration that added its indexes.
+ * What the Activity timer, the notification rate cap and the audience lookup
+ * behind every Activity list read stays bounded while their history grows (epic
+ * #4665). The statements are the ones the call sites executed, planned with the
+ * arguments they bound. Every case runs on a fresh database and on a populated
+ * one upgraded through the migration that added its indexes.
  */
 import { afterEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
@@ -30,6 +31,7 @@ import { createActivityRoutes } from "../src/routes/activity";
 import type { WSContext } from "../src/ws/clients";
 import { hostOwnerRule } from "./helpers/activity-viewer";
 import { queryPlan, recordStatements } from "./helpers/statement-recorder";
+import { vmSteps } from "./helpers/vm-steps";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -241,6 +243,182 @@ for (const kind of ["fresh", "upgraded"] as const) {
       open().map((row) => row.tag),
       "A_START_SETTLES_A_DISMISSED_MISSED_ITEM",
     ).toEqual(["missed:argos-watch"]);
+  });
+}
+
+const CREATED = "idx_notification_intents_created";
+const CREATED_MIGRATION = "145_notification_created_at.sql";
+const HOUR = 60 * MINUTE;
+
+/** One stored notice, created at `createdAt`, unlike any the four paths below look up. */
+function notice(db: Database, createdAt: number, i: number) {
+  const kinds = ["failure", "stuck", "question", "completion"];
+  const statuses = ["pending", "sent", "suppressed", "send_failed"];
+  db.query(
+    `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at, session_id)
+     VALUES (?, ?, ?, 'The loom', 'Open to see it.', ?, ?, ?, ?, ?)`,
+  ).run(
+    `old-${i}`,
+    kinds[i % 4]!,
+    `old:${i % 7}`,
+    statuses[(i >> 2) % 4]!,
+    i % 3 === 0 ? 1 : 0,
+    createdAt,
+    createdAt,
+    kinds[i % 4] === "question" ? "pylos" : null,
+  );
+}
+
+type Raise = (
+  db: Database,
+  store: ActivityStore,
+  notifier: ReturnType<typeof createActivityNotifier>,
+) => unknown;
+/** What raises each notice that the hourly cap can hold back, and the notice's tag. */
+const RAISED: Array<[string, string, Raise]> = [
+  [
+    "a failed turn",
+    "failure:ithaca",
+    (_db, store, notifier) => {
+      store.startSpan({
+        spanId: "turn-1:root",
+        runId: "turn-1",
+        name: "invoke_agent",
+        kind: "turn",
+        origin: "session",
+        sessionId: "ithaca",
+        startedAt: NOW - 2,
+      });
+      store.endSpan("turn-1:root", { outcome: "error", reason: "lost", endedAt: NOW - 1 });
+      return notifier.tick(NOW);
+    },
+  ],
+  [
+    "a failed job",
+    "failure:sync",
+    (db, store, notifier) => {
+      ran(db, "sync", NOW - 2, "error");
+      store.startSpan({
+        spanId: "sync-1:root",
+        runId: "sync-1",
+        name: "cron sync",
+        kind: "cron",
+        origin: "cron",
+        jobName: "sync",
+        startedAt: NOW - 2,
+      });
+      store.endSpan("sync-1:root", { outcome: "error", reason: "lost", endedAt: NOW - 1 });
+      return notifier.tick(NOW);
+    },
+  ],
+  [
+    "a missed job",
+    "missed:argo",
+    (db, _store, notifier) => {
+      ran(db, "argo", at(7, 2), "success");
+      db.query(
+        "INSERT INTO cron_expected_jobs (job_name, schedule, time_zone, emitted_at) VALUES ('argo', '0 2 * * *', 'UTC', ?)",
+      ).run(at(1, 0));
+      return notifier.tick(NOW);
+    },
+  ],
+  [
+    "a waiting question",
+    "question:ithaca",
+    (_db, _store, notifier) =>
+      notifier.questionWaiting({ sessionId: "ithaca", turnId: "ask-1" }, NOW),
+  ],
+];
+/** Raises one at `NOW`, and gives the cap counts that took. */
+async function raise(db: Database, how: Raise, watched = false) {
+  const recorder = recordStatements(db);
+  const store = createActivityStore(db, { writer: "test" });
+  const isWatched = () => watched;
+  const now = () => NOW;
+  await how(db, store, createActivityNotifier({ db: recorder.db, store, isWatched, now }));
+  return recorder.statements.filter(({ sql }) => /created_at > \?/.test(sql));
+}
+
+for (const kind of ["fresh", "upgraded"] as const) {
+  const stored = (fill: (db: Database) => void) =>
+    database(kind, CREATED_MIGRATION, [CREATED], fill);
+
+  for (const [name, tag, how] of RAISED) {
+    test(`${kind}: the hourly cap on ${name} counts to 20 through an index, however much is kept (#6945)`, async () => {
+      const read = async (history: number, recent: number) => {
+        const db = stored((d) =>
+          d.transaction(() => {
+            for (let i = 0; i < history; i++) notice(d, NOW - 2 * HOUR - i, i);
+            for (let i = 0; i < recent; i++) notice(d, NOW - 1 - i, i);
+          })(),
+        );
+        const counts = await raise(db, how);
+        expect(counts, "ONE_CAP_COUNT").toHaveLength(1);
+        const plan = queryPlan(db, counts[0]!);
+        expect(
+          plan.filter((step) => step.includes("notification_intents")),
+          "CAP_SEEKS_THE_HOUR",
+        ).toEqual([`SEARCH notification_intents USING COVERING INDEX ${CREATED} (created_at>?)`]);
+        return vmSteps(db, counts)[0]!.steps;
+      };
+      expect(await read(3000, 5), "HISTORY_ADDS_NO_CAP_WORK").toBe(await read(3, 5));
+      expect(await read(3, 3000), "A_STORM_ADDS_NO_CAP_WORK").toBe(await read(3, 20));
+    });
+
+    test(`${kind}: the hourly cap holds back ${name} exactly from the 21st notice after the hour's start (#6945)`, async () => {
+      const status = async (within: number, watched = false) => {
+        const db = stored((d) => {
+          // Neither the notice an hour old to the millisecond nor an older one counts.
+          for (let i = 0; i < 9; i++) notice(d, NOW - HOUR - (i % 3), i);
+          // Every kind, status and acknowledgement does, up to a clock that ran ahead.
+          for (let i = 0; i < within; i++)
+            notice(d, [NOW - HOUR + 1, NOW, NOW + MINUTE][i % 3]!, i);
+        });
+        await raise(db, how, watched);
+        return db
+          .query(
+            "SELECT status, acknowledged FROM notification_intents WHERE tag = ? AND created_at = ?",
+          )
+          .all(tag, NOW);
+      };
+      const raised = (state: string) => [{ status: state, acknowledged: 0 }];
+      expect(await status(0)).toEqual(raised("pending"));
+      expect(await status(19), "THE_20TH_IS_DELIVERED").toEqual(raised("pending"));
+      expect(await status(20), "THE_21ST_IS_HELD_BACK").toEqual(raised("suppressed"));
+      expect(await status(21)).toEqual(raised("suppressed"));
+      // Someone looking already holds back all but a missed job.
+      expect(await status(0, true), "WATCHED").toEqual(
+        raised(tag.startsWith("missed:") ? "pending" : "suppressed"),
+      );
+    });
+  }
+
+  test(`${kind}: the index on creation time is the cap's alone (#6945)`, () => {
+    const db = stored((d) => outages(d, 5));
+    const recorder = recordStatements(db);
+    const notifier = createActivityNotifier({
+      db: recorder.db,
+      store: createActivityStore(db, { writer: "test" }),
+      isWatched: () => false,
+      now: () => NOW,
+    });
+    notifier.tick(NOW);
+    notifier.inbox();
+    notifier.pending();
+    notifier.acknowledgeAll();
+    notifier.pruneAcknowledged(NOW);
+    const plans = () => recorder.statements.map((statement) => queryPlan(db, statement));
+    const others = plans().map((plan, i) =>
+      recorder.statements[i]!.sql.includes("created_at > ? LIMIT ?") ? [] : plan,
+    );
+    expect(others.flat().filter((step) => step.includes(CREATED))).toEqual([]);
+    db.run(`DROP INDEX ${CREATED}`);
+    expect(
+      plans().map((plan, i) =>
+        recorder.statements[i]!.sql.includes("created_at > ? LIMIT ?") ? [] : plan,
+      ),
+      "OTHER_PLANS_UNCHANGED",
+    ).toEqual(others);
   });
 }
 

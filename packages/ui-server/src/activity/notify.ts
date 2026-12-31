@@ -195,6 +195,22 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     return row.hi;
   }
 
+  /**
+   * Whether the hour before `now` already holds every intent the global rate
+   * cap lets it create, whatever their kind, tag, status or acknowledgement.
+   * It counts to the cap and no further, through an index on `created_at`
+   * (#6945): neither the kept history nor a storm adds work.
+   */
+  const hourIsFull = (now: number): boolean =>
+    (
+      db
+        .query(
+          `SELECT COUNT(*) AS n FROM
+             (SELECT 1 FROM notification_intents WHERE created_at > ? LIMIT ?)`,
+        )
+        .get(now - 60 * 60 * 1000, MAX_INTENTS_PER_HOUR) as { n: number }
+    ).n >= MAX_INTENTS_PER_HOUR;
+
   function createIntent(
     input: {
       runId: string;
@@ -234,11 +250,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
            AND NOT ${LEGACY_CRON_RUN}`,
       ).run(now, input.tag);
     }
-    // Global creation rate cap.
-    const recent = db
-      .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-      .get(now - 60 * 60 * 1000) as { n: number };
-    const status = input.suppressed || recent.n >= MAX_INTENTS_PER_HOUR ? "suppressed" : "pending";
+    const status = input.suppressed || hourIsFull(now) ? "suppressed" : "pending";
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
@@ -609,10 +621,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         previousSignature !== null && signature !== null && signature !== previousSignature,
       );
     const quiet = dismissed && !reopenChange && at - notice!.updated_at < JOB_REMINDER_MS;
-    const recent = db
-      .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-      .get(now - 60 * 60 * 1000) as { n: number };
-    const push = !watched && !quiet && recent.n < MAX_INTENTS_PER_HOUR;
+    const push = !watched && !quiet && !hourIsFull(now);
     const title = reopenChange ? `${span.jobName} is failing differently` : failedTitle;
     db.query(
       `INSERT INTO notification_intents
@@ -910,10 +919,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       }
       return;
     }
-    const recent = db
-      .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-      .get(now - 60 * 60 * 1000) as { n: number };
-    const push = recent.n < MAX_INTENTS_PER_HOUR;
+    const push = !hourIsFull(now);
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
@@ -967,10 +973,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
        WHERE tag = ? AND kind = 'question' AND acknowledged = 0`,
     ).run(now, tag);
-    const recent = db
-      .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-      .get(now - 60 * 60 * 1000) as { n: number };
-    const status = watched || recent.n >= MAX_INTENTS_PER_HOUR ? "suppressed" : "pending";
+    const status = watched || hourIsFull(now) ? "suppressed" : "pending";
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,

@@ -1,10 +1,7 @@
 /** The lifecycle sweep and the Actions cap read only rows that can need work (#4804). */
 import { expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { dlopen, FFIType, ptr } from "bun:ffi";
+import { readFileSync } from "node:fs";
 import { createUiDb } from "../src/db/client.js";
 import {
   enforceInboxActionCap,
@@ -19,6 +16,7 @@ import {
   SWEEP_AT,
 } from "./helpers/inbox-sweep-fixture.js";
 import { queryPlan, recordStatements } from "./helpers/statement-recorder.js";
+import { vmSteps } from "./helpers/vm-steps.js";
 
 const GOLDEN = JSON.parse(
   readFileSync(new URL("./fixtures/inbox-sweep.golden.json", import.meta.url), "utf8"),
@@ -110,66 +108,6 @@ test("a second sweep over finished work whose cleanup exists costs no more than 
   }
 });
 
-/**
- * The SQLite VM instructions one run of `sql` takes over a copy of `db`,
- * bound to `now`. Bun's driver reports no statement counters, so the copy is
- * opened read-only with the platform's own SQLite and read back with
- * `sqlite3_stmt_status(SQLITE_STMTSTATUS_VM_STEP)`.
- */
-function vmSteps(db: Database, sql: string, now: number): { steps: number; rows: number } {
-  const sqlite = dlopen(process.platform === "darwin" ? "libsqlite3.dylib" : "libsqlite3.so.0", {
-    sqlite3_open_v2: {
-      args: [FFIType.cstring, FFIType.ptr, FFIType.i32, FFIType.ptr],
-      returns: FFIType.i32,
-    },
-    sqlite3_prepare_v2: {
-      args: [FFIType.ptr, FFIType.cstring, FFIType.i32, FFIType.ptr, FFIType.ptr],
-      returns: FFIType.i32,
-    },
-    sqlite3_bind_int64: { args: [FFIType.ptr, FFIType.i32, FFIType.i64], returns: FFIType.i32 },
-    sqlite3_step: { args: [FFIType.ptr], returns: FFIType.i32 },
-    sqlite3_stmt_status: { args: [FFIType.ptr, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-    sqlite3_finalize: { args: [FFIType.ptr], returns: FFIType.i32 },
-    sqlite3_close: { args: [FFIType.ptr], returns: FFIType.i32 },
-  });
-  const dir = mkdtempSync(join(tmpdir(), "inbox-sweep-steps-")),
-    file = join(dir, "inbox.db");
-  const text = (value: string) => Buffer.from(`${value}\0`);
-  const handle = new BigUint64Array(1),
-    statement = new BigUint64Array(1);
-  try {
-    writeFileSync(file, db.serialize());
-    expect(
-      sqlite.symbols.sqlite3_open_v2(text(file), ptr(handle), 1 /* SQLITE_OPEN_READONLY */, null),
-    ).toBe(0);
-    const connection = Number(handle[0]) as never;
-    try {
-      expect(
-        sqlite.symbols.sqlite3_prepare_v2(connection, text(sql), -1, ptr(statement), null),
-      ).toBe(0);
-      const compiled = Number(statement[0]) as never;
-      try {
-        expect(sqlite.symbols.sqlite3_bind_int64(compiled, 1, BigInt(now))).toBe(0);
-        let rows = 0,
-          code: number;
-        while ((code = sqlite.symbols.sqlite3_step(compiled)) === 100 /* SQLITE_ROW */) rows++;
-        expect(code).toBe(101 /* SQLITE_DONE */);
-        return {
-          steps: sqlite.symbols.sqlite3_stmt_status(compiled, 4 /* SQLITE_STMTSTATUS_VM_STEP */, 0),
-          rows,
-        };
-      } finally {
-        sqlite.symbols.sqlite3_finalize(compiled);
-      }
-    } finally {
-      sqlite.symbols.sqlite3_close(connection);
-    }
-  } finally {
-    sqlite.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 test("the candidate read does the same work over 20 and over 2,000 settled threads (#4897)", () => {
   const work = (threads: number) => {
     const db = createUiDb(":memory:");
@@ -188,7 +126,7 @@ test("the candidate read does the same work over 20 and over 2,000 settled threa
         statement.sql.includes("UNION SELECT"),
       );
       expect(candidates).toBeDefined();
-      return vmSteps(db, candidates!.sql, SWEEP_AT);
+      return vmSteps(db, [candidates!])[0]!;
     } finally {
       db.close();
     }
@@ -218,7 +156,7 @@ test("the expired-work branch does the same work over 20 and over 2,000 threads 
         statement.sql.includes("UNION SELECT"),
       );
       expect(candidates).toBeDefined();
-      return vmSteps(db, candidates!.sql, SWEEP_AT);
+      return vmSteps(db, [candidates!])[0]!;
     } finally {
       db.close();
     }
