@@ -91,15 +91,15 @@ export function listing(cases: readonly Case[]): string[] {
       `  labelled answers: ${questions.map((q) => `${q.question} ${q.n}`).join(", ")}`,
     );
     if (split === "tuning") continue;
-    for (const n of [part.length, groups])
-      out.push(
-        `  smallest detectable difference, ${n} independent items: ${[0, 0.025, 0.05]
-          .map((lost) => {
-            const least = minimumDetectableDifference(n, lost);
-            return least === null ? "none" : (100 * least).toFixed(1);
-          })
-          .join(" / ")} points at 0 / 2.5 / 5% lost`,
-      );
+    // Candidates of one group are not independent, so the limit counts groups.
+    out.push(
+      `  smallest detectable difference, ${groups} independent groups: ${[0, 0.025, 0.05]
+        .map((lost) => {
+          const least = minimumDetectableDifference(groups, lost);
+          return least === null ? "none" : (100 * least).toFixed(1);
+        })
+        .join(" / ")} points at 0 / 2.5 / 5% lost`,
+    );
     out.push(`  fewest one-sided flips: ${fewestFlips()}`);
   }
   return out;

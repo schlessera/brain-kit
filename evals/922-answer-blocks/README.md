@@ -53,10 +53,10 @@ depends on how many cases the better one loses:
 
 | Independent items | 0% lost | 2.5% lost | 5% lost |
 | --- | ---: | ---: | ---: |
-| 80 candidates | 9.8 points | 13.8 points | 16.5 points |
 | 68 groups | 11.4 points | 15.6 points | 18.4 points |
 
-Use the row for groups: the two halves of a minimal pair are not independent.
+It counts groups, not the 80 candidates: the two halves of a minimal pair are
+not independent.
 Fewer than 6 one-sided flips is never a difference. This holds for outcomes per
 candidate, such as `shape` or the whole outcome. Questions asked of fewer
 candidates detect far less: `variant`, `tone` and `contact_kind` have 10, 11

@@ -11,7 +11,12 @@ import {
   score,
   type Case,
 } from "../../evals/922-answer-blocks/score";
-import { loadCases, recordedAnswers, requestDigest } from "../../evals/922-answer-blocks/run";
+import {
+  listing,
+  loadCases,
+  recordedAnswers,
+  requestDigest,
+} from "../../evals/922-answer-blocks/run";
 import { sha256 } from "../../evals/catalog";
 import {
   CANDIDATE_KINDS,
@@ -26,6 +31,19 @@ const suffix = (id: string) => id.slice(id.lastIndexOf(".") + 1);
 const agree = (list: Case[]) => new Map(list.map((c) => [c.id, labelAnswers(c)]));
 
 describe("the cases", () => {
+  test("the detection limit counts groups, never candidates that share one", async () => {
+    const limits = listing(cases).filter((line) => line.includes("detectable"));
+    expect(limits).toEqual([
+      "  smallest detectable difference, 68 independent groups: 11.4 / 15.6 / 18.4 points at 0 / 2.5 / 5% lost",
+    ]);
+    const readme = await Bun.file(
+      new URL("../../evals/922-answer-blocks/README.md", import.meta.url),
+    ).text();
+    expect(readme.split("\n").filter((line) => /^\| .* points \|$/.test(line))).toEqual([
+      "| 68 groups | 11.4 points | 15.6 points | 18.4 points |",
+    ]);
+  });
+
   test("every request is what planClassification builds for the same text", () => {
     for (const c of cases) {
       const { state, questions } = planClassification([c.text])!.request;
