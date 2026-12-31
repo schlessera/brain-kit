@@ -25,9 +25,9 @@ TYPESAFE_API_KEY=<key> bun scripts/measure/measure-sync-judge.ts --split held-ou
 
 A row has the fields of a tuning row, and four more:
 
-- `group`: rows written from one document or template share a group. A minimal
-  pair is two rows with one detail changed and a different label. Rows of one
-  group are not independent, so a comparison counts groups.
+- `group`: rows written from one document or template, or about one thing, share
+  a group. A minimal pair is two rows with one detail changed and a different
+  label. Rows of one group are not independent, so a comparison counts groups.
 - `traits`: what the row exercises. `minimal-pair`, `negation`, `date` (a date
   that looks like supersession, or like an export, and may not be),
   `long-context` (the deciding sentence sits in a long passage that does not
@@ -36,7 +36,15 @@ A row has the fields of a tuning row, and four more:
   its answers are counted apart from every quality number.
 - `why`: the reason for the label, for whoever reviews it.
 
-No held-out row shares a document with a tuning row. Every held-out file is one
+No held-out row shares a document or a template with a tuning row. A template is a
+sentence or a file format with other words filled in: a checkbox that gets ticked,
+an assembly instead of a bearing check moved to another day, a second `.rej` hunk.
+What the label itself asks is not a template. Rows of both splits report a later
+stage, say more than the other side, correct it or contradict it, because those are
+the criteria. A test pins the forms the splits once had in common. It cannot find a
+new one, so a new row has to be read against both splits.
+
+Every held-out file is one
 `brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
 
 The labels follow the criteria the judge itself is given (`FILE_CRITERIA`,
@@ -47,13 +55,23 @@ a date stamp alone does not.
 **Label review.** The author wrote the cases and the labels. A reviewer from a
 different model family then labelled every row without seeing the labels
 ([the record](https://github.com/schlessera/brain-kit/issues/921#issuecomment-8237547804)).
-All 80 scored pairs and the 58 scored files stand. The review made
+All 80 scored pairs and the 58 scored files of that version stood. The review made
 `held-file-03`, a backup copy, and `held-file-13`, a diff, ambiguous: nothing in
 them says that their text is kept anywhere else. A
 [second blind reading](https://github.com/schlessera/brain-kit/issues/921#issuecomment-8239310839)
 found the backup ambiguous again and called the diff an artifact. Both stay out
 of every score, because the readings differ on what the text shows. A row that
 changes later needs a new blind reading before a comparison uses it.
+
+**Not read blind yet.** These rows were replaced after those readings, because they
+repeated a template, and only their author has labelled them:
+
+- files: `held-file-25`, `29`, `31`, `33`, `34`, `36`, `37`, `39`, `42`, `55`
+- pairs: `held-pair-16`, `21`, `22`, `26`, `27`, `28`, `31`, `37`, `38`, `46`, `47`,
+  `48`, `56`, `57`, `58`, `62`, `63`, `70`
+
+They count in the numbers below. Do not compare models on this split until they have
+been read blind.
 
 ## What the held-out split can show
 
@@ -72,11 +90,11 @@ Repeats multiply both numbers. They do not add independent items.
 The smallest difference in accuracy between two models that the exact paired
 sign test finds four times in five, at 5% two-sided:
 
-| Items the better model loses | files, 50 groups | pairs, 72 groups |
+| Items the better model loses | files, 49 groups | pairs, 71 groups |
 | --- | --- | --- |
-| 0% | 15.4 points | 10.8 points |
-| 2.5% | 19.8 points | 14.9 points |
-| 5% | 23.0 points | 17.7 points |
+| 0% | 15.7 points | 11.0 points |
+| 2.5% | 20.1 points | 15.1 points |
+| 5% | 23.4 points | 17.9 points |
 
 This is arithmetic over those assumptions, not a measurement
 (`scripts/measure/detectable-difference.ts`). A smaller observed difference is

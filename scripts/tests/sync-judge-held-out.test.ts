@@ -134,6 +134,47 @@ describe("held-out sync judge sets", () => {
     );
   });
 
+  // The forms the two splits once had in common, each a sentence or a file format
+  // filled in with other words. A form is what a model could learn from the
+  // tuning row. That one passage is a later stage of the other is not a form: it
+  // is what the label asks. This pins what a reading found, it cannot find a new one.
+  test("no scored row fills in a form that a tuning row uses", () => {
+    const fileForms: Record<string, RegExp> = {
+      "a diff hunk": /^@@ -/m,
+      "a merge conflict": /^<{7} /m,
+      "a calendar or card export": /^BEGIN:V/m,
+      "a coverage report": /^(SF:|mode: )/m,
+      "a page brain publish wrote": /brain publish/,
+    };
+    const pairForms: Record<string, RegExp> = {
+      "a checkbox that gets ticked": /^- \[[ x]\] /m,
+      "a table row": /^\| .* \|$/m,
+      "moved from one time or place to another": /\b(moved|put back)\b[^.]* from [^.]* to /i,
+      "sent for on one day, there on another":
+        /\b(reserved|ordered|sent)\b[^.]*\d[^.]*\b(delivered|arrived|back)\b/i,
+      "one of two options, then the choice": /^(Choosing|Undecided)\b|\beither\b|\bnot decided\b/im,
+      "a bad part, then its replacement": /\breplaced\b[^.]* with a |\bfitted on\b.*\bgone\b/i,
+    };
+    const using = <T extends { id: string }>(rows: T[], text: (row: T) => string, form: RegExp) =>
+      rows.filter((row) => form.test(text(row))).map((row) => row.id);
+    const head = (f: (typeof files)[number]) => f.head;
+    const both = (p: (typeof pairs)[number]) => `${p.ours}\n${p.theirs}`;
+    const forms = [
+      ...Object.entries(fileForms).map(([form, regex]) => ({
+        form,
+        tuning: using(loadFileSet(), head, regex),
+        held: using(scoredFiles, head, regex),
+      })),
+      ...Object.entries(pairForms).map(([form, regex]) => ({
+        form,
+        tuning: using(loadPairSet(), both, regex),
+        held: using(scoredPairs, both, regex),
+      })),
+    ];
+    expect(forms.filter((f) => f.tuning.length === 0)).toEqual([]);
+    expect(forms.filter((f) => f.held.length > 0)).toEqual([]);
+  });
+
   test("every row is asked, and every pair differs", () => {
     const filePlan = planFileBatches(files.map((f) => ({ ...f, bytes: f.head.length })));
     expect([...filePlan.skipped.keys()]).toEqual([]);
@@ -203,8 +244,8 @@ describe("measure-sync-judge splits", () => {
     expect(sets.map((s) => [s.set, s.split, s.items, s.scored, s.independent])).toEqual([
       ["files", "tuning", 40, 40, null],
       ["pairs", "tuning", 58, 58, null],
-      ["files", "held-out", 64, 58, 50],
-      ["pairs", "held-out", 86, 80, 72],
+      ["files", "held-out", 64, 58, 49],
+      ["pairs", "held-out", 86, 80, 71],
     ]);
     expect(sets[3]!.labels).toEqual({
       "same-fact": 20,
@@ -221,8 +262,8 @@ describe("measure-sync-judge splits", () => {
     expect(sets.map((s) => s.detectable?.[0]!.difference ?? null)).toEqual([
       null,
       null,
-      0.154,
-      0.108,
+      0.157,
+      0.11,
     ]);
   });
 
@@ -235,8 +276,8 @@ describe("measure-sync-judge splits", () => {
       expect(text).toContain("smallest accuracy difference: not stated");
       expect(text).not.toContain("independent items");
     }
-    expect(heldFiles).toContain("over 50 independent items: 15.4 points");
-    expect(heldPairs).toContain("over 72 independent items: 10.8 points");
+    expect(heldFiles).toContain("over 49 independent items: 15.7 points");
+    expect(heldPairs).toContain("over 71 independent items: 11.0 points");
 
     const documents = new Set(loadPairSet("tuning").map((p) => p.path)).size;
     const readme = await Bun.file(join(FIXTURE_DIR, "README.md")).text();
