@@ -1757,8 +1757,9 @@ a body or has an effect:
 A refused read never answers as an empty success. Accounts, settings, status,
 recorded sessions, activity and file reads need no trust, except the reads the
 table names. Over the WebSocket a
-refused message gets `error` with code `CAPABILITY_UNAVAILABLE`, the reason's
-`message` and the message's `requestId` and `sessionId` when it has them
+refused message gets the refused form of the answer its sender waits for, or else
+`error` with code `CAPABILITY_UNAVAILABLE`, the reason's `message` and the
+message's `requestId` and `sessionId` when it has them
 ([wire contract](wire.md#capability-refusal-additive-0470-3136)).
 
 In a trusted repository (#3137), `agent_turns` and `voice_tasks` are `available`

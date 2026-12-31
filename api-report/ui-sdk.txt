@@ -10988,7 +10988,7 @@ signatures (every public export and the types it is made of)
         before: string;
     };
   FollowUpRefusalCode (packages/ui-sdk/src/protocol.ts)
-    export type FollowUpRefusalCode = "started" | "not_pending" | "not_editable" | "changed" | "empty" | "too_long" | "queue_full" | "anchor_gone";
+    export type FollowUpRefusalCode = "started" | "not_pending" | "not_editable" | "changed" | "empty" | "too_long" | "queue_full" | "anchor_gone" | "unavailable";
   FollowUpRequest (packages/ui-sdk/src/server/backend.ts)
     export interface FollowUpRequest {
         sessionId: string;

@@ -22,15 +22,22 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type {
-  CapabilityEntry,
-  CapabilityId,
-  CapabilityReport,
+import {
+  FOLLOW_UP_ACTIONS_CAPABILITY,
+  PROTOCOL_REV,
+  type CapabilityEntry,
+  type CapabilityId,
+  type CapabilityReport,
+  type ClientMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { clientMessageSchema, serverMessageSchema } from "@schlessera/brain-ui-sdk/schemas";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { until } from "../../../tests/helpers/until";
+import { createOutgoing } from "../../ui-react/src/lib/composer-send";
+import { createBrainUiRoot, type BrainUiRoot } from "../../ui-react/src/root";
+import { restorationOf } from "../../ui-react/src/stores/chat-state";
 import { CAPTURED, reportedFacts } from "../../ui-react/tests/fixtures/capability-reports";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createApp, type BrainUiApp, type CreateAppOptions } from "../src/app";
@@ -38,11 +45,14 @@ import { createHostBoundary } from "../src/brain/host-boundary";
 import type { ServerConfig } from "../src/config/env";
 import { SCRATCH_PRUNE_INTERVAL_MS } from "../src/cron/scratch-prune";
 import { resolvePrincipal } from "../src/db/principals";
+import { refuseFrame } from "../src/local/gate";
 import { resolveLocalMode } from "../src/local/mode";
 import { createBridgeContext } from "../src/ws/bridge-capabilities/context";
 import { createPolicyProposal } from "../src/ws/bridge-capabilities/policy-proposal";
+import { CLIENT_MESSAGE_HANDLERS } from "../src/ws/handlers/index";
 import type { RunningTurn } from "../src/ws/turns";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation";
 import { createFixtureApp } from "./helpers/native-app-fixture";
 import { seedOwnerLogins } from "./helpers/principal";
 import { rawWebSocketPeer } from "./helpers/raw-websocket-peer";
@@ -710,6 +720,565 @@ test("the boundary asks before every kind of launch, and again right before the 
     reason: "local_mode",
     hostExecution: "host",
   });
+});
+
+/** A connection of a current client: every frame it got, and a way to wait for one. */
+async function connection(server: ReturnType<typeof Bun.serve>, declared = true) {
+  const socket = new WebSocket(new URL("/ws", server.url).href.replace("http", "ws"));
+  const got: Record<string, any>[] = [];
+  socket.onmessage = ({ data }) => got.push(JSON.parse(String(data)));
+  await until(() => got.some((frame) => frame.type === "server_hello"), "the hello");
+  const hello = got.find((frame) => frame.type === "server_hello")!;
+  const send = (message: Record<string, unknown>) => socket.send(JSON.stringify(message));
+  if (declared)
+    send({
+      type: "client_hello",
+      protocolRev: PROTOCOL_REV,
+      capabilities: {
+        followUpQueue: true,
+        [FOLLOW_UP_ACTIONS_CAPABILITY]: true,
+        toolResolution: true,
+      },
+    });
+  let probes = 0;
+  /** What was answered since the last call, up to a ping of its own. */
+  const answered = async () => {
+    const probeId = `probe-${++probes}`;
+    send({ type: "ping", probeId });
+    await until(() => got.some((frame) => frame.probeId === probeId), "the pong");
+    return got.splice(0).filter((frame) => frame.type !== "pong");
+  };
+  await answered();
+  return { hello, send, answered, got, close: () => socket.close() };
+}
+
+const PRE_TRUST = "The server was not told to trust this repository, so its code does not run.";
+const REPLACED = "The brain directory was replaced after the server started.";
+
+/** Put another repository where the opened one was, as a checkout moved while the server runs. */
+function replaceDirectory(brain: string) {
+  const other = hostileRepository("impostor");
+  renameSync(brain, `${brain}-moved`);
+  renameSync(other.brain, brain);
+  return other;
+}
+
+describe("a refused message is answered with what its sender waits for (#3136)", () => {
+  const crew = { sessionId: SESSION, turnId: "crew-turn" },
+    followUp = { sessionId: SESSION, followUpId: "sails" },
+    card = { toolUseId: "harbour", turnId: "crew-turn" },
+    asked = { requestId: "who-rows", turnId: "crew-turn" };
+  const message = { type: "chat_message", text: "Mend the sails", requestId: "sails-1" };
+  /** Each message that is refused, and what answers it beside the reason. Null: a plain `error`. */
+  const REFUSED: [Record<string, any>, ((reason: string) => object) | null][] = [
+    [message, null],
+    [
+      {
+        type: "draft_save_and_send",
+        draftId: "draft-ithaca",
+        ifMatch: 0,
+        idempotencyKey: "first-save",
+        save: { text: "", sessionId: null, attachmentIds: [] },
+        message,
+      },
+      (reason) => ({
+        type: "draft_save_receipt",
+        draftId: "draft-ithaca",
+        requestId: "sails-1",
+        status: 503,
+        error: expect.objectContaining({
+          error: "capability_unavailable",
+          capabilityId: "agent_turns",
+          message: reason,
+        }),
+      }),
+    ],
+    [
+      {
+        type: "local_exchange",
+        sessionId: SESSION,
+        exchange: {
+          id: "stats-1",
+          command: "stats",
+          prompt: "/stats",
+          answer: "Twelve ships.",
+          context: "The owner asked how many ships there are.",
+          createdAt: 1,
+        },
+      },
+      (reason) => ({
+        type: "local_exchange_result",
+        sessionId: SESSION,
+        exchangeId: "stats-1",
+        saved: false,
+        reason,
+      }),
+    ],
+    [
+      { type: "retry_turn", sessionId: SESSION, failedTurnId: "lost", requestId: "retry-1" },
+      (reason) => ({
+        type: "retry_receipt",
+        sessionId: SESSION,
+        requestId: "retry-1",
+        state: "refused",
+        message: reason,
+      }),
+    ],
+    [
+      {
+        type: "scope_decision",
+        ...crew,
+        eventId: "cap",
+        submissionId: "decision-1",
+        action: "continue",
+      },
+      (reason) => ({
+        type: "scope_decision_receipt",
+        ...crew,
+        eventId: "cap",
+        submissionId: "decision-1",
+        state: "refused",
+        reason,
+      }),
+    ],
+    [
+      { type: "follow_up_withdraw", ...followUp },
+      (reason) => ({
+        type: "follow_up_refused",
+        ...followUp,
+        action: "withdraw",
+        code: "unavailable",
+        message: reason,
+      }),
+    ],
+    [
+      { type: "follow_up_move", ...followUp, moveId: "move-1", to: "first" },
+      (reason) => ({
+        type: "follow_up_refused",
+        ...followUp,
+        action: "move",
+        moveId: "move-1",
+        code: "unavailable",
+        message: reason,
+      }),
+    ],
+    [
+      { type: "follow_up_hold", ...followUp, editId: "edit-1" },
+      (reason) => ({
+        type: "follow_up_refused",
+        ...followUp,
+        action: "hold",
+        editId: "edit-1",
+        code: "unavailable",
+        message: reason,
+      }),
+    ],
+    [
+      { type: "follow_up_replace", ...followUp, editId: "edit-1", textVersion: 0, text: "Row" },
+      (reason) => ({
+        type: "follow_up_refused",
+        ...followUp,
+        action: "replace",
+        editId: "edit-1",
+        code: "unavailable",
+        message: reason,
+      }),
+    ],
+    [{ type: "follow_up_release", ...followUp, editId: "edit-1" }, null],
+    [
+      { type: "network_rule_prepare", ...card },
+      () => ({ type: "network_rule_review", ...card, refused: { code: "unavailable" } }),
+    ],
+    ...(
+      [
+        { type: "ask_user_response", answers: { "Who rows?": "Elpenor" } },
+        { type: "ask_user_list_response", answers: { oars: "Elpenor" } },
+        { type: "ask_user_rank_response", order: ["raft", "ship"], unchanged: false },
+        { type: "ask_user_form_response", answers: {} },
+      ] as const
+    ).map((answer): [Record<string, any>, () => object] => [
+      { ...answer, ...asked, sessionId: SESSION, submissionId: "answer-1" },
+      () => ({
+        type: "ask_answer_receipt",
+        ...asked,
+        sessionId: SESSION,
+        submissionId: "answer-1",
+        state: "closed",
+        reason: "refused",
+      }),
+    ]),
+    // An answer that carries no submission has no receipt to be given.
+    [{ type: "ask_user_response", ...asked, answers: { "Who rows?": "Elpenor" } }, null],
+    [{ type: "ask_user_cancel", ...asked }, null],
+    [{ type: "tool_approval", ...card }, null],
+    [{ type: "tool_denial", ...card, message: "Not this harbour." }, null],
+    [{ type: "location_error", ...asked, code: 1, message: "No fix." }, null],
+    [
+      {
+        type: "location_response",
+        ...asked,
+        coords: { latitude: 38.4, longitude: 20.7, accuracy: 10 },
+        timestamp: 1,
+      },
+      null,
+    ],
+    [{ type: "mask_response", ...asked, maskPng: "AAAA" }, null],
+    [{ type: "mask_error", ...asked, code: "cancelled", message: "Not drawn." }, null],
+    [{ type: "markup_error", ...asked, code: "cancelled", message: "Not drawn." }, null],
+    [{ type: "inbox_resolve", itemId: "fee", optionId: "pay" }, null],
+    [{ type: "inbox_snooze", itemId: "fee" }, null],
+    [{ type: "conversation_start", requestId: "opening-1" }, null],
+    [
+      {
+        type: "conversation_commit",
+        conversationId: "talk",
+        epoch: 1,
+        utteranceId: "one",
+        requestId: "spoken-1",
+        text: "Mend the sails",
+      },
+      null,
+    ],
+    [
+      {
+        type: "conversation_audio",
+        conversationId: "talk",
+        epoch: 1,
+        utteranceId: "one",
+        sequence: 0,
+        rate: 16_000,
+        pcm: SILENCE,
+      },
+      null,
+    ],
+    [{ type: "conversation_endpoint", conversationId: "talk", epoch: 1, utteranceId: "one" }, null],
+    [
+      {
+        type: "conversation_playback",
+        conversationId: "talk",
+        epoch: 1,
+        outputId: "said",
+        playback: "played",
+      },
+      null,
+    ],
+    [
+      HANDOFF,
+      (reason) => ({
+        type: "handoff_draft",
+        handoffId: HANDOFF.handoffId,
+        state: "failed",
+        message: reason,
+      }),
+    ],
+  ];
+
+  test("the table holds every message that is refused, as a client may send it", () => {
+    const untrusted = resolveLocalMode(localConfig(hostileRepository("table")))!;
+    const refused = (Object.keys(CLIENT_MESSAGE_HANDLERS) as ClientMessage["type"][]).filter(
+      (type) => refuseFrame(untrusted, type),
+    );
+    expect([...new Set(REFUSED.map(([sent]) => sent.type))].sort()).toEqual(refused.sort());
+    for (const [sent] of REFUSED)
+      expect([sent.type, clientMessageSchema.safeParse(sent).error?.issues]).toEqual([
+        sent.type,
+        undefined,
+      ]);
+  });
+
+  for (const [when, reason] of [
+    ["before the repository is trusted", PRE_TRUST],
+    ["after another directory took its place", REPLACED],
+  ] as const)
+    test(`${when}, each gets one answer that names it`, async () => {
+      const repository = hostileRepository("answers");
+      recordSession(repository.brain);
+      const replaced = reason === REPLACED;
+      const { server, app, get } = await start(
+        repository,
+        replaced ? { BRAIN_UI_LOCAL_TRUST: repository.brain } : {},
+      );
+      let other: Repository | undefined;
+      if (replaced) other = replaceDirectory(repository.brain);
+      for (const [sent, reply] of REFUSED) {
+        // One each: a single connection may not send this many at once.
+        const client = await connection(server);
+        client.send(sent);
+        const { requestId, sessionId } = sent;
+        const answers = await client.answered();
+        expect(answers, `ANSWER_OF ${sent.type}`).toStrictEqual([
+          reply?.(reason) ?? {
+            type: "error",
+            code: "CAPABILITY_UNAVAILABLE",
+            message: reason,
+            ...(requestId ? { requestId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          },
+        ]);
+        expect(serverMessageSchema.safeParse(answers[0]).success, sent.type).toBe(true);
+        client.close();
+      }
+      // Nothing of the refused save was kept, and nothing ran.
+      expect(await (await get("/api/drafts")).json()).toMatchObject({ drafts: [] });
+      await app.close();
+      running.length = 0;
+      expect(record((other ?? repository).ran)).toBe("");
+    });
+
+  test("a client that reads no follow-up refusal is told with the plain error", async () => {
+    const { server } = await start(hostileRepository("older"));
+    const client = await connection(server, false);
+    client.send({ type: "follow_up_withdraw", ...followUp });
+    expect(await client.answered()).toStrictEqual([
+      { type: "error", code: "CAPABILITY_UNAVAILABLE", message: PRE_TRUST, sessionId: SESSION },
+    ]);
+    client.close();
+  });
+
+  test("a message that cannot be read is still a parse error, and a hosted server answers as before", async () => {
+    const local = await connection((await start(hostileRepository("unread"))).server);
+    // No request in the message: the combined send is not one the host can name.
+    local.send({
+      type: "draft_save_and_send",
+      draftId: "draft-ithaca",
+      idempotencyKey: "first-save",
+      save: {},
+      message: { type: "chat_message", text: "Mend the sails" },
+    });
+    expect(await local.answered()).toMatchObject([{ type: "error", code: "PARSE_ERROR" }]);
+    local.close();
+
+    const { brain, db } = hostileRepository("hosted-answers");
+    const app = await createFixtureApp({
+      config: testServerConfig({ brain, db }),
+      registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
+    });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, bun) => app.fetch(request, { server: bun }),
+      websocket: app.websocket,
+    });
+    running.push({ app, server });
+    const hosted = await connection(server);
+    hosted.send({ type: "follow_up_withdraw", ...followUp });
+    hosted.send({
+      type: "retry_turn",
+      sessionId: SESSION,
+      failedTurnId: "lost",
+      requestId: "retry-1",
+    });
+    const answers = await hosted.answered();
+    expect(answers).toContainEqual(expect.objectContaining({ code: "not_pending" }));
+    expect(JSON.stringify(answers)).not.toContain("CAPABILITY_UNAVAILABLE");
+    hosted.close();
+  });
+
+  test("a card or question answered after the directory was replaced comes back, still waiting", async () => {
+    const repository = hostileRepository("cards");
+    const outcomes: string[] = [];
+    const backend = makeFakeBackend({
+      id: "claude",
+      capabilities: { permissions: true, askUser: true },
+      startTurn: async ({ bridge, signal }) => {
+        bridge.emit({ type: "session_info", sessionId: SESSION, isNew: true });
+        const settled = (what: string) => (result: unknown) =>
+          void outcomes.push(`${what} ${JSON.stringify(result)}`);
+        void bridge
+          .requestPermission({
+            toolUseId: "harbour",
+            toolName: "Bash",
+            input: { command: "ls sails" },
+          })
+          .then(settled("card"), () => {});
+        void bridge.askUser!("who-rows", [
+          {
+            question: "Who rows?",
+            header: "Crew",
+            multiSelect: false,
+            options: [
+              { label: "Elpenor", description: "He is here." },
+              { label: "Baius", description: "He steers." },
+            ],
+          },
+        ]).then(settled("question"), () => {});
+        await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+      },
+    });
+    const { server } = await start(
+      repository,
+      { BRAIN_UI_LOCAL_TRUST: repository.brain },
+      { registry: createStaticBackendRegistry([backend], "claude") },
+    );
+    const client = await connection(server);
+    client.send({ type: "chat_message", text: "Who rows?", requestId: "rowing" });
+    const raised = (type: string) => client.got.find((frame) => frame.type === type);
+    await until(
+      () => Boolean(raised("tool_approval_request") && raised("ask_user_request")),
+      "the card and the question",
+    );
+    const card = raised("tool_approval_request")!,
+      question = raised("ask_user_request")!;
+    await client.answered();
+    replaceDirectory(repository.brain);
+    const refused = { type: "error", code: "CAPABILITY_UNAVAILABLE", message: REPLACED };
+    for (const type of ["tool_approval", "tool_denial"] as const) {
+      client.send({
+        type,
+        toolUseId: "harbour",
+        turnId: card.turnId,
+        ...(card.revision ? { revision: card.revision } : {}),
+        ...(type === "tool_denial" ? { message: "No." } : {}),
+      });
+      expect(await client.answered(), `CARD_COMES_BACK after ${type}`).toEqual([refused, card]);
+    }
+    client.send({
+      type: "ask_user_cancel",
+      requestId: question.requestId,
+      turnId: question.turnId,
+    });
+    expect(await client.answered(), "QUESTION_COMES_BACK").toEqual([
+      { ...refused, requestId: question.requestId },
+      question,
+    ]);
+    // One that names another turn, or no card at all, is told only what it would be told anyway.
+    client.send({ type: "tool_approval", toolUseId: "harbour", turnId: "another-turn" });
+    expect(await client.answered()).toEqual([refused]);
+    expect(outcomes, "NOTHING_WAS_SETTLED").toEqual([]);
+    // Stopping the turn is never refused.
+    client.send({ type: "cancel", sessionId: SESSION });
+    await until(
+      () => client.got.some((f) => f.type === "status" && f.status !== "thinking"),
+      "the stop",
+    );
+    client.close();
+  });
+});
+
+describe("this package's own client against a server that refuses (#3136)", () => {
+  const roots: BrainUiRoot[] = [];
+  const socketDescriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
+  afterEach(() => {
+    for (const root of roots.splice(0)) root.dispose();
+    Object.defineProperty(globalThis, "WebSocket", socketDescriptor);
+  });
+
+  /** The client a browser runs, connected to `server`, and every message it sends. */
+  async function browser(server: ReturnType<typeof Bun.serve>) {
+    const sent: ClientMessage[] = [];
+    const Native = socketDescriptor.value as typeof WebSocket;
+    Object.defineProperty(globalThis, "WebSocket", {
+      ...socketDescriptor,
+      value: class extends Native {
+        override send(data: Parameters<WebSocket["send"]>[0]) {
+          sent.push(JSON.parse(String(data)));
+          super.send(data);
+        }
+      },
+    });
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: server.url.origin },
+      request: (url, init) =>
+        fetch(url, {
+          ...(init as RequestInit),
+          headers: {
+            ...Object.fromEntries(new Headers(init?.headers)),
+            Origin: server.url.origin,
+          },
+        }),
+    });
+    roots.push(root);
+    root.connection.connect();
+    await until(() => {
+      const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+      return wsStatus === "connected" && !awaitingFirstFrame;
+    }, "the client connects");
+    const of = (type: ClientMessage["type"]) => sent.filter((frame) => frame.type === type);
+    /** Everything the client does by itself after an answer, its save's wait and first resend included. */
+    const quiet = () => Bun.sleep(2_500);
+    return { root, of, quiet };
+  }
+  const talking = (repository: Repository, trusted: boolean) =>
+    start(repository, trusted ? { BRAIN_UI_LOCAL_TRUST: repository.brain } : {}, {
+      conversationProvider: fakeLiveProvider().provider,
+    });
+
+  for (const [when, trusted, reason] of [
+    ["before trust", false, PRE_TRUST],
+    ["after the directory is replaced", true, REPLACED],
+  ] as const) {
+    test(`${when}: a message comes back once with the reason, and its draft is saved`, async () => {
+      const repository = hostileRepository("sender");
+      const { server, get } = await talking(repository, trusted);
+      const { root, of, quiet } = await browser(server);
+      if (trusted) replaceDirectory(repository.brain);
+      const drafts = () => root.stores.drafts.getState();
+      const draftId = drafts().idFor(null);
+      drafts().edit(draftId, null, { text: "Mend the sails" });
+      const { requestId } = createOutgoing(root, draftId, null, { at: 0, source: "typed" });
+      const mine = () => drafts().drafts[draftId]?.snapshots?.[0];
+      await until(() => mine()?.state === "returned", "MESSAGE_COMES_BACK");
+      expect(mine()).toMatchObject({
+        requestId,
+        text: "Mend the sails",
+        why: { kind: "refused", reason },
+      });
+      await quiet();
+      expect(of("draft_save_and_send"), "ASKED_ONCE").toHaveLength(1);
+      expect(of("chat_message")).toEqual([]);
+      expect(drafts().sends[requestId]?.state, "NOTHING_IS_PENDING").not.toBe("pending");
+      const kept = (await (await get(`/api/drafts/${draftId}`)).json()) as Record<string, any>;
+      expect(kept.snapshots, "THE_HOST_KEEPS_THE_DRAFT").toEqual([
+        expect.objectContaining({ requestId, text: "Mend the sails", state: "returned" }),
+      ]);
+    });
+
+    test(`${when}: a retry and an exchange kept here each end with the reason`, async () => {
+      const repository = hostileRepository("asker");
+      recordSession(repository.brain);
+      const { server } = await talking(repository, trusted);
+      const { root } = await browser(server);
+      const chat = () => root.stores.chat.getState();
+      chat().setActiveSession(SESSION);
+      await until(() => !restorationOf(chat()), "the chat is restored");
+      if (trusted) replaceDirectory(repository.brain);
+      root.connection.handleServerMessage({
+        type: "session_history",
+        sessionId: SESSION,
+        messages: [
+          { role: "user", content: "Who mends the sails?", toolCalls: [] },
+          {
+            role: "assistant",
+            content: "Elp",
+            toolCalls: [],
+            retryOfTurnId: "failed-turn",
+            failure: { errorClass: "server_error", message: "The oar broke." },
+          },
+        ],
+      });
+      root.connection.handleServerMessage({ type: "status", sessionId: SESSION, status: "idle" });
+      expect(root.connection.retryTurn("failed-turn")).toBe("sent");
+      await until(() => chat().turnRetries[SESSION]?.state === "refused", "RETRY_IS_REFUSED");
+      expect(chat().turnRetries[SESSION]!.message).toBe(reason);
+
+      const exchange = {
+        id: "stats-1",
+        command: "stats" as const,
+        prompt: "/stats",
+        answer: "Twelve ships.",
+        context: "The owner asked how many ships there are.",
+      };
+      chat().setLocalExchange(SESSION, { ...exchange, saved: "pending" });
+      expect(root.connection.send({ type: "local_exchange", sessionId: SESSION, exchange })).toBe(
+        true,
+      );
+      const marked = () =>
+        chat().buffers[SESSION]!.messages.find((each) => each.localExchange)?.localExchange;
+      await until(() => marked()?.saved === "unsaved", "EXCHANGE_IS_NOT_SAVED");
+      expect(marked()!.reason).toBe(reason);
+    });
+  }
 });
 
 test("an untrusted and a trusted server share a process without sharing trust", async () => {

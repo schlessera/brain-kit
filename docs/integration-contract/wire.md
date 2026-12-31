@@ -3199,7 +3199,8 @@ request's, or a frame for another ask kind is refused with
   ended, failed, timed out or was cancelled. `cancelled` means the question
   was dismissed. `answered_elsewhere` means another submission settled it.
   `not_recognized` means the host does not know the request, or the receipt
-  belongs to another principal. `refused` means the binding does not match.
+  belongs to another principal. `refused` means the binding does not match, or
+  that a local server takes no answer now (#3136).
 
 `ask_answer_status` settles nothing. It is how a client revalidates a
 queued or unconfirmed answer before replaying it. The host remembers each
@@ -3974,7 +3975,7 @@ client_hello.capabilities.followUpActions?: boolean
 client → { type: "follow_up_withdraw", sessionId, followUpId }
 server → { type: "session_queue", …, dropped: [{ id, requestId?, reason: "withdrawn" }] }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "withdraw",
-           code: "started" | "not_pending", message }
+           code: "started" | "not_pending" | "unavailable", message }
 ```
 
 `follow_up_withdraw` deletes one follow-up before the agent receives it.
@@ -4023,7 +4024,7 @@ server → { type: "follow_up_text", sessionId, followUpId, editId, text, textVe
 server → { type: "session_queue", …, edited?: { id, editId }, waiting?: { id, remainingMs } }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "hold" | "replace",
            editId, code: "started" | "not_pending" | "not_editable" | "changed"
-                       | "empty" | "too_long" | "queue_full", message }
+                       | "empty" | "too_long" | "queue_full" | "unavailable", message }
 QueuedFollowUpView += { textVersion?, editable?: true }
 ```
 
@@ -4077,7 +4078,8 @@ client → { type: "follow_up_move", sessionId, followUpId, moveId,
            to: "first" | "last" | { before: string } }
 server → { type: "session_queue", …, moved?: { id, moveId } }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "move",
-           moveId, code: "started" | "not_pending" | "anchor_gone", message }
+           moveId, code: "started" | "not_pending" | "anchor_gone"
+                         | "unavailable", message }
 ```
 
 - **The place.** `first` is the next to run, `last` the last to run, and
@@ -6493,13 +6495,30 @@ code and what helps.
 
 | Refused | Server | Sent to | Fields besides `type`, `code` and `message` |
 | --- | --- | --- | --- |
-| A client message other than `handoff_prepare`, before it has any effect | Local only | The connection that sent it | The message's own `requestId` and `sessionId`, each only if it had one |
+| A client message that has no typed answer below, before it has any effect | Local only | The connection that sent it | The message's own `requestId` and `sessionId`, each only if it had one |
 | A chat turn or voice host task, before its backend starts | Hosted and local | The turn's audience | `turnId`; the request's `requestId` if it had one; `sessionId` once the chat has one |
 
 **A message (local).** While the repository is not trusted, or its directory was
-replaced, every message is refused this way except those that only read, subscribe
-or stop something. No other correlation field is echoed: `handoffId`,
-`sourceSessionId` and `conversationId` are not in the `error`. When the repository
+replaced, every message is refused except those that only read, subscribe or stop
+something. A message whose sender waits for a typed answer gets that answer in its
+refused form, with its own ids, and no `error`:
+
+| Message | Answer |
+| --- | --- |
+| `draft_save_and_send` | `draft_save_receipt` with the draft and request ids, `status: 503` and the HTTP refusal body as `error`. Neither the draft nor the message was stored. |
+| `local_exchange` | `local_exchange_result` with `saved: false` |
+| `retry_turn` | `retry_receipt` with `state: "refused"` |
+| `scope_decision` | `scope_decision_receipt` with `state: "refused"` |
+| `follow_up_withdraw`, `follow_up_hold`, `follow_up_replace`, `follow_up_move` | `follow_up_refused` with the code `unavailable`, for a client that declares `followUpActions` |
+| `network_rule_prepare` | `network_rule_review` with `refused: { code: "unavailable" }` |
+| An `ask_user*_response` with a `submissionId` | `ask_answer_receipt` with `state: "closed"` and `reason: "refused"`. The receipt has no text for the reason. |
+
+Every other refused message, and one of these without what its answer needs, gets
+the `error`. It echoes no other correlation field: `sourceSessionId` and
+`conversationId` are not in it. After the `error` for a `tool_approval`,
+`tool_denial` or `ask_user_cancel` that is still pending, the server sends that
+card or question to the connection again, because a client may have removed it.
+When the repository
 is trusted, chat turns and voice host tasks run (#3137). An `error` with this code
 and neither `requestId` nor `turnId` ends no reply that is running: the message
 it answers had no effect, and nothing else changed. `handoff_prepare` is refused

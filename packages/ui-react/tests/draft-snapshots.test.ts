@@ -1054,6 +1054,99 @@ describe("one Send in one frame (#6281)", () => {
     expect(puts(host)).toEqual([]);
   });
 
+  describe("a host that runs no agent refuses the whole command (#3136)", () => {
+    const REASON = "The server was not told to trust this repository, so its code does not run.";
+    const refusal = (draftId: string) => ({
+      type: "draft_save_receipt",
+      draftId,
+      requestId: "r1",
+      status: 503,
+      error: {
+        error: "capability_unavailable",
+        capabilityId: "agent_turns",
+        reason: "pre_trust",
+        message: REASON,
+      },
+    });
+
+    test("the message comes back once with the reason, and only the draft is saved", async () => {
+      const host = snapshotHost();
+      const { ui, socket, drafts, id } = await sent(host);
+      const draftId = id();
+      // Another request's is not this send's answer.
+      socket.deliver({ ...refusal(draftId), requestId: "r9" });
+      expect(drafts().sends.r1, "ONLY_ITS_OWN_ANSWER").toMatchObject({ state: "pending" });
+      socket.deliver(refusal(draftId));
+      expect(drafts().sends.r1).toMatchObject({ state: "refused" });
+      expect(drafts().drafts[draftId]!.snapshots).toMatchObject([
+        {
+          requestId: "r1",
+          text: TEXT,
+          state: "returned",
+          why: { kind: "refused", reason: REASON },
+        },
+      ]);
+      expect(rows(ui), "the transcript does not say it was sent").toEqual([]);
+      await Bun.sleep(0);
+      // The save itself did not fail: nothing says so, and the next one does not wait as after a failure.
+      expect(drafts().drafts[draftId]!.failure, "NO_FALSE_SAVE_FAILURE").toBeNull();
+      await until(() => host.snapshotsOf(draftId)[0]?.state === "returned", "DRAFT_IS_KEPT");
+      await quiet();
+      // A host creates no returned snapshot: it is stored held, which never sends by itself, then returned.
+      expect(host.saves.map((s) => s.status)).toEqual([200, 200]);
+      expect(socket.combined(), "NOT_ASKED_AGAIN").toHaveLength(1);
+      expect(socket.messages()).toEqual([]);
+      expect(drafts().drafts[draftId]!.snapshots![0]!.unstored).toBeUndefined();
+      // Once stored, a list without it is the host's word: it is not stored again.
+      expect(
+        snapshotSaveList({ ...drafts().drafts[draftId]!, host: null } as never).writes,
+      ).toMatchObject([{ state: "returned" }]);
+    });
+
+    test("text typed meanwhile stays, and the message can be sent again when the host allows it", async () => {
+      const host = snapshotHost();
+      const { ui, socket, drafts, id } = await sent(host);
+      const draftId = id();
+      drafts().edit(draftId, SESSION, { text: "Then rest." });
+      socket.deliver(refusal(draftId));
+      await until(
+        () =>
+          host.rows.get(draftId)?.text === "Then rest." &&
+          host.snapshotsOf(draftId)[0]?.state === "returned",
+        "both are saved",
+      );
+      expect(drafts().drafts[draftId]!.conflict).toBeNull();
+      drafts().edit(draftId, SESSION, { text: "" });
+      expect(drafts().editSnapshot(draftId, "s1")).toBe(true);
+      expect(drafts().drafts[draftId]!.text).toBe(TEXT);
+      drafts().createSnapshot(draftId, SESSION, snap({ snapshotId: "s2", requestId: "r2" }), TEXT);
+      await until(() => socket.combined().length === 2, "the second send");
+      const { receipt, message } = await host.command(socket.combined()[1]!);
+      expect(receipt).toMatchObject({ status: 200, requestId: "r2" });
+      host.accept(message!);
+      socket.deliver(receipt);
+      socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r2" });
+      await quiet();
+      expect(drafts().sends.r2).toMatchObject({ state: "accepted" });
+      expect(rows(ui)).toEqual([["user", TEXT]]);
+    });
+
+    test("an ordinary 503 is still a save to try again, with its message", async () => {
+      const host = snapshotHost();
+      const { socket, drafts, id } = await sent(host);
+      const draftId = id();
+      socket.deliver({
+        ...refusal(draftId),
+        error: { error: "DRAFTS_UNAVAILABLE", message: "Busy." },
+      });
+      expect(drafts().drafts[draftId]!.snapshots).toMatchObject([
+        { state: "dispatched", dispatch: "due" },
+      ]);
+      await until(() => socket.combined().length === 2, "RETRIED", 10_000);
+      expect(socket.combined()[1]!.message.requestId).toBe("r1");
+    });
+  });
+
   test("text typed while the send is out stays, and is saved after the message is accepted", async () => {
     const host = snapshotHost();
     const { socket, drafts, id, frame } = await sent(host);

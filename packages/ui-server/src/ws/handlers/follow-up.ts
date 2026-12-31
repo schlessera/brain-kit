@@ -20,6 +20,7 @@ const REFUSALS: Record<FollowUpRefusalCode, string> = {
   too_long: `A message can have at most ${MAX_PROMPT_CHARS.toLocaleString("en-US")} characters.`,
   queue_full: "This session's queue has no room for a text this long.",
   anchor_gone: "The follow-up it was to go before is no longer pending.",
+  unavailable: "This server does not change follow-ups now.",
 };
 
 /** What every change to a pending follow-up names. */
@@ -31,7 +32,7 @@ interface Asked {
 }
 
 /** Whether this connection is offered the changes: one that cannot read a refusal is not, and gets no answer. */
-const offered = ({ connection }: HandlerContext): boolean =>
+export const followUpsOffered = ({ connection }: HandlerContext): boolean =>
   connection.capabilities?.[FOLLOW_UP_ACTIONS_CAPABILITY] === true;
 
 /** A chat outside the caller's account is answered as an unknown one is (#5931). */
@@ -62,7 +63,7 @@ function refuse(
  * late answer it carries, and its bytes and references go with the entry.
  */
 export const handleFollowUpWithdraw: ClientMessageHandler<"follow_up_withdraw"> = (ctx, msg) => {
-  if (!offered(ctx)) return;
+  if (!followUpsOffered(ctx)) return;
   const { host } = ctx;
   const { sessionId, followUpId } = msg;
   const taken = mayAct(ctx, sessionId)
@@ -87,7 +88,7 @@ export const handleFollowUpWithdraw: ClientMessageHandler<"follow_up_withdraw"> 
  * that showed the move early waits for the answer.
  */
 export const handleFollowUpMove: ClientMessageHandler<"follow_up_move"> = (ctx, msg) => {
-  if (!offered(ctx)) return;
+  if (!followUpsOffered(ctx)) return;
   const { host } = ctx;
   const { sessionId } = msg;
   const moved = mayAct(ctx, sessionId)
@@ -128,7 +129,7 @@ function editable(
  * whole text, keeping one up only when it is refused.
  */
 export const handleFollowUpHold: ClientMessageHandler<"follow_up_hold"> = (ctx, msg) => {
-  if (!offered(ctx)) return;
+  if (!followUpsOffered(ctx)) return;
   const found = editable(ctx, msg, "hold");
   if (!found) return;
   const { sessionId, followUpId, editId } = msg;
@@ -147,7 +148,7 @@ export const handleFollowUpHold: ClientMessageHandler<"follow_up_hold"> = (ctx, 
 
 /** An edit was given up (#6571). One that is unknown, or whose follow-up has left, holds nothing. */
 export const handleFollowUpRelease: ClientMessageHandler<"follow_up_release"> = (ctx, msg) => {
-  if (!offered(ctx) || !mayAct(ctx, msg.sessionId)) return;
+  if (!followUpsOffered(ctx) || !mayAct(ctx, msg.sessionId)) return;
   const { coordinator } = ctx.host;
   const found = coordinator.findFollowUp(msg.sessionId, msg.followUpId);
   if ("entry" in found) coordinator.releaseFollowUp(msg.sessionId, found.entry, msg.editId);
@@ -160,7 +161,7 @@ export const handleFollowUpRelease: ClientMessageHandler<"follow_up_release"> = 
  * when it was sent and what it may do.
  */
 export const handleFollowUpReplace: ClientMessageHandler<"follow_up_replace"> = (ctx, msg) => {
-  if (!offered(ctx)) return;
+  if (!followUpsOffered(ctx)) return;
   const found = editable(ctx, msg, "replace");
   if (!found) return;
   const { host } = ctx;

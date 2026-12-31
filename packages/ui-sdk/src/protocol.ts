@@ -3880,6 +3880,7 @@ export interface ServerSessionQueue {
  * - `too_long`: the new text is longer than a message may be (#6571).
  * - `queue_full`: the new text would not fit in the session's queue (#6571).
  * - `anchor_gone`: the follow-up it was to go before has left the queue (#6569).
+ * - `unavailable`: a local server refuses the change now; `message` says why (#3136).
  */
 export type FollowUpRefusalCode =
   | "started"
@@ -3889,7 +3890,8 @@ export type FollowUpRefusalCode =
   | "empty"
   | "too_long"
   | "queue_full"
-  | "anchor_gone";
+  | "anchor_gone"
+  | "unavailable";
 
 /**
  * Server → Client (additive, #6568). The host did not make the change this

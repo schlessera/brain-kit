@@ -155,6 +155,8 @@ This ships in a minor.
   recognises its own move by the optional `ServerSessionQueue.moved` and, on a
   refusal with the action `move`, by `ServerFollowUpRefused.moveId`. The
   `FollowUpRefusalCode` `anchor_gone` answers only a move.
+- `FollowUpRefusalCode` adds `unavailable` (#3136): a local server refuses the
+  change now, whatever the queue holds.
 - `@schlessera/brain-ui-sdk/schemas` exports `clientFollowUpMoveSchema`.
 - `@schlessera/brain-ui-kit`: rows can be moved when `PendingFollowUpsProps` has
   its optional `onMove`, which is told a `PendingFollowUpPlace`.
