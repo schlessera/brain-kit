@@ -423,6 +423,15 @@ const UNCONFINED_LINE =
 const UNCONFINED_TEMP =
   "`$BRAIN_WORKER_SCRATCH`, `$TMPDIR` and the per-turn `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME`. `/tmp` itself is the machine's own and is not cleaned up: do not write there. There is no size limit, so clean up large files; the turn temp tool is unavailable";
 
+/**
+ * A persistent area that an unconfined worker is told to leave alone (#3138).
+ * No mount makes it read-only there, so the line asks and does not claim it.
+ */
+const leaveAlone = ({ rel, mount }: WorkerArea) =>
+  mount.writable
+    ? undefined
+    : `   - Do not write in \`${rel}/\` this turn: ${mount.reason}. Nothing here stops a write. There is nowhere to put a file for the reader; say so instead of linking a turn-temp file.`;
+
 /** The line for each state an area's mount can be in, naming the area by its resolved path. */
 const AREA_LINES: Record<
   WorkerAreaName,
@@ -506,13 +515,15 @@ export function workerSandboxNote(
       `1. **Turn temp:** ${sandbox.unconfined ? UNCONFINED_TEMP : turnTempPlaces()}. ${TURN_TEMP_RULE}`,
       sandbox.areas.some((area) => area.mount.writable)
         ? "2. **Persistent areas: kept across turns.**"
-        : "2. **Persistent areas: none writable this turn.**",
-      ...sandbox.areas.map((area) =>
-        AREA_LINES[area.name](
-          area,
-          profile === "governed" ? area.rel : `${WORKER_AREA_ROOT}/${area.name}`,
-          sandbox.codeChanges,
-        ),
+        : `2. **Persistent areas: none ${sandbox.unconfined ? "to write in" : "writable"} this turn.**`,
+      ...sandbox.areas.map(
+        (area) =>
+          (sandbox.unconfined ? leaveAlone(area) : undefined) ??
+          AREA_LINES[area.name](
+            area,
+            profile === "governed" ? area.rel : `${WORKER_AREA_ROOT}/${area.name}`,
+            sandbox.codeChanges,
+          ),
       ),
       ...(profile === "strict"
         ? [
@@ -605,13 +616,16 @@ export function workerSandboxNote(
 
 /**
  * What the server log should say about a resolved sandbox: each area that
- * exists but stays read-only, and each scratch alias removed. Repo-relative
- * paths only. An absent workspace directory is the default, not a warning.
+ * exists but stays read-only (or, without isolation, that the agent is only
+ * told to leave alone), and each scratch alias removed. Repo-relative paths
+ * only. An absent workspace directory is the default, not a warning.
  */
 export function workerSandboxWarnings(sandbox: WorkerSandbox): string[] {
   const warnings = sandbox.areas.flatMap(({ name, mount }) =>
     !mount.writable && !mount.missing
-      ? [`worker ${name} area is read-only this turn: ${mount.reason}`]
+      ? [
+          `worker ${name} area is ${sandbox.unconfined ? "not mounted read-only; the agent is told not to write there" : "read-only"} this turn: ${mount.reason}`,
+        ]
       : [],
   );
   if (sandbox.scratchAliasesRemoved.length) {

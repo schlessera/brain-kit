@@ -949,6 +949,41 @@ describe("the sandbox note's wording (#1654)", () => {
     },
   );
 
+  // Local mode without isolation (#3138): no mount stops a write there, so the agent is asked and not misled.
+  test.each([true, false])(
+    "the note and the log say what a scratch area that is left alone really is (unconfined: %p)",
+    (unconfined) => {
+      const reason = "hard-linked to files outside .brain/scratch/: .brain/scratch/lyre.js";
+      const local = (mount: WorkerSandbox["areas"][number]["mount"]): WorkerSandbox => ({
+        ...strict,
+        profile: "governed",
+        ...(unconfined ? { unconfined } : {}),
+        codeChanges: true,
+        areas: [{ name: "scratch", rel: ".brain/scratch", mount }],
+      });
+      const sandbox = local({ writable: false, reason }),
+        note = workerSandboxNote(sandbox),
+        log = workerSandboxWarnings(sandbox);
+      const mounted = `   - \`.brain/scratch/\` is read-only this turn: ${reason}.`,
+        asked = `   - Do not write in \`.brain/scratch/\` this turn: ${reason}. Nothing here stops a write.`,
+        nowhere =
+          " There is nowhere to put a file for the reader; say so instead of linking a turn-temp file.";
+      expect(note, "NOTE_STATES_THE_WORKER").toContain((unconfined ? asked : mounted) + nowhere);
+      expect(note).not.toContain(unconfined ? mounted : asked);
+      expect(note).toContain(
+        `2. **Persistent areas: none ${unconfined ? "to write in" : "writable"} this turn.**`,
+      );
+      expect(log).toEqual([
+        `worker scratch area is ${unconfined ? "not mounted read-only; the agent is told not to write there" : "read-only"} this turn: ${reason}`,
+      ]);
+      const writable = workerSandboxNote(
+        local({ writable: true, path: `${brain}/.brain/scratch` }),
+      );
+      expect(writable).toContain("   - `.brain/scratch/` is writable. Write the file there");
+      expect(writable).not.toContain("Do not write in");
+    },
+  );
+
   test("the strict note sends a binary or unwritable deliverable to scratch and points to Keep in brain (#5704)", () => {
     const note = workerSandboxNote(strict).replace(/\s+/g, " ");
     expect(note, "LINK_RULE_KEEP_BELONGS_IN_BRAIN").toContain(

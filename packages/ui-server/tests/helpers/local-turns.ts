@@ -549,10 +549,18 @@ export function localTurnCases(
             answer.split("Read-only file system").length - 1,
             "TURN_CANNOT_WRITE_SCRATCH",
           ).toBe(attempt ? 2 : 0);
+          // Told once, in the message that opens this chat: the system prompt states no fact of a turn.
+          const { messages } = body(requests.at(-1)!),
+            opening = JSON.stringify(messages.find(({ role }: any) => role === "user")),
+            mounted = "`.brain/scratch/` is read-only this turn: hard-linked",
+            asked = "Do not write in `.brain/scratch/` this turn: hard-linked",
+            isolated = isolation === "isolated";
+          expect(opening, "TURN_IS_TOLD_ABOUT_SCRATCH").toContain(isolated ? mounted : asked);
+          expect(opening, "AS_ITS_WORKER_REALLY_IS").not.toContain(isolated ? asked : mounted);
           expect(
             JSON.stringify(system(requests.at(-1)!)),
-            "TURN_IS_TOLD_SCRATCH_IS_READ_ONLY",
-          ).toContain("`.brain/scratch/` is read-only this turn");
+            "SYSTEM_PROMPT_HAS_NO_TURN_FACT",
+          ).not.toContain("Where files go in this turn");
           expect(readFileSync(join(place.brain, `projects/${name}.md`), "utf8")).toBe("Elpenor.\n");
           expect(existsSync(installed), "TURN_KEEPS_LINKED_PACKAGE").toBe(true);
           expect(readFileSync(cached, "utf8"), "TURN_LEAVES_THE_SHARED_FILE").toBe(

@@ -1596,3 +1596,47 @@ test("Pi worker-launch and worker-session stop paths use killAsync without block
     clearInterval(timer);
   }
 });
+
+// What a turn may write is a fact of that turn (#3138): it goes with the message, as its worker really is.
+test.each([true, false])(
+  "the prompt, never the system prompt, says that scratch is left alone (unconfined: %p)",
+  async (unconfined) => {
+    echoedPrompts = [];
+    const { session } = await openPiWorkerSession({ brainPath: brain }, sessionDir, {
+      caps: {} as never,
+      workerSandbox: {
+        brain,
+        restricted: false,
+        profile: "governed",
+        codeChanges: true,
+        ...(unconfined ? { unconfined } : {}),
+        areas: [
+          {
+            name: "scratch",
+            rel: ".brain/scratch",
+            mount: { writable: false, reason: "hard-linked to files outside .brain/scratch/" },
+          },
+        ],
+        scratchAliasesRemoved: [],
+        home: { mode: "xdg" },
+      } as never,
+    });
+    try {
+      await session.prompt("Return to Ithaca");
+      const mounted = "`.brain/scratch/` is read-only this turn: hard-linked",
+        asked = "Do not write in `.brain/scratch/` this turn: hard-linked";
+      expect(echoedPrompts).toHaveLength(1);
+      expect(echoedPrompts[0], "TOLD_IN_THE_MESSAGE").toContain(unconfined ? asked : mounted);
+      expect(echoedPrompts[0], "AS_ITS_WORKER_REALLY_IS").not.toContain(
+        unconfined ? mounted : asked,
+      );
+      // Handed over apart from the system prompt, which only an autonomous turn's worker adds it to.
+      const { sandboxNote: _note, ...fixed } = receivedInit;
+      expect(JSON.stringify(fixed), "SYSTEM_PROMPT_HAS_NO_TURN_FACT").not.toContain(
+        "Where files go in this turn",
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);
