@@ -36,6 +36,7 @@ import {
 import { latestActivityDigest } from "./digest.js";
 import type { ActivityNotifier } from "./notify.js";
 import {
+  readRollupPage,
   ROLLUP_ROW_PRINCIPAL,
   rowToRunRollup,
   summarizeRollups,
@@ -118,18 +119,11 @@ export function runActivityQuery(
     case "recent": {
       // Chosen before the limit, so another account's runs never crowd the
       // reader's out; each row by its own records, as the REST history list.
-      const visible = visibleRows(
-        ROLLUP_ROW_PRINCIPAL,
-        visiblePrincipals(viewer, store, "rollups"),
-      );
-      const rows = (
-        db
-          .query(
-            `SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}
-             ORDER BY started_at DESC LIMIT ?`,
-          )
-          .all(since, ...visible.params, limit) as RunRollupDbRow[]
-      ).map(rowToRunRollup);
+      const rows = readRollupPage(db, {
+        visible: visiblePrincipals(viewer, store, "rollups"),
+        since,
+        limit,
+      }).map(rowToRunRollup);
       return {
         windowHours: hoursBack,
         running: running(),

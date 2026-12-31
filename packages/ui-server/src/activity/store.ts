@@ -72,6 +72,7 @@ import {
   type RunPrincipal,
   type VisiblePrincipals,
 } from "./audience.js";
+import { audiencePage, numberedParams, type Bind } from "./audience-page.js";
 import { ACTIVITY_SQL } from "./sql.js";
 import {
   GOOGLE_SPAN_PRUNE_BATCH,
@@ -368,6 +369,82 @@ const LIFECYCLE_PRINCIPALS = pairs(
   `SELECT accepted.id, kept.kind FROM accepted CROSS JOIN kept
    WHERE accepted.id IS NOT NULL AND (kept.kind IS NULL OR ${KEPT_BY("accepted.id")})`,
 );
+
+/** `visibleRows` with its values bound by number. */
+const visibleRowsBound = (row: RowPrincipal, visible: VisiblePrincipals, bind: Bind) => {
+  const { sql, params } = visibleRows(row, visible);
+  let next = 0;
+  return sql.replace(/\?/g, () => bind(params[next++]!));
+};
+
+/** What one page of finished runs holds; every filter applies before `limit`. */
+export interface RollupPage {
+  visible: VisiblePrincipals;
+  limit: number;
+  /** Started before this time, exclusive. */
+  before?: number;
+  /** Started at or after this time. */
+  since?: number;
+  origin?: string;
+  outcome?: string;
+  job?: string;
+  session?: string;
+  /** Leaves out the runs of these ids. */
+  exclude?: readonly string[];
+  /** Leaves out compute runs. */
+  withoutCompute?: boolean;
+}
+
+/**
+ * The newest finished runs a reader may see, each judged by its own records
+ * (#5933), and sought by principal: the runs of others add no reads (#6944).
+ */
+export function readRollupPage(db: Database, page: RollupPage): RunRollupDbRow[] {
+  const { visible, limit } = page;
+  const { bind, params } = numberedParams();
+  const session = page.session === undefined ? undefined : bind(page.session);
+  const job = page.job === undefined ? undefined : bind(page.job);
+  const keep = [
+    ...(page.origin === undefined ? [] : [`origin = ${bind(page.origin)}`]),
+    ...(page.withoutCompute ? ["origin != 'compute'"] : []),
+    ...(job ? [`job_name = ${job}`] : []),
+    ...(session ? [`session_id = ${session}`] : []),
+    ...(page.outcome === undefined ? [] : [`outcome = ${bind(page.outcome)}`]),
+    ...(page.exclude?.length ? [`run_id NOT IN (${page.exclude.map(bind).join(", ")})`] : []),
+  ];
+  if (visible.every) {
+    if (page.before !== undefined) keep.push(`started_at < ${bind(page.before)}`);
+    if (page.since !== undefined) keep.push(`started_at >= ${bind(page.since)}`);
+    const where = keep.length ? `WHERE ${keep.join(" AND ")}` : "";
+    return db
+      .query(
+        `SELECT * FROM activity_run_rollups ${where} ORDER BY started_at DESC LIMIT ${bind(limit)}`,
+      )
+      .all(...params) as RunRollupDbRow[];
+  }
+  const scope = session ? `x.session_id = ${session}` : job ? `x.job_name = ${job}` : undefined;
+  return db
+    .query(
+      `${audiencePage({
+        rows: "rollups",
+        visible,
+        bind,
+        limit,
+        ...(scope ? { scope } : {}),
+        ...(keep.length
+          ? {
+              keep: `EXISTS (SELECT 1 FROM activity_run_rollups r WHERE r.run_id = x.run_id AND ${keep.map((filter) => `r.${filter}`).join(" AND ")})`,
+            }
+          : {}),
+        ...(page.before === undefined ? {} : { before: page.before }),
+        ...(page.since === undefined ? {} : { since: page.since }),
+      })}
+       SELECT activity_run_rollups.* FROM page JOIN activity_rollup_audience a ON a.position = page.position
+       JOIN activity_run_rollups ON activity_run_rollups.run_id = a.run_id
+       WHERE ${visibleRowsBound(ROLLUP_ROW_PRINCIPAL, visible, bind)} ORDER BY page.at DESC, page.tie`,
+    )
+    .all(...params) as RunRollupDbRow[];
+}
 
 export interface ActivityStore {
   writeLifecycle(record: ActivityTurnLifecycle, principalId?: string): void;
@@ -880,7 +957,9 @@ export function createActivityStore(
   }
 
   /** The client receipt, read in the lifecycle's own statement and capped in SQL; its one placeholder binds the cap. */
-  const CLIENT_RECEIPT = `CAST(substr(CAST(k.receipt AS BLOB), 1, ?) AS TEXT) AS receipt, length(CAST(k.receipt AS BLOB)) AS receiptBytes`;
+  const clientReceipt = (cap: string) =>
+    `CAST(substr(CAST(k.receipt AS BLOB), 1, ${cap}) AS TEXT) AS receipt, length(CAST(k.receipt AS BLOB)) AS receiptBytes`;
+  const CLIENT_RECEIPT = clientReceipt("?");
   const RECEIPT_CAP = MAX_CLIENT_TURN_RECEIPT_BYTES + 1;
   const withClient = (
     record: ActivityTurnLifecycle,
@@ -916,23 +995,29 @@ export function createActivityStore(
     visible?: VisiblePrincipals,
   ): ActivityTurnLifecycle[] => {
     const read = () => {
-      const where: string[] = [];
-      const params: Array<string | number> = [RECEIPT_CAP];
-      if (sessionId !== undefined) {
-        where.push("l.session_id = ?");
-        params.push(sessionId);
-      }
+      const { bind, params } = numberedParams();
+      const receipt = clientReceipt(bind(RECEIPT_CAP));
+      const session = sessionId === undefined ? undefined : bind(sessionId);
+      const client = "LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id";
       // A lifecycle is its turn's acceptance principal's (#5933), chosen
-      // before the limit so another account's turns never crowd it out.
-      if (visible) {
-        const rows = visibleRows(LIFECYCLE_ROW_PRINCIPAL, visible);
-        where.push(rows.sql);
-        params.push(...rows.params);
-      }
-      const rows = db
-        .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY l.accepted_at DESC LIMIT ?`)
-        .all(...params, limit);
+      // before the limit so another account's turns never crowd it out, and
+      // sought by principal so they add no reads either (#6944). Each row is
+      // still judged by its own records.
+      const sql =
+        visible === undefined || visible.every
+          ? `SELECT l.record, ${receipt} FROM activity_turn_lifecycles l ${client}
+             ${session ? `WHERE l.session_id = ${session}` : ""} ORDER BY l.accepted_at DESC LIMIT ${bind(limit)}`
+          : `${audiencePage({
+              rows: "lifecycles",
+              visible,
+              bind,
+              limit,
+              ...(session ? { scope: `x.session_id = ${session}` } : {}),
+            })}
+             SELECT l.record, ${receipt} FROM page JOIN activity_lifecycle_audience a ON a.position = page.position
+             JOIN activity_turn_lifecycles l ON l.turn_id = a.turn_id ${client}
+             WHERE ${visibleRowsBound(LIFECYCLE_ROW_PRINCIPAL, visible, bind)} ORDER BY page.at DESC, page.tie`;
+      const rows = db.query(sql).all(...params);
       return (rows as JoinedRow[]).map((row) => withClient(JSON.parse(row.record), row));
     };
     return readSnapshot(read);

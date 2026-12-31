@@ -27,6 +27,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import {
+  readRollupPage,
   ROLLUP_ROW_PRINCIPAL,
   rowToRunRollup,
   type AwaitableActivityStore,
@@ -372,38 +373,17 @@ export function createActivityRoutes(deps: {
             detailPruned: false,
           }));
 
-        const rows = visibleRows(ROLLUP_ROW_PRINCIPAL, visiblePrincipals(viewer, store, "rollups"));
-        const filters: string[] = ["started_at < ?", rows.sql];
-        const params: unknown[] = [before, ...rows.params];
-        if (origin) {
-          filters.push("origin = ?");
-          params.push(origin);
-        }
-        if (!compute) filters.push("origin != 'compute'");
-        if (job) {
-          filters.push("job_name = ?");
-          params.push(job);
-        }
-        if (session) {
-          filters.push("session_id = ?");
-          params.push(session);
-        }
-        if (status) {
-          filters.push("outcome = ?");
-          params.push(status);
-        }
-        if (live.length > 0) {
-          filters.push(`run_id NOT IN (${live.map(() => "?").join(", ")})`);
-          params.push(...live.map((r) => r.runId));
-        }
-        const history: ActivityRunSummary[] = (
-          db
-            .query(
-              `SELECT * FROM activity_run_rollups WHERE ${filters.join(" AND ")}
-               ORDER BY started_at DESC LIMIT ?`,
-            )
-            .all(...(params as never[]), limit) as RunRollupDbRow[]
-        )
+        const history: ActivityRunSummary[] = readRollupPage(db, {
+          visible: visiblePrincipals(viewer, store, "rollups"),
+          before,
+          ...(origin ? { origin } : {}),
+          withoutCompute: !compute,
+          ...(job ? { job } : {}),
+          ...(session ? { session } : {}),
+          ...(status ? { outcome: status } : {}),
+          exclude: live.map((run) => run.runId),
+          limit,
+        })
           .map(rowToRunRollup)
           // The wire mapping (explicit-null vs omit) lives in toWireRollup;
           // a summary adds only its identity and liveness fields on top.
