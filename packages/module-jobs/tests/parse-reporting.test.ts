@@ -66,7 +66,7 @@ const INTERSTITIAL = fixture("interstitial.html");
  *
  * `get` is what reaches robots.txt over the network before it has looked at
  * the URL, so it throws rather than being stubbed — the same seal, and the
- * same wording, as `board-fixtures.test.ts` and `jsonld-mapper.test.ts`.
+ * same wording, as `board-fixtures.test.ts`.
  */
 class StubClient extends ScrapeClient {
   readonly requests: string[] = [];
