@@ -15,6 +15,7 @@ import { safetyEvidenceSequence, safetyProjection } from "../src/governance/safe
 import { createActivityNotifier } from "../src/activity/notify.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { reconcileInboxBudgets } from "../src/inbox/budget.js";
+import { saveConversationEpoch } from "../src/ws/conversation-storage.js";
 
 const plan = (db: Database, sql: string, params: unknown[]) => {
   const explain = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
@@ -240,6 +241,27 @@ test("the polled Activity inbox reads only unacknowledged intents, already in or
     ).toEqual([
       ["SEARCH notification_intents USING INDEX idx_notification_intents_tag (tag>? AND tag<?)"],
       ["SCAN notification_intents USING INDEX idx_notification_intents_inbox"],
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a voice conversation's start reads only the trimmed conversations' own tasks (#6884)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const trim = recorded(db, () => {
+      saveConversationEpoch(db, { id: "ithaca", principalId: "odysseus", epoch: 1 });
+    }).filter(({ sql }) => sql.includes("conversation_tasks"));
+    expect(trim.length, "the trim reads the tasks").toBe(1);
+    const steps = plan(db, trim[0]!.sql, trim[0]!.params);
+    expect(
+      steps.filter((step) => /^(SCAN|SEARCH) (t|conversation_tasks)( |$)/.test(step)),
+      "EPOCH_TRIM_SEARCHES_TASKS",
+    ).toEqual([
+      "SEARCH t USING INDEX sqlite_autoindex_conversation_tasks_3 (conversation_id=?)",
+      // The foreign key's cascade.
+      "SEARCH conversation_tasks USING COVERING INDEX sqlite_autoindex_conversation_tasks_3 (conversation_id=?)",
     ]);
   } finally {
     db.close();
