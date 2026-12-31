@@ -1369,3 +1369,170 @@ test("editing custom registry spec after preview is stale, and invalid specs or 
   });
   expect(snapshot()).toEqual(beforeBadMarkers);
 });
+
+test("blank optional next_step and deadline normalize across status, prep, focus, index and siblings", async () => {
+  const offer = {
+    id: "offer-blank",
+    kind: "offer",
+    on,
+    opportunity: "ithaca",
+    nextStep: "Review offer terms",
+    deadline: "2026-07-20",
+  };
+  const close = {
+    id: "close-blank",
+    kind: "closed",
+    on,
+    opportunity: "ithaca",
+    reason: "Selected another voyage",
+  };
+
+  // 1. Null, "" and whitespace-only next_step work for scheduling, offer and closure with Previous step: none.
+  for (const nextStepLine of ["next_step:", 'next_step: ""', 'next_step: "   "']) {
+    for (const ev of [scheduled, offer, close]) {
+      cleanup(root);
+      brain();
+      write(status, statusText.replace("stage: applied\n", `stage: applied\n${nextStepLine}\n`));
+      await apply(ev);
+      expect(raw(status)).toContain("Previous step: none, deadline: none.");
+    }
+  }
+
+  // 2. Null and "" prep deadlines with no calls work for scheduling, offer and closure.
+  for (const deadlineLine of ["deadline:", 'deadline: ""']) {
+    for (const ev of [scheduled, offer, close]) {
+      cleanup(root);
+      brain();
+      write(prep, doc("opportunity", prose, `${deadlineLine}\n`));
+      await apply(ev);
+    }
+  }
+
+  // 3. deadline: "" on status, focus, index and sibling works; sibling stays byte-identical on closure.
+  cleanup(root);
+  brain();
+  const siblingPath = prefix + "research.md";
+  const siblingBlank = doc("opportunity", prose, 'deadline: ""\n');
+  write(status, statusText.replace("stage: applied\n", 'stage: applied\ndeadline: ""\n'));
+  write(
+    focus,
+    raw(focus).replace(
+      "updated: '2026-07-05' # retain\n",
+      "updated: '2026-07-05' # retain\ndeadline: \"\"\n",
+    ),
+  );
+  write(
+    pipeline,
+    doc("index", "Custom view.\n", 'deadline: ""\nregistry:\n  columns: [link, stage]\n'),
+  );
+  write(siblingPath, siblingBlank);
+  await apply(close);
+  expect(raw(siblingPath)).toBe(siblingBlank);
+  expect(raw(status)).toContain("Previous step: none, deadline: none.");
+});
+
+test("blank optional fields keep consistency, focus and non-string/falsy refusal guards", async () => {
+  // 1. Blank next_step beside an empty focus text still refuses unsupported-focus (catches raw next_step pass-through).
+  brain();
+  write(status, statusText.replace("stage: applied\n", 'stage: applied\nnext_step: ""\n'));
+  write(focus, raw(focus).replace(priority, "- " + link + " — "));
+  const beforeEmptyFocus = snapshot();
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "unsupported-focus",
+    path: focus,
+    applied: [],
+  });
+  expect(snapshot()).toEqual(beforeEmptyFocus);
+
+  // 2. Tracked call with blank prep deadline refuses inconsistent-prep; blank status deadline/next_step refuses inconsistent-status.
+  cleanup(root);
+  brain();
+  await apply(scheduled);
+  const rebook = {
+    ...scheduled,
+    id: "rebook-blank",
+    kind: "rebooked",
+    startsAt: "2026-07-17T19:30:00+03:00",
+  };
+  const prepWithBlank = raw(prep).replace(/^deadline:.*$/m, 'deadline: ""');
+  write(prep, prepWithBlank);
+  expect(await cli(rebook, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "inconsistent-prep",
+    path: prep,
+    applied: [],
+  });
+
+  cleanup(root);
+  brain();
+  await apply(scheduled);
+  write(status, raw(status).replace(/^deadline:.*$/m, 'deadline: ""'));
+  expect(await cli(rebook, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "inconsistent-status",
+    path: status,
+    applied: [],
+  });
+
+  cleanup(root);
+  brain();
+  await apply(scheduled);
+  write(status, raw(status).replace(/^next_step:.*$/m, 'next_step: ""'));
+  expect(await cli(rebook, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "inconsistent-status",
+    path: status,
+    applied: [],
+  });
+
+  // 3. Prep deadline with no tracked call still refuses inconsistent-prep even on offer/closure.
+  for (const ev of [
+    {
+      id: "offer-prep-d",
+      kind: "offer",
+      on,
+      opportunity: "ithaca",
+      nextStep: "Review",
+      deadline: null,
+    },
+    { id: "close-prep-d", kind: "closed", on, opportunity: "ithaca", reason: "Done" },
+  ]) {
+    cleanup(root);
+    brain();
+    write(prep, doc("opportunity", prose, "deadline: 2026-07-18\n"));
+    expect(await cli(ev, undefined, 1)).toMatchObject({
+      status: "refused",
+      reason: "inconsistent-prep",
+      path: prep,
+      applied: [],
+    });
+  }
+
+  // 4. Falsy non-empty/non-null values (false, 0) and blank created/updated still refuse.
+  for (const [extra, expectedReason] of [
+    ["next_step: false\n", "invalid-next-step"],
+    ["next_step: 0\n", "invalid-next-step"],
+    ["deadline: 0\n", "invalid-deadline"],
+    ["deadline: false\n", "invalid-deadline"],
+  ] as const) {
+    cleanup(root);
+    brain();
+    write(status, statusText.replace("stage: applied\n", `stage: applied\n${extra}`));
+    expect(await cli(scheduled, undefined, 1)).toMatchObject({
+      status: "refused",
+      reason: expectedReason,
+      path: status,
+      applied: [],
+    });
+  }
+  cleanup(root);
+  brain();
+  write(status, statusText.replace("created: 2026-07-01", 'created: ""'));
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "invalid-document",
+    path: status,
+    applied: [],
+  });
+});

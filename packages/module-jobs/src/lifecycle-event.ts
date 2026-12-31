@@ -91,6 +91,21 @@ export function updateFields(raw: string, fields: Record<string, string | null>,
   return result;
 }
 const day = (x: unknown) => (x instanceof Date ? x.toISOString().slice(0, 10) : x);
+function optionalDeadline(value: unknown, path?: string): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const parsed = z.iso.date().safeParse(day(value));
+  requireFact(parsed.success, "invalid-deadline", path);
+  return parsed.data;
+}
+function optionalNextStep(value: unknown, path?: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  requireFact(
+    typeof value === "string" && /^[^\p{Cc}<>|\[\]]*$/u.test(value),
+    "invalid-next-step",
+    path,
+  );
+  return value.trim() === "" ? undefined : value;
+}
 export function activeDocument(raw: string, on: string | null, type?: string, path?: string) {
   if (type !== "index")
     requireFact(!/<!-- \/?brain:generated:/.test(raw), "generated-content", path);
@@ -112,13 +127,7 @@ export function activeDocument(raw: string, on: string | null, type?: string, pa
     "invalid-document",
     path,
   );
-  requireFact(
-    data.deadline === undefined ||
-      data.deadline === null ||
-      z.iso.date().safeParse(day(data.deadline)).success,
-    "invalid-deadline",
-    path,
-  );
+  optionalDeadline(data.deadline, path);
   return data;
 }
 
@@ -413,12 +422,8 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
     "invalid-stage",
     statusPath,
   );
-  requireFact(
-    before.next_step === undefined ||
-      (typeof before.next_step === "string" && /^[^\p{Cc}<>|\[\]]+$/u.test(before.next_step)),
-    "invalid-next-step",
-    statusPath,
-  );
+  const beforeNextStep = optionalNextStep(before.next_step, statusPath);
+  const beforeDeadline = optionalDeadline(before.deadline, statusPath);
   const { on, kind } = event;
   const closing = kind === "closed" || kind === "offer";
   const statusLink = "[[" + prefix + "status]]",
@@ -429,20 +434,24 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
   if (prep !== undefined) {
     const data = activeDocument(prep, on, "opportunity", prepPath);
     requireFact(!section(prep, "The call", prepPath), "unsupported-call", prepPath);
-    requireFact(day(data.deadline) === calls[0]?.date, "inconsistent-prep", prepPath);
+    requireFact(
+      optionalDeadline(data.deadline, prepPath) === calls[0]?.date,
+      "inconsistent-prep",
+      prepPath,
+    );
   }
   if (calls.length)
     requireFact(
       before.stage === "interviewing" &&
-        before.next_step === calls[0].description &&
-        day(before.deadline) === calls[0].date,
+        beforeNextStep === calls[0].description &&
+        beforeDeadline === calls[0].date,
       "inconsistent-status",
       statusPath,
     );
   if (!closing)
     requireFact(
       before.stage !== "offer" &&
-        (calls.length || (before.stage !== "interviewing" && !before.deadline)),
+        (calls.length || (before.stage !== "interviewing" && beforeDeadline === undefined)),
       "untracked-round",
       statusPath,
     );
@@ -503,7 +512,7 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
   status = addLine(
     status,
     "Timeline",
-    `- ${on}: ${kind}${round} — ${description}. Previous step: ${before.next_step ?? "none"}, deadline: ${day(before.deadline) ?? "none"}. ${stamp}`,
+    `- ${on}: ${kind}${round} — ${description}. Previous step: ${beforeNextStep ?? "none"}, deadline: ${beforeDeadline ?? "none"}. ${stamp}`,
     statusPath,
   );
   if (retired.length || calls.length) {
@@ -550,7 +559,12 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
     for (const [path, raw] of files) {
       if (!path.startsWith(prefix) || path === statusPath || path === prepPath) continue;
       const data = parse(raw, path);
-      if (data.status === "archived" || data.deadline === undefined || data.deadline === null)
+      if (
+        data.status === "archived" ||
+        data.deadline === undefined ||
+        data.deadline === null ||
+        data.deadline === ""
+      )
         continue;
       requireFact(!/<!-- \/?brain:generated:/.test(raw), "generated-content", path);
       const created = z.iso.date().safeParse(day(data.created));
@@ -560,10 +574,9 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
         "invalid-document",
         path,
       );
-      const prevDeadline = z.iso.date().safeParse(day(data.deadline));
-      requireFact(prevDeadline.success, "invalid-deadline", path);
+      const prevDeadline = optionalDeadline(data.deadline, path)!;
       const history =
-        "Previous deadline " + prevDeadline.data + " retired on " + on + " (" + kind + ").";
+        "Previous deadline " + prevDeadline + " retired on " + on + " (" + kind + ").";
       files.set(path, append(updateFields(raw, { deadline: null, updated: on }, path), history));
     }
   const focusDoc = files.get(focus)!;
@@ -575,7 +588,7 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
       statusLink,
       event.opportunity,
       aliasKeys(before.aliases),
-      before.next_step,
+      beforeNextStep,
       kind === "offer" ? description : next,
       on,
       focus,

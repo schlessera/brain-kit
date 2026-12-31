@@ -2119,10 +2119,14 @@ recorded)` note while same-day calls remain upcoming; new or rebooked calls
 dated before `on` remain refused as `past-call`. The earliest remaining call
 sets the next step and deadline. Removed calls move to Previous calls. An
 offer or closure retires deadlines on every non-archived inventoried Markdown
-file under the opportunity's directory regardless of `type` (leaving null
-deadlines, archived files and files outside that directory untouched, and
-refusing generated content, invalid deadlines or files with `updated` later
-than `on`). Closure records `closed_reason` and historical relevance. When `currentFocus` has no link to the opportunity, a closure or final
+file under the opportunity's directory regardless of `type` (leaving null or
+blank `""` deadlines, archived files and files outside that directory untouched,
+and refusing generated content, invalid deadlines or files with `updated` later
+than `on`). Optional `next_step` (absent, `null` or whitespace-only) and
+optional `deadline` (absent, `null` or `""`) normalize as absent across
+`status.md`, `interview-prep.md`, `currentFocus`, `_index.md` and siblings while
+preserving consistency checks and refusing non-string/falsy (`false`, `0`,
+lists) or malformed values. Closure records `closed_reason` and historical relevance. When `currentFocus` has no link to the opportunity, a closure or final
 cancellation leaves `currentFocus` byte-identical, while an event that needs a
 focus line refuses with `unlinked-focus`, `path` and recovery guidance to add
 `- [[<dir>/<slug>/status]] — Awaiting next steps`. Focus link matching inspects
