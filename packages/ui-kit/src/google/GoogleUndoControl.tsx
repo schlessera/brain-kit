@@ -141,6 +141,22 @@ const READS: CSSProperties = {
   overflowWrap: "anywhere",
 };
 
+/** The read requests an undo answered (#5774), one answered line each; none, or an empty list, draws nothing. */
+export function GoogleUndoReads({ reads }: { reads?: readonly GoogleUndoAnsweredRead[] }) {
+  if (!reads?.length) return null;
+  return (
+    <div data-google-undo-reads="" style={READS}>
+      {reads.map((read, i) => (
+        <GoogleReadAnsweredLine
+          key={i}
+          entries={[undoReadEntry(read, i)]}
+          answeredBy={ANSWERED_BY_CHANGE}
+        />
+      ))}
+    </div>
+  );
+}
+
 /** What a row the host last listed live says while its word cannot be read again (#5599). */
 const GOOGLE_UNDO_UNVERIFIED = "Undo is held until Brain can check this change again.";
 
@@ -327,17 +343,7 @@ export function GoogleUndoControl({ undo, operationWords, onUndo }: GoogleUndoCo
           {undo.refusal}
         </span>
       ) : null}
-      {undo.reads?.length ? (
-        <div data-google-undo-reads="" style={READS}>
-          {undo.reads.map((read, i) => (
-            <GoogleReadAnsweredLine
-              key={i}
-              entries={[undoReadEntry(read, i)]}
-              answeredBy={ANSWERED_BY_CHANGE}
-            />
-          ))}
-        </div>
-      ) : null}
+      <GoogleUndoReads reads={undo.reads} />
     </>
   );
 }

@@ -7,10 +7,11 @@ import {
   GMAIL_DRAFT_ID_PATTERN,
 } from "@schlessera/brain-common/internal/google-operations";
 import {
-  recordGmailModifyChange,
+  recordGmailMessageChange,
+  isGmailMessageOperation,
   settledGmailInverse,
   storedRecord,
-  unknownGmailModifyInverse,
+  unknownGmailMessagesInverse,
 } from "@schlessera/brain-common/internal/google-ledger";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
@@ -151,7 +152,7 @@ export const GOOGLE_DRAFT_MUTATION_TTL_MS = 10 * 60_000;
 const draftIdSchema = z.string().regex(GMAIL_DRAFT_ID_PATTERN);
 /** Storage envelope only. Operation implementations construct and validate concrete
  * inverse/precondition objects. A prepared record never executes, and no unknown one
- * executes what was prepared: an unknown modify keeps only the inverse of the calls
+ * executes what was prepared: an unknown modify or trash keeps only the inverse of the calls
  * it recorded as changed, with the rest in `unknown_message_ids` (#5520). No record
  * executes once its `expires_at` has passed, whatever its state; undo (#4217) refuses
  * it. An unknown one is kept past its expiry as the record of what may have changed
@@ -171,9 +172,7 @@ const inverseSchema = z
   })
   .refine(
     (value) =>
-      value.expiresAt > value.createdAt &&
-      value.expiresAt <=
-        value.createdAt + (value.operation === "gmail.trash" ? 2_592_000_000 : 604_800_000),
+      value.expiresAt > value.createdAt && value.expiresAt <= value.createdAt + 604_800_000,
     "inverse lifetime exceeded",
   );
 export type GoogleInversePrepared = z.infer<typeof inverseSchema>;
@@ -192,7 +191,10 @@ const inverseResultSchema = z.strictObject({
 });
 export type GoogleInverseResult = z.infer<typeof inverseResultSchema>;
 const targets = z.array(id).max(25);
-/** At most this many of an undo's answered reads are kept: a modify's 25 targets and their 25 threads, twice. */
+/**
+ * At most this many of an undo's answered reads are kept: a modify's 25 targets and their 25 threads, twice, or a
+ * trash's 25 targets, their threads and their read-backs with room for some asked twice (#6003).
+ */
 export const GOOGLE_UNDO_READS_KEPT = 100;
 /**
  * The Google read requests an undo answered (#5774), as its inverse keeps them and the listing returns them: the
@@ -536,7 +538,7 @@ export function setup(db: Database) {
             state: string;
             inverse_json: string;
           } | null;
-          if (!result && row?.operation !== "gmail.modify") {
+          if (!result && !isGmailMessageOperation(row?.operation)) {
             throw new Error(
               "Google create/update confirmation requires its returned identity and fingerprint",
             );
@@ -545,7 +547,7 @@ export function setup(db: Database) {
           // or none, is never confirmed and stays prepared as stored, for its caller's unknown marking or host start.
           if (row?.state === "prepared" && storedRecord(row.inverse_json) === null)
             throw unreadableRecord();
-          // A confirmed modify keeps its whole inverse and drops its record of the calls (#5520).
+          // A confirmed modify or trash keeps its whole inverse and drops its record of the calls (#5520).
           const { returnedTarget, ...reply } = result ?? {};
           const changed = db
             .query(`UPDATE google_inverses SET state='confirmed',
@@ -569,7 +571,7 @@ export function setup(db: Database) {
      * (#5592): a confirmation can commit before its reply is lost. Null when
      * there is no such row. A confirmed record is this write's only when it
      * keeps this write's own result, a draft's id and fingerprint, or none for
-     * a modify (#5604): any other is no match, and reads `unknown`, never
+     * a modify or trash (#5604): any other is no match, and reads `unknown`, never
      * `confirmed`. So does a confirmed record that reads two ways (it names a
      * key twice) or none, whatever result it keeps (#5599 item 47).
      */
@@ -618,11 +620,11 @@ export function setup(db: Database) {
       return own ? "confirmed" : "unknown";
     },
     /**
-     * A modify that stopped at a failed call (#4213): its inverse becomes the
-     * opposite delta on exactly the messages that changed. It is confirmed
+     * A modify or trash that stopped at a failed call (#4213, #6003): its
+     * inverse names exactly the messages that changed. It is confirmed
      * only when no message is unknown; a failed call that may have run leaves
      * its message in `unknown_message_ids`, and the inverse unknown, kept past
-     * its expiry (#5577). Only a prepared, live modify inverse narrows, and
+     * its expiry (#5577). Only a prepared, live inverse of either narrows, to one of its own kind, and
      * only one whose record reads one way (#5599 item 50): one that reads two
      * ways, or none, is never replaced, and stays prepared as stored, for its
      * caller's unknown marking or host start.
@@ -642,8 +644,8 @@ export function setup(db: Database) {
               "SELECT operation,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared'",
             )
             .get(sessionId, inverseId) as { operation: string; inverse_json: string } | null;
-          if (row?.operation !== "gmail.modify")
-            throw new Error("Only a prepared modify inverse narrows");
+          if (!isGmailMessageOperation(row?.operation) || inverse.kind !== row?.operation)
+            throw new Error("Only a prepared modify or trash inverse narrows, to its own kind");
           if (storedRecord(row.inverse_json) === null) throw unreadableRecord();
           // Anything but an absent or empty list of unknown messages is unresolved.
           const unknown = inverse.unknown_message_ids;
@@ -664,9 +666,9 @@ export function setup(db: Database) {
         })
         .immediate(),
     /**
-     * A modify's call Google confirmed (#5520): its message is recorded as
+     * A modify's or trash's call Google confirmed (#5520, #6003): its message is recorded as
      * changed in the prepared inverse before the next call goes. Only the next
-     * planned message of a prepared, live modify inverse records. A record
+     * planned message of a prepared, live inverse of either records. A record
      * that reads two ways (it names a key twice) or none records nothing and
      * stays as stored (#5599 item 47).
      */
@@ -678,21 +680,22 @@ export function setup(db: Database) {
           id.parse(messageId);
           const row = db
             .query(
-              "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared' AND operation='gmail.modify' AND expires_at>?",
+              "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared' AND operation IN ('gmail.modify','gmail.trash') AND expires_at>?",
             )
             .get(sessionId, inverseId, Date.now()) as { inverse_json: string } | null;
-          if (!row) throw new Error("Only a prepared, live modify inverse records a change");
+          if (!row)
+            throw new Error("Only a prepared, live modify or trash inverse records a change");
           const record = storedRecord(row.inverse_json);
           if (record === null) throw unreadableRecord();
           db.query(
             "UPDATE google_inverses SET inverse_json=? WHERE session_id=? AND inverse_id=? AND state='prepared'",
-          ).run(JSON.stringify(recordGmailModifyChange(record, messageId)), sessionId, inverseId);
+          ).run(JSON.stringify(recordGmailMessageChange(record, messageId)), sessionId, inverseId);
         })
         .immediate(),
     /**
      * Host start runs this before Google writes are ready, so no write of this
      * process has a row yet: every prepared row of a stopped host (below)
-     * belongs to a write it left (#5520), and becomes unknown. A modify's inverse is limited
+     * belongs to a write it left (#5520), and becomes unknown. A modify's or trash's inverse is limited
      * to the recorded messages, every other planned message reported unknown,
      * one with no recorded call included, whose first call may have run. A
      * draft save keeps the identity, provenance and snapshot it recorded, and
@@ -952,12 +955,12 @@ export function setup(db: Database) {
             partial === undefined ? undefined : z.record(z.string(), z.unknown()).parse(partial);
           const prepared = db
             .query(
-              "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared' AND operation='gmail.modify'",
+              "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared' AND operation IN ('gmail.modify','gmail.trash')",
             )
             .get(sessionId, inverseId) as { inverse_json: string } | null;
           const record = prepared ? storedRecord(prepared.inverse_json) : null;
           const unknown =
-            record === null ? null : (exact ?? unknownGmailModifyInverse(record, known));
+            record === null ? null : (exact ?? unknownGmailMessagesInverse(record, known));
           if (unknown)
             db.query(
               "UPDATE google_inverses SET state='unknown', inverse_json=? WHERE session_id=? AND inverse_id=?",

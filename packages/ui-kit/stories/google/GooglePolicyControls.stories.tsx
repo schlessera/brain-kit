@@ -171,7 +171,7 @@ export const Operations = meta.story({
     ]);
     const trash = within(root.querySelector<HTMLElement>("[data-google-operation='gmail.trash']")!);
     await expect(trash.getByRole("radiogroup", { name: "Trash" })).toHaveAccessibleDescription(
-      "Now: Deny, set here",
+      "Now: Deny, set here Allow skips the card only for mail Brain can put back. Any other trash follows its class.",
     );
     await userEvent.click(trash.getByRole("radio", { name: "Default: Ask, as its class" }));
     await expect(last(context.args.onPropose), "the complete map, without trash").toEqual({
