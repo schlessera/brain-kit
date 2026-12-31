@@ -19,10 +19,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { workerCommand } from "../src/server/worker-launcher";
+import { prepareWorkerSandboxAsync, workerCommand } from "../src/server/worker-launcher";
 import {
   CREDENTIALS_NOTE,
+  resolveHostScratch,
   resolveScratchMount,
   resolveWorkspacesMount,
   scanForOutsideLinks,
@@ -286,6 +288,72 @@ describe("worker sandbox writable areas (#1626)", () => {
       f.cleanup();
     }
   });
+
+  test("without a local server's Git such a name is unlinked, as on every hosted turn", () => {
+    const root = fs.realpathSync(mkdtempSync(join(tmpdir(), "odysseus-scratch-")));
+    try {
+      const brain = join(root, "ithaca"),
+        outside = join(root, "policy.md"),
+        alias = join(brain, ".brain/scratch/policy-alias.md");
+      mkdirSync(join(alias, ".."), { recursive: true });
+      writeFileSync(outside, GOLDEN);
+      linkSync(outside, alias);
+      expect(resolveScratchMount(brain).removed, "HOSTED_ALIAS_REMOVED").toEqual([
+        ".brain/scratch/policy-alias.md",
+      ]);
+      expect(existsSync(alias)).toBe(false);
+      expect(readFileSync(outside, "utf8")).toBe(GOLDEN);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // A trusted local server names its own Git (#3137); scratch is then a developer's folder.
+  test.each(["isolated", "unconfined"] as const)(
+    "a local %s turn removes no scratch name, and gets a read-only area while one leads outside",
+    async (kind) => {
+      const f = fixture();
+      try {
+        const scratch = join(f.brain, ".brain/scratch"),
+          alias = join(scratch, "node_modules/lyre/index.js"),
+          ignored = async () => 0;
+        const prepare = async () => {
+          if (kind === "unconfined") return resolveHostScratch(f.brain, ignored);
+          const sandbox = await prepareWorkerSandboxAsync(f.brain, {
+            sharedPackages: true,
+            scratchGit: ignored,
+          });
+          return {
+            mount: sandbox.areas.find(({ name }) => name === "scratch")!.mount,
+            removed: sandbox.scratchAliasesRemoved,
+          };
+        };
+        mkdirSync(join(alias, ".."), { recursive: true });
+        writeFileSync(join(scratch, "draft.pdf"), "draft");
+        linkSync(join(scratch, "draft.pdf"), join(scratch, "draft-copy.pdf"));
+        expect(await prepare(), "CONTAINED_LINKS_STAY_WRITABLE").toMatchObject({
+          mount: { writable: true },
+          removed: [],
+        });
+        linkSync(f.policy, alias);
+        for (const attempt of ["first", "second"])
+          expect(await prepare(), `LOCAL_ALIAS_IS_READ_ONLY_${attempt}`).toEqual({
+            mount: {
+              writable: false,
+              reason:
+                "hard-linked to files outside .brain/scratch/: .brain/scratch/node_modules/lyre/index.js",
+            },
+            removed: [],
+          });
+        expect(readFileSync(alias, "utf8"), "LOCAL_ALIAS_KEPT").toBe(GOLDEN);
+        expect(lstatSync(f.policy).nlink).toBe(2);
+        rmSync(alias);
+        expect((await prepare()).mount.writable, "WRITABLE_AGAIN").toBe(true);
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
 
   // Root reads an execute-only directory anyway, so the walk would see the link.
   test.skipIf(process.getuid?.() === 0)(

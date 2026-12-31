@@ -7,7 +7,7 @@ import {
 } from "@schlessera/brain-common/internal/google-ledger";
 import { createGoogleAllowances } from "./google/allowances.js";
 import { credentialedIndexRefresh } from "./brain/credentialed-index-refresh.js";
-import { indexFailureLog } from "./brain/index-failure.js";
+import { indexFailureLog, LegacyCachesKeptError } from "./brain/index-failure.js";
 import {
   recordMaintenanceReceipt,
   nativeStageDeletionRecorder,
@@ -75,7 +75,7 @@ import type { Database } from "bun:sqlite";
 import { cors } from "hono/cors";
 import { serveStatic } from "hono/bun";
 import { dirname, isAbsolute, join, resolve } from "path";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createTurnScope } from "./brain/turn-scope.js";
 import {
@@ -174,7 +174,6 @@ import {
 import type { WorkerHostMode } from "./activity/runtime-status.js";
 import {
   createNativeBrainManagerClient,
-  PROVIDER_CACHE_FILES,
   workerLimitsStatus,
   type WorkerHostProbe,
 } from "@schlessera/brain-host-runtime/internal";
@@ -310,7 +309,12 @@ import {
   loadBackendInternal,
   type BackendRegistry,
 } from "./agent/backend.js";
-import { createBrainClient, probeBrainCliVersion, requeueWhenBusy } from "./brain/client.js";
+import {
+  createBrainClient,
+  legacyCaches,
+  probeBrainCliVersion,
+  requeueWhenBusy,
+} from "./brain/client.js";
 import { createModuleMetadataCache } from "./brain/module-cache.js";
 import {
   createContentRendererCache,
@@ -1014,11 +1018,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // A trusted one keeps this copy too (#3138): it is the user's file, and the turns it would
     // have to be hidden from are refused in local mode.
     const legacyIndex = local ? { removed: [], kept: [] } : retireLegacyIndex(config.brainPath);
-    const legacyCaches = untrusted
-      ? []
-      : PROVIDER_CACHE_FILES.filter((name) =>
-          lstatSync(join(config.brainPath, name), { throwIfNoEntry: false })?.isFile(),
-        );
+    const rootCaches = untrusted ? [] : legacyCaches(config.brainPath);
     // The server, not a worker identity under its own umask in a staged view,
     // creates the index directory, with the brain root's mode, so every later
     // maintenance or turn worker can create SQLite sidecars in it.
@@ -1275,6 +1275,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       boundary,
       closing: closeBegun.signal,
       shutdown: shutdown.signal,
+      keepLegacyCaches: !!local,
     });
     const moduleMetadata = createModuleMetadataCache(brain, config.brainPath);
     // `/api/status` reads renderers through one shared lookup on the app's
@@ -1315,8 +1316,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // A migrating brain rebuilds its index in the new directory once, at boot,
     // and that run moves root-level generated-text caches into `.brain-cache/`
     // (#2725): it keeps their lines, so the index run does the move, not the host.
-    if (legacyIndex.removed.length || legacyCaches.length) keyedReindex();
-    const applicationPlanner = boundaryPlanner(boundary);
+    // A local server moves nothing: they are the developer's files, and only a command
+    // the developer runs may move them (#3138). Until then it runs no index either.
+    if (local && rootCaches.length)
+      brainLog.emit({
+        severityText: "WARN",
+        body: `the search index is not updated: ${new LegacyCachesKeptError(rootCaches).message}`,
+      });
+    else if (legacyIndex.removed.length || rootCaches.length) keyedReindex();
+    const applicationPlanner = boundaryPlanner(boundary, { keepCaches: !!local });
     // Applications return after their Markdown commits; the paths they changed
     // are indexed together before the next read that needs them (#2835).
     const indexReceipt = async (receipt: IndexUpdateReceipt, turnIds: string[]) => {
@@ -1372,7 +1380,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         ? { allowedOperations: createInboxOperationEnvelope(db, () => declaredPrefixes()) }
         : {}),
     });
-    if (!untrusted) await hygieneReview.recover();
+    if (!untrusted)
+      await hygieneReview.recover().catch((error) => {
+        // A check it would repeat waits for the caches' owner, not the boot (#3138).
+        if (!(error instanceof LegacyCachesKeptError)) throw error;
+        brainLog.emit({
+          severityText: "WARN",
+          body: `an interrupted hygiene check waits for the next start: ${error.message}`,
+        });
+      });
 
     // Activity record: span store + live stream + notifications + lifecycle
     // sweeps, owned by the runtime (see activity/runtime.ts).

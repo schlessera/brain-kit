@@ -58,6 +58,14 @@ needs the hosted maintenance worker and is refused here. A `brain` command that
 prunes as part of its own work, such as `brain maintain` or a `--scratch` export,
 still does so when you or an agent runs it.
 
+A turn doesn't remove scratch files either. A package manager can leave files in
+scratch that are hard links to its own cache, as `bun install` does. A hosted
+server unlinks those before a turn, because writing to one changes the other
+file too. A local server leaves them and makes scratch read-only for the turn:
+an isolated agent can't write there, and an agent without isolation is told not
+to. To get it back, remove that folder, or install with
+`bun install --backend=copyfile`. The next turn checks again.
+
 A prune keeps every scratch file that a chat links to. Local servers on the same
 repository share that list, in `.brain/scratch-pins`. Each adds the links of its
 own chats and takes out only those of its own deleted ones, so it doesn't matter
@@ -104,6 +112,29 @@ What this can't do:
   uploads stay, and the space they reserved is given back after an hour.
 - A file that stays after its record is gone no longer counts toward the upload
   limit. Remove such files yourself.
+
+**Caches of a release before 0.44.0.** `.context-cache.jsonl` and
+`.asset-cache.jsonl` beside your documents hold generated text you may have paid
+for. Any index moves their lines into `.brain-cache/` and deletes them. A hosted
+server starts that at boot. A local server never does. While one of the files is
+there, it starts no command that would index:
+
+- Search, files and chats work. The index doesn't pick up new edits, except
+  those an approved proposal makes.
+- Adding a note is refused, and the answer says why. The hygiene review only
+  says that it failed. The server log names the cause at the start and after a
+  turn.
+- To move them, run `brain index` yourself. The server then works in full again,
+  without a restart. An interrupted hygiene check waits for the next start.
+- `brain sync` also indexes. The **Sync** button, or an agent you let run a
+  `brain` command, therefore moves them too.
+
+An ordinary index also drops lines from `.brain-cache/` that no document can use
+any more. That is the same in a local repository.
+
+**Protected files.** When a protected name, such as a new `.env.local`, appears
+while an isolated agent works, the server moves it into its state directory and
+logs that. It can't tell who made the file. Take it back from there.
 
 An interrupted media clean-up of the hygiene review is not undone at the next
 start, because a local server has no file snapshots to undo it from.

@@ -5,6 +5,7 @@ import { MIN_BRAIN_SCHEMA_VERSION } from "../db/brain-db.js";
 import {
   allowedCode,
   IndexUnreadableError,
+  LegacyCachesKeptError,
   runFacts,
   type IndexReadCheck,
 } from "./index-failure.js";
@@ -15,6 +16,7 @@ import { VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/server";
 import {
   MaintenanceTempBusyError,
   privateStateRefusalOf,
+  PROVIDER_CACHE_FILES,
   type WorkerPrivateStateError,
 } from "@schlessera/brain-host-runtime/internal";
 import {
@@ -504,6 +506,26 @@ export async function probeBrainCliVersion(
   }
 }
 
+/** Caches an earlier release left in the brain root, which an index moves into `.brain-cache/` (#2725). */
+export function legacyCaches(brainPath: string): string[] {
+  return PROVIDER_CACHE_FILES.filter((name) =>
+    lstatSync(join(brainPath, name), { throwIfNoEntry: false })?.isFile(),
+  );
+}
+
+/**
+ * Whether the server's own `args` may index the brain as part of their work.
+ * `add` does when there is no index yet, and every hygiene command except
+ * `list` may refresh it. `sync` is absent: it does so because it was asked to.
+ */
+function indexesBrain([command, ...rest]: readonly string[]): boolean {
+  return (
+    command === "index" ||
+    command === "add" ||
+    (command === "hygiene" && rest.find((arg) => !arg.startsWith("-")) !== "list")
+  );
+}
+
 /** Interactive search must finish or fail within a bounded time. */
 const SEARCH_TIMEOUT_MS = 15_000;
 
@@ -532,6 +554,11 @@ export interface BrainClientOptions {
    * it once `close()`'s grace period ends (#2473). Writers are never cancelled.
    */
   shutdown?: AbortSignal;
+  /**
+   * @internal A trusted local server (#3138): a command that indexes is refused
+   * while the brain root holds a cache an index would move away.
+   */
+  keepLegacyCaches?: boolean;
   /**
    * @internal Cancels `modules()` metadata still waiting for execution
    * admission when it aborts (#2457). `createApp()` aborts it as soon as
@@ -575,6 +602,10 @@ export function createBrainClient(opts: BrainClientOptions): BrainClient {
       signal = signal ? AbortSignal.any([signal, opts.shutdown]) : opts.shutdown;
     signal?.throwIfAborted();
     maintenance?.admissionSignal?.throwIfAborted();
+    if (opts.keepLegacyCaches && indexesBrain(args)) {
+      const kept = legacyCaches(brainPath);
+      if (kept.length) throw new LegacyCachesKeptError(kept);
+    }
     if (maintenance?.bounded && !boundary.isolated())
       throw new BrainMaintenanceUnavailable(
         "Storage maintenance requires a qualified worker before probing repository code.",

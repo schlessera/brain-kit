@@ -271,7 +271,9 @@ function* admittedGitSteps(
  * `<brain>/.brain/scratch`, created when missing and bound read-write when it
  * is a real, gitignored directory with no mount below it. A scratch name whose
  * file also has a name outside scratch is unlinked first: scratch is
- * disposable, and the other name keeps its data.
+ * disposable, and the other name keeps its data. A trusted local server
+ * (`hostGit`) works in the developer's own repository, so it removes nothing
+ * and leaves scratch read-only for the turn instead (#3137).
  */
 export function resolveScratchMount(
   brain: string,
@@ -322,6 +324,14 @@ export function* resolveScratchMountSteps(
   if (scan.brainInside)
     return {
       mount: { writable: false, reason: ".brain/scratch/ contains the brain itself" },
+      removed: [],
+    };
+  if (hostGit && scan.outside.length)
+    return {
+      mount: {
+        writable: false,
+        reason: `hard-linked to files outside .brain/scratch/: ${shown(scan.outside)}`,
+      },
       removed: [],
     };
   const removed: string[] = [];

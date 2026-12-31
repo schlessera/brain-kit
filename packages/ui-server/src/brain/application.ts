@@ -134,23 +134,30 @@ export const inProcessPlanner: ApplicationPlanner = {
       db.close();
     }
   },
-  async index(root, _signal, paths) {
-    const core = await import("@schlessera/brain/internal");
-    const context = await core.initContext({ root });
-    const db = core.openDatabase(context.dbPath);
-    try {
-      await core.indexAll(db, {
-        root,
-        taxonomy: context.taxonomy,
-        quiet: true,
-        force: false,
-        ...(paths ? { paths: [...paths] } : {}),
-      });
-    } finally {
-      db.close();
-    }
-  },
+  index: (root, _signal, paths) => indexInProcess(root, paths),
 };
+
+async function indexInProcess(
+  root: string,
+  paths: readonly string[] | undefined,
+  keepCaches = false,
+): Promise<void> {
+  const core = await import("@schlessera/brain/internal");
+  const context = await core.initContext({ root });
+  const db = core.openDatabase(context.dbPath);
+  try {
+    await core.indexAll(db, {
+      root,
+      taxonomy: context.taxonomy,
+      quiet: true,
+      force: false,
+      ...(keepCaches ? { pruneCaches: false } : {}),
+      ...(paths ? { paths: [...paths] } : {}),
+    });
+  } finally {
+    db.close();
+  }
+}
 
 const PLAN_TIMEOUT_MS = 120_000;
 const OUTCOME_VALUE = (value: unknown): boolean =>
@@ -191,7 +198,11 @@ export function validatePlan(raw: unknown): CapturePlan {
 /** The planner behind a host boundary: in a maintenance worker while the boundary holds, in-process otherwise. */
 export function boundaryPlanner(
   boundary: HostBoundary,
-  options: { afterIndex?: () => void } = {},
+  options: {
+    afterIndex?: () => void;
+    /** A trusted local server's in-process index leaves the brain's generated-text caches alone (#3138). */
+    keepCaches?: boolean;
+  } = {},
 ): ApplicationPlanner {
   const execute = (request: Record<string, unknown>, purpose: string, signal?: AbortSignal) =>
     boundary.run({
@@ -244,7 +255,7 @@ export function boundaryPlanner(
       );
     },
     async index(root, signal, paths) {
-      if (!boundary.isolated()) return inProcessPlanner.index(root, signal, paths);
+      if (!boundary.isolated()) return indexInProcess(root, paths, options.keepCaches);
       // Markdown has committed: the turn ending or being cancelled does not
       // stop the index refresh that follows it, as in-process indexing never did.
       // Its answer feeds receipts: a failure names facts, never worker text (#5088).

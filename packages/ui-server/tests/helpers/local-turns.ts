@@ -9,6 +9,7 @@ import { expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -212,7 +213,7 @@ export function localTurnCases(
     write(".gitignore", "/.brain/\n/.brain-index/\n");
     write(
       "node_modules/.bin/brain",
-      `#!/bin/sh\necho cli >> '${ran}'\necho '{"results":[]}'\n`,
+      `#!/bin/sh\necho "cli $1" >> '${ran}'\necho '{"results":[]}'\n`,
       0o755,
     );
     if (policy)
@@ -482,6 +483,50 @@ export function localTurnCases(
         expect(readFileSync(join(unknown, "keel.txt"), "utf8")).toBe("Half built.\n");
       },
       120_000,
+    );
+
+    test.each(BACKENDS)(
+      "%s: a turn keeps packages linked from outside scratch, and caches an index would move (#3138)",
+      async (backend) => {
+        const place = repository();
+        // As `bun install` in scratch leaves it: one file with a name in the package cache too.
+        const cached = join(place.brain, "../package-cache.js"),
+          installed = join(place.brain, ".brain/scratch/node_modules/lyre/index.js"),
+          legacy = join(place.brain, ".context-cache.jsonl");
+        writeFileSync(cached, "export const strings = 7;\n");
+        mkdirSync(join(installed, ".."), { recursive: true });
+        linkSync(cached, installed);
+        writeFileSync(legacy, '{"k":"ab:raft","v":"A raft"}\n');
+        const client = await start(place);
+        for (const name of ["crew", "sails"]) {
+          script = [
+            `echo 'Elpenor.' > projects/${name}.md && cat .brain/scratch/node_modules/lyre/index.js`,
+          ];
+          succeeded(await client.turn("Record who mends the sails", piModel(backend)));
+          expect(JSON.stringify(body(requests.at(-1)!).messages.at(-1))).toContain("strings = 7");
+          expect(existsSync(installed), "TURN_KEEPS_LINKED_PACKAGE").toBe(true);
+          expect(fs.statSync(cached).nlink).toBe(2);
+        }
+        await running.at(-1)!.app.close();
+        expect(readFileSync(legacy, "utf8"), "TURN_KEEPS_CACHE").toBe(
+          '{"k":"ab:raft","v":"A raft"}\n',
+        );
+        expect(readFileSync(place.ran, "utf8"), "NO_INDEX_AFTER_THE_TURN").not.toContain(
+          "cli index",
+        );
+
+        // The same turn without that file is followed by its index: the check above can fail.
+        rmSync(legacy);
+        const again = await start(place);
+        script = ["echo 'Elpenor.' > projects/oars.md"];
+        succeeded(await again.turn("Record who mends the oars", piModel(backend)));
+        await until(
+          () => readFileSync(place.ran, "utf8").includes("cli index"),
+          "the index after a turn",
+          watchdogMs(20_000),
+        );
+      },
+      180_000,
     );
 
     test("the report says what the worker really has", async () => {

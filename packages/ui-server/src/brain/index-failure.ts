@@ -68,6 +68,21 @@ export class IndexUnreadableError extends Error {
   }
 }
 
+/**
+ * A command a trusted local server did not start: it would index the brain,
+ * and an index moves these caches of an earlier release out of the brain root
+ * (#3138). They are the developer's files, and moving them is theirs to start.
+ */
+export class LegacyCachesKeptError extends Error {
+  constructor(names: readonly string[]) {
+    super(
+      `not run, because an index would move ${names.join(" and ")} into .brain-cache/; ` +
+        "run `brain index` in the repository yourself to allow that",
+    );
+    this.name = "LegacyCachesKeptError";
+  }
+}
+
 interface IndexFailure {
   outcome: "failed" | "index_capacity" | "cancelled";
   cause: string;
@@ -84,6 +99,8 @@ export function indexFailure(
   ) {
     return { outcome: "cancelled", cause: "index update cancelled" };
   }
+  if (error instanceof LegacyCachesKeptError)
+    return { outcome: "failed", cause: `index update ${error.message}` };
   const fields = (error ?? {}) as { code?: unknown; errorClass?: unknown };
   const code = error instanceof IndexUnreadableError ? error.code : allowedCode(fields.code);
   const errorClass =
