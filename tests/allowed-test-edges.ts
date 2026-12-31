@@ -3079,6 +3079,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/compute-host.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/context-size-observation.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/contextual-task-drain.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-server/tests/core-queries.test.ts": ["tests/helpers/temp.ts"],
       "packages/ui-server/tests/credential-maintenance-exclusion.test.ts": [
         "tests/helpers/until.ts",
       ],
