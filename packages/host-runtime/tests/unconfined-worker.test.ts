@@ -20,6 +20,7 @@ import {
   launchUnconfinedWorkerSteps,
   mayBeOurs,
   ownedProcesses,
+  startBound,
   unconfinedLimitsPlan,
 } from "../src/server/unconfined-worker";
 import {
@@ -28,6 +29,7 @@ import {
   type WorkerLaunch,
 } from "../src/server/worker-launcher";
 import type { WorkerCgroup } from "../src/server/worker-cgroup";
+import { readProcStat } from "../src/server/proc-identity";
 import { WorkerIdentityCleanupError } from "../src/server/worker-identity";
 import { workerLimitsPlan } from "../src/server/worker-limits";
 import { runWorkerStepsAsync } from "../src/server/worker-steps";
@@ -420,6 +422,9 @@ test("a later session that was given the worker's number is not the worker's", (
   place(LEADER, { start: 900 });
   place(9_000_002, { start: 901, session: LEADER, parent: LEADER });
   expect(scan()).toEqual({ owned: [], unsettled: [] });
+  known.set(LEADER, "reaped"); // Its start time was never read.
+  expect(scan()).toEqual({ owned: [], unsettled: [] });
+  known.set(LEADER, "400");
   place(LEADER, { start: 400 });
   expect(scan().owned).toEqual([LEADER, 9_000_002]);
 });
@@ -598,6 +603,96 @@ test("a launch that fails after the worker has started brings the close that con
   await error!.close!();
   expect(alive(pid)).toBe(false);
   expect(roots()).toEqual([]);
+});
+
+test("a launch that fails before its worker's start time is read is not held up by older programs", async () => {
+  const { place, foreign, proc } = table();
+  const OLDER = 9_000_030,
+    JUST_BEFORE = 9_000_031,
+    LATER = 9_000_032;
+  const mine = readProcStat(process.pid)!.start;
+  // Hidden from this account and adopted by the first process, as an orphan of the worker would be.
+  place(OLDER, { environ: "unreadable", start: Number(mine) - 1 });
+  // Far enough before the launch that both clocks' rounding is behind it, and since this server began.
+  await until(() => startBound(mine) > BigInt(mine) + 1n, "a tick of this server's life");
+  place(JUST_BEFORE, { environ: "unreadable", start: Number(startBound(mine)) - 1 });
+  const spawn = Bun.spawn;
+  let pid = 0,
+    begun = "",
+    exited: Promise<number> | undefined;
+  const spawning = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args);
+    exited = child.exited;
+    Object.defineProperty(child, "pid", {
+      get() {
+        if (pid) return pid;
+        pid = Reflect.get(Object.getPrototypeOf(child), "pid", child) as number;
+        begun = readProcStat(pid)!.start;
+        throw Object.assign(new Error("Charybdis"), { code: "EIO" });
+      },
+    });
+    return child;
+  }) as typeof spawn);
+  const bounds: bigint[] = [];
+  let known: Map<number, string> | undefined, error: WorkerIdentityCleanupError | undefined;
+  try {
+    await runWorkerStepsAsync(
+      launchUnconfinedWorkerSteps(
+        launching("read line"),
+        unconfinedLimitsPlan(workerLimitsPlan({})),
+        undefined,
+        (leader, since, mark, seen) => {
+          bounds.push(since);
+          known = seen;
+          // The worker's own processes as they are, beside the hidden ones of the table.
+          const found = ownedProcesses(leader, since, mark, new Map());
+          const { unsettled } = ownedProcesses(
+            leader,
+            since,
+            mark,
+            new Map(),
+            proc,
+            (at) => !foreign.has(at),
+          );
+          return { ...found, unsettled };
+        },
+      ),
+    ).catch((failure) => (error = failure));
+  } finally {
+    spawning.mockRestore();
+  }
+  expect(error, "STARTED_LAUNCH_FAILURE_UNCONFIRMED").toBeInstanceOf(WorkerIdentityCleanupError);
+  // One begun once the worker ran may be its own, and still holds up the end.
+  place(LATER, { environ: "unreadable", start: Number(begun) });
+  const held = await error!.close!().then(
+    () => "",
+    (failure: Error) => failure.message,
+  );
+  expect(held, "ONLY_LATER_PROGRAMS_HOLD_THE_END").toEndWith(`could not be told apart: ${LATER}`);
+  expect(bounds.every((bound) => bound > BigInt(mine) && bound <= BigInt(begun))).toBe(true);
+  await exited;
+  expect(known!.get(pid), "REAPED_LEADER_REMEMBERED").toBe("reaped");
+  rmSync(join(proc, String(LATER)), { recursive: true });
+  await error!.close!();
+  expect(alive(pid)).toBe(false);
+  expect(roots()).toEqual([]);
+});
+
+test("a launch's start bound is never later than its worker, whatever the clock shows", () => {
+  const proc = join(root, "clock");
+  mkdirSync(proc);
+  const shows = (uptime: string) => {
+    writeFileSync(join(proc, "uptime"), uptime);
+    return startBound("4200", proc);
+  };
+  expect(shows("50.07 12.00\n")).toBe(5007n);
+  expect(shows("41.99 12.00\n")).toBe(4200n); // A container's own uptime.
+  for (const other of ["", "50 12\n", "50.071 12\n", "-50.07 12\n", "Aeolus\n"])
+    expect(shows(other)).toBe(4200n);
+  rmSync(join(proc, "uptime"));
+  expect(startBound("4200", proc)).toBe(4200n);
+  mkdirSync(join(proc, "uptime")); // Its read fails.
+  expect(startBound("4200", proc)).toBe(4200n);
 });
 
 test("the environment holds what was given, and no provider key", async () => {

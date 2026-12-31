@@ -87,6 +87,24 @@ const OWNER_FILE = "server";
 const serverIdentity = (): string =>
   `${pidNamespace()} ${process.pid} ${readProcStat(process.pid)!.start}`;
 
+/**
+ * A start time that nothing started from now on is older than, in the clock ticks of `stat`, so
+ * that a launch which fails before its worker's own start time is read still tells older programs
+ * apart. `/proc/uptime` is the same clock in hundredths of a second, and Linux reports 100 ticks a
+ * second on every platform Bun runs on; both are rounded down. A container can show its own, lower
+ * uptime, and it may not be readable, so this server's start time is the least it can be.
+ */
+export function startBound(server: string, proc = "/proc"): bigint {
+  const least = BigInt(server);
+  try {
+    const now = /^(\d+)\.(\d\d)\s/.exec(readFileSync(`${proc}/uptime`, "utf8"));
+    const ticks = now ? BigInt(now[1]! + now[2]!) : 0n;
+    return ticks > least ? ticks : least;
+  } catch {
+    return least;
+  }
+}
+
 /** Removes what a server of this account and process namespace left behind when it died. */
 function removeAbandoned(base: string): void {
   for (const name of readdirSync(base)) {
@@ -203,7 +221,7 @@ export const mayBeOurs =
  */
 export function ownedProcesses(
   leader: number,
-  /** The leader's kernel start time: nothing older can be its child. */
+  /** The leader's kernel start time, or a bound taken before it started: nothing older can be its child. */
   since: bigint,
   root: string,
   known: Map<number, string>,
@@ -528,6 +546,8 @@ export function* launchUnconfinedWorkerSteps(
       ...(plan.rlimits.length ? [plan.prlimit!, ...prlimitArgs(plan.rlimits), "--"] : []),
       ...input.command,
     ];
+    // Before the start, so that no failure after it leaves the worker without a bound.
+    since = startBound(readProcStat(process.pid)!.start);
     child = Bun.spawn([process.execPath, Bun.resolveSync("./worker-entry", import.meta.dir)], {
       // The bootstrap replaces itself with `argv` and exactly `env`: no value is ever an argument.
       env: {
@@ -543,13 +563,18 @@ export function* launchUnconfinedWorkerSteps(
       stderr: pipes.child[2],
       detached: true,
     });
-    // Not yet reaped, so it is still there to read; without a start time every process counts as later.
-    const begun = readProcStat(child.pid)?.start;
-    if (begun) known.set(child.pid, begun);
-    since = BigInt(begun ?? 0);
+    const spawned = child;
+    // Once it is reaped its number is free, so a later leader is another program even if this start time was never read.
+    const reaped = () => void (known.has(spawned.pid) || known.set(spawned.pid, "reaped"));
+    void spawned.exited.then(reaped, reaped);
+    // Not yet reaped, so it is still there to read.
+    const begun = readProcStat(spawned.pid)?.start;
+    if (begun) {
+      known.set(spawned.pid, begun);
+      since = BigInt(begun);
+    }
     pipes.closeChild();
     const streams = pipes.streams();
-    const spawned = child;
 
     let killed = false,
       final: WorkerLimitReport | undefined;

@@ -94,10 +94,12 @@ not the repository's direction, and continues.
   not read, because the read failed or because the process hides itself as a key
   agent does, is never taken as ended. It is not signalled either, because it
   may be the developer's own. It is set aside only when it is older than the
-  worker, belongs to another account, or has a live parent that is neither the
-  worker's nor able to adopt the worker's orphans. Otherwise that turn ends with
-  an error after five seconds, its allowance stays held, and the server checks
-  again, at most 30 seconds apart, until the end is confirmed. Other turns go on.
+  worker (or than the launch, when that failed before the worker's start time
+  was read), belongs to another account, or has a live parent that is neither
+  the worker's nor able to adopt the worker's orphans. Otherwise that turn ends
+  with an error after five seconds, its allowance stays held, and the server
+  checks again, at most 30 seconds apart, until the end is confirmed. Other
+  turns go on.
 - A session's handoff summary is written by an autonomous run, so it is refused
   in local mode.
 

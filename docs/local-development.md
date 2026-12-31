@@ -37,8 +37,10 @@ manager and no model key. `--port` picks another port.
   while indexing leaves that to the next trusted start. In your own brain,
   install its packages and run `brain index`.
 
-The command exits with 0 after Ctrl+C or a termination signal, 2 when an
-argument is missing or wrong, and 1 when the server refuses to start.
+Once the server runs, the command exits with 0 after Ctrl+C or a termination
+signal. While it still indexes the trusted sample, it exits with 130 after Ctrl+C
+and 143 after a termination signal. It exits with 2 when an argument is missing
+or wrong, and 1 when the server refuses to start.
 
 ### Who owns which files
 
