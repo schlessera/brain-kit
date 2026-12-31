@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { invocationChild } from "../../../../scripts/test-invocation-child.js";
+import {
+  INVOCATION_DRAIN_CAP_MS,
+  invocationChild,
+} from "../../../../scripts/test-invocation-child.js";
 import { reserveMaintenanceTemp } from "../../../host-runtime/src/server/maintenance-temp-budget.js";
 import {
   RECEIPT_TIMEOUT_MS,
@@ -17,8 +20,16 @@ const ENV = "BRAIN_TEST_PRIVATE_MAINTENANCE";
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const LIMITS = { allowanceBytes: 268435456, budgetBytes: 268435456 };
 const defaultLedger = () => `/tmp/brain-maintenance-budget-${process.getuid!()}`;
+// A failure must be reported before the caller's own cap, so each layer ends
+// early enough for the one around it to finish. Stopping an invocation takes
+// one second to escalate to SIGKILL, then up to its drain cap.
+const STOP_MS = 1_000 + INVOCATION_DRAIN_CAP_MS;
+/** Left after a stopped private run to join the holder and report. */
+const JOIN_RESERVE_MS = 1_500;
+/** Left after a stop or a kill to read ledgers and write the report. */
+const REPORT_MS = 500;
 /** What the reservation holder reports, one line each and in this order. */
-type HolderPhase = "started" | "reserved";
+type HolderPhase = "started" | "reserved" | "released";
 /**
  * Test-only control of the reservation holder: before it reports `phase` it
  * waits `ms`, exits with `code`, stops for good (`wedge`), or stays silent but
@@ -50,13 +61,15 @@ async function run(command: string[], timeoutMs: number, env = process.env) {
   const child = invocationChild(command, { cwd: ROOT, env });
   const stdout = new Response(child.stdout).text(),
     stderr = new Response(child.stderr).text();
+  let timedOut = false;
   const deadline = setTimeout(() => {
+    timedOut = true;
     void child.stop("SIGTERM");
   }, timeoutMs);
   try {
     await child.ready;
     const [code, out, err] = await Promise.all([child.exited, stdout, stderr]);
-    return { code, out, err };
+    return { code, out, err, timedOut };
   } finally {
     clearTimeout(deadline);
     await child.stop("SIGTERM");
@@ -90,9 +103,10 @@ export async function privateMaintenanceTest(
   // The runner scales the caller's own cap under a loaded run, so the budget
   // here scales with it, once. The holder receives the scaled number.
   const budgetMs = watchdogMs(timeoutMs);
+  const outerMs = watchdogMs(timeoutMs - STOP_MS - REPORT_MS);
   const failures: unknown[] = [];
   try {
-    const { code, out, err } = await run(
+    const { code, out, err, timedOut } = await run(
       namespace(
         ledger,
         process.execPath,
@@ -104,12 +118,16 @@ export async function privateMaintenanceTest(
         name,
         privateLedger,
         String(budgetMs),
-        String(Date.now() + budgetMs - 1_000),
+        String(Date.now() + outerMs),
         JSON.stringify(fault ?? null),
       ),
-      budgetMs - 500,
+      outerMs,
     );
-    assert.equal(code, 0, `PRIVATE_MAINTENANCE_TEST_COMPLETES: ${name}\n${out}\n${err}`);
+    assert.equal(
+      code,
+      0,
+      `PRIVATE_MAINTENANCE_TEST_COMPLETES: ${name}${timedOut ? ` (stopped after ${outerMs} ms)` : ""}\n${out}\n${err}`,
+    );
     assert.match(err, /\b1 pass\b/, "PRIVATE_MAINTENANCE_CHILD_EXECUTED_THE_NAMED_TEST");
   } catch (error) {
     failures.push(error);
@@ -173,6 +191,7 @@ if (import.meta.main && process.argv[2] === "--reserve") {
       for (const signal of signals) process.off(signal, stop);
     }
   }
+  await report("released");
 }
 
 if (import.meta.main && process.argv[2] === "--hold") {
@@ -193,10 +212,18 @@ if (import.meta.main && process.argv[2] === "--hold") {
     stderr: "pipe",
   });
   // One bound covers startup and reservation together. Each is read, and fails, by its own name.
+  const outerUntil = Number(until);
+  const privateUntil = outerUntil - watchdogMs(STOP_MS + JOIN_RESERVE_MS);
   const phase = async (expected: HolderPhase) => {
     const left =
       (fault?.phase === expected ? fault.receiptMs : undefined) ??
-      Math.max(1, RECEIPT_TIMEOUT_MS - elapsed() / deadlineFactor());
+      Math.max(
+        1,
+        Math.min(
+          RECEIPT_TIMEOUT_MS - elapsed() / deadlineFactor(),
+          (privateUntil - Date.now()) / deadlineFactor(),
+        ),
+      );
     const line = await ledgerChildLine(holder, `maintenance holder ${expected}`, undefined, left);
     const receipt = JSON.parse(line) as {
       phase: string;
@@ -253,6 +280,9 @@ if (import.meta.main && process.argv[2] === "--hold") {
     );
     // Invoke the normal test wrapper directly: Bun's run builtin closes the
     // lease FD, and a nested user namespace cannot read its outer owner's FD.
+    // What a slow holder used is gone from the caller's budget. This deadline
+    // still leaves time to stop the run, join the holder and report both.
+    const privateMs = Math.max(1, privateUntil - Date.now());
     const result = await run(
       namespace(
         ledger,
@@ -269,15 +299,14 @@ if (import.meta.main && process.argv[2] === "--hold") {
         "-t",
         `${escape(name)}$`,
       ),
-      // What a slow holder used is gone from the caller's budget, so this
-      // deadline still fires, and is reported, before the caller's own.
-      Math.max(1, Number(until) - Date.now()),
+      privateMs,
       { ...process.env, [ENV]: JSON.stringify({ file, name, ledger }) },
     );
     process.stdout.write(result.out);
     process.stderr.write(result.err);
     held();
     console.log("OWNED_MAINTENANCE_HOLDER_STILL_RESERVED");
+    assert.ok(!result.timedOut, `PRIVATE_MAINTENANCE_CASE_DEADLINE: stopped after ${privateMs} ms`);
     assert.equal(result.code, 0, "ISOLATED_TEST_PASSES_WHILE_FOREIGN_RESERVATION_IS_LIVE");
   } catch (error) {
     failures.push(error);
@@ -287,7 +316,12 @@ if (import.meta.main && process.argv[2] === "--hold") {
   try {
     const joining = performance.now();
     holder.stdin.end();
-    const deadline = setTimeout(() => holder.kill("SIGKILL"), watchdogMs(fault?.joinMs ?? 5_000));
+    // Five seconds, or what the caller's budget still leaves for a report.
+    const graceMs = Math.min(
+      watchdogMs(fault?.joinMs ?? 5_000),
+      Math.max(1, outerUntil - watchdogMs(REPORT_MS) - Date.now()),
+    );
+    const deadline = setTimeout(() => holder.kill("SIGKILL"), graceMs);
     try {
       const code = await holder.exited;
       assert.equal(

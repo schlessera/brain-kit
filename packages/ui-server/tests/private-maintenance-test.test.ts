@@ -81,3 +81,34 @@ test(
   },
   45_000,
 );
+
+const hung = "a private case that never ends is reported with its output inside the caller's cap";
+const CAP_MS = 15_000;
+test(
+  hung,
+  async () => {
+    const fixture = (fault?: HolderFault) =>
+      privateMaintenanceTest(import.meta.path, hung, CAP_MS, fault);
+    if (process.env.BRAIN_TEST_PRIVATE_MAINTENANCE) {
+      expect(await fixture()).toBe(false);
+      console.log("the private case waits for ever");
+      await new Promise(() => {});
+    }
+    const report = (fault?: HolderFault) => fixture(fault).then(() => "the fixture passed", String);
+    // The second holder releases its reservation but never exits.
+    const [plain, stuck] = await Promise.all([
+      report(),
+      report({ phase: "released", action: "wedge" }),
+    ]);
+    for (const message of [plain, stuck]) {
+      expect(message).toContain("the private case waits for ever");
+      expect(message).toContain("OWNED_MAINTENANCE_HOLDER_STILL_RESERVED");
+      expect(message).toContain("PRIVATE_MAINTENANCE_CASE_DEADLINE");
+      expect(message).not.toContain("Unreleased owned maintenance state");
+    }
+    expect(plain).toContain("OWNED_MAINTENANCE_HOLDER_RELEASED_AND_JOINED");
+    expect(plain).not.toContain("FOREIGN_MAINTENANCE_HOLDER_RELEASED_AND_JOINED");
+    expect(stuck).toContain("FOREIGN_MAINTENANCE_HOLDER_RELEASED_AND_JOINED");
+  },
+  CAP_MS,
+);
