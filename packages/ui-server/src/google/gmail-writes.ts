@@ -6,9 +6,11 @@
  *
  * - `gmail.modify` and `gmail.draft.save` (#4213, `prepareGmailModify`,
  *   `prepareGmailDraft`), reversible, with their inverses;
- * - `gmail.draft.send` and `gmail.trash` (#4214, `prepareGmailSend`,
- *   `prepareGmailTrash`), irreversible, always on a card, with no inverse. A
- *   send's digest goes through the account's digest ledger: a recorded or
+ * - `gmail.trash` (#4214, `prepareGmailTrash`), reversible with its inverse
+ *   while an undo can restore every label its messages held (#6003), else
+ *   irreversible, on a card, with no inverse;
+ * - `gmail.draft.send` (#4214, `prepareGmailSend`), irreversible, always on a
+ *   card, with no inverse. A send's digest goes through the account's digest ledger: a recorded or
  *   pending digest refuses before any card, and a send reserves its digest
  *   synchronously at its final admission, immediately before the request
  *   that may send it.
@@ -85,7 +87,7 @@ export function clientHooks(
   return {
     admit: finalAdmission,
     check: () => (hooks ? hooks.check() : NOT_ADMITTED),
-    // Without the engine there is no inverse to record a change in, so a modify stops before its next call.
+    // Without the engine there is no inverse to record a change in, so a modify or trash stops before its next call.
     changed: (messageId) =>
       hooks
         ? hooks.changed(messageId)
@@ -284,7 +286,7 @@ export function createGmailWriteFactories(options: {
     } satisfies PreparedGoogleWrite;
   };
 
-  /** A trash: always a card, one `trash_message` call per message, and no inverse until one is proven (#4214 scope 3). */
+  /** A trash: one `trash_message` call per message, and the inverse of a trash an undo can restore (#6003). */
   const trash: NonNullable<GoogleWriteFactories["gmail.trash"]> = async (
     turn,
     call,
@@ -307,10 +309,19 @@ export function createGmailWriteFactories(options: {
       },
       call.input,
     );
+    const at = now();
     return {
       operation: "gmail.trash",
       input: call.input,
-      card: cardFor("gmail.trash", "irreversible", prepared.payload, []),
+      card: cardFor(
+        "gmail.trash",
+        prepared.inverse ? "reversible" : "irreversible",
+        prepared.payload,
+        [],
+      ),
+      ...(prepared.inverse
+        ? { inverse: { ...prepared.inverse, createdAt: at, expiresAt: at + INVERSE_LIFETIME_MS } }
+        : {}),
       facts: prepared.facts,
       classificationFacts: prepared.classificationFacts,
       dispatches: prepared.dispatches,

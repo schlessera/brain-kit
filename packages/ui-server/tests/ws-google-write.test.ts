@@ -22,6 +22,7 @@ import { testPasswordHash } from "../../../tests/helpers/test-password";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 import { withCachedOrdinaryHostProbe } from "./helpers/boot-probe-cache.js";
 import { seedTestUiDb } from "./helpers/seed-ui-db.js";
+import { requireTurnFreeSpace } from "./helpers/turn-free-space.js";
 import { withSqliteWriterPoolForTest } from "../src/db/write-worker.js";
 installFixtureNativeStartupViews();
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -187,6 +188,7 @@ interface Options {
   linkedBrain?: boolean;
   explicitLedger?: boolean;
   reversible?: "ask" | "allow";
+  irreversible?: "ask" | "deny";
   /** Connect without the Gmail write scope, as `brain google connect` without `--write` does (#5518). */
   readOnly?: boolean;
   /** Fake MCP answers by `<tool>` or `<tool> <id>`, and an observer of each call as it arrives. */
@@ -198,15 +200,18 @@ interface Options {
   beforeAnswer?: (app: App, frame: Record<string, unknown>) => void | Promise<void>;
 }
 async function hosted(backendId: "pi" | "claude", options: Options = {}) {
+  // In the checkout: the host refuses a Google home inside a temp area (`home_overlaps_temp`).
   await mkdir(resolve("tmp"), { recursive: true });
   const root = await mkdtemp(resolve("tmp/google-ws-")),
     brain = resolve(root, "brain");
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
+  // Below the scope monitor's floor the turn is cancelled, which reads as a missing card (#6835).
+  requireTurnFreeSpace(brain, undefined, "checkout");
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(
     resolve(brain, "context/policies/governance.md"),
-    `---\nschema_version: 1\ngoogle:\n  enabled: true\n  account: odysseus@example.com\n  services: [gmail]\n  modes: { reversible: ${options.reversible ?? "ask"} }\n${options.googlePolicy ?? ""}---\nIthaca's mail rules.\n`,
+    `---\nschema_version: 1\ngoogle:\n  enabled: true\n  account: odysseus@example.com\n  services: [gmail]\n  modes: { reversible: ${options.reversible ?? "ask"}, irreversible: ${options.irreversible ?? "ask"} }\n${options.googlePolicy ?? ""}---\nIthaca's mail rules.\n`,
   );
   let app!: App;
   const fake = createIthacaMcp(options.mcp, (name) => options.onMcp?.(app, name));
@@ -1025,42 +1030,94 @@ test("google WebSocket draft save through the app refuses while another running 
 }, 60_000);
 
 for (const backend of ["claude", "pi"] as const)
-  test(`google ${backend} WebSocket trash: one card, one trash_message call per message, no inverse`, async () => {
+  test(`google ${backend} WebSocket trash under gmail.trash: allow: no card, one trash_message call per message, and its inverse recorded (#6003)`, async () => {
     const f = await hosted(backend, {
       concrete: true,
-      reversible: "allow",
-      mcp: archiveMail({
-        [`trash_message ${HALL}`]: { data: {} },
-        [`trash_message ${SWINE}`]: { data: {} },
-      }),
-      script: async (bridge) =>
-        bridge.google!({ tool: "brain_google_gmail_trash", input: { message_ids: [HALL, SWINE] } }),
+      googlePolicy: "  operations: { gmail.trash: allow }\n",
+      mcp: TRASH_MAIL(),
+      script: TRASH_BOTH,
     });
     expect(f.result, "WS_TRASH_RESULT").toEqual({
       ok: true,
       tool: "brain_google_gmail_trash",
       operation: "gmail.trash",
-      effect: "irreversible",
-      admission: "card",
+      effect: "reversible",
+      admission: "policy",
       result: { message_ids: [HALL, SWINE] },
     });
-    expect(
-      f.cards.map((card) => card.input),
-      "WS_TRASH_ONE_CARD",
-    ).toEqual([
-      expect.objectContaining({
-        operation: "gmail.trash",
-        payload: { message_ids: [HALL, SWINE] },
-      }),
-    ]);
+    expect(f.cards, "WS_TRASH_NO_CARD").toEqual([]);
     expect(
       f.fake.callsOf("trash_message").map((request) => request.params.arguments),
       "WS_TRASH_ONE_CALL_PER_MESSAGE",
     ).toEqual([{ messageId: HALL }, { messageId: SWINE }]);
     expect(
-      f.app.db.query("SELECT COUNT(*) n FROM google_inverses").get(),
-      "WS_TRASH_NO_INVERSE",
-    ).toEqual({ n: 0 });
+      f.app.db.query("SELECT operation, state FROM google_inverses").all(),
+      "WS_TRASH_INVERSE",
+    ).toEqual([{ operation: "gmail.trash", state: "confirmed" }]);
+  }, 60_000);
+
+const TRASH_MAIL = () =>
+  archiveMail({
+    [`trash_message ${HALL}`]: { data: {} },
+    [`trash_message ${SWINE}`]: { data: {} },
+  });
+const TRASH_BOTH = async (bridge: BackendBridge) =>
+  bridge.google!({ tool: "brain_google_gmail_trash", input: { message_ids: [HALL, SWINE] } });
+
+for (const [backend, answer] of [
+  ["claude", "allow"],
+  ["pi", "allow"],
+  ["claude", "decline"],
+] as const)
+  test(`google ${backend} WebSocket trash under modes.reversible: allow alone still waits for its card, ${answer === "allow" ? "approved" : "declined"} (#6003)`, async () => {
+    const waiting: number[] = [];
+    let trashes = 0;
+    const f = await hosted(backend, {
+      concrete: true,
+      reversible: "allow",
+      answer,
+      mcp: TRASH_MAIL(),
+      beforeAnswer: () => {
+        waiting.push(trashes);
+      },
+      onMcp: (_app, name) => {
+        if (name === "trash_message") trashes++;
+      },
+      script: TRASH_BOTH,
+    });
+    expect([f.cards.length, waiting], "WS_TRASH_WAITS_FOR_CARD").toEqual([1, [0]]);
+    expect(f.result, "WS_TRASH_CARD_RESULT").toMatchObject(
+      answer === "allow"
+        ? { ok: true, effect: "reversible", admission: "card" }
+        : { ok: false, error: { code: "approval_declined" } },
+    );
+    expect(
+      f.fake.callsOf("trash_message").map((request) => request.params.arguments),
+      "WS_TRASH_CARD_WRITES",
+    ).toEqual(answer === "allow" ? [{ messageId: HALL }, { messageId: SWINE }] : []);
+    expect(
+      f.app.db.query("SELECT operation, state FROM google_inverses").all(),
+      "WS_TRASH_CARD_INVERSE",
+    ).toEqual(answer === "allow" ? [{ operation: "gmail.trash", state: "confirmed" }] : []);
+  }, 60_000);
+
+for (const backend of ["claude", "pi"] as const)
+  test(`google ${backend} WebSocket trash under modes.irreversible: deny is refused with nothing sent to Google, though reversible changes are allowed (#6003)`, async () => {
+    const f = await hosted(backend, {
+      concrete: true,
+      reversible: "allow",
+      irreversible: "deny",
+      mcp: TRASH_MAIL(),
+      script: TRASH_BOTH,
+    });
+    expect(f.result, "WS_TRASH_DENIED").toMatchObject({
+      ok: false,
+      error: { code: "policy_denied", reason: "class_denied" },
+    });
+    expect(
+      [f.cards, f.fake.callsOf("get_message"), f.fake.callsOf("trash_message")],
+      "WS_TRASH_DENIED_SENDS_NOTHING",
+    ).toEqual([[], [], []]);
   }, 60_000);
 
 // ------------------------------------------------------------------ #4213 over the MCP write tools
