@@ -1945,7 +1945,7 @@ test("undo of a trash untrashes each message and puts back exactly the labels it
     [SWINE]: ["SENT"],
   });
   expect(
-    f.list().inverses.map((item) => [item.operation, item.undo]),
+    (await f.list()).inverses.map((item) => [item.operation, item.undo]),
     "UNDO_TRASH_OFFERED",
   ).toEqual([["gmail.trash", { available: true, reason: null }]]);
   const before = f.writes().length;
@@ -2058,7 +2058,7 @@ test("undo of a trash refuses, says why, never untrashes and stays offered when 
     expect(await f.run(id), `UNDO_TRASH_REFUSES ${name}`).toMatchObject({ ok: false, error });
     expect(wrote(f, before), `UNDO_TRASH_REFUSED_WRITES_NOTHING ${name}`).toEqual([]);
     expect(
-      [inverses(f.db)[0]!.state, f.list().inverses[0]!.undo.available],
+      [inverses(f.db)[0]!.state, (await f.list()).inverses[0]!.undo.available],
       `UNDO_TRASH_REFUSED_STAYS ${name}`,
     ).toEqual(["confirmed", true]);
   }
@@ -2078,7 +2078,7 @@ test("undo of a trash whose labels cannot be confirmed after the untrash is unkn
     [undone.state, undone.inverse.undo.restored, undone.inverse.undo.unknown],
     "UNDO_TRASH_UNKNOWN_STORED",
   ).toEqual(["unknown", [HALL], [LOOM]]);
-  expect(f.list().inverses[0]!.undo, "UNDO_TRASH_UNKNOWN_NOT_OFFERED").toEqual({
+  expect((await f.list()).inverses[0]!.undo, "UNDO_TRASH_UNKNOWN_NOT_OFFERED").toEqual({
     available: false,
     reason: "undo_outcome_unknown",
   });
@@ -2173,7 +2173,7 @@ test.each([
       mayHaveChanged: { cause: "undo", operation: "gmail.trash", messageIds: [HALL] },
     });
     expect(
-      [inverses(f.db)[0]!.state, f.list().inverses[0]!.undo.available],
+      [inverses(f.db)[0]!.state, (await f.list()).inverses[0]!.undo.available],
       "UNDO_TRASH_THREAD_UNPROVEN_STORED",
     ).toEqual(["unknown", false]);
   },
@@ -2235,7 +2235,7 @@ test("a trash and its undo still refuse a message their pre-read answers without
     error: { reason: "undo_target_unreadable" },
   });
   expect(wrote(f, before), "UNDO_TRASH_PREREAD_WRITES_NOTHING").toEqual([]);
-  expect(f.list().inverses[0]!.undo.available, "UNDO_TRASH_PREREAD_STAYS").toBe(true);
+  expect((await f.list()).inverses[0]!.undo.available, "UNDO_TRASH_PREREAD_STAYS").toBe(true);
   // A trash's own pre-read refuses it too: the labels to put back would be a guess.
   f.mailbox.messages.get(SWINE)!.labelIds = [];
   expect(
@@ -2263,11 +2263,11 @@ test("undo of a thread's trash is offered, and restores both messages, only when
     ).toMatchObject({ ok: true, effect: named ? "reversible" : "irreversible" });
     for (const id of [HALL, SWINE]) expect(labelsOf(f, id)).toContain("TRASH");
     expect(
-      f.list().inverses.map((item) => item.undo.available),
+      (await f.list()).inverses.map((item) => item.undo.available),
       `UNDO_THREAD_OFFERED ${named}`,
     ).toEqual(named ? [true] : []);
     // An irreversible trash that finished left nothing in doubt either.
-    expect(f.list().unknown.changes, `UNDO_THREAD_NOTHING_UNKNOWN ${named}`).toEqual([]);
+    expect((await f.list()).unknown.changes, `UNDO_THREAD_NOTHING_UNKNOWN ${named}`).toEqual([]);
     if (!named) continue;
     expect(await f.run(latest(f.db)), "UNDO_THREAD_RESTORED").toMatchObject({
       ok: true,
@@ -2285,7 +2285,7 @@ test("a trash whose outcome is unknown is listed with what may have moved and ne
     input: { message_ids: [HALL, SWINE] },
   });
   const id = latest(f.db);
-  expect(f.list().unknown.changes, "UNDO_TRASH_UNKNOWN_LISTED").toEqual([
+  expect((await f.list()).unknown.changes, "UNDO_TRASH_UNKNOWN_LISTED").toEqual([
     expect.objectContaining({
       inverseId: id,
       operation: "gmail.trash",
