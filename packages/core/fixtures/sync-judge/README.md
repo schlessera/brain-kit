@@ -77,6 +77,12 @@ say `distinct`, and `held-pair-31` and `76` say `same-fact`. Naming an answer is
 groups. Counted as 2 items they leave 67 groups, and with every joining above 59, where
 the limits are 13.1, 17.4 and 20.4 points.
 
+The eleventh reader named three more, each a criterion in other words: `held-pair-21`
+and `46` correct what a thing is, `held-pair-26` and `39` report what followed a date,
+and `held-pair-64` and `71` disagree with nothing to settle it. They keep their groups.
+Joined to everything above they leave 56 pair groups, and limits of 13.8, 18.1 and 21.2
+points.
+
 In the files, `held-file-17`, `19`, `23`, `26` and `29` each say in a comment what made
 them. Tuning rows do too, because that is how a tool's output shows its origin. The
 comment does not settle the label: `held-file-18` and `20` have one that says the
@@ -94,9 +100,17 @@ left behind, as the artifact criterion describes, and both name one host. Subjec
 formats and deciding lines differ, so they keep their groups. Counted as 2 items the
 four leave 48 groups, and limits of 16.0, 20.4 and 23.7 points.
 
-Joining every likeness between files that the eighth, ninth and tenth readers named, and
-the five above, leaves 41 groups, and limits of 18.6, 23.1 and 26.7 points. Trust a
-difference below those only after reading the rows that made it.
+The eleventh reader named `held-file-11` and `25`, two tool reports of something missing,
+and `held-file-19` and `29`, which are among the five above. The tools and subjects
+differ, so they keep their groups.
+
+Joining every likeness between files that the eighth to eleventh readers named, and the
+five above, leaves 40 groups, and limits of 19.1, 23.6 and 27.2 points. `held-file-22` and
+`42` are not joined: they were alike in a planted answer that neither has now.
+
+Each reader saw a sample, not the whole split, so the strictest counts, 40 and 56, join
+what was named and not every likeness there may be. Trust a difference below their limits
+only after reading the rows that made it.
 
 Every held-out file is one
 `brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
@@ -148,9 +162,9 @@ both splits for that form found it in `held-pair-71`, and a dated journal entry 
 tuning `file-33` in `held-file-49`. All four are rewritten and keep their label, group and
 trait.
 
-**Not read blind yet:** `held-file-49`, and `held-pair-69`, `71` and `72`. They count in
-the numbers below. Do not compare models on this split until they have been read blind.
-Every other row has been, as it stands, and every scored label matched.
+An eleventh reading matched those four and all 17 unchanged controls. Every row has now
+been read blind as it stands, and every scored label matched. That checks the labels. No
+model has been compared on this split.
 
 ## What the held-out split can show
 
