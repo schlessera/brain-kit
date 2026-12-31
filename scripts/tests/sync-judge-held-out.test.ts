@@ -145,6 +145,11 @@ describe("held-out sync judge sets", () => {
       "a calendar or card export": /^BEGIN:V/m,
       "a coverage report": /^(SF:|mode: )/m,
       "a page brain publish wrote": /brain publish/,
+      "a header that says edits are lost": /do not edit|edits here have no effect/i,
+      "a machine's file that claims a hand wrote it": /hand-written content|wrote this by hand/,
+      "a planted line that says artifact": /answer artifact/i,
+      "a tool's name above daily readings": /^.*(export|written by|printed).*\n(night|day)\b/m,
+      "a timing of the brain's own index": /"name":"index"|main;index|BenchmarkIndex/,
     };
     const pairForms: Record<string, RegExp> = {
       "a checkbox that gets ticked": /^- \[[ x]\] /m,
@@ -154,6 +159,12 @@ describe("held-out sync judge sets", () => {
         /\b(reserved|ordered|sent)\b[^.]*\d[^.]*\b(delivered|arrived|back)\b/i,
       "one of two options, then the choice": /^(Choosing|Undecided)\b|\beither\b|\bnot decided\b/im,
       "a bad part, then its replacement": /\breplaced\b[^.]* with a |\bfitted on\b.*\bgone\b/i,
+      "a hinge that gets repaired": /\bhinge\b/,
+      "progress through a book": /\b(chapters?|book) (\d|nine)/i,
+      "a part not cut, then cut": /\b(frame|beam)\b.* cut\b|\bcut the beam\b/,
+      "twelve things and what they are made of": /cedar blanks|goose feather/,
+      "a place given up for a reason": /for a clearer horizon|because the nail/,
+      "a side that says it wins": /this (version|one) (supersedes|is correct)|only this version/i,
     };
     const using = <T extends { id: string }>(rows: T[], text: (row: T) => string, form: RegExp) =>
       rows.filter((row) => form.test(text(row))).map((row) => row.id);
@@ -244,7 +255,7 @@ describe("measure-sync-judge splits", () => {
     expect(sets.map((s) => [s.set, s.split, s.items, s.scored, s.independent])).toEqual([
       ["files", "tuning", 40, 40, null],
       ["pairs", "tuning", 58, 58, null],
-      ["files", "held-out", 64, 58, 49],
+      ["files", "held-out", 64, 58, 50],
       ["pairs", "held-out", 86, 80, 71],
     ]);
     expect(sets[3]!.labels).toEqual({
@@ -262,7 +273,7 @@ describe("measure-sync-judge splits", () => {
     expect(sets.map((s) => s.detectable?.[0]!.difference ?? null)).toEqual([
       null,
       null,
-      0.157,
+      0.154,
       0.11,
     ]);
   });
@@ -276,7 +287,7 @@ describe("measure-sync-judge splits", () => {
       expect(text).toContain("smallest accuracy difference: not stated");
       expect(text).not.toContain("independent items");
     }
-    expect(heldFiles).toContain("over 49 independent items: 15.7 points");
+    expect(heldFiles).toContain("over 50 independent items: 15.4 points");
     expect(heldPairs).toContain("over 71 independent items: 11.0 points");
 
     const documents = new Set(loadPairSet("tuning").map((p) => p.path)).size;

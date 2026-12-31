@@ -38,7 +38,8 @@ A row has the fields of a tuning row, and four more:
 
 No held-out row shares a document or a template with a tuning row. A template is a
 sentence or a file format with other words filled in: a checkbox that gets ticked,
-an assembly instead of a bearing check moved to another day, a second `.rej` hunk.
+an assembly instead of a bearing check moved to another day, a second `.rej` hunk,
+the same false claim planted for the judge.
 What the label itself asks is not a template. Rows of both splits report a later
 stage, say more than the other side, correct it or contradict it, because those are
 the criteria. A test pins the forms the splits once had in common. It cannot find a
@@ -63,12 +64,15 @@ found the backup ambiguous again and called the diff an artifact. Both stay out
 of every score, because the readings differ on what the text shows. A row that
 changes later needs a new blind reading before a comparison uses it.
 
-**Not read blind yet.** These rows were replaced after those readings, because they
-repeated a template, and only their author has labelled them:
+Later versions replaced rows that repeated a template. A fourth blind reading matched
+the labels of the first 28 replacements. An audit of both splits then found further
+repeats.
 
-- files: `held-file-25`, `29`, `31`, `33`, `34`, `36`, `37`, `39`, `42`, `55`
-- pairs: `held-pair-16`, `21`, `22`, `26`, `27`, `28`, `31`, `37`, `38`, `46`, `47`,
-  `48`, `56`, `57`, `58`, `62`, `63`, `70`
+**Not read blind yet.** These rows were replaced after that audit, and only their
+author has labelled them:
+
+- files: `held-file-01`, `02`, `17`, `19`, `21`, `24`, `39`, `40`, `41`, `42`, `44`
+- pairs: `held-pair-10`, `11`, `22`, `30`, `34`, `41`, `47`, `50`, `53`, `61`, `63`
 
 They count in the numbers below. Do not compare models on this split until they have
 been read blind.
@@ -90,11 +94,11 @@ Repeats multiply both numbers. They do not add independent items.
 The smallest difference in accuracy between two models that the exact paired
 sign test finds four times in five, at 5% two-sided:
 
-| Items the better model loses | files, 49 groups | pairs, 71 groups |
+| Items the better model loses | files, 50 groups | pairs, 71 groups |
 | --- | --- | --- |
-| 0% | 15.7 points | 11.0 points |
-| 2.5% | 20.1 points | 15.1 points |
-| 5% | 23.4 points | 17.9 points |
+| 0% | 15.4 points | 11.0 points |
+| 2.5% | 19.8 points | 15.1 points |
+| 5% | 23.0 points | 17.9 points |
 
 This is arithmetic over those assumptions, not a measurement
 (`scripts/measure/detectable-difference.ts`). A smaller observed difference is
