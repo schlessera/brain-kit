@@ -4,7 +4,16 @@
  * WebSocket, and what trusting it changes.
  */
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  onTestFinished,
+  spyOn,
+  test,
+} from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -50,6 +59,7 @@ import { resolveLocalMode } from "../src/local/mode";
 import { createBridgeContext } from "../src/ws/bridge-capabilities/context";
 import { createPolicyProposal } from "../src/ws/bridge-capabilities/policy-proposal";
 import { CLIENT_MESSAGE_HANDLERS } from "../src/ws/handlers/index";
+import { WsHost } from "../src/ws/host";
 import type { RunningTurn } from "../src/ws/turns";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation";
@@ -1087,6 +1097,27 @@ describe("a refused message is answered with what its sender waits for (#3136)",
   });
 
   test("a card or question answered after the directory was replaced comes back, still waiting", async () => {
+    // A running turn's journal is broadcast whenever a save of the turn commits, which no
+    // message asks for, so under load it lands between an answer and its reply. Each one is
+    // held here and let through just before an answer is sent, so that happens every time.
+    const publish = WsHost.prototype.publishTurnJournal;
+    const saves: ((observedAt: number) => Record<string, unknown>)[] = [];
+    const published = spyOn(WsHost.prototype, "publishTurnJournal").mockImplementation(function (
+      this: WsHost,
+      turnId,
+      sessionId,
+      summary,
+    ) {
+      saves.push((observedAt) => {
+        const journal = { ...summary, observedAt };
+        publish.call(this, turnId, sessionId, journal);
+        return { type: "turn_journal", sessionId, turnId, journal };
+      });
+    });
+    onTestFinished(() => published.mockRestore());
+    let landed = 0;
+    /** Broadcast the turn's journal now, observed later each time: an exact repeat is not sent. */
+    const journalLands = () => saves.at(-1)!(++landed);
     const repository = hostileRepository("cards");
     const outcomes: string[] = [];
     const backend = makeFakeBackend({
@@ -1131,10 +1162,16 @@ describe("a refused message is answered with what its sender waits for (#3136)",
     );
     const card = raised("tool_approval_request")!,
       question = raised("ask_user_request")!;
+    await until(() => saves.length > 0, "a save of the turn");
     await client.answered();
     replaceDirectory(repository.brain);
     const refused = { type: "error", code: "CAPABILITY_UNAVAILABLE", message: REPLACED };
     for (const type of ["tool_approval", "tool_denial"] as const) {
+      const journal = journalLands();
+      expect(journal, "THE_RUNNING_TURNS_JOURNAL").toMatchObject({
+        sessionId: SESSION,
+        turnId: card.turnId,
+      });
       client.send({
         type,
         toolUseId: "harbour",
@@ -1142,20 +1179,27 @@ describe("a refused message is answered with what its sender waits for (#3136)",
         ...(card.revision ? { revision: card.revision } : {}),
         ...(type === "tool_denial" ? { message: "No." } : {}),
       });
-      expect(await client.answered(), `CARD_COMES_BACK after ${type}`).toEqual([refused, card]);
+      expect(await client.answered(), `CARD_COMES_BACK after ${type}`).toEqual([
+        journal,
+        refused,
+        card,
+      ]);
     }
+    const beside = journalLands();
     client.send({
       type: "ask_user_cancel",
       requestId: question.requestId,
       turnId: question.turnId,
     });
     expect(await client.answered(), "QUESTION_COMES_BACK").toEqual([
+      beside,
       { ...refused, requestId: question.requestId },
       question,
     ]);
     // One that names another turn, or no card at all, is told only what it would be told anyway.
+    const alone = journalLands();
     client.send({ type: "tool_approval", toolUseId: "harbour", turnId: "another-turn" });
-    expect(await client.answered()).toEqual([refused]);
+    expect(await client.answered(), "ANOTHER_TURN_IS_ONLY_REFUSED").toEqual([alone, refused]);
     expect(outcomes, "NOTHING_WAS_SETTLED").toEqual([]);
     // Stopping the turn is never refused.
     client.send({ type: "cancel", sessionId: SESSION });
