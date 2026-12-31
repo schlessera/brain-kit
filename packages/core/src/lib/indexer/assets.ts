@@ -22,6 +22,29 @@ import { resolve } from "path";
 import type { Asset, DocumentType } from "../types.js";
 import { assetDescriptionLookup, loadAssetCache } from "./caches.js";
 import type { AssetEmbedTask, AssetTask, ExistingDoc, IndexRun } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const idRow = rowShape("id", { id: number });
+const undescribedAssetRow = rowShape("undescribed asset", {
+  docId: number,
+  path: text,
+  title: text,
+  docType: text,
+  mimeType: text,
+  hash: text,
+});
+const contentHashRow = rowShape("content hash", { content_hash: text });
+const assetFingerprintRow = rowShape("asset fingerprint", {
+  path: text,
+  stat_fingerprint: nullable(text),
+});
+const unembeddedAssetRow = rowShape("unembedded asset", {
+  docId: number,
+  path: text,
+  mimeType: text,
+  docType: text,
+  description: text,
+});
 
 /** How many vision calls are in flight at once. */
 const DESCRIBE_CONCURRENCY = 10;
@@ -149,7 +172,7 @@ function persistChangedAssets(
         run.now,
       );
 
-      const docRow = st.getDocId.get(asset.path) as { id: number } | null;
+      const docRow = idRow.maybe(st.getDocId.get(asset.path));
       if (!docRow) continue;
 
       st.insertChunk.run(docRow.id, 0, asset.title, placeholder, 0);
@@ -177,22 +200,17 @@ function queuePlaceholderRetries(
   assetsOnDisk: Set<string>,
 ): AssetTask[] {
   const already = new Set(queued.map((t) => t.docId));
-  const rows = run.db
-    .prepare(
-      `SELECT d.id AS docId, d.path, d.title, d.type AS docType,
+  const rows = undescribedAssetRow.all(
+    run.db
+      .prepare(
+        `SELECT d.id AS docId, d.path, d.title, d.type AS docType,
               d.asset_type AS mimeType, d.content_hash AS hash
        FROM documents d
        WHERE d.asset_type != 'markdown'
          AND (d.content LIKE '[Image:%' OR d.content LIKE '[PDF:%')`,
-    )
-    .all() as {
-    docId: number;
-    path: string;
-    title: string;
-    docType: string;
-    mimeType: string;
-    hash: string;
-  }[];
+      )
+      .all(),
+  );
 
   const retries: AssetTask[] = [];
   for (const row of rows) {
@@ -221,7 +239,7 @@ function makeFinisher(run: IndexRun, st: Statements, embedQueue: AssetEmbedTask[
   const finish = (task: AssetTask, description: string) => {
     // A plain index run can delete this asset while the vision call is away.
     // Do not resurrect its FTS row or enqueue an embedding for a missing doc.
-    const row = current.get(task.docId) as { content_hash: string } | null;
+    const row = contentHashRow.maybe(current.get(task.docId));
     if (!row || row.content_hash !== task.hash) return;
     st.updateChunkContent.run(description, task.docId);
     st.updateDocContent.run(description, task.docId);
@@ -385,12 +403,14 @@ export async function indexAssets(
  */
 export function indexCoversAssets(run: IndexRun, assets: Asset[]): boolean {
   if (assets.length === 0) return true;
-  const rows = run.db
-    .prepare(
-      `SELECT path, stat_fingerprint FROM documents
+  const rows = assetFingerprintRow.all(
+    run.db
+      .prepare(
+        `SELECT path, stat_fingerprint FROM documents
        WHERE asset_type != 'markdown' AND content_hash IS NOT NULL`,
-    )
-    .all() as { path: string; stat_fingerprint: string | null }[];
+      )
+      .all(),
+  );
   const indexed = new Map(rows.map((r) => [r.path, r.stat_fingerprint]));
   for (const asset of assets) {
     const fingerprint = indexed.get(asset.path);
@@ -419,9 +439,10 @@ export function queueAssetsMissingVectors(
   assetsOnDisk: Set<string>,
 ): AssetEmbedTask[] {
   const already = new Set(queued.map((a) => a.docId));
-  const rows = run.db
-    .prepare(
-      `SELECT d.id AS docId, d.path AS path, d.asset_type AS mimeType, d.type AS docType,
+  const rows = unembeddedAssetRow.all(
+    run.db
+      .prepare(
+        `SELECT d.id AS docId, d.path AS path, d.asset_type AS mimeType, d.type AS docType,
               c.content AS description
        FROM documents d
        JOIN chunks c ON c.document_id = d.id AND c.chunk_index = 0
@@ -429,14 +450,9 @@ export function queueAssetsMissingVectors(
          AND c.content NOT LIKE '[Image:%' AND c.content NOT LIKE '[PDF:%'
          AND c.id NOT IN (SELECT chunk_id FROM vec_chunks)
        ORDER BY d.id`,
-    )
-    .all() as {
-    docId: number;
-    path: string;
-    mimeType: string;
-    docType: string;
-    description: string;
-  }[];
+      )
+      .all(),
+  );
 
   const missing: AssetEmbedTask[] = [];
   for (const row of rows) {

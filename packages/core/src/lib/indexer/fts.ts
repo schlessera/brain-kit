@@ -18,6 +18,10 @@
 import { createChunksFts, setMeta } from "../db.js";
 import { builtFtsTokenizer, FTS_TOKENIZER_META, ftsTokenizer } from "../search-language.js";
 import type { IndexRun } from "./types.js";
+import { number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const countRow = rowShape("count", { n: number });
+const columnRow = rowShape("column", { name: text });
 
 /**
  * Before parsing: whether `documents_fts` needs rebuilding for the configured
@@ -30,8 +34,7 @@ export function planFtsTokenizer(run: IndexRun): boolean {
   if (built === wanted) return false;
   run.ftsRebuilt = true;
   // A new index was simply built for the language; only a real switch is news.
-  const indexed =
-    (run.db.prepare("SELECT COUNT(*) AS n FROM documents").get() as { n: number }).n > 0;
+  const indexed = countRow.one(run.db.prepare("SELECT COUNT(*) AS n FROM documents").get()).n > 0;
   if (indexed) {
     run.report(
       `Full-text index rebuilt for search.language "${run.taxonomy.searchLanguage}" (tokenizer ${wanted}, was ${built})`,
@@ -60,9 +63,9 @@ export function applyFtsTokenizer(run: IndexRun): void {
     const columns =
       built === null
         ? []
-        : (run.db.prepare("PRAGMA table_info(documents_fts)").all() as { name: string }[]).map(
-            (c) => c.name,
-          );
+        : columnRow
+            .all(run.db.prepare("PRAGMA table_info(documents_fts)").all())
+            .map((c) => c.name);
     if (columns.length > 0) {
       run.db.run("DROP TABLE IF EXISTS temp.documents_fts_copy");
       run.db.run(

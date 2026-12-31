@@ -3,6 +3,16 @@ import { statSync } from "fs";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { retryRecovery, SCHEMA_VERSION } from "../lib/db.js";
 import type { QueryCode, QueryResult, Root } from "./types.js";
+import {
+  nullable,
+  RowShapeError,
+  rowShape,
+  text as textColumn,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const columnRow = rowShape("column", { name: textColumn });
+const metadataRow = rowShape("index metadata", { key: textColumn, value: textColumn });
+const newestRow = rowShape("newest", { newest: nullable(textColumn) });
 /** Private control flow: native messages and input values never escape. */
 export class QueryFailure extends Error {
   constructor(readonly code: QueryCode) {
@@ -22,15 +32,7 @@ function requireColumns(db: Database, tables: Record<string, string[]>): void {
     if (!db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
       throw new QueryFailure("corrupt_index");
     const columns = new Set(
-      db
-        .query<
-          {
-            name: string;
-          },
-          []
-        >(`PRAGMA table_info(${table})`)
-        .all()
-        .map((r) => r.name),
+      columnRow.all(db.query<unknown, []>(`PRAGMA table_info(${table})`).all()).map((r) => r.name),
     );
     if (required.some((column) => !columns.has(column))) throw new QueryFailure("corrupt_index");
   }
@@ -44,15 +46,8 @@ function compatibility(
 } {
   requireColumns(db, { index_metadata: ["key", "value"] });
   const meta = new Map(
-    db
-      .query<
-        {
-          key: string;
-          value: string;
-        },
-        []
-      >("SELECT key, value FROM index_metadata")
-      .all()
+    metadataRow
+      .all(db.query<unknown, []>("SELECT key, value FROM index_metadata").all())
       .map((r) => [r.key, r.value]),
   );
   const version = meta.get("schema_version") ?? "";
@@ -109,6 +104,7 @@ function safeCode(error: unknown): QueryCode {
     if (/^SQLITE_(CORRUPT|NOTADB|ERROR|SCHEMA)/.test(code)) return "corrupt_index";
     if (code === "ENOENT") return "missing_index";
   }
+  if (error instanceof RowShapeError) return "corrupt_index";
   return "unavailable_index";
 }
 /** Every call validates, opens afresh, pins compatibility/results, and closes. */
@@ -144,14 +140,9 @@ export function withSnapshot<T>(
       return db.transaction(() => {
         const { meta, schemaVersion } = compatibility(connection, feature);
         const newestIndexedAt =
-          connection
-            .query<
-              {
-                newest: string | null;
-              },
-              []
-            >("SELECT MAX(indexed_at) AS newest FROM documents")
-            .get()?.newest ?? null;
+          newestRow.maybe(
+            connection.query<unknown, []>("SELECT MAX(indexed_at) AS newest FROM documents").get(),
+          )?.newest ?? null;
         const value = read(connection, meta, schemaVersion);
         return { ok: true as const, value, snapshot: { schemaVersion, newestIndexedAt } };
       })();

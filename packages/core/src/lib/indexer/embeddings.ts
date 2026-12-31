@@ -36,6 +36,20 @@ import {
   embeddingTextKey,
   prepareVectorStore,
 } from "./vectors.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const documentTypeRow = rowShape("document type", { path: text, type: text });
+const embeddableChunkRow = rowShape<EmbeddableChunk>("embeddable chunk", {
+  id: number,
+  document_id: number,
+  heading: text,
+  content: text,
+  context: nullable(text),
+  title: text,
+  summary: nullable(text),
+});
+const lastChunkRow = rowShape("last chunk", { last: number });
+const firstChunkRow = rowShape("first chunk", { id: number, content: text });
 
 /** Texts per provider call. */
 const BATCH_SIZE = 50;
@@ -46,9 +60,13 @@ const ASSET_CONCURRENCY = 10;
 /** Recheck after asynchronous context/file work, before sending captured bytes. */
 function routeStillAllows(run: IndexRun, chunkId: number): boolean {
   if (!run.embeddingRouting) return true;
-  const doc = run.db
-    .query("SELECT d.path,d.type FROM documents d JOIN chunks c ON c.document_id=d.id WHERE c.id=?")
-    .get(chunkId) as { path: string; type: string } | null;
+  const doc = documentTypeRow.maybe(
+    run.db
+      .query(
+        "SELECT d.path,d.type FROM documents d JOIN chunks c ON c.document_id=d.id WHERE c.id=?",
+      )
+      .get(chunkId),
+  );
   return Boolean(
     doc &&
     unaliasedEmbeddingSource(run.root, doc.path) &&
@@ -64,16 +82,18 @@ function routeStillAllows(run: IndexRun, chunkId: number): boolean {
 /** One page of missing chunks; the parent body is fetched once per document later. */
 function chunksNeedingVectors(run: IndexRun, after: number, through: number): EmbeddableChunk[] {
   const eligible = embeddingEligibilitySql(run.taxonomy, run.embeddingRouting?.excludedDocuments);
-  return run.db
-    .prepare(
-      `SELECT c.id, c.document_id, c.heading, c.content, c.context, d.title, d.summary
+  return embeddableChunkRow.all(
+    run.db
+      .prepare(
+        `SELECT c.id, c.document_id, c.heading, c.content, c.context, d.title, d.summary
      FROM chunks c JOIN documents d ON d.id = c.document_id
      WHERE d.asset_type = 'markdown' AND c.id > ? AND c.id <= ?
        AND (${eligible.sql})
        AND NOT EXISTS (SELECT 1 FROM vec_chunks v WHERE v.chunk_id = c.id)
      ORDER BY c.id LIMIT ?`,
-    )
-    .all(after, through, ...eligible.params, BATCH_SIZE * CONCURRENCY) as EmbeddableChunk[];
+      )
+      .all(after, through, ...eligible.params, BATCH_SIZE * CONCURRENCY),
+  );
 }
 
 /** Generate contexts and vectors for one bounded page at a time. */
@@ -81,9 +101,9 @@ async function embedMarkdownChunks(run: IndexRun, provider: EmbeddingProvider): 
   const writeVectors = createVectorWriter(run, provider);
   // A finite high-water mark prevents an active editor from extending this run
   // forever. Failed chunks are passed by the cursor and retried NEXT run.
-  const { last } = run.db.query("SELECT COALESCE(MAX(id), 0) AS last FROM chunks").get() as {
-    last: number;
-  };
+  const { last } = lastChunkRow.one(
+    run.db.query("SELECT COALESCE(MAX(id), 0) AS last FROM chunks").get(),
+  );
   let after = 0;
   let skipped = 0;
   let reusedTotal = 0;
@@ -191,7 +211,7 @@ async function embedAssets(
 
   const tasks = queue
     .map((asset) => {
-      const chunkRow = getChunkId.get(asset.docId) as { id: number; content: string } | null;
+      const chunkRow = firstChunkRow.maybe(getChunkId.get(asset.docId));
       return { ...asset, chunkId: chunkRow?.id ?? null, content: chunkRow?.content ?? "" };
     })
     .filter((a): a is typeof a & { chunkId: number } => a.chunkId !== null);

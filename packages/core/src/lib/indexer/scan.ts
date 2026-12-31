@@ -18,6 +18,23 @@ import { ASSET_EXTENSIONS } from "../types.js";
 import type { Asset } from "../types.js";
 import type { Taxonomy } from "../taxonomy.js";
 import type { ExistingDoc, IndexOptions, IndexRun, ParseResult } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const existingDocRow = rowShape<ExistingDoc & { path: string }>("indexed document", {
+  id: number,
+  asset_type: text,
+  content_hash: nullable(text),
+  chunker_version: nullable(number),
+  accepted_mtime: nullable(text),
+  stat_fingerprint: nullable(text),
+  path: text,
+});
+const corpusRow = rowShape<CorpusRow>("corpus", {
+  path: text,
+  title: text,
+  aliases: nullable(text),
+  name_keys: nullable(text),
+});
 
 /**
  * Scan `root` for *.md files, excluding configured dirs and files.
@@ -112,11 +129,13 @@ export function getAssetFiles(root: string, taxonomy: Taxonomy): Asset[] {
  * candidates of the deletion sweep. A targeted run plans from it too.
  */
 export function loadExistingDocs(db: Database): Map<string, ExistingDoc> {
-  const rows = db
-    .prepare(
-      "SELECT id, path, asset_type, content_hash, chunker_version, accepted_mtime, stat_fingerprint FROM documents",
-    )
-    .all() as (ExistingDoc & { path: string })[];
+  const rows = existingDocRow.all(
+    db
+      .prepare(
+        "SELECT id, path, asset_type, content_hash, chunker_version, accepted_mtime, stat_fingerprint FROM documents",
+      )
+      .all(),
+  );
   const existing = new Map<string, ExistingDoc>();
   for (const row of rows) {
     existing.set(row.path, {
@@ -268,14 +287,14 @@ export function completeCorpusMaps(
     for (const path of paths) aliases.set(path, [...(aliases.get(path) ?? []), alias]);
   // One statement for the whole corpus, not one per row it fills. Name keys
   // are read only for a row whose aliases span lines.
-  const rows = run.db.prepare<CorpusRow, []>(
+  const rows = run.db.prepare<unknown, []>(
     `SELECT d.path, d.title, f.aliases,
        CASE WHEN instr(f.aliases, char(10)) > 0
          THEN (SELECT group_concat(k.key, char(10)) FROM name_keys k WHERE k.document_id = d.id) END AS name_keys
      FROM documents d LEFT JOIN documents_fts f ON f.rowid = d.id WHERE d.asset_type = 'markdown'`,
   );
   let corpusAliasesFromDisk = false;
-  for (const row of rows.iterate()) {
+  for (const row of corpusRow.each(rows.iterate())) {
     const path = row.path;
     if (!wanted.has(path)) continue;
     titles.set(path, row.title);

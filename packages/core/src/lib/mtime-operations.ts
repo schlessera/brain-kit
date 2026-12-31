@@ -1,6 +1,24 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import {
+  nullable,
+  number,
+  oneOf,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const operationRow = rowShape<OperationRow>("operation", {
+  path: text,
+  id: text,
+  hash: text,
+  kind: oneOf("accept", "revoke"),
+  observed: text,
+  rowid: number,
+});
+const documentHashRow = rowShape("document hash", { path: text, hash: nullable(text) });
+const revocationRow = rowShape("revocation", { id: text, rowid: number });
 
 /** Immutable. Only revocations need to be observed: an accept must cover
  * every tombstone for its exact identity, including those learned later. */
@@ -46,12 +64,14 @@ type OperationRow = Omit<MtimeOperation, "observed"> & { observed: string; rowid
 
 function operationRows(db: Database, path?: string): OperationRow[] {
   if (!hasOperations(db)) return []; // Read-only, before schema 18.
-  return db
-    .query(
-      `SELECT rowid, id, path, hash, kind, observed FROM mtime_operations
+  return operationRow.all(
+    db
+      .query(
+        `SELECT rowid, id, path, hash, kind, observed FROM mtime_operations
        ${path === undefined ? "" : "WHERE path = ?"} ORDER BY id`,
-    )
-    .all(...(path === undefined ? [] : [path])) as OperationRow[];
+      )
+      .all(...(path === undefined ? [] : [path])),
+  );
 }
 
 export function readOperations(db: Database): MtimeOperation[] {
@@ -174,12 +194,14 @@ export function recordMtimes(
 ): number {
   return db
     .transaction(() => {
-      const rows = db
-        .query(
-          "SELECT path, content_hash AS hash FROM documents WHERE file_mtime IS NOT NULL" +
-            (path === undefined ? "" : " AND path = ?"),
-        )
-        .all(...(path === undefined ? [] : [path])) as { path: string; hash: string | null }[];
+      const rows = documentHashRow.all(
+        db
+          .query(
+            "SELECT path, content_hash AS hash FROM documents WHERE file_mtime IS NOT NULL" +
+              (path === undefined ? "" : " AND path = ?"),
+          )
+          .all(...(path === undefined ? [] : [path])),
+      );
       const revocations = db.query(
         "SELECT rowid, id FROM mtime_operations WHERE path=? AND hash=? AND kind='revoke' ORDER BY id",
       );
@@ -201,9 +223,7 @@ export function recordMtimes(
         covered++;
         if (kind === "accept" && repeated.get(row.path, row.hash)) continue;
         const revoked =
-          kind === "accept"
-            ? (revocations.all(row.path, row.hash) as { id: string; rowid: number }[])
-            : [];
+          kind === "accept" ? revocationRow.all(revocations.all(row.path, row.hash)) : [];
         // Observing it would make this accept as unusable as it is.
         if (revoked.some(({ rowid }) => unusable.has(rowid)))
           throw new Error(

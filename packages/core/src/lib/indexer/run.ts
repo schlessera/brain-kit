@@ -53,6 +53,10 @@ import {
   dropOrphanedVectors,
   syncVectorFilters,
 } from "./vectors.js";
+import { number, rowShape } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const busyTimeoutRow = rowShape("busy timeout", { timeout: number });
+const checkpointRow = rowShape("checkpoint", { busy: number });
 
 function emptyStats(): IndexStats {
   return {
@@ -171,11 +175,9 @@ function saveSidecarCaches(run: IndexRun): void {
 function checkpointWal(run: IndexRun): void {
   let timeout: number | undefined;
   try {
-    timeout = (run.db.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+    timeout = busyTimeoutRow.one(run.db.prepare("PRAGMA busy_timeout").get()).timeout;
     run.db.run("PRAGMA busy_timeout=0");
-    const result = run.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as {
-      busy: number;
-    } | null;
+    const result = checkpointRow.maybe(run.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get());
     if (result?.busy) {
       run.report(
         "WAL checkpoint busy: another connection holds a lock; the WAL is left for a later run",
