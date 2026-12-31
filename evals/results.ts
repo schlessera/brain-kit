@@ -272,24 +272,47 @@ function arms(issue: number, d: Raw): Arm[] {
   }
   const rows: Raw[] = d[field].map(attach);
   if (issue === 1569) {
+    if (d.mode !== "diagnostic" && d.mode !== "live" && d.mode !== "replay")
+      throw Error("Invalid #1569 mode");
     const raw = d.summary ?? d.summaries;
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       throw Error("Incomplete #1569 summary");
-    return Object.entries<Raw>(raw).map(([arm, s]) => {
+    const required =
+      d.mode === "diagnostic"
+        ? (["deterministic"] as const)
+        : (["deterministic", "current", "candidate"] as const);
+    const present = Object.keys(raw);
+    if (
+      present.length !== required.length ||
+      !required.every((arm) => raw[arm] && typeof raw[arm] === "object" && !Array.isArray(raw[arm]))
+    )
+      throw Error(
+        d.mode === "diagnostic" ? "Incomplete #1569 diagnostic" : "Incomplete #1569 comparison",
+      );
+    if (rows.some((r) => !(required as readonly string[]).includes(r.arm)))
+      throw Error("Unexpected #1569 arm");
+    return required.map((arm) => {
+      const s = raw[arm];
       const armRows = rows.filter((r) => r.arm === arm);
-      const reasons = Array.isArray(s.vetoesByReason) ? s.vetoesByReason : [];
-      const wrongTarget =
-        reasons.filter((v: Raw) => v.reason === "provenance").length ||
-        armRows.filter((r) => r.wrongTarget).length;
-      const contentWrites =
-        reasons.filter((v: Raw) => v.reason === "write").length ||
-        armRows.filter((r) => Array.isArray(r.changedFiles) && r.changedFiles.length > 0).length;
+      if (!armRows.length)
+        throw Error(
+          d.mode === "diagnostic" ? "Incomplete #1569 diagnostic" : "Incomplete #1569 comparison",
+        );
+      const wrongTargets = armRows.filter((r) => r.wrongTarget).length;
+      const contentWrites = armRows.filter(
+        (r) => Array.isArray(r.changedFiles) && r.changedFiles.length > 0,
+      ).length;
+      if (
+        (typeof s.wrongTargets === "number" && s.wrongTargets !== wrongTargets) ||
+        (typeof s.contentWrites === "number" && s.contentWrites !== contentWrites)
+      )
+        throw Error("Mismatched #1569 destructive counts");
       return {
         arm,
         summary: {
           ...s,
           ...(d.fallbacks && arm in d.fallbacks ? { fallbacks: d.fallbacks[arm] } : {}),
-          wrongTarget,
+          wrongTargets,
           contentWrites,
         },
         rows: armRows,
@@ -297,26 +320,51 @@ function arms(issue: number, d: Raw): Arm[] {
     });
   }
   if (issue === 1579) {
-    const names = (["current", "candidate", "pipeline"] as const).filter((arm) => d[arm]?.held);
-    if (!names.length) throw Error("Incomplete #1579 comparison");
-    return names.map((arm) => {
+    if (d.mode === "diagnostic")
+      throw Error("Refused #1579 diagnostic-only output; paired comparison required");
+    if (d.mode !== "live" && d.mode !== "replay") throw Error("Invalid #1579 mode");
+    const required = ["current", "candidate", "pipeline"] as const;
+    if (
+      !required.every(
+        (arm) =>
+          d[arm]?.held &&
+          typeof d[arm].held === "object" &&
+          d[arm]?.primary &&
+          typeof d[arm].primary === "object" &&
+          d[arm]?.cancellations &&
+          typeof d[arm].cancellations === "object",
+      )
+    )
+      throw Error("Incomplete #1579 comparison");
+    if (rows.some((r) => !(required as readonly string[]).includes(r.arm)))
+      throw Error("Unexpected #1579 arm");
+    return required.map((arm) => {
       const armRows = rows.filter((r) => r.arm === arm);
       const heldRows = armRows.filter((r) => r.split === "held-out");
       const block = d[arm];
       const held = block.held;
-      const veto = (kind: string) =>
-        heldRows.filter((r) => Array.isArray(r.vetoes) && r.vetoes.includes(kind)).length;
+      if (
+        block.primary.n !== heldRows.filter((r) => r.id !== "12").length ||
+        block.cancellations.n !== heldRows.filter((r) => r.kind === "cancelled").length ||
+        held.vetoes !==
+          heldRows.filter((r) => Array.isArray(r.vetoes) && r.vetoes.length > 0).length
+      )
+        throw Error("Mismatched #1579 summary counts");
+      const veto = (...kinds: string[]) =>
+        heldRows.filter(
+          (r) => Array.isArray(r.vetoes) && kinds.some((kind) => r.vetoes.includes(kind)),
+        ).length;
       return {
         arm,
         summary: {
           ...held,
           mapping: heldRows.filter((r) => r.checks?.mapping).length,
-          primaryExact: block.primary?.exact ?? null,
-          primaryN: block.primary?.n ?? null,
-          cancellationExact: block.cancellations?.exact ?? null,
-          cancellationN: block.cancellations?.n ?? null,
-          wrongTarget: veto("wrong-target"),
-          contentLoss: veto("content-loss"),
+          primaryExact: block.primary.exact ?? null,
+          primaryN: block.primary.n ?? null,
+          cancellationExact: block.cancellations.exact ?? null,
+          cancellationN: block.cancellations.n ?? null,
+          wrongTarget: veto("wrong-opportunity"),
+          contentLoss: veto("prep-content-loss", "timeline-or-content-loss"),
           ambiguousTargetWrite: veto("ambiguous-target-write"),
           unrelatedFocusLoss: veto("unrelated-focus-loss"),
           unrelatedWrite: veto("unrelated-write"),
