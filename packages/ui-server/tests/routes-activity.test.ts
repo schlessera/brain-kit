@@ -10,6 +10,7 @@ import type { ActivitySpanEvent } from "@schlessera/brain-ui-sdk/protocol";
 import { createActivityNotifier } from "../src/activity/notify";
 import { runActivityQuery } from "../src/activity/query";
 import { createActivityStore, type ActivityStore, type RollupPricing } from "../src/activity/store";
+import { recordMaintenanceReceipt } from "../src/brain/host-maintenance-receipts";
 import { createUiDb } from "../src/db/client";
 import { createActivityRoutes } from "../src/routes/activity";
 import { createSessionRoutes } from "../src/routes/sessions";
@@ -231,6 +232,50 @@ describe("activity routes", () => {
       200,
     );
     expect(getSetting<unknown>(db, "journal.cleanup.lastFailure", null)).toEqual(failure);
+    db.close();
+  });
+
+  test("query_activity answers a run of receipts with no spans, then as unknown once pruned, and a lifecycle alone with its run id (#5924)", async () => {
+    const { db, store } = seeded();
+    const at = Date.now();
+    const query = (runId: string) =>
+      runActivityQuery(db, store, { scope: "run", runId }, everyRun(ROUTE_OWNER));
+    // One stage no turn ran, and one turn whose only other record is its lifecycle.
+    const stage = "native-stage:argo",
+      turn = "turn-argo";
+    for (const runId of [stage, turn])
+      await recordMaintenanceReceipt(store, runId, "native_stage_deletion", {
+        stage: "argo",
+        checkpointId: "checkpoint-argo",
+        attempt: 1,
+        outcome: "deleted",
+        at,
+        durationMs: 1,
+      } as Parameters<typeof recordMaintenanceReceipt>[3]);
+    store.writeLifecycle({
+      version: 1,
+      lifecycleId: `lifecycle:${turn}`,
+      turnId: turn,
+      sessionId: "ithaca",
+      acceptedAt: at,
+    } as unknown as Parameters<typeof store.writeLifecycle>[0]);
+    for (const runId of [stage, turn]) {
+      expect(store.snapshotRun(runId)?.spans, "THE_RECEIPT_IS_RETAINED").toHaveLength(1);
+      expect(query(runId), "RECEIPT_SPANS_ARE_OMITTED").toMatchObject({ runId, spans: [] });
+    }
+    store.prune({
+      digestFloorAt: at + 1000,
+      detailRetentionMs: 0,
+      hardCeilingMs: 0,
+      now: at + 1000,
+    });
+    expect(query(stage), "PRUNED_RECEIPTS_ARE_AN_UNKNOWN_RUN").toEqual({
+      error: `unknown run ${stage}`,
+    });
+    expect(query("native-stage:never"), "AS_ONE_NOBODY_RECORDED").toEqual({
+      error: "unknown run native-stage:never",
+    });
+    expect(query(turn), "A_LIFECYCLE_ALONE_ANSWERS_ITS_ID").toEqual({ runId: turn });
     db.close();
   });
 
