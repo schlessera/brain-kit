@@ -10,7 +10,7 @@
 import type { RawJob } from "./types.js";
 
 export const HOURS_PER_YEAR = 2080;
-export const ANNUALIZED_MARKER = "[annualized from hourly]";
+const ANNUALIZED_MARKER = "[annualized from hourly]";
 
 const HOUR = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:hour|hr)\b\.?|\bhourly\b`;
 const YEAR = String.raw`(?:(?<![a-z])(?:per|an?)|\/)\s*(?:year|yr|annum)\b\.?|\b(?:annually|annual|yearly)\b|p\.a\.`;
