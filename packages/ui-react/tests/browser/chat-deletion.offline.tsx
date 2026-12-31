@@ -1170,6 +1170,49 @@ for (const withheld of [false, true])
     watchdogMs(60_000),
   );
 
+for (const first of ["the host's notice", "its own earlier read"] as const)
+  test(
+    `another tab learns a deletion is finished after the tab that asked has closed, ${first} first`,
+    async (ctx) => {
+      const saw = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      let asking = true;
+      ctx.onTestFinished(() => (asking ? saw.close() : undefined));
+      await expect.poll(() => saw.call("ready")).toBe(true);
+      const peer = await saw.sibling();
+      ctx.onTestFinished(() => peer.close());
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      await saw.call("holdPost");
+      for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+        await expect.poll(() => saw.call("click", name)).toBe(true);
+      await expect.poll(() => peer.call("evidence")).toMatchObject({ handles: 1 });
+      if (first !== "the host's notice") await peer.call("holdRead");
+      await peer.call("lagStorage", true);
+      await saw.call("finishPost");
+      await expect.poll(() => saw.call("fences")).toEqual([[target, "removed"]]);
+      await expect.poll(() => peer.call("waiting")).toContain("removed");
+      await saw.close();
+      asking = false;
+      await peer.call(first === "the host's notice" ? "retire" : "answerRead");
+      await expect.poll(() => peer.call("evidence")).toMatchObject({ closed: true });
+      expect(await peer.call("fences"), "the late tab wrote last").toEqual([[target, "1"]]);
+      await peer.call("catchUp");
+      // A finished request offers nothing to press.
+      if (await peer.call("openDetails"))
+        await expect.poll(() => peer.call("click", "Retry removal")).toBe(true);
+      const end = { submitted: 0, handles: 0, listed: false, blocked: true, visible: false };
+      expect(await peer.call("evidence"), "NOTHING_IS_ASKED_AGAIN").toMatchObject(end);
+      const stored = async () => [await peer.call("fences"), await peer.call("requests")];
+      expect(await stored(), "THE_DELETION_STAYS_FINISHED").toEqual([[[target, "removed"]], 0]);
+      await peer.reload();
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      expect(await peer.call("evidence"), "after a reload").toMatchObject({ ...end, reads: 0 });
+      expect(await stored()).toEqual([[[target, "removed"]], 0]);
+    },
+    watchdogMs(60_000),
+  );
+
 test("an unavailable recovery store stops before POST, with equal reachable phone actions", async (ctx) => {
   const s = await scene(ctx, 320);
   await review();

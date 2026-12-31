@@ -22,29 +22,46 @@ const row = {
   totalCostUsd: 0,
 };
 // Storage reaches another tab late, and its events later still. `lagStorage`
-// fixes that order: this page reads a closed chat's marker as the last event
-// told it, or as never written when the events are withheld too.
+// fixes that order: this page reads a deletion's marker and request as the
+// last event told it. Withheld events wait, as in a busy tab, and are handled
+// by `catchUp`, when this page also reads what the browser really stored.
 const markers = ":retired-chat:v1:";
+const requests = ":chat-deletions:v1:";
 let written = 0;
+const waiting: StorageEvent[] = [];
+let lagged: ((event: StorageEvent) => void) | undefined;
+let catchUp = () => {};
 function lagStorage(withhold: boolean) {
-  const { getItem, setItem } = Storage.prototype;
-  let told: string | null = null;
+  const { getItem, setItem, removeItem } = Storage.prototype;
+  const lags = (key: string | null) => !!key && (key.includes(markers) || key.includes(requests));
+  const told = new Map(Object.entries(localStorage).filter(([key]) => lags(key)));
   Storage.prototype.getItem = function (key) {
-    return key.includes(markers) ? told : getItem.call(this, key);
+    return lags(key) ? (told.get(key) ?? null) : getItem.call(this, key);
   };
   Storage.prototype.setItem = function (key, value) {
-    if (key.includes(markers)) {
-      written++;
-      told = value;
-    }
+    if (key.includes(markers)) written++;
+    if (lags(key)) told.set(key, value);
     setItem.call(this, key, value);
   };
+  Storage.prototype.removeItem = function (key) {
+    told.delete(key);
+    removeItem.call(this, key);
+  };
   lagged = (event) => {
-    if (withhold) event.stopImmediatePropagation();
-    else if (event.key?.includes(markers)) told = event.newValue;
+    if (!lags(event.key)) return;
+    if (withhold) {
+      waiting.push(event);
+      event.stopImmediatePropagation();
+    } else if (event.newValue === null) told.delete(event.key!);
+    else told.set(event.key!, event.newValue);
+  };
+  catchUp = () => {
+    lagged = undefined;
+    Object.assign(Storage.prototype, { getItem, setItem, removeItem });
+    for (const { key, oldValue, newValue, storageArea } of waiting.splice(0))
+      window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue, storageArea }));
   };
 }
-let lagged: ((event: StorageEvent) => void) | undefined;
 // Registered before the root's own listener.
 window.addEventListener("storage", (event) => lagged?.(event));
 const login = sessionStorage.getItem("oar-login") ?? "odysseus";
@@ -56,6 +73,27 @@ const removed = () => localStorage.getItem("odysseus-removed") === "1";
 const restored = () => localStorage.getItem("oar-restored") === "1";
 const uncertain = () => sessionStorage.getItem("oar-missing") === "1";
 let held: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
+let reading: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
+const answer = (operationId: string, native: "partial" | "removed") =>
+  Response.json({
+    operationId,
+    status: native,
+    generation: 2,
+    stores: {
+      native,
+      tasks: "removed",
+      dialogue: "removed",
+      drafts: "removed",
+      projections: "removed",
+    },
+    retained: [
+      "independent_content",
+      "effects_and_audit",
+      "provider_copies",
+      "backups",
+      "offline_devices",
+    ],
+  });
 const net = installFaultNetwork({
   onOpen(socket) {
     socket.deliver({
@@ -90,6 +128,7 @@ const net = installFaultNetwork({
             id,
             messages: restored() ? [{ role: "user", content: marker, toolCalls: [] }] : [],
           });
+    if (url.pathname.includes("/chat-deletions/") && reading) return reading.promise;
     if (url.pathname.includes("/chat-deletions/"))
       return localStorage.getItem("oar-busy")
         ? Response.json(
@@ -100,25 +139,7 @@ const net = installFaultNetwork({
     if (url.pathname.endsWith("/chat-deletions")) {
       if (held) return held.promise;
       localStorage.setItem("odysseus-removed", "1");
-      return Response.json({
-        operationId: JSON.parse(String(init.body)).operationId,
-        status: "removed",
-        generation: 2,
-        stores: {
-          native: "removed",
-          tasks: "removed",
-          dialogue: "removed",
-          drafts: "removed",
-          projections: "removed",
-        },
-        retained: [
-          "independent_content",
-          "effects_and_audit",
-          "provider_copies",
-          "backups",
-          "offline_devices",
-        ],
-      });
+      return answer(JSON.parse(String(init.body)).operationId, "removed");
     }
   },
 });
@@ -190,6 +211,28 @@ defineScene({
   },
   lagStorage,
   markersWritten: () => written,
+  /** What other tabs' writes still have to tell this one. */
+  waiting: () => waiting.map((event) => event.newValue),
+  catchUp: () => catchUp(),
+  requests: () => Object.keys(localStorage).filter((key) => key.includes(requests)).length,
+  /** This tab's own check leaves now. The host answers it before the cleanup ends. */
+  holdRead() {
+    reading = Promise.withResolvers<Response>();
+    void deletions.check(deletions.getState().operations[0]!);
+  },
+  answerRead() {
+    reading!.resolve(answer(deletions.getState().operations[0]!.operationId, "partial"));
+    reading = undefined;
+  },
+  finishPost() {
+    localStorage.setItem("odysseus-removed", "1");
+    held!.resolve(answer(deletions.getState().operations[0]!.operationId, "removed"));
+  },
+  openDetails() {
+    const button = document.querySelector<HTMLElement>(".bk-status-indicator-btn");
+    button?.click();
+    return !!button;
+  },
   fences: () =>
     Object.entries(localStorage)
       .filter(([key]) => key.includes(markers))
@@ -279,27 +322,7 @@ defineScene({
   },
   partial() {
     if (!deletions.getState().operations[0]?.asking) throw new Error("POST no longer pending");
-    held!.resolve(
-      Response.json({
-        operationId: deletions.getState().operations[0]!.operationId,
-        status: "partial",
-        generation: 2,
-        stores: {
-          native: "partial",
-          tasks: "removed",
-          dialogue: "removed",
-          drafts: "removed",
-          projections: "removed",
-        },
-        retained: [
-          "independent_content",
-          "effects_and_audit",
-          "provider_copies",
-          "backups",
-          "offline_devices",
-        ],
-      }),
-    );
+    held!.resolve(answer(deletions.getState().operations[0]!.operationId, "partial"));
   },
   refusePost() {
     if (!deletions.getState().operations[0]?.asking) throw new Error("POST no longer pending");

@@ -960,10 +960,13 @@ export function createChatDeletions(env: StoreEnvironment) {
       const onStorage = (event: StorageEvent) => {
         if (event.key?.startsWith(prefix)) peerOperation(event.key);
         if (fenced(event.newValue) && event.key?.startsWith(fence)) {
-          // A tab that had not yet seen "removed" stored its own closure over it.
-          if (event.oldValue === "removed" && event.newValue !== "removed")
+          // A tab that had not yet seen "removed" can store its own closure
+          // over it. Whichever tab hears of the finished value restores it,
+          // the late one included, since the tab that asked may be gone.
+          if (event.oldValue === "removed" || event.newValue === "removed")
             try {
-              storage()?.setItem(event.key, "removed");
+              const store = storage();
+              if (store?.getItem(event.key) === "1") store.setItem(event.key, "removed");
             } catch {
               /* the chat stays fenced */
             }
