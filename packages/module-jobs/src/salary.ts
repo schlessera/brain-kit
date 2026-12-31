@@ -22,9 +22,25 @@ const OTHER_PERIOD_RE = new RegExp(OTHER, "i");
 const PIECE_RE =
   /(?:\bper|\/)\s*(?:shift|visit|session|night|project|assignment|mile|unit|piece)\b/i;
 
-/** Amounts of another currency: `CA$`, `€`, or a code beside a bare dollar sign. */
-const OTHER_CURRENCY_RE =
-  /\b(?!USD?\$)[A-Z]{1,3}\$|[€£¥₹₩₽₺₪₫₱฿]|(?<![A-Z])(?:EUR|GBP|CHF|PLN|CZK|SEK|NOK|DKK|CAD|CDN|AUD|NZD|SGD|HKD|TWD|MXN|ARS|CLP|COP|INR|JPY|CNY|KRW|BRL|ZAR|ILS)(?![A-Z])/;
+/** The currencies other than the US dollar that a salary is read in. */
+const DOLLAR_CODES = "CAD|CDN|AUD|NZD|SGD|HKD|TWD|MXN|ARS|CLP|COP";
+const FOREIGN_CODES = `${DOLLAR_CODES}|EUR|GBP|CHF|PLN|CZK|SEK|NOK|DKK|INR|JPY|CNY|KRW|BRL|ZAR|ILS`;
+const FOREIGN_SYMBOLS = "[€£¥₹₩₽₺₪₫₱฿]";
+const FOREIGN_DOLLARS = String.raw`(?:CA|C|AU|A|NZ|HK|SG|S)\$`;
+/** Where an hour can be paid in the tens of thousands. */
+const SMALL_UNIT_RE = /^(?:ARS|CLP|COP|INR|JPY|KRW|[¥₹₩₫])$/;
+
+/**
+ * Amounts of another currency: `CA$`, `€`, or a code, in either case. A code
+ * may touch the amount before it, as in `278KCAD`.
+ */
+const OTHER_CURRENCY_RE = new RegExp(
+  String.raw`\b${FOREIGN_DOLLARS}|${FOREIGN_SYMBOLS}|(?<!(?<!\d)[a-z])(?:${FOREIGN_CODES}|euros?)(?![a-z])`,
+  "i",
+);
+
+/** Any other capitals before the sign, as in `MX$`. In lower case they can be a word: `$75 to$90`. */
+const OTHER_DOLLAR_RE = /\b(?!USD?\$)[A-Z]{1,3}\$/;
 
 /**
  * Fallback conversion rates to EUR, used only to make salaries in different
@@ -76,7 +92,9 @@ interface ParsedSalaryRange {
 }
 
 const FIGURE = String.raw`(\d[\d,]*(?:\.\d+)?)(?![.,]?\d)\s*(k\b)?`;
-const DOLLARS = String.raw`((?:USD\s*\$?|US\$|\$)\s*)?`;
+const DOLLARS = String.raw`(?:USD\s*\$?|US\$|\$)`;
+const FOREIGN = String.raw`(?:(?:${DOLLAR_CODES})\s*\$|(?:${FOREIGN_CODES})\b|${FOREIGN_DOLLARS}|${FOREIGN_SYMBOLS})`;
+const CURRENCY = String.raw`(?:(${DOLLARS}|${FOREIGN})\s*)?`;
 const PERIOD = String.raw`((?:${HOUR}|${YEAR}|${OTHER})?)`;
 const LABEL = String.raw`((?:(?:estimated|annual|hourly|base|target|salary|pay|compensation|wage|rate|range)[\s:]+)*)`;
 /** What may touch the end of a pay range. `isPayTail` reads everything after it. */
@@ -90,10 +108,31 @@ const END = String.raw`(?=\s*(?:$|[.,;|()+&•·]|[-–—]\s|(?:plus|and|or|doe
  * neither is the "401k" after a single figure.
  */
 const RANGE_RE = new RegExp(
-  String.raw`^\s*${LABEL}${DOLLARS}${FIGURE}\s*${PERIOD}\s*(?:[-–—]|to\b)\s*` +
-    String.raw`${DOLLARS}(?!401\s*\(?k)${FIGURE}\s*(?:USD\b\s*)?${PERIOD}${END}`,
+  String.raw`^\s*${LABEL}${CURRENCY}${FIGURE}\s*(${FOREIGN})?\s*${PERIOD}\s*(?:[-–—]|to\b)\s*` +
+    String.raw`${CURRENCY}(?!401\s*\(?k)${FIGURE}\s*(USD\b|${FOREIGN})?\s*${PERIOD}${END}`,
   "i",
 );
+
+/**
+ * The one currency that the marks around a range name: `""` for none, and
+ * `undefined` when they name two. A bare `$` goes with any dollar.
+ */
+function oneCurrency(marks: Array<string | undefined>): string | undefined {
+  const symbols: Record<string, string> = { "€": "EUR", "£": "GBP", US$: "USD" };
+  const named = new Set<string>();
+  let bare = false;
+  for (const mark of marks) {
+    if (!mark) continue;
+    const text = mark.toUpperCase().replace(/\s/g, "");
+    if (text === "$") bare = true;
+    else named.add(symbols[text] ?? text.replace(/(?<=^[A-Z]{3})\$$/, ""));
+  }
+  if (named.size > 1) return undefined;
+  const [currency] = named;
+  if (!currency) return bare ? "USD" : "";
+  const dollars = new RegExp(String.raw`^(?:USD|${DOLLAR_CODES}|.*\$)$`);
+  return bare && !dollars.test(currency) ? undefined : currency;
+}
 
 /** Whether both texts name a period, and not the same one. */
 function disagree(text: string, period: string): boolean {
@@ -144,27 +183,37 @@ function isPayTail(tail: string, period: string): boolean {
 }
 
 /**
- * Extract a min/max annual salary range from a raw salary string.
+ * Extract a min/max annual salary range from a raw salary string, in whatever
+ * currency it is written. The caller knows the currency: `salaryFields` takes
+ * dollars only.
  *
  * Returns no values unless the text opens with two figures written as a pay
  * range: a single figure is ambiguous (min, max or a midpoint), and two
  * unrelated ones are not a salary. A daily, weekly or monthly range returns
  * none either, because the bounds are read as annual and nothing says how many
  * units are worked. The same goes for a period that is not the range's own, and
- * for two periods that disagree.
+ * for two periods or two currencies that disagree.
  */
 export function parseSalaryRange(raw: string): ParsedSalaryRange {
   const none = { annualizedFromHourly: false };
   const range = RANGE_RE.exec(raw);
   if (!range) return none;
-  const [, label, dollars, low, lowK, lowPeriod, highDollars, high, highK, highPeriod] = range;
+  const [, label, before, low, lowK, after, lowPeriod, highBefore, high, highK, highAfter] = range;
+  const highPeriod = range[11];
+  const currency = oneCurrency([before, after, highBefore, highAfter]);
+  if (currency === undefined) return none;
+  const foreign = currency !== "" && currency !== "USD";
 
   const period = highPeriod || lowPeriod || (HOURLY_RE.test(label) ? label : "");
   // Two bare numbers with nothing that says money are not pay.
-  if (!dollars && !highDollars && !lowK && !highK && !period) return none;
+  if (!before && !highBefore && !foreign && !lowK && !highK && !period) return none;
   if (OTHER_PERIOD_RE.test(period)) return none;
   if (!period && [HOURLY_RE, OTHER_PERIOD_RE, PIECE_RE].some((unit) => unit.test(raw))) return none;
-  if (!isPayTail(raw.slice(range[0].length), period)) return none;
+  const tail = raw.slice(range[0].length);
+  if (!isPayTail(tail, period)) return none;
+  // "75.000" is 75 or 75,000, and "EUR 75 - 90 (USD)" is two currencies.
+  if (foreign && (/\.\d{3}$/.test(low) || /\.\d{3}$/.test(high) || /\busd\b/i.test(tail)))
+    return none;
   const hourly = HOURLY_RE.test(period);
   if ([label, lowPeriod, highPeriod].some((named) => disagree(named, period))) return none;
 
@@ -175,7 +224,7 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
   if (highK) max *= 1000;
   if (max < min) return none;
   // No hour is paid like this: one of the figures is for another period.
-  if (hourly && max >= 10_000) return none;
+  if (hourly && max >= (SMALL_UNIT_RE.test(currency) ? min * 100 : 10_000)) return none;
 
   if (hourly) {
     min *= HOURS_PER_YEAR;
@@ -194,7 +243,7 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
 export function salaryFields(
   raw: string | undefined,
 ): Pick<RawJob, "salary_raw" | "salary_min" | "salary_max" | "salary_currency"> {
-  if (!raw || OTHER_CURRENCY_RE.test(raw)) return {};
+  if (!raw || OTHER_CURRENCY_RE.test(raw) || OTHER_DOLLAR_RE.test(raw)) return {};
   const { min, max, annualizedFromHourly } = parseSalaryRange(raw);
   return {
     salary_raw: annualizedFromHourly ? `${raw} ${ANNUALIZED_MARKER}` : raw,

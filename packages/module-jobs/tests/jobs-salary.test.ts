@@ -192,6 +192,66 @@ describe("parseSalaryRange", () => {
     });
   });
 
+  // The parser reads the figures, and the caller knows the currency.
+  const foreign: Array<[string, number, number]> = [
+    ["EUR 75 - 90 per hour", 156_000, 187_200],
+    ["eur 75 - 90 per hour", 156_000, 187_200],
+    ["GBP 75 - 90 per hour", 156_000, 187_200],
+    ["€75–€90/hour", 156_000, 187_200],
+    ["75€ - 90€ an hour", 156_000, 187_200],
+    ["75 EUR - 90 EUR per hour", 156_000, 187_200],
+    ["75 - 90 EUR per hour", 156_000, 187_200],
+    ["€75 - 90 EUR per hour", 156_000, 187_200],
+    ["Hourly rate: £75 - £90", 156_000, 187_200],
+    ["EUR 75/hr - EUR 90/hr plus bonus", 156_000, 187_200],
+    ["CAD $75 - $90 per hour", 156_000, 187_200],
+    ["$75 - $90 CAD per hour", 156_000, 187_200],
+    ["C$75 - C$90 per hour", 156_000, 187_200],
+    ["KRW 15,000 - 20,000 per hour", 31_200_000, 41_600_000],
+  ];
+  test.each(foreign)("hourly pay in another currency: %s", (raw, min, max) => {
+    expect(parseSalaryRange(raw)).toEqual({ min, max, annualizedFromHourly: true });
+  });
+
+  test.each(["EUR 75,000 - 90,000", "€75K - €90K a year", "£75,000 - £90,000 (DOE)"])(
+    "annual pay in another currency: %s",
+    (raw) => {
+      expect(parseSalaryRange(raw)).toEqual({
+        min: 75_000,
+        max: 90_000,
+        annualizedFromHourly: false,
+      });
+    },
+  );
+
+  const refused = [
+    "EUR 75 - $90 per hour",
+    "$75 - €90 per hour",
+    "$75 - 90 EUR per hour",
+    "EUR 75 - GBP 90 per hour",
+    "€75 - £90 per hour",
+    "CAD 75 - AUD 90 per hour",
+    "USD 75 - CAD 90 per hour",
+    "EUR 75 - 90 USD per hour",
+    "EUR 75,000 - 90,000 (USD)",
+    "75.000 - 90.000 EUR",
+    "EUR 75 - 90 per day",
+    "EUR 75 - 90 per shift",
+    "EUR 75/hour - 90/year",
+    "EUR 5,000 - 10,000 (signing bonus)",
+    "EUR 50/hr - EUR 100K",
+    "KRW 15/hr - KRW 20,000",
+    "EUR 150,000 plus 10-15% bonus",
+    "XYZ 75 - 90 per hour",
+  ];
+  test.each(refused)("still refused in another currency: %s", (raw) => {
+    expect(parseSalaryRange(raw)).toEqual({ annualizedFromHourly: false });
+  });
+
+  test("a dollar code after two bare numbers is still not enough to make them pay", () => {
+    expect(parseSalaryRange("75 - 90 USD")).toEqual({ annualizedFromHourly: false });
+  });
+
   test("single figure yields no range", () => {
     const p = parseSalaryRange("$150,000+");
     expect(p.min).toBeUndefined();
@@ -217,9 +277,23 @@ describe("salaryFields", () => {
     "187K-278K CAD Annually",
     "€100,000 - €120,000",
     "EUR 100,000 - 120,000",
-  ];
+    "EUR 75 - 90 per hour",
+    "€75–€90/hour",
+    "75 - 90 Euros per hour",
+    "278KCAD - 300KCAD",
+    "EUR 75 - $90 per hour",
+  ].flatMap((raw) => [raw, raw.toLowerCase()]);
   test.each(foreign)("another currency is not stored as dollars: %s", (raw) => {
     expect(salaryFields(raw)).toEqual({});
+  });
+
+  test("a word that touches the dollar sign is not a currency", () => {
+    expect(salaryFields("$75 to$90 per hour")).toMatchObject({
+      salary_min: 156_000,
+      salary_max: 187_200,
+      salary_currency: "USD",
+    });
+    expect(salaryFields("MX$75 - MX$90 per hour")).toEqual({});
   });
 
   test.each(["$100,000 - $120,000", "USD 100,000 - 120,000", "US$100,000 - US$120,000"])(
