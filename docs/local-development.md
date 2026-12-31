@@ -47,9 +47,16 @@ argument is missing or wrong, and 1 when the server refuses to start.
 | `--state`                      | This command         | Kept between runs. Delete the directory to start over. It must be new or empty, or one the command made.       |
 | `--state`/`sample-brain`       | This command         | A Git repository copied once from the fixture corpus. Agent changes stay in it.                                |
 | `--brain`                      | You                  | See below. Before trust nothing is written there. After trust an agent, or an edit you make, may be.           |
-| Temporary files of a turn      | The server           | In `TMPDIR`, or `/tmp`. Removed when the turn ends and when the server closes. A killed server can leave some. |
+| Temporary files of a turn      | The server           | In `TMPDIR`, or `/tmp`. Removed when the turn's end is confirmed. See below. A killed server can leave some.   |
 | Agent sessions and logins      | The agent's own tool | In its own folders, such as `~/.claude` and `~/.pi/agent`. This command never deletes them.                    |
 | Built packages in the checkout | The repository build | `bun run clean`                                                                                                |
+
+Without isolation, a turn's end is confirmed only when the server could read
+every process that may belong to it. One that hides itself, such as a `gpg-agent`
+that a signed commit started, cannot be read. The turn then ends with an error,
+its Activity shows the process number, and the server checks again until that
+process has ended.
+The server never ends a process it cannot identify. Other turns still run.
 
 The server never prunes `.brain/scratch` in a local repository: not when it
 starts, not every hour, and not when a tool asks. A hosted server does.

@@ -802,6 +802,7 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
     // A post-launch callback can fail before the ordinary lifecycle handlers
     // exist. Stop and drain this owned child before deleting its native stage.
     const cleanupErrors: unknown[] = [];
+    let confirmEnd: (() => Promise<void>) | undefined;
     const attempt = async (cleanup: () => unknown | Promise<unknown>): Promise<boolean> => {
       try {
         await cleanup();
@@ -817,7 +818,12 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
           ? launchedChild!.killAsync("SIGKILL")
           : launchedChild!.kill("SIGKILL"),
       );
-      await attempt(() => launchedChild!.exited);
+      await attempt(() =>
+        launchedChild!.exited.catch((failure: unknown) => {
+          if (workerCleanupUnconfirmed(failure)) confirmEnd = failure.close;
+          throw failure;
+        }),
+      );
       // Nothing reads its stdio yet: close the server's ends, then wait out Bun's duplicates (#2863).
       await attempt(() => {
         launchedChild!.stdin.end();
@@ -829,8 +835,10 @@ export async function launchPiWorker(request: PiWorkerLaunchRequest): Promise<La
     let closing: Promise<void> | undefined;
     const close = (): Promise<void> =>
       (closing ??= (async () => {
-        if (launchedChild) await launchedChild.turnTemp?.closeAsync();
-        else if (workerCleanupUnconfirmed(error)) {
+        if (launchedChild) {
+          await launchedChild.turnTemp?.closeAsync();
+          await confirmEnd?.();
+        } else if (workerCleanupUnconfirmed(error)) {
           if (!error.close) throw error;
           await error.close();
         }
@@ -948,11 +956,17 @@ export function superviseWorker(worker: {
   };
   const handOff = (error: unknown) =>
     (worker.cleanup ?? processCleanupReconciler()).retain(cleanup, error);
+  // An exit whose end is not confirmed brings the close that confirms it, when no handle's close does (#3137).
+  let confirmEnd: (() => Promise<void>) | undefined;
+  void child.exited.catch((error: unknown) => {
+    if (workerCleanupUnconfirmed(error)) confirmEnd = error.close;
+  });
   let tearingDown = 0;
   let deferred: { error: unknown } | undefined;
   const closeStorage = (): Promise<void> =>
     (turnTempClosing ??= (async () => {
       await turnTemp?.closeAsync();
+      await confirmEnd?.();
     })().catch((error: unknown) => {
       turnTempClosing = undefined;
       if (tearingDown) deferred = { error };

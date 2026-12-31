@@ -90,6 +90,14 @@ not the repository's direction, and continues.
   process that is replacing its program shows no environment for a moment, so
   the turn does not end until that has settled. A process that leaves all three
   before the server has read it is tracked only when the worker has a cgroup.
+- An end is reported only when it is confirmed. A process that the server could
+  not read, because the read failed or because the process hides itself as a key
+  agent does, is never taken as ended. It is not signalled either, because it
+  may be the developer's own. It is set aside only when it is older than the
+  worker, belongs to another account, or has a live parent that is neither the
+  worker's nor able to adopt the worker's orphans. Otherwise that turn ends with
+  an error after five seconds, its allowance stays held, and the server checks
+  again, at most 30 seconds apart, until the end is confirmed. Other turns go on.
 - A session's handoff summary is written by an autonomous run, so it is refused
   in local mode.
 
@@ -175,16 +183,20 @@ mode, trusted or not.
 Answers to [the checklist](proportionate-containment.md#checklist-for-a-new-or-changed-guard).
 
 1. **Triggers.** A missing capability, missing trust, a changed brain identity,
-   a stronger policy, or an invalid mode setting.
-2. **Restricts.** One operation. Only an invalid or contradictory startup
-   setting refuses the boot, because there is no safe reading of it.
+   a stronger policy, an invalid mode setting, or a worker without a sandbox
+   whose end is not confirmed.
+2. **Restricts.** One operation, or that worker's turn and its allowance. Only
+   an invalid or contradictory startup setting refuses the boot, because there
+   is no safe reading of it.
 3. **Restricted alternative.** Before trust is the restricted mode; after
    trust, a turn uses the sandbox when it can.
 4. **Clears.** An evidence failure clears at the next operation or **Check
-   again**. A changed identity or missing trust needs a restart, because it
-   needs a person's judgment.
+   again**. An unconfirmed end clears by the server's own repeated check. A
+   changed identity or missing trust needs a restart, because it needs a
+   person's judgment.
 5. **Recorded.** In the capability report, in the refused operation's typed
-   reason and in the server log.
+   reason and in the server log. An unconfirmed end is also in the turn's
+   Activity, with the processes or the read error that caused it.
 6. **Another scope stays usable.** Unrelated navigation is tested while an
    operation is refused.
 

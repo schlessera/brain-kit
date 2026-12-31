@@ -585,6 +585,47 @@ test("a prompted Pi turn hands its refused turn-temp close to the reconciler onl
     owner.mockRestore();
   }
 });
+test("Pi keeps a local worker's reservation until a later close confirms the end its exit could not (#3137)", async () => {
+  const base = launch.getMockImplementation()!;
+  const retries: Array<() => void> = [];
+  const cleanup = worker.createCleanupReconciler({
+    schedule: (run) => {
+      retries.push(run);
+      return () => {};
+    },
+    log() {},
+  });
+  const owner = spyOn(worker, "processCleanupReconciler").mockReturnValue(cleanup);
+  const baseline = worker.processStateLedger().live;
+  let confirmed = false;
+  const unknownEnd = (close?: () => Promise<void>) =>
+    Object.assign(new Error("Circe hides a process"), { cleanupUnconfirmed: true, close });
+  // A worker without isolation has no turn-temp handle: only its exit's refusal can say that its end is unknown.
+  launch.mockImplementation(async (...args: unknown[]) => {
+    const child = await base(...args);
+    const exited = child.exited.then(() => {
+      throw unknownEnd(async () => {
+        if (!confirmed) throw unknownEnd();
+      });
+    });
+    exited.catch(() => {});
+    return { ...child, exited };
+  });
+  try {
+    await turn(null);
+    expect(cleanup.held, "PI_UNCONFIRMED_LOCAL_END_RETAINED").toBe(1);
+    expect(worker.processStateLedger().live, "PI_UNCONFIRMED_LOCAL_END_KEEPS_RESERVATION").toBe(
+      baseline + 1,
+    );
+    confirmed = true;
+    retries.shift()!();
+    await until(() => cleanup.held === 0, "PI_CONFIRMED_LOCAL_END_RELEASES", 2_000);
+    expect(worker.processStateLedger().live).toBe(baseline);
+  } finally {
+    cleanup.close();
+    owner.mockRestore();
+  }
+});
 for (const ending of ["inactive abort", "initialization failure"] as const)
   test(`a Pi worker that never ran a turn awaits its turn-temp close on ${ending} (#2854)`, async () => {
     const base = launch.getMockImplementation()!;
@@ -1211,7 +1252,7 @@ test("initialization failure keeps a cleanup owner beyond the foreground retry l
   }
 });
 
-for (const refused of ["turn-temp", "native-output"] as const)
+for (const refused of ["turn-temp", "native-output", "exit"] as const)
   test(`post-launch refusal retries ${refused} before releasing its charge`, async () => {
     const baseline = worker.processStateLedger().turnTempHeld;
     const base = launch.getMockImplementation()!;
@@ -1231,6 +1272,15 @@ for (const refused of ["turn-temp", "native-output"] as const)
       outputs = 0,
       failedChild = true;
     const failure = new Error("Odysseus start callback refused");
+    let ends = 0;
+    const unknownEnd = (): never => {
+      throw Object.assign(new Error("worker end unconfirmed"), {
+        cleanupUnconfirmed: true,
+        close: async () => {
+          if (++ends <= 7) unknownEnd();
+        },
+      });
+    };
     const notices: unknown[] = [];
     const view = {
       brain,
@@ -1265,6 +1315,8 @@ for (const refused of ["turn-temp", "native-output"] as const)
         ? child
         : {
             ...child,
+            // Without an isolated worker's handles, only its exit can say that its end is unknown.
+            exited: refused === "exit" ? child.exited.then(unknownEnd) : child.exited,
             turnTemp: {
               root,
               space: () => ({ total: MiB, free: MiB }),

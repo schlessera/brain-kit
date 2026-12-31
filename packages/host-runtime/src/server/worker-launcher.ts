@@ -2941,7 +2941,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       return yield* launchUnconfinedWorkerSteps(input, plan, cgroup);
     } catch (error) {
       cgroup?.remove();
-      throw error instanceof WorkerHostError
+      throw error instanceof WorkerHostError || workerCleanupUnconfirmed(error)
         ? error
         : new WorkerHostError(error instanceof Error ? error.message : String(error));
     }

@@ -12,7 +12,8 @@ export interface ProcStat {
   readonly start: string;
 }
 
-const gone = (error: unknown) =>
+/** Whether a failed read means the process has ended. Any other failure says nothing about it. */
+export const gone = (error: unknown): boolean =>
   (error as NodeJS.ErrnoException).code === "ENOENT" ||
   (error as NodeJS.ErrnoException).code === "ESRCH";
 

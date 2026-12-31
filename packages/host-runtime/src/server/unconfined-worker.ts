@@ -28,7 +28,7 @@ import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WORKER_EGRESS_DIR } from "./egress-paths.js";
 import { conformingPrivateSocket, verifyPrivateSocketDirectory } from "./private-socket-dir.js";
 import { PROVIDER_RELAY_SOCKET_NAME, relayedProviderKeyNames } from "./provider-relay.js";
-import { readProcStat } from "./proc-identity.js";
+import { gone, readProcStat } from "./proc-identity.js";
 import { SECRET_RELAY_SOCKET_NAME } from "./secret-relay.js";
 import type { WorkerCgroup } from "./worker-cgroup.js";
 import { WORKER_SCRATCH, WORKER_STATE } from "./worker-constants.js";
@@ -152,13 +152,31 @@ interface OwnedProcesses {
   /** Those of them that were not stopped when read. One can still have forked since, even one that is gone now. */
   readonly running: number[];
   /**
-   * Processes that could not be told apart yet: begun since the worker with no
-   * environment to read, because each is replacing its program or ending, or
-   * begun during the reading itself. Neither a claim nor a clearance, so they
-   * are never signalled, and an end is never confirmed while one remains.
+   * Processes that could not be told apart: begun since the worker with no
+   * environment to read, because each is replacing its program or ending,
+   * begun during the reading itself, or hidden from this account's reading.
+   * Neither a claim nor a clearance, so they are never signalled, and an end
+   * is never confirmed while one remains.
    */
   readonly unsettled: number[];
 }
+
+/**
+ * Whether a process that could not be read may be this account's. The kernel
+ * gives the directory of one that hides itself, as a key agent does, to root,
+ * so permission to signal it decides then. Only a refusal, or its end, clears it.
+ */
+export const mayBeOurs =
+  (proc: string, uid = process.getuid!()) =>
+  (pid: number): boolean => {
+    try {
+      if (statSync(`${proc}/${pid}`).uid === uid) return true;
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return !gone(error) && (error as NodeJS.ErrnoException).code !== "EPERM";
+    }
+  };
 
 /**
  * Live processes this launch owns: its session, any whose environment names
@@ -175,6 +193,13 @@ interface OwnedProcesses {
  *
  * A process can also fork and end between being listed and being read. So a
  * reading is complete only once a new listing holds nothing unread.
+ *
+ * A failed read is absence only when it says that the process has ended. One
+ * begun since the worker whose environment is hidden is cleared only by where
+ * it hangs: an orphan is adopted by an ancestor of this server and by nothing
+ * else, so any other live parent that is not the worker's shows an unrelated one.
+ *
+ * @throws When the process table itself cannot be listed.
  */
 export function ownedProcesses(
   leader: number,
@@ -183,51 +208,70 @@ export function ownedProcesses(
   root: string,
   known: Map<number, string>,
   proc = "/proc",
+  ours: (pid: number) => boolean = mayBeOurs(proc),
 ): OwnedProcesses {
   const mark = Buffer.from(`=${root}/`);
-  const uid = process.getuid!();
   const owned = new Set<number>(),
     unsettled = new Set<number>(),
+    hidden = new Set<number>(),
+    parents = new Map<number, number>(),
     children = new Map<number, number[]>(),
     starts = new Map<number, string>(),
     stopped = new Set<number>();
   const read = new Set<string>();
   const unread = () => readdirSync(proc).filter((name) => /^\d+$/.test(name) && !read.has(name));
+  const fields = (name: string): string[] => {
+    const line = readFileSync(`${proc}/${name}/stat`, "utf8");
+    const found = line.slice(line.lastIndexOf(")") + 2).split(" ");
+    // Parent, session and start time.
+    if ([1, 3, 19].some((at) => !/^\d+$/.test(found[at] ?? "")))
+      throw new Error("Invalid process stat line");
+    return found;
+  };
   const examine = (name: string): void => {
     read.add(name);
     const pid = Number(name);
-    if (pid === process.pid) return;
+    let seen: string[];
     try {
-      if (statSync(`${proc}/${name}`).uid !== uid) return;
-      const fields = () => {
-        const line = readFileSync(`${proc}/${name}/stat`, "utf8");
-        return line.slice(line.lastIndexOf(")") + 2).split(" ");
-      };
-      const seen = fields(),
-        [state, parent, , session, , , flags] = seen,
-        start = seen[19]!;
-      if (state === "Z" || state === "X") return;
-      starts.set(pid, start);
-      if (state === "T" || state === "t") stopped.add(pid);
-      children.set(Number(parent), [...(children.get(Number(parent)) ?? []), pid]);
-      if (Number(session) === leader || known.get(pid) === start) {
-        owned.add(pid);
-        return;
-      }
+      seen = fields(name);
+    } catch (error) {
+      if (pid !== process.pid && !gone(error) && (known.has(pid) || ours(pid))) unsettled.add(pid);
+      return;
+    }
+    const [state, parent, , session, , , flags] = seen,
+      start = seen[19]!;
+    if (state === "Z" || state === "X") return;
+    parents.set(pid, Number(parent));
+    if (pid === process.pid) return;
+    starts.set(pid, start);
+    if (state === "T" || state === "t") stopped.add(pid);
+    children.set(Number(parent), [...(children.get(Number(parent)) ?? []), pid]);
+    // The session's number is free again once the session is over; a later leader's start time differs.
+    const reused =
+      starts.has(leader) && (known.get(leader) ?? starts.get(leader)) !== starts.get(leader);
+    if ((Number(session) === leader && !reused) || known.get(pid) === start) {
+      owned.add(pid);
+      return;
+    }
+    if (Number(flags) & KERNEL_THREAD) return;
+    try {
       const environment = readFileSync(`${proc}/${name}/environ`);
       if (environment.includes(mark)) owned.add(pid);
-      else if (!environment.length && !(Number(flags) & KERNEL_THREAD)) {
+      else if (!environment.length) {
         // Fields 50 and 51 bound the environment, equal when a program really was started with none.
         // They are equal for a moment while it loads too, but field 26, its code, is set only after.
-        const now = fields();
+        const now = fields(name);
         const none = now[23] !== "0" && now[48] !== "0" && now[47] === now[48];
         if (!none && BigInt(start) >= since) unsettled.add(pid);
       }
-    } catch {
-      /* It has already gone, or it is not ours to read. */
+    } catch (error) {
+      if (!gone(error) && BigInt(start) >= since && ours(pid)) hidden.add(pid);
     }
   };
   let names = unread();
+  // The leader first: whether its number is still its own decides the session rule.
+  if (names.includes(String(leader))) examine(String(leader));
+  names = names.filter((name) => !read.has(name));
   for (let at = 0; names.length && at < LISTINGS; at++) {
     names.forEach(examine);
     names = unread();
@@ -236,14 +280,43 @@ export function ownedProcesses(
   // A set visits what is added while it is walked.
   for (const pid of owned) for (const child of children.get(pid) ?? []) owned.add(child);
   for (const pid of owned) known.set(pid, starts.get(pid)!);
+  /** This server and everything above it, or undefined when that cannot be followed to the top. */
+  const adopters = (() => {
+    const line = new Set<number>();
+    for (let at = process.pid; at !== 0;) {
+      const up = parents.get(at);
+      if (up === undefined || line.has(at)) return undefined;
+      line.add(at);
+      at = up;
+    }
+    return line;
+  })();
+  const elsewhere = (pid: number): boolean => {
+    const parent = parents.get(pid)!,
+      begun = starts.get(parent);
+    return (
+      adopters !== undefined &&
+      !adopters.has(parent) &&
+      begun !== undefined &&
+      BigInt(begun) <= BigInt(starts.get(pid)!) &&
+      !unsettled.has(parent) &&
+      !hidden.has(parent)
+    );
+  };
+  for (const pid of owned) hidden.delete(pid);
+  // Clearing a parent can clear its children.
+  for (let before = -1; before !== hidden.size;) {
+    before = hidden.size;
+    for (const pid of hidden) if (elsewhere(pid)) hidden.delete(pid);
+  }
   return {
     owned: [...owned],
     running: [...owned].filter((pid) => !stopped.has(pid)),
-    unsettled: [...unsettled].filter((pid) => !owned.has(pid)),
+    unsettled: [...unsettled, ...hidden].filter((pid) => !owned.has(pid)),
   };
 }
 
-/** Processes in the worker's cgroup, which no child can leave unseen. */
+/** Processes in the worker's cgroup, which no child can leave unseen. Throws when an existing one cannot be read. */
 function cgroupProcesses(cgroup: WorkerCgroup | undefined): number[] {
   if (!cgroup) return [];
   try {
@@ -251,8 +324,9 @@ function cgroupProcesses(cgroup: WorkerCgroup | undefined): number[] {
       .split("\n")
       .filter(Boolean)
       .map(Number);
-  } catch {
-    return [];
+  } catch (error) {
+    if (gone(error) || (error as NodeJS.ErrnoException).code === "ENODEV") return [];
+    throw error;
   }
 }
 
@@ -269,6 +343,8 @@ export function* launchUnconfinedWorkerSteps(
   input: WorkerLaunch,
   plan: WorkerLimitsPlan,
   cgroup: WorkerCgroup | undefined,
+  /** Reads the process table; a test gives one that fails. */
+  processes: typeof ownedProcesses = ownedProcesses,
 ): WorkerSteps<LaunchedWorker> {
   const sandbox = input.sandbox;
   if (
@@ -310,21 +386,42 @@ export function* launchUnconfinedWorkerSteps(
   let child: ReturnType<typeof Bun.spawn> | undefined;
   let since = 0n;
   const known = new Map<number, string>();
-  const everyProcess = (): OwnedProcesses => {
-    const found = child
-      ? ownedProcesses(child.pid, since, root, known)
-      : { owned: [], running: [], unsettled: [] };
-    return { ...found, owned: [...new Set([...found.owned, ...cgroupProcesses(cgroup)])] };
+  /** What was found, and in `failures` what could not be read: then nothing here says that the rest is gone. */
+  const everyProcess = (): OwnedProcesses & { failures: string[] } => {
+    const failures: string[] = [];
+    const attempt = <T>(what: string, from: () => T, otherwise: T): T => {
+      try {
+        return from();
+      } catch (error) {
+        const { code, name } = error as NodeJS.ErrnoException;
+        failures.push(`${what} could not be read (${code ?? name})`);
+        return otherwise;
+      }
+    };
+    const none: OwnedProcesses = { owned: [], running: [], unsettled: [] };
+    const found = attempt(
+      "the process table",
+      () => (child ? processes(child.pid, since, root, known) : none),
+      none,
+    );
+    const members = attempt("its cgroup", () => cgroupProcesses(cgroup), []);
+    return { ...found, owned: [...new Set([...found.owned, ...members])], failures };
   };
   /** Ends everything the worker started, then removes its private directories. */
   const close = async (): Promise<void> => {
     const deadline = performance.now() + CONFIRM_MS;
     for (;;) {
-      const { owned, unsettled } = everyProcess();
-      if (!owned.length && !unsettled.length) return;
+      const { owned, unsettled, failures } = everyProcess();
+      if (!owned.length && !unsettled.length && !failures.length) return;
       if (performance.now() > deadline)
         throw new WorkerIdentityCleanupError(
-          `a local worker's processes did not end (${[...owned, ...unsettled].join(", ")})`,
+          `the end of a local worker is not confirmed: ${[
+            ...(owned.length ? [`still running: ${owned.join(", ")}`] : []),
+            ...(unsettled.length
+              ? [`may be its own, and could not be told apart: ${unsettled.join(", ")}`]
+              : []),
+            ...failures,
+          ].join("; ")}`,
           finish,
         );
       for (const pid of owned) signalProcess(pid, "SIGKILL");
@@ -339,7 +436,9 @@ export function* launchUnconfinedWorkerSteps(
     removed = true;
     removeTree(root);
   };
+  /** Rejects while the end is not confirmed; the reconciler then calls it again. */
   const finish = async (): Promise<void> => {
+    if (ended) return;
     await close();
     ended = true;
     cgroup?.remove();
@@ -445,7 +544,9 @@ export function* launchUnconfinedWorkerSteps(
       detached: true,
     });
     // Not yet reaped, so it is still there to read; without a start time every process counts as later.
-    since = BigInt(readProcStat(child.pid)?.start ?? 0);
+    const begun = readProcStat(child.pid)?.start;
+    if (begun) known.set(child.pid, begun);
+    since = BigInt(begun ?? 0);
     pipes.closeChild();
     const streams = pipes.streams();
     const spawned = child;
@@ -488,8 +589,8 @@ export function* launchUnconfinedWorkerSteps(
     const freezeEach = () => {
       const deadline = performance.now() + CONFIRM_MS;
       while (readProcStat(spawned.pid)) {
-        const { running, unsettled } = everyProcess();
-        if (!running.length && !unsettled.length) return true;
+        const { running, unsettled, failures } = everyProcess();
+        if (!running.length && !unsettled.length && !failures.length) return true;
         for (const pid of running) signalProcess(pid, "SIGSTOP");
         if (performance.now() > deadline)
           throw new Error("a local worker's processes did not confirm their frozen state");
@@ -519,8 +620,16 @@ export function* launchUnconfinedWorkerSteps(
     stateHeld = false;
     pipes?.cleanup();
     void finish().catch(() => {
-      /* The original failure is the launch's; the next launch removes an abandoned directory. */
+      /* The launch's owner calls it again, below; the next server removes an abandoned directory. */
     });
-    throw error;
+    if (!child) throw error;
+    // Something started, and nothing here waits for its end: an ordinary error would say it had ended.
+    throw Object.assign(
+      new WorkerIdentityCleanupError(
+        `a local worker's launch failed after it had started: ${error instanceof Error ? error.message : String(error)}`,
+        finish,
+      ),
+      { cause: error },
+    );
   }
 }

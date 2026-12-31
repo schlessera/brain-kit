@@ -1,5 +1,5 @@
 /** A trusted local turn's worker without isolation (#3137): its directories, its shape and its processes. */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -17,6 +17,8 @@ import { Readable } from "node:stream";
 import { until } from "../../../tests/helpers/until";
 import {
   UNCONFINED_NPROC_REASON,
+  launchUnconfinedWorkerSteps,
+  mayBeOurs,
   ownedProcesses,
   unconfinedLimitsPlan,
 } from "../src/server/unconfined-worker";
@@ -25,7 +27,10 @@ import {
   type LaunchedWorker,
   type WorkerLaunch,
 } from "../src/server/worker-launcher";
+import type { WorkerCgroup } from "../src/server/worker-cgroup";
+import { WorkerIdentityCleanupError } from "../src/server/worker-identity";
 import { workerLimitsPlan } from "../src/server/worker-limits";
+import { runWorkerStepsAsync } from "../src/server/worker-steps";
 
 let root: string, brain: string;
 const saved = process.env.TMPDIR;
@@ -42,8 +47,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const launch = (script: string, more: Partial<WorkerLaunch> = {}): Promise<LaunchedWorker> =>
-  launchAgentWorkerAsync({
+const launching = (script: string, more: Partial<WorkerLaunch> = {}): WorkerLaunch =>
+  ({
     brainPath: brain,
     command: ["/bin/sh", "-c", script],
     env: { PATH: "/usr/bin:/bin" },
@@ -56,7 +61,9 @@ const launch = (script: string, more: Partial<WorkerLaunch> = {}): Promise<Launc
       scratchAliasesRemoved: [],
     },
     ...more,
-  } as WorkerLaunch);
+  }) as WorkerLaunch;
+const launch = (script: string, more: Partial<WorkerLaunch> = {}): Promise<LaunchedWorker> =>
+  launchAgentWorkerAsync(launching(script, more));
 const roots = () => readdirSync(join(root, "tmp")).filter((name) => name.startsWith("brain-local"));
 async function output(worker: LaunchedWorker): Promise<string> {
   const text = new Response(Readable.toWeb(worker.stdout) as unknown as ReadableStream).text();
@@ -268,6 +275,329 @@ test("a child known only through its parent stays known until it has ended", () 
   rmSync(join(proc, "9000003"), { recursive: true });
   place(9_000_002, 1, 501); // Another program that was given the same number.
   expect(scan()).toEqual([]);
+});
+
+/** A process table in files. A directory in place of a file fails its read, and not as a process that has ended does. */
+function table() {
+  const proc = join(root, "proc"),
+    known = new Map<number, string>(),
+    LEADER = 9_000_001;
+  const place = (
+    pid: number,
+    {
+      parent = 1,
+      start = 500,
+      session = pid,
+      environ = "HOME=/pylos\0" as string | "unreadable",
+      stat = "" as "" | "unreadable" | "malformed",
+      state = "S",
+      flags = 0,
+    } = {},
+  ) => {
+    const dir = join(proc, String(pid));
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    const fields = [state, parent, pid, session, 0, -1, flags, ...Array(12).fill(0), start];
+    fields.push(0, 0, 0, 4096, ...Array(23).fill(0), "4096 8192", 0);
+    if (stat === "unreadable") mkdirSync(join(dir, "stat"));
+    else
+      writeFileSync(
+        join(dir, "stat"),
+        stat === "malformed" ? `${pid} (sleep)\n` : `${pid} (sleep) ${fields.join(" ")}\n`,
+      );
+    if (environ === "unreadable") mkdirSync(join(dir, "environ"));
+    else writeFileSync(join(dir, "environ"), environ);
+  };
+  /** Processes of another account: neither this account's directory nor open to its signals. */
+  const foreign = new Set<number>();
+  const scan = () => {
+    const found = ownedProcesses(LEADER, 400n, "/ithaca", known, proc, (pid) => !foreign.has(pid));
+    return { owned: found.owned.sort(), unsettled: found.unsettled.sort() };
+  };
+  // This server, the shell that started it, and the first process.
+  place(1, { parent: 0, start: 1 });
+  place(9_000_100, { start: 100 });
+  place(process.pid, { parent: 9_000_100, start: 200 });
+  return { proc, known, foreign, place, scan, LEADER, SHELL: 9_000_100 };
+}
+
+test("a process that cannot be read is unsettled, never absent", () => {
+  const { place, scan, SHELL } = table();
+  place(9_000_002, { environ: "unreadable" }); // Adopted by the first process, as the worker's orphan would be.
+  place(9_000_003, { environ: "unreadable", parent: SHELL }); // By another ancestor that adopts.
+  place(9_000_004, { environ: "unreadable", parent: 9_000_999 }); // Its parent has ended.
+  place(9_000_005, { environ: "unreadable", parent: 9_000_006 });
+  place(9_000_006, { start: 501 }); // The number of its parent, given to a later process.
+  place(9_000_007, { stat: "unreadable" });
+  place(9_000_008, { stat: "malformed" });
+  place(9_000_009, { environ: "unreadable", parent: 9_000_008 });
+  place(9_000_010, { environ: "unreadable", parent: 9_000_002 }); // Of one that is not told apart itself.
+  place(9_000_011, { environ: "" }); // Replacing its program.
+  place(9_000_012, { environ: "unreadable", parent: 9_000_011 });
+  expect(scan()).toEqual({
+    owned: [],
+    unsettled: [
+      9_000_002, 9_000_003, 9_000_004, 9_000_005, 9_000_007, 9_000_008, 9_000_009, 9_000_010,
+      9_000_011, 9_000_012,
+    ],
+  });
+});
+
+test("an unreadable process that is shown to be unrelated never holds up an end", () => {
+  const { place, scan, foreign } = table();
+  place(9_000_020, { start: 300 }); // The developer's terminal, and what they start in it during the turn.
+  place(9_000_021, { environ: "unreadable", parent: 9_000_020 });
+  place(9_000_022, { environ: "unreadable", parent: 9_000_021 });
+  place(9_000_019, { environ: "unreadable", parent: 9_000_021 }); // Whichever of them is read first.
+  place(9_000_023, { environ: "unreadable", start: 399 }); // Older than the worker.
+  place(9_000_024, { environ: "unreadable" }); // Other accounts' own.
+  place(9_000_025, { stat: "unreadable" });
+  foreign.add(9_000_024).add(9_000_025);
+  place(9_000_026, { environ: "unreadable", flags: 0x00200000 }); // A kernel thread.
+  place(9_000_027, { environ: "unreadable", state: "Z" }); // It has ended.
+  mkdirSync(join(root, "proc", "9000028")); // Its files went between the listing and the read.
+  expect(scan()).toEqual({ owned: [], unsettled: [] });
+});
+
+test("without this server's own ancestry an unreadable process stays unsettled", () => {
+  const { place, scan, SHELL } = table();
+  place(9_000_020, { start: 300 });
+  place(9_000_021, { environ: "unreadable", parent: 9_000_020 });
+  expect(scan().unsettled).toEqual([]);
+  place(SHELL, { stat: "unreadable", start: 100 });
+  expect(scan().unsettled).toContain(9_000_021);
+});
+
+test("what the worker is known to have started stays its own when it cannot be read", () => {
+  const { place, scan, known, foreign, LEADER } = table();
+  place(LEADER, { environ: "unreadable" });
+  place(9_000_002, { environ: "unreadable", parent: LEADER });
+  place(9_000_003, { environ: "unreadable", session: LEADER, parent: 9_000_002 }); // Under another account, as `sudo` is.
+  foreign.add(9_000_003);
+  expect(scan()).toEqual({ owned: [LEADER, 9_000_002, 9_000_003], unsettled: [] });
+  // Both parents have ended; the second could be another program by now.
+  for (const pid of [LEADER, 9_000_003])
+    rmSync(join(root, "proc", String(pid)), { recursive: true });
+  place(9_000_002, { environ: "unreadable" });
+  expect(scan()).toEqual({ owned: [9_000_002], unsettled: [] });
+  place(9_000_002, { stat: "unreadable" });
+  foreign.add(9_000_002);
+  expect(scan()).toEqual({ owned: [], unsettled: [9_000_002] });
+  expect(known.get(9_000_002)).toBe("500");
+});
+
+test("a process whose directory is another account's is ours unless a signal to it is refused", () => {
+  const { proc, place } = table();
+  place(9_000_002);
+  const kill = spyOn(process, "kill");
+  const answer = (code?: string) =>
+    kill.mockImplementation(() => {
+      if (code) throw Object.assign(new Error("Polyphemus"), { code });
+      return true;
+    });
+  try {
+    answer("EPERM");
+    expect(mayBeOurs(proc)(9_000_002)).toBe(true); // Its own directory: nothing else is asked.
+    expect(kill).not.toHaveBeenCalled();
+    const ours = mayBeOurs(proc, process.getuid!() + 1);
+    expect(ours(9_000_002)).toBe(false);
+    expect(kill.mock.calls).toEqual([[9_000_002, 0]]); // Asked, never signalled.
+    answer("ESRCH");
+    expect(ours(9_000_002)).toBe(false);
+    answer();
+    expect(ours(9_000_002)).toBe(true);
+    answer("EINVAL");
+    expect(ours(9_000_002)).toBe(true);
+    expect(ours(9_000_003)).toBe(false); // It has ended.
+  } finally {
+    kill.mockRestore();
+  }
+});
+
+test("a later session that was given the worker's number is not the worker's", () => {
+  const { place, scan, known, LEADER } = table();
+  known.set(LEADER, "400");
+  place(LEADER, { start: 900 });
+  place(9_000_002, { start: 901, session: LEADER, parent: LEADER });
+  expect(scan()).toEqual({ owned: [], unsettled: [] });
+  place(LEADER, { start: 400 });
+  expect(scan().owned).toEqual([LEADER, 9_000_002]);
+});
+
+test("a process table that cannot be listed is a failure, not an empty one", () => {
+  expect(() =>
+    ownedProcesses(9_000_001, 400n, "/ithaca", new Map(), join(root, "no-such-table")),
+  ).toThrow("ENOENT");
+});
+
+/** A worker whose process readings, and whose cgroup's, fail when the test says so. */
+async function unreadable(script: string, cgroup?: WorkerCgroup) {
+  const fault = { table: false, hidden: [] as number[] },
+    signalled = new Set<number>();
+  const worker = await runWorkerStepsAsync(
+    launchUnconfinedWorkerSteps(
+      launching(script),
+      unconfinedLimitsPlan(workerLimitsPlan({})),
+      cgroup,
+      (...args) => {
+        if (fault.table) throw Object.assign(new Error("Scylla"), { code: "EACCES" });
+        const found = ownedProcesses(...args);
+        return { ...found, unsettled: [...found.unsettled, ...fault.hidden] };
+      },
+    ),
+  );
+  const real = process.kill.bind(process);
+  const kill = spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (signal) signalled.add(pid);
+    return real(pid, signal);
+  });
+  return { worker, fault, signalled, restore: () => kill.mockRestore() };
+}
+const refusal = (worker: LaunchedWorker) =>
+  worker.exited.then(
+    () => undefined,
+    (error: unknown) => error as WorkerIdentityCleanupError,
+  );
+
+test("an end that could not be read is reported as unconfirmed, and confirmed by a later close", async () => {
+  // The unrelated process is this test's own: an end must never signal what it cannot tell apart.
+  const unrelated = Bun.spawn(["/bin/sleep", "600"]);
+  const other = await launch("read line", { chatKey: "claude:pylos" });
+  const [kept] = roots();
+  const { worker, fault, signalled, restore } = await unreadable("read line");
+  try {
+    fault.hidden = [unrelated.pid];
+    worker.kill("SIGKILL");
+    const error = await refusal(worker);
+    expect(error, "UNCONFIRMED_END_REFUSED").toBeInstanceOf(WorkerIdentityCleanupError);
+    expect(error!.cleanupUnconfirmed).toBe(true);
+    expect(error!.message).toBe(
+      `the end of a local worker is not confirmed: may be its own, and could not be told apart: ${unrelated.pid}`,
+    );
+    expect(roots()).toHaveLength(2);
+    expect(signalled.has(unrelated.pid), "UNKNOWN_PROCESS_SIGNALLED").toBe(false);
+    expect(signalled.has(-worker.pid)).toBe(true);
+    fault.hidden = [];
+    await error!.close!();
+    expect(roots()).toEqual([kept!]);
+    expect(alive(unrelated.pid)).toBe(true);
+    expect(alive(other.pid)).toBe(true);
+    // Confirmed once: a further call reads nothing, so it cannot find another program's processes.
+    fault.table = true;
+    await error!.close!();
+  } finally {
+    restore();
+    unrelated.kill("SIGKILL");
+    other.kill("SIGKILL");
+    await other.exited;
+  }
+});
+
+test("an unlisted process table still ends the worker's session, and is reported as unconfirmed", async () => {
+  const { worker, fault, restore } = await unreadable("read line");
+  try {
+    fault.table = true;
+    worker.kill("SIGKILL");
+    const error = await refusal(worker);
+    expect(alive(worker.pid), "SESSION_SIGNALLED_WITHOUT_A_READING").toBe(false);
+    expect(error, "UNCONFIRMED_END_REFUSED").toBeInstanceOf(WorkerIdentityCleanupError);
+    expect(error!.message).toEndWith("the process table could not be read (EACCES)");
+    expect(roots()).toHaveLength(1);
+    fault.table = false;
+    await error!.close!();
+    expect(roots()).toEqual([]);
+  } finally {
+    restore();
+  }
+});
+
+test("a read error that passes within the wait is not reported", async () => {
+  const { worker, fault, restore } = await unreadable("exit 3");
+  try {
+    fault.table = true;
+    const ending = worker.exited;
+    setTimeout(() => (fault.table = false), 200);
+    expect(await ending).toBe(3);
+    expect(roots()).toEqual([]);
+  } finally {
+    restore();
+  }
+});
+
+test("a pause is not confirmed while a process could not be read", async () => {
+  const { worker, fault, restore } = await unreadable("read line");
+  try {
+    fault.table = true;
+    expect(() => worker.freeze()).toThrow("did not confirm their frozen state");
+    fault.table = false;
+    expect(worker.freeze()).toBe(true);
+  } finally {
+    restore();
+    worker.kill("SIGKILL");
+    await worker.exited;
+  }
+});
+
+test("a cgroup that cannot be read is not an empty one; a removed one is", async () => {
+  const path = join(root, "cgroup"),
+    members = join(path, "cgroup.procs");
+  mkdirSync(path);
+  writeFileSync(members, "");
+  let removed = 0;
+  const cgroup = {
+    path,
+    hits: () => [],
+    peak: () => ({}),
+    memoryCounters: () => ({ oom: 0, oomKill: 0 }),
+    freeze: () => true,
+    resume: () => true,
+    remove: () => void removed++,
+  } as unknown as WorkerCgroup;
+  const { worker, restore } = await unreadable("read line", cgroup);
+  try {
+    rmSync(members);
+    mkdirSync(members);
+    worker.kill("SIGKILL");
+    const error = await refusal(worker);
+    expect(error, "UNCONFIRMED_END_REFUSED").toBeInstanceOf(WorkerIdentityCleanupError);
+    expect(error!.message).toEndWith("its cgroup could not be read (EISDIR)");
+    expect(removed).toBe(0);
+    rmSync(members, { recursive: true });
+    await error!.close!();
+    expect(removed).toBe(1);
+    expect(roots()).toEqual([]);
+  } finally {
+    restore();
+  }
+});
+
+test("a launch that fails after the worker has started brings the close that confirms its end", async () => {
+  const spawn = Bun.spawn;
+  let pid = 0;
+  const spawning = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args);
+    if (!String((args[0] as string[])[1]).includes("worker-entry")) return child;
+    // The launch reads its child's PID first thing after the start.
+    Object.defineProperty(child, "pid", {
+      get() {
+        if (pid) return pid;
+        pid = Reflect.get(Object.getPrototypeOf(child), "pid", child) as number;
+        throw new Error("Charybdis");
+      },
+    });
+    return child;
+  }) as typeof spawn);
+  let error: WorkerIdentityCleanupError | undefined;
+  try {
+    await launch("read line").catch((failure) => (error = failure));
+  } finally {
+    spawning.mockRestore();
+  }
+  expect(error, "STARTED_LAUNCH_FAILURE_UNCONFIRMED").toBeInstanceOf(WorkerIdentityCleanupError);
+  expect(error!.message).toContain("Charybdis");
+  await error!.close!();
+  expect(alive(pid)).toBe(false);
+  expect(roots()).toEqual([]);
 });
 
 test("the environment holds what was given, and no provider key", async () => {

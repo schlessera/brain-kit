@@ -434,6 +434,7 @@ export "./internal/native-brain-error" (./src/server/native-brain-manager-error.
 
 export "./internal/proc-identity" (./src/server/proc-identity.ts)
   type ProcStat
+  gone
   parseProcStat
   procChildren
   procTasks

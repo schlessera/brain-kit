@@ -505,6 +505,11 @@ export function createWorkerSpawn(
         failure = exceededFailure(state.bytes);
     };
     checks.add(check);
+    // An exit whose end is not confirmed brings the close that confirms it, when no handle's close does (#3137).
+    let confirmEnd: (() => Promise<void>) | undefined;
+    void worker.exited.catch((error: unknown) => {
+      if (workerCleanupUnconfirmed(error)) confirmEnd = error.close;
+    });
     const done = worker.exited
       .then(async (code) => {
         // An exited worker has no /tmp of its own: the note check sees /tmp again
@@ -611,7 +616,11 @@ export function createWorkerSpawn(
         // the turn; the reconciler retries the close and releases the
         // reservation only once it is confirmed (#2871).
         const close = async () => {
-          const closed = await Promise.allSettled([handle.closeAsync(), turnTemp?.closeAsync()]);
+          const closed = await Promise.allSettled([
+            handle.closeAsync(),
+            turnTemp?.closeAsync(),
+            confirmEnd?.(),
+          ]);
           const refused = closed.find((result) => result.status === "rejected");
           if (refused) throw refused.reason;
         };
