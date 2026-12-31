@@ -1339,7 +1339,9 @@ payload contract changes here.
   `{ hidden_labels }`. The optional `invite` list enables the Calendar
   control and its `invite` pending key. It uses `checkSendTo` for the
   shared address rules. A class or an operation is offered only the modes
-  `GOOGLE_SETTINGS_CLASS_MODES` lists for its class. A check that returns a
+  `GOOGLE_SETTINGS_CLASS_MODES` lists for its class; since #6003
+  `googleOperationModes({ id, base })` gives an operation's, which adds `allow`
+  for `gmail.trash`. A check that returns a
   string refuses the entry in place and proposes nothing. While `pending` is
   set or `editable` is `false`, no control proposes. One gesture calls
   `onPropose` once, and every control (the modes, the per-operation
@@ -1451,7 +1453,8 @@ changes here.
   optional `onAllow`, `onDeny` and `shortcuts`; draft save and modify also take
   `effect` (`GoogleEffect`, `"reversible" | "irreversible"`), `offers`
   (`GoogleStandingOffers`: `allowAlways`, `allowForSession`) and
-  `onStanding`. Send and trash are irreversible only. A draft save's messages
+  `onStanding`. A trash takes `effect` alone (default `"irreversible"`,
+  `"reversible"` since #6003); a send is irreversible only. A draft save's messages
   are `GoogleMailMessage` (`from`, `to`, `cc`, `bcc`, `replyTo` of
   `GoogleMailbox` `{ address, displayName }`, `subject`, `inReplyTo`,
   `body`); a send's is `GoogleMailSendMessage`, exactly the `send_message`
@@ -1460,10 +1463,13 @@ changes here.
   no send-as prop; targets are `GoogleMailTarget`; a send's
   `recipientMatches` are `GoogleRecipientMatch` `{ field, address, entry }`.
   There is no draft delete card: draft deletion left the v1 catalog (#4214).
-- An irreversible card shows no standing choice and has no `a` key.
-  `googleApprovalKeys(effect)` returns the keys a card prints and the host
-  binds: `{ deny: "d" }` when irreversible, `{ allow: "a", deny: "d" }` when
-  reversible.
+- An irreversible card shows no standing choice and has no `a` key, and
+  neither does a trash, even a `"reversible"` one (#6003).
+  `googleApprovalKeys(effect, operation?)` returns the keys a card prints and
+  the host binds: `{ deny: "d" }` when irreversible or when `operation` is
+  `"gmail.trash"`, else `{ allow: "a", deny: "d" }`. A host that binds keys
+  itself passes the card's `operation` (additive since #6003): without it a
+  reversible trash gets the allow key.
 - `GOOGLE_SEND_RECIPIENT_REFUSAL` is the sentence for a send the host refused
   because a recipient is not on the send list.
 - `ApprovalCard` gains optional `top` (a banner between the head and the
@@ -1590,6 +1596,9 @@ additive; nothing existing changes shape.
   `write_record_unreadable` or `undo_record_unreadable`; `at` a host-formatted
   `GmailDate`), and the list then says under that change that Brain could not
   read its record, or its undo's, when it restarted, and set it aside then.
+  Additively since #5968, it takes an optional `reads:
+  GoogleUndoAnsweredRead[]`: the read requests that change's undo answered,
+  drawn under it as under a journal row.
 
 `@schlessera/brain-ui-sdk/protocol` exports the routes' shapes:
 `GoogleUndoListing`, `GoogleUndoEntry`, `GoogleUndoUnknownChange`,
@@ -1873,8 +1882,10 @@ the first append sets the choice, and `calendarTools()` reads it on resume.
 Pass `calendarRoster()` to `googleSessionContracts` to preserve the tool
 descriptions that the session opened with. The value is `false` for Gmail
 only, `"reads"` for the original Calendar roster, `"no-guests"` for sessions
-opened with #4226, `"invitations"` for the first invitation and RSVP sessions
-and `true` for sessions opened with the separate free/busy instructions.
+opened with #4226, `"invitations"` for the first invitation and RSVP sessions,
+`"trash-asks"` for sessions opened with the separate free/busy instructions
+before #6003, and `true` for sessions whose trash description says the policy
+decides each call. Every value but `true` keeps the earlier trash description.
 The exported `CalendarRoster` type covers these values. An existing session
 keeps its first system brief. The same tool contracts entry point exposes
 `isMixedCalendarFreeBusy(input)` for recognizing a request that would be

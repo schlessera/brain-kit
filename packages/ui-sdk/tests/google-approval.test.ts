@@ -68,9 +68,16 @@ const cards = [
     offers: { allow_always: false, allow_for_session: false },
     payload: { draft_id: "r123", thread_id: null, message: sendMessage, include_signature: false },
   },
+  // A trash an undo can restore (#6003): no standing choice, whatever its class.
+  {
+    ...base,
+    operation: "gmail.trash",
+    offers: { allow_always: false, allow_for_session: false },
+    payload: { message_ids: ["abcdef123"] },
+  },
 ] satisfies GoogleMailApproval[];
 for (const card of cards)
-  test(`google approval accepts ${card.operation}`, () => {
+  test(`google approval accepts ${card.operation} ${card.effect}`, () => {
     expect(GOOGLE_MAIL_APPROVAL_SCHEMA.parse(card)).toEqual(card);
     expect(
       serverToolApprovalRequestSchema.safeParse({
@@ -88,7 +95,7 @@ test("google approval rejects invalid offers and unknown fields", () => {
     { ...cards[0], offers: { allow_always: false, allow_for_session: true } },
     { ...cards[3], offers: base.offers },
     { ...cards[3], effect: "reversible" },
-    { ...cards[1], effect: "reversible" },
+    { ...cards[1], offers: base.offers },
     { ...cards[0], extra: true },
     { ...cards[0], payload: { ...cards[0]!.payload, extra: true } },
     { ...cards[0], offers: { ...base.offers, extra: true } },
