@@ -307,16 +307,12 @@ test("the journal proves the same about an event as a read of every record, dama
   for (const count of Object.values(seen)) expect(count).toBeGreaterThan(200);
 });
 
-test("records that repeat a decision are weighed in the order they were recorded (#6947)", () => {
+/** What the lookup's reader and a read of every record prove from these records, stored in this order. */
+function weigh(records: ReadonlyArray<readonly [id: string, decision: number]>) {
   const db = createUiDb(":memory:");
   const whole = wholeJournal();
   cleanups.push(() => db.close());
-  // By id the two fives meet and block; as recorded, the seven between them is the latest.
-  for (const [id, decision] of [
-    ["a", 5],
-    ["c", 7],
-    ["b", 5],
-  ] as const) {
+  for (const [id, decision] of records) {
     const saved = change("raft", { after: id });
     for (const each of [db, whole])
       insert(each, {
@@ -326,7 +322,7 @@ test("records that repeat a decision are weighed in the order they were recorded
         precondition: JSON.stringify(saved.precondition),
       });
   }
-  const [answer, before] = [db, whole].map((each) =>
+  return [db, whole].map((each) =>
     createGoogleInverseReader(each).calendarEvidence(
       "brain",
       ACCOUNT,
@@ -335,8 +331,34 @@ test("records that repeat a decision are weighed in the order they were recorded
       digest("f"),
     ),
   );
+}
+
+test("records that repeat a decision are weighed in the order they were recorded (#6947)", () => {
+  // By id the two fives meet and block; as recorded, the seven between them is the latest.
+  const [answer, before] = weigh([
+    ["a", 5],
+    ["c", 7],
+    ["b", 5],
+  ]);
   expect(answer, "RECORDED_ORDER").toEqual({ decision: 7, fingerprint: digest("c") });
   expect(answer).toEqual(before!);
+});
+
+test("records that repeat a decision are weighed from the first recorded to the last (#6947)", () => {
+  // The sequence above reads the same from either end; this one does not. The
+  // two fives meet before the seven and block. From the last record, or by id,
+  // the seven comes first and would answer. The answers are spelled out, since
+  // both reads share the statement that orders them.
+  const forward = [
+    ["b", 5],
+    ["c", 5],
+    ["a", 7],
+  ] as const;
+  const [answer, before] = weigh(forward);
+  expect(answer, "FIRST_RECORDED_FIRST").toBeNull();
+  expect(before, "FIRST_RECORDED_FIRST_WHOLE_JOURNAL").toBeNull();
+  const seven = { decision: 7, fingerprint: digest("a") };
+  expect(weigh([...forward].reverse()), "SEVEN_RECORDED_FIRST").toEqual([seven, seven]);
 });
 
 for (const kind of ["fresh", "upgraded"] as const)
