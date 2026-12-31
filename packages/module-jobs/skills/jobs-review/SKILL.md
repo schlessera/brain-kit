@@ -33,7 +33,6 @@ None required. Optionally a minimum score or a source filter.
    output as authoritative. Documentation lags CLIs.
 
 3. **List the queue** (read-only):
-
    ```sh
    brain jobs review --limit 20      # queued jobs, default sort
    brain jobs review --min-score 50  # tighten when the queue is long
@@ -61,7 +60,6 @@ None required. Optionally a minimum score or a source filter.
 ## References
 
 ### Data source
-
 - `jobs.db` (gitignored; separate from `brain.db`)
 - `brain jobs` — `review`, `show`, `decide`, `search`, `stats`, `scaffold`,
   `triage`
@@ -69,17 +67,14 @@ None required. Optionally a minimum score or a source filter.
   architecture (verify against `--help`)
 
 ### Files to read
-
 - The criteria file named by the module's `criteria` config — what the scores
   mean, when discussing fit
 
 ### Files to write or modify
-
 - None directly. Job statuses change through the CLI; opportunity files are
   created by `/research-opportunity` or by `scaffold`.
 
 ### Workflow position
-
 - **Before**: scrapes populate the queue
 - **After**: `/research-opportunity` for pursued roles, then the pipeline in
   the opportunities index
