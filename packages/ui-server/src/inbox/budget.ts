@@ -8,6 +8,7 @@ import { createInboxStore, type InboxReservation } from "./store.js";
 import { createInboxAction } from "./actions.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { inboxRunIsLive } from "./lifetime.js";
+import { leaveOut, type SkippedRow } from "../db/skipped-rows.js";
 import {
   nullable,
   number,
@@ -651,20 +652,37 @@ export function releaseInboxBudgetWithoutRun(db: Database, id: string, now: numb
   ).run(now, id);
 }
 
-/** Runs before recovered items are made ready and before any new admission. */
-export function reconcileInboxBudgets(db: Database, now = Date.now()): number {
+/**
+ * Runs before recovered items are made ready and before any new admission.
+ * A reservation that cannot be read stays active at its full amount, and
+ * admission still refuses its day (`totals`); the others settle. The drain's
+ * recovery passes `skipped`, so every damaged one is reported there.
+ */
+export function reconcileInboxBudgets(
+  db: Database,
+  now = Date.now(),
+  skipped: SkippedRow = () => {},
+): number {
   return db
     .transaction(() => {
-      const rows = reservationRow.all(
+      const rows = reservationRow.readable(
         db
           .query(`SELECT r.* FROM inbox_budget_reservations r JOIN inbox_items i ON i.id = r.item_id
       WHERE r.status = 'active' AND (i.deleted_at IS NOT NULL OR i.status != 'claimed' OR i.lease_until <= ? OR i.attempts != r.attempt)`)
           .all(now),
+        skipped,
       );
       let recovered = 0;
       for (const row of rows) {
-        if (row.run_id && settleInboxBudgetRun(db, row.run_id, "released", now)) recovered++;
-        else if (!row.run_id) {
+        const runId = row.run_id;
+        if (runId) {
+          try {
+            const settle = () => settleInboxBudgetRun(db, runId, "released", now);
+            if (db.transaction(settle)()) recovered++;
+          } catch (error) {
+            leaveOut(error, skipped, { "inbox.item.id": row.item_id });
+          }
+        } else {
           releaseInboxBudgetWithoutRun(db, row.id, now);
           recovered++;
         }

@@ -86,11 +86,10 @@ import {
   number,
   oneOf,
   rowShape,
-  RowShapeError,
   text,
   type RowShape,
 } from "@schlessera/brain-common/internal/sqlite-rows";
-import { skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 
 const highWaterRow = rowShape("high-water mark", { hi: number });
 const spanColumns = {
@@ -733,8 +732,7 @@ export function createActivityStore(
     try {
       return closeRunInTx(runId, outcome, reason);
     } catch (error) {
-      if (!(error instanceof RowShapeError)) throw error;
-      skipped(error, { "run.id": runId });
+      leaveOut(error, skipped, { "run.id": runId });
       return 0;
     }
   }
@@ -1694,7 +1692,7 @@ export function createActivityStore(
         // A Google tool span and its events go once they are this old,
         // whatever the retention and the digest floor (#5125). The rest of
         // the run keeps its own retention.
-        const google = spanIdRow.all(
+        const google = spanIdRow.readable(
           db
             .query(ACTIVITY_SQL.googleSpansStartedBefore)
             .all(
@@ -1702,6 +1700,7 @@ export function createActivityStore(
               JSON.stringify(GOOGLE_TOOL_SPAN_NAMES),
               GOOGLE_SPAN_PRUNE_BATCH,
             ),
+          skipped,
         );
         if (google.length > 0) {
           const ids = JSON.stringify(google.map((row) => row.span_id));

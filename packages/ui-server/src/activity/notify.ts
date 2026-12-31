@@ -57,10 +57,9 @@ import {
   number,
   oneOf,
   rowShape,
-  RowShapeError,
   text,
 } from "@schlessera/brain-common/internal/sqlite-rows";
-import { skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 
 const changeCursorRow = rowShape("change cursor", { hi: number });
 const latestAtRow = rowShape("latest time", { at: nullable(number) });
@@ -267,8 +266,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     try {
       db.transaction(raise)();
     } catch (error) {
-      if (!(error instanceof RowShapeError)) throw error;
-      skipped(error, { "notification.subject": subject });
+      leaveOut(error, skipped, { "notification.subject": subject });
     }
   }
 

@@ -544,6 +544,72 @@ async function externalSocket(
   });
 }
 
+test("the server starts past a damaged inbox item, reservation, arrival and review attempt (#1369)", async () => {
+  const host = createUiDb(join(dir, "app-0.db"));
+  try {
+    const stored = createInboxStore(host, { now: () => Date.now() - 60_000 });
+    for (const id of ["aeolus", "circe"]) {
+      stored.ingest({
+        threadId: id,
+        itemId: id,
+        dedupKey: id,
+        stagingId: id,
+        source: "share",
+        stakes: 2,
+        expiresAt: Date.now() + 86_400_000,
+      });
+      stored.commit([
+        {
+          kind: "transition",
+          itemId: id,
+          expectedVersion: 1,
+          to: "claimed",
+          leaseUntil: Date.now() - 1000,
+          runId: id,
+        },
+      ]);
+    }
+    const blob = Buffer.from("unreadable");
+    host.exec("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON");
+    host.query("UPDATE inbox_items SET dedup_key = ? WHERE id = 'circe'").run(blob);
+    host
+      .query(
+        `INSERT INTO inbox_budget_reservations
+           (id, operation_key, item_id, attempt, purpose, run_id, principal_id, model, billing_mode,
+            local_day, reserve_kind, reserved_cost_usd, reserved_turns, status, started_at)
+         VALUES ('circe', 'circe', 'circe', 1, 'execute', 'circe', 'odysseus', 'model', 'api',
+                 '2026-07-12', 'normal', ?, 1, 'active', 1)`,
+      )
+      .run(blob);
+    host
+      .query(
+        `INSERT INTO inbox_intake_receipts
+           (staging_id, source, principal_id, dedup_key, content_hash, created_at, reconcile_after, state)
+         VALUES (?, 'share', 'odysseus', 'circe', 'circe', 1, 1, 'preparing')`,
+      )
+      .run(blob);
+    host
+      .query(
+        `INSERT INTO hygiene_effect_attempts
+           (id, item_id, principal_id, request_json, effect_json, wait_until, status)
+         VALUES ('circe', 'circe', 'odysseus', '{}', '{}', ?, 'started')`,
+      )
+      .run(blob);
+  } finally {
+    host.close();
+  }
+  const { app } = await boot("none");
+  const reader = createUiDb(app.config.dbPath);
+  try {
+    expect(reader.query("SELECT id, status FROM inbox_items ORDER BY id").all()).toEqual([
+      { id: "aeolus", status: "ready" },
+      { id: "circe", status: "claimed" },
+    ]);
+  } finally {
+    reader.close();
+  }
+});
+
 describe("mounted internal poke", () => {
   test("socket fixture uses a later routable source and closes the stalled candidate", async () => {
     const nativeConnect = Socket.prototype.connect,

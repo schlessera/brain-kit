@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Logger } from "@opentelemetry/api-logs";
+import type { LogRecord, Logger } from "@opentelemetry/api-logs";
 import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
 import { createInboxStore } from "./store.js";
 import { createInboxBudget, reconcileInboxBudgets, type InboxBudgetOperation } from "./budget.js";
@@ -7,6 +7,7 @@ import { failInboxWork } from "./actions.js";
 import { createInboxCleanup } from "./cleanup.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { inboxLifecycleWrites } from "./lifecycle-writes.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { number, rowShape } from "@schlessera/brain-common/internal/sqlite-rows";
 
 const readyCountRow = rowShape("ready count", { count: number });
@@ -59,8 +60,17 @@ export function createInboxRuntime(
     clearInterval: (timer) => clearInterval(timer),
   };
   const store = createInboxStore(db, { now });
+  const skipped = skippedRows(deps.log);
+  /** The damaged rows a write pass left out. */
+  const report = (records: LogRecord[]) => {
+    for (const record of records) deps.log.emit(record);
+  };
   const cleanup = deps.brainRoot
-    ? createInboxCleanup(db, deps.brainRoot, { now, afterRemove: deps.afterCleanupRemove })
+    ? createInboxCleanup(db, deps.brainRoot, {
+        now,
+        log: deps.log,
+        afterRemove: deps.afterCleanupRemove,
+      })
     : undefined;
   const budget = deps.budget ? createInboxBudget(db, { ...deps.budget, now }) : undefined;
   const dispatchEnabled = Boolean(deps.dispatch && budget && deps.operation);
@@ -89,13 +99,20 @@ export function createInboxRuntime(
     return db
       .transaction(() => {
         const at = now();
-        for (const { item } of store.orderedItems()) {
+        for (const { item } of store.orderedItems(skipped)) {
           if (item.queue !== "queue" || !eligible(item, at) || seen.has(item.id)) continue;
           if (db.query("SELECT 1 FROM inbox_interactive_shares WHERE item_id = ?").get(item.id))
             continue;
-          if (deps.claimable && !deps.claimable(item)) continue;
+          let operation: InboxBudgetOperation;
+          try {
+            if (deps.claimable && !deps.claimable(item)) continue;
+            operation = deps.operation!(item);
+          } catch (error) {
+            leaveOut(error, skipped, { "inbox.item.id": item.id });
+            continue;
+          }
           seen.add(item.id);
-          const admitted = budget!.claim(item.id, deps.operation!(item), at + LEASE_MS);
+          const admitted = budget!.claim(item.id, operation, at + LEASE_MS);
           if (admitted) return admitted.items[0]!;
         }
         return null;
@@ -109,8 +126,10 @@ export function createInboxRuntime(
     try {
       assertInboxRecoveryReady(db);
       await ready;
-      pass.recovered = await write("recover", now());
-      await write("sweep", now());
+      const { recovered, records } = await write("recover", now());
+      pass.recovered = recovered;
+      report(records);
+      report(await write("sweep", now()));
       await cleanup?.sweep();
       await write("heartbeat", now());
       // Routing owns its own admission and leases; it runs only when the
@@ -182,7 +201,10 @@ export function createInboxRuntime(
   }
 
   // Boot recovery is deterministic and creates no Activity/model work.
-  const ready = write("startup", now()).then(() => cleanup?.sweep() ?? 0);
+  const ready = write("startup", now()).then((records) => {
+    report(records);
+    return cleanup?.sweep() ?? 0;
+  });
   void ready.catch(() =>
     deps.log.emit({
       severityText: "WARN",

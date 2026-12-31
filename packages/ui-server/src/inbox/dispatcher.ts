@@ -20,6 +20,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import type { FetchLike } from "../classification/jev-client.js";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { createInboxStore } from "./store.js";
 import { createInboxTriage, inboxEvidence } from "./triage.js";
 import { escalateInbox } from "./escalate.js";
@@ -101,6 +102,7 @@ const clip = (text: string, limit: number): string => {
 export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
   const now = deps.now ?? Date.now;
   const store = createInboxStore(db, { now });
+  const skipped = skippedRows(deps.log);
   let selection: InboxDispatchSelection | null = null;
 
   const usable = (principalId: string | null): principalId is string => {
@@ -131,10 +133,12 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
     )?.principal_id ?? null;
   /** The principal whose validated resolution minted this follow-up. */
   const approver = (item: InboxQueueItem): string | null => {
-    const rows = resolutionRow.all(
+    // A damaged one approves nothing.
+    const rows = resolutionRow.readable(
       db
         .query("SELECT item_id, option_id, principal_id FROM inbox_resolutions WHERE thread_id = ?")
         .all(item.threadId),
+      skipped,
     );
     return (
       rows.find((row) => inboxIdentity("follow-up", row.item_id, row.option_id) === item.id)
@@ -153,18 +157,23 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
     selection = await deps.select().catch(() => null);
     const at = now();
     const ready = readyItemRow
-      .all(
+      .readable(
         db
           .query(`SELECT i.id FROM inbox_items i WHERE i.deleted_at IS NULL AND i.queue = 'queue' AND i.type = 'triage'
       AND i.status = 'ready' AND i.expires_at > ? AND (i.wait_until IS NULL OR i.wait_until <= ?) AND i.attempts < i.max_attempts
       AND NOT EXISTS (SELECT 1 FROM inbox_checkpoints c WHERE c.id = 'triage-result:' || i.id) ORDER BY i.rowid`)
           .all(at, at),
+        skipped,
       )
       .map((row) => row.id);
     const groups = new Map<string, string[]>();
     for (const id of ready) {
-      const principal = intakePrincipal(id);
-      if (usable(principal)) groups.set(principal, [...(groups.get(principal) ?? []), id]);
+      try {
+        const principal = intakePrincipal(id);
+        if (usable(principal)) groups.set(principal, [...(groups.get(principal) ?? []), id]);
+      } catch (error) {
+        leaveOut(error, skipped, { "inbox.item.id": id });
+      }
     }
     for (const [principalId, ids] of groups) {
       if (signal.aborted) return;
@@ -174,6 +183,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
         classification: deps.classification,
         budget: deps.budget,
         fetch: deps.fetch,
+        skipped,
         now,
       });
       try {

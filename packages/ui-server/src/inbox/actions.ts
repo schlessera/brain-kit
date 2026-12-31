@@ -16,6 +16,7 @@ import { createInboxStore } from "./store.js";
 import { inboxPriority } from "./state.js";
 import { inboxThreadAwaitingSettlement } from "./lifetime.js";
 import { recordInboxProvenance, type InboxProvenance } from "./provenance.js";
+import { leaveOut, type SkippedRow } from "../db/skipped-rows.js";
 import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 
 const suppressionRow = rowShape("suppression", {
@@ -276,23 +277,27 @@ export function retireInboxAction(
   enqueueInboxCleanup(db, action.threadId, now);
 }
 
-/** Incoming decisions participate. Even an all-blocking set keeps a hard cap
- * and no orphan: the loser, its blocks and compensation commit together. */
+/**
+ * Incoming decisions participate. Even an all-blocking set keeps a hard cap
+ * and no orphan: the loser, its blocks and compensation commit together. A
+ * decision that cannot be read still takes its place under the cap and is
+ * never the one dropped. The sweep passes `skipped`, so it is reported there.
+ */
 export function enforceInboxActionCap(
   db: Database,
   cap = INBOX_ACTION_CAP,
   now = Date.now(),
+  skipped: SkippedRow = () => {},
 ): void {
   if (!Number.isSafeInteger(cap) || cap < 1) throw new Error("Invalid Actions cap");
   // Only open decisions count, with their threads' priority, in `orderedItems()` order.
-  const open = () =>
-    openDecisionRow
-      .all(
-        db
-          .query(`SELECT i.data_json, t.stakes, t.deadline FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+  const open = () => {
+    const rows = db
+      .query(`SELECT i.data_json, t.stakes, t.deadline FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
     WHERE i.deleted_at IS NULL AND i.queue = 'actions' AND i.type != 'fyi' AND i.status IN ('pending', 'snoozed')`)
-          .all(),
-      )
+      .all();
+    const decisions = openDecisionRow
+      .readable(rows, skipped)
       .map((row) => {
         const item = inboxItemSchema.parse(JSON.parse(row.data_json)) as InboxActionItem;
         return {
@@ -306,17 +311,30 @@ export function enforceInboxActionCap(
           a.item.createdAt - b.item.createdAt ||
           (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
       );
-  for (const { item } of open()) {
-    if (item.expiresAt <= now) retireInboxAction(db, item, "expired", now);
-  }
-  const candidates = open().sort(
+    return { count: rows.length, decisions };
+  };
+  const retire = (item: InboxActionItem, status: "expired" | "dropped"): boolean => {
+    try {
+      db.transaction(() => retireInboxAction(db, item, status, now))();
+      return true;
+    } catch (error) {
+      leaveOut(error, skipped, { "inbox.item.id": item.id });
+      return false;
+    }
+  };
+  for (const { item } of open().decisions) if (item.expiresAt <= now) retire(item, "expired");
+  const { count, decisions } = open();
+  decisions.sort(
     (a, b) =>
       a.priority - b.priority ||
       a.item.createdAt - b.item.createdAt ||
       (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
   );
-  for (const { item } of candidates.slice(0, Math.max(0, candidates.length - cap)))
-    retireInboxAction(db, item as InboxActionItem, "dropped", now);
+  let excess = count - cap;
+  for (const { item } of decisions) {
+    if (excess <= 0) break;
+    if (retire(item, "dropped")) excess--;
+  }
 }
 
 export function createInboxAction(
@@ -434,13 +452,21 @@ const SWEEP_CANDIDATES = `SELECT id FROM inbox_items WHERE deleted_at IS NULL AN
     WHERE i.deleted_at IS NULL AND i.queue = 'queue' AND i.type != 'cleanup_pending' AND i.status IN ('done', 'superseded', 'expired', 'dropped')
   ORDER BY 1`;
 
-/** Deterministic maintenance, callable at boot/tick without any backend. */
-export function sweepInboxLifecycle(db: Database, now = Date.now(), cap?: number): void {
+/**
+ * Deterministic maintenance, callable at boot/tick without any backend. Each
+ * item's step commits whole or not at all: one that meets a damaged row leaves
+ * its item as it is and is reported, and the other items go on.
+ */
+export function sweepInboxLifecycle(
+  db: Database,
+  now = Date.now(),
+  cap?: number,
+  skipped: SkippedRow = () => {},
+): void {
   db.transaction(() => {
     const store = createInboxStore(db, { now: () => now }),
       cleaned = new Set<string>();
-    // Taken once, like the snapshot it replaces: items this sweep creates are not visited.
-    for (const { id } of itemIdRow.all(db.query(SWEEP_CANDIDATES).all(now))) {
+    const visit = (id: string): void => {
       const item = store.getItem(id)!;
       if (item.queue === "actions" && ["pending", "snoozed"].includes(item.status)) {
         if (item.expiresAt <= now) retireInboxAction(db, item, "expired", now);
@@ -467,7 +493,7 @@ export function sweepInboxLifecycle(db: Database, now = Date.now(), cap?: number
             )
             .get(item.id)
         )
-          continue;
+          return;
         if (item.expiresAt <= now && item.status === "blocked" && item.blockedByItemId) {
           const blocker = store.getItem(item.blockedByItemId);
           if (blocker?.queue === "actions" && ["pending", "snoozed"].includes(blocker.status))
@@ -532,7 +558,15 @@ export function sweepInboxLifecycle(db: Database, now = Date.now(), cap?: number
           enqueueInboxCleanup(db, item.threadId, now);
         }
       }
+    };
+    // Taken once, like the snapshot it replaces: items this sweep creates are not visited.
+    for (const { id } of itemIdRow.readable(db.query(SWEEP_CANDIDATES).all(now), skipped)) {
+      try {
+        db.transaction(visit)(id);
+      } catch (error) {
+        leaveOut(error, skipped, { "inbox.item.id": id });
+      }
     }
-    enforceInboxActionCap(db, cap, now);
+    enforceInboxActionCap(db, cap, now, skipped);
   }).immediate();
 }

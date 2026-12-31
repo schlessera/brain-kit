@@ -28,6 +28,7 @@ import {
 } from "@schlessera/brain-ui-sdk/schemas";
 import { assertInboxTransition, clampInboxStakes, inboxPriority } from "./state.js";
 import { recordActionEpisode } from "./notify.js";
+import type { SkippedRow } from "../db/skipped-rows.js";
 import {
   nullable,
   number,
@@ -968,16 +969,28 @@ export class InboxStore {
     }
   }
 
+  /** Live threads and items. Without `skipped`, a damaged row refuses the read. */
+  private records(skipped?: SkippedRow): Pick<InboxStoreSnapshot, "threads" | "items"> {
+    const threads = this.db
+      .query("SELECT * FROM inbox_threads WHERE deleted_at IS NULL ORDER BY id")
+      .all();
+    const items = this.db
+      .query("SELECT * FROM inbox_items WHERE deleted_at IS NULL ORDER BY id")
+      .all();
+    return {
+      threads: (skipped ? threadDbRow.readable(threads, skipped) : threadDbRow.all(threads)).map(
+        wireThread,
+      ),
+      items: (skipped ? itemDbRow.readable(items, skipped) : itemDbRow.all(items)).map(wireItem),
+    };
+  }
+  /**
+   * The whole of it or none. Replicas and backups take a snapshot as complete:
+   * a record left out of one reads as removed, and no field could say otherwise.
+   */
   snapshot(): InboxStoreSnapshot {
     const read = (): InboxStoreSnapshot => {
-      const threads = threadDbRow
-        .all(
-          this.db.query("SELECT * FROM inbox_threads WHERE deleted_at IS NULL ORDER BY id").all(),
-        )
-        .map(wireThread);
-      const items = itemDbRow
-        .all(this.db.query("SELECT * FROM inbox_items WHERE deleted_at IS NULL ORDER BY id").all())
-        .map(wireItem);
+      const { threads, items } = this.records();
       const highWaterSeq = Object.fromEntries(
         highWaterRow
           .all(
@@ -1029,11 +1042,16 @@ export class InboxStore {
       return { changes, highWaterSeq, cursor: last.cursor };
     });
   }
-  orderedItems(): Array<{ item: InboxItem; priority: number }> {
-    const snapshot = this.snapshot(),
+  /**
+   * Live items by priority. With `skipped`, for a caller that takes one item
+   * at a time, a damaged item, and every item of a damaged thread, is left out.
+   */
+  orderedItems(skipped?: SkippedRow): Array<{ item: InboxItem; priority: number }> {
+    const live = readSnapshot(this.db, () => this.records(skipped)),
       now = this.now();
-    const threads = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
-    return snapshot.items
+    const threads = new Map(live.threads.map((thread) => [thread.id, thread]));
+    return live.items
+      .filter((item) => !skipped || threads.has(item.threadId))
       .map((item) => {
         const thread = threads.get(item.threadId)!;
         return {

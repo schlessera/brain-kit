@@ -99,7 +99,16 @@ column, config, requests and pipe frames.
      guard keeps its existing answer to an unreadable record; the error never
      becomes "absent" or "clean". A list of independent records uses
      `shape.readable`, which leaves out the damaged record and reports it, so
-     one record cannot empty a page or stop the host from starting. A total
-     that must not miss a record uses `shape.all`.
+     one record cannot empty a page or stop the host from starting. A pass
+     that handles records one at a time catches each record's error and hands
+     it to `leaveOut` (`packages/ui-server/src/db/skipped-rows.ts`), with any
+     writes for that record in their own transaction, so recovery, expiry and
+     notices go on for the others.
+     A read whose reader takes it as complete uses `shape.all`: a total, a
+     receipt, or a snapshot or change feed that a replica applies. Left out of
+     one of those, a record is undercounted or looks deleted. So a
+     damaged inbox item or thread still refuses the inbox a client is shown,
+     and a damaged reservation still refuses spending, while the server starts
+     and works on the rest.
 6. A test feeds one mismatched row to a migrated read and expects
-   `RowShapeError`, and for `readable`, the other rows.
+   `RowShapeError`, and for `readable` or `leaveOut`, the other records.

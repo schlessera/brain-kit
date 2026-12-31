@@ -264,6 +264,45 @@ test("a restart compensates an interrupted Move from its durable intent and neve
   expect(read(f.root, LOOM), "MEDIA_RECOVERY_ONCE").toBe("loom bytes");
 });
 
+test("damaged media effects stay interrupted, and a restart still compensates the other", async () => {
+  const f = await setup();
+  const moved = await f.apply(LOOM, "move", "places/loom.png");
+  const copy = (id: string, source: string | null, state: string, pid: number | string) =>
+    journalStatement(
+      `INSERT INTO turn_journal_media_operations
+       SELECT ?, principal_id, finding_id, fingerprint, action, ?, journal_turn_id, ?, ?, '0', 0,
+         plan, versions, receipt
+       FROM turn_journal_media_operations WHERE id=?`,
+      id,
+      source,
+      state,
+      pid,
+      moved.journalId,
+    );
+  await f.journal.writeOperation([
+    copy("damaged", null, "applying", "unreadable"),
+    // Readable, but the effect it undoes is not.
+    copy("damaged-undo", "damaged", "undoing", 2 ** 22 + 7),
+    journalStatement(
+      "UPDATE turn_journal_media_operations SET state='applying',pid=?,pid_start=? WHERE id=?",
+      2 ** 22 + 7,
+      "0",
+      moved.journalId,
+    ),
+  ]);
+  await f.effects.recover();
+  expect(
+    f.effects.receipt(moved.journalId, "odysseus"),
+    "MEDIA_RECOVERY_PAST_DAMAGE",
+  ).toMatchObject({ outcome: "compensated" });
+  expect(read(f.root, LOOM)).toBe("loom bytes");
+  expect(
+    f.db
+      .query("SELECT state FROM turn_journal_media_operations WHERE id LIKE 'damaged%' ORDER BY id")
+      .all(),
+  ).toEqual([{ state: "applying" }, { state: "undoing" }]);
+});
+
 test("a revoked reviewer cannot apply, and an operation identity cannot be reused for another plan", async () => {
   const f = await setup();
   const { finding, plan } = await f.plan(LOOM, "delete");

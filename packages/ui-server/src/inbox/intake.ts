@@ -11,6 +11,7 @@ import {
   type ShareInput,
   type StagingWriteGate,
 } from "../share/staging.js";
+import { skippedRows } from "../db/skipped-rows.js";
 import { AuthorityHeld, retryHeld, type AuthorityHold } from "../brain/authority-hold.js";
 import { publishedArrival, stagedArrivalDigest } from "./arrival.js";
 import {
@@ -63,6 +64,7 @@ class CompensationHeld extends Error {
 /** Concrete intake for this UI store. It stages bytes and never dispatches work. */
 export function createInboxIntake(db: Database, brainRoot: string, log?: Logger) {
   const write = inboxIntakeWrites(db);
+  const skipped = skippedRows(log);
   const active = new Set<string>();
   const pending = new Set<Promise<unknown>>();
   let closed = false;
@@ -106,12 +108,13 @@ export function createInboxIntake(db: Database, brainRoot: string, log?: Logger)
     guard?: StagingGuard,
     run?: (remove: () => void) => Promise<void>,
   ): Promise<void> {
-    const rows = stagingIdRow.all(
+    const rows = stagingIdRow.readable(
       db
         .query(
           "SELECT staging_id FROM inbox_intake_receipts WHERE state = 'cleanup' OR (state = 'preparing' AND reconcile_after <= ?)",
         )
         .all(Date.now()),
+      skipped,
     );
     for (const { staging_id: id } of rows) {
       if (active.has(id)) continue;

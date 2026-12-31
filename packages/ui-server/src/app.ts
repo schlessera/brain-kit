@@ -1296,6 +1296,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     let declaredPrefixes = (): readonly (string | null)[] => [];
     const hygieneReview = createHygieneReview(db, {
       brain,
+      log: observability.logger("inbox"),
       timeZone: config.inbox?.budget?.timeZone,
       ...(worktreeHygiene ? { worktrees: worktreeHygiene } : {}),
       // Exact-operation approval stays fail-closed unless the gated engine runs.
@@ -3215,6 +3216,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           gate: mediaGate,
           lock: host.workerLock,
           cli: (args) => hygieneCli(args),
+          log: observability.logger("inbox"),
           authorized(id) {
             const principal = resolvePrincipal(db, id);
             return (

@@ -12,6 +12,7 @@ import type { ActivityTurnLifecycle } from "@schlessera/brain-ui-sdk/protocol";
 
 import { generateActivityDigest } from "../src/activity/digest";
 import { googleWithheldCardMarks } from "../src/activity/google-call-marks";
+import { GOOGLE_SPAN_RETENTION_MS, GOOGLE_TOOL_SPAN_NAMES } from "../src/activity/google-spans";
 import { createActivityNotifier } from "../src/activity/notify";
 import { createPushSender } from "../src/activity/push-sender";
 import { runActivityQuery } from "../src/activity/query";
@@ -84,6 +85,35 @@ describe("activity store", () => {
     // Read again and again while the row stays damaged; said once per shape.
     store.openRootSpans();
     expect(reported()).toEqual(["input_tokens"]);
+    db.close();
+  });
+
+  test("a damaged Google span is reported and holds back no other past its retention", () => {
+    const { db, store, reported } = setup();
+    const old = NOW - GOOGLE_SPAN_RETENTION_MS - 1;
+    start(store, "voyage", { at: old });
+    for (const spanId of ["circe", "aeolus"])
+      store.startSpan({
+        spanId,
+        runId: "voyage",
+        parentSpanId: "voyage:root",
+        name: GOOGLE_TOOL_SPAN_NAMES[0]!,
+        kind: "tool",
+        origin: "session",
+        startedAt: old,
+      });
+    db.query(
+      "UPDATE activity_spans SET span_id = CAST(span_id AS BLOB) WHERE span_id = 'circe'",
+    ).run();
+    const pruned = store.prune({
+      now: NOW,
+      digestFloorAt: 0,
+      detailRetentionMs: GOOGLE_SPAN_RETENTION_MS * 9,
+      hardCeilingMs: GOOGLE_SPAN_RETENTION_MS * 9,
+    });
+    expect(pruned.spansDeleted, "OTHER_GOOGLE_SPAN_PRUNED").toBe(1);
+    expect(store.getSpan("aeolus")).toBeNull();
+    expect(reported()).toEqual(["span_id"]);
     db.close();
   });
 

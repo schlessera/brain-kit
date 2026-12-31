@@ -34,7 +34,7 @@ import { inboxItemSchema } from "@schlessera/brain-ui-sdk/schemas";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { inboxPriority } from "./state.js";
 import type { Logger } from "@opentelemetry/api-logs";
-import { skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 
 const nextOrdinalRow = rowShape("next ordinal", { next: number });
@@ -382,9 +382,19 @@ export function createActionNotifier(
     );
   }
 
+  /** `currentDecision`, or null for an episode whose Action or thread is damaged: no notice, and no other lost. */
+  function readableDecision(episode: EpisodeRow, now: number): Current | null {
+    try {
+      return currentDecision(db, episode, now);
+    } catch (error) {
+      leaveOut(error, skipped, { "inbox.item.id": episode.item_id });
+      return null;
+    }
+  }
+
   function recipients(now: number): string[] {
     // Recipient principals are the usable owners of bound push destinations.
-    const rows = recipientRow.all(
+    const rows = recipientRow.readable(
       db
         .query(
           `SELECT DISTINCT s.principal_id AS id FROM push_subscriptions s
@@ -393,6 +403,7 @@ export function createActionNotifier(
          ORDER BY s.principal_id`,
         )
         .all(now),
+      skipped,
     );
     return rows.map((row) => row.id).filter((id) => usable(db, id, now));
   }
@@ -456,7 +467,7 @@ export function createActionNotifier(
       );
       const waiting: ActionDigestSummary["waiting"] = [];
       for (const episode of openEpisodes()) {
-        const current = currentDecision(db, episode, now);
+        const current = readableDecision(episode, now);
         if (!current || current.pushEligibleAt(now)) continue;
         if (covered.get(principalId, clientId, "episode", episode.id)) continue;
         waiting.push({
@@ -467,7 +478,8 @@ export function createActionNotifier(
         });
       }
       const updates: ActionDigestSummary["updates"] = [];
-      const fyis = updateItemRow.all(
+      // A damaged one stays uncovered, so a later summary lists it once it is repaired.
+      const fyis = updateItemRow.readable(
         db
           .query(
             `SELECT i.data_json FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
@@ -475,6 +487,7 @@ export function createActionNotifier(
              AND i.expires_at > ? AND t.deleted_at IS NULL ORDER BY i.rowid`,
           )
           .all(now),
+        skipped,
       );
       for (const row of fyis) {
         const item = inboxItemSchema.parse(JSON.parse(row.data_json)) as InboxActionItem;
@@ -519,7 +532,7 @@ export function createActionNotifier(
         );
         let added = 0;
         for (const episode of openEpisodes()) {
-          const current = currentDecision(db, episode, now);
+          const current = readableDecision(episode, now);
           if (!current || !current.pushEligibleAt(now)) continue;
           // The arrival is when the episode became eligible, not when this tick
           // noticed it: an episode eligible from its start arrived then, so a
@@ -555,10 +568,11 @@ export function createActionNotifier(
       const now = at ?? clock();
       return write(() => {
         if (restorePending(db)) return null;
-        const sub = destinationRow.maybe(
+        const [sub] = destinationRow.readable(
           db
             .query("SELECT principal_id, time_zone FROM push_subscriptions WHERE endpoint = ?")
-            .get(destination.endpoint),
+            .all(destination.endpoint),
+          skipped,
         );
         // Authority is the subscription's CURRENT binding, rechecked here.
         if (
@@ -578,7 +592,7 @@ export function createActionNotifier(
           .get(dest, now - ACTION_IN_FLIGHT_STALE_MS);
         if (inFlight) return null;
 
-        const due = constituentRow.all(
+        const due = constituentRow.readable(
           db
             .query(
               `SELECT c.batch_id, c.episode_id FROM inbox_notice_constituents c
@@ -587,6 +601,7 @@ export function createActionNotifier(
              ORDER BY b.due_at, c.joined_at, c.episode_id`,
             )
             .all(sub.principal_id, now),
+          skipped,
         );
         const history = db.query(
           `SELECT a.outcome, a.attempted_at FROM inbox_notice_attempt_components ac
@@ -599,9 +614,16 @@ export function createActionNotifier(
         for (const row of due) {
           if (seen.has(row.episode_id)) continue;
           seen.add(row.episode_id);
-          const current = currentDecision(db, episodeRow.one(episode.get(row.episode_id)), now);
-          if (!current || !current.pushEligibleAt(now)) continue;
-          const past = pastAttemptRow.all(history.all(row.episode_id, dest));
+          let past: ReturnType<typeof pastAttemptRow.all>;
+          try {
+            const current = currentDecision(db, episodeRow.one(episode.get(row.episode_id)), now);
+            if (!current || !current.pushEligibleAt(now)) continue;
+            // An attempt nobody can read may have been delivered: the episode waits, not the others.
+            past = pastAttemptRow.all(history.all(row.episode_id, dest));
+          } catch (error) {
+            leaveOut(error, skipped);
+            continue;
+          }
           // At most one known successful submission per episode per destination.
           if (past.some((p) => p.outcome === "success")) continue;
           // Bounded retry: every unsuccessful attempt, ambiguous ones included,
@@ -678,12 +700,13 @@ export function createActionNotifier(
 
     generateDue(at) {
       const now = at ?? clock();
-      const contexts = clientKeyRow.all(
+      const contexts = clientKeyRow.readable(
         db
           .query(
             "SELECT principal_id, client_id FROM inbox_notice_clients WHERE time_zone IS NOT NULL ORDER BY principal_id, client_id",
           )
           .all(),
+        skipped,
       );
       const count = db.query(
         "SELECT COUNT(*) AS n FROM inbox_notice_digests WHERE principal_id = ? AND client_id = ?",
@@ -692,7 +715,11 @@ export function createActionNotifier(
       for (const { principal_id, client_id } of contexts) {
         if (!usable(db, principal_id, now)) continue;
         const before = countRow.one(count.get(principal_id, client_id)).n;
-        generate({ principalId: principal_id, clientId: client_id }, now);
+        try {
+          generate({ principalId: principal_id, clientId: client_id }, now);
+        } catch (error) {
+          leaveOut(error, skipped);
+        }
         generated += countRow.one(count.get(principal_id, client_id)).n - before;
       }
       return generated;

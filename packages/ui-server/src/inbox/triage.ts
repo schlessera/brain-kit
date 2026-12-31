@@ -5,6 +5,7 @@ import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
 import { createJevClient, type FetchLike, type JevResult } from "../classification/jev-client.js";
 import { createActivityStore } from "../activity/store.js";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
+import { leaveOut, type SkippedRow } from "../db/skipped-rows.js";
 import { createInboxStore } from "./store.js";
 import { createInboxBudget, acquireInboxBudgetRun } from "./budget.js";
 import { acquireInboxRunLifetime } from "./lifetime.js";
@@ -178,6 +179,8 @@ export function createInboxTriage(
     classification: { apiKey: string | null };
     budget: Omit<Parameters<typeof createInboxBudget>[1], "now">;
     fetch?: FetchLike;
+    /** Where an arrival with a damaged row is reported while the others route; without it, the pass refuses. */
+    skipped?: SkippedRow;
     now?: () => number;
     /** Test clock only; production uses abortable bounded backoff. */
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -432,70 +435,75 @@ export function createInboxTriage(
     const results: TriageDecision[] = [],
       pending: { item: TriageItem; evidence: InboxEvidence }[] = [];
     for (const id of ids) {
-      const prior = read(id);
-      if (prior) {
-        results.push(prior);
-        continue;
-      }
-      const item = store.getItem(id);
-      if (
-        !item ||
-        item.queue !== "queue" ||
-        item.type !== "triage" ||
-        item.status !== "ready" ||
-        item.expiresAt <= now() ||
-        (item.waitUntil ?? 0) > now() ||
-        item.attempts >= item.maxAttempts
-      )
-        continue;
-      if (db.query("SELECT 1 FROM inbox_interactive_shares WHERE item_id = ?").get(item.id))
-        continue;
-      let value: InboxEvidence;
       try {
-        value = await inboxEvidence(db, deps.brainRoot, item as TriageItem);
-      } catch {
-        const result: TriageDecision = {
-          itemId: id,
-          tier: "T0",
-          route: "needs_user",
-          reason: "incomplete",
-          proposedRoute: null,
-          runIds: [],
-        };
-        save(item as TriageItem, result);
-        results.push(result);
-        continue;
+        const prior = read(id);
+        if (prior) {
+          results.push(prior);
+          continue;
+        }
+        const item = store.getItem(id);
+        if (
+          !item ||
+          item.queue !== "queue" ||
+          item.type !== "triage" ||
+          item.status !== "ready" ||
+          item.expiresAt <= now() ||
+          (item.waitUntil ?? 0) > now() ||
+          item.attempts >= item.maxAttempts
+        )
+          continue;
+        if (db.query("SELECT 1 FROM inbox_interactive_shares WHERE item_id = ?").get(item.id))
+          continue;
+        let value: InboxEvidence;
+        try {
+          value = await inboxEvidence(db, deps.brainRoot, item as TriageItem);
+        } catch {
+          const result: TriageDecision = {
+            itemId: id,
+            tier: "T0",
+            route: "needs_user",
+            reason: "incomplete",
+            proposedRoute: null,
+            runIds: [],
+          };
+          save(item as TriageItem, result);
+          results.push(result);
+          continue;
+        }
+        // Intake owns actual content hashing and byte-identical replay. Explicit
+        // CLI keys cannot be treated as hashes; compare committed hash receipts.
+        const receipt = arrivalReceiptRow.maybe(
+          db
+            .query(
+              "SELECT rowid, content_hash, source, principal_id FROM inbox_intake_receipts WHERE item_id = ? AND state = 'committed'",
+            )
+            .get(id),
+        );
+        const duplicate =
+          receipt &&
+          db
+            .query(`SELECT 1 FROM inbox_intake_receipts WHERE state = 'committed' AND content_hash = ? AND item_id != ?
+          AND source = ? AND principal_id = ? AND rowid < ?`)
+            .get(receipt.content_hash, id, receipt.source, receipt.principal_id, receipt.rowid);
+        if (
+          duplicate ||
+          (!value.title.trim() && !value.body.trim() && !value.binary && !value.incomplete)
+        ) {
+          const result: TriageDecision = {
+            itemId: id,
+            tier: "T0",
+            route: "drop",
+            reason: duplicate ? "duplicate" : "empty",
+            proposedRoute: null,
+            runIds: [],
+          };
+          save(item as TriageItem, result);
+          results.push(result);
+        } else pending.push({ item: item as TriageItem, evidence: value });
+      } catch (error) {
+        if (!deps.skipped) throw error;
+        leaveOut(error, deps.skipped, { "inbox.item.id": id });
       }
-      // Intake owns actual content hashing and byte-identical replay. Explicit
-      // CLI keys cannot be treated as hashes; compare committed hash receipts.
-      const receipt = arrivalReceiptRow.maybe(
-        db
-          .query(
-            "SELECT rowid, content_hash, source, principal_id FROM inbox_intake_receipts WHERE item_id = ? AND state = 'committed'",
-          )
-          .get(id),
-      );
-      const duplicate =
-        receipt &&
-        db
-          .query(`SELECT 1 FROM inbox_intake_receipts WHERE state = 'committed' AND content_hash = ? AND item_id != ?
-        AND source = ? AND principal_id = ? AND rowid < ?`)
-          .get(receipt.content_hash, id, receipt.source, receipt.principal_id, receipt.rowid);
-      if (
-        duplicate ||
-        (!value.title.trim() && !value.body.trim() && !value.binary && !value.incomplete)
-      ) {
-        const result: TriageDecision = {
-          itemId: id,
-          tier: "T0",
-          route: "drop",
-          reason: duplicate ? "duplicate" : "empty",
-          proposedRoute: null,
-          runIds: [],
-        };
-        save(item as TriageItem, result);
-        results.push(result);
-      } else pending.push({ item: item as TriageItem, evidence: value });
     }
     while (pending.length && !signal.aborted) {
       const batch = [pending.shift()!];
