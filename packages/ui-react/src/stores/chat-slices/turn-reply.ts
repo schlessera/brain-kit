@@ -35,13 +35,18 @@ const requestTurnOf = (m: ChatMessage): string | undefined =>
   m.askUserExchanges?.find((e) => e.turnId)?.turnId ??
   m.toolCalls.map((t) => t.approvalTurnId ?? t.requestTurnId).find(Boolean);
 
-/** A running row that names no turn can hold a request. Once another turn sends
- * something, the row is known to be the request's own, whose end was missed. */
-export function nameRequestReply(rows: ChatMessage[], turnId: string): ChatMessage[] {
+/** The host runs one turn at a time. Once `turnId` sends something, a reply
+ * drawn as running for another turn has ended, and the page missed it. One that
+ * names no turn is its request's own. A row of `turnId` that was put above it,
+ * while either could be the one running, goes last. */
+export function settleOlderReply(rows: ChatMessage[], turnId: string): ChatMessage[] {
   const at = rows.findLastIndex((m) => m.isStreaming);
   const row = rows[at];
-  const own = row && !drawnTurnOf(row) ? requestTurnOf(row) : undefined;
-  return own && own !== turnId ? rows.with(at, { ...row!, turnId: own }) : rows;
+  const own = row && (drawnTurnOf(row) ?? requestTurnOf(row));
+  if (!own || own === turnId) return rows;
+  const named = drawnTurnOf(row) ? rows : rows.with(at, { ...row, turnId: own });
+  const shell = rows.findIndex((m) => m.openReplyId === row.id && drawnTurnOf(m) === turnId);
+  return shell === -1 ? named : [...named.toSpliced(shell, 1), rows[shell]!];
 }
 
 /** The host can name a saved reply only on its final step. A prompt

@@ -5,7 +5,7 @@
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import {
   insertRequestShell,
-  nameRequestReply,
+  settleOlderReply,
   raiseEndedQuestions,
   replyTurnAt,
   requestReplyIndex,
@@ -186,7 +186,8 @@ function addExchange(
     exchange = keepAskDraft(exchange, { ...exchange, deferred: true, awaiting: true });
   // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
   const ended = messages.map((m) => endAwaiting(m, exchange.turnId));
-  const msgs = exchange.turnId ? [...nameRequestReply(ended, exchange.turnId)] : ended;
+  const msgs =
+    exchange.turnId && !exchange.awaiting ? [...settleOlderReply(ended, exchange.turnId)] : ended;
   if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
     // The host names the running turn only if one chat runs.
     drawAsk(msgs, exchange, runningTurn, exchange.awaiting && !runningTurn);

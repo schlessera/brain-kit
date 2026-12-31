@@ -29,7 +29,7 @@ import {
   changeOpenApprovals,
   insertRequestShell,
   isOpenApproval,
-  nameRequestReply,
+  settleOlderReply,
   requestReplyIndex,
   toolTurnAt,
   separateOpenApprovals,
@@ -737,7 +737,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           };
           return { messages: msgs };
         }
-        if (turnId) msgs = [...nameRequestReply(msgs, turnId)];
+        if (turnId) msgs = [...settleOlderReply(msgs, turnId)];
         if (turnId) takeLaterCall(msgs, toolUseId);
         let index = turnId ? requestReplyIndex(msgs, turnId) : -1;
         if (!turnId) {

@@ -2145,6 +2145,29 @@ for (const backend of BACKENDS) {
     expect(h.drawn().join(""), "CALL_ONCE").toBe("> Set sail[mast]Oars out. > RowAnchor down. ");
   });
 
+  for (const sends of ["text", "an approval"] as const)
+    test(`#6832 the row of a waiting question goes last once its turn sends ${sends}, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.say("Oars out. ");
+      h.leave();
+      await h.end();
+      h.prompt("two", "Row", "elsewhere");
+      h.ask("sail");
+      h.request("sail");
+      h.defer("sail");
+      h.greet(false);
+      if (sends === "text") h.say("Anchor down. ");
+      else h.approval(h.call("wind"));
+      const drawn = h.drawn();
+      expect(drawn.slice(0, 2), "ENDED_FIRST").toEqual(["> Set sail", "Oars out. "]);
+      expect(drawn.slice(2).join(""), "RUNNING_LAST").toContain("{sail}");
+      expect(holding(h, "sail"), "ONE_CARD").toMatchObject([{ turnId: "two" }]);
+      await h.history();
+      expect(h.drawn().slice(0, 3), "AFTER_HISTORY").toEqual(["> Set sail", "Oars out. ", "> Row"]);
+      expect(h.cards(), "STILL_ONE").toHaveLength(1);
+    });
+
   test(`#6832 the end of an earlier turn is not joined to the reply that runs, ${backend}`, async () => {
     const h = voyage(backend);
     h.leave();

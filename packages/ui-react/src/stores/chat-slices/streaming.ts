@@ -14,7 +14,7 @@ import {
   joinEndedShell,
   joinOpenReply,
   joinRunningShell,
-  nameRequestReply,
+  settleOlderReply,
   requestReplyIndex,
   unownedReplyIndex,
 } from "./turn-reply.js";
@@ -265,7 +265,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
     openTurnReply: (key, turnId, callId) => {
       if (turnId)
         mutateBuffer(key, (chat) => {
-          const messages = nameRequestReply(joinOpenReply(chat.messages, turnId), turnId);
+          const messages = settleOlderReply(joinOpenReply(chat.messages, turnId), turnId);
           return messages === chat.messages ? {} : { messages };
         });
       const chat = key === null ? get().draft : get().buffers[key];

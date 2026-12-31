@@ -18,7 +18,7 @@ import {
   isEmptyReply,
   joinRunningShell,
   joinShell,
-  nameRequestReply,
+  settleOlderReply,
   promptIdAt,
   replyTurnAt,
   toolTurnAt,
@@ -716,7 +716,7 @@ const placeShells: typeof placeEndedTurns = (drawn, next) => {
   const answered =
     !!row?.toolCalls.length &&
     row.toolCalls.every((t) => t.requestTurnId && t.status !== "pending_approval");
-  const rows = owner && answered ? nameRequestReply(drawn.messages, owner) : drawn.messages;
+  const rows = owner && answered ? settleOlderReply(drawn.messages, owner) : drawn.messages;
   if (rows !== drawn.messages) drawn = { ...drawn, messages: rows };
   const placed = placeEndedTurns(
     joinShells(
