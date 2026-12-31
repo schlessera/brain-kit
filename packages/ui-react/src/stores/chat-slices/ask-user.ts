@@ -5,13 +5,14 @@
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import {
   insertRequestShell,
+  nameRequestReply,
   raiseEndedQuestions,
   replyTurnAt,
   requestReplyIndex,
   supersededRow,
 } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { placeAsk } from "./buffers.js";
+import { placeAsk, takeLaterCall } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { deliveryFor, deliveryKey, withDelivery } from "../../lib/answer-delivery/types.js";
 import { currentAsk, keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
@@ -27,6 +28,13 @@ export function isSettledExchange(exchange: AskUserExchange): boolean {
  * says which one it waits for. Such a close is no outcome of the question. */
 export function closedUnheard(e: AskUserExchange): boolean {
   return !!e.terminal && !e.endedBy;
+}
+
+/** The question before such a close. */
+function openUnheard(e: AskUserExchange): AskUserExchange {
+  if (!closedUnheard(e)) return e;
+  const { cancelled: _c, terminal: _t, ...open } = e;
+  return keepAskDraft(e, open);
 }
 
 /** Show a question whose tool has not arrived yet, including across page
@@ -118,10 +126,12 @@ function addExchange(
         (e) => e.requestId === exchange.requestId && sameAskKind(e, exchange),
       ) ?? -1;
     if (index === -1) continue;
-    const existing = message.askUserExchanges![index]!;
+    const drawn = message.askUserExchanges![index]!;
     // A previous use of the tool id in history is a different occurrence.
     // A live card that already learned its turn still rejects contradictions.
-    const owner = existing.turnId ?? replyTurnAt(chat.messages, i);
+    const owner = drawn.turnId ?? replyTurnAt(chat.messages, i);
+    // A card drawn from history learns with its request that it is open.
+    const existing = openUnheard(drawn);
     if (exchange.turnId && existing.turnId !== exchange.turnId) {
       if (
         owner &&
@@ -175,12 +185,21 @@ function addExchange(
   if (awaiting && !exchange.awaiting)
     exchange = keepAskDraft(exchange, { ...exchange, deferred: true, awaiting: true });
   // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
-  const msgs = messages.map((m) => endAwaiting(m, exchange.turnId));
+  const ended = messages.map((m) => endAwaiting(m, exchange.turnId));
+  const msgs = exchange.turnId ? [...nameRequestReply(ended, exchange.turnId)] : ended;
   if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
     // The host names the running turn only if one chat runs.
     drawAsk(msgs, exchange, runningTurn, exchange.awaiting && !runningTurn);
   else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
   retireOthers(msgs, exchange);
+  const held = msgs.findLastIndex((m) => m.askUserExchanges?.includes(exchange));
+  const call = exchange.turnId && held !== -1 ? takeLaterCall(msgs, exchange.requestId) : undefined;
+  if (call) {
+    const row = msgs[held]!;
+    const toolCalls = [...row.toolCalls, call];
+    const part = { kind: "tool" as const, toolIndex: row.toolCalls.length };
+    msgs[held] = { ...row, toolCalls, parts: [...row.parts, part] };
+  }
   // Text can have come since the page first drew a question it draws again.
   const at = prior ? -1 : msgs.findLastIndex((m) => m.askUserExchanges?.includes(exchange));
   if (at !== -1) msgs[at] = placeAsk(msgs[at]!, exchange.requestId);
@@ -208,9 +227,7 @@ function priorAsk(chat: SessionChat, exchange: AskUserExchange): AskUserExchange
   const prior =
     chat.replay?.base.messages.flatMap((m) => m.askUserExchanges ?? []).findLast(same) ??
     chat.carried?.asks.find(same);
-  if (!prior || !closedUnheard(prior)) return prior;
-  const { cancelled: _c, terminal: _t, ...open } = prior;
-  return keepAskDraft(prior, open);
+  return prior && openUnheard(prior);
 }
 
 /** Only one occurrence of an id can be pending at the host. An unanswered

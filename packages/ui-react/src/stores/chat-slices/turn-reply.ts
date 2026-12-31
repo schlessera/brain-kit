@@ -30,6 +30,20 @@ export function unownedReplyIndex(
  * and moves its turn to `streamTurnId`. */
 export const drawnTurnOf = (m: ChatMessage): string | undefined => m.turnId ?? m.streamTurnId;
 
+/** The turn of the requests a row that names no turn holds. */
+const requestTurnOf = (m: ChatMessage): string | undefined =>
+  m.askUserExchanges?.find((e) => e.turnId)?.turnId ??
+  m.toolCalls.map((t) => t.approvalTurnId ?? t.requestTurnId).find(Boolean);
+
+/** A running row that names no turn can hold a request. Once another turn sends
+ * something, the row is known to be the request's own, whose end was missed. */
+export function nameRequestReply(rows: ChatMessage[], turnId: string): ChatMessage[] {
+  const at = rows.findLastIndex((m) => m.isStreaming);
+  const row = rows[at];
+  const own = row && !drawnTurnOf(row) ? requestTurnOf(row) : undefined;
+  return own && own !== turnId ? rows.with(at, { ...row!, turnId: own }) : rows;
+}
+
 /** The host can name a saved reply only on its final step. A prompt
  * or a temporary shell starts a different reply. */
 export function replyTurnAt(rows: readonly ChatMessage[], index: number): string | undefined {
@@ -128,6 +142,26 @@ export function requestReplyIndex(
   return rows.findLastIndex(
     (m) => m.role === "assistant" && m.isStreaming && !m.turnId && !m.streamTurnId,
   );
+}
+
+/** Whether a reply shows nothing. */
+export const isEmptyReply = (m: ChatMessage): boolean =>
+  !m.parts.length &&
+  !m.content &&
+  !m.askUserExchanges?.length &&
+  !m.failure &&
+  !m.runtimeNotice &&
+  !m.statsAnswer &&
+  !m.localExchange;
+
+/** A reply with only these of its calls. */
+export function withCalls(reply: ChatMessage, toolCalls: ToolCall[]): ChatMessage {
+  const parts = reply.parts.flatMap((part): MessagePart[] => {
+    if (part.kind !== "tool") return [part];
+    const toolIndex = toolCalls.indexOf(reply.toolCalls[part.toolIndex]!);
+    return toolIndex < 0 ? [] : [{ ...part, toolIndex }];
+  });
+  return { ...reply, toolCalls, parts };
 }
 
 /** The last row is the latest turn's: its Retry is offered there. A request

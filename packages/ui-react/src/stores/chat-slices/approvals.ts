@@ -29,11 +29,12 @@ import {
   changeOpenApprovals,
   insertRequestShell,
   isOpenApproval,
+  nameRequestReply,
   requestReplyIndex,
   toolTurnAt,
   separateOpenApprovals,
 } from "./turn-reply.js";
-import type { ChatSliceContext } from "./buffers.js";
+import { takeLaterCall, type ChatSliceContext } from "./buffers.js";
 
 type ApprovalsSliceSlice = Pick<
   ChatState,
@@ -736,6 +737,8 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           };
           return { messages: msgs };
         }
+        if (turnId) msgs = [...nameRequestReply(msgs, turnId)];
+        if (turnId) takeLaterCall(msgs, toolUseId);
         let index = turnId ? requestReplyIndex(msgs, turnId) : -1;
         if (!turnId) {
           const last = msgs.findLastIndex((m) => m.role === "assistant");
@@ -753,23 +756,6 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             turnShell: true,
             ...(turnId ? { turnId } : {}),
           };
-          // The page can miss that a turn ended, and draw the next one's call in
-          // its reply. The call moves to the row of the turn that makes it.
-          const live = msgs.at(-1);
-          const drawn = live?.toolCalls.at(-1);
-          if (
-            live?.isStreaming &&
-            drawn?.id === toolUseId &&
-            !complete(drawn) &&
-            sameRequest(drawn)
-          )
-            msgs[msgs.length - 1] = {
-              ...live,
-              toolCalls: live.toolCalls.slice(0, -1),
-              parts: live.parts.filter(
-                (p) => p.kind !== "tool" || p.toolIndex !== live.toolCalls.length - 1,
-              ),
-            };
           insertRequestShell(msgs, shell, !!turnId && meta?.runningTurn === turnId);
           return { messages: msgs };
         }

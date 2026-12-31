@@ -123,6 +123,9 @@ export interface ChatMessage {
   turnShell?: true;
   /** On a request's row: the reply this page had open when the request came. */
   openReplyId?: string;
+  /** History gave the rows above this running reply their places, and it had
+   * nothing yet. It leaves if its turn ends with nothing drawn on it. */
+  heldEmpty?: true;
   /**
    * The /stats answer (#97), drawn from the kit in place of text. The
    * command answers from REST, not from a turn; `localExchange` says whether

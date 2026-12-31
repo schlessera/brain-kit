@@ -3,9 +3,22 @@
  * constructor, the shared mutators, the buffer bound and the attachment
  * preview URLs a dropped message releases.
  */
-import { drawnTurnOf, replyTurnAt, requestReplyIndex, supersededRow } from "./turn-reply.js";
+import {
+  drawnTurnOf,
+  replyTurnAt,
+  requestReplyIndex,
+  supersededRow,
+  withCalls,
+} from "./turn-reply.js";
 import type { StoreApi } from "zustand/vanilla";
-import type { ChatKey, ChatMessage, ChatState, MessagePart, SessionChat } from "../chat-state.js";
+import type {
+  ChatKey,
+  ChatMessage,
+  ChatState,
+  MessagePart,
+  SessionChat,
+  ToolCall,
+} from "../chat-state.js";
 
 type ChatSet = StoreApi<ChatState>["setState"];
 type ChatGet = StoreApi<ChatState>["getState"];
@@ -73,6 +86,28 @@ export function markLater<P extends MessagePart>(part: P, later: number | undefi
 export function isLaterTurn(row: ChatMessage, turnId: string | undefined): boolean {
   const own = drawnTurnOf(row);
   return !!turnId && !!own && own !== turnId;
+}
+
+/**
+ * The page can miss that a turn ended, and draw a later turn's call on its
+ * reply. The request for that call names its turn, so the call comes off the
+ * reply, for the row that shows the request.
+ */
+export function takeLaterCall(rows: ChatMessage[], callId: string): ToolCall | undefined {
+  const later = (m: ChatMessage) =>
+    m.parts.flatMap((p) =>
+      p.kind === "tool" && laterFrom(p) === 0 ? [m.toolCalls[p.toolIndex]!] : [],
+    );
+  const own = (m: ChatMessage) => later(m).find((t) => t.id === callId);
+  const at = rows.findLastIndex(own);
+  if (at === -1) return undefined;
+  const row = rows[at]!;
+  const call = own(row)!;
+  rows[at] = withCalls(
+    row,
+    row.toolCalls.filter((t) => t !== call),
+  );
+  return call;
 }
 
 /** The part of a text from `start` to `end`. A mark keeps its place. */

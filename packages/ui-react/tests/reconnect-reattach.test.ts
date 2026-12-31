@@ -2098,9 +2098,10 @@ describe("a reconnect while the turn in view runs", () => {
       buffer(root).messages.at(-1)!.parts,
       "thinking stays after its newly replayed tool",
     ).toEqual([
-      { kind: "text", text: `${SIRENS} More drawn text.` },
+      { kind: "text", text: SIRENS },
       { kind: "tool", toolIndex: 0 },
       { kind: "thinking", text: "The wax held." },
+      { kind: "text", text: " More drawn text." },
     ]);
   });
   test("longer thinking from the host shows even when the page has more text", () => {

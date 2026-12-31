@@ -4234,7 +4234,7 @@ for (const [name, input, output] of [
     ]);
   });
 
-test("#6832 a question does not join its call in a reply that names another turn", () => {
+test("#6832 a question takes its call off a reply that names another turn", () => {
   const { h, turn } = severalSteps(false);
   const call = { toolUseId: "sail", toolName: TOOL.ask_user };
   h.socket.deliver({ type: "session_info", sessionId: "s1", turnId: "three", isNew: false });
@@ -4243,8 +4243,8 @@ test("#6832 a question does not join its call in a reply that names another turn
   h.socket.deliver(requestFrame("ask_user", "sail", "three"));
   expect(drawnRows(h), "OWN_QUESTION_ROW").toEqual([
     "Set sail",
-    "Oars. Mast. [oars][sail]",
-    "{sail}",
+    "Oars. Mast. [oars]",
+    "[sail]{sail}",
   ]);
 });
 

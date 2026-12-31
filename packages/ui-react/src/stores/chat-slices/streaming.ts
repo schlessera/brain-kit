@@ -10,9 +10,11 @@ import type { ChatSliceContext } from "./buffers.js";
 import { isLaterTurn, withoutRetry } from "./buffers.js";
 import { textsOf } from "./transcript.js";
 import {
+  isEmptyReply,
   joinEndedShell,
   joinOpenReply,
   joinRunningShell,
+  nameRequestReply,
   requestReplyIndex,
   unownedReplyIndex,
 } from "./turn-reply.js";
@@ -44,7 +46,10 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         );
         const reply = chat.messages[at];
         if (!reply) return { isStreaming: false };
-        const messages = chat.messages.with(at, { ...withoutRetry(reply), isStreaming: false });
+        const messages =
+          reply.heldEmpty && isEmptyReply(reply)
+            ? chat.messages.toSpliced(at, 1)
+            : chat.messages.with(at, { ...withoutRetry(reply), isStreaming: false });
         return { messages, isStreaming: false };
       }),
 
@@ -260,7 +265,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
     openTurnReply: (key, turnId, callId) => {
       if (turnId)
         mutateBuffer(key, (chat) => {
-          const messages = joinOpenReply(chat.messages, turnId);
+          const messages = nameRequestReply(joinOpenReply(chat.messages, turnId), turnId);
           return messages === chat.messages ? {} : { messages };
         });
       const chat = key === null ? get().draft : get().buffers[key];
