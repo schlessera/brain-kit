@@ -57,7 +57,12 @@ test("byte-stable internal pages carry the decision, unknown groups, safety and 
   expect(status("850-")).toBe("▲ 1 review pending");
   for (const unmeasured of originals.filter((s) => !s.sets.some((set) => set.records.length))) {
     const model = pageModel(unmeasured);
-    expect(model).toMatchObject({ status: "No valid run", latest: null, runs: [], definitions: [] });
+    expect(model).toMatchObject({
+      status: "No valid run",
+      latest: null,
+      runs: [],
+      definitions: [],
+    });
   }
   expect(home.scenarios.find((s: { id: string }) => s.id.startsWith("850-")).status).toMatch(
     /^▲ \d{2,} reviews pending$/,

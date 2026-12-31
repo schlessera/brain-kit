@@ -171,7 +171,9 @@ test("every real chart keeps its numbered markers apart on phone and desktop", (
   for (const home of discover()) {
     const data = pageModel(home);
     if (!data.runs.length) {
-      expect(() => select(data, new URLSearchParams(), "paper")).toThrow("No quantitative evidence");
+      expect(() => select(data, new URLSearchParams(), "paper")).toThrow(
+        "No quantitative evidence",
+      );
       continue;
     }
     const defaults = select(data, new URLSearchParams(), "paper");

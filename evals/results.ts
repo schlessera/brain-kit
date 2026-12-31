@@ -1,6 +1,14 @@
 /** Internal v1. The source file and its JSON pointers retain the full observations. */
 import { z } from "zod";
-import { canonical, discover, repo, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
+import {
+  canonical,
+  discover,
+  repo,
+  reviewPin,
+  sha256,
+  verifiedBytes,
+  type Scenario,
+} from "./catalog";
 import { measurement } from "./receipt";
 import { classifierArms, subscriptionArm } from "./measurement";
 import { fieldResults } from "./subscription-score";
@@ -1139,10 +1147,10 @@ export function importMeasurement(
     );
   });
 }
-export function results(s: Scenario, root = repo) {
+export function results(s: Scenario) {
   const runs = s.sets.flatMap((set) => [
-    ...set.records.flatMap((record) => importResult(s, set, record, root)),
-    ...(set.measurements ?? []).flatMap((file) => importMeasurement(s, set, file, root)),
+    ...set.records.flatMap((record) => importResult(s, set, record)),
+    ...(set.measurements ?? []).flatMap((file) => importMeasurement(s, set, file)),
   ]);
   current(runs);
   return runs;

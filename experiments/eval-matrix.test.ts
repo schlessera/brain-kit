@@ -1162,7 +1162,11 @@ test("#1569 expands with pinned cases and reports unavailable on replay and matr
   expect(cells[0].scenario).toBe("1569-canonical-conflicts");
   const replayed = await replay()(cells[0], "", new AbortController().signal);
   expect(replayed).toMatchObject({ status: "unavailable", runIds: [] });
-  const dispatched = await scenarioDispatch(input, null)(cells[0], "", new AbortController().signal);
+  const dispatched = await scenarioDispatch(input, null)(
+    cells[0],
+    "",
+    new AbortController().signal,
+  );
   expect(dispatched.status).toBe("unavailable");
   expect(dispatched.reason).toContain("#1569");
 });
@@ -1179,7 +1183,11 @@ test("#1579 expands with pinned cases and reports unavailable on replay and matr
   expect(cells[0].scenario).toBe("1579-opportunity-lifecycle");
   const replayed = await replay()(cells[0], "", new AbortController().signal);
   expect(replayed).toMatchObject({ status: "unavailable", runIds: [] });
-  const dispatched = await scenarioDispatch(input, null)(cells[0], "", new AbortController().signal);
+  const dispatched = await scenarioDispatch(input, null)(
+    cells[0],
+    "",
+    new AbortController().signal,
+  );
   expect(dispatched.status).toBe("unavailable");
   expect(dispatched.reason).toContain("#1579");
 });

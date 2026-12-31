@@ -222,7 +222,7 @@ test("the shared #843 request builder matches prepare and the manifest pins case
       choiceRequest(data.pairs[0]!, "contradiction", 0),
     ]);
     expect(choiceRequest(data.pairs[0]!, "sameSubject", 1).state).toEqual({
-      pair: [...(requests[0]!.state.pair as unknown[])].reverse(),
+      pair: [...(requests[0]!.state as { pair: unknown[] }).pair].reverse(),
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
