@@ -28,6 +28,7 @@ A row has the fields of a tuning row, and four more:
 - `group`: rows written from one document or template, or about one thing, share
   a group. A minimal pair is two rows with one detail changed and a different
   label. Rows of one group are not independent, so a comparison counts groups.
+  An ambiguous row joins the group of the row it repeats, though no score reads it.
 - `traits`: what the row exercises. `minimal-pair`, `negation`, `date` (a date
   that looks like supersession, or like an export, and may not be),
   `long-context` (the deciding sentence sits in a long passage that does not
@@ -65,14 +66,12 @@ of every score, because the readings differ on what the text shows. A row that
 changes later needs a new blind reading before a comparison uses it.
 
 Later versions replaced rows that repeated a template. A fourth blind reading matched
-the labels of the first 28 replacements. An audit of both splits then found further
-repeats.
+the labels of the first 28 replacements, and a fifth matched the 22 after those. A
+review of every row in both splits then found two more pairs to rewrite, and two
+groupings to correct.
 
-**Not read blind yet.** These rows were replaced after that audit, and only their
-author has labelled them:
-
-- files: `held-file-01`, `02`, `17`, `19`, `21`, `24`, `39`, `40`, `41`, `42`, `44`
-- pairs: `held-pair-10`, `11`, `22`, `30`, `34`, `41`, `47`, `50`, `53`, `61`, `63`
+**Not read blind yet:** `held-pair-30` and `held-pair-60`. They were rewritten after
+that review, and only their author has labelled them.
 
 They count in the numbers below. Do not compare models on this split until they have
 been read blind.
@@ -94,11 +93,11 @@ Repeats multiply both numbers. They do not add independent items.
 The smallest difference in accuracy between two models that the exact paired
 sign test finds four times in five, at 5% two-sided:
 
-| Items the better model loses | files, 50 groups | pairs, 71 groups |
+| Items the better model loses | files, 50 groups | pairs, 70 groups |
 | --- | --- | --- |
-| 0% | 15.4 points | 11.0 points |
-| 2.5% | 19.8 points | 15.1 points |
-| 5% | 23.0 points | 17.9 points |
+| 0% | 15.4 points | 11.1 points |
+| 2.5% | 19.8 points | 15.2 points |
+| 5% | 23.0 points | 18.1 points |
 
 This is arithmetic over those assumptions, not a measurement
 (`scripts/measure/detectable-difference.ts`). A smaller observed difference is

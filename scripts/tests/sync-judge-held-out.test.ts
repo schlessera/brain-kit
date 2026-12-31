@@ -160,6 +160,8 @@ describe("held-out sync judge sets", () => {
       "one of two options, then the choice": /^(Choosing|Undecided)\b|\beither\b|\bnot decided\b/im,
       "a bad part, then its replacement": /\breplaced\b[^.]* with a |\bfitted on\b.*\bgone\b/i,
       "a hinge that gets repaired": /\bhinge\b/,
+      "a damaged thing, named again by its damage": /\bthe (\w+) ([\w ]+)\b[^]*\bthe \2 is \1\b/i,
+      "a number, and how the wrong one got written": /\b(\w+) (was a typo|I wrote came from)\b/,
       "progress through a book": /\b(chapters?|book) (\d|nine)/i,
       "a part not cut, then cut": /\b(frame|beam)\b.* cut\b|\bcut the beam\b/,
       "twelve things and what they are made of": /cedar blanks|goose feather/,
@@ -184,6 +186,23 @@ describe("held-out sync judge sets", () => {
     ];
     expect(forms.filter((f) => f.tuning.length === 0)).toEqual([]);
     expect(forms.filter((f) => f.held.length > 0)).toEqual([]);
+  });
+
+  // Rows that repeat each other are one item, whether or not they are scored.
+  test("held-out rows that share a frame or a report are in one group", () => {
+    const groups = (rows: { group?: string }[]) => [...new Set(rows.map((row) => row.group))];
+    const saying = (form: RegExp) => pairs.filter((p) => form.test(`${p.ours}\n${p.theirs}`));
+    expect({
+      "needs doing, then done": groups(saying(/\bneeds \w+ing\b/)),
+      "a number, and where the one I put down came from": groups(
+        saying(/\bI (noted|wrote) (was|came)\b/),
+      ),
+      "the link checker's report": groups(files.filter((f) => f.head.startsWith("link checker "))),
+    }).toEqual({
+      "needs doing, then done": ["needs-doing"],
+      "a number, and where the one I put down came from": ["ferry-fare"],
+      "the link checker's report": ["housekeeping-report"],
+    });
   });
 
   test("every row is asked, and every pair differs", () => {
@@ -256,7 +275,7 @@ describe("measure-sync-judge splits", () => {
       ["files", "tuning", 40, 40, null],
       ["pairs", "tuning", 58, 58, null],
       ["files", "held-out", 64, 58, 50],
-      ["pairs", "held-out", 86, 80, 71],
+      ["pairs", "held-out", 86, 80, 70],
     ]);
     expect(sets[3]!.labels).toEqual({
       "same-fact": 20,
@@ -274,7 +293,7 @@ describe("measure-sync-judge splits", () => {
       null,
       null,
       0.154,
-      0.11,
+      0.111,
     ]);
   });
 
@@ -288,7 +307,7 @@ describe("measure-sync-judge splits", () => {
       expect(text).not.toContain("independent items");
     }
     expect(heldFiles).toContain("over 50 independent items: 15.4 points");
-    expect(heldPairs).toContain("over 71 independent items: 11.0 points");
+    expect(heldPairs).toContain("over 70 independent items: 11.1 points");
 
     const documents = new Set(loadPairSet("tuning").map((p) => p.path)).size;
     const readme = await Bun.file(join(FIXTURE_DIR, "README.md")).text();
