@@ -13,6 +13,7 @@ import { providerEnded } from "../../src/voice/dictation-capture.js";
 import { PROFILE, scene as voiceScene } from "./conversation-scene.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { endGoogleReadGrant } from "../../src/components/chat/google-read-grants-panel.js";
+import { ConnectionGate } from "../../src/components/connectivity/connection-gate.js";
 import { SessionDrawer } from "../../src/components/chat/session-drawer.js";
 import { installFaultNetwork } from "./offline/fault-network.ts";
 import { openScene } from "./offline/scene.ts";
@@ -89,7 +90,7 @@ const indicator = () => find(".bk-status-indicator-btn");
 const closeDetails = async () => userEvent.keyboard("{Escape}");
 const current = () => document.activeElement?.textContent?.trim();
 
-async function scene(ctx: TestContext, width = 1280) {
+async function scene(ctx: TestContext, width = 1280, gated = false) {
   const size = [window.innerWidth, window.innerHeight] as const;
   const outer = await commands.formViewport(width, 780);
   await page.viewport(width, 780);
@@ -225,7 +226,13 @@ async function scene(ctx: TestContext, width = 1280) {
       flushSync(() =>
         renderer.render(
           <BrainUiProvider root={ui}>
-            <ChatPage />
+            {gated ? (
+              <ConnectionGate>
+                <ChatPage />
+              </ConnectionGate>
+            ) : (
+              <ChatPage />
+            )}
             {width < 1280 && (
               <SessionDrawer open={open} onClose={() => draw(false)} onResume={() => {}} />
             )}
@@ -558,6 +565,62 @@ test("35 – signed out after the POST, only the previous login recovers the ope
   expect(document.body.textContent).toContain("Deletion unconfirmed");
   expect(s.posts).toHaveLength(1);
 });
+
+for (const lock of ["an HTTP 401", "the socket's 1008"] as const)
+  for (const login of [owner, "odysseus-tablet"])
+    test(`an unanswered deletion stays out of use when ${lock} locks the page and ${login} returns`, async (ctx) => {
+      const s = await scene(ctx, 1280, true);
+      s.model.account = () => Response.json({ vpn: true, accountKey: "ithaca-household" });
+      s.ui.stores.connection.getState().setVpnStatus("connected", "ithaca-household");
+      s.model.post = () => new Response(null, { status: 503 });
+      await drop();
+      await press("Close");
+      const { deletions, sessions } = s.ui.stores;
+      const operation = s.posts[0]!.operationId;
+      if (lock === "an HTTP 401") {
+        s.model.principals = async () => new Response(null, { status: 401 });
+        await s.ui.api.principals().catch(() => {});
+        s.model.principals = null;
+      } else s.socket.finish(1008, "Session expired", true);
+      await expect.poll(() => s.ui.authLock.state.getState().phase).toBe("locked");
+      await expect
+        .poll(() => !!find("[data-session]"), { message: "the chats are gone" })
+        .toBe(false);
+      const greeting = Promise.withResolvers<void>();
+      s.model.greeting = greeting.promise;
+      s.model.login = login;
+      s.reads.length = 0;
+      const sockets = s.net.sockets.length;
+      expect(await s.ui.authLock.signedIn("ithaca-household"), "SIGNED_IN_AGAIN").toBe(true);
+      await expect.poll(() => s.net.sockets.length).toBeGreaterThan(sockets);
+      await expect.poll(() => !!find(`[data-session="${control}"]`)).toBe(true);
+      expect(document.body.textContent, "LISTED_BEFORE_THE_HELLO").not.toContain(marker);
+      expect(find(`[data-session="${target}"]`)).toBeNull();
+      expect(s.reads, "no login is named yet").toEqual([]);
+      const list = Promise.withResolvers<Response>();
+      s.model.list = () => list.promise;
+      greeting.resolve();
+      await expect.poll(() => deletions.getState().principal).toBe(login);
+      await frame();
+      expect(document.body.textContent, "this login's own list is awaited").not.toContain(marker);
+      list.resolve(Response.json({ sessions: s.model.rows }));
+      s.model.list = null;
+      await expect.poll(() => sessions.getState().loading).toBe(false);
+      if (login === owner) {
+        await details();
+        expect(document.body.textContent).toContain("Deletion unconfirmed");
+        expect(document.body.textContent).not.toContain(marker);
+        expect(s.reads).toContain(operation);
+      } else {
+        await expect.poll(() => document.body.textContent).toContain(marker);
+        expect(indicator(), "nothing says another login asked for a deletion").toBeNull();
+        expect(s.reads).toEqual([]);
+        s.net.socket()!.deliver(gone);
+        await expect.poll(() => document.body.textContent).not.toContain(marker);
+      }
+      expect(s.posts).toHaveLength(1);
+      expect(find(`[data-session="${control}"]`)).not.toBeNull();
+    });
 
 test("36 – leaving Sessions cancels stale timer focus and announcements", async (ctx) => {
   const s = await scene(ctx, 320);
