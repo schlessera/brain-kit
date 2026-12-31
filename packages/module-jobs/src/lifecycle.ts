@@ -174,7 +174,8 @@ async function mapping(message: string, targets: string[]) {
 async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
   const options = args.filter((arg) => arg !== "--json" && arg !== "--human");
   const root = realpathSync(ctx.root);
-  const dir = ctx.taxonomy.dirForType("opportunity") ?? ctx.config.opportunitiesDir;
+  const rawDir = ctx.taxonomy.dirForType("opportunity") ?? ctx.config.opportunitiesDir;
+  const dir = rawDir.endsWith("/") && rawDir.length > 1 ? rawDir.slice(0, -1) : rawDir;
   location(root, dir, false);
   const prefix = dir + "/";
   const inventory = () =>

@@ -56,7 +56,8 @@ async function resolveJobsCtx(ctx: CommandContext<JobsConfig>): Promise<JobsCtx>
   // re-parse — the loader already applied the schema and its defaults.
   const jobsConfig = ctx.config;
 
-  const opportunitiesDir = ctx.taxonomy.dirForType("opportunity") ?? jobsConfig.opportunitiesDir;
+  const rawDir = ctx.taxonomy.dirForType("opportunity") ?? jobsConfig.opportunitiesDir;
+  const opportunitiesDir = rawDir.endsWith("/") && rawDir.length > 1 ? rawDir.slice(0, -1) : rawDir;
   // dbPath is schema-constrained to a repo-relative path; safeResolve also
   // refuses a symlinked component pointing outside the root.
   const dbPath = safeResolve(ctx.root, jobsConfig.dbPath ?? "jobs.db");

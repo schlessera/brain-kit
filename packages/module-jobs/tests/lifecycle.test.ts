@@ -2263,3 +2263,62 @@ test("call lines with commas, parentheses and semicolons in format, round and co
   });
   expect(snapshot()).toEqual(beforeAmb);
 });
+
+test("configured opportunities directory with a trailing slash canonicalizes across taxonomy, fallback, links and previews while refusing unsafe dirs", async () => {
+  // 1. taxonomy.types.opportunity.dir with trailing slash.
+  brain();
+  const cfg1 = JSON.parse(raw("brain.config.json"));
+  cfg1.taxonomy.types.opportunity.dir = dir + "/";
+  write("brain.config.json", JSON.stringify(cfg1));
+  const applied1 = await apply(scheduled);
+  expect(applied1.paths.every((p: string) => !p.includes("//"))).toBe(true);
+  expect(raw(prep)).toContain(`[[${dir}/ithaca/status]]`);
+  expect(raw(prep)).toContain(`[[${dir}/ithaca/research]]`);
+  expect(raw(status)).toContain(`[[${dir}/ithaca/interview-prep]]`);
+  expect(raw(pipeline)).toContain(`[[${dir}/ithaca/status]]`);
+  const beforePipe = raw(pipeline);
+  const pipeCheck = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+  expect(pipeCheck.code, pipeCheck.stderr).toBe(0);
+  expect(raw(pipeline)).toBe(beforePipe);
+
+  // 2. Module opportunitiesDir fallback with trailing slash (both omitted taxonomy override and dir: null).
+  for (const taxonomyTypes of [undefined, { opportunity: { dir: null } }]) {
+    cleanup(root);
+    brain();
+    write(
+      "brain.config.json",
+      JSON.stringify({
+        modules: {
+          "@schlessera/brain-module-jobs": {
+            criteria: "voyage/criteria.md",
+            opportunitiesDir: dir + "/",
+          },
+        },
+        taxonomy: {
+          ...(taxonomyTypes ? { types: taxonomyTypes } : {}),
+          canonical: { currentFocus: focus },
+        },
+      }),
+    );
+    const applied2 = await apply(scheduled);
+    expect(applied2.paths.every((p: string) => !p.includes("//"))).toBe(true);
+    expect(raw(prep)).toContain(`[[${dir}/ithaca/status]]`);
+    expect(raw(status)).toContain(`[[${dir}/ithaca/interview-prep]]`);
+  }
+
+  // 3. Unsafe directory paths (root-relative ".", "./", dotfile dir, double trailing slash) still refuse unsafe-path.
+  for (const badDir of [".", "./", ".hidden/", dir + "//"]) {
+    cleanup(root);
+    brain();
+    const cfgBad = JSON.parse(raw("brain.config.json"));
+    cfgBad.taxonomy.types.opportunity.dir = badDir;
+    write("brain.config.json", JSON.stringify(cfgBad));
+    const beforeBad = snapshot();
+    expect(await cli(scheduled, undefined, 1)).toMatchObject({
+      status: "refused",
+      reason: "unsafe-path",
+      applied: [],
+    });
+    expect(snapshot()).toEqual(beforeBad);
+  }
+});

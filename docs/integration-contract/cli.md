@@ -2109,7 +2109,9 @@ and square brackets and vertical bars.
 | `closed` | `reason` text. |
 
 The operation resolves the opportunity directory through the taxonomy
-and module configuration and requires an active `status.md` and a valid
+and module configuration (canonicalizing a single configured trailing slash
+while still refusing unsafe paths such as `.`, `./`, dotfiles or duplicate
+slashes) and requires an active `status.md` and a valid
 configured `currentFocus`. It updates the status, Timeline, Contacts as
 needed, interview preparation, focus and pipeline registry. In interview
 preparation, `## Related` always links `<dir>/<slug>/status` and adds
