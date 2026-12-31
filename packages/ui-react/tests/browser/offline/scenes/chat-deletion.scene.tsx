@@ -152,6 +152,7 @@ let seen = false;
 let storing = false;
 let stored: Promise<string> | undefined;
 let finishStoring: (() => Promise<string>) | undefined;
+let letRowGo = () => {};
 const observe = (next: unknown, previous: unknown) => {
   if (removed() && next !== previous && JSON.stringify(next).includes(marker)) seen = true;
 };
@@ -188,7 +189,18 @@ defineScene({
   holdValidation() {
     const read = Promise.withResolvers<Response>();
     listing = read;
-    validation = deletions.validate([id]);
+    // Opening another page can outlast this read's ten seconds. Its own tests
+    // drive that deadline, so freeze only the clock this check starts now.
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+    try {
+      AbortSignal.timeout = (ms) => {
+        if (ms !== 10_000) throw new Error("Unexpected check deadline");
+        return new AbortController().signal;
+      };
+      validation = deletions.validate([id]);
+    } finally {
+      Object.defineProperty(AbortSignal, "timeout", descriptor);
+    }
     stale = () => read.resolve(Response.json({ sessions: [row] }));
   },
   /** The host is restored from a backup made before the deletion. */
@@ -395,6 +407,46 @@ defineScene({
     };
   },
   storing: () => storing,
+  /** Settling frees the answer's lock and removes its row at once, so another
+   * tab can get the lock before the row or word of its removal is gone. It then
+   * takes over and asks the host. This fixes which comes first. */
+  settleOrder(order: "row first" | "lock first") {
+    const store = root.answerStorage!;
+    const { remove } = store;
+    const gone = Promise.withResolvers<void>();
+    if (order === "row first") {
+      store.remove = async (id) => {
+        await remove(id);
+        gone.resolve();
+      };
+      const request = LockManager.prototype.request as (
+        this: LockManager,
+        name: string,
+        ...rest: unknown[]
+      ) => Promise<unknown>;
+      LockManager.prototype.request = function (this: LockManager, name: string, ...rest) {
+        const held = rest.pop() as (lock: Lock | null) => unknown;
+        return request.call(this, name, ...rest, async (lock: Lock | null) => {
+          const result = await held(lock);
+          const answer = chat.getState().deliveries.sail?.submissionId;
+          if (answer && name.endsWith(":" + answer)) await gone.promise;
+          return result;
+        });
+      } as typeof LockManager.prototype.request;
+      return;
+    }
+    store.remove = async (id) => {
+      await gone.promise;
+      await remove(id);
+    };
+    const { postMessage } = BroadcastChannel.prototype;
+    BroadcastChannel.prototype.postMessage = function (message: { type?: string }) {
+      if (message.type === "removed") void gone.promise.then(() => postMessage.call(this, message));
+      else postMessage.call(this, message);
+    };
+    letRowGo = gone.resolve;
+  },
+  letRowGo: () => letRowGo(),
   finishStoring: () => finishStoring!(),
   receipt(state: "accepted" | "closed") {
     net.socket()!.deliver({

@@ -847,6 +847,7 @@ for (const state of ["accepted", "closed", "retired"] as const)
       const peer = await first.sibling();
       ctx.onTestFinished(() => peer.close());
       await expect.poll(() => peer.call("ready")).toBe(true);
+      await first.call("settleOrder", "row first");
       await first.call("ask");
       await peer.call("ask");
       expect(await first.call("answer")).toBe("admitted");
@@ -888,15 +889,21 @@ for (const state of ["accepted", "closed", "retired"] as const)
     watchdogMs(60_000),
   );
 
-for (const state of ["accepted", "closed"] as const)
+for (const [state, order] of [
+  ["accepted", "row first"],
+  ["closed", "row first"],
+  ["accepted", "lock first"],
+  ["closed", "lock first"],
+] as const)
   test(
-    "two top-level tabs – an answer stored while its chat is checked settles in both, " + state,
+    `two top-level tabs – an answer stored while its chat is checked settles in both, ${state}, ${order}`,
     async (ctx) => {
       const first = await openScene(
         new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
       );
       ctx.onTestFinished(() => first.close());
       await expect.poll(() => first.call("ready")).toBe(true);
+      await first.call("settleOrder", order);
       await first.call("ask");
       await first.call("answerHeld");
       await expect.poll(() => first.call("storing")).toBe(true);
@@ -920,13 +927,26 @@ for (const state of ["accepted", "closed"] as const)
       await expect.poll(() => first.call("card")).not.toMatchObject({ state: "saving" });
       await first.call("receipt", state);
       const drawn = state === "accepted" ? "answered" : "closed";
+      if (order === "lock first") {
+        // The other tab took over an answer it still found. It asks, and the host repeats itself.
+        await expect
+          .poll(() => peer.call("card"))
+          .toMatchObject({ state: "queued", held: 1, frames: 1 });
+        await first.call("letRowGo");
+        await peer.call("receipt", state);
+      }
       for (const tab of [first, peer])
         await expect
           .poll(() => tab.call("card"))
           .toMatchObject({ state: drawn, drawn, masked: false, held: 0, stored: 0 });
-      // One tab asked where it stands. Neither sent the answer.
+      // Only a tab that drives it asked where it stands. Neither sent the answer.
       const frames = await Promise.all([first.call("card"), peer.call("card")]);
-      expect(frames.map((card) => (card as { frames: number }).frames)).toEqual([1, 0]);
+      expect(frames.map((card) => (card as { frames: number }).frames)).toEqual([
+        1,
+        Number(order === "lock first"),
+      ]);
+      for (const tab of [first, peer])
+        expect(await tab.call("evidence")).toMatchObject({ answers: 0 });
       await first.call("reconnect");
       await expect.poll(() => first.call("ready")).toBe(true);
       await expect.poll(() => first.call("card")).toMatchObject({ state: drawn, held: 0 });
