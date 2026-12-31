@@ -34,7 +34,7 @@ asked for or admitted:
 | --- | --- | --- | --- |
 | `read` | Changes nothing at Google. | Search, read a thread | List events, free/busy |
 | `reversible` | Changes only your own account, is invisible to anyone else, and brain-kit records an inverse it can execute to restore the prior state. | Create or edit a brain-made draft, archive, label, mark read, star | None: no calendar can be verified private, so every calendar write shows a card (§4) |
-| `irreversible` | Visible to someone else, destroys data brain-kit cannot restore, or anything the classifier does not recognise. | Send, trash (until its inverse is proven) | Invite guests, RSVP, change or cancel an event with guests |
+| `irreversible` | Visible to someone else, destroys data brain-kit cannot restore, or anything the classifier does not recognise. | Send, trash of a message whose labels an undo cannot restore | Invite guests, RSVP, change or cancel an event with guests |
 
 The class belongs to **a call**, not a tool: the same tool can be reversible
 for one input and irreversible for another (an update to a draft brain-kit
@@ -215,7 +215,7 @@ account.
 | `gmail.search` | `brain_google_gmail_search` | read | — | — |
 | `gmail.thread.get`, `gmail.message.get`, `gmail.draft.get`, `gmail.labels.list` | `brain_google_gmail_read` | read | — | — |
 | `gmail.modify` (archive/unarchive, read/unread, star/unstar, add/remove user labels) | `brain_google_gmail_modify` | reversible | a system label other than INBOX, UNREAD, STARRED | the action (`archive`, `label:<id>`, …) |
-| `gmail.trash` | `brain_google_gmail_trash` | irreversible | — (reversible only once its inverse is proven, §7) | — |
+| `gmail.trash` | `brain_google_gmail_trash` | reversible | a message whose pre-read labels its undo cannot all restore (`SPAM`, an unrecognised label, more than one call can add), a trash by thread where a message's own read does not name a requested thread, or a call with no host pre-read, a terminal's included (§7) | — |
 | `gmail.draft.save` (create, reply, update) | `brain_google_gmail_draft` | reversible | updating a draft brain-kit did not create, or whose current fingerprint differs from brain-kit's last recorded post-write fingerprint | `drafts` |
 | `gmail.draft.send` | `brain_google_gmail_send` | irreversible | — | never remembered (§14 Q2) |
 
@@ -362,6 +362,14 @@ describes standalone Calendar handles, pagination and explicit JSON briefing.
   irreversible uses `modes.irreversible`, or the override if that is `deny`.
   `irreversible: allow`, and `allow` on an operation whose base class is
   irreversible, are schema errors.
+- **A trash follows `modes.irreversible`, whichever class it computes to**
+  (#6003, [ruling Q38](https://github.com/schlessera/brain-kit/issues/6003#issuecomment-8226323730)):
+  an undo makes it reversible and authorizes nothing, so an upgrade changes no
+  policy's card or denial. A `gmail.trash` override of `ask` or `deny` replaces
+  that mode for either class. `gmail.trash: allow` is the one opt-in to a trash
+  without a card, for a reversible trash only and under steps 6 to 10 of §6; an
+  irreversible one then uses `modes.irreversible`. No other operation has a
+  governing class of its own.
 - **An empty allow-list opens nothing.** No `send_to`, no sends; no `invite`, no
   invitations, as with `outward.github.repositories`.
 - **Addresses are matched by one strict parser** over parsed headers: an
@@ -439,8 +447,8 @@ in common; the host supplies what only it knows.
    the draft with, whose content its card or admission covered. Each is shown as an answered line, as a search's own
    thread reads are.
 4. **Effect.** Base class, then escalations.
-5. **Mode.** The operation override if there is one, else the class mode,
-   capped by the computed class (§5). `deny` refuses before any card and is
+5. **Mode.** The operation override if there is one, else the class mode (for
+   a trash always `modes.irreversible`), capped by the computed class (§5). `deny` refuses before any card and is
    recorded as `refused`.
 6. **Entities.** Every send recipient against `gmail.send_to` and
    `max_recipients`; every invitee against `calendar.invite`; every target
@@ -589,7 +597,7 @@ and a precondition before it runs:
 | Draft create or reply | delete that draft (`prepareCreate`, `packages/common/src/google/mcp/writes.ts`, records it). It waits for a delete path: Google's Gmail MCP server has no draft-delete tool, so until one exists undo refuses and says why (#4217) | fingerprint unchanged | recorded with writes; runs once a delete path exists |
 | Modify | the opposite label delta on exactly the messages that changed | each still carries the post-change labels | with writes |
 | Draft update | restore the previous snapshot | fingerprint equals the post-write fingerprint | with undo |
-| Trash | `untrash_message`, then re-add the labels the pre-read saw, if proven (`update_message_labels` cannot remove TRASH) | still in trash | only after a live proof on a disposable account; until then trash is irreversible |
+| Trash | `untrash_message`, a re-read, then one `update_message_labels` re-adding the labels the pre-read saw and the untrash left missing (`INBOX` is one) | still in Trash, not in Spam | with undo (#6003), after the live proof in #4214; a trash whose labels it cannot restore stays irreversible |
 
 The journal lists every Google call with its effect class; irreversible calls
 are receipts, as GitHub writes are. **Undo** is a separate, last delivery: an
@@ -887,6 +895,11 @@ The write columns below specify the MCP port's admission targets. Policy
 | Any other principal | refused (§14 Q9) | refused | refused |
 | `brain google … --json` (standalone) | policy | modify and draft create, only where `standalone.reversible: allow` and the operation's mode is `allow` | refused |
 | Core MCP inside a hosted worker | disallowed | disallowed | disallowed |
+
+A reversible trash is the exception in the Reversible column (#6003, §5): it
+follows `modes.irreversible`, so it takes a card, and voice refuses it, unless
+`gmail.trash: allow` admits it in an untainted session. It has no remembered
+approval or session allowance, and standalone always refuses it.
 
 Autonomous Google work (scheduled triage that prepares drafts) is a later issue.
 Schedule envelopes already bind exact tools, bounds and targets

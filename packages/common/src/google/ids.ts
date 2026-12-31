@@ -71,6 +71,25 @@ export const GMAIL_REVERSIBLE_SYSTEM_LABELS = [
   "STARRED",
 ] as const satisfies readonly GmailSystemLabel[];
 
+/**
+ * The system labels a message may carry and still be restorable from Trash
+ * (#6003). `update_message_labels` can add each of them back, except `SENT`,
+ * which an untrash keeps (#4214's receipt). `TRASH`, `SPAM`, `DRAFT` and any
+ * label Google does not document as one a caller may add are not here.
+ */
+const GMAIL_UNTRASH_ADDABLE_SYSTEM_LABELS = [
+  "INBOX",
+  "UNREAD",
+  "STARRED",
+  "IMPORTANT",
+  "CATEGORY_PERSONAL",
+  "CATEGORY_SOCIAL",
+  "CATEGORY_PROMOTIONS",
+  "CATEGORY_UPDATES",
+  "CATEGORY_FORUMS",
+] as const satisfies readonly GmailSystemLabel[];
+const UNTRASH_ADDABLE = /* @__PURE__ */ new Set<string>(GMAIL_UNTRASH_ADDABLE_SYSTEM_LABELS);
+
 const KNOWN_SYSTEM = /* @__PURE__ */ new Set<string>(GMAIL_SYSTEM_LABELS);
 
 /** How a label id reads: a user label, a known system label, or an upper-case id brain-kit does not know. */
@@ -101,6 +120,23 @@ export const isKnownGmailLabelId = (value: unknown): value is string => {
   const kind = gmailLabelKind(value);
   return kind === "user" || kind === "system";
 };
+
+/** A label an undo of a trash can put back with `update_message_labels` (#6003). */
+export const isGmailUntrashAddableLabelId = (value: unknown): value is string =>
+  gmailLabelKind(value) === "user" || (text(value) && UNTRASH_ADDABLE.has(value));
+
+/**
+ * Whether an untrash and one `update_message_labels` call can restore exactly
+ * these labels, read before the trash (#6003): each is one that call can add,
+ * or `SENT`, which the untrash keeps, and they fit the call's `limit`.
+ */
+export function gmailLabelsRestorableFromTrash(
+  labels: readonly unknown[],
+  limit: number,
+): labels is readonly string[] {
+  const added = labels.filter((id) => id !== "SENT");
+  return added.every(isGmailUntrashAddableLabelId) && new Set(added).size <= limit;
+}
 
 /** A sha256 digest in lower-case hex: a draft fingerprint or a sent-message digest. */
 export const GOOGLE_DIGEST_PATTERN = /^[0-9a-f]{64}$/;

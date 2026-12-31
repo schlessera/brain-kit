@@ -22,7 +22,8 @@ U+2028/U+2029 as JSON-compatible Unicode escapes, preserving parsed values.
 
 `gmail modify` and `gmail draft create` run over the MCP write tools under
 `google.standalone.reversible: allow` (#4213, [below](#gmail-write-command-availability-4213-4214)).
-Send and trash are irreversible and refuse with
+A send is irreversible, and so is a trash from a terminal, where nothing
+proves its undo (#6003). Both refuse with
 `policy_denied/standalone_irreversible` before credential access or storage
 (#4214); `gmail draft delete` is no command.
 
@@ -1048,7 +1049,7 @@ unless the file enables it), `account` (`null` unless named), `services`,
 `standalone` and `limits`, every field present with its default filled in and
 list entries in their order and spelling. An invalid `google` block makes the
 policy invalid like any other key; its errors name their path, such as
-`google.modes.irreversible`, `google.operations["gmail.trash"]`,
+`google.modes.irreversible`, `google.operations["gmail.draft.send"]`,
 `google.gmail.send_to[1]`, `google.calendar.invite[0]` or `google.account`.
 Valid and missing inputs exit 0 with `ok: true`, and invalid inputs exit 1 with
 `ok: false`. Missing inputs have a null hash, no errors and built-in defaults.
@@ -2506,7 +2507,8 @@ write is always declined (`approval_denied/confirmation_not_shown`).
 `policy_denied/standalone_irreversible` before any credential, ledger or
 request; `gmail draft reply` refuses `policy_denied/standalone_reply_unsupported`
 (reply from a hosted conversation). `gmail send <draft-id>` and `gmail trash
-<message-id…>` are irreversible, so they require a hosted owner card: the
+<message-id…>` are irreversible here, whatever `standalone.reversible` or an
+`operations` override allows (a trash is reversible only on a host, #6003): the
 decision refuses them with `{ ok: false, operation, error: { code:
 "policy_denied", reason: "standalone_irreversible", message } }`, exit 1,
 before any credential, inverse, lock or digest store is opened (#4214); a
