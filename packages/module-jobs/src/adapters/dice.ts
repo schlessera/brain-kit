@@ -36,9 +36,11 @@ export class DiceAdapter extends BrowserAdapter {
 
   /**
    * Runs INSIDE the page. Dice puts the title in an aria-label, the company
-   * behind a `/company-profile/` link, and the salary and employment type in
-   * unlabelled sibling text — so those last two are recovered by scanning the
-   * card's lines AFTER the title line and rejecting known chrome.
+   * behind a `/company-profile/` link, and the salary in `#salary-label`
+   * (#2494). The employment type is unlabelled sibling text, so it is recovered
+   * by scanning the card's lines AFTER the title line, as is the salary of a
+   * card whose label has no amount. The company is not: the first
+   * unrecognised line of a card that names none is its location (#6863).
    *
    * The card link is RELATIVE, unlike every other board's, and is resolved
    * here rather than stored raw (#129).
@@ -61,9 +63,8 @@ export class DiceAdapter extends BrowserAdapter {
         .map((l) => l.trim())
         .filter(Boolean);
 
-      // The company link comes before the line scan on purpose: scanning left
-      // 10 of 102 rows at "Unknown" in the #33 run, and the logo link that
-      // shares this selector has no text, so the first non-empty one wins.
+      // The logo link that shares this selector has no text, so the first
+      // non-empty one wins.
       let company = "";
       for (const named of card?.querySelectorAll(
         '[data-testid="job-card-company-name"], a[href^="/company-profile/"]',
@@ -75,7 +76,12 @@ export class DiceAdapter extends BrowserAdapter {
         }
       }
 
-      let salary = "";
+      // Only dollar pay is taken. `salaryFields` leaves out the dollars of
+      // another country. A label with an amount in it is the card's pay either
+      // way, so the lines are not searched for another reading of it.
+      const labelled = card?.querySelector("#salary-label")?.textContent?.trim() || "";
+      const priced = /\d\d/.test(labelled);
+      let salary = priced && /\$|\bUSD/.test(labelled) ? labelled : "";
       let empType = "";
       let foundTitle = false;
       for (const line of lines) {
@@ -84,18 +90,7 @@ export class DiceAdapter extends BrowserAdapter {
           continue;
         }
         if (!foundTitle) continue;
-        if (
-          !company &&
-          line.length > 2 &&
-          line.length < 80 &&
-          !line.match(
-            /^(Remote|Hybrid|On-site|Easy|Apply|View|Save|\$|Posted|Today|Yesterday|Full time|Contract|Part time|Third Party|Job Description)/i,
-          )
-        ) {
-          company = line;
-          continue;
-        }
-        if (!salary && line.match(/\$[\d,]+/)) {
+        if (!priced && !salary && line.match(/\$[\d,]+/)) {
           salary = line;
           continue;
         }

@@ -21,6 +21,7 @@ ScrapeClient.prototype.get = async () => {
               id: "1",
               position: "Engineer",
               company: "Example Corp",
+              description: "Own the release pipeline.",
               date: "2025-02-01T00:00:00.000Z",
             },
           ]
