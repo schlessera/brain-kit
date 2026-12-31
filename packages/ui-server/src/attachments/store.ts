@@ -303,12 +303,16 @@ export function poolCharged(db: Database): number {
   return row.total;
 }
 
-/** Original bytes live drafts and their outgoing snapshots reference (the draft sub-limit's share). */
+/**
+ * Original bytes live drafts and their outgoing snapshots reference (the draft
+ * sub-limit's share), each file once. It starts from those references, so an
+ * original only a sent message keeps is never read (#6885).
+ */
 export function draftReferencedBytes(db: Database): number {
   const row = db
     .query(
-      `SELECT COALESCE(SUM(bytes), 0) AS total FROM attachment_files f
-     WHERE EXISTS (SELECT 1 FROM attachment_refs r WHERE r.file_id = f.file_id AND r.owner IN ('draft', 'outgoing'))`,
+      `SELECT COALESCE(SUM(bytes), 0) AS total FROM attachment_files
+     WHERE file_id IN (SELECT file_id FROM attachment_refs WHERE owner IN ('draft', 'outgoing'))`,
     )
     .get() as { total: number };
   return row.total;

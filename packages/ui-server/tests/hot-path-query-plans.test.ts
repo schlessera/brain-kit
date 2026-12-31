@@ -7,6 +7,7 @@
  */
 import { expect, test } from "bun:test";
 import type { Database, Statement } from "bun:sqlite";
+import { draftReferencedBytes } from "../src/attachments/store.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
@@ -262,6 +263,24 @@ test("a voice conversation's start reads only the trimmed conversations' own tas
       "SEARCH t USING INDEX sqlite_autoindex_conversation_tasks_3 (conversation_id=?)",
       // The foreign key's cascade.
       "SEARCH conversation_tasks USING COVERING INDEX sqlite_autoindex_conversation_tasks_3 (conversation_id=?)",
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a draft save's byte total reads only draft and outgoing references and their files (#6885)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const [total] = recorded(db, () => {
+      draftReferencedBytes(db);
+    });
+    expect(
+      plan(db, total!.sql, total!.params).filter((step) => /^(SCAN|SEARCH) /.test(step)),
+      "DRAFT_BYTES_SEARCH_REFERENCES",
+    ).toEqual([
+      "SEARCH attachment_files USING INDEX sqlite_autoindex_attachment_files_1 (file_id=?)",
+      "SEARCH attachment_refs USING INDEX attachment_refs_owner (owner=?)",
     ]);
   } finally {
     db.close();
