@@ -767,7 +767,14 @@ completed date repairs) and exits `2`, while non-`EROFS` write errors such as
 `EACCES` exit `1`. Check `applied` for completed paths after an interruption
 (completed date repairs are still acknowledged). Reconciliation owns the log. Pass
 matching applied proposals as `--fixed` and manual findings as `--extra` to
-`brain hygiene reconcile`.
+`brain hygiene reconcile`. Manual entries for lagging rows reuse `index-lag`
+with each row's first cell, and validation-covered frontmatter, missing
+`created`/`updated` and unsupported `status` issues reuse `frontmatter`,
+`required-field` and `invalid-field`, so reconciliation joins them with
+existing findings under one ID and preserves dismissals; `mechanical-review`
+is kept for issues no other detector reports (such as unrepairable reversed
+dates, combined date/table edits, malformed dates, or parseable unclosed
+frontmatter).
 
 ### Preview and confirm a hygiene repair
 

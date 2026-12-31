@@ -996,3 +996,400 @@ test("EROFS exits 2 with read_only_brain before writes, preserves interrupted en
     spyOpen3.mockRestore();
   }
 });
+
+test("manual index-lag entries reuse detector identities across single, multi-row, registry and dismissed reconciliation", async () => {
+  const alpha = [
+    "---",
+    "type: context",
+    "title: Alpha",
+    "status: draft",
+    "created: 2026-07-01",
+    "updated: 2026-07-10",
+    "tags: [voyage]",
+    "---",
+    "",
+    "Alpha detail.",
+    "",
+  ].join("\n");
+  const beta = [
+    "---",
+    "type: context",
+    "title: Beta",
+    "status: active",
+    "created: 2026-07-01",
+    "updated: 2026-07-10",
+    "tags: [voyage]",
+    "---",
+    "",
+    "Beta detail.",
+    "",
+  ].join("\n");
+
+  // 1. Single lagging wiki-link row: reconcile --extra produces ONE finding with identical ID & fingerprint, and dismissal holds.
+  const wikiIndex = [
+    "---",
+    "type: index",
+    "title: Projects",
+    "status: active",
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "tags: [voyage]",
+    "---",
+    "",
+    "| Link | Status | Updated |",
+    "| --- | --- | --- |",
+    "| [[context/alpha]] | active | 2026-07-05 |",
+    "",
+  ].join("\n");
+  brain({ "context/_index.md": wikiIndex, "context/alpha.md": alpha }, "2026-07-10T12:00:00Z");
+  const preview1 = await run();
+  expect(preview1.proposals).toEqual([]);
+  expect(preview1.manual).toEqual([
+    {
+      path: "context/_index.md",
+      category: "index-lag",
+      evidence: "[[context/alpha]]",
+      message: "Unsupported link, use a literal relative Markdown file",
+    },
+  ]);
+  const extraPath = join(root, "extra.json");
+  writeFileSync(extraPath, JSON.stringify(preview1.manual));
+  const recWithout = await runCliInProcess(root, ["hygiene", "reconcile", "--dry-run", "--json"]);
+  expect(recWithout.code, recWithout.stderr).toBe(0);
+  const recWith = await runCliInProcess(root, [
+    "hygiene",
+    "reconcile",
+    "--extra",
+    extraPath,
+    "--dry-run",
+    "--json",
+  ]);
+  expect(recWith.code, recWith.stderr).toBe(0);
+  const isLagOrMech = (d: { path: string; category: string }) =>
+    d.path === "context/_index.md" &&
+    (d.category === "index-lag" || d.category === "mechanical-review");
+  const detWithout = JSON.parse(recWithout.stdout).detected.filter(isLagOrMech);
+  const detWith = JSON.parse(recWith.stdout).detected.filter(isLagOrMech);
+  expect(detWith).toHaveLength(1);
+  expect(detWith[0].id).toBe(detWithout[0].id);
+  expect(detWith[0].fingerprint).toBe(detWithout[0].fingerprint);
+  expect(detWith[0].category).toBe("index-lag");
+
+  // Reconcile (write), dismiss the finding, then reconcile again with --extra: stays dismissed, no duplicate opened.
+  const recApply = await runCliInProcess(root, [
+    "hygiene",
+    "reconcile",
+    "--extra",
+    extraPath,
+    "--json",
+  ]);
+  expect(recApply.code, recApply.stderr).toBe(0);
+  const dismiss = await runCliInProcess(root, [
+    "hygiene",
+    "dismiss",
+    detWith[0].id,
+    "--expect-fingerprint",
+    detWith[0].fingerprint,
+    "--reason",
+    "Owner keeps wiki-link summary",
+    "--json",
+  ]);
+  expect(dismiss.code, dismiss.stderr).toBe(0);
+  const recAfterDismiss = await runCliInProcess(root, [
+    "hygiene",
+    "reconcile",
+    "--extra",
+    extraPath,
+    "--json",
+  ]);
+  expect(recAfterDismiss.code, recAfterDismiss.stderr).toBe(0);
+  const afterDismiss = JSON.parse(recAfterDismiss.stdout);
+  expect(afterDismiss.opened).toBe(0);
+  expect(afterDismiss.reopened).toBe(0);
+  const listed = await runCliInProcess(root, ["hygiene", "list", "--state", "open", "--json"]);
+  expect(listed.code, listed.stderr).toBe(0);
+  expect(JSON.parse(listed.stdout).entries.filter(isLagOrMech)).toEqual([]);
+
+  // 2. Two lagging rows (mixed literal + wiki-link): two index-lag entries matching detector IDs, refusal reason preserved in manual.
+  cleanup(root);
+  const mixedIndex = [
+    "---",
+    "type: index",
+    "title: Mixed",
+    "status: active",
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "tags: [voyage]",
+    "---",
+    "",
+    "| Link | Status | Updated |",
+    "| --- | --- | --- |",
+    "| [Alpha](alpha.md) | active | 2026-07-05 |",
+    "| [[context/beta]] | draft | 2026-07-05 |",
+    "",
+  ].join("\n");
+  brain(
+    { "context/_index.md": mixedIndex, "context/alpha.md": alpha, "context/beta.md": beta },
+    "2026-07-10T12:00:00Z",
+  );
+  const preview2 = await run();
+  expect(preview2.proposals).toEqual([]);
+  expect(preview2.manual).toHaveLength(2);
+  expect(preview2.manual.every((m: { category: string }) => m.category === "index-lag")).toBe(true);
+  expect(
+    preview2.manual.every(
+      (m: { message: string }) =>
+        m.message === "Unsupported link, use a literal relative Markdown file",
+    ),
+  ).toBe(true);
+  const extra2 = join(root, "extra2.json");
+  writeFileSync(extra2, JSON.stringify(preview2.manual));
+  const r2Without = await runCliInProcess(root, ["hygiene", "reconcile", "--dry-run", "--json"]);
+  const r2With = await runCliInProcess(root, [
+    "hygiene",
+    "reconcile",
+    "--extra",
+    extra2,
+    "--dry-run",
+    "--json",
+  ]);
+  const idsWithout = JSON.parse(r2Without.stdout)
+    .detected.filter(isLagOrMech)
+    .map((d: { id: string }) => d.id)
+    .sort();
+  const idsWith = JSON.parse(r2With.stdout)
+    .detected.filter(isLagOrMech)
+    .map((d: { id: string }) => d.id)
+    .sort();
+  expect(idsWithout).toHaveLength(2);
+  expect(idsWith).toEqual(idsWithout);
+
+  // 3. Registry index: lagging hand-written table outside region joins as index-lag; reversed registry date stays mechanical-review.
+  cleanup(root);
+  const regIndexLag = [
+    "---",
+    "type: index",
+    "title: Registry Lag",
+    "status: active",
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "tags: [voyage]",
+    "registry:",
+    "  columns: [link, status, updated]",
+    "---",
+    "",
+    "| Link | Status | Updated |",
+    "| --- | --- | --- |",
+    "| [Alpha](alpha.md) | active | 2026-07-05 |",
+    "",
+    "<!-- brain:generated:registry -->",
+    "",
+    "| link | status | updated |",
+    "| --- | --- | --- |",
+    "| [[context/alpha]] | draft | 2026-07-10 |",
+    "",
+    "<!-- /brain:generated:registry -->",
+    "",
+  ].join("\n");
+  const regReversed = [
+    "---",
+    "type: index",
+    "title: Registry Reversed",
+    "status: active",
+    "created: 2026-07-10",
+    "updated: 2026-07-05",
+    "tags: [voyage]",
+    "registry:",
+    "  columns: [link, status, updated]",
+    "---",
+    "",
+    "<!-- brain:generated:registry -->",
+    "",
+    "| link | status | updated |",
+    "| --- | --- | --- |",
+    "| [[context/alpha]] | draft | 2026-07-10 |",
+    "",
+    "<!-- /brain:generated:registry -->",
+    "",
+  ].join("\n");
+  brain(
+    {
+      "context/_index.md": regIndexLag,
+      "context/alpha.md": alpha,
+      "other/_index.md": regReversed,
+    },
+    "2026-07-10T12:00:00Z",
+  );
+  const preview3 = await run();
+  expect(preview3.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/_index.md",
+      category: "index-lag",
+      evidence: "[Alpha](alpha.md)",
+    }),
+  );
+  expect(preview3.manual).toContainEqual(
+    expect.objectContaining({
+      path: "other/_index.md",
+      category: "mechanical-review",
+    }),
+  );
+  const extra3 = join(root, "extra3.json");
+  writeFileSync(extra3, JSON.stringify(preview3.manual));
+  const r3Without = await runCliInProcess(root, ["hygiene", "reconcile", "--dry-run", "--json"]);
+  const r3With = await runCliInProcess(root, [
+    "hygiene",
+    "reconcile",
+    "--extra",
+    extra3,
+    "--dry-run",
+    "--json",
+  ]);
+  const r3LagWithout = JSON.parse(r3Without.stdout).detected.filter(
+    (d: { path: string; category: string }) =>
+      d.path === "context/_index.md" && d.category === "index-lag",
+  );
+  const r3LagWith = JSON.parse(r3With.stdout).detected.filter(
+    (d: { path: string }) => d.path === "context/_index.md",
+  );
+  expect(r3LagWith.filter((d: { category: string }) => d.category === "mechanical-review")).toEqual(
+    [],
+  );
+  expect(
+    r3LagWith
+      .filter((d: { category: string }) => d.category === "index-lag")
+      .map((d: { id: string }) => d.id),
+  ).toEqual(r3LagWithout.map((d: { id: string }) => d.id));
+});
+
+test("manual validation-overlapping entries join existing validation IDs while silent mechanical issues stay mechanical-review", async () => {
+  brain(
+    {
+      "context/bad-status.md": [
+        "---",
+        "type: context",
+        "title: Bad status",
+        "status: unknown",
+        "created: 2026-07-01",
+        "updated: 2026-07-05",
+        "tags: [voyage]",
+        "---",
+        "",
+        "Body.",
+        "",
+      ].join("\n"),
+      "context/missing-created.md": [
+        "---",
+        "type: context",
+        "title: Missing created",
+        "status: active",
+        "updated: 2026-07-05",
+        "tags: [voyage]",
+        "---",
+        "",
+        "Body.",
+        "",
+      ].join("\n"),
+      "context/bad-yaml.md": "---\ntype: context\ntitle: [unclosed\n---\n\nBody.\n",
+      "context/unclosed-invalid-yaml.md": "---\ntype: context\ntitle: [unclosed\n\nBody.\n",
+      "context/unclosed-valid-yaml.md":
+        "---\ntype: context\ntitle: Unclosed\ncreated: 2026-07-01\nupdated: 2026-07-05\ntags: [voyage]\n",
+      "context/malformed-date.md": [
+        "---",
+        "type: context",
+        "title: Bad date",
+        "status: active",
+        "created: 2026-07-01",
+        "updated: 2026-02-30",
+        "tags: [voyage]",
+        "---",
+        "",
+        "Body.",
+        "",
+      ].join("\n"),
+    },
+    "2026-07-10T12:00:00Z",
+  );
+  const preview = await run();
+  expect(preview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/bad-status.md",
+      category: "invalid-field",
+      evidence: "status",
+    }),
+  );
+  expect(preview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/missing-created.md",
+      category: "required-field",
+      evidence: "created",
+    }),
+  );
+  expect(preview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/bad-yaml.md",
+      category: "frontmatter",
+      evidence: "",
+    }),
+  );
+  expect(preview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/unclosed-invalid-yaml.md",
+      category: "frontmatter",
+      evidence: "",
+    }),
+  );
+  expect(preview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/unclosed-valid-yaml.md",
+      category: "mechanical-review",
+    }),
+  );
+  expect(preview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/malformed-date.md",
+      category: "mechanical-review",
+    }),
+  );
+
+  // Reconcile with --extra must join the four validation-overlapping files into exact existing IDs & fingerprints.
+  const extraPath = join(root, "extra-val.json");
+  writeFileSync(extraPath, JSON.stringify(preview.manual));
+  const rWithout = await runCliInProcess(root, ["hygiene", "reconcile", "--dry-run", "--json"]);
+  const rWith = await runCliInProcess(root, [
+    "hygiene",
+    "reconcile",
+    "--extra",
+    extraPath,
+    "--dry-run",
+    "--json",
+  ]);
+  expect(rWithout.code, rWithout.stderr).toBe(0);
+  expect(rWith.code, rWith.stderr).toBe(0);
+  const byPath = (rawJson: string, path: string) =>
+    JSON.parse(rawJson)
+      .detected.filter((d: { path: string }) => d.path === path)
+      .map((d: { id: string; fingerprint: string; category: string }) => ({
+        id: d.id,
+        fingerprint: d.fingerprint,
+        category: d.category,
+      }));
+  for (const p of [
+    "context/bad-status.md",
+    "context/missing-created.md",
+    "context/bad-yaml.md",
+    "context/unclosed-invalid-yaml.md",
+  ]) {
+    expect(byPath(rWith.stdout, p)).toEqual(byPath(rWithout.stdout, p));
+  }
+  expect(
+    byPath(rWith.stdout, "context/malformed-date.md").some(
+      (d: { category: string }) => d.category === "mechanical-review",
+    ),
+  ).toBe(true);
+  expect(
+    byPath(rWith.stdout, "context/unclosed-valid-yaml.md").some(
+      (d: { category: string }) => d.category === "mechanical-review",
+    ),
+  ).toBe(true);
+});

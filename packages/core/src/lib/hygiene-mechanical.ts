@@ -204,10 +204,38 @@ export async function mechanicalHygiene(
       const block = frontmatterBlock(source.raw);
       if (!block) continue;
       if (!block.closed) {
-        if (!excluded) skip(path, "Unclosed frontmatter");
+        if (!excluded) {
+          let parseFailed = false;
+          try {
+            parseFrontmatter(source.raw, { dataOnly: true });
+          } catch {
+            parseFailed = true;
+          }
+          if (parseFailed)
+            manual.push({
+              path,
+              category: "frontmatter",
+              evidence: "",
+              message: "Unclosed frontmatter",
+            });
+          else skip(path, "Unclosed frontmatter");
+        }
         continue;
       }
-      const { data, content } = parseFrontmatter(source.raw, { dataOnly: true });
+      let parsed: ReturnType<typeof parseFrontmatter>;
+      try {
+        parsed = parseFrontmatter(source.raw, { dataOnly: true });
+      } catch {
+        if (!excluded)
+          manual.push({
+            path,
+            category: "frontmatter",
+            evidence: "",
+            message: "Unreadable document or invalid frontmatter",
+          });
+        continue;
+      }
+      const { data, content } = parsed;
       const fields = source.raw.slice(block.innerStart, block.innerEnd);
       const updated = dateField(fields, "updated"),
         created = dateField(fields, "created");
@@ -236,8 +264,36 @@ export async function mechanicalHygiene(
       }
       if (excluded || data.status === "archived") continue;
       if (!created || !updated || (!statusAbsent && !validStatus(data.status))) {
-        if (data.updated !== undefined || data.created !== undefined)
-          skip(path, "Expected calendar dates and a supported status");
+        if (data.updated !== undefined || data.created !== undefined) {
+          const msg = "Expected calendar dates and a supported status";
+          let matchedValidation = false;
+          let silentMechanical = false;
+          if (!created) {
+            if (!data.created) {
+              manual.push({ path, category: "required-field", evidence: "created", message: msg });
+              matchedValidation = true;
+            } else {
+              silentMechanical = true;
+            }
+          }
+          if (!updated) {
+            if (!data.updated) {
+              manual.push({ path, category: "required-field", evidence: "updated", message: msg });
+              matchedValidation = true;
+            } else {
+              silentMechanical = true;
+            }
+          }
+          if (!statusAbsent && !validStatus(data.status)) {
+            if (data.status) {
+              manual.push({ path, category: "invalid-field", evidence: "status", message: msg });
+              matchedValidation = true;
+            } else {
+              silentMechanical = true;
+            }
+          }
+          if (silentMechanical || !matchedValidation) skip(path, msg);
+        }
         continue;
       }
       if (
@@ -274,10 +330,24 @@ export async function mechanicalHygiene(
       if (!excluded) skip(path, "Unreadable document or invalid frontmatter");
     }
   }
-  const lag = new Set(indexTableLag(detectDocs, registryIndexes).map((issue) => issue.path));
+  const lagByPath = new Map<string, HygieneCandidate[]>();
+  for (const issue of indexTableLag(detectDocs, registryIndexes)) {
+    const list = lagByPath.get(issue.path) ?? [];
+    list.push(issue);
+    lagByPath.set(issue.path, list);
+  }
   for (const g of generatedDocs) {
-    if (g.updated < g.created || (g.isIndex && lag.has(g.path)))
-      skip(g.path, "Generated or registry-owned document");
+    if (g.updated < g.created) skip(g.path, "Generated or registry-owned document");
+    if (g.isIndex) {
+      for (const issue of lagByPath.get(g.path) ?? []) {
+        manual.push({
+          path: g.path,
+          category: "index-lag",
+          evidence: issue.evidence,
+          message: "Generated or registry-owned document",
+        });
+      }
+    }
   }
   const patches: Patch[] = [];
   for (const source of docs.values()) {
@@ -299,10 +369,18 @@ export async function mechanicalHygiene(
           fix: "Set created and updated to " + later,
           acknowledge: true,
         });
-    } else if (index && lag.has(path)) {
+    } else if (index && lagByPath.has(path)) {
       const result = tablePatch(source, docs, today, true);
-      if (typeof result === "string") skip(path, result);
-      else if (result) patches.push(result);
+      if (typeof result === "string") {
+        for (const issue of lagByPath.get(path)!) {
+          manual.push({
+            path,
+            category: "index-lag",
+            evidence: issue.evidence,
+            message: result,
+          });
+        }
+      } else if (result) patches.push(result);
     }
   }
   const hash = createHash("sha256").update(

@@ -181,7 +181,13 @@ audit, validation or both report it; required-field → the field name (validati
 categories are listed in `docs/decisions/hygiene-review.md`); type-mismatch → the type
 name; budget → the canonical key; past-date → the date and the line's text; fact-drift →
 `{key}={found}`, so the ID holds while the document keeps the same wrong value; repeated-text →
-the paragraph's excerpt; module-hygiene → the module's name; review-overdue and tag-noise →
+the paragraph's excerpt; module-hygiene → the module's name; mechanical-review → the refusal reason
+(used only when no existing detector covers the problem, such as unrepairable
+reversed dates or combined date-and-table edits; lagging rows reuse
+`index-lag` with the row's first cell, and validation-covered frontmatter,
+missing `created`/`updated` and invalid `status` issues reuse `frontmatter`,
+`required-field` and `invalid-field` so `--extra` joins them into one finding
+and respects dismissals); review-overdue and tag-noise →
 empty; any other category (a module's) → its message.
 
 ## Phase 5 — Report
