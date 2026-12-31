@@ -77,6 +77,8 @@ const HALVES = `${PROMPT_ONLY} Then report in two parts.`;
 let finishReply = Promise.withResolvers<void>();
 /** Whether the turn that defers its question ends there. */
 let deferOnly = false;
+/** Holds that turn before it asks, until the test lets it. */
+let beforeAsking: Promise<void> | undefined;
 const WITH_TOOL = "Save the sailing plan and ask.";
 /** Its turn goes on after the question is deferred: when the test lets it, it
  * makes one more call, which is refused, and then fails. */
@@ -219,6 +221,7 @@ beforeAll(async () => {
         histories.set(sessionId, rows);
         if (text === ROW) bridge.emit({ type: "text_delta", sessionId, text: "Rowing on." });
         else {
+          await beforeAsking;
           const result = await bridge.askUser!(`${id}_ask`, QUESTIONS, { deferrable: true });
           settlements.set(`${id}_ask`, [result]);
           bridge.emit({
@@ -247,7 +250,7 @@ beforeAll(async () => {
           output: "Refused.",
           isError: true,
         };
-        rows.push({
+        histories.get(sessionId)!.push({
           role: "assistant",
           content: text === ROW ? "Rowing on." : "",
           toolCalls: [refused],
@@ -1165,6 +1168,68 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         await page.getByText("The oars are stowed.", { exact: false }).first().waitFor();
         expect(up.filter((f) => f.type === "retry_turn").map((f) => f.failedTurnId)).toEqual([own]);
       } finally {
+        finishReply.resolve();
+        await context.close();
+      }
+    }, 120_000);
+  }
+
+  for (const saved of [true, false]) {
+    test(`#6832 a question asked while the page was away joins the reply that waits for its turn, prompt saved=${saved}`, async () => {
+      finishReply = Promise.withResolvers();
+      deferOnly = false;
+      const ask = Promise.withResolvers<void>();
+      beforeAsking = ask.promise;
+      const { context, up, down, drop, filter } = await newContext(390);
+      try {
+        const page = await openPage(context, "light");
+        await page.locator("textarea.bk-composer").fill(RUNS_ON);
+        await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+        await until(
+          () => down.some((f) => f.type === "session_info" && !!f.turnId),
+          "the host to name the running turn",
+        );
+        await page.waitForFunction("!!window.__answers.activeSession()");
+        const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+        const own = down.find((f) => f.type === "session_info" && !!f.turnId)!.turnId!;
+        const prompt = { role: "user" as const, content: RUNS_ON, toolCalls: [] };
+        histories.set(sessionId, saved ? [prompt] : []);
+        // The page hears nothing of the question, or of its grace window.
+        filter(() => false);
+        const asked = settlements.size;
+        ask.resolve();
+        await until(() => settlements.size > asked, "the question to be deferred");
+        const card = page.locator("[data-ask-awaiting]");
+        const replies = () =>
+          page.evaluate<{ turn: string | null; tools: string[]; asks: number; retry?: string }[]>(
+            "window.__answers.activeReplies()",
+          );
+        expect(await replies(), "NOT_SEEN_YET").toMatchObject([{ asks: 0 }]);
+        filter();
+        for (let i = 0; i < 2; i++) {
+          const settled = await page.evaluate<number>("window.__answers.historySettles()");
+          drop();
+          await page.waitForFunction(`window.__answers.historySettles() > ${settled}`);
+          await card.waitFor();
+          expect(await replies(), "ONE_REPLY").toMatchObject([{ turn: own, tools: [], asks: 1 }]);
+        }
+        const place = await card.boundingBox();
+        const sent = await page.getByText(RUNS_ON, { exact: true }).first().boundingBox();
+        expect(place!.y, "BELOW_ITS_PROMPT").toBeGreaterThan(sent!.y);
+        filter((frame) => frame.type !== "session_history");
+        finishReply.resolve();
+        await page.locator("[data-turn-failure]").waitFor();
+        expect(await replies(), "OWN_CALL_AND_RETRY").toMatchObject([
+          { turn: own, tools: ["Refused."], asks: 1, failed: true, retry: own },
+        ]);
+        filter();
+        histories.get(sessionId)!.unshift(...(saved ? [] : [prompt]));
+        await page.getByRole("button", { name: "Retry", exact: true }).press("Enter");
+        await page.getByText("The oars are stowed.", { exact: false }).first().waitFor();
+        expect(up.filter((f) => f.type === "retry_turn").map((f) => f.failedTurnId)).toEqual([own]);
+      } finally {
+        beforeAsking = undefined;
+        ask.resolve();
         finishReply.resolve();
         await context.close();
       }

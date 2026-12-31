@@ -1076,6 +1076,8 @@ export interface ChatState {
   stampTurn: (key: ChatKey, turnId: string) => void;
   /** Stamp `turnId` on the streaming reply holding `toolUseId`, when it has none yet. */
   stampToolTurn: (key: ChatKey, toolUseId: string, turnId: string) => void;
+  /** The host says `turnId` runs: join its waiting request shell with the unnamed streaming reply. */
+  joinRunningReply: (key: ChatKey, turnId: string) => void;
   setStreaming: (key: ChatKey, streaming: boolean) => void;
   /** Replace a session's transcript (first replayed history chunk). Creates the buffer. */
   setMessages: (key: ChatKey, messages: ChatMessage[], page?: SessionChat["historyPage"]) => void;

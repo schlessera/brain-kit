@@ -12,13 +12,19 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
-import { insertRequestShell, promptIdAt, replyTurnAt, toolTurnAt } from "./turn-reply.js";
+import {
+  insertRequestShell,
+  joinShell,
+  promptIdAt,
+  replyTurnAt,
+  toolTurnAt,
+} from "./turn-reply.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
 import { keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
-import { savedInputMatches } from "../../lib/saved-input.js";
+import { savedCallMatches, savedInputMatches } from "../../lib/saved-input.js";
 import { drawAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
 
 /** Two known outcomes of one question agree. A withheld answer is not known. */
@@ -334,49 +340,53 @@ function retainOmittedMessage(m: ChatMessage): ChatMessage {
 
 /**
  * A request drawn before its reply began stands in a shell of its own, and
- * the reply's text follows in a second row. The host saves both as one
- * message. Join the two rows when history brings that message, so the drawn
- * text is reconciled with it and not kept beside it. A shell whose reply
+ * the reply's text follows in a second row. A page that joined between two
+ * saved steps draws the shell below the first of them. The host saves both
+ * rows as one message. Join them when history brings that message, so what is
+ * drawn is reconciled with it and not kept beside it. A shell whose reply
  * history does not hold stays as it is.
  */
 function joinShells<T extends Pick<SessionChat, "messages">>(drawn: T, next: ChatMessage[]): T {
   const rows = [...drawn.messages];
-  for (let i = 0; i + 1 < rows.length && i < next.length; i++) {
+  for (let i = 0; i < rows.length && i <= next.length; i++) {
     const shell = rows[i]!;
-    const reply = rows[i + 1]!;
-    const turn = shell.turnId;
-    if (!shell.turnShell || !turn || reply.role !== "assistant" || reply.turnShell) continue;
-    if ((reply.turnId ?? reply.streamTurnId) !== turn) continue;
-    const saved = next[i]!;
+    if (!shell.turnShell || !shell.turnId) continue;
+    if (holdsShell(shell, rows[i - 1], next, i - 1)) {
+      rows.splice(--i, 2, joinShell(shell, rows[i]!, true));
+      continue;
+    }
+    const reply = rows[i + 1];
+    const saved = next[i];
+    if (reply?.role !== "assistant" || reply.turnShell || saved?.role !== "assistant") continue;
+    if ((reply.turnId ?? reply.streamTurnId) !== shell.turnId) continue;
     const owner = replyTurnAt(next, i);
-    if (saved.role !== "assistant") continue;
-    if (owner && owner !== turn) continue;
-    const before = shell.toolCalls.filter((t) => !reply.toolCalls.some((own) => own.id === t.id));
-    const place = (part: MessagePart, from: ToolCall[]): MessagePart[] => {
-      if (part.kind !== "tool") return [part];
-      const tool = from[part.toolIndex]!;
-      const at = before.indexOf(tool);
-      if (from === reply.toolCalls)
-        return [{ kind: "tool", toolIndex: before.length + part.toolIndex }];
-      return at < 0 ? [] : [{ kind: "tool", toolIndex: at }];
-    };
-    const asks = [
-      ...(shell.askUserExchanges ?? []).filter(
-        (e) => !reply.askUserExchanges?.some((own) => own.requestId === e.requestId),
-      ),
-      ...(reply.askUserExchanges ?? []),
-    ];
-    rows.splice(i, 2, {
-      ...reply,
-      toolCalls: [...before, ...reply.toolCalls],
-      parts: [
-        ...shell.parts.flatMap((part) => place(part, shell.toolCalls)),
-        ...reply.parts.flatMap((part) => place(part, reply.toolCalls)),
-      ],
-      ...(asks.length ? { askUserExchanges: asks } : {}),
-    });
+    if (owner && owner !== shell.turnId) continue;
+    rows.splice(i, 2, joinShell(shell, reply));
   }
   return rows.length === drawn.messages.length ? drawn : { ...drawn, messages: rows };
+}
+
+/** Whether the step drawn above a shell is saved with every call the shell
+ * shows. A call that step already showed is an earlier use of the ID. */
+function holdsShell(
+  shell: ChatMessage,
+  step: ChatMessage | undefined,
+  next: ChatMessage[],
+  at: number,
+): boolean {
+  const saved = next[at];
+  if (step?.role !== "assistant" || saved?.role !== "assistant") return false;
+  if ([replyTurnAt([step], 0), replyTurnAt(next, at)].some((turn) => turn && turn !== shell.turnId))
+    return false;
+  const { toolCalls } = shell;
+  return (
+    toolCalls.length > 0 &&
+    toolCalls.every(
+      (t) =>
+        !step.toolCalls.some((own) => own.id === t.id) &&
+        saved.toolCalls.some((own) => own.id === t.id && savedCallMatches(own, t.name, t.input)),
+    )
+  );
 }
 
 /**
@@ -459,7 +469,7 @@ function placeRequests<T extends Pick<SessionChat, "messages">>(drawn: T, next: 
 }
 
 const placeShells: typeof joinShells = (drawn, next) =>
-  joinShells(placeRequests(drawn, next), next);
+  joinShells(placeRequests(joinShells(drawn, next), next), next);
 
 /**
  * `kept` are the leading messages an earlier chunk of the same replay
@@ -500,7 +510,7 @@ function keepDrawnMessages(
       if (split && i >= start && i < tail) return received;
       const old =
         split && i === tail
-          ? afterPublishedSteps(drawn, next.slice(start, tail))
+          ? afterPublishedSteps(drawn, next.slice(start, tail), next[tail]!)
           : previous.messages[i];
       // A request shell stands for the entire reply. Its cards can belong
       // to any saved step, so never merge it into the first by position.
@@ -890,22 +900,45 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
   };
 }
 
+/** Whether `text` is `saved` with parts of it missing. */
+function isDrawnFrom(text: string, saved: string): boolean {
+  let at = 0;
+  for (const char of text) {
+    const found = saved.indexOf(char, at);
+    if (found < 0) return false;
+    at = found + char.length;
+  }
+  return true;
+}
+
 /** Some backends publish an answer in steps, with the turn ID only on
  * the last one. Remove the already published steps from the single live
  * row before merging its still-growing tail. */
-function afterPublishedSteps(live: ChatMessage, steps: ChatMessage[]): ChatMessage {
+function afterPublishedSteps(
+  live: ChatMessage,
+  steps: ChatMessage[],
+  last: ChatMessage,
+): ChatMessage {
   if (!steps.length) return live;
-  const text = steps.map(drawnText).join("");
-  const thinking = steps.map((m) => m.thinking ?? "").join("");
-  // The host may have published more than this client saw before
-  // disconnection. In that case the whole drawn prefix is already here.
-  const published = (drawn: string, saved: string) =>
-    drawn.startsWith(saved) ? saved.length : saved.startsWith(drawn) ? drawn.length : 0;
-  const skip = {
-    text: published(drawnText(live), text),
-    thinking: published(live.thinking ?? "", thinking),
-  };
   const ids = new Set(steps.flatMap((m) => m.toolCalls.map((t) => t.id)));
+  // The host may have published more than this client saw before
+  // disconnection. In that case all of the drawn text is already here.
+  const published = (drawn: string, saved: string, latest: string) => {
+    if (drawn.startsWith(saved)) return saved.length;
+    if (saved.includes(drawn)) return drawn.length;
+    // This client missed part of the answer. What it drew before the text of
+    // the last saved step belongs to the steps before, so it is saved too.
+    const at = latest ? drawn.indexOf(latest) : -1;
+    return at > 0 && isDrawnFrom(drawn.slice(0, at), saved) ? at : 0;
+  };
+  const skip = {
+    text: published(drawnText(live), steps.map(drawnText).join(""), drawnText(last)),
+    thinking: published(
+      live.thinking ?? "",
+      steps.map((m) => m.thinking ?? "").join(""),
+      last.thinking ?? "",
+    ),
+  };
   const toolCalls = live.toolCalls.filter((t) => !ids.has(t.id));
   const parts: MessagePart[] = [];
   for (const part of live.parts) {
@@ -1043,7 +1076,7 @@ function reconcilePage(
     (sameTurn || samePrompt || next.length > base.startIndex + count)
   ) {
     const steps = next.slice(Math.max(start + 1, base.startIndex + count), -1);
-    const remaining = afterPublishedSteps(live, steps);
+    const remaining = afterPublishedSteps(live, steps, last);
     const match = keepDrawnMessages([last], { messages: [remaining], isStreaming: true }, false);
     if (match.isStreaming) {
       next[next.length - 1] = match.messages[0]!;

@@ -619,6 +619,8 @@ export const chatFrameHandlers = {
       context.state.finishHistoryReplay(context.key, !ended || unheard);
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
+    if (!ended && msg.status !== "queued" && context.frameTurnId)
+      context.state.joinRunningReply(context.key, context.frameTurnId);
     // A model call the runtime is retrying: the turn is alive, and says why
     // it is waiting (#575). Any other progress means the retry is behind it.
     if (msg.status === "thinking" || msg.status === "tool_executing") {

@@ -1,4 +1,4 @@
-import type { ChatMessage, ToolCall } from "../chat-state.js";
+import type { ChatMessage, MessagePart, ToolCall } from "../chat-state.js";
 
 /**
  * The reply a turn's frame belongs to when no assistant message carries the
@@ -155,4 +155,40 @@ export function raiseEndedQuestions(rows: ChatMessage[], turnId: string): ChatMe
   if (!turn.some(older)) return rows;
   if (rows[to - 1]?.role === "user") turn.unshift(rows[--to]!);
   return [...rows.slice(0, to), ...turn.filter(older), ...turn.filter((m) => !older(m))];
+}
+
+/** A reply and its request shell as one row, in the order they are drawn:
+ * the shell first, or `below` the reply. What the reply holds itself wins. */
+export function joinShell(shell: ChatMessage, reply: ChatMessage, below = false): ChatMessage {
+  const own = shell.toolCalls.filter((t) => !reply.toolCalls.some((held) => held.id === t.id));
+  const asks = shell.askUserExchanges?.filter(
+    (e) => !reply.askUserExchanges?.some((held) => held.requestId === e.requestId),
+  );
+  const order = <V>(first: readonly V[], second: readonly V[]) =>
+    below ? [...second, ...first] : [...first, ...second];
+  const toolCalls = order(own, reply.toolCalls);
+  const place = (m: ChatMessage) =>
+    m.parts.flatMap((part): MessagePart[] => {
+      if (part.kind !== "tool") return [part];
+      const toolIndex = toolCalls.indexOf(m.toolCalls[part.toolIndex]!);
+      return toolIndex < 0 ? [] : [{ kind: "tool", toolIndex }];
+    });
+  const exchanges = order(asks ?? [], reply.askUserExchanges ?? []);
+  return {
+    ...reply,
+    content: order([shell.content], [reply.content]).join(""),
+    toolCalls,
+    parts: order(place(shell), place(reply)),
+    ...(exchanges.length ? { askUserExchanges: exchanges } : {}),
+  };
+}
+
+/** The host names the turn that runs. A reply the composer opened for it, and
+ * a question of that turn drawn before the host said so, are one reply. */
+export function joinRunningShell(rows: ChatMessage[], turnId: string): ChatMessage[] {
+  const at = rows.findLastIndex((m) => m.isStreaming);
+  const shell = rows.findLastIndex((m) => m.turnShell && m.turnId === turnId);
+  const reply = rows[at];
+  if (shell === -1 || !reply || reply.turnId || reply.streamTurnId) return rows;
+  return rows.with(at, { ...joinShell(rows[shell]!, reply), turnId }).filter((_, i) => i !== shell);
 }

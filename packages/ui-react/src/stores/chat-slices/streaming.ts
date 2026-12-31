@@ -9,7 +9,7 @@ import type { ChatMessage, ChatState } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { withoutRetry } from "./buffers.js";
 import { textsOf } from "./transcript.js";
-import { unownedReplyIndex } from "./turn-reply.js";
+import { joinRunningShell, unownedReplyIndex } from "./turn-reply.js";
 
 type StreamingSliceSlice = Pick<
   ChatState,
@@ -22,6 +22,7 @@ type StreamingSliceSlice = Pick<
   | "rewriteMessageLinks"
   | "stampTurn"
   | "stampToolTurn"
+  | "joinRunningReply"
   | "setStreaming"
 >;
 
@@ -235,6 +236,9 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         undefined,
         turnId,
       ),
+
+    joinRunningReply: (key, turnId) =>
+      mutateBuffer(key, (chat) => ({ messages: joinRunningShell(chat.messages, turnId) })),
 
     stampToolTurn: (key, toolUseId, turnId) =>
       mutateToolHolder(key, toolUseId, (holder) =>

@@ -38,6 +38,11 @@ let finishReply = Promise.withResolvers<void>();
 const LANDFALL = "Report the landfall";
 const NEXT_LEG = "Ask before the next leg:";
 
+/** A prompt whose reply has one step saved before it asks. The backend adds the
+ * call to that step only when the chat's next turn starts. */
+const STEPS = "Stow the oars, then ask:";
+const unsavedCalls = new Map<string, () => void>();
+
 /** A prompt whose turn asks the real compute host for a run, on a fake vendor. */
 const SURVEY = "Survey the coast";
 const surveys: string[] = [];
@@ -125,7 +130,34 @@ beforeAll(async () => {
         end();
         return;
       }
+      unsavedCalls.get(sessionId)?.();
       transcript.push({ role: "user", content: prompt, toolCalls: [] });
+      if (prompt.startsWith(STEPS)) {
+        const id = `steps-${sequence}`;
+        const saved: SessionHistoryMessage = {
+          role: "assistant",
+          content: "The oars are stowed.",
+          toolCalls: [],
+        };
+        transcript.push(saved);
+        bridge.emit({ type: "text_delta", sessionId, text: saved.content });
+        const input = { command: "seal --hatch" };
+        const { behavior } = await bridge.requestPermission({
+          toolUseId: id,
+          toolName: "Bash",
+          input,
+          kind: "command",
+          description: "Seal the hatch.",
+        });
+        const isError = behavior !== "allow";
+        const output = isError ? "Denied by user" : "Hatch sealed.";
+        bridge.emit({ type: "tool_result", sessionId, toolUseId: id, output, isError });
+        unsavedCalls.set(sessionId, () => {
+          saved.toolCalls = [{ id, name: "Bash", input, output, isError }];
+        });
+        end();
+        return;
+      }
       if (prompt.startsWith(LANDFALL)) {
         bridge.emit({ type: "text_delta", sessionId, text: "Land lies" });
         await finishReply.promise;
@@ -598,6 +630,53 @@ describe.skipIf(!executablePath)("mounted approval recovery", () => {
         );
         await endPeer();
       } finally {
+        await context.close();
+      }
+    }, 120_000);
+
+    test(`#6832 a decided approval is drawn once when its step is saved during the next turn, ${choice}`, async () => {
+      const context = await localContext();
+      try {
+        const page = await context.newPage();
+        const wire = await cuttable(page);
+        await page.goto(origin);
+        await connected(page);
+        finishReply = Promise.withResolvers();
+        await send(page, `${STEPS} ${choice}`);
+        await page.locator("[data-approval-card]").waitFor();
+        const endPeer = await waitingPeer();
+        await page.reload();
+        await connected(page);
+        await page.locator("[data-restored-approval]").waitFor();
+        await page.getByRole("button", { name: choice, exact: true }).press("Enter");
+        const output = choice === "Allow" ? "Hatch sealed." : "Denied by user";
+        const calls = () => page.evaluate("window.__recoveryFixture.calls('Bash')");
+        await page.waitForFunction(
+          (text) =>
+            (
+              window as unknown as {
+                __recoveryFixture: { calls(name: string): [string, string | null][] };
+              }
+            ).__recoveryFixture.calls("Bash")[0]?.[1] === text,
+          output,
+        );
+        await send(page, `${LANDFALL} after ${choice}`);
+        await page.getByText("Land lies", { exact: true }).waitFor();
+        for (let i = 0; i < 2; i++) {
+          await wire.leave();
+          await wire.back();
+          await page.waitForFunction("window.__recoveryFixture.settled()");
+          expect(await calls(), "ONE_CALL").toEqual([["complete", output]]);
+          expect(await page.locator("[data-tool-call]").count(), "ONE_CARD_DRAWN").toBe(1);
+        }
+        finishReply.resolve();
+        await page.getByText("Land lies ahead.", { exact: true }).waitFor();
+        const { text } = await transcript(page);
+        expect(text.split("The oars are stowed.").length - 1, "ONE_STEP").toBe(1);
+        expect(await calls(), "STILL_ONE_CALL").toEqual([["complete", output]]);
+        await endPeer();
+      } finally {
+        finishReply.resolve();
         await context.close();
       }
     }, 120_000);
