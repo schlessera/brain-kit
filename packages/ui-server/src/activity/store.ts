@@ -501,9 +501,11 @@ export interface ActivityStore {
   runPrincipal?(runId: string): RunPrincipal;
   /**
    * Every principal the rollup or lifecycle rows name, with its kind: what
-   * an audience filter over those rows chooses from (#5933).
+   * an audience filter over those rows chooses from (#5933). A damaged one is
+   * left out and reported, so its rows match no reader. With `totalSince` only
+   * the rollups started since then are read, and a damaged one is refused.
    */
-  recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[];
+  recordedPrincipals?(rows: "rollups" | "lifecycles", totalSince?: number): RunPrincipal[];
 
   readonly writer: string;
   startSpan(input: StartSpanInput): SpanRow;
@@ -582,7 +584,13 @@ export interface ActivityStore {
   getSpan(spanId: string): SpanRow | null;
   /** Immediately preceding retained conversation root, not an older convenient baseline. */
   previousSessionRoot?(spanId: string, sessionId: string): SpanRow | null;
-  openRootSpans(): SpanRow[];
+  /**
+   * Every open root. One whose row is damaged is left out and reported, and
+   * named to `damaged` when its run can be read, so a reader that must not
+   * take it for a finished run can tell. Its session is undefined when
+   * unreadable.
+   */
+  openRootSpans(damaged?: (run: { runId: string; sessionId?: string | null }) => void): SpanRow[];
   /**
    * The run's rollup row, or null. Rollups are written at the terminal and
    * survive detail pruning, so this is the run's terminal proof (#964).
@@ -1177,27 +1185,34 @@ export function createActivityStore(
           : { principalId, kind: principalKind(principalId, rollup) };
       });
     },
-    recordedPrincipals(rows) {
-      return readSnapshot(() =>
-        recordedPrincipalRow
-          .all(
-            db
-              .query(
-                // The expressions the list filters read, so each row is judged
-                // by the kind its own record gives its principal.
-                rows === "rollups"
-                  ? `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
-                   FROM activity_run_rollups WHERE ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`
-                  : `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
+    recordedPrincipals(rows, totalSince) {
+      return readSnapshot(() => {
+        // The expressions the list filters read, so each row is judged
+        // by the kind its own record gives its principal.
+        const stored =
+          rows === "rollups"
+            ? db
+                .query(
+                  `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
+                   FROM activity_run_rollups
+                   WHERE (?1 IS NULL OR started_at >= ?1) AND ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`,
+                )
+                .all(totalSince ?? null)
+            : db
+                .query(
+                  `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
                    FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id`,
-              )
-              .all(),
-          )
-          .map((row) => ({
-            principalId: row.principal_id,
-            kind: isPrincipalKind(row.kind) ? row.kind : null,
-          })),
-      );
+                )
+                .all();
+        const named =
+          totalSince === undefined
+            ? recordedPrincipalRow.readable(stored, skipped)
+            : recordedPrincipalRow.all(stored);
+        return named.map((row) => ({
+          principalId: row.principal_id,
+          kind: isPrincipalKind(row.kind) ? row.kind : null,
+        }));
+      });
     },
     snapshotLifecycles(scope) {
       return readSnapshot(() => {
@@ -1642,8 +1657,20 @@ export function createActivityStore(
 
     getSpan: getSpanRaw,
 
-    openRootSpans() {
-      return spanDbRow.readable(db.query(ACTIVITY_SQL.openRootSpans).all(), skipped).map(rowToSpan);
+    openRootSpans(damaged) {
+      return db
+        .query(ACTIVITY_SQL.openRootSpans)
+        .all()
+        .flatMap((row) =>
+          spanDbRow.readable([row], (error) => {
+            skipped(error);
+            const { run_id: runId, session_id: session } = row as Record<string, unknown>;
+            if (typeof runId !== "string") return;
+            const sessionId = typeof session === "string" || session === null ? session : undefined;
+            damaged?.({ runId, sessionId });
+          }),
+        )
+        .map(rowToSpan);
     },
 
     runRollup(runId) {

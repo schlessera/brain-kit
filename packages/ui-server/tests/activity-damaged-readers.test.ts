@@ -1,0 +1,492 @@
+/**
+ * What the readers of the Activity record do around one damaged row
+ * (`docs/decisions/sqlite-row-reads.md`): the real REST routes, the agent's
+ * `query_activity`, the live stream with the client's own mirror, and the
+ * notification inbox. Odysseus owns the host; Mentor is a delegated agent with
+ * an account of its own. A run whose records cannot say whose it is reaches
+ * neither of them, and comes back once the row is repaired, with no restart.
+ */
+import type { Database } from "bun:sqlite";
+import type { LogRecord, Logger } from "@opentelemetry/api-logs";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Hono } from "hono";
+import { RowShapeError } from "@schlessera/brain-common/internal/sqlite-rows";
+import { serverActivitySnapshotSchema } from "@schlessera/brain-ui-sdk/schemas";
+import type { ClientActivitySubscribe } from "@schlessera/brain-ui-sdk/protocol";
+
+import { createActivityStore as createMirror } from "../../ui-react/src/stores/activity-state.js";
+import { activityViewer } from "../src/activity/audience";
+import { createActivityNotifier } from "../src/activity/notify";
+import { runActivityQuery } from "../src/activity/query";
+import { createActivityStore } from "../src/activity/store";
+import { createActivityStream } from "../src/activity/stream";
+import { createTurnLifecycle } from "../src/activity/turn-lifecycle";
+import type { AppEnv } from "../src/app-env";
+import { createUiDb } from "../src/db/client";
+import { createPrincipal, type Principal } from "../src/db/principals";
+import { sameAccount } from "../src/middleware/account-partition";
+import { createActivityRoutes } from "../src/routes/activity";
+import { hostOwnerRule } from "./helpers/activity-viewer";
+
+// Recent, because the reads take a window that ends now.
+const NOW = Date.now() - 60_000;
+const HOUR = 60 * 60 * 1000;
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+function setup() {
+  const db = createUiDb(":memory:");
+  cleanups.push(() => db.close());
+  // Rows are damaged one at a time here, never by a write the host makes.
+  db.exec("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON");
+  const records: LogRecord[] = [];
+  const log = { emit: (record: LogRecord) => void records.push(record) } as unknown as Logger;
+  const store = createActivityStore(db, { writer: "test", log });
+  const odysseus = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus",
+    ttlSeconds: 3_600,
+  });
+  const mentor = createPrincipal(db, {
+    authMethod: "delegated",
+    label: "Mentor",
+    createdBy: odysseus.id,
+    ttlSeconds: 3_600,
+  });
+  const hostOwner = hostOwnerRule(db);
+  const viewer = (principal: Principal) =>
+    activityViewer(principal, (run) => sameAccount(db, run, principal.id), hostOwner);
+  const routes = createActivityRoutes({ db, store, hostOwner, log });
+  const get = async (principal: Principal, path: string) => {
+    const response = await new Hono<AppEnv>()
+      .use("*", async (c, next) => {
+        c.set("principal", principal);
+        await next();
+      })
+      .route("/", routes)
+      .request(path);
+    return { status: response.status, body: (await response.json()) as any };
+  };
+  const query = (principal: Principal, scope: "recent" | "rollups" | "running", hoursBack = 1) =>
+    runActivityQuery(
+      db,
+      store,
+      { scope, hoursBack },
+      viewer(principal),
+      undefined,
+      log,
+    ) as unknown as Record<string, any>;
+  const warned = () =>
+    records.some((record) => record.body === "damaged stored row left out") ? "reported" : "silent";
+  return { db, store, log, records, odysseus, mentor, viewer, get, query, warned };
+}
+type World = ReturnType<typeof setup>;
+
+function start(
+  world: World,
+  runId: string,
+  over: { by?: Principal; session?: string; at?: number } = {},
+) {
+  world.store.startSpan({
+    spanId: `${runId}:root`,
+    runId,
+    name: "invoke_agent",
+    kind: "turn",
+    origin: "session",
+    sessionId: over.session ?? "ithaca",
+    ...(over.by ? { principalId: over.by.id } : {}),
+    startedAt: over.at ?? NOW,
+  });
+}
+function step(world: World, runId: string, name = "loom") {
+  const spanId = `${runId}:${name}`;
+  world.store.startSpan({
+    spanId,
+    runId,
+    parentSpanId: `${runId}:root`,
+    name: `execute_tool ${name}`,
+    kind: "tool",
+    origin: "session",
+    startedAt: NOW,
+  });
+  world.store.appendEvent(spanId, "tool_input", { thread: name });
+}
+function finish(world: World, runId: string) {
+  world.store.endSpan(`${runId}:root`, { outcome: "success", endedAt: NOW + 1_000 });
+  world.store.rollupRun(runId);
+}
+/** Damages one column and returns what puts it back. */
+function damage(db: Database, table: string, column: string, where: string, ...ids: string[]) {
+  const [row] = db.query(`SELECT ${column} AS value FROM ${table} WHERE ${where}`).all(...ids) as {
+    value: string | number | null;
+  }[];
+  expect(row, "THE_ROW_IS_THERE").toBeDefined();
+  // As a blob: SQLite keeps it in a column of any type.
+  const set = db.query(`UPDATE ${table} SET ${column} = ? WHERE ${where}`);
+  expect(set.run(new Uint8Array([0xff, 0x00]), ...ids).changes).toBeGreaterThan(0);
+  return () => void set.run(row!.value, ...ids);
+}
+const ids = (runs: { runId: string }[]) => runs.map((run) => run.runId).sort();
+
+describe("a run whose principal cannot be read", () => {
+  const cases = {
+    "the rollup's principal": (world: World) => {
+      start(world, "circe", { by: world.mentor });
+      finish(world, "circe");
+      return damage(world.db, "activity_run_rollups", "principal_id", "run_id = 'circe'");
+    },
+    "the kind the rollup kept for a pruned principal": (world: World) => {
+      start(world, "circe", { by: world.mentor });
+      finish(world, "circe");
+      world.db
+        .query("UPDATE activity_run_rollups SET principal_id = 'pruned' WHERE run_id = 'circe'")
+        .run();
+      return damage(world.db, "activity_run_rollups", "principal_kind", "run_id = 'circe'");
+    },
+    "the principal its turn was accepted for": (world: World) => {
+      createTurnLifecycle(
+        world.store,
+        "circe",
+        "ithaca",
+        NOW,
+        () => {},
+        () => NOW,
+        world.mentor.id,
+      );
+      start(world, "circe");
+      finish(world, "circe");
+      return damage(world.db, "activity_turn_clients", "principal_id", "turn_id = 'circe'");
+    },
+  };
+
+  test.each(Object.keys(cases) as (keyof typeof cases)[])(
+    "%s: the lists keep every other run and the totals refuse",
+    async (name) => {
+      const world = setup();
+      const { odysseus, mentor, get, query, warned } = world;
+      start(world, "aeolus", { by: odysseus });
+      finish(world, "aeolus");
+      start(world, "athena", { by: mentor });
+      finish(world, "athena");
+      const repair = cases[name](world);
+
+      for (const [reader, own] of [
+        [odysseus, ["aeolus"]],
+        [mentor, ["athena"]],
+      ] as const) {
+        expect(ids(query(reader, "recent").finished), "RECENT_KEEPS_THE_OTHERS").toEqual([...own]);
+        const listed = await get(reader, "/activity/runs");
+        expect(listed.status, "HISTORY_ANSWERS").toBe(200);
+        expect(ids(listed.body.history), "HISTORY_KEEPS_THE_OTHERS").toEqual([...own]);
+        expect(JSON.stringify(listed.body)).not.toContain("circe");
+        // It may be this reader's, so no total of its window is complete.
+        expect(() => query(reader, "rollups"), "TOTAL_REFUSES").toThrow(RowShapeError);
+        const totals = await get(reader, "/activity/rollups");
+        expect(totals.status, "REST_TOTAL_REFUSES").toBe(500);
+        expect(JSON.stringify(totals.body)).not.toContain("circe");
+      }
+      expect(warned()).toBe("reported");
+
+      repair();
+      expect(query(odysseus, "rollups").runs).toBe(1);
+      if (name.startsWith("the kind")) return;
+      expect(ids(query(mentor, "recent").finished), "REPAIRED_RUN_LISTED").toEqual([
+        "athena",
+        "circe",
+      ]);
+      expect(ids((await get(mentor, "/activity/runs")).body.history)).toEqual(["athena", "circe"]);
+      expect(query(mentor, "rollups").runs).toBe(2);
+      expect(ids((await get(odysseus, "/activity/runs")).body.history)).toEqual(["aeolus"]);
+    },
+  );
+
+  test("a total of a window it is not in still answers", async () => {
+    const world = setup();
+    start(world, "aeolus", { by: world.odysseus });
+    finish(world, "aeolus");
+    start(world, "circe", { by: world.odysseus, at: NOW - 48 * HOUR });
+    finish(world, "circe");
+    damage(world.db, "activity_run_rollups", "principal_id", "run_id = 'circe'");
+    expect(world.query(world.odysseus, "rollups").runs, "OTHER_WINDOW_COUNTED").toBe(1);
+    expect(() => world.query(world.odysseus, "rollups", 72)).toThrow(RowShapeError);
+    const day = await world.get(world.odysseus, "/activity/rollups?days=1");
+    expect(day.body.days?.[0]?.runs).toBe(1);
+    expect((await world.get(world.odysseus, "/activity/rollups?days=7")).status).toBe(500);
+  });
+
+  test("the running lists, the lifecycles and the live stream go on without it", async () => {
+    const world = setup();
+    const { db, store, odysseus, mentor, get, query } = world;
+    const reader = connect(world, odysseus);
+    reader.subscribe({ view: "index", spansOnly: true });
+    for (const [run, by] of [
+      ["circe", mentor],
+      ["aeolus", odysseus],
+    ] as const) {
+      createTurnLifecycle(
+        store,
+        run,
+        "ithaca",
+        NOW,
+        () => {},
+        () => NOW,
+        by.id,
+      );
+      // The root names nobody, so the run is its turn's.
+      start(world, run);
+    }
+    const repair = damage(db, "activity_turn_clients", "principal_id", "turn_id = 'circe'");
+
+    // The damaged run's changes come first in the one batch.
+    reader.stream.pump();
+    expect(Object.keys(reader.mirror.getState().spans), "PUMP_REACHES_THE_NEXT_RUN").toEqual([
+      "aeolus",
+    ]);
+    expect(Object.keys(reader.mirror.getState().lifecycles)).toEqual(["aeolus"]);
+    for (const view of [
+      { view: "index" },
+      { view: "index", spansOnly: true },
+      { view: "session", sessionId: "ithaca" },
+    ] as const) {
+      const fresh = connect(world, odysseus);
+      fresh.subscribe(view);
+      expect(fresh.frames, "SNAPSHOT_SENT").toHaveLength(1);
+      expect(Object.keys(fresh.frames[0].highWaterSeq).sort()).toEqual([
+        "aeolus",
+        "lifecycle:aeolus",
+      ]);
+    }
+    expect(ids(query(odysseus, "running").running)).toEqual(["aeolus"]);
+    expect(query(mentor, "running").running, "NOT_SHOWN_TO_ANYONE").toEqual([]);
+    const listed = await get(odysseus, "/activity/runs");
+    expect(listed.status).toBe(200);
+    expect(ids(listed.body.live)).toEqual(["aeolus"]);
+    expect(listed.body.lifecycles.map((l: { turnId: string }) => l.turnId)).toEqual(["aeolus"]);
+
+    repair();
+    expect(ids(query(mentor, "running").running)).toEqual(["circe"]);
+    const back = connect(world, mentor);
+    back.subscribe({ view: "session", sessionId: "ithaca" });
+    expect(Object.keys(back.mirror.getState().spans)).toEqual(["circe"]);
+  });
+});
+
+test("REST history leaves out a damaged rollup and a damaged lifecycle takes only itself", async () => {
+  const world = setup();
+  const { db, store, odysseus, get } = world;
+  for (const run of ["aeolus", "calypso", "circe", "scylla"]) {
+    createTurnLifecycle(
+      store,
+      run,
+      "ithaca",
+      NOW,
+      () => {},
+      () => NOW,
+      odysseus.id,
+    ).finish("success");
+    start(world, run, { by: odysseus });
+    finish(world, run);
+  }
+  const repair = damage(db, "activity_run_rollups", "cost_usd", "run_id = 'circe'");
+  damage(db, "activity_turn_lifecycles", "record", "turn_id = 'scylla'");
+  damage(db, "activity_turn_clients", "principal_id", "turn_id = 'calypso'");
+  const listed = await get(odysseus, "/activity/runs");
+  expect(listed.status).toBe(200);
+  expect(ids(listed.body.history)).toEqual(["aeolus", "calypso", "scylla"]);
+  const lifecycle = Object.fromEntries(
+    listed.body.history.map((run: any) => [run.runId, run.lifecycle?.outcome]),
+  );
+  expect(lifecycle).toEqual({ aeolus: "success", calypso: undefined, scylla: undefined });
+  expect((await get(odysseus, "/activity/runs/circe")).status).toBe(500);
+  expect((await get(odysseus, "/activity/rollups")).status).toBe(500);
+  repair();
+  expect((await get(odysseus, "/activity/runs/circe")).status).toBe(200);
+  expect((await get(odysseus, "/activity/rollups")).body.days[0].runs).toBe(4);
+});
+
+/** A client: its frames, and the mirror the PWA keeps of them. */
+function connect(world: World, principal: Principal) {
+  const stream = createActivityStream(world.store, world.log);
+  const mirror = createMirror({ api: {} } as Parameters<typeof createMirror>[0]);
+  const frames: any[] = [];
+  const ws = {
+    send(text: string) {
+      const frame = JSON.parse(text);
+      frames.push(frame);
+      if (frame.type === "activity_snapshot")
+        mirror.getState().applySnapshot(serverActivitySnapshotSchema.parse(frame));
+      else mirror.getState().applyDelta(frame);
+    },
+  };
+  cleanups.push(() => {
+    mirror.dispose();
+    stream.close();
+  });
+  const subscribe = (view: Omit<ClientActivitySubscribe, "type">) =>
+    stream.handleSubscribe(
+      ws,
+      { type: "activity_subscribe", ...view },
+      principal.id,
+      false,
+      world.viewer(principal),
+    );
+  /** The runs the client shows as going on. */
+  const running = () =>
+    Object.entries(mirror.getState().spans)
+      .filter(([run, spans]) => spans[`${run}:root`] && !spans[`${run}:root`]!.outcome)
+      .map(([run]) => run)
+      .sort();
+  const spansOf = (run: string) => Object.keys(mirror.getState().spans[run] ?? {}).sort();
+  return { stream, mirror, frames, subscribe, running, spansOf };
+}
+
+describe("a snapshot of many runs with one damaged", () => {
+  const views = {
+    "index with steps": { view: "index", spansOnly: true },
+    session: { view: "session", sessionId: "ithaca" },
+  } as const;
+  const damaged = {
+    step: ["activity_spans", "input_tokens", "span_id = 'circe:loom'"],
+    root: ["activity_spans", "input_tokens", "span_id = 'circe:root'"],
+    "root's session": ["activity_spans", "session_id", "span_id = 'circe:root'"],
+  } as const;
+  const cases = Object.keys(views).flatMap((view) =>
+    Object.keys(damaged).map(
+      (column) => [view, column] as [keyof typeof views, keyof typeof damaged],
+    ),
+  );
+
+  test.each(cases)("%s, the %s damaged", (view, column) => {
+    const world = setup();
+    const { store, db, odysseus, mentor } = world;
+    for (const run of ["aeolus", "circe", "scylla"]) {
+      start(world, run, { by: odysseus });
+      step(world, run);
+    }
+    const holder = connect(world, odysseus);
+    holder.subscribe(views[view]);
+    expect(holder.running()).toEqual(["aeolus", "circe", "scylla"]);
+
+    const [table, field, where] = damaged[column];
+    const repair = damage(db, table, field, where);
+    for (const run of ["aeolus", "circe"]) step(world, run, "raft");
+    const fresh = connect(world, odysseus);
+    fresh.subscribe(views[view]);
+    expect(fresh.frames, "SNAPSHOT_SENT").toHaveLength(1);
+    for (const [run, steps] of [
+      ["aeolus", ["loom", "raft"]],
+      ["scylla", ["loom"]],
+    ] as const) {
+      // Whole, with the floor its rows are complete to.
+      expect(fresh.spansOf(run), "OTHER_RUN_WHOLE").toEqual(
+        [...steps.map((name) => `${run}:${name}`), `${run}:root`].sort(),
+      );
+      expect(fresh.frames[0].highWaterSeq[run]).toBe(store.runHighWaterSeq(run));
+      if (view === "session")
+        expect(
+          fresh.frames[0].events.filter((e: any) => e.spanId.startsWith(run)),
+          "OTHER_RUN_EVENTS_WHOLE",
+        ).toHaveLength(steps.length);
+    }
+    // None of its rows, and no claim to any.
+    expect(fresh.spansOf("circe")).toEqual([]);
+    expect(fresh.frames[0].highWaterSeq.circe, "NAMED_AT_FLOOR_ZERO").toBe(0);
+    // A client that reconnects does not take it for a finished run.
+    holder.subscribe(views[view]);
+    expect(holder.running(), "HELD_RUN_KEPT").toEqual(["aeolus", "circe", "scylla"]);
+    // Another account is not told of it.
+    const other = connect(world, mentor);
+    other.subscribe(views[view]);
+    expect(other.frames[0].highWaterSeq).toEqual({});
+
+    repair();
+    fresh.subscribe(views[view]);
+    expect(fresh.running()).toEqual(["aeolus", "circe", "scylla"]);
+    expect(fresh.spansOf("circe"), "REPAIRED_RUN_WHOLE").toEqual([
+      "circe:loom",
+      "circe:raft",
+      "circe:root",
+    ]);
+    expect(fresh.frames.at(-1).highWaterSeq.circe).toBe(store.runHighWaterSeq("circe"));
+  });
+
+  test("a damaged change is stepped over, and the client's next snapshot has it", () => {
+    const world = setup();
+    const { store, db, odysseus } = world;
+    for (const run of ["circe", "aeolus"]) start(world, run, { by: odysseus });
+    const client = connect(world, odysseus);
+    client.subscribe({ view: "index", spansOnly: true });
+    for (const run of ["circe", "aeolus"]) step(world, run);
+    const repair = damage(db, "activity_spans", "input_tokens", "span_id = 'circe:loom'");
+    client.stream.pump();
+    // The feed goes on for the other run, and the damaged one is not ended.
+    expect(client.spansOf("aeolus"), "FEED_GOES_ON").toEqual(["aeolus:loom", "aeolus:root"]);
+    expect(client.spansOf("circe")).toEqual(["circe:root"]);
+    expect(client.running(), "NOT_TAKEN_FOR_ENDED").toEqual(["aeolus", "circe"]);
+
+    repair();
+    client.subscribe({ view: "index", spansOnly: true });
+    expect(client.spansOf("circe"), "MISSED_CHANGE_CAUGHT_UP").toEqual([
+      "circe:loom",
+      "circe:root",
+    ]);
+    expect(client.frames.at(-1).highWaterSeq.circe).toBe(store.runHighWaterSeq("circe"));
+  });
+});
+
+describe("notifications the inbox leaves out as damaged", () => {
+  function notices() {
+    const world = setup();
+    const { db, store, log } = world;
+    const notifier = createActivityNotifier({ db, store, isWatched: () => false, log });
+    for (const run of ["aeolus", "circe"]) {
+      start(world, run, { by: world.odysseus, session: run });
+      store.endSpan(`${run}:root`, { outcome: "error", endedAt: NOW + 1_000 });
+    }
+    notifier.tick(NOW + 2_000);
+    expect(ids(notifier.inbox())).toEqual(["aeolus", "circe"]);
+    return { ...world, notifier };
+  }
+
+  test.each(["title", "tag", "kind", "updated_at", "failures"])(
+    "a damaged %s survives acknowledge-all and pruning until it is repaired",
+    (column) => {
+      const { db, notifier } = notices();
+      const repair = damage(db, "notification_intents", column, "run_id = 'circe'");
+      expect(ids(notifier.inbox())).toEqual(["aeolus"]);
+      expect(notifier.acknowledgeAll(), "ONLY_THE_SHOWN_ONE").toBe(1);
+      expect(notifier.inbox()).toEqual([]);
+      // Everything acknowledged is old enough to go.
+      expect(notifier.pruneAcknowledged(-HOUR)).toBe(1);
+      repair();
+      expect(ids(notifier.inbox()), "UNSEEN_NOTICE_KEPT").toEqual(["circe"]);
+      expect(notifier.acknowledgeAll()).toBe(1);
+    },
+  );
+
+  test("a notice whose identifier cannot be read is not acknowledged", () => {
+    const { db, notifier } = notices();
+    // The key column holds only integers, so a table that lost its key stands in for one that does not.
+    db.exec(`CREATE TABLE copy AS SELECT * FROM notification_intents;
+      DROP TABLE notification_intents; ALTER TABLE copy RENAME TO notification_intents;`);
+    const repair = damage(db, "notification_intents", "id", "run_id = 'circe'");
+    expect(notifier.acknowledgeAll(), "UNREADABLE_ID_NOT_ACKNOWLEDGED").toBe(1);
+    expect(notifier.pruneAcknowledged(-HOUR)).toBe(1);
+    repair();
+    expect(ids(notifier.inbox())).toEqual(["circe"]);
+  });
+
+  test("a dismissed job item whose end cannot be read is not pruned as resolved", () => {
+    const { db, notifier } = notices();
+    db.query("UPDATE notification_intents SET first_failed_at = 1 WHERE run_id = 'circe'").run();
+    expect(notifier.acknowledgeAll()).toBe(2);
+    const repair = damage(db, "notification_intents", "resolved_at", "run_id = 'circe'");
+    expect(notifier.pruneAcknowledged(-HOUR), "OPEN_ITEM_KEPT").toBe(1);
+    repair();
+    db.query("UPDATE notification_intents SET resolved_at = 2").run();
+    expect(notifier.pruneAcknowledged(-HOUR)).toBe(1);
+  });
+});

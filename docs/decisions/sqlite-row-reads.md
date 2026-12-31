@@ -110,11 +110,27 @@ column, config, requests and pipe frames.
      it to `leaveOut` (`packages/ui-server/src/db/skipped-rows.ts`), with any
      writes for that record in their own transaction, so recovery, expiry and
      notices go on for the others.
+     A list that chooses rows by whose they are reads the owners leniently
+     too: a run whose principal cannot be read reaches nobody.
      A read whose reader takes it as complete uses `shape.all`: a total, a
      receipt, or a snapshot or change feed that a replica applies. Left out of
      one of those, a record is undercounted or looks deleted. So a
      damaged inbox item or thread still refuses the inbox a client is shown,
      and a damaged reservation still refuses spending, while the server starts
-     and works on the rest.
+     and works on the rest. A total also refuses when its window holds a row
+     whose principal cannot be read, since that row may be the reader's own.
+   - **The Activity stream** is the exception among replicas, because its
+     format can say that one run is not known. A snapshot of many runs keeps
+     each run's rows and floor separately, so it sends every readable run whole
+     and names the damaged one at floor 0 with no rows (`sendSnapshot`,
+     `packages/ui-server/src/activity/stream.ts`). A client that holds the run
+     keeps it (`applySnapshot`, `packages/ui-react/src/stores/activity-state.ts`)
+     instead of dropping it as finished. The change feed steps over a damaged
+     change (`changePage`, `packages/ui-server/src/activity/store.ts`): each
+     delta replaces one row whole and clients accept a gap, so the run stays as
+     last seen until its next readable change or snapshot. Stopping the feed
+     there would stop every run for every client. A view of one run refuses.
 6. A test feeds one mismatched row to a migrated read and expects
-   `RowShapeError`, and for `readable` or `leaveOut`, the other records.
+   `RowShapeError`, and for `readable` or `leaveOut`, the other records. A
+   bulk write that follows a lenient list names the rows the list returned,
+   never "all but the hidden ones", so it cannot settle a record nobody saw.

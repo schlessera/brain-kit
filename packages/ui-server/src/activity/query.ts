@@ -27,6 +27,7 @@ import {
   roadblockEpisodesVisibleTo,
 } from "../governance/roadblock-report.js";
 import {
+  listedTo,
   runPrincipalOf,
   visiblePrincipals,
   visibleRows,
@@ -95,10 +96,11 @@ export function runActivityQuery(
   const since = Date.now() - hoursBack * 60 * 60 * 1000;
   /** Whether the reader may read run `runId`: its root's principal's, else its turn's. */
   const sees = (runId: string) => viewer.sees(runPrincipalOf(store, runId));
+  const skipped = skippedRows(log);
   const running = () =>
     store
       .openRootSpans()
-      .filter((span) => sees(span.runId))
+      .filter((span) => listedTo(viewer, store, span.runId, skipped))
       .map(liveSummary);
 
   switch (query.scope) {
@@ -131,7 +133,7 @@ export function runActivityQuery(
              ORDER BY started_at DESC LIMIT ?`,
             )
             .all(since, ...visible.params, limit),
-          skippedRows(log),
+          skipped,
         )
         .map(rowToRunRollup);
       return {
@@ -241,7 +243,7 @@ export function runActivityQuery(
       // counts every run on the host, so its time is the host owner's (#5933).
       const visible = visibleRows(
         ROLLUP_ROW_PRINCIPAL,
-        visiblePrincipals(viewer, store, "rollups"),
+        visiblePrincipals(viewer, store, "rollups", since),
       );
       const rows = runRollupRow
         .all(

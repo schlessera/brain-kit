@@ -1373,36 +1373,32 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     },
 
     acknowledgeAll() {
-      // Only what the inbox shows: a missed item it hides meanwhile (#5714)
-      // was never seen, so it is not dismissed with the rest.
-      const missed = intentRow.readable(
-        db
-          .query(
-            `SELECT * FROM notification_intents
-           WHERE acknowledged = 0 AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
-          )
-          .all(MISSED_TAG),
+      // Only what the inbox shows, named row by row: a missed item it hides
+      // meanwhile (#5714) and a damaged row it leaves out were never seen, so
+      // neither is dismissed with the rest.
+      const live = intentRow.readable(
+        db.query("SELECT * FROM notification_intents WHERE acknowledged = 0").all(),
         skipped,
       );
-      const confirmed = confirmedMissed(missed);
-      const hidden = missed.filter((row) => !confirmed(row)).map((row) => row.id);
+      const seen = live.filter(confirmedMissed(live)).map((row) => row.id);
       const res = db
         .query(
           `UPDATE notification_intents SET acknowledged = 1, updated_at = ?,
              acknowledged_through = ${ACKNOWLEDGED_THROUGH}
-           WHERE acknowledged = 0 AND id NOT IN (SELECT value FROM json_each(?))`,
+           WHERE acknowledged = 0 AND id IN (SELECT value FROM json_each(?))`,
         )
-        .run(Date.now(), JSON.stringify(hidden));
+        .run(Date.now(), JSON.stringify(seen));
       return res.changes;
     },
 
     pruneAcknowledged(olderThanMs) {
       const res = db
         // An acknowledged job item whose outage is still open is kept: its
-        // next failure updates it rather than starting over.
+        // next failure updates it rather than starting over. So is one whose
+        // end cannot be read: it may still be open.
         .query(
           `DELETE FROM notification_intents WHERE acknowledged = 1 AND updated_at < ?
-             AND (first_failed_at IS NULL OR resolved_at IS NOT NULL)`,
+             AND (first_failed_at IS NULL OR typeof(resolved_at) IN ('integer', 'real'))`,
         )
         .run(Date.now() - olderThanMs);
       return res.changes;
