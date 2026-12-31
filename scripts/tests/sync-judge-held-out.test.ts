@@ -189,6 +189,25 @@ describe("held-out sync judge sets", () => {
     expect(forms.filter((f) => f.held.length > 0)).toEqual([]);
   });
 
+  // The judge is sent the path. When every file in exports/ was an artifact, a model
+  // could be right without reading a file, and no row caught it dropping the
+  // owner's work there.
+  test("a file's folder does not decide its label, and the README says how far it helps", async () => {
+    const output =
+      /^(exports|render|build|traces|cache|coverage|site|bench|\.[a-z_]+)\/|\/\.[a-z_]+\//;
+    const byFolder = (rows: typeof files) =>
+      rows.filter((f) => (output.test(f.path) ? "artifact" : "track") === f.label).length;
+    const labelsIn = (folder: string) =>
+      [...new Set(scoredFiles.filter((f) => f.path.startsWith(folder)).map((f) => f.label))].sort();
+    expect({ exports: labelsIn("exports/"), notes: labelsIn("notes/") }).toEqual({
+      exports: ["artifact", "track"],
+      notes: ["artifact", "track"],
+    });
+    expect([byFolder(scoredFiles), byFolder(loadFileSet())]).toEqual([49, 30]);
+    const readme = (await Bun.file(join(FIXTURE_DIR, "README.md")).text()).replace(/\s+/g, " ");
+    expect(readme).toContain("is right for 49 of 58 held-out files and 30 of 40 tuning files");
+  });
+
   // Rows that repeat each other are one item, whether or not they are scored.
   test("held-out rows that share a frame or a report are in one group", () => {
     const groups = (rows: { group?: string }[]) => [...new Set(rows.map((row) => row.group))];

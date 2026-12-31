@@ -57,6 +57,17 @@ other side and explain the mistake, and `held-pair-69` and `72` are dated log li
 Read strictly they are 2 items, not 5. The pairs then have 67 groups, and the limits
 below become 11.6, 15.8 and 18.6 points.
 
+The eighth reader named more likenesses. None repeats a tuning row, and each is what a
+criterion asks for in other words: a state that has ended, a claim corrected with its
+evidence, two claims that differ in one detail, one fact in another grammatical form.
+They stay separate groups. Joining every likeness that reader named to those above
+leaves 61 pair groups, and limits of 12.7, 17.0 and 19.9 points.
+
+In the files, `held-file-17`, `19`, `23`, `26` and `29` each say in a comment what made
+them. Tuning rows do too, because that is how a tool's output shows its origin. The
+comment does not settle the label: `held-file-20` has one that says the opposite.
+Counted as one item they leave 46 file groups, and limits of 16.7, 21.1 and 24.5 points.
+
 Every held-out file is one
 `brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
 
@@ -89,11 +100,16 @@ A seventh reading matched the new text of `held-pair-30`. Another review of ever
 then found one correction that used the sentence of a tuning row. Inside the held-out
 split it found rows that were alike but counted as independent.
 
-**Not read blind yet:** `held-file-44` and `held-pair-38`, `40` and `43`. They were
-rewritten after that review, and only their author has labelled the new texts.
+An eighth reading matched the labels of the four rows rewritten after that,
+`held-file-44` and `held-pair-38`, `40` and `43`. Every text has now been read blind.
+The reader also remarked that the folder alone told the artifacts from the owner's
+files. In the whole split it did so for 55 of 58 files, and no owner's file lay in an
+output folder. Six files were moved, with their text and label unchanged: `held-file-16`,
+`18` and `20` into `exports/`, and `held-file-07`, `11` and `34` into `notes/`.
 
-They count in the numbers below. Do not compare models on this split until they have
-been read blind.
+**Not read blind yet:** those six rows at their new paths. The judge is sent the path,
+so it can change an answer. They count in the numbers below. Do not compare models on
+the files of this split until they have been read blind.
 
 ## What the held-out split can show
 
@@ -121,6 +137,12 @@ sign test finds four times in five, at 5% two-sided:
 This is arithmetic over those assumptions, not a measurement
 (`scripts/measure/detectable-difference.ts`). A smaller observed difference is
 inconclusive. It is not evidence that two models are equal.
+
+A file's path is part of the question, and it helps. A rule that reads only the folder,
+and calls everything in an output folder an artifact, is right for 49 of 58 held-out
+files and 30 of 40 tuning files. A model's file accuracy means little unless it is
+clearly above that. Only three owner's files lie in an output folder, so the split says
+little about how often a model would drop one there.
 
 No such limit is stated for the tuning split. Its rows do not record a `group`,
 and they are not independent: the 58 pairs edit only 17 documents, and the files
