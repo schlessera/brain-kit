@@ -293,7 +293,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     refresh(switched, same) {
       const { sessions, handoff } = root.stores;
       if (switched) root.stores.chat.setState({ composerInsert: null });
-      if (switched && same) sessions.supersede();
+      if (same) sessions.supersede();
       else if (switched) {
         sessions.reset();
         handoff.getState().setLinks([]);

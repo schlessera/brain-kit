@@ -70,3 +70,10 @@ and voice state. Leave independent copies, other tabs' unrelated selections
 and other chats intact. On reconnect a fresh owned list can revalidate live
 work. Absence from the list alone is inconclusive. An unanswered operation
 always needs its own evidence, even if the chat is listed.
+
+A page that locks and signs in again starts over as a cold one does. Until a
+hello names the login, every unanswered request on the device hides its chat.
+The login that asked then holds its chat until that request is answered. Any
+other login, a new sign-in to the same account included, cannot look that
+request up. It sees the chat again only once its own list, asked for after its
+hello, names it, and a later retirement frame still closes it.

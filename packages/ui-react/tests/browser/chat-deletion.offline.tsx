@@ -598,7 +598,7 @@ for (const lock of ["an HTTP 401", "the socket's 1008"] as const)
       expect(find(`[data-session="${target}"]`)).toBeNull();
       expect(s.reads, "no login is named yet").toEqual([]);
       const list = Promise.withResolvers<Response>();
-      s.model.list = () => list.promise;
+      s.model.list = () => list.promise.then((r) => r.clone());
       greeting.resolve();
       await expect.poll(() => deletions.getState().principal).toBe(login);
       await frame();

@@ -65,7 +65,8 @@ export type Review = {
 type Hooks = {
   purge(key: string, local: boolean, confirmed: boolean): void;
   retainedKeys(): string[];
-  /** `same`: the login is unchanged, only its host's support for deletion. */
+  /** `same`: the rows are still this login's. They stay until the new list
+   * answers, and no list asked for earlier can change them. */
   refresh(switched?: boolean, same?: boolean): void;
   /** The first hello that offers deletion: a list asked for before it may be old. */
   relist(): void;
@@ -763,7 +764,8 @@ export function createChatDeletions(env: StoreEnvironment) {
     // A missing capability answers nothing. Every stored request stays
     // hidden, whichever login made it, until its host answers.
     if (!principal) quarantine();
-    if (switched || hadHandles) hooks?.refresh(switched, previous === login);
+    // A list asked for before this hello cannot return what was just let go.
+    if (switched || hadHandles) hooks?.refresh(switched, !switched || previous === login);
     else if (changed && principal) hooks?.relist();
     if (!principal && !switched) legacy();
     handshake = true;
@@ -924,6 +926,10 @@ export function createChatDeletions(env: StoreEnvironment) {
       named = false;
       epoch++;
       resetChecks();
+      // The page starts over as a cold one does: until a hello names the
+      // login, an unanswered deletion hides its chat under every known name.
+      for (const key of pending.keys()) awaiting.add(key);
+      quarantine();
       pending.clear();
       verified.clear();
       submitted.clear();

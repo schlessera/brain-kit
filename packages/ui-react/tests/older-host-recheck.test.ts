@@ -563,7 +563,11 @@ const listed = (page: ReturnType<typeof boot>) =>
   page.root.stores.sessions.getState().sessions.map((s) => s.id);
 
 /** An unanswered deletion of `target`, then the lock and the same account's return. */
-async function lockWhileUnanswered(storage = deviceStorage(), before?: (page: Page) => void) {
+async function lockWhileUnanswered(
+  storage = deviceStorage(),
+  before?: (page: Page) => void,
+  restores = false,
+) {
   const page = boot(storage);
   await settle();
   const { deletions, sessions } = page.root.stores;
@@ -580,7 +584,7 @@ async function lockWhileUnanswered(storage = deviceStorage(), before?: (page: Pa
   });
   expect(answer, "the 503 answers nothing").toBe("checking");
   expect(deletions.hidden(target)).toBe(true);
-  await signInAgain(page, false);
+  await signInAgain(page, restores);
   return page;
 }
 type Page = ReturnType<typeof boot>;
@@ -596,7 +600,7 @@ for (const login of ["odysseus", "odysseus-again"])
     expect(listed(page), "the other chat is untouched").toEqual([other]);
     expect(page.deletionCalls().length, "nothing is asked for an unnamed login").toBe(calls);
     const list = Promise.withResolvers<Response>();
-    page.host.list = () => list.promise;
+    page.host.list = () => list.promise.then((r) => r.clone());
     page.signedInSocket().deliver(hello(login, true));
     await settle();
     expect(listed(page), "no row returns before this login's own list").toEqual([other]);
@@ -619,7 +623,7 @@ test("a list asked for before the new login's hello cannot return the chat", asy
   const early = Promise.withResolvers<Response>();
   const late = Promise.withResolvers<Response>();
   const answers = [early, late];
-  page.host.list = () => (answers.shift() ?? late).promise;
+  page.host.list = () => (answers.shift() ?? late).promise.then((r) => r.clone());
   void sessions.getState().refresh();
   await settle();
   page.signedInSocket().deliver(hello("odysseus-again", true));
@@ -643,6 +647,20 @@ test("every name of the chat stays hidden through the lock", async () => {
     true,
     false,
   ]);
+});
+
+test("a restored view of the chat stays masked until the new login's own list answers", async () => {
+  const page = await lockWhileUnanswered(deviceStorage(), undefined, true);
+  const { deletions } = page.root.stores;
+  expect(page.hidden(), "a list before the hello proves nothing").toBe(true);
+  page.host.list = () => new Response(null, { status: 503 });
+  page.host.history = () => new Response(null, { status: 503 });
+  page.signedInSocket().deliver(hello("odysseus-again", true));
+  await settle();
+  expect(page.hidden(), "nor does a failed read after it").toBe(true);
+  page.host.list = () => listing([target, other]);
+  await deletions.recheck();
+  expect([page.hidden(), page.previous()]).toEqual([false, false]);
 });
 
 test("a second lock before any hello still hides the chat", async () => {
