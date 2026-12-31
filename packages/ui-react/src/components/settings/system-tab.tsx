@@ -4,7 +4,7 @@ import type {
   CapabilityReport,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { Button, Callout, Placeholder, Surface } from "@schlessera/brain-ui-kit";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useCapabilityReport } from "../../hooks/use-capability-report.js";
 import { useNow } from "../../hooks/use-now.js";
@@ -67,7 +67,9 @@ function SystemPane() {
   const entry = useUIStore((s) => s.systemEntry),
     target = useUIStore((s) => s.systemFocus);
   const pane = useRef<HTMLDivElement>(null),
-    heading = useRef<HTMLHeadingElement>(null);
+    heading = useRef<HTMLHeadingElement>(null),
+    checks = useRef<HTMLElement>(null),
+    focused = useRef<Element | null>(null);
   const [said, setSaid] = useState("");
   const settled = answered || failure !== null;
 
@@ -100,7 +102,7 @@ function SystemPane() {
     setSaid("");
   } else if (!checking && before) {
     setBefore(null);
-    if (report && failure) setSaid(failureLine(failure.reason, receivedAt));
+    if (failure) setSaid(failureLine(failure.reason, receivedAt));
     else if (report) {
       const next = facts(report.capabilities ?? []);
       const changed = [...new Set([...before.keys(), ...next.keys()])].filter(
@@ -111,6 +113,20 @@ function SystemPane() {
       );
     }
   }
+
+  // The words a check adds push its button down: both stay in view while it has focus.
+  useLayoutEffect(() => {
+    if (checks.current?.contains(document.activeElement))
+      checks.current.scrollIntoView({ block: "nearest" });
+  }, [checking, failure]);
+
+  // The focused control can leave with what it stood beside, as when another
+  // account clears the report or a first one arrives at last: go to the start.
+  const shown = report !== null;
+  useLayoutEffect(() => {
+    if (focused.current?.isConnected === false && document.activeElement === document.body)
+      focusFirst([heading.current], true);
+  }, [shown]);
 
   const back = () => {
     const link =
@@ -132,13 +148,19 @@ function SystemPane() {
 
   return (
     // `relative`: the hidden table headings are placed inside this scroller, never past it.
-    <div ref={pane} className="relative min-h-0 flex-1 overflow-y-auto" data-system-pane="">
+    <div
+      ref={pane}
+      className="relative min-h-0 flex-1 overflow-y-auto"
+      data-system-pane=""
+      onFocus={(event) => void (focused.current = event.target)}
+      onBlur={() => void (focused.current = null)}
+    >
       <span role="status" aria-live="polite" className="sr-only">
         {said}
       </span>
       <div
         className={cn(
-          "grid w-full min-w-0 gap-6 p-3 text-sm @[560px]/settings-pane:p-5",
+          "grid w-full min-w-0 grid-cols-1 gap-6 p-3 text-sm @[560px]/settings-pane:p-5",
           WIDE_CONTENT,
         )}
         data-settings-content=""
@@ -175,13 +197,9 @@ function SystemPane() {
           ) : failure ? (
             <div role="alert" className="grid justify-items-start gap-2">
               <p>Couldn't read this brain's report: {failure.reason}.</p>
-              <Button
+              <CheckButton
                 label={checking ? "Checking…" : "Try again"}
-                tone="quiet"
-                size="sm"
-                block={false}
-                reach
-                disabled={checking}
+                busy={checking}
                 onClick={check}
               />
             </div>
@@ -241,7 +259,11 @@ function SystemPane() {
               {limits.length > 0 && <Limits limits={limits} now={now} old={old} />}
             </section>
 
-            <section aria-label="Check again" className="grid min-w-0 justify-items-start gap-2">
+            <section
+              ref={checks}
+              aria-label="Check again"
+              className="grid min-w-0 justify-items-start gap-2"
+            >
               {failure && receivedAt !== null && (
                 <Callout tone="gold" variant="boxed" icon="attention">
                   <Prose as="span">{failureLine(failure.reason, receivedAt)}</Prose>

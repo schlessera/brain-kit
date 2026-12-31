@@ -88,6 +88,14 @@ established rail.
 single source for LIMITED, and the clearing rules.
 `packages/ui-react/tests/browser/capability-system.layout.tsx` holds focus,
 Back, reach, wrapping at 320px and at 200% text, and that no control is gated.
+There, by keyboard, a check runs, fails and recovers: unknown, configured and
+missing facts keep their words, a failure dates every fact and is announced each
+time, and the button keeps focus and stays in view. Another account, or a
+sign-in that ends, clears the report, and an answer already on its way brings
+none of it back. The notices beside a refused worktree, Undo and voice are
+opened from their own controls. The touch projects of
+`packages/ui-react/tests/browser/hit-reach.settings.pointer.tsx` press the
+page's controls at 320px and 1280px, before, during and after a check.
 Three reports were captured from the real server: hosted, untrusted local, and
 trusted local on a host that refuses namespaces. The server's own tests compare
 each with a live answer, row by row, except what the machine decides. Every other

@@ -22,7 +22,9 @@ import { SettingsFields } from "../../src/components/settings/module-settings-fi
 import { createModuleSettingsSession } from "../../src/components/settings/module-settings-state.js";
 import { OneTimeAgentCredentialDialog } from "../../src/components/settings/one-time-agent-credential.js";
 import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-group.js";
+import { SystemTab } from "../../src/components/settings/system-tab.js";
 import { ModulesTab } from "../../src/components/settings/modules-tab.js";
+import { report } from "../fixtures/capability-reports.js";
 import { storageViewFixture, type StorageScene } from "../fixtures/storage-view.js";
 import { mount, reach } from "./hit-reach-scene.js";
 import catalogFixture from "../../../ui-kit/tests/visual/fixtures/module-settings-catalog.json";
@@ -68,6 +70,37 @@ for (const width of [320, 1280]) {
     await button("Review removal").click();
     await expect.poll(() => button("Remove 1 file").elements().length).toBe(1);
     reach(dialog(), "storage review dialog");
+  });
+  test(`System before a report, with one, checking and after a failed check at ${width}`, async (ctx) => {
+    const answer = report("localTrusted", {
+      agent_turns: {
+        availability: "unavailable",
+        reason: "credentials_not_configured",
+        remedy: "configure_profile",
+      },
+    });
+    let status: () => Response | Promise<Response> = () => Promise.reject(new TypeError("down"));
+    const s = await mount(ctx, width, async (url) =>
+      url.endsWith("/api/status") ? status() : Response.json({}),
+    );
+    s.ui.stores.ui.getState().openSystem("heading", "limited");
+    s.draw(<SystemTab active />);
+    await expect.poll(() => button("Try again").elements().length).toBe(1);
+    reach(s.host, "system before a report");
+    status = () =>
+      Response.json({ healthy: true, runtime: { boot: [] }, capabilityReport: answer });
+    await button("Try again").click();
+    await expect.poll(() => button("Open Accounts").elements().length).toBe(1);
+    expect(button("Back").elements()).toHaveLength(1);
+    reach(s.host, "system with a report");
+    const held = Promise.withResolvers<Response>();
+    status = () => held.promise;
+    await button("Check again").click();
+    await expect.poll(() => button("Checking…").elements().length).toBe(1);
+    reach(s.host, "system checking");
+    held.reject(new TypeError("down"));
+    await expect.poll(() => button("Try again").elements().length).toBe(1);
+    reach(s.host, "system after a failed check");
   });
   test(`Settings principals, module fields and agent policy at ${width}`, async (ctx) => {
     const s = await mount(ctx, width, async (url) =>
