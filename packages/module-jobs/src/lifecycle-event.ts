@@ -7,10 +7,29 @@ import {
   topLevelBlocks,
 } from "@schlessera/brain/module";
 
-export class Refusal extends Error {}
-export function requireFact(condition: unknown, reason: string): asserts condition {
-  if (!condition) throw new Refusal(reason);
+export class Refusal extends Error {
+  readonly path?: string;
+  readonly recovery?: string;
+  constructor(reason: string, path?: string, recovery?: string) {
+    super(reason);
+    if (path !== undefined) this.path = path;
+    if (recovery !== undefined) this.recovery = recovery;
+  }
 }
+export function requireFact(
+  condition: unknown,
+  reason: string,
+  path?: string,
+  recovery?: string,
+): asserts condition {
+  if (!condition) throw new Refusal(reason, path, recovery);
+}
+export const invalidSource = (path: string) =>
+  new Refusal(
+    "invalid-source",
+    path,
+    "Run `brain validate` to inspect and fix " + path + " before previewing again.",
+  );
 
 const key = z
   .string()
@@ -51,16 +70,30 @@ export const eventSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...base, kind: z.literal("closed"), reason: text }),
 ]);
 type Event = z.infer<typeof eventSchema>;
-const parse = (raw: string) => parseFrontmatter(raw, { dataOnly: true }).data;
-export function updateFields(raw: string, fields: Record<string, string | null>) {
+function parse(raw: string, path: string) {
+  try {
+    return parseFrontmatter(raw, { dataOnly: true }).data;
+  } catch {
+    throw invalidSource(path);
+  }
+}
+function splitBlock(raw: string, path: string) {
+  try {
+    return splitFrontmatterBlock(raw);
+  } catch {
+    throw invalidSource(path);
+  }
+}
+export function updateFields(raw: string, fields: Record<string, string | null>, path?: string) {
   const result = editFrontmatter(raw, fields);
-  requireFact(result !== null, "unsupported-frontmatter");
+  requireFact(result !== null, "unsupported-frontmatter", path);
   return result;
 }
 const day = (x: unknown) => (x instanceof Date ? x.toISOString().slice(0, 10) : x);
-export function activeDocument(raw: string, on: string | null, type?: string) {
-  if (type !== "index") requireFact(!/<!-- \/?brain:generated:/.test(raw), "generated-content");
-  const data = parse(raw);
+export function activeDocument(raw: string, on: string | null, type?: string, path?: string) {
+  if (type !== "index")
+    requireFact(!/<!-- \/?brain:generated:/.test(raw), "generated-content", path);
+  const data = parse(raw, path ?? "");
   const created = z.iso.date().safeParse(day(data.created));
   const updated = z.iso.date().safeParse(day(data.updated));
   requireFact(
@@ -71,19 +104,24 @@ export function activeDocument(raw: string, on: string | null, type?: string) {
       created.data <= updated.data &&
       (!on || updated.data <= on),
     "invalid-document",
+    path,
   );
   requireFact(
-    data.deadline === undefined || z.iso.date().safeParse(day(data.deadline)).success,
+    data.deadline === undefined ||
+      data.deadline === null ||
+      z.iso.date().safeParse(day(data.deadline)).success,
     "invalid-deadline",
+    path,
   );
   return data;
 }
 
 // Match the local day as well as the clock. Equal clock readings can be a day apart.
-function instant(startsAt: string, zone: string) {
+function instant(startsAt: string, zone: string, path?: string) {
   requireFact(
     booking.startsAt.safeParse(startsAt).success && booking.timeZone.safeParse(zone).success,
     "invalid-clock",
+    path,
   );
   const time = Date.parse(startsAt);
   try {
@@ -102,9 +140,10 @@ function instant(startsAt: string, zone: string) {
       `${local.year}-${local.month}-${local.day}T${local.hour}:${local.minute}:${local.second}` ===
         startsAt.slice(0, 19),
       "invalid-clock",
+      path,
     );
   } catch {
-    throw new Refusal("invalid-clock");
+    throw new Refusal("invalid-clock", path);
   }
   return time;
 }
@@ -119,14 +158,14 @@ function append(raw: string, block: string) {
 }
 
 // Only real, unambiguous top-level sections can be edited. A fenced example is inert.
-function section(raw: string, title: string) {
-  const { frontmatter, body } = splitFrontmatterBlock(raw);
+function section(raw: string, title: string, path: string) {
+  const { frontmatter, body } = splitBlock(raw, path);
   const headings = topLevelBlocks(body).filter((block) => block.type === "heading");
   const matches = headings.filter(
     (block) =>
       body.slice(block.start, block.end).trim().toLowerCase() === "## " + title.toLowerCase(),
   );
-  requireFact(matches.length < 2, "duplicate-section");
+  requireFact(matches.length < 2, "duplicate-section", path);
   const heading = matches[0];
   if (!heading) return null;
   const end = headings.find((item) => item.start > heading.start)?.start ?? body.length;
@@ -135,28 +174,30 @@ function section(raw: string, title: string) {
   return { start, end: start + content.length, content };
 }
 
-function addLine(raw: string, title: string, line: string) {
-  const target = section(raw, title);
+function addLine(raw: string, title: string, line: string, path: string) {
+  const target = section(raw, title, path);
   const after = target
     ? raw.slice(0, target.end) + eol(raw) + line + raw.slice(target.end)
     : append(raw, "## " + title + "\n\n" + line);
-  const updated = section(after, title);
+  const updated = section(after, title, path);
   // An unclosed fence can swallow a new heading or a new row under an existing one.
   requireFact(
     updated?.content.replaceAll("\r\n", "\n").endsWith(line) &&
       topLevelBlocks(updated.content).at(-1)?.type !== "code",
     "invalid-section",
+    path,
   );
   return after;
 }
-function contact(raw: string, c: Extract<Event, { kind: "scheduled" }>["contact"]) {
-  const target = section(raw, "Contacts");
+function contact(raw: string, c: Extract<Event, { kind: "scheduled" }>["contact"], path: string) {
+  const target = section(raw, "Contacts", path);
   const row = "| " + [c.name, c.role, "Interview", c.details ?? "unknown"].join(" | ") + " |";
   if (!target)
     return addLine(
       raw,
       "Contacts",
       "| Name | Role | Relationship | Notes |\n| --- | --- | --- | --- |\n" + row,
+      path,
     );
   const lines = target.content.trim().split(/\r?\n/);
   const split = (line: string) =>
@@ -172,22 +213,24 @@ function contact(raw: string, c: Extract<Event, { kind: "scheduled" }>["contact"
       split(lines[0]).join(",") === "Name,Role,Relationship,Notes" &&
       split(lines[1]).every((col) => /^:?-{3,}:?$/.test(col)),
     "invalid-contacts",
+    path,
   );
   const matched = lines
     .slice(2)
     .map(split)
     .filter(([name]) => name === c.name);
-  if (!matched.length) return addLine(raw, "Contacts", row);
+  if (!matched.length) return addLine(raw, "Contacts", row, path);
   requireFact(
     matched.length === 1 && matched[0][1] === c.role && (!c.details || matched[0][3] === c.details),
     "conflicting-contact",
+    path,
   );
   return raw;
 }
 
 type Call = { id: string; description: string; time: number; date: string };
-function callsIn(prep: string): Call[] {
-  const block = section(prep, "Upcoming calls");
+function callsIn(prep: string, prepPath: string): Call[] {
+  const block = section(prep, "Upcoming calls", prepPath);
   if (!block || block.content.trim() === "No scheduled calls.") return [];
   const calls = block.content
     .trim()
@@ -199,38 +242,70 @@ function callsIn(prep: string): Call[] {
           key.safeParse(match[1]).success &&
           match.slice(3).every((value) => text.safeParse(value).success),
         "invalid-calls",
+        prepPath,
       );
       return {
         id: match[1],
         description: match[2],
-        time: instant(match[5], match[6]),
+        time: instant(match[5], match[6], prepPath),
         date: match[5].slice(0, 10),
       };
     });
-  requireFact(new Set(calls.map((c) => c.id)).size === calls.length, "ambiguous-round");
+  requireFact(new Set(calls.map((c) => c.id)).size === calls.length, "ambiguous-round", prepPath);
   return calls;
 }
 
 function projectFocus(
   raw: string,
   link: string,
+  slug: string,
   previous: unknown,
   next: string | null,
   on: string,
+  focusPath: string,
 ) {
-  const { frontmatter, body } = splitFrontmatterBlock(raw);
+  const { frontmatter, body } = splitBlock(raw, focusPath);
   const directory = link.slice(2, -"/status]]".length);
-  // Count aliases, anchored links and directory links before checking the editable form.
-  const lines = body.split(/\r?\n/).flatMap((line) =>
-    [...line.matchAll(/\[\[([^\]#|]+)(?:[#|][^\]]*)?\]\]/g)]
-      .filter((match) => {
-        const path = match[1].trim().replace(/(?:\.md|\/)$/, "");
-        return path === directory || path === directory + "/status";
-      })
-      .map(() => line),
-  );
-  requireFact(lines.length === 1, "ambiguous-focus");
-  const line = lines[0];
+  const normalizeTarget = (rawTarget: string) =>
+    rawTarget
+      .trim()
+      .replace(/^<|>$/g, "")
+      .replace(/[?#].*$/, "")
+      .replace(/^(?:\.\/)+/, "")
+      .replace(/(?:\.md|\/)+$/g, "");
+  const matchesSlug = (target: string) =>
+    target === slug ||
+    target === slug + "/status" ||
+    target.endsWith("/" + slug) ||
+    target.endsWith("/" + slug + "/status");
+  const exactTargets = new Set([directory, directory + "/status"]);
+  // Count full-path wiki links, short wiki links and Markdown links before deciding
+  // whether the priority is absent, unambiguous or unsupported.
+  const fullMatches: string[] = [];
+  const unsupportedMatches: string[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    for (const match of line.matchAll(/\[\[([^\]#|]+)(?:[#|][^\]]*)?\]\]/g)) {
+      const target = normalizeTarget(match[1]);
+      if (exactTargets.has(target)) fullMatches.push(line);
+      else if (matchesSlug(target)) unsupportedMatches.push(line);
+    }
+    for (const match of line.matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
+      const target = normalizeTarget(match[1]);
+      if (exactTargets.has(target) || matchesSlug(target)) unsupportedMatches.push(line);
+    }
+  }
+  if (fullMatches.length > 1 || (fullMatches.length === 1 && unsupportedMatches.length > 0))
+    throw new Refusal("ambiguous-focus", focusPath);
+  if (unsupportedMatches.length > 0) throw new Refusal("unsupported-focus", focusPath);
+  if (fullMatches.length === 0) {
+    if (next === null) return raw;
+    throw new Refusal(
+      "unlinked-focus",
+      focusPath,
+      `Add \`- ${link} — Awaiting next steps\` to ${focusPath} and preview again.`,
+    );
+  }
+  const line = fullMatches[0];
   const prefix = "- " + link + " — ";
   const old = line.slice(prefix.length);
   const start = body.indexOf(line);
@@ -245,13 +320,14 @@ function projectFocus(
           old,
         )),
     "unsupported-focus",
+    focusPath,
   );
   const after =
     frontmatter +
     body.slice(0, start) +
     (next ? prefix + next : "") +
     body.slice(start + line.length);
-  return after === raw ? raw : updateFields(after, { updated: on });
+  return after === raw ? raw : updateFields(after, { updated: on }, focusPath);
 }
 
 export function project(event: Event, prefix: string, focus: string, files: Map<string, string>) {
@@ -262,19 +338,21 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
   const marker = "<!-- jobs-event " + event.id + " ";
   const stamp = marker + hash + " -->";
   const seen = status.split(/\r?\n/).filter((line) => line.includes(marker));
-  const before = activeDocument(status, seen.length ? null : event.on, "opportunity");
+  const before = activeDocument(status, seen.length ? null : event.on, "opportunity", statusPath);
   if (seen.length) {
-    requireFact(seen.length === 1 && seen[0].endsWith(stamp), "event-id-conflict");
+    requireFact(seen.length === 1 && seen[0].endsWith(stamp), "event-id-conflict", statusPath);
     return false;
   }
   requireFact(
     ["applied", "researching", "screening", "interviewing", "offer"].includes(before.stage),
     "invalid-stage",
+    statusPath,
   );
   requireFact(
     before.next_step === undefined ||
       (typeof before.next_step === "string" && /^[^\p{Cc}<>|\[\]]+$/u.test(before.next_step)),
     "invalid-next-step",
+    statusPath,
   );
   const { on, kind } = event;
   const closing = kind === "closed" || kind === "offer";
@@ -282,11 +360,11 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
     researchLink = "[[" + prefix + "research]]",
     prepLink = "[[" + prefix + "interview-prep]]";
   let prep = files.get(prepPath);
-  const calls = prep ? callsIn(prep) : [];
+  const calls = prep ? callsIn(prep, prepPath) : [];
   if (prep !== undefined) {
-    const data = activeDocument(prep, on, "opportunity");
-    requireFact(!section(prep, "The call"), "unsupported-call");
-    requireFact(day(data.deadline) === calls[0]?.date, "inconsistent-prep");
+    const data = activeDocument(prep, on, "opportunity", prepPath);
+    requireFact(!section(prep, "The call", prepPath), "unsupported-call", prepPath);
+    requireFact(day(data.deadline) === calls[0]?.date, "inconsistent-prep", prepPath);
   }
   if (calls.length)
     requireFact(
@@ -294,29 +372,51 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
         before.next_step === calls[0].description &&
         day(before.deadline) === calls[0].date,
       "inconsistent-status",
+      statusPath,
     );
   if (!closing)
     requireFact(
       before.stage !== "offer" &&
         (calls.length || (before.stage !== "interviewing" && !before.deadline)),
       "untracked-round",
+      statusPath,
     );
-  const retired: Call[] = [];
+  const retired: string[] = [];
   let description: string;
   if (kind === "scheduled" || kind === "rebooked" || kind === "cancelled") {
     const prior = calls.findIndex((c) => c.id === event.roundId);
     requireFact(kind === "scheduled" ? prior === -1 : prior !== -1, "unknown-or-duplicate-round");
-    if (prior !== -1) retired.push(...calls.splice(prior, 1));
+    if (prior !== -1) {
+      const [removed] = calls.splice(prior, 1);
+      retired.push("- " + on + " " + kind + " [" + removed.id + "] " + removed.description);
+    }
     if (kind === "cancelled") description = event.reason;
     else {
       const time = instant(event.startsAt, event.timeZone);
       requireFact(event.startsAt.slice(0, 10) >= on, "past-call");
       description = `${event.round} with ${event.contact.name}, ${event.startsAt} (${event.timeZone}); ${event.format}`;
       calls.push({ id: event.roundId, description, time, date: event.startsAt.slice(0, 10) });
-      status = contact(status, event.contact);
+      status = contact(status, event.contact, statusPath);
+    }
+    // Archive any other tracked call dated before `on` neutrally so multi-round
+    // progression continues without inventing an outcome. Same-day calls stay upcoming.
+    for (let i = calls.length - 1; i >= 0; i--) {
+      if (calls[i].date < on) {
+        const [passed] = calls.splice(i, 1);
+        retired.push(
+          "- " +
+            on +
+            " passed [" +
+            passed.id +
+            "] " +
+            passed.description +
+            " (outcome not recorded)",
+        );
+      }
     }
   } else {
-    retired.push(...calls.splice(0));
+    for (const removed of calls.splice(0))
+      retired.push("- " + on + " " + kind + " [" + removed.id + "] " + removed.description);
     if (kind === "offer") {
       requireFact(
         !event.deadline || (event.nextStep && event.deadline >= on),
@@ -327,10 +427,6 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
   }
   calls.sort((a, b) => a.time - b.time);
   requireFact(!calls.some((c, i) => i > 0 && c.time === calls[i - 1].time), "ambiguous-next-call");
-  requireFact(
-    calls.every((call) => call.date >= on),
-    "past-call",
-  );
   const next = calls[0]?.description ?? (kind === "offer" ? event.nextStep : null);
   const deadline = calls[0]?.date ?? (kind === "offer" ? event.deadline : null);
   const stage = closing
@@ -343,6 +439,7 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
     status,
     "Timeline",
     `- ${on}: ${kind}${round} — ${description}. Previous step: ${before.next_step ?? "none"}, deadline: ${day(before.deadline) ?? "none"}. ${stamp}`,
+    statusPath,
   );
   if (retired.length || calls.length) {
     prep ??= [
@@ -357,7 +454,7 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
       "---",
       "",
     ].join("\n");
-    const block = section(prep, "Upcoming calls");
+    const block = section(prep, "Upcoming calls", prepPath);
     const active =
       calls.map((c) => "- [" + c.id + "] " + c.description).join("\n") || "No scheduled calls.";
     if (block)
@@ -366,46 +463,71 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
         eol(prep).repeat(2) +
         active.replaceAll("\n", eol(prep)) +
         prep.slice(block.end);
-    else if (calls.length) prep = addLine(prep, "Upcoming calls", active);
-    requireFact(JSON.stringify(callsIn(prep)) === JSON.stringify(calls), "invalid-calls");
-    for (const call of retired)
-      prep = addLine(
-        prep,
-        "Previous calls",
-        "- " + on + " " + kind + " [" + call.id + "] " + call.description,
-      );
+    else if (calls.length) prep = addLine(prep, "Upcoming calls", active, prepPath);
+    requireFact(
+      JSON.stringify(callsIn(prep, prepPath)) === JSON.stringify(calls),
+      "invalid-calls",
+      prepPath,
+    );
+    for (const line of retired) prep = addLine(prep, "Previous calls", line, prepPath);
     if (calls.length) {
       for (const link of [statusLink, researchLink])
-        if (!prep.includes(link)) prep = addLine(prep, "Related", link);
-      if (!status.includes(prepLink)) status = addLine(status, "Related Files", prepLink);
+        if (!prep.includes(link)) prep = addLine(prep, "Related", link, prepPath);
+      if (!status.includes(prepLink))
+        status = addLine(status, "Related Files", prepLink, statusPath);
     }
-    files.set(prepPath, updateFields(prep, { deadline: calls[0]?.date ?? null, updated: on }));
+    files.set(
+      prepPath,
+      updateFields(prep, { deadline: calls[0]?.date ?? null, updated: on }, prepPath),
+    );
   }
   if (closing)
     for (const [path, raw] of files) {
       if (!path.startsWith(prefix) || path === statusPath || path === prepPath) continue;
-      const data = parse(raw);
-      if (data.deadline === undefined || data.type !== "opportunity") continue;
-      activeDocument(raw, on, "opportunity");
+      const data = parse(raw, path);
+      if (data.status === "archived" || data.deadline === undefined || data.deadline === null)
+        continue;
+      requireFact(!/<!-- \/?brain:generated:/.test(raw), "generated-content", path);
+      const created = z.iso.date().safeParse(day(data.created));
+      const updated = z.iso.date().safeParse(day(data.updated));
+      requireFact(
+        created.success && updated.success && created.data <= updated.data && updated.data <= on,
+        "invalid-document",
+        path,
+      );
+      const prevDeadline = z.iso.date().safeParse(day(data.deadline));
+      requireFact(prevDeadline.success, "invalid-deadline", path);
       const history =
-        "Previous deadline " + day(data.deadline) + " retired on " + on + " (" + kind + ").";
-      files.set(path, append(updateFields(raw, { deadline: null, updated: on }), history));
+        "Previous deadline " + prevDeadline.data + " retired on " + on + " (" + kind + ").";
+      files.set(path, append(updateFields(raw, { deadline: null, updated: on }, path), history));
     }
   const focusDoc = files.get(focus)!;
-  activeDocument(focusDoc, on);
+  activeDocument(focusDoc, on, undefined, focus);
   files.set(
     focus,
-    projectFocus(focusDoc, statusLink, before.next_step, kind === "offer" ? description : next, on),
+    projectFocus(
+      focusDoc,
+      statusLink,
+      event.opportunity,
+      before.next_step,
+      kind === "offer" ? description : next,
+      on,
+      focus,
+    ),
   );
   files.set(
     statusPath,
-    updateFields(status, {
-      stage,
-      next_step: next,
-      deadline,
-      updated: on,
-      ...(kind === "closed" ? { relevance: "historical", closed_reason: event.reason } : {}),
-    }),
+    updateFields(
+      status,
+      {
+        stage,
+        next_step: next,
+        deadline,
+        updated: on,
+        ...(kind === "closed" ? { relevance: "historical", closed_reason: event.reason } : {}),
+      },
+      statusPath,
+    ),
   );
   return true;
 }

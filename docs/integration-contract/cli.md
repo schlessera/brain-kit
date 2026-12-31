@@ -2109,13 +2109,30 @@ and square brackets and vertical bars.
 | `closed` | `reason` text. |
 
 The operation resolves the opportunity directory through the taxonomy
-and module configuration and requires an active `status.md` and one
-unambiguous linked priority in the configured `currentFocus`. It updates
-the status, Timeline, Contacts as needed, interview preparation, focus and
-pipeline registry. The earliest remaining call sets the next step and
-deadline. Removed calls move to Previous calls. An offer or closure retires
-the opportunity's other deadlines. Closure records `closed_reason` and
-historical relevance. See the [supported Markdown](../../packages/module-jobs/README.md#confirmed-lifecycle-events).
+and module configuration and requires an active `status.md` and a valid
+configured `currentFocus`. It updates the status, Timeline, Contacts as
+needed, interview preparation, focus and pipeline registry. Events apply to
+their own round first (so late cancellations or rebookings of passed rounds
+still work), then non-closing events archive any remaining tracked call dated
+before `on` into Previous calls with a neutral `passed ... (outcome not
+recorded)` note while same-day calls remain upcoming; new or rebooked calls
+dated before `on` remain refused as `past-call`. The earliest remaining call
+sets the next step and deadline. Removed calls move to Previous calls. An
+offer or closure retires deadlines on every non-archived inventoried Markdown
+file under the opportunity's directory regardless of `type` (leaving null
+deadlines, archived files and files outside that directory untouched, and
+refusing generated content, invalid deadlines or files with `updated` later
+than `on`). Closure records `closed_reason` and historical relevance. When
+`currentFocus` has no link of any kind to the opportunity (strictly checking
+full wiki links, short wiki links and Markdown links), a closure or final
+cancellation leaves `currentFocus` byte-identical, while an event that needs a
+focus line refuses with `unlinked-focus`, `path` and recovery guidance to add
+`- [[<dir>/<slug>/status]] — Awaiting next steps`; short wiki links and
+Markdown links refuse as `unsupported-focus`, and duplicate links refuse as
+`ambiguous-focus`. The generated pipeline `_index.md` accepts an existing
+`updated` date later than `on` and preserves `max(updated, on)`, while
+authored files keep the `on` ceiling. See the
+[supported Markdown](../../packages/module-jobs/README.md#confirmed-lifecycle-events).
 
 Success exits 0 with `{status: "preview" | "applied", kind, opportunity,
 paths: string[], previewToken: string, applied: string[]}`. Paths are
@@ -2126,14 +2143,18 @@ different facts is refused.
 
 Invalid input, unconfirmed facts, clock conflicts, unsafe paths, unknown or
 ambiguous targets or focus, malformed or unsupported sources and stale
-previews exit 1 with `{status: "refused", reason: string, applied: []}`.
-Publication errors can also carry the preview fields. The command checks
-sources again before each file replacement. A later failure exits 1 with
-the preview fields, `status: "interrupted"`, `reason` and the completed
-`applied` paths. Each file publishes separately, with the status event
-marker last. There is no batch lock or rollback. Inspect completed paths
-and reconcile them with current owner edits before previewing again.
-A crash can leave a partial update without a response.
+previews exit 1 with `{status: "refused", reason: string, path?: string,
+recovery?: string, applied: []}`. Per-file failures attach the root-relative
+`path` without echoing file or YAML content (pointing to `brain validate` on
+`invalid-source` and showing the relink line on `unlinked-focus`); event-input
+and configuration refusals omit `path`. Publication errors can also carry the
+preview fields and optional `path`. The command checks sources again before
+each file replacement. A later failure exits 1 with the preview fields,
+`status: "interrupted"`, `reason`, optional `path` and the completed `applied`
+paths. Each file publishes separately, with the status event marker last.
+There is no batch lock or rollback. Inspect completed paths and reconcile
+them with current owner edits before previewing again. A crash can leave a
+partial update without a response.
 
 The separate `brain jobs lifecycle --map '<message>' --json` sends the
 message and tracked slugs to Jev only on explicit request with

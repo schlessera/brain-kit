@@ -19,48 +19,74 @@ import { PIPELINE_SPEC, pipelineSource } from "./pipeline.js";
 import {
   activeDocument,
   eventSchema,
+  invalidSource,
   project,
   Refusal,
   requireFact,
   updateFields,
 } from "./lifecycle-event.js";
 
-function location(root: string, path: string) {
+function location(root: string, path: string, reportPath = true) {
   const full = safeResolve(root, path);
   requireFact(
     full === join(root, path) &&
       posix.normalize(path) === path &&
       !path.split("/").some((part) => part.startsWith(".")),
     "unsafe-path",
+    reportPath ? path : undefined,
   );
   return full;
 }
-function read(root: string, path: string) {
-  const full = location(root, path);
+function read(root: string, path: string, reportPath = true) {
+  const full = location(root, path, reportPath);
   const entry = lstatSync(full, { throwIfNoEntry: false });
   if (!entry) return null;
-  requireFact(entry.isFile(), "unsafe-path");
-  const bytes = readFileSync(full);
+  requireFact(entry.isFile(), "unsafe-path", reportPath ? path : undefined);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(full);
+  } catch {
+    throw reportPath ? invalidSource(path) : new Refusal("invalid-source");
+  }
   const raw = bytes.toString("utf8");
-  requireFact(Buffer.from(raw).equals(bytes), "invalid-encoding");
+  requireFact(Buffer.from(raw).equals(bytes), "invalid-encoding", reportPath ? path : undefined);
   return raw;
 }
 function config(root: string) {
   const view = realpathSync(configurationRoot(root));
   const name = existsSync(join(view, "brain.config.ts")) ? "brain.config.ts" : "brain.config.json";
-  const raw = read(view, name);
+  let raw: string | null;
+  try {
+    raw = read(view, name, false);
+  } catch {
+    throw new Refusal("missing-config");
+  }
   requireFact(raw !== null, "missing-config");
   return [name, raw];
 }
 function pipeline(files: Map<string, string>, dir: string, path: string, on: string) {
-  const index = pipelineSource(path, files.get(path) ?? null, on);
-  const data = activeDocument(index, on, "index");
-  requireFact(isDeepStrictEqual(data.registry, PIPELINE_SPEC), "unsupported-registry");
+  let index: string;
+  try {
+    index = pipelineSource(path, files.get(path) ?? null, on);
+  } catch {
+    throw invalidSource(path);
+  }
+  // Generated pipeline updated dates record when the registry ran, not an authored fact date.
+  const data = activeDocument(index, null, "index", path);
+  requireFact(isDeepStrictEqual(data.registry, PIPELINE_SPEC), "unsupported-registry", path);
+  const currentUpdated =
+    data.updated instanceof Date ? data.updated.toISOString().slice(0, 10) : String(data.updated);
+  const indexDate = currentUpdated > on ? currentUpdated : on;
   const children = [];
   for (const [p, raw] of files) {
     if (posix.basename(p) === "_index.md" || posix.relative(dir, p).startsWith("../")) continue;
-    splitFrontmatterBlock(raw);
-    const fields = parseFrontmatter(raw, { dataOnly: true }).data;
+    let fields: Record<string, unknown>;
+    try {
+      splitFrontmatterBlock(raw);
+      fields = parseFrontmatter(raw, { dataOnly: true }).data;
+    } catch {
+      throw invalidSource(p);
+    }
     if (fields.stage === undefined) continue;
     requireFact(
       posix.basename(p) === "status.md" &&
@@ -68,16 +94,18 @@ function pipeline(files: Map<string, string>, dir: string, path: string, on: str
         typeof fields.stage === "string" &&
         PIPELINE_SPEC.where!.stage.includes(fields.stage),
       "invalid-pipeline-child",
+      p,
     );
     children.push({ path: p, data: fields });
   }
   const table = renderRegistry(PIPELINE_SPEC, children, dir);
-  const generated = rewriteGeneratedRegion(index, "registry", table, on);
+  const generated = rewriteGeneratedRegion(index, "registry", table, indexDate);
   if (!generated) return index;
   // Keep the index author's scalar style and comments, including the updated line.
   return updateFields(
     splitFrontmatterBlock(index).frontmatter + splitFrontmatterBlock(generated).body,
-    { updated: on },
+    { updated: indexDate },
+    path,
   );
 }
 
@@ -124,7 +152,7 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
   const options = args.filter((arg) => arg !== "--json" && arg !== "--human");
   const root = realpathSync(ctx.root);
   const dir = ctx.taxonomy.dirForType("opportunity") ?? ctx.config.opportunitiesDir;
-  location(root, dir);
+  location(root, dir, false);
   const prefix = dir + "/";
   const inventory = () =>
     getMarkdownFiles(root, ctx.taxonomy).filter((path) => path.startsWith(prefix));
@@ -178,16 +206,19 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
   const index = prefix + "_index.md",
     status = base + "status.md",
     prep = base + "interview-prep.md";
-  requireFact(
-    !ctx.taxonomy.isExcludedPath(index) && !ctx.taxonomy.isExcludedPath(prep),
-    "excluded-path",
-  );
+  requireFact(!ctx.taxonomy.isExcludedPath(index), "excluded-path", index);
+  requireFact(!ctx.taxonomy.isExcludedPath(prep), "excluded-path", prep);
   const sourceConfig = config(ctx.root);
   const files = new Map<string, string>();
   for (const path of new Set([...paths, focus, index, prep])) {
     const raw = read(root, path);
     if (raw !== null) files.set(path, raw);
-    else requireFact((path === prep || path === index) && !paths.includes(path), "missing-source");
+    else
+      requireFact(
+        (path === prep || path === index) && !paths.includes(path),
+        "missing-source",
+        path,
+      );
   }
   const before = new Map(files);
   const changed = project(event, base, focus, files);
@@ -217,11 +248,13 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
       "stale-inventory",
     );
     for (const path of files.keys())
-      requireFact(read(root, path) === (before.get(path) ?? null), "stale-source");
+      requireFact(read(root, path) === (before.get(path) ?? null), "stale-source", path);
   };
   verify();
+  let currentPath: string | undefined;
   try {
     for (const path of writes) {
+      currentPath = path;
       const next = files.get(path)!;
       writeFileSafely(location(root, path), next, {
         replace: before.has(path),
@@ -231,10 +264,16 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
       before.set(path, next);
     }
   } catch (error) {
+    const failedPath =
+      error instanceof Refusal && error.path !== undefined ? error.path : currentPath;
     return {
       ...response,
       status: applied.length ? "interrupted" : "refused",
       reason: error instanceof Refusal ? error.message : "publication-failed",
+      ...(failedPath !== undefined ? { path: failedPath } : {}),
+      ...(error instanceof Refusal && error.recovery !== undefined
+        ? { recovery: error.recovery }
+        : {}),
     };
   }
   return { ...response, status: "applied" };
@@ -250,6 +289,10 @@ export async function lifecycle(args: string[], ctx: CommandContext<JobsConfig>)
       JSON.stringify({
         status: "refused",
         reason: error instanceof Refusal ? error.message : "invalid-source",
+        ...(error instanceof Refusal && error.path !== undefined ? { path: error.path } : {}),
+        ...(error instanceof Refusal && error.recovery !== undefined
+          ? { recovery: error.recovery }
+          : {}),
         applied: [],
       }),
     );

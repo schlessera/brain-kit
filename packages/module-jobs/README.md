@@ -49,21 +49,36 @@ Check the proposed paths and use the returned token with
 `brain jobs lifecycle --input "$event" --apply --expect-preview "$token" --json`.
 Keep the same event ID on a retry. Each new event needs a new ID.
 
-The active focus file must have exactly one top-level priority for the
-opportunity, for example
+When an event adds or updates a priority, the active focus file must have
+exactly one top-level priority for the opportunity, for example
 `- [[career/opportunities/ithaca/status]] — Waiting to hear back.`.
 The text can also be the recorded next step, “Awaiting next steps” or
-“Offer received, next step unknown”. The command refuses to choose between
-links or overwrite other prose. Bookings use the scaffold's four-column
-Contacts table. Preparation can contain owner prose. Its managed
+“Offer received, next step unknown”. If a prior cancellation already removed
+the line, a subsequent closure or final cancellation leaves the focus file
+unchanged; a new booking, rebooking or offer refuses with `unlinked-focus`
+instead of inventing a priority — add
+`- [[career/opportunities/ithaca/status]] — Awaiting next steps` and preview
+again. Short wiki links and Markdown links to the opportunity refuse as
+`unsupported-focus`, and duplicate links refuse as `ambiguous-focus` (plain
+unlinked prose cannot be detected automatically). Bookings use the scaffold's
+four-column Contacts table. Preparation can contain owner prose. Its managed
 `## Upcoming calls` section holds one bullet per confirmed round, for
 example `- [lookout] Lookout with Mentor, 2026-07-14T06:45:00Z (UTC); Video, 15 minutes`.
-For a rebooking or cancellation use that round ID. Clarify legacy free-form
-calls, untracked deadlines and ambiguous focus with the owner first.
+For a rebooking or cancellation use that round ID. On non-closing events, any
+other tracked call dated before `on` moves to `## Previous calls` as
+`- <on> passed [<roundId>] … (outcome not recorded)` without inventing an
+outcome, while same-day calls remain upcoming. Offers and closures retire
+deadlines on every non-archived Markdown file inside the opportunity directory
+regardless of `type`, leaving archived files and notes elsewhere untouched.
+Clarify legacy free-form calls, untracked deadlines and ambiguous focus with
+the owner first.
 
-A refusal changes nothing. An interruption lists completed paths in
-`applied`. Inspect those files and preserve newer edits when reconciling,
-then request a fresh preview. There is no multi-file rollback. See the
+A refusal changes nothing. Per-file refusals include the root-relative `path`
+(without echoing file content); for `invalid-source`, run `brain validate` to
+inspect and repair that file before previewing again. An interruption lists
+completed paths in `applied` and the failing `path` when applicable. Inspect
+those files and preserve newer edits when reconciling, then request a fresh
+preview. There is no multi-file rollback. See the
 [CLI contract](../../docs/integration-contract/cli.md#jobs-lifecycle) for
 all five events, response fields and the separate read-only `--map` option.
 

@@ -365,6 +365,7 @@ test("a later save stops publication and reports the exact completed prefix", as
     expect(await cli(scheduled, plan.previewToken, 1)).toMatchObject({
       status: "interrupted",
       reason: "stale-source",
+      path: status,
       applied: [plan.paths[0]],
     });
     expect(edited).toBe(true);
@@ -498,4 +499,490 @@ test("mapping sends just the two choices and accepts a negative answer without e
   } finally {
     Object.defineProperty(globalThis, "fetch", saved);
   }
+});
+
+// --- F1: Past calls archive neutrally without blocking later rounds or late updates ---
+
+test("scheduling round 2 after round 1 passed archives round 1 neutrally and promotes round 2", async () => {
+  brain();
+  await apply({
+    ...scheduled,
+    id: "r1",
+    roundId: "r1",
+    round: "Screen",
+    startsAt: "2026-07-14T10:00:00Z",
+    timeZone: "UTC",
+  });
+  await apply({
+    ...scheduled,
+    id: "r2",
+    on: "2026-07-15",
+    roundId: "r2",
+    round: "Panel",
+    startsAt: "2026-07-18T14:00:00Z",
+    timeZone: "UTC",
+  });
+  expect(fields(status).stage).toBe("interviewing");
+  expect(day(fields(status).deadline)).toBe("2026-07-18");
+  expect(day(fields(prep).deadline)).toBe("2026-07-18");
+  for (const p of [status, prep, focus, pipeline])
+    expect(raw(p)).toContain("Panel with Penelope, 2026-07-18T14:00:00Z (UTC)");
+  expect(raw(prep)).toContain(
+    "- 2026-07-15 passed [r1] Screen with Penelope, 2026-07-14T10:00:00Z (UTC); Video, 25 minutes (outcome not recorded)",
+  );
+  expect(raw(prep)).not.toMatch(/\bheld\b|\bcompleted\b/i);
+  const upcoming = raw(prep).split("## Upcoming calls")[1]!.split("## ")[0]!;
+  expect(upcoming).not.toContain("[r1]");
+  expect(upcoming).toContain("[r2]");
+});
+
+test("cancelling round 2 after round 1 passed applies resumeStage and archives both", async () => {
+  brain();
+  await apply({
+    ...scheduled,
+    id: "r1",
+    roundId: "r1",
+    round: "Screen",
+    startsAt: "2026-07-14T10:00:00Z",
+    timeZone: "UTC",
+  });
+  await apply({
+    ...scheduled,
+    id: "r2",
+    roundId: "r2",
+    round: "Panel",
+    startsAt: "2026-07-18T14:00:00Z",
+    timeZone: "UTC",
+  });
+  await apply({
+    id: "cancel-r2",
+    kind: "cancelled",
+    opportunity: "ithaca",
+    on: "2026-07-15",
+    roundId: "r2",
+    reason: "Panel called off",
+    resumeStage: "screening",
+  });
+  expect(fields(status).stage).toBe("screening");
+  expect(fields(status).deadline).toBeUndefined();
+  expect(fields(prep).deadline).toBeUndefined();
+  expect(raw(focus)).not.toContain(link);
+  expect(raw(prep)).toContain("2026-07-15 cancelled [r2]");
+  expect(raw(prep)).toContain("2026-07-15 passed [r1]");
+  expect(raw(prep)).toContain("(outcome not recorded)");
+});
+
+test("late cancellation and late rebooking of a passed round still succeed, same-day stays upcoming, new past call refuses", async () => {
+  brain();
+  await apply({
+    ...scheduled,
+    id: "r1",
+    roundId: "r1",
+    round: "Screen",
+    startsAt: "2026-07-14T10:00:00Z",
+    timeZone: "UTC",
+  });
+  // Same-day call stays upcoming when booking round 2 on 2026-07-14.
+  await apply({
+    ...scheduled,
+    id: "r2",
+    on: "2026-07-14",
+    roundId: "r2",
+    round: "Panel",
+    startsAt: "2026-07-18T10:00:00Z",
+    timeZone: "UTC",
+  });
+  expect(day(fields(status).deadline)).toBe("2026-07-14");
+  const upcomingSameDay = raw(prep).split("## Upcoming calls")[1]!.split("## ")[0]!;
+  expect(upcomingSameDay).toContain("[r1]");
+  expect(upcomingSameDay).toContain("[r2]");
+
+  // A new past call is still refused with no writes.
+  const beforePast = snapshot();
+  expect(
+    await cli(
+      {
+        ...scheduled,
+        id: "r3-past",
+        on: "2026-07-15",
+        roundId: "r3",
+        round: "Past",
+        startsAt: "2026-07-13T10:00:00Z",
+        timeZone: "UTC",
+      },
+      undefined,
+      1,
+    ),
+  ).toMatchObject({ status: "refused", reason: "past-call", applied: [] });
+  expect(snapshot()).toEqual(beforePast);
+
+  // Late rebooking of passed round r1 succeeds on 2026-07-15.
+  await apply({
+    ...scheduled,
+    id: "rebook-r1",
+    kind: "rebooked",
+    on: "2026-07-15",
+    roundId: "r1",
+    round: "Screen",
+    startsAt: "2026-07-19T10:00:00Z",
+    timeZone: "UTC",
+  });
+  expect(day(fields(status).deadline)).toBe("2026-07-18");
+  expect(raw(prep)).toContain("2026-07-15 rebooked [r1]");
+
+  // Late cancellation of a passed round directly succeeds.
+  cleanup(root);
+  brain();
+  await apply({
+    ...scheduled,
+    id: "r1",
+    roundId: "r1",
+    round: "Screen",
+    startsAt: "2026-07-14T10:00:00Z",
+    timeZone: "UTC",
+  });
+  await apply({
+    id: "late-cancel",
+    kind: "cancelled",
+    opportunity: "ithaca",
+    on: "2026-07-15",
+    roundId: "r1",
+    reason: "Interviewer unavailable",
+    resumeStage: "applied",
+  });
+  expect(fields(status).stage).toBe("applied");
+  expect(raw(prep)).toContain("2026-07-15 cancelled [r1]");
+});
+
+// --- F2: Safe focus handling after cancellation (no auto-restore, no-op removal, strict link check) ---
+
+test("closing after final cancellation succeeds with focus bytes and updated unchanged", async () => {
+  brain();
+  await apply(scheduled);
+  await apply({
+    id: "cancel-only",
+    kind: "cancelled",
+    opportunity: "ithaca",
+    on,
+    roundId: "watch",
+    reason: "Role paused",
+    resumeStage: "applied",
+  });
+  expect(raw(focus)).not.toContain(link);
+  const focusBefore = raw(focus);
+  const closePlan = await cli({
+    id: "close-after-cancel",
+    kind: "closed",
+    opportunity: "ithaca",
+    on: "2026-07-13",
+    reason: "Withdrew",
+  });
+  expect(closePlan.paths).not.toContain(focus);
+  await cli(
+    {
+      id: "close-after-cancel",
+      kind: "closed",
+      opportunity: "ithaca",
+      on: "2026-07-13",
+      reason: "Withdrew",
+    },
+    closePlan.previewToken,
+  );
+  expect(raw(focus)).toBe(focusBefore);
+  expect(fields(status).stage).toBe("closed");
+});
+
+test("scheduling after final cancellation refuses unlinked-focus with recovery guidance until relinked", async () => {
+  brain();
+  await apply(scheduled);
+  await apply({
+    id: "cancel-only",
+    kind: "cancelled",
+    opportunity: "ithaca",
+    on,
+    roundId: "watch",
+    reason: "Role paused",
+    resumeStage: "applied",
+  });
+  const before = snapshot();
+  const nextBooking = {
+    ...scheduled,
+    id: "reschedule",
+    on: "2026-07-13",
+    roundId: "watch-2",
+    startsAt: "2026-07-18T19:30:00+03:00",
+  };
+  const refused = await cli(nextBooking, undefined, 1);
+  expect(refused).toMatchObject({
+    status: "refused",
+    reason: "unlinked-focus",
+    path: focus,
+    applied: [],
+    recovery: expect.stringContaining("- [[" + prefix + "status]] — Awaiting next steps"),
+  });
+  expect(snapshot()).toEqual(before);
+
+  // Once the owner explicitly relinks the priority line, booking succeeds.
+  write(focus, raw(focus) + "- [[" + prefix + "status]] — Awaiting next steps\n");
+  await apply(nextBooking);
+  expect(raw(focus)).toContain("Watch with Penelope, 2026-07-18T19:30:00+03:00 (Europe/Athens)");
+});
+
+test("duplicate, Markdown-link and short-wiki-link focus entries are refused for both scheduling and closure", async () => {
+  const closeEvent = {
+    id: "close-check",
+    kind: "closed",
+    opportunity: "ithaca",
+    on,
+    reason: "Role filled",
+  };
+  const casesToRefuse: [string, () => void, string][] = [
+    ["duplicate links", () => write(focus, raw(focus) + priority + "\n"), "ambiguous-focus"],
+    [
+      "markdown link",
+      () =>
+        write(
+          focus,
+          raw(focus).replace(priority, "- [Ithaca](voyage/roles/ithaca/status.md) — Waiting."),
+        ),
+      "unsupported-focus",
+    ],
+    [
+      "short wiki link",
+      () => write(focus, raw(focus).replace(priority, "- [[ithaca]] — Waiting.")),
+      "unsupported-focus",
+    ],
+    [
+      "short status wiki link",
+      () => write(focus, raw(focus).replace(priority, "- [[ithaca/status]] — Waiting.")),
+      "unsupported-focus",
+    ],
+  ];
+  for (const [label, mutate, expectedReason] of casesToRefuse) {
+    for (const event of [scheduled, closeEvent]) {
+      cleanup(root);
+      brain();
+      mutate();
+      const before = snapshot();
+      const res = await cli(event, undefined, 1);
+      expect(res, `${label} (${event.kind})`).toMatchObject({
+        status: "refused",
+        reason: expectedReason,
+        path: focus,
+        applied: [],
+      });
+      expect(snapshot()).toEqual(before);
+    }
+  }
+});
+
+// --- F6: Offer and closure retire deadlines across all non-archived sibling files ---
+
+test("offer and closure retire type: note deadlines while preserving prose, archived, null and unrelated notes", async () => {
+  brain();
+  const notePath = prefix + "take-home.md";
+  const archivedPath = prefix + "old-notes.md";
+  const nullDeadlinePath = prefix + "memo.md";
+  const pylosNote = dir + "/pylos/notes.md";
+  const outsideNote = "notes/outside.md";
+  const noteDoc = (extra: string, statusVal = "draft") =>
+    `---\ntype: note\ntitle: Note\nstatus: ${statusVal}\ncreated: 2026-07-01\nupdated: 2026-07-05\n${extra}---\n\n${prose}`;
+
+  write(notePath, noteDoc("deadline: 2026-07-20\n"));
+  write(archivedPath, noteDoc("deadline: 2026-07-20\n", "archived"));
+  write(nullDeadlinePath, noteDoc("deadline: null\n"));
+  write(pylosNote, noteDoc("deadline: 2026-07-20\n"));
+  write(outsideNote, noteDoc("deadline: 2026-07-20\n"));
+
+  const beforeArchived = raw(archivedPath);
+  const beforeNull = raw(nullDeadlinePath);
+  const beforePylos = raw(pylosNote);
+  const beforeOutside = raw(outsideNote);
+
+  await apply({
+    id: "offer-note",
+    kind: "offer",
+    opportunity: "ithaca",
+    on,
+    nextStep: "Review contract",
+    deadline: "2026-07-25",
+  });
+  expect(fields(notePath).deadline).toBeUndefined();
+  expect(fields(notePath).type).toBe("note");
+  expect(fields(notePath).status).toBe("draft");
+  expect(day(fields(notePath).updated)).toBe(on);
+  expect(raw(notePath)).toContain(prose);
+  expect(raw(notePath)).toContain("Previous deadline 2026-07-20 retired on 2026-07-12 (offer).");
+  expect(raw(archivedPath)).toBe(beforeArchived);
+  expect(raw(nullDeadlinePath)).toBe(beforeNull);
+  expect(raw(pylosNote)).toBe(beforePylos);
+  expect(raw(outsideNote)).toBe(beforeOutside);
+
+  // Closure also retires a type: note deadline.
+  const closeNote = prefix + "checklist.md";
+  write(closeNote, noteDoc("deadline: 2026-07-22\n"));
+  await apply({
+    id: "close-note",
+    kind: "closed",
+    opportunity: "ithaca",
+    on,
+    reason: "Declined",
+  });
+  expect(fields(closeNote).deadline).toBeUndefined();
+  expect(raw(closeNote)).toContain(prose);
+  expect(raw(closeNote)).toContain("Previous deadline 2026-07-22 retired on 2026-07-12 (closed).");
+});
+
+test("generated, invalid-deadline or future-dated sibling with deadline refuses whole event naming path", async () => {
+  const closeEvent = {
+    id: "close-bad-sibling",
+    kind: "closed",
+    opportunity: "ithaca",
+    on,
+    reason: "Declined",
+  };
+  const badPath = prefix + "extra.md";
+  for (const [label, body, reason] of [
+    [
+      "generated sibling",
+      "---\ntype: note\ntitle: Extra\nstatus: active\ncreated: 2026-07-01\nupdated: 2026-07-05\ndeadline: 2026-07-20\n---\n\n<!-- brain:generated:x -->\nText\n<!-- /brain:generated:x -->\n",
+      "generated-content",
+    ],
+    [
+      "invalid deadline sibling",
+      "---\ntype: note\ntitle: Extra\nstatus: active\ncreated: 2026-07-01\nupdated: 2026-07-05\ndeadline: next-tuesday\n---\n\nText\n",
+      "invalid-deadline",
+    ],
+    [
+      "future-dated sibling",
+      "---\ntype: note\ntitle: Extra\nstatus: active\ncreated: 2026-07-01\nupdated: 2026-07-20\ndeadline: 2026-07-25\n---\n\nText\n",
+      "invalid-document",
+    ],
+  ] as const) {
+    cleanup(root);
+    brain();
+    write(badPath, body);
+    const before = snapshot();
+    expect(await cli(closeEvent, undefined, 1), label).toMatchObject({
+      status: "refused",
+      reason,
+      path: badPath,
+      applied: [],
+    });
+    expect(snapshot()).toEqual(before);
+  }
+});
+
+// --- F7: Generated pipeline index updated date does not block earlier confirmed events ---
+
+test("generated pipeline index newer than event date succeeds without moving index date backwards", async () => {
+  brain();
+  const pipeRun = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+  expect(pipeRun.code, pipeRun.stderr).toBe(0);
+  // Real pipeline run (stamped with today) does not block an earlier confirmed event.
+  const todayPipe = day(fields(pipeline).updated);
+  await apply(scheduled);
+  expect(day(fields(pipeline).updated)).toBe(todayPipe >= on ? todayPipe : on);
+  expect(day(fields(status).updated)).toBe(on);
+  expect(day(fields(prep).updated)).toBe(on);
+  expect(day(fields(focus).updated)).toBe(on);
+  expect(raw(pipeline)).toContain("Watch with Penelope");
+
+  // Explicit index at 2026-07-15 with event at 2026-07-12 stays 2026-07-15.
+  write(
+    pipeline,
+    raw(pipeline)
+      .replace(/created: \d{4}-\d{2}-\d{2}/, "created: 2026-07-01")
+      .replace(/updated: \d{4}-\d{2}-\d{2}/, "updated: 2026-07-15"),
+  );
+  await apply({
+    ...scheduled,
+    id: "rebook-pipe-15",
+    kind: "rebooked",
+    startsAt: "2026-07-17T19:30:00+03:00",
+  });
+  expect(day(fields(pipeline).updated)).toBe("2026-07-15");
+
+  // An older pipeline index moves forward to `on`.
+  write(pipeline, raw(pipeline).replace("updated: 2026-07-15", "updated: 2026-07-05"));
+  await apply({
+    ...scheduled,
+    id: "rebook-pipe-05",
+    kind: "rebooked",
+    startsAt: "2026-07-18T19:30:00+03:00",
+  });
+  expect(day(fields(pipeline).updated)).toBe("2026-07-12");
+
+  // Authored status or focus newer than `on` is still refused naming its path.
+  write(focus, raw(focus).replace("updated: '2026-07-12'", "updated: '2026-07-15'"));
+  expect(
+    await cli(
+      {
+        ...scheduled,
+        id: "after-focus",
+        on: "2026-07-12",
+        roundId: "r2",
+        startsAt: "2026-07-19T19:30:00+03:00",
+      },
+      undefined,
+      1,
+    ),
+  ).toMatchObject({ status: "refused", reason: "invalid-document", path: focus, applied: [] });
+});
+
+// --- F8: Per-file refusals name the exact root-relative path without echoing content ---
+
+test("malformed file in another opportunity names its exact path and clears once fixed", async () => {
+  brain();
+  const broken = dir + "/pylos/notes.md";
+  write(broken, "---\ntitle: [unterminated\n---\n\nSecret note.\n");
+  const before = snapshot();
+  const refused = await cli(scheduled, undefined, 1);
+  expect(refused).toMatchObject({
+    status: "refused",
+    reason: "invalid-source",
+    path: broken,
+    applied: [],
+    recovery: expect.stringContaining("brain validate"),
+  });
+  expect(JSON.stringify(refused)).not.toContain("Secret note");
+  expect(JSON.stringify(refused)).not.toContain("unterminated");
+  expect(snapshot()).toEqual(before);
+
+  // Fixing the file immediately allows the same event to preview without any other reset.
+  write(broken, doc("note", "Fixed note.\n"));
+  const plan = await cli(scheduled);
+  expect(plan.status).toBe("preview");
+});
+
+test("invalid encoding and invalid focus name their own paths while input/config refusals omit path", async () => {
+  brain();
+  const badBytes = dir + "/pylos/bad.md";
+  writeFileSync(join(root, badBytes), Buffer.from([0xff, 0xfe, 0xfd]));
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "invalid-encoding",
+    path: badBytes,
+    applied: [],
+  });
+  unlinkSync(join(root, badBytes));
+
+  write(
+    focus,
+    doc("context", "## Priorities\n\n" + priority + "\n", "status: archived\n").replace(
+      "status: active\n",
+      "",
+    ),
+  );
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "invalid-document",
+    path: focus,
+    applied: [],
+  });
+
+  // Event-input refusals carry no file path.
+  const badInput = await cli({ ...scheduled, opportunity: "sparta" }, undefined, 1);
+  expect(badInput).toMatchObject({ status: "refused", reason: "unknown-target", applied: [] });
+  expect(badInput.path).toBeUndefined();
 });
