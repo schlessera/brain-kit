@@ -94,7 +94,13 @@ column, config, requests and pipe frames.
    users or a later version can extend, such as a document type.
 5. Choose what a mismatch stops:
    - **The index** (`brain.db`) is disposable, so a mismatch fails the read.
-     `brain index --force` rebuilds it.
+     `brain index --force` rebuilds it, so that run alone reads past damage
+     (`loadDocsForRebuild`, `packages/core/src/lib/indexer/scan.ts`). It keeps
+     what no file holds: acknowledgements of silent edits, and asset
+     descriptions, whose rows it writes again (`planDamaged`,
+     `packages/core/src/lib/indexer/assets.ts`). Text stored as a blob is read
+     as the text its bytes spell. What cannot be read is reported or made
+     again, never guessed.
    - **Durable host state**: a read of one record fails for that record. A
      guard keeps its existing answer to an unreadable record; the error never
      becomes "absent" or "clean". A list of independent records uses

@@ -21,7 +21,8 @@ import { chunkContextKey } from "./caches.js";
 import { applyFtsTokenizer } from "./fts.js";
 import { extractWikiLinks, resolveAlias, createWikiLinkResolver } from "./links.js";
 import { loadExistingDocs, mayHoldMultiLineAlias } from "./scan.js";
-import type { ExistingDoc, IndexRun, ParseResult } from "./types.js";
+import { assetRowWriter } from "./assets.js";
+import type { DamagedDocs, ExistingDoc, IndexRun, ParseResult } from "./types.js";
 import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 
 const titleRow = rowShape("title", { title: text });
@@ -159,7 +160,36 @@ function wipeMarkdownState(db: Database): void {
   db.run("DELETE FROM links");
   db.run("DELETE FROM supersedes");
   db.run("DELETE FROM document_tags");
+  // A tag name no document can be given again: nothing else removes it.
+  db.run("DELETE FROM tags WHERE typeof(name) != 'text'");
   db.run("DELETE FROM documents WHERE asset_type = 'markdown'");
+}
+
+/** Remove the rows a rebuild cannot find by path or type, and write its damaged assets again. */
+function replaceDamaged(
+  run: IndexRun,
+  st: Statements,
+  damaged: DamagedDocs,
+  existingDocs: Map<string, ExistingDoc>,
+): void {
+  for (const id of damaged.ids) {
+    st.deleteFts.run(id);
+    st.deleteChunks.run(id);
+    st.deleteDoc.run(id);
+  }
+  const writeAsset = assetRowWriter(run.db, run.now);
+  for (const row of damaged.assets) {
+    const id = writeAsset(row);
+    // The asset phase of this run plans from the row it has now.
+    existingDocs.set(row.asset.path, {
+      id,
+      asset_type: row.asset.mimeType,
+      content_hash: row.hash,
+      chunker_version: null,
+      accepted_mtime: null,
+      stat_fingerprint: row.fingerprint,
+    });
+  }
 }
 
 /** Write one parsed file: document row, tags, FTS row, chunks. Returns its id and whether aliases changed. */
@@ -576,12 +606,15 @@ export function persistMarkdown(
   assetsOnDisk: Set<string>,
   /** A targeted run's named paths: only these rows may be swept. */
   sweepOnly?: ReadonlySet<string>,
+  /** A `--force` run's damaged rows. */
+  damaged?: DamagedDocs,
 ): boolean {
   const st = prepareStatements(run.db);
   const write = run.db.transaction(() => {
     if (sweepOnly && !sameRows(existingDocs, loadExistingDocs(run.db))) return false;
     applyFtsTokenizer(run);
     if (run.force) wipeMarkdownState(run.db);
+    if (damaged) replaceDamaged(run, st, damaged, existingDocs);
 
     const written = new Map<number, { path: string; content: string }>();
     let aliasesChanged = false;

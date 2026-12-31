@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -17,8 +17,9 @@ const operationRow = rowShape<OperationRow>("operation", {
   observed: text,
   rowid: number,
 });
+const storedRow = rowShape("operation", { rowid: number });
 const documentHashRow = rowShape("document hash", { path: text, hash: nullable(text) });
-const revocationRow = rowShape("revocation", { id: text, rowid: number });
+const revocationRow = rowShape("revocation", { id: text });
 
 /** Immutable. Only revocations need to be observed: an accept must cover
  * every tombstone for its exact identity, including those learned later. */
@@ -61,21 +62,25 @@ function hasOperations(db: Database): boolean {
 
 /** As stored, so `observed` is JSON text. */
 type OperationRow = Omit<MtimeOperation, "observed"> & { observed: string; rowid: number };
+/** The same row before anything but its `rowid` is known to be what it should be. */
+type StoredRow = { [K in keyof OperationRow]: K extends "rowid" ? number : SQLQueryBindings };
 
-function operationRows(db: Database, path?: string): OperationRow[] {
+/** The rows as they are, damaged ones too: finding and copying those is what
+ * two of the readers below are for, so only `rowid` is checked here. */
+function storedRows(db: Database, path?: string): StoredRow[] {
   if (!hasOperations(db)) return []; // Read-only, before schema 18.
-  return operationRow.all(
+  return storedRow.all(
     db
       .query(
         `SELECT rowid, id, path, hash, kind, observed FROM mtime_operations
        ${path === undefined ? "" : "WHERE path = ?"} ORDER BY id`,
       )
       .all(...(path === undefined ? [] : [path])),
-  );
+  ) as StoredRow[];
 }
 
 export function readOperations(db: Database): MtimeOperation[] {
-  return operationRows(db).map(({ id, path, hash, kind, observed }) => ({
+  return operationRow.all(storedRows(db)).map(({ id, path, hash, kind, observed }) => ({
     id,
     path,
     hash,
@@ -84,35 +89,74 @@ export function readOperations(db: Database): MtimeOperation[] {
   }));
 }
 
-type MalformedRow = Pick<OperationRow, "id" | "rowid"> & { repaired?: MtimeOperation };
+type MalformedRow = {
+  rowid: number;
+  repaired?: MtimeOperation;
+  /** A revocation an accept can still name: its ID is text, and it is one once repaired. */
+  observable: boolean;
+};
+
+/** Text that was stored as a blob is still that text when its bytes spell it. */
+export function asText(value: unknown): unknown {
+  if (!(value instanceof Uint8Array)) return value;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(value);
+  } catch {
+    return value;
+  }
+}
 
 /**
  * The rows in the index that are no operation at all, so nothing can use them.
  * A revocation observes nothing: with a damaged list it still counts, and a
- * rebuild repairs it rather than bring back what it withdrew. With a path,
- * only the rows of that path.
+ * rebuild repairs it rather than bring back what it withdrew. A row whose text
+ * was stored as blobs is repaired too when the text they hold is a whole
+ * operation. With a path, only the rows of that path.
  */
 export function malformedOperations(db: Database, path?: string): MalformedRow[] {
-  return operationRows(db, path).flatMap(({ rowid, ...row }) => {
-    let observed: unknown;
-    try {
-      observed = JSON.parse(row.observed);
-    } catch {
-      observed = null;
-    }
-    if (operationSchema.safeParse({ ...row, observed }).success) return [];
-    const revoke = row.kind === "revoke" && operationSchema.safeParse({ ...row, observed: [] });
-    return [{ rowid, id: row.id, ...(revoke && revoke.success ? { repaired: revoke.data } : {}) }];
+  return storedRows(db, path).flatMap(({ rowid, ...row }) => {
+    const parsed = (observed: unknown): unknown => {
+      try {
+        return JSON.parse(observed as string);
+      } catch {
+        return null;
+      }
+    };
+    if (
+      typeof row.observed === "string" &&
+      operationSchema.safeParse({ ...row, observed: parsed(row.observed) }).success
+    )
+      return [];
+    const decoded = {
+      id: asText(row.id),
+      path: asText(row.path),
+      hash: asText(row.hash),
+      kind: row.kind,
+      observed: row.kind === "revoke" ? [] : parsed(asText(row.observed)),
+    };
+    const repaired = operationSchema.safeParse(decoded);
+    const observable = repaired.success && typeof row.id === "string";
+    return [{ rowid, observable, ...(repaired.success ? { repaired: repaired.data } : {}) }];
   });
 }
 
 /** Remove or repair those rows. Returns how many acknowledgements were lost. */
 export function discardMalformedOperations(db: Database): number {
   const rows = malformedOperations(db);
-  for (const { id, repaired } of rows)
-    if (repaired) db.run("UPDATE mtime_operations SET observed = '[]' WHERE id = ?", [id]);
-    else db.run("DELETE FROM mtime_operations WHERE id = ?", [id]);
-  return rows.filter((row) => !row.repaired).length;
+  // A repaired row whose ID another row already has is dropped for that one.
+  const repair = db.query(
+    "UPDATE OR IGNORE mtime_operations SET id = ?, path = ?, hash = ?, observed = ? WHERE rowid = ?",
+  );
+  let lost = 0;
+  for (const { rowid, repaired } of rows) {
+    if (repaired) {
+      const { id, path, hash, observed } = repaired;
+      if (repair.run(id, path, hash, JSON.stringify(observed), rowid).changes) continue;
+    }
+    db.run("DELETE FROM mtime_operations WHERE rowid = ?", [rowid]);
+    lost++;
+  }
+  return lost;
 }
 
 /** Not a row that is no operation: its list says nothing for certain, and
@@ -127,7 +171,7 @@ export function copyOperations(from: Database, to: Database): void {
     "INSERT INTO mtime_operations (id,path,hash,kind,observed) VALUES (?,?,?,?,?)",
   );
   to.transaction(() => {
-    for (const row of operationRows(from))
+    for (const row of storedRows(from))
       insert.run(row.id, row.path, row.hash, row.kind, row.observed);
   })();
 }
@@ -206,7 +250,7 @@ export function recordMtimes(
         "SELECT rowid, id FROM mtime_operations WHERE path=? AND hash=? AND kind='revoke' ORDER BY id",
       );
       const malformed = malformedOperations(db, path);
-      const unusable = new Set(malformed.filter((op) => !op.repaired).map(({ rowid }) => rowid));
+      const unusable = new Set(malformed.filter((op) => !op.observable).map(({ rowid }) => rowid));
       // Never leave a second date-only acknowledgement behind for an
       // explicit operation. A different hash must not inherit its effect.
       const clearLegacy = db.query(
@@ -222,14 +266,13 @@ export function recordMtimes(
         clearLegacy.run(row.path);
         covered++;
         if (kind === "accept" && repeated.get(row.path, row.hash)) continue;
-        const revoked =
-          kind === "accept" ? revocationRow.all(revocations.all(row.path, row.hash)) : [];
+        const revoked = kind === "accept" ? revocations.all(row.path, row.hash) : [];
         // Observing it would make this accept as unusable as it is.
-        if (revoked.some(({ rowid }) => unusable.has(rowid)))
+        if (storedRow.all(revoked).some(({ rowid }) => unusable.has(rowid)))
           throw new Error(
             `The index holds an invalid revocation for ${row.path}. Run \`brain index --force\`, then acknowledge it again.`,
           );
-        const observed = revoked.map(({ id }) => id);
+        const observed = revocationRow.all(revoked).map(({ id }) => id);
         operations.push({ id: randomUUID(), path: row.path, hash: row.hash, kind, observed });
       }
       insertOperations(db, operations);

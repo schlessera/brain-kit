@@ -12,6 +12,7 @@ import { resolve } from "path";
 
 import { CHUNKER_VERSION } from "../chunker.js";
 import { gitIgnoredMatcher, isAssetPath } from "../git-ignore.js";
+import { asText } from "../mtime-operations.js";
 import { nameKey } from "../name-key.js";
 import { aliasKeys } from "./parse.js";
 import { ASSET_EXTENSIONS } from "../types.js";
@@ -147,6 +148,59 @@ export function loadExistingDocs(db: Database): Map<string, ExistingDoc> {
       stat_fingerprint: row.stat_fingerprint,
     });
   }
+  return existing;
+}
+
+/** Compared as text with a file's date, so it must start as one does. */
+const isDate = (value: string | null) =>
+  value !== null && /^\d{4}-\d\d-\d\d/.test(value) && !Number.isNaN(Date.parse(value));
+
+/** A row as a rebuild reads it: whatever a column holds, except the id SQLite itself checks. */
+const storedDocRow = rowShape("indexed document", { id: number, path: text });
+
+/**
+ * `loadExistingDocs` for a `--force` run, which is what repairs a damaged row
+ * and so must not be stopped by one. Text stored as a blob is read as the text
+ * its bytes spell: the path then finds the file the row was written for, or
+ * names none, and the acknowledgement of a silent edit, which is recorded
+ * nowhere else, stays. Any other damage is unknown: without a hash or chunker
+ * version the file is read again as after a migration, and an acknowledgement
+ * that spells no date is gone; the run says so, and the edit is reported again.
+ */
+export function loadDocsForRebuild(run: IndexRun): Map<string, ExistingDoc> {
+  const rows = storedDocRow.all(
+    run.db
+      .prepare(
+        `SELECT id, CAST(path AS TEXT) AS path, asset_type, content_hash,
+           chunker_version, accepted_mtime, stat_fingerprint
+         FROM documents ORDER BY typeof(path) = 'text'`,
+      )
+      .all(),
+  ) as Array<{ id: number; path: string } & Record<string, unknown>>;
+  const textOrNull = (value: unknown) => {
+    const spelled = asText(value);
+    return typeof spelled === "string" ? spelled : null;
+  };
+  const existing = new Map<string, ExistingDoc>();
+  const unacknowledged: string[] = [];
+  for (const row of rows) {
+    let accepted = textOrNull(row.accepted_mtime);
+    if (typeof row.accepted_mtime !== "string" && !isDate(accepted)) accepted = null;
+    if (row.accepted_mtime !== null && accepted === null) unacknowledged.push(row.path);
+    // Rows whose path is text come last, so a damaged double never wins.
+    existing.set(row.path, {
+      id: row.id,
+      asset_type: textOrNull(row.asset_type) ?? (row.path.endsWith(".md") ? "markdown" : "asset"),
+      content_hash: textOrNull(row.content_hash),
+      chunker_version: typeof row.chunker_version === "number" ? row.chunker_version : null,
+      accepted_mtime: accepted,
+      stat_fingerprint: textOrNull(row.stat_fingerprint),
+    });
+  }
+  if (unacknowledged.length)
+    run.warn(
+      `  Could not read when ${unacknowledged.length} silent edit(s) were acknowledged; acknowledge again: ${unacknowledged.join(", ")}`,
+    );
   return existing;
 }
 

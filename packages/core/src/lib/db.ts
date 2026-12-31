@@ -51,6 +51,8 @@ export const SCHEMA_VERSION = 18;
 export interface SchemaOptions {
   embeddingModel?: string;
   embeddingDimensions?: number;
+  /** Opened for `brain index --force`: repair what would refuse to open it. */
+  rebuild?: boolean;
 }
 
 /**
@@ -151,6 +153,7 @@ export function openDatabase(
     db.run("PRAGMA synchronous=NORMAL");
     db.run(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES}`);
     db.run("PRAGMA foreign_keys=ON");
+    if (options?.rebuild) repairMetadata(db);
     applySchema(db, options);
   }
 
@@ -225,6 +228,22 @@ export function indexShape(db: Database): IndexShape {
  */
 export function hasDocumentsColumn(db: Database, name: string): boolean {
   return indexShape(db).documentColumns.has(name);
+}
+
+/**
+ * Metadata that was stored as a blob, as the text its bytes spell. Only a
+ * rebuild does this; any other reader refuses the row. Each value is compared
+ * with the one expected (a version, a provider, a hash), so bytes that spell
+ * something else are a mismatch, which already has its own answer.
+ */
+export function repairMetadata(db: Database): void {
+  try {
+    db.run(
+      "UPDATE index_metadata SET value = CAST(value AS TEXT) WHERE typeof(value) NOT IN ('text', 'null')",
+    );
+  } catch (error) {
+    if (!isNoSuchTable(error)) throw error; // A new database has none yet.
+  }
 }
 
 /**
@@ -554,7 +573,8 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // The exact-name lookup: each markdown document's title and alias keys
     // (name-key.ts), so a query that names a document finds it through the
     // index, whatever the full-text lanes ranked. Titles are keyed now; the
-    // next index run, which rewrites every markdown row, adds the aliases.
+    // next index run, which rewrites every markdown row, adds the aliases,
+    // and the title of a damaged row, which is left out here.
     db.run(`CREATE TABLE IF NOT EXISTS name_keys (
       key TEXT NOT NULL,
       document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -564,8 +584,9 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     const insertKey = db.prepare(
       "INSERT OR IGNORE INTO name_keys (key, document_id) VALUES (?, ?)",
     );
-    for (const doc of titleRow.all(
+    for (const doc of titleRow.readable(
       db.prepare("SELECT id, title FROM documents WHERE asset_type = 'markdown'").all(),
+      () => {},
     )) {
       for (const key of nameKeys(doc.title, [])) insertKey.run(key, doc.id);
     }
@@ -809,7 +830,9 @@ export async function migrateVecSchema(
           doc_type: string;
         }[] = [];
         try {
-          existing = vectorRow.all(
+          // A damaged row costs its own vector, embedded again by the next
+          // embeddings run; the index stays readable for that run.
+          existing = vectorRow.readable(
             db
               .prepare(
                 `SELECT vc.chunk_id, vc.embedding,
@@ -820,6 +843,7 @@ export async function migrateVecSchema(
                JOIN documents d ON d.id = c.document_id`,
               )
               .all(),
+            () => {},
           );
         } catch (error) {
           // Old vec_chunks missing: nothing to copy. Any other failure would

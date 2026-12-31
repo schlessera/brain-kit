@@ -139,6 +139,23 @@ export interface ExistingDoc {
   stat_fingerprint: string | null;
 }
 
+/** What a `--force` run does about rows the index holds but cannot read. */
+export interface DamagedDocs {
+  /** Rows no statement would find by path or type; removed by id. */
+  ids: number[];
+  /** Asset rows to write again. An asset is not wiped by `--force`. */
+  assets: AssetRewrite[];
+}
+
+/** One asset row as it is written: new, changed, or rewritten by a rebuild. */
+export interface AssetRewrite {
+  asset: Asset;
+  hash: string;
+  fingerprint: string;
+  /** Its description, or the placeholder until it has one. */
+  content: string;
+}
+
 /** What the parse phase learned about the corpus as a whole. */
 export interface ParseResult {
   files: ParsedFile[];

@@ -127,7 +127,10 @@ export function carryMarkdownVectors(db: Database, provider: EmbeddingProvider):
       `INSERT OR REPLACE INTO ${CARRY_TABLE} (text_key, embedding) VALUES (?, ?)`,
     );
     db.transaction(() => {
-      for (const row of carriedVectorRow.each(rows.iterate())) {
+      for (const stored of rows.iterate()) {
+        // A damaged row is one more vector to pay for, not the loss of them all.
+        const [row] = carriedVectorRow.readable([stored], () => {});
+        if (!row) continue;
         if (row.embedding.byteLength !== provider.dimensions * Float32Array.BYTES_PER_ELEMENT)
           continue;
         insert.run(

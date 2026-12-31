@@ -30,7 +30,8 @@ import { geminiEmbeddingRecipient } from "../../providers/embeddings/gemini.js";
 import { restoreCheckpoint } from "../mtime-checkpoint.js";
 import { discardMalformedOperations, malformedOperations } from "../mtime-operations.js";
 import { runGraphPrecompute, runGraphPrecomputeIfChanged } from "../graph/precompute.js";
-import { indexAssets, indexCoversAssets } from "./assets.js";
+import { repairMetadata } from "../db.js";
+import { indexAssets, indexCoversAssets, planDamaged } from "./assets.js";
 import { planFtsTokenizer } from "./fts.js";
 import { pruneSidecarCaches, saveAssetCache, saveContextCache } from "./caches.js";
 import { runEmbeddingPhase } from "./embeddings.js";
@@ -41,6 +42,7 @@ import {
   completeCorpusMaps,
   getAssetFiles,
   getMarkdownFiles,
+  loadDocsForRebuild,
   loadExistingDocs,
   targetedScan,
 } from "./scan.js";
@@ -234,7 +236,9 @@ async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexS
   } catch (error) {
     run.warn(`  Could not restore mechanical-edit acknowledgements: ${(error as Error).message}`);
   }
-  const existingDocs = loadExistingDocs(run.db);
+  if (run.force) repairMetadata(run.db);
+  const rebuild = run.force ? loadDocsForRebuild(run) : undefined;
+  const existingDocs = rebuild ?? loadExistingDocs(run.db);
   // The full-text table follows search.language; a rebuild has every
   // document written again below, in the persist transaction.
   planFtsTokenizer(run);
@@ -283,6 +287,7 @@ async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexS
     markdownOnDisk,
     assetsOnDisk,
     targeted ? new Set(options.paths) : undefined,
+    rebuild && planDamaged(run, assetFiles, existingDocs),
   );
   if (!persisted) {
     // Another connection changed the index after this targeted run read it.
