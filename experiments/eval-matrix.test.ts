@@ -1166,3 +1166,20 @@ test("#1569 expands with pinned cases and reports unavailable on replay and matr
   expect(dispatched.status).toBe("unavailable");
   expect(dispatched.reason).toContain("#1569");
 });
+
+test("#1579 expands with pinned cases and reports unavailable on replay and matrix dispatch", async () => {
+  const input = {
+    ...plan,
+    issue: 1579,
+    repetitions: 1,
+    targets: [{ ...plan.targets[0], provider: "typesafe", model: "jev-1.13.0" }],
+  };
+  const cells = expand(input);
+  expect(cells).toHaveLength(1);
+  expect(cells[0].scenario).toBe("1579-opportunity-lifecycle");
+  const replayed = await replay()(cells[0], "", new AbortController().signal);
+  expect(replayed).toMatchObject({ status: "unavailable", runIds: [] });
+  const dispatched = await scenarioDispatch(input, null)(cells[0], "", new AbortController().signal);
+  expect(dispatched.status).toBe("unavailable");
+  expect(dispatched.reason).toContain("#1579");
+});

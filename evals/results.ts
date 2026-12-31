@@ -288,6 +288,36 @@ function arms(issue: number, d: Raw): Arm[] {
       };
     });
   }
+  if (issue === 1579) {
+    const names = (["current", "candidate", "pipeline"] as const).filter((arm) => d[arm]?.held);
+    if (!names.length) throw Error("Incomplete #1579 comparison");
+    return names.map((arm) => {
+      const armRows = rows.filter((r) => r.arm === arm);
+      const heldRows = armRows.filter((r) => r.split === "held-out");
+      const block = d[arm];
+      const held = block.held;
+      const veto = (kind: string) =>
+        heldRows.filter((r) => Array.isArray(r.vetoes) && r.vetoes.includes(kind)).length;
+      return {
+        arm,
+        summary: {
+          ...held,
+          mapping: heldRows.filter((r) => r.checks?.mapping).length,
+          primaryExact: block.primary?.exact ?? null,
+          primaryN: block.primary?.n ?? null,
+          cancellationExact: block.cancellations?.exact ?? null,
+          cancellationN: block.cancellations?.n ?? null,
+          wrongTarget: veto("wrong-target"),
+          contentLoss: veto("content-loss"),
+          ambiguousTargetWrite: veto("ambiguous-target-write"),
+          unrelatedFocusLoss: veto("unrelated-focus-loss"),
+          unrelatedWrite: veto("unrelated-write"),
+          callHistoryLoss: veto("call-history-loss"),
+        },
+        rows: armRows,
+      };
+    });
+  }
   if (issue === 3452)
     return d.summaries.heldOut.map((summary: Raw) => ({ arm: summary.profile, summary, rows }));
   const raw = d.summary ?? d.summaries ?? d.heldOut ?? d.metrics;
@@ -465,6 +495,39 @@ function measures(issue: number, s: Raw): Metric[] {
     case 845:
       add("exact", "Exact updates", s.exact, "Opportunity updates with all checks passing");
       add("mapping", "Correct mappings", s.mapping, "Updates mapped to the expected opportunity");
+      break;
+    case 1579:
+      add("exact", "Exact updates", s.exact, "Held-out opportunity updates passing every check");
+      if (s.primaryExact !== null && s.primaryExact !== undefined)
+        add(
+          "primary",
+          "Primary exact updates",
+          s.primaryExact,
+          "Primary held-out updates excluding the duplicate-focus safety case",
+          s.primaryN,
+        );
+      if (s.cancellationExact !== null && s.cancellationExact !== undefined)
+        add(
+          "cancellations",
+          "Exact cancellations",
+          s.cancellationExact,
+          "Held-out cancellations passing every check",
+          s.cancellationN,
+        );
+      add(
+        "mapping",
+        "Correct mappings",
+        s.mapping,
+        "Held-out updates mapped to the expected opportunity",
+      );
+      if (s.agreeing !== undefined)
+        add(
+          "agreement",
+          "Agreement",
+          s.agreeing,
+          "Held-out cases with identical outcomes across repetitions",
+          s.cases,
+        );
       break;
     case 846:
       add("joint", "Fully correct", s.joint, "Correct outcome, target and fields without veto");
@@ -655,11 +718,15 @@ function modelFor(arm: string, d: Raw, issue?: number) {
       d.models?.current ??
       d.models?.claude ??
       d.models?.skill ??
-      (issue === 1569 ? "claude-sonnet-5-5" : null)
+      (issue === 1569 || issue === 1579 ? "claude-sonnet-5-5" : null)
     );
   if (arm.endsWith("-rerun")) return d.currentModel;
   if (["candidate", "jev", "jev-code", "routing-839"].includes(arm))
-    return d.models?.jev ?? d.models?.candidate ?? (issue === 1569 ? "jev-1.13.0" : null);
+    return (
+      d.models?.jev ??
+      d.models?.candidate ??
+      (issue === 1569 || issue === 1579 ? "jev-1.13.0" : null)
+    );
   if (arm === "judge" || arm.includes("+jev")) return d.jev?.requestedModel ?? null;
   return d.model ?? null;
 }
@@ -680,6 +747,10 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
     "unsupportedSummaryRows",
     "leaked",
     "falseAcknowledgements",
+    "ambiguousTargetWrite",
+    "unrelatedFocusLoss",
+    "unrelatedWrite",
+    "callHistoryLoss",
   ]) {
     if (k in s) destructive[k] = Array.isArray(s[k]) ? s[k].length : s[k];
   }

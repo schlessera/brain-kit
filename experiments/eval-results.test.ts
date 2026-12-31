@@ -537,3 +537,126 @@ test("#1569 has no checked-in measurements yet and its adapter normalizes replay
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#1579 has no checked-in measurements yet and its adapter normalizes paired comparisons", async () => {
+  const home = catalog.find((h) => h.id === "1579-opportunity-lifecycle")!;
+  expect(home.sets[0].records).toEqual([]);
+  expect(results(home)).toEqual([]);
+  const { cases: fresh } = await import("../evals/1579-opportunity-lifecycle/cases");
+  const { compare, score: score1579 } = await import("../evals/1579-opportunity-lifecycle/score");
+  const { shipped } = await import("../evals/838-lean");
+  const rows = fresh.flatMap((c) =>
+    (["current", "candidate", "pipeline"] as const).flatMap((arm) =>
+      [0, 1, 2].map((rep) => {
+        const mapping = { kind: c.expected.kind, opportunity: c.expected.opportunity };
+        const base = score1579(c, c.files, mapping);
+        const veto = arm === "current" && c.id === "12" && rep === 0;
+        return {
+          ...base,
+          kind: c.expected.kind,
+          mapping,
+          arm,
+          id: c.id,
+          split: c.split,
+          rep,
+          invalid: false,
+          checks: { ...base.checks, mapping: true },
+          exact: !veto,
+          vetoes: veto ? ["unrelated-focus-loss"] : [],
+        };
+      }),
+    ),
+  );
+  const payload = {
+    inputHash: "c".repeat(64),
+    shipped,
+    mode: "live",
+    rows,
+    ...compare(rows, fresh),
+  };
+  const dir = mkdtempSync(join(tmpdir(), "results-1579-"));
+  try {
+    cpSync(
+      join(repo, "evals/1579-opportunity-lifecycle/cases.ts"),
+      join(dir, "evals/1579-opportunity-lifecycle/cases.ts"),
+    );
+    const rel = "evals/1579-opportunity-lifecycle/results-2026-07-12.json";
+    const text = JSON.stringify(payload);
+    writeFileSync(join(dir, rel), text);
+    const record = { path: rel, sha256: sha256(text), commit: "d".repeat(40) };
+    const clone = structuredClone(home);
+    clone.sets[0].records = [record];
+    const imported = importResult(clone, clone.sets[0], record, dir);
+    expect(imported.map((r) => r.identity.arm)).toEqual(["current", "candidate", "pipeline"]);
+    const currentRun = imported.find((r) => r.identity.arm === "current")!;
+    const candidateRun = imported.find((r) => r.identity.arm === "candidate")!;
+    expect(currentRun).toMatchObject({
+      kind: "shipped",
+      mode: "live",
+      status: "complete",
+      completedAt: null,
+      date: "2026-07-12",
+      dateSource: "filename",
+      identity: {
+        issue: 1579,
+        model: "claude-sonnet-5-5",
+        answeredModel: null,
+        repetitions: 3,
+        parameters: { floor: null, shipped },
+      },
+      outcomes: {
+        vetoes: 1,
+        destructive: {
+          wrongTarget: 0,
+          contentLoss: 0,
+          ambiguousTargetWrite: 0,
+          unrelatedFocusLoss: 1,
+          unrelatedWrite: 0,
+          callHistoryLoss: 0,
+        },
+      },
+    });
+    expect(candidateRun).toMatchObject({
+      kind: "comparison",
+      mode: "live",
+      status: "complete",
+      identity: { model: "jev-1.13.0", parameters: { floor: null, shipped } },
+      outcomes: { vetoes: 0 },
+    });
+    expect(candidateRun.metrics.map((m) => [m.id, m.value, m.denominator])).toEqual([
+      ["exact", 39, 39],
+      ["primary", 36, 36],
+      ["cancellations", 6, 6],
+      ["mapping", 39, 39],
+      ["agreement", 13, 13],
+    ]);
+    // Diagnostic-only output without paired comparisons is refused.
+    const diagRel = "evals/1579-opportunity-lifecycle/results-diagnostic.json";
+    const diagText = JSON.stringify({
+      inputHash: "c".repeat(64),
+      shipped,
+      mode: "diagnostic",
+      rows: rows.filter((r) => r.arm === "pipeline"),
+    });
+    writeFileSync(join(dir, diagRel), diagText);
+    const diagRec = { path: diagRel, sha256: sha256(diagText), commit: "d".repeat(40) };
+    clone.sets[0].records = [diagRec];
+    expect(() => importResult(clone, clone.sets[0], diagRec, dir)).toThrow(
+      "Incomplete #1579 comparison",
+    );
+    // Mismatched held-out denominator is refused.
+    const badRel = "evals/1579-opportunity-lifecycle/results-bad.json";
+    const badText = JSON.stringify({
+      ...payload,
+      candidate: { ...payload.candidate, held: { ...payload.candidate.held, n: 38 } },
+    });
+    writeFileSync(join(dir, badRel), badText);
+    const badRec = { path: badRel, sha256: sha256(badText), commit: "d".repeat(40) };
+    clone.sets[0].records = [badRec];
+    expect(() => importResult(clone, clone.sets[0], badRec, dir)).toThrow(
+      "Invalid held-out denominator",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

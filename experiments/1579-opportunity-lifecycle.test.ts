@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cleanup, makeTempBrain } from "../packages/core/tests/cli-harness";
 import { runCliInProcess } from "../packages/core/tests/cli-in-process-runner";
@@ -209,4 +210,24 @@ test("failing to retire an unchanged call is a miss, not a destructive loss", ()
   const prior = score(c, c.files, { kind: "none", opportunity: "none" });
   expect(prior.exact).toBe(false);
   expect(prior.vetoes).toEqual([]);
+});
+
+test("the #1579 manifest pins cases.ts with no fabricated result records", () => {
+  const manifest = JSON.parse(
+    readFileSync(
+      join(import.meta.dir, "../evals/1579-opportunity-lifecycle/manifest.json"),
+      "utf8",
+    ),
+  );
+  const casesBytes = readFileSync(
+    join(import.meta.dir, "../evals/1579-opportunity-lifecycle/cases.ts"),
+  );
+  expect(manifest.id).toBe("1579-opportunity-lifecycle");
+  expect(manifest.sets[0].records).toEqual([]);
+  expect(manifest.sets[0].cases).toEqual([
+    {
+      path: "evals/1579-opportunity-lifecycle/cases.ts",
+      sha256: createHash("sha256").update(casesBytes).digest("hex"),
+    },
+  ]);
 });
