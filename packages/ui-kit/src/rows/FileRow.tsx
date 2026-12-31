@@ -23,8 +23,9 @@ import type { FileKind, Tone, ViewState } from "../types.js";
  * count or a staleness note. All three optional.
  *
  * `view` swaps the whole row for a `Placeholder` at row size, with this
- * component's own copy: "Empty folder", "Folder unreadable / Permission denied
- * on the host." Both overridable through `stateMessage` / `stateDetail`.
+ * component's own title: "Empty folder", "Folder unreadable", overridable
+ * through `stateMessage`. Anything more, such as why the folder is unreadable,
+ * is the caller's `stateDetail`, which has no default (#2537).
  *
  * Loading is the row itself in ghost text (#1116): borderless as before, at
  * its depth, with the name as a sans ghost — as long as `label` when the

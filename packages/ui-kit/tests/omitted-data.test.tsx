@@ -31,7 +31,9 @@ import { StatTiles } from "../src/blocks/StatTiles.js";
 import { StepList } from "../src/blocks/StepList.js";
 import { TimelineList } from "../src/blocks/TimelineList.js";
 import { TrendChart } from "../src/blocks/TrendChart.js";
+import { PolicyBand } from "../src/chrome/ChatPolicyOverview.js";
 import { MessageBubble } from "../src/chrome/MessageBubble.js";
+import { PolicyDisc, chatPolicyTitle } from "../src/chrome/PolicyDisc.js";
 import { ScreenHeader } from "../src/chrome/ScreenHeader.js";
 import { TabBar } from "../src/chrome/TabBar.js";
 import { ComparisonTable } from "../src/conversation/ComparisonTable.js";
@@ -43,6 +45,8 @@ import { SuggestionChips } from "../src/conversation/SuggestionChips.js";
 import { ActionCard } from "../src/decisions/ActionCard.js";
 import { ApprovalCard } from "../src/decisions/ApprovalCard.js";
 import { AskUserCard } from "../src/decisions/AskUserCard.js";
+import { AskUserGroupCard } from "../src/decisions/AskUserGroupCard.js";
+import { HygieneCard } from "../src/decisions/HygieneCard.js";
 import { NotificationCard } from "../src/decisions/NotificationCard.js";
 import { CommandPalette } from "../src/desktop/CommandPalette.js";
 import { SideRail } from "../src/desktop/SideRail.js";
@@ -487,5 +491,149 @@ describe("an omitted state is not claimed", () => {
         { ...spot, marker: "end" },
       ]),
     ).toEqual(["S/E"]);
+  });
+});
+
+/**
+ * A state the caller chose keeps its title, and nothing else: why it happened,
+ * what followed and how many are the caller's to say.
+ */
+describe("a chosen state states no reason and no count of its own", () => {
+  const noop = () => {};
+  const hygiene = {
+    title: "A dead link",
+    severity: "MUST FIX",
+    category: "link",
+    path: "charts/scheria.md",
+    provenance: "watch",
+    priority: "soon",
+  };
+  const questions = [{ header: "Harbour", question: "Which harbour?", options: [] }];
+
+  /** One stated detail: the state's own words, and the words a value adds. */
+  const DETAILS: {
+    label: string;
+    draw: (value?: string) => ReactElement;
+    own: string[];
+    value: string;
+  }[] = [
+    {
+      label: "ASK_DISMISSAL_REASON",
+      draw: (v) => <AskUserCard state="dismissed" lapsedNote={v} />,
+      own: ["Unanswered — the turn ended"],
+      value: "the tide turned first",
+    },
+    {
+      label: "ASK_DISMISSAL_REASON_WITH_ASK_AGAIN",
+      draw: (v) => <AskUserCard state="dismissed" lapsedNote={v} onAskAgain={noop} />,
+      own: ["Unanswered — the turn ended", "Ask again"],
+      value: "the tide turned first",
+    },
+    {
+      label: "GROUP_DISMISSAL_REASON",
+      draw: (v) => (
+        <AskUserGroupCard id="g" questions={questions} state="dismissed" lapsedNote={v} />
+      ),
+      own: ["Unanswered — the turn ended", "Harbour", "Which harbour?"],
+      value: "the tide turned first",
+    },
+    {
+      label: "GROUP_DISMISSAL_REASON_WITH_ASK_AGAIN",
+      draw: (v) => (
+        <AskUserGroupCard
+          id="g"
+          questions={questions}
+          state="dismissed"
+          lapsedNote={v}
+          onAskAgain={noop}
+        />
+      ),
+      own: ["Unanswered — the turn ended", "Harbour", "Which harbour?", "Ask again"],
+      value: "the tide turned first",
+    },
+    {
+      label: "ACTION_ERROR_CAUSE",
+      draw: (v) => <ActionCard state="error" stateDetail={v} />,
+      own: ["Actions unavailable", "Retry"],
+      value: "the mast is down",
+    },
+    {
+      label: "FILE_ERROR_CAUSE",
+      draw: (v) => <FileRow view="error" stateDetail={v} />,
+      own: ["Folder unreadable", "Retry"],
+      value: "the mast is down",
+    },
+    {
+      label: "QUEUE_ERROR_CAUSE",
+      draw: (v) => <QueueItemRow view="error" stateDetail={v} />,
+      own: ["Queue unreachable", "Retry"],
+      value: "the mast is down",
+    },
+    {
+      label: "SEARCH_ERROR_CAUSE",
+      draw: (v) => <SearchResultCard view="error" stateDetail={v} />,
+      own: ["Search index offline", "Re-index"],
+      value: "the mast is down",
+    },
+  ];
+
+  test.each(DETAILS)("$label", ({ label, draw, own, value }) => {
+    expect(words(draw()).toSorted(), `${label}_OMITTED`).toEqual(own.toSorted());
+    expect(renderToStaticMarkup(draw("")), `${label}_BLANK`).toBe(renderToStaticMarkup(draw()));
+    expect(words(draw(value)).toSorted(), `${label}_EXPLICIT`).toEqual([...own, value].toSorted());
+  });
+
+  test("HygieneCard: a refusal and a failed check name no cause", () => {
+    const refused = (reason?: string) =>
+      words(<HygieneCard {...hygiene} state="refused" reason={reason} />);
+    const failed = (code?: string) =>
+      words(<HygieneCard {...hygiene} state="check_failed" code={code} />);
+    expect(refused(), "REFUSAL_CAUSE_OMITTED").toContain(
+      "Couldn't write charts/scheria.md. Nothing was changed.",
+    );
+    expect(refused("")).toEqual(refused());
+    expect(refused("the file is locked")).toContain(
+      "Couldn't write charts/scheria.md: the file is locked. Nothing was changed.",
+    );
+    expect(failed(), "CHECK_CAUSE_OMITTED").toContain(
+      "The change was written, but the check still fails.",
+    );
+    expect(failed("")).toEqual(failed());
+    expect(failed("link-unresolved")).toContain(
+      "The change was written, but the check still fails: link-unresolved.",
+    );
+  });
+
+  test("AskUserCard: a multi-select counts only answers it was given", () => {
+    const head = (props: { answer?: string; answers?: string[] }) =>
+      words(<AskUserCard state="answered" multi {...props} />);
+    expect(head({}), "ANSWER_COUNT_OMITTED").toEqual(["Answered"]);
+    expect(head({ answers: [] }), "ANSWER_COUNT_EMPTY").toEqual(["Answered"]);
+    expect(head({ answers: ["Phorcys"] })).toEqual([
+      "Answered · 1 chosen",
+      "Phorcys",
+      "you chose 1",
+    ]);
+    expect(head({ answers: ["Phorcys", "Scheria"] })).toEqual([
+      "Answered · 2 chosen",
+      "Phorcys",
+      "you chose 2",
+      "Scheria",
+    ]);
+    expect(head({ answer: "Phorcys" })).toEqual(["Answered · 1 chosen", "Phorcys", "you chose 1"]);
+  });
+
+  test("chat policy: a review with no count gives none, and a given zero stays", () => {
+    const band = (count?: number) => words(<PolicyBand state="review" count={count} />);
+    const disc = (count?: number) =>
+      words(<PolicyDisc state="review" expanded={false} count={count} onClick={noop} />);
+    expect(band(), "BAND_COUNT_OMITTED").toEqual(["Inputs to review"]);
+    expect(band(0)).toEqual(["0 inputs to review"]);
+    expect(band(1)).toEqual(["1 input to review"]);
+    expect(disc(), "DISC_COUNT_OMITTED").toContain("Chat policy: inputs to review");
+    expect(disc(0)).toContain("Chat policy: 0 inputs to review");
+    expect(disc(2)).toContain("Chat policy: 2 inputs to review");
+    expect(chatPolicyTitle("review"), "TITLE_COUNT_OMITTED").toBe("Inputs to review");
+    expect(chatPolicyTitle("review", { count: 2 })).toBe("2 inputs to review");
   });
 });

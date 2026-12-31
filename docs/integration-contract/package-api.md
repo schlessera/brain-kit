@@ -3354,9 +3354,12 @@ and the title of a state the caller chose are still defaults.
 | `EmptyState` | `body`, `meta`, and the title when there is no `variant` |
 | `SideRail`, `TabBar` | the destinations; `SideRail` also the connection status and the spend meter |
 | `InlineToast` | `text`, `target` and `effect` |
-| `AskUserCard` | the question, options and answer, and a time in the default `answerMeta` |
+| `AskUserCard` | the question, options and answer, a time in the default `answerMeta`, and "0 chosen" on an answered `multi` card with no answers: its head is "Answered" |
+| `AskUserCard`, `AskUserGroupCard` | the reason a `dismissed` card lapsed: pass `lapsedNote`. With neither that nor `onAskAgain`, the lapsed row is not drawn |
 | `MapView` | a position, title, subtitle and meta: without one only the caller's words are drawn. Pins merged onto one with no label show only their count (`+1`) |
-| `FileRow`, `QueueItemRow`, `SearchResultCard` | the cause in the error view, and the document count in the empty one |
+| `ActionCard`, `FileRow`, `QueueItemRow`, `SearchResultCard` | the cause in the error view (pass `stateDetail`), and the document count in the empty one |
+| `HygieneCard` | a cause for `refused` or `check_failed` when `reason` or `code` is absent |
+| `PolicyDisc`, `PolicyBand`, `ChatPolicyPanel`, `chatPolicyTitle`, `chatPolicyName`, `policyBandTitle` | "0" in the `review` state when `count` is absent: "Inputs to review". A given `0` is still drawn |
 | the other list, card, row and text components | their example items and text |
 
 `Meter` without a `value` draws an empty track. A `""` or `[]` passed only to

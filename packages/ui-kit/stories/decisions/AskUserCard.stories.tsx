@@ -314,11 +314,16 @@ export const OtherIgnoredOnceAnswered = meta.story({
  * note. The head and border say WHO closed the question: you (answered,
  * accent) · you elsewhere (typed, neutral) · nobody (dismissed, gold, because
  * an unanswered premise is the kit's caution case and may have rotted). No
- * options, no Submit; a lapsed row states the fact and offers "Ask again",
+ * options, no Submit; a lapsed row states the caller's reason and offers "Ask again",
  * because the agent stopped needing the answer but you may still owe it one.
  */
 export const DismissedState = meta.story({
-  args: { state: "dismissed", prompt: undefined, onAskAgain: fn() },
+  args: {
+    state: "dismissed",
+    prompt: undefined,
+    lapsedNote: "the run ended before you answered · nothing was filed",
+    onAskAgain: fn(),
+  },
   play: async ({ canvas, canvasElement, userEvent, args }) => {
     await expect(canvas.getByText("Unanswered — the turn ended")).toBeInTheDocument();
     await expect(
@@ -334,8 +339,8 @@ export const DismissedState = meta.story({
   },
 });
 
-/** D20: no `onAskAgain`, no button. The lapsed row still states the fact,
- * and `lapsedNote` overrides its wording. */
+/** D20: no `onAskAgain`, no button. The lapsed row still states the caller's
+ * `lapsedNote`. */
 export const DismissedWithoutAskAgain = DismissedState.extend({
   args: {
     onAskAgain: undefined,
@@ -446,6 +451,7 @@ export const FourStates = meta.story({
         id="dismissed"
         state="dismissed"
         prompt={undefined}
+        lapsedNote="the run ended before you answered · nothing was filed"
         onAskAgain={fn()}
       />
     </>

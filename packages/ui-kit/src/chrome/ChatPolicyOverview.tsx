@@ -45,7 +45,9 @@ export function policyBandTitle(
 ): string {
   switch (state) {
     case "review":
-      return `${plural(opts.count ?? 0, "input", "inputs")} to review`;
+      return opts.count === undefined
+        ? "Inputs to review"
+        : `${plural(opts.count, "input", "inputs")} to review`;
     case "restricted":
       return "Restricted chat";
     case "recording":

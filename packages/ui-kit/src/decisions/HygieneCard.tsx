@@ -71,9 +71,9 @@ export function HygieneCard(p: HygieneCardProps) {
       : p.state === "stale"
         ? "This file changed since the finding was shown. Nothing was written."
         : p.state === "refused"
-          ? `Couldn't write ${p.path}: ${p.reason ?? "write refused"}. Nothing was changed.`
+          ? `Couldn't write ${p.path}${p.reason ? `: ${p.reason}` : ""}. Nothing was changed.`
           : p.state === "check_failed"
-            ? `The change was written, but the check still fails: ${p.code ?? "check unavailable"}.`
+            ? `The change was written, but the check still fails${p.code ? `: ${p.code}` : ""}.`
             : p.state === "unknown"
               ? "Didn't hear back. Checking again won't apply the change twice."
               : p.state === "still_detected"

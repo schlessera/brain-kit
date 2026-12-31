@@ -118,7 +118,14 @@ function TheCards() {
         answer="“file it with the omens, and tell Eumaeus”"
         answerMeta="taken from your next message · 2m ago"
       />
-      <AskUserCard {...ask} id="dismissed" state="dismissed" prompt={undefined} onAskAgain={fn()} />
+      <AskUserCard
+        {...ask}
+        id="dismissed"
+        state="dismissed"
+        prompt={undefined}
+        lapsedNote="the run ended before you answered · nothing was filed"
+        onAskAgain={fn()}
+      />
     </div>
   );
 }
@@ -802,6 +809,7 @@ function GroupHarness(p: {
       onSubmit={p.onSubmit ?? fn()}
       onDismiss={fn()}
       onAskAgain={p.onAskAgain}
+      lapsedNote="dismissed · the agent got no answer"
       answerMeta="you answered · 2m ago"
       questions={questions.map((q, i) => {
         const value = values[i]!;

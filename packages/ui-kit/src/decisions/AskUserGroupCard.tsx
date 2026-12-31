@@ -38,6 +38,7 @@ export interface AskUserGroupCardProps {
   /** The answered head's icon, replaced alongside `recordHead`. */
   recordIcon?: IconName;
   answerMeta?: string;
+  /** Why a `dismissed` card lapsed, on its lapsed row. No default. */
   lapsedNote?: string;
   onSubmit?: (
     answers: Record<string, string>,
@@ -277,7 +278,7 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
               </div>
             ) : null}
           </div>
-          {dismissed ? (
+          {dismissed && (p.lapsedNote || p.onAskAgain) ? (
             <div
               data-group-lapsed
               style={{
@@ -301,7 +302,7 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
                   color: color.inkDim,
                 }}
               >
-                {p.lapsedNote ?? "dismissed · the agent got no answer"}
+                {p.lapsedNote}
               </span>
               {p.onAskAgain ? (
                 <Button
