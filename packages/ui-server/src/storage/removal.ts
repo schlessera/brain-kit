@@ -1,3 +1,4 @@
+import { requireCore } from "../core-peer.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { subprocessEnv } from "../config/env.js";
 import { INDEX_DIR } from "@schlessera/brain-common/internal/index-location";
@@ -5,7 +6,6 @@ import { INDEX_DIR } from "@schlessera/brain-common/internal/index-location";
 import type { Database } from "bun:sqlite";
 import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
 import type { StorageAttachmentVersion } from "@schlessera/brain/storage";
 import type {
   JournalVersion,
@@ -25,7 +25,6 @@ import type { WriterGate } from "../brain/writer-gate.js";
 import { StorageUnavailable, type StorageCoordinator } from "./coordinator.js";
 import { readRemovalFacts } from "./removal-facts.js";
 import { storageObservation } from "./maintenance.js";
-import { coreReader } from "./process.js";
 
 const STORAGE_REMOVAL_LIMITS = Object.freeze({
   items: 32,
@@ -97,19 +96,18 @@ export function createStorageRemoval(
   let core: CoreStorage | undefined;
   function attachments() {
     if (core) return core;
-    const loaded: CoreStorage = createRequire(import.meta.url)(coreReader(brain, "storage"));
-    for (const name of [
-      "inspectStorageAttachment",
-      "removeStorageAttachment",
-      "restoreStorageAttachment",
-      "storageAttachmentPath",
-      "storageAttachmentVacant",
-      "StorageAttachmentRefusal",
-    ] as const) {
-      if (typeof loaded[name] !== "function")
-        throw new Error("Attachment recovery entry unavailable.");
-    }
-    return (core = loaded);
+    return (core = requireCore<CoreStorage>(
+      "storage",
+      [
+        "inspectStorageAttachment",
+        "removeStorageAttachment",
+        "restoreStorageAttachment",
+        "storageAttachmentPath",
+        "storageAttachmentVacant",
+        "StorageAttachmentRefusal",
+      ],
+      brain,
+    ));
   }
   const record = (
     root: string,
