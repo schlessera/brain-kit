@@ -217,6 +217,7 @@ export async function mechanicalHygiene(
           : data.updated instanceof Date
             ? data.updated.toISOString().slice(0, 10)
             : null);
+      const statusAbsent = data.status === undefined || data.status === null || data.status === "";
       if (detectUpdated) {
         detectDocs.push({
           id: detectDocs.length,
@@ -224,7 +225,7 @@ export async function mechanicalHygiene(
           content,
           title: typeof data.title === "string" ? data.title : "",
           type: String(data.type ?? ""),
-          status: excluded ? "archived" : String(data.status ?? ""),
+          status: excluded ? "archived" : statusAbsent ? "" : String(data.status ?? ""),
           updated: detectUpdated,
           relevance: "",
           next_review: null,
@@ -233,7 +234,7 @@ export async function mechanicalHygiene(
         });
       }
       if (excluded || data.status === "archived") continue;
-      if (!created || !updated || !validStatus(data.status)) {
+      if (!created || !updated || (!statusAbsent && !validStatus(data.status))) {
         if (data.updated !== undefined || data.created !== undefined)
           skip(path, "Expected calendar dates and a supported status");
         continue;
@@ -258,7 +259,9 @@ export async function mechanicalHygiene(
         content,
         title: typeof data.title === "string" ? data.title : "",
         type: String(data.type ?? ""),
-        status: data.status,
+        // Keep absent status empty rather than inventing "active": table repairs require
+        // an explicit valid detail status, while date repairs never touch status.
+        status: statusAbsent ? "" : String(data.status),
         updated,
         relevance: "",
         next_review: null,

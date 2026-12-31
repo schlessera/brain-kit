@@ -661,3 +661,171 @@ for (const kind of ["detail", "config"] as const) {
     }
   });
 }
+
+// --- F2: Optional missing status in eligible non-inbox documents ---
+
+test("non-inbox document without status is silent when healthy and repairs reversed dates without inserting status", async () => {
+  const healthyDoc = [
+    "---",
+    "type: context",
+    "title: Loose idea",
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "---",
+    "",
+    "Odysseus notes a hull improvement.",
+    "",
+  ].join("\n");
+  brain(
+    {
+      "context/loose-idea.md": healthyDoc,
+      "context/null-status.md": healthyDoc.replace(
+        "updated: 2026-07-05",
+        "updated: 2026-07-05\nstatus:",
+      ),
+      "context/blank-status.md": healthyDoc.replace(
+        "updated: 2026-07-05",
+        'updated: 2026-07-05\nstatus: ""',
+      ),
+    },
+    "2026-07-05T12:00:00Z",
+  );
+  const preview = await run();
+  expect(preview.proposals).toEqual([]);
+  expect(preview.manual).toEqual([]);
+  const extraPath = join(root, "extra.json");
+  writeFileSync(extraPath, JSON.stringify(preview.manual));
+  const reconciled = await runCliInProcess(root, [
+    "hygiene",
+    "reconcile",
+    "--extra",
+    extraPath,
+    "--dry-run",
+    "--json",
+  ]);
+  expect(reconciled.code, reconciled.stderr).toBe(0);
+  expect(
+    JSON.parse(reconciled.stdout).detected.filter(
+      (d: { category: string }) => d.category === "mechanical-review",
+    ),
+  ).toEqual([]);
+
+  // Same non-inbox document with reversed dates repairs exact bytes without inventing a status line.
+  cleanup(root);
+  const reversed = healthyDoc
+    .replace("created: 2026-07-01", "created: 2026-07-08")
+    .replace("updated: 2026-07-05", "updated: 2026-07-02");
+  brain({ "context/loose-idea.md": reversed }, "2026-07-10T12:00:00Z");
+  const revPreview = await run();
+  expect(revPreview.manual).toEqual([]);
+  expect(revPreview.proposals).toEqual([
+    { path: "context/loose-idea.md", fix: "Set created and updated to 2026-07-10" },
+  ]);
+  const applied = await run(revPreview.previewToken);
+  expect(applied.status).toBe("applied");
+  expect(applied.applied).toEqual(["context/loose-idea.md"]);
+  expect(readFileSync(join(root, "context/loose-idea.md"), "utf8")).toBe(
+    reversed
+      .replace("created: 2026-07-08", "created: 2026-07-10")
+      .replace("updated: 2026-07-02", "updated: 2026-07-10"),
+  );
+  expect(readFileSync(join(root, "context/loose-idea.md"), "utf8")).not.toContain("status:");
+});
+
+test("explicit unsupported status stays manual, statusless detail never edits a lagging row, and statusless index repairs from explicit detail", async () => {
+  const unknownDoc = [
+    "---",
+    "type: context",
+    "title: Bad status",
+    "status: unknown",
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "---",
+    "",
+    "Odysseus marks an unknown state.",
+    "",
+  ].join("\n");
+  brain({ "context/bad.md": unknownDoc }, "2026-07-05T12:00:00Z");
+  const badPreview = await run();
+  expect(badPreview.proposals).toEqual([]);
+  expect(badPreview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/bad.md",
+      message: "Expected calendar dates and a supported status",
+    }),
+  );
+
+  // Lagging row whose detail lacks status stays manual with bytes unchanged; healthy table is silent.
+  cleanup(root);
+  const statuslessDetail = [
+    "---",
+    "type: context",
+    "title: Raft",
+    "created: 2026-07-01",
+    "updated: 2026-07-10",
+    "---",
+    "",
+    "Odysseus checks the oars.",
+    "",
+  ].join("\n");
+  const laggingIndex = [
+    "---",
+    "type: index",
+    "title: Voyage",
+    "created: 2026-07-01",
+    "updated: 2026-07-01",
+    "---",
+    "",
+    "| Link | Status | Updated |",
+    "| --- | --- | --- |",
+    "| [Raft](raft.md) | draft | 2026-07-01 |",
+    "",
+  ].join("\n");
+  brain(
+    { "context/_index.md": laggingIndex, "context/raft.md": statuslessDetail },
+    "2026-07-10T12:00:00Z",
+  );
+  const beforeLag = snapshot({
+    "context/_index.md": laggingIndex,
+    "context/raft.md": statuslessDetail,
+  });
+  const lagPreview = await run();
+  expect(lagPreview.proposals).toEqual([]);
+  expect(lagPreview.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/_index.md",
+      message: "Invalid or unsupported row or detail fields",
+    }),
+  );
+  expect(
+    snapshot({ "context/_index.md": laggingIndex, "context/raft.md": statuslessDetail }),
+  ).toEqual(beforeLag);
+
+  // Same table without lag is silent.
+  cleanup(root);
+  const healthyIndex = laggingIndex.replace("2026-07-01 |", "2026-07-10 |");
+  brain(
+    { "context/_index.md": healthyIndex, "context/raft.md": statuslessDetail },
+    "2026-07-10T12:00:00Z",
+  );
+  const healthyPreview = await run();
+  expect(healthyPreview.proposals).toEqual([]);
+  expect(healthyPreview.manual).toEqual([]);
+
+  // An index without status can still be repaired from a detail with an explicit valid status.
+  cleanup(root);
+  const explicitDetail = statuslessDetail.replace("title: Raft", "title: Raft\nstatus: active");
+  brain(
+    { "context/_index.md": laggingIndex, "context/raft.md": explicitDetail },
+    "2026-07-10T12:00:00Z",
+  );
+  const idxPreview = await run();
+  expect(idxPreview.manual).toEqual([]);
+  expect(idxPreview.proposals).toHaveLength(1);
+  const idxApplied = await run(idxPreview.previewToken);
+  expect(idxApplied.status).toBe("applied");
+  expect(readFileSync(join(root, "context/_index.md"), "utf8")).toContain(
+    "| [Raft](raft.md) | active | 2026-07-10 |",
+  );
+  expect(readFileSync(join(root, "context/_index.md"), "utf8")).not.toContain("status:");
+});
