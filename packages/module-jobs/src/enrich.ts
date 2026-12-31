@@ -42,13 +42,13 @@
 import {
   extractJsonLd,
   jsonLdByType,
-  stripHtml,
   type FetchOptions,
   type ScrapeClient,
   Semaphore,
   hostOf,
 } from "@schlessera/brain-scrape";
 
+import { htmlToText } from "./html-text.js";
 import type { RawJob, Source } from "./types.js";
 
 export interface EnrichmentConfig {
@@ -151,7 +151,7 @@ function detailUrl(job: RawJob, hosts: readonly string[]): string | undefined {
  * stores. `<p>&nbsp;</p>` is not a description, from a page or from a feed.
  */
 function hasText(description: string | undefined): boolean {
-  return !!description && stripHtml(description).trim().length > 0;
+  return !!description && htmlToText(description).trim().length > 0;
 }
 
 /** The first `JobPosting` description on a page that has text, as served. */

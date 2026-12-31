@@ -1,7 +1,8 @@
 import { BaseAdapter, UNKNOWN_COMPANY } from "./base.js";
+import { htmlToText } from "../html-text.js";
 import { salaryFields } from "../salary.js";
 import type { RawJob } from "../types.js";
-import { stripHtml, type AdapterRunOptions } from "@schlessera/brain-scrape";
+import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
 // SimplyHired uses Chakra UI with consistent class patterns
 const BASE_URL = "https://www.simplyhired.com/search";
@@ -41,7 +42,7 @@ const AMOUNTS_RE =
 function salaryText(card: string): string | undefined {
   const shown =
     card.match(/data-testid="salaryChip-[^"]*"[^>]*>([\s\S]*?)<\/span>/i) ?? card.match(AMOUNTS_RE);
-  return shown ? stripHtml(shown[1]) : undefined;
+  return shown ? htmlToText(shown[1]) : undefined;
 }
 
 export class SimplyHiredAdapter extends BaseAdapter {
@@ -119,7 +120,7 @@ export class SimplyHiredAdapter extends BaseAdapter {
 
     while ((match = linkRegex.exec(html)) !== null) {
       const [, href, id, titleHtml] = match;
-      const title = stripHtml(titleHtml).trim();
+      const title = htmlToText(titleHtml).trim();
 
       if (id) starts.push({ id, at: match.index });
       // Skip navigation/filter links, only want actual job titles
@@ -149,13 +150,13 @@ export class SimplyHiredAdapter extends BaseAdapter {
         context.match(/class="[^"]*company[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/<span[^>]*data-testid="[^"]*company[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/class="[^"]*employer[^"]*"[^>]*>([\s\S]*?)<\//);
-      const company = (companyMatch && stripHtml(companyMatch[1]).trim()) || UNKNOWN_COMPANY;
+      const company = (companyMatch && htmlToText(companyMatch[1]).trim()) || UNKNOWN_COMPANY;
 
       // Extract location
       const locationMatch =
         context.match(/class="[^"]*location[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/Remote[^<]*/i);
-      const location = locationMatch ? stripHtml(locationMatch[0]) : "Remote";
+      const location = locationMatch ? htmlToText(locationMatch[0]) : "Remote";
 
       const pay = salaryText(card);
       // Only dollar pay is taken. `salaryFields` leaves out other dollars.

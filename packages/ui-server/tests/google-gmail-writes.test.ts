@@ -5,8 +5,9 @@
  * draft update's provenance and snapshot, and the update refusals
  * `update_draft`'s merge semantics force, before any card (#4213); a send
  * bound to exactly the fields its card shows and to the digest ledger, the
- * send lock against a draft save, and a trash that always asks and records no
- * inverse (#4214).
+ * send lock against a draft save (#4214), and a trash that records the inverse
+ * an undo restores it from, or, holding a label no undo can put back, asks and
+ * records none (#6003).
  *
  * Keyless and offline.
  */
@@ -398,6 +399,7 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
         "update_draft",
         "send_message",
         "trash_message",
+        "untrash_message",
       ].includes(request.params.name ?? ""),
     );
   /** Read cards and write cards, in the order shown. */
@@ -2380,7 +2382,7 @@ test("host modify whose allowed answer never leaves keeps what changed, reports 
 
 // ------------------------------------------------------------------ bounds and concurrency
 
-test("the confirmation audit keeps at most 26 entries, and the governance schema takes 26 and refuses 27", () => {
+test("a write's confirmation audit keeps at most 26 entries, and the governance schema takes an undo's 51 and refuses 52", () => {
   const metadata = { tool: "update_message_labels" as const, choices: ["ALLOW_ONCE", "DENY_ONCE"] };
   const request = {
     ...metadata,
@@ -2411,11 +2413,13 @@ test("the confirmation audit keeps at most 26 entries, and the governance schema
     spec.safeParse({ ...base, confirmations: audit.confirmations }).success,
     "SCHEMA_CONFIRMATIONS_26_ACCEPTED",
   ).toBe(true);
-  expect(
-    spec.safeParse({ ...base, confirmations: [...audit.confirmations!, audit.confirmations![0]] })
-      .success,
-    "SCHEMA_CONFIRMATIONS_27_REFUSED",
-  ).toBe(false);
+  // A trash's undo confirms two requests for each of its 25 messages (#6003).
+  const many = (count: number) =>
+    spec.safeParse({ ...base, confirmations: Array(count).fill(audit.confirmations![0]) }).success;
+  expect([many(51), many(52)], "SCHEMA_CONFIRMATIONS_51_ACCEPTED_52_REFUSED").toEqual([
+    true,
+    false,
+  ]);
 });
 
 test("host concurrent card-less modifies in one turn share reversible_per_turn: one of two-message pairs runs card-less under a budget of two, the other asks", async () => {
@@ -2687,6 +2691,33 @@ test("host send refuses before any card: another sender, an HTML part, a recipie
       ],
       `HOST_SEND_NO_CARD_NO_SEND ${name}`,
     ).toEqual([0, 0, { n: 0 }]);
+  }
+});
+
+test("host send denied by its operation or its class reaches Google with no request; gmail.draft.send: ask over a class deny reads the draft, asks, and sends nothing on a decline (#6003)", async () => {
+  for (const [override, reason] of [
+    [null, "class_denied"],
+    ["deny", "operation_denied"],
+    ["ask", null],
+  ] as const) {
+    const name = `gmail.draft.send=${override}`;
+    const f = fixture("ask", {
+      policy: (p) => ({
+        ...p,
+        modes: { ...p.modes, irreversible: "deny" },
+        operations: { ...p.operations, ...(override ? { "gmail.draft.send": override } : {}) },
+      }),
+    });
+    const draftId = f.mailbox.seedDraft(SEND_FIELDS);
+    f.answer(async () => ({ behavior: "deny", message: "Keep the letter." }));
+    expect(await f.call(sendCall(draftId)), `HOST_SEND_DENY ${name}`).toMatchObject({
+      ok: false,
+      error: reason ? { code: "policy_denied", reason } : { code: "approval_declined" },
+    });
+    expect(f.cards, `HOST_SEND_DENY_CARDS ${name}`).toHaveLength(reason ? 0 : 1);
+    if (reason) expect(f.fake.requests, `HOST_SEND_DENY_NO_REQUEST ${name}`).toEqual([]);
+    else expect(callNames(f), `HOST_SEND_ASK_READS ${name}`).not.toEqual([]);
+    expect([f.writes(), f.mailbox.sent], `HOST_SEND_DENY_NOTHING_SENT ${name}`).toEqual([[], []]);
   }
 });
 
@@ -3331,9 +3362,15 @@ test("host send card whose lock cannot be released after its send left answers t
   ).toEqual(["Google card lock release failed: Error"]);
 });
 
-test("host trash: always a card, one trash_message call per message, and no inverse recorded", async () => {
-  // Reversible writes run card-less here; a trash still asks.
-  const f = fixture("allow");
+/** The labels a message no undo can restore carries: `update_message_labels` cannot add SPAM. */
+const spam = (f: ReturnType<typeof fixture>, id: string) => {
+  f.mailbox.messages.get(id)!.labelIds = ["SPAM"];
+};
+
+test("host trash of a message an undo cannot restore: a card whatever the policy allows, one trash_message call per message, and no inverse recorded", async () => {
+  // Reversible writes run card-less here, a trash by name too; one with a label no undo can put back still asks.
+  const f = fixture("allow", { policy: trashPolicy({}, "allow") });
+  spam(f, SWINE);
   const result = await f.call({
     tool: "brain_google_gmail_trash",
     input: { message_ids: [HALL, SWINE] },
@@ -3380,6 +3417,191 @@ test("host trash: always a card, one trash_message call per message, and no inve
   ]);
 });
 
+/** The labels each message carried before its trash, as its inverse keeps them. */
+const HELD: Record<string, string[]> = {
+  [HALL]: ["INBOX", "UNREAD"],
+  [LOOM]: ["INBOX", "Label_12"],
+  [SWINE]: ["INBOX", "STARRED"],
+  [BOW]: ["INBOX"],
+};
+const held = (...ids: string[]) => ids.map((id) => ({ message_id: id, label_ids: HELD[id]! }));
+const TRASH_TWO: GoogleToolCall = {
+  tool: "brain_google_gmail_trash",
+  input: { message_ids: [HALL, LOOM] },
+};
+
+/** The MCP tools Google was asked to run, in order. */
+const callNames = (f: ReturnType<typeof fixture>) =>
+  f.fake.requests.flatMap((request) => request.params.name ?? []);
+
+/** The policy with these class modes and trash override: every other field the fixture's. */
+const trashPolicy =
+  (
+    modes: Partial<GooglePolicy["modes"]>,
+    trash: "deny" | "ask" | "allow" | null,
+  ): ((p: GooglePolicy) => GooglePolicy) =>
+  (p) => ({
+    ...p,
+    modes: { ...p.modes, ...modes },
+    operations: { ...p.operations, ...(trash ? { "gmail.trash": trash } : {}) },
+  });
+
+test("host trash an undo can restore runs without a card only under gmail.trash: allow, its inverse durable before the first trash_message and each move recorded before the next (#6003)", async () => {
+  for (const [reversible, irreversible] of [
+    ["ask", "ask"],
+    ["deny", "deny"],
+  ] as const) {
+    const name = `${reversible}/${irreversible}`;
+    const atCall: unknown[] = [];
+    const f = fixture("ask", {
+      policy: trashPolicy({ reversible, irreversible }, "allow"),
+      onCall: (tool) => {
+        if (tool === "trash_message")
+          atCall.push(inverses(f.db).map((row) => [row.state, row.inverse]));
+      },
+    });
+    expect(await f.call(TRASH_TWO), `HOST_TRASH_CARD_LESS ${name}`).toEqual({
+      ok: true,
+      tool: "brain_google_gmail_trash",
+      operation: "gmail.trash",
+      effect: "reversible",
+      admission: "policy",
+      result: { message_ids: [HALL, LOOM] },
+    });
+    expect(f.cards, `HOST_TRASH_NO_CARD ${name}`).toEqual([]);
+    const planned = { kind: "gmail.trash", changes: held(HALL, LOOM) };
+    expect(atCall, `HOST_TRASH_INVERSE_FIRST ${name}`).toEqual([
+      [["prepared", planned]],
+      [["prepared", { ...planned, changed_message_ids: [HALL] }]],
+    ]);
+    expect(
+      inverses(f.db).map((row) => [row.operation, row.state, row.inverse, row.snapshot]),
+      `HOST_TRASH_INVERSE_CONFIRMED ${name}`,
+    ).toEqual([["gmail.trash", "confirmed", planned, null]]);
+    expect(
+      f.db.query("SELECT expires_at-created_at AS life FROM google_inverses").get(),
+      `HOST_TRASH_INVERSE_SEVEN_DAYS ${name}`,
+    ).toEqual({ life: 7 * 86_400_000 });
+    expect(decisions(f.db), `HOST_TRASH_REVERSIBLE_RECORD ${name}`).toEqual([
+      ["google_reversible_action", "allowed"],
+    ]);
+  }
+});
+
+test("host trash under every policy accepted before it could be undone asks or is denied as it was, and moves nothing until the owner approves (#6003)", async () => {
+  for (const reversible of ["deny", "ask", "allow"] as const)
+    for (const irreversible of ["deny", "ask"] as const)
+      for (const override of [null, "deny", "ask"] as const)
+        for (const spammed of [false, true]) {
+          const name = `modes=${reversible}/${irreversible} trash=${override} spam=${spammed}`;
+          const f = fixture("ask", { policy: trashPolicy({ reversible, irreversible }, override) });
+          if (spammed) spam(f, LOOM);
+          if ((override ?? irreversible) === "deny") {
+            expect(await f.call(TRASH_TWO), `HOST_TRASH_DENIED ${name}`).toMatchObject({
+              ok: false,
+              error: {
+                code: "policy_denied",
+                reason: override ? "operation_denied" : "class_denied",
+              },
+            });
+            // Its denial depends on no label, so not even a message id went to Google.
+            expect(
+              [f.cards, f.fake.requests, inverses(f.db)],
+              `HOST_TRASH_DENIED_SENDS_NOTHING ${name}`,
+            ).toEqual([[], [], []]);
+            continue;
+          }
+          // What had gone to Google while the card waited, then a decline.
+          const waiting: unknown[] = [];
+          f.answer(async () => {
+            waiting.push(f.writes(), inverses(f.db));
+            // `ask` replaces a class deny, so Google was asked for both messages before the card.
+            expect(callNames(f), `HOST_TRASH_READS_BEFORE_CARD ${name}`).toEqual([
+              "get_message",
+              "get_message",
+            ]);
+            return { behavior: "deny", message: "Leave them in the hall." };
+          });
+          expect(await f.call(TRASH_TWO), `HOST_TRASH_DECLINED ${name}`).toMatchObject({
+            ok: false,
+            error: { code: "approval_declined" },
+          });
+          expect(
+            [waiting, f.writes(), inverses(f.db)],
+            `HOST_TRASH_CARD_MOVES_NOTHING ${name}`,
+          ).toEqual([[[], []], [], []]);
+          f.answer(async () => ({ behavior: "allow" }));
+          const effect = spammed ? "irreversible" : "reversible";
+          expect(await f.call(TRASH_TWO), `HOST_TRASH_ASKED ${name}`).toMatchObject({
+            ok: true,
+            effect,
+            admission: "card",
+          });
+          const card = expect.objectContaining({
+            operation: "gmail.trash",
+            effect,
+            offers: { allow_always: false, allow_for_session: false },
+            payload: { message_ids: [HALL, LOOM] },
+          });
+          expect(
+            f.cards.map((shown) => shown.input),
+            `HOST_TRASH_CARD ${name}`,
+          ).toEqual([card, card]);
+          expect(
+            [
+              f.writes().map((request) => request.params.name),
+              inverses(f.db).map((row) => row.state),
+            ],
+            `HOST_TRASH_APPROVED ${name}`,
+          ).toEqual([["trash_message", "trash_message"], spammed ? [] : ["confirmed"]]);
+        }
+});
+
+test("host trash under gmail.trash: allow still asks in a session that read untrusted content, and refuses a mail no undo restores where irreversible changes are denied (#6003)", async () => {
+  const tainted = fixture("ask", {
+    policy: trashPolicy({}, "allow"),
+    turn: { tainted: () => true },
+  });
+  const waiting: unknown[] = [];
+  tainted.answer(async () => {
+    waiting.push(tainted.writes());
+    return { behavior: "deny", message: "Leave them in the hall." };
+  });
+  expect(await tainted.call(TRASH_TWO), "HOST_TRASH_TAINTED_ASKS").toMatchObject({
+    ok: false,
+    error: { code: "approval_declined" },
+  });
+  expect(
+    [tainted.cards.length, waiting, tainted.writes()],
+    "HOST_TRASH_TAINTED_MOVES_NOTHING",
+  ).toEqual([1, [[]], []]);
+  const denied = fixture("ask", { policy: trashPolicy({ irreversible: "deny" }, "allow") });
+  spam(denied, LOOM);
+  expect(await denied.call(TRASH_TWO), "HOST_TRASH_ALLOW_KEEPS_DENY").toMatchObject({
+    ok: false,
+    error: { code: "policy_denied", reason: "class_denied" },
+  });
+  expect(
+    [denied.cards, denied.writes(), inverses(denied.db)],
+    "HOST_TRASH_ALLOW_DENIED_NOTHING",
+  ).toEqual([[], [], []]);
+  // Only its labels say an undo cannot restore it, so this denial comes after the reads.
+  expect(callNames(denied), "HOST_TRASH_ALLOW_DENIED_AFTER_READS").toEqual([
+    "get_message",
+    "get_message",
+  ]);
+});
+
+test("host trash of a draft's message refuses before any card or call, though the policy allows a trash (#6003)", async () => {
+  const f = fixture("allow", { policy: trashPolicy({}, "allow") });
+  f.mailbox.messages.get(HALL)!.labelIds = ["DRAFT"];
+  expect(await f.call(TRASH_TWO), "HOST_TRASH_DRAFT").toMatchObject({
+    ok: false,
+    error: { code: "policy_denied", reason: "draft_message" },
+  });
+  expect([f.cards, f.writes(), inverses(f.db)], "HOST_TRASH_DRAFT_NOTHING").toEqual([[], [], []]);
+});
+
 test("host trash whose second call may have run stops there and reports what it moved, what it did not, and what it may have", async () => {
   const f = fixture();
   f.mailbox.script(`trash_message ${SWINE}`, { status: 503 });
@@ -3399,7 +3621,271 @@ test("host trash whose second call may have run stops there and reports what it 
   });
   expect(valid(result), "HOST_TRASH_PARTIAL_SCHEMA").toBe(true);
   expect(f.writes().map((request) => request.params.arguments?.messageId)).toEqual([HALL, SWINE]);
-  expect(inverses(f.db)).toEqual([]);
+  // What it moved is kept with its labels, unknown with the one that may have moved: never offered to undo (#5577).
+  expect(
+    inverses(f.db).map((row) => [row.state, row.inverse]),
+    "HOST_TRASH_PARTIAL_INVERSE_UNKNOWN",
+  ).toEqual([
+    ["unknown", { kind: "gmail.trash", changes: held(HALL), unknown_message_ids: [SWINE] }],
+  ]);
+  // Stopped by a call Google refused outright: the inverse of what moved stays live.
+  const g = fixture();
+  g.mailbox.script(`trash_message ${SWINE}`, { status: 403 });
+  await g.call({ tool: "brain_google_gmail_trash", input: { message_ids: [HALL, SWINE] } });
+  expect(
+    inverses(g.db).map((row) => [row.state, row.inverse.changes]),
+    "HOST_TRASH_PARTIAL_INVERSE_LIVE",
+  ).toEqual([["confirmed", held(HALL)]]);
+});
+
+/**
+ * One thread's two messages as Google answers each one's own read: `get_thread` lists both under HALL, and
+ * `get_message` names the thread given here, or none (`undefined`), every time it is read.
+ */
+const threadOfTwo = (
+  f: ReturnType<typeof fixture>,
+  first: string | undefined,
+  second: string | undefined,
+) => {
+  f.mailbox.messages.get(SWINE)!.threadId = HALL;
+  const respond = f.mailbox.respond;
+  f.mailbox.respond = (name, args) => {
+    const step = respond(name, args);
+    if (name !== "get_message" || !step || !("data" in step)) return step;
+    const { threadId: _own, ...rest } = step.data as Record<string, unknown>;
+    const named = args.messageId === HALL ? first : second;
+    return { data: { ...rest, ...(named === undefined ? {} : { threadId: named }) } };
+  };
+};
+const TRASH_THREAD: GoogleToolCall = {
+  tool: "brain_google_gmail_trash",
+  input: { thread_ids: [HALL] },
+};
+/** A trash stands on what each message's own read names: one that does not prove its thread makes it irreversible. */
+const THREAD_READS = [
+  ["both messages name it", HALL, HALL, "reversible"],
+  ["neither message names one", undefined, undefined, "irreversible"],
+  ["only the second message names it", undefined, HALL, "irreversible"],
+  ["only the first message names it", HALL, undefined, "irreversible"],
+  ["a message names an empty one", HALL, "", "irreversible"],
+  ["a message names malformed text", HALL, "the loom", "irreversible"],
+  ["a message names a thread not asked for", HALL, LOOM, "irreversible"],
+  ["both messages name a thread not asked for", LOOM, LOOM, "irreversible"],
+] as const;
+
+test.each(THREAD_READS)(
+  "host trash of a thread where %s: its card, its record, its inverse and every move agree (#6003)",
+  async (_name, first, second, effect) => {
+    const undoable = effect === "reversible";
+    for (const [name, policy, cards] of [
+      ["asks", trashPolicy({}, null), 1],
+      ["reversible allowed", trashPolicy({ reversible: "allow" }, null), 1],
+      ["trash allowed", trashPolicy({}, "allow"), undoable ? 0 : 1],
+    ] as const) {
+      const atCall: unknown[] = [];
+      const f = fixture("ask", {
+        policy,
+        onCall: (tool) => {
+          if (tool === "trash_message")
+            atCall.push(inverses(f.db).map((row) => row.inverse.changed_message_ids ?? []));
+        },
+      });
+      threadOfTwo(f, first, second);
+      expect(await f.call(TRASH_THREAD), `THREAD_TRASH_RESULT ${name}`).toEqual({
+        ok: true,
+        tool: "brain_google_gmail_trash",
+        operation: "gmail.trash",
+        effect,
+        admission: cards ? "card" : "policy",
+        result: { message_ids: [HALL, SWINE] },
+      });
+      expect(
+        f.cards.map((card) => card.input),
+        `THREAD_TRASH_CARD ${name}`,
+      ).toEqual(
+        Array.from({ length: cards }, () =>
+          expect.objectContaining({
+            effect,
+            offers: { allow_always: false, allow_for_session: false },
+            payload: { message_ids: [HALL, SWINE] },
+          }),
+        ),
+      );
+      expect(
+        f.writes().map((request) => request.params.arguments),
+        `THREAD_TRASH_MOVES_BOTH ${name}`,
+      ).toEqual([{ messageId: HALL }, { messageId: SWINE }]);
+      // Each move is recorded before the next only in an inverse; without one, nothing asks for a record.
+      expect(atCall, `THREAD_TRASH_RECORDS ${name}`).toEqual(
+        undoable ? [[[]], [[HALL]]] : [[], []],
+      );
+      expect(
+        inverses(f.db).map((row) => [row.state, row.inverse]),
+        `THREAD_TRASH_INVERSE ${name}`,
+      ).toEqual(
+        undoable ? [["confirmed", { kind: "gmail.trash", changes: held(HALL, SWINE) }]] : [],
+      );
+      expect(decisions(f.db), `THREAD_TRASH_RECORD ${name}`).toEqual([
+        [undoable ? "google_reversible_action" : "outward_action", cards ? "approved" : "allowed"],
+      ]);
+    }
+    // A policy that denies irreversible changes keeps denying it, and `gmail.trash: allow` moves only what an undo restores.
+    for (const [name, trash, moves] of [
+      ["denied", null, false],
+      ["denied but for restorable mail", "allow", undoable],
+    ] as const) {
+      const f = fixture("ask", { policy: trashPolicy({ irreversible: "deny" }, trash) });
+      threadOfTwo(f, first, second);
+      expect(await f.call(TRASH_THREAD), `THREAD_TRASH_POLICY ${name}`).toMatchObject(
+        moves
+          ? { ok: true, effect: "reversible", admission: "policy" }
+          : { ok: false, error: { code: "policy_denied", reason: "class_denied" } },
+      );
+      expect(
+        [f.cards.length, f.writes().length, inverses(f.db).length],
+        `THREAD_TRASH_POLICY_MOVES ${name}`,
+      ).toEqual(moves ? [0, 2, 1] : [0, 0, 0]);
+    }
+  },
+);
+
+test.each(THREAD_READS)(
+  "host trash of a thread where %s: a second call that fails keeps an inverse only of what it can undo (#6003)",
+  async (_name, first, second, effect) => {
+    const undoable = effect === "reversible";
+    for (const [status, code, unchanged, unknown, state] of [
+      [503, "outcome_unknown", [], [SWINE], "unknown"],
+      [403, "forbidden", [SWINE], [], "confirmed"],
+    ] as const) {
+      const f = fixture("ask");
+      threadOfTwo(f, first, second);
+      f.mailbox.script(`trash_message ${SWINE}`, { status });
+      expect(await f.call(TRASH_THREAD), `THREAD_TRASH_STOPPED ${status}`).toEqual({
+        ok: false,
+        tool: "brain_google_gmail_trash",
+        error: expect.objectContaining({ code }),
+        partial: {
+          changed_message_ids: [HALL],
+          unchanged_message_ids: [...unchanged],
+          unknown_message_ids: [...unknown],
+        },
+      });
+      expect(f.writes().length, `THREAD_TRASH_STOPPED_CALLS ${status}`).toBe(2);
+      expect(
+        f.cards.map((card) => (card.input as { effect: string }).effect),
+        `THREAD_TRASH_STOPPED_CARD ${status}`,
+      ).toEqual([effect]);
+      expect(
+        inverses(f.db).map((row) => [row.state, row.inverse.changes]),
+        `THREAD_TRASH_STOPPED_INVERSE ${status}`,
+      ).toEqual(undoable ? [[state, held(HALL)]] : []);
+    }
+  },
+);
+
+test("host trash of a thread whose messages change what they name while the card waits moves nothing (#6003)", async () => {
+  for (const [name, shown, afterwards] of [
+    ["named, then not", HALL, undefined],
+    ["not named, then named", undefined, HALL],
+  ] as const) {
+    const f = fixture("ask");
+    let named: string | undefined = shown;
+    f.mailbox.messages.get(SWINE)!.threadId = HALL;
+    const respond = f.mailbox.respond;
+    f.mailbox.respond = (tool, args) => {
+      const step = respond(tool, args);
+      if (tool !== "get_message" || !step || !("data" in step)) return step;
+      const { threadId: _own, ...rest } = step.data as Record<string, unknown>;
+      return { data: { ...rest, ...(named === undefined ? {} : { threadId: named }) } };
+    };
+    f.answer(async () => {
+      named = afterwards;
+      return { behavior: "allow" };
+    });
+    expect(await f.call(TRASH_THREAD), `THREAD_TRASH_DRIFTED ${name}`).toMatchObject({
+      ok: false,
+    });
+    expect(
+      [f.cards.length, f.writes().length, inverses(f.db).length],
+      `THREAD_TRASH_DRIFTED_MOVES_NOTHING ${name}`,
+    ).toEqual([1, 0, 0]);
+  }
+});
+
+test("host trash of a thread whose first move cannot be recorded stops with its inverse when it has one, and asks for no record when it has none (#6003)", async () => {
+  for (const [named, records] of [
+    [HALL, 1],
+    [undefined, 0],
+  ] as const) {
+    let asked = 0;
+    const f = fixture("ask", {
+      state: (state) => ({
+        ...state,
+        recordInverseChange: async () => {
+          asked++;
+          throw new Error("The loom is unravelled");
+        },
+      }),
+    });
+    threadOfTwo(f, named, named);
+    const result = await f.call(TRASH_THREAD);
+    expect(asked, `THREAD_TRASH_UNRECORDED_ASKED ${named}`).toBe(records);
+    if (named) {
+      expect(result, "THREAD_TRASH_UNRECORDED_STOPS").toMatchObject({
+        ok: false,
+        error: { code: "unavailable", reason: "state_unavailable" },
+        partial: { changed_message_ids: [HALL], unchanged_message_ids: [SWINE] },
+      });
+      expect(
+        inverses(f.db).map((row) => [row.state, row.inverse.changes]),
+        "THREAD_TRASH_UNRECORDED_KEEPS_INVERSE",
+      ).toEqual([["confirmed", held(HALL)]]);
+    } else {
+      expect(result, "THREAD_TRASH_NO_RECORD_MOVES_BOTH").toMatchObject({
+        ok: true,
+        effect: "irreversible",
+        result: { message_ids: [HALL, SWINE] },
+      });
+      expect(inverses(f.db), "THREAD_TRASH_NO_RECORD_NO_INVERSE").toEqual([]);
+    }
+  }
+});
+
+test("host trash of two threads is reversible only when each is named by a message, and by id needs no thread (#6003)", async () => {
+  // HALL and SWINE share a thread, LOOM has its own; LOOM's own read names HALL's, so nothing names LOOM's.
+  const cases: Array<
+    [
+      string,
+      { message_ids?: string[]; thread_ids?: string[] },
+      string | undefined,
+      "reversible" | "irreversible",
+    ]
+  > = [
+    ["both named", { thread_ids: [HALL, LOOM] }, LOOM, "reversible"],
+    ["one never named", { thread_ids: [HALL, LOOM] }, HALL, "irreversible"],
+    ["by id", { message_ids: [HALL, LOOM, SWINE] }, undefined, "reversible"],
+  ];
+  for (const [name, input, loom, effect] of cases) {
+    const f = fixture("ask");
+    threadOfTwo(f, HALL, HALL);
+    const respond = f.mailbox.respond;
+    f.mailbox.respond = (tool, args) => {
+      const step = respond(tool, args);
+      if (tool !== "get_message" || !step || !("data" in step)) return step;
+      const { threadId, ...rest } = step.data as Record<string, unknown>;
+      const named = input.message_ids ? undefined : args.messageId === LOOM ? loom : threadId;
+      return { data: { ...rest, ...(named === undefined ? {} : { threadId: named }) } };
+    };
+    expect(
+      await f.call({ tool: "brain_google_gmail_trash", input }),
+      `THREADS_TRASH_RESULT ${name}`,
+    ).toMatchObject({ ok: true, effect, result: { message_ids: [HALL, LOOM, SWINE].sort() } });
+    expect(f.writes().length, `THREADS_TRASH_MOVES_ALL ${name}`).toBe(3);
+    expect(
+      inverses(f.db).map((row) => [row.state, row.inverse.changes.length]),
+      `THREADS_TRASH_INVERSE ${name}`,
+    ).toEqual(effect === "reversible" ? [["confirmed", 3]] : []);
+  }
 });
 
 // ------------------------------------------------------------------ #5519: what no pre-read can change refuses before the first Google request
