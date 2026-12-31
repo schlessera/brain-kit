@@ -110,8 +110,20 @@ column, config, requests and pipe frames.
      it to `leaveOut` (`packages/ui-server/src/db/skipped-rows.ts`), with any
      writes for that record in their own transaction, so recovery, expiry and
      notices go on for the others.
+     A limit counts only the rows the list shows (`readablePage`, same file). A
+     damaged row stays where it is until it is repaired, so a limit that
+     counted it would hold back the same good rows on every read. The read
+     goes on in bounded pages, over one snapshot and in one complete order,
+     until the page is full or the rows end.
      A list that chooses rows by whose they are reads the owners leniently
      too: a run whose principal cannot be read reaches nobody.
+     Whose a record is comes before what is wrong with it. While that cannot
+     be read, one run asked for by its id is answered as a run that never
+     existed, to every reader, and the host log names the run and the column
+     (`answeredTo`, `packages/ui-server/src/activity/audience.ts`). An error
+     there would tell another account that the run exists
+     ([#5933](https://github.com/schlessera/brain-kit/issues/5933)). A record
+     its reader may see fails with its own error.
      A read whose reader takes it as complete uses `shape.all`: a total, a
      receipt, or a snapshot or change feed that a replica applies. Left out of
      one of those, a record is undercounted or looks deleted. So a
@@ -129,7 +141,8 @@ column, config, requests and pipe frames.
      change (`changePage`, `packages/ui-server/src/activity/store.ts`): each
      delta replaces one row whole and clients accept a gap, so the run stays as
      last seen until its next readable change or snapshot. Stopping the feed
-     there would stop every run for every client. A view of one run refuses.
+     there would stop every run for every client. A view of one run refuses
+     once it is known to be the reader's.
 6. A test feeds one mismatched row to a migrated read and expects
    `RowShapeError`, and for `readable` or `leaveOut`, the other records. A
    bulk write that follows a lenient list names the rows the list returned,

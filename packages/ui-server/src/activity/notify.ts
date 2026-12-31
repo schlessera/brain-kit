@@ -59,7 +59,7 @@ import {
   rowShape,
   text,
 } from "@schlessera/brain-common/internal/sqlite-rows";
-import { leaveOut, skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, readablePage, skippedRows } from "../db/skipped-rows.js";
 
 const changeCursorRow = rowShape("change cursor", { hi: number });
 const latestAtRow = rowShape("latest time", { at: nullable(number) });
@@ -886,37 +886,37 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    * current check still finds missed from the same first due time. A start,
    * a new emit, a removal, or a check that is unavailable or cannot run hides
    * the item at once, between the notifier's checks, without resolving it.
-   * Evaluated once per read, and only when a missed item is among the rows.
+   * Evaluated once per read, at the first missed item it meets.
    */
-  function confirmedMissed(rows: IntentDbRow[]): (row: IntentDbRow) => boolean {
-    const isMissed = (row: IntentDbRow) => row.tag.startsWith(MISSED_TAG);
-    if (!rows.some(isMissed)) return () => true;
-    let missed = new Map<string, number>();
-    try {
-      const check = checkCronSchedules(db, clock());
-      if (check.available)
-        for (const job of check.jobs)
-          if (job.check.state === "missed") missed.set(job.name, job.check.firstMissedAt);
-    } catch {
-      missed = new Map();
-    }
+  function confirmedMissed(): (row: IntentDbRow) => boolean {
+    let missed: Map<string, number> | undefined;
+    const current = () => {
+      const found = new Map<string, number>();
+      try {
+        const check = checkCronSchedules(db, clock());
+        if (check.available)
+          for (const job of check.jobs)
+            if (job.check.state === "missed") found.set(job.name, job.check.firstMissedAt);
+      } catch {
+        found.clear();
+      }
+      return found;
+    };
     return (row) =>
-      !isMissed(row) || missed.get(row.tag.slice(MISSED_TAG.length)) === row.first_failed_at;
+      !row.tag.startsWith(MISSED_TAG) ||
+      (missed ??= current()).get(row.tag.slice(MISSED_TAG.length)) === row.first_failed_at;
   }
 
-  /** Rows for the inbox or the push queue: `limit` of them, hidden missed items left out. */
+  /** Rows for the inbox or the push queue: `limit` of them, however many damaged or hidden ones come first. */
   function shown(sql: string, params: Array<string | number>, limit: number): IntentDbRow[] {
-    // Room for the missed items a confirmation may leave out.
-    const extra = countRow.one(
-      db
-        .query(
-          `SELECT COUNT(*) AS n FROM notification_intents
-           WHERE acknowledged = 0 AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
-        )
-        .get(MISSED_TAG),
-    ).n;
-    const rows = intentRow.readable(db.query(sql).all(...params, limit + extra), skipped);
-    return rows.filter(confirmedMissed(rows)).slice(0, limit);
+    return readablePage(
+      db,
+      intentRow,
+      limit,
+      skipped,
+      (size, offset) => db.query(`${sql} LIMIT ? OFFSET ?`).all(...params, size, offset),
+      confirmedMissed(),
+    );
   }
 
   /**
@@ -1319,7 +1319,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       return shown(
         // An item raised again lists by its latest push, not its creation.
         `SELECT * FROM notification_intents WHERE acknowledged = 0
-         ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC LIMIT ?`,
+         ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC, id`,
         [],
         limit,
       ).map(rowToIntent);
@@ -1336,7 +1336,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
          WHERE acknowledged = 0
            AND (status = 'pending'
                 OR (status = 'send_failed' AND send_attempts < ? AND updated_at < ?))
-         ORDER BY created_at LIMIT ?`,
+         ORDER BY created_at, id`,
         [MAX_SEND_ATTEMPTS, Date.now() - SEND_RETRY_BACKOFF_MS],
         limit,
       ).map((r) => ({
@@ -1380,7 +1380,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         db.query("SELECT * FROM notification_intents WHERE acknowledged = 0").all(),
         skipped,
       );
-      const seen = live.filter(confirmedMissed(live)).map((row) => row.id);
+      const seen = live.filter(confirmedMissed()).map((row) => row.id);
       const res = db
         .query(
           `UPDATE notification_intents SET acknowledged = 1, updated_at = ?,

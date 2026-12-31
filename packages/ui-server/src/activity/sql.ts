@@ -111,7 +111,7 @@ export const ACTIVITY_SQL = {
                  SELECT 1 FROM activity_spans s
                  WHERE s.run_id = r.run_id AND s.outcome IS NULL
                )
-             LIMIT ?`,
+             ORDER BY ended_at, rowid LIMIT ? OFFSET ?`,
   markDetailPruned: "UPDATE activity_run_rollups SET detail_pruned = 1 WHERE run_id = ?",
   markDigestCoverageGap:
     "UPDATE activity_run_rollups SET failure_reason = COALESCE(failure_reason, 'digest coverage gap') WHERE run_id = ?",
@@ -122,7 +122,7 @@ export const ACTIVITY_SQL = {
   /** Spans named in the JSON array of span names that started before the cutoff, at most the limit. */
   googleSpansStartedBefore: `SELECT span_id FROM activity_spans
              WHERE started_at < ? AND name IN (SELECT value FROM json_each(?))
-             LIMIT ?`,
+             ORDER BY rowid LIMIT ? OFFSET ?`,
   deleteEventsBySpanIds:
     "DELETE FROM activity_events WHERE span_id IN (SELECT value FROM json_each(?))",
   deleteSpansBySpanIds:

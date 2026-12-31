@@ -89,7 +89,7 @@ import {
   text,
   type RowShape,
 } from "@schlessera/brain-common/internal/sqlite-rows";
-import { leaveOut, skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, readablePage, skippedRows } from "../db/skipped-rows.js";
 
 const highWaterRow = rowShape("high-water mark", { hi: number });
 const spanColumns = {
@@ -1049,13 +1049,15 @@ export function createActivityStore(
         where.push(rows.sql);
         params.push(...rows.params);
       }
-      const rows = db
-        .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY l.accepted_at DESC LIMIT ?`)
-        .all(...params, limit);
-      return joinedRow
-        .readable(rows, skipped)
-        .map((row) => withClient(JSON.parse(row.record), row));
+      // Ties keep the order of the index that serves the list.
+      const tie = sessionId === undefined ? "l.turn_id" : "l.rowid";
+      const rows = readablePage(db, joinedRow, limit, skipped, (size, offset) =>
+        db
+          .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
+          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY l.accepted_at DESC, ${tie} LIMIT ? OFFSET ?`)
+          .all(...params, size, offset),
+      );
+      return rows.map((row) => withClient(JSON.parse(row.record), row));
     };
     return readSnapshot(read);
   };
@@ -1704,9 +1706,8 @@ export function createActivityStore(
         // Candidates come from the rollups (they exist for every finished
         // run — that terminal write is what made the run prunable), guarded
         // against any run that still has an open span.
-        const candidates = pruneCandidateRow.readable(
-          db.query(ACTIVITY_SQL.pruneCandidates).all(floor, retentionCutoff, ceiling, batch),
-          skipped,
+        const candidates = readablePage(db, pruneCandidateRow, batch, skipped, (size, offset) =>
+          db.query(ACTIVITY_SQL.pruneCandidates).all(floor, retentionCutoff, ceiling, size, offset),
         );
         let spansDeleted = 0;
         for (const { run_id, ended } of candidates) {
@@ -1724,15 +1725,20 @@ export function createActivityStore(
         // A Google tool span and its events go once they are this old,
         // whatever the retention and the digest floor (#5125). The rest of
         // the run keeps its own retention.
-        const google = spanIdRow.readable(
-          db
-            .query(ACTIVITY_SQL.googleSpansStartedBefore)
-            .all(
-              now - GOOGLE_SPAN_RETENTION_MS,
-              JSON.stringify(GOOGLE_TOOL_SPAN_NAMES),
-              GOOGLE_SPAN_PRUNE_BATCH,
-            ),
+        const google = readablePage(
+          db,
+          spanIdRow,
+          GOOGLE_SPAN_PRUNE_BATCH,
           skipped,
+          (size, offset) =>
+            db
+              .query(ACTIVITY_SQL.googleSpansStartedBefore)
+              .all(
+                now - GOOGLE_SPAN_RETENTION_MS,
+                JSON.stringify(GOOGLE_TOOL_SPAN_NAMES),
+                size,
+                offset,
+              ),
         );
         if (google.length > 0) {
           const ids = JSON.stringify(google.map((row) => row.span_id));

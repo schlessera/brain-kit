@@ -38,6 +38,8 @@ import type { WSContext } from "../ws/clients.js";
 import { sendSerialized, sendTo } from "../ws/clients.js";
 import { shrinkAndSerialize, shrinkForReplication } from "../ws/shrink.js";
 import {
+  answeredTo,
+  listedTo,
   ownRunsOnly,
   runPrincipalOf,
   visiblePrincipals,
@@ -457,11 +459,11 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     let spans: SpanRow[] = [];
     let events: SpanEventRow[] = [];
     const highWater: Record<string, number> = Object.create(null);
-    // One run is that record's to refuse; a list goes on without it.
-    const sees = (runId: string) => {
-      const run = sub.view === "run" ? principalOf(runId) : placedRun(runId);
-      return run !== null && viewer.sees(run);
-    };
+    const placed = { runPrincipal: principalOf };
+    const sees = (runId: string) =>
+      sub.view === "run"
+        ? answeredTo(viewer, placed, runId, skipped, log)
+        : listedTo(viewer, placed, runId, skipped);
     // A run this reader does not see is a run nobody recorded (#5933).
     const shown = (runId: string) => (compute || !isComputeRun(runId)) && sees(runId);
     // A run whose rows are damaged is named with floor 0 and no rows. Left out

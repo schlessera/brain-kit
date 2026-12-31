@@ -27,8 +27,8 @@ import {
   roadblockEpisodesVisibleTo,
 } from "../governance/roadblock-report.js";
 import {
+  answeredTo,
   listedTo,
-  runPrincipalOf,
   visiblePrincipals,
   visibleRows,
   type ActivityViewer,
@@ -44,7 +44,7 @@ import {
   type SpanRow,
 } from "./store.js";
 import { runRollupRow } from "./rollup-helpers.js";
-import { skippedRows } from "../db/skipped-rows.js";
+import { readablePage, skippedRows } from "../db/skipped-rows.js";
 
 /**
  * The turn that calls `query_activity` (#5942): the principal that started
@@ -94,8 +94,6 @@ export function runActivityQuery(
   const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
   const hoursBack = Math.min(Math.max(query.hoursBack ?? 24, 1), 24 * 90);
   const since = Date.now() - hoursBack * 60 * 60 * 1000;
-  /** Whether the reader may read run `runId`: its root's principal's, else its turn's. */
-  const sees = (runId: string) => viewer.sees(runPrincipalOf(store, runId));
   const skipped = skippedRows(log);
   const running = () =>
     store
@@ -125,17 +123,14 @@ export function runActivityQuery(
         ROLLUP_ROW_PRINCIPAL,
         visiblePrincipals(viewer, store, "rollups"),
       );
-      const rows = runRollupRow
-        .readable(
-          db
-            .query(
-              `SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}
-             ORDER BY started_at DESC LIMIT ?`,
-            )
-            .all(since, ...visible.params, limit),
-          skipped,
-        )
-        .map(rowToRunRollup);
+      const rows = readablePage(db, runRollupRow, limit, skipped, (size, offset) =>
+        db
+          .query(
+            `SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}
+             ORDER BY started_at DESC, rowid LIMIT ? OFFSET ?`,
+          )
+          .all(since, ...visible.params, size, offset),
+      ).map(rowToRunRollup);
       return {
         windowHours: hoursBack,
         running: running(),
@@ -167,8 +162,9 @@ export function runActivityQuery(
       // A run this reader may not read is answered as one nobody recorded. Its
       // rows are its root's principal's, its lifecycle its turn's (#5933).
       const unknown = { error: `unknown run ${query.runId}` };
-      const runShown = sees(query.runId);
-      const lifecycleShown = sees(`lifecycle:${query.runId}`);
+      const shown = (runId: string) => answeredTo(viewer, store, runId, skipped, log);
+      const runShown = shown(query.runId);
+      const lifecycleShown = shown(`lifecycle:${query.runId}`);
       if (!runShown && !lifecycleShown) return unknown;
       const lifecycle = lifecycleShown ? (store.lifecycle(query.runId) ?? undefined) : undefined;
       const snapshot = runShown ? store.snapshotRun(query.runId) : null;

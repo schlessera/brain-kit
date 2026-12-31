@@ -6,8 +6,8 @@ import { sameAccount } from "../middleware/account-partition.js";
 import type { Principal } from "../db/principals.js";
 import {
   activityViewer,
+  answeredTo,
   listedTo,
-  runPrincipalOf,
   visiblePrincipals,
   visibleRows,
   type ActivityViewer,
@@ -40,7 +40,7 @@ import { noticeClientId } from "../inbox/notify.js";
 import type { AwaitableActionNotifier } from "../inbox/notify-writes.js";
 import { runRollupRow, spanOutcome } from "../activity/rollup-helpers.js";
 import type { AppEnv } from "../app-env.js";
-import { leaveOut, skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, readablePage, skippedRows } from "../db/skipped-rows.js";
 import { digestDismissedAt, latestActivityDigest } from "../activity/digest.js";
 import { createSettingsWrites, type SettingsWrites } from "../db/settings-writes.js";
 import { getSetting } from "../db/settings.js";
@@ -125,9 +125,9 @@ export function createActivityRoutes(deps: {
   ): ActivityRunDetail | undefined {
     // A run this reader does not see never existed for it (#5933). Its
     // rows are its root's principal's, its lifecycle its turn's.
-
-    const runShown = viewer.sees(runPrincipalOf(store, runId));
-    const lifecycleShown = viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`));
+    const shown = (id: string) => answeredTo(viewer, store, id, skipped, deps.log);
+    const runShown = shown(runId);
+    const lifecycleShown = shown(`lifecycle:${runId}`);
     if (!runShown && !lifecycleShown) return undefined;
     const snapshot = runShown ? store.snapshotRun(runId) : null;
     const row = runShown
@@ -404,16 +404,19 @@ export function createActivityRoutes(deps: {
           filters.push(`run_id NOT IN (${live.map(() => "?").join(", ")})`);
           params.push(...live.map((r) => r.runId));
         }
-        const history: ActivityRunSummary[] = runRollupRow
-          .readable(
+        const history: ActivityRunSummary[] = readablePage(
+          db,
+          runRollupRow,
+          limit,
+          skipped,
+          (size, offset) =>
             db
               .query(
                 `SELECT * FROM activity_run_rollups WHERE ${filters.join(" AND ")}
-               ORDER BY started_at DESC LIMIT ?`,
+               ORDER BY started_at DESC, rowid LIMIT ? OFFSET ?`,
               )
-              .all(...(params as never[]), limit),
-            skipped,
-          )
+              .all(...(params as never[]), size, offset),
+        )
           .map(rowToRunRollup)
           // The wire mapping (explicit-null vs omit) lives in toWireRollup;
           // a summary adds only its identity and liveness fields on top.

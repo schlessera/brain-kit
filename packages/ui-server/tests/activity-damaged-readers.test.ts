@@ -70,11 +70,16 @@ function setup() {
       .request(path);
     return { status: response.status, body: (await response.json()) as any };
   };
-  const query = (principal: Principal, scope: "recent" | "rollups" | "running", hoursBack = 1) =>
+  const query = (
+    principal: Principal,
+    scope: "recent" | "rollups" | "running" | "run",
+    hoursBack = 1,
+    runId?: string,
+  ) =>
     runActivityQuery(
       db,
       store,
-      { scope, hoursBack },
+      { scope, hoursBack, runId },
       viewer(principal),
       undefined,
       log,
@@ -202,6 +207,135 @@ describe("a run whose principal cannot be read", () => {
       expect(ids((await get(odysseus, "/activity/runs")).body.history)).toEqual(["aeolus"]);
     },
   );
+
+  /** What each single-run read answers `reader` for `runId`, with the id itself blanked. */
+  async function answers(world: World, reader: Principal, runId: string) {
+    const client = connect(world, reader);
+    client.subscribe({ view: "run", runId });
+    let agent: unknown;
+    try {
+      agent = world.query(reader, "run", 1, runId);
+    } catch (error) {
+      agent = { threw: String(error) };
+    }
+    const told = {
+      rest: await world.get(reader, `/activity/runs/${runId}`),
+      payloads: await world.get(reader, `/activity/runs/${runId}?include=payloads`),
+      agent,
+      stream: client.frames,
+    };
+    return JSON.parse(JSON.stringify(told).replaceAll(runId, "RUN"));
+  }
+  const unknown = {
+    rest: { status: 404, body: { error: "Unknown run" } },
+    payloads: { status: 404, body: { error: "Unknown run" } },
+    agent: { error: "unknown run RUN" },
+    stream: [
+      {
+        type: "activity_snapshot",
+        view: "run",
+        runId: "RUN",
+        highWaterSeq: {},
+        lifecycles: [],
+        spans: [],
+        events: [],
+      },
+    ],
+  };
+
+  test.each(Object.keys(cases) as (keyof typeof cases)[])(
+    "%s: asked for by its id, it is a run that never existed, to its own account too",
+    async (name) => {
+      const world = setup();
+      const { odysseus, mentor, records } = world;
+      const repair = cases[name](world);
+      // Its root names Mentor or nobody; what cannot be read decides alone.
+      world.db.query("DELETE FROM activity_events").run();
+      world.db.query("DELETE FROM activity_spans").run();
+      for (const reader of [odysseus, mentor]) {
+        expect(await answers(world, reader, "nobody"), "NEVER_EXISTED").toEqual(unknown);
+        expect(await answers(world, reader, "circe"), "UNPLACED_IS_UNKNOWN").toEqual(unknown);
+      }
+      // The operator reads which run and column; the stored value stays out.
+      const reports = records.filter((record) => record.body === "damaged stored row left out");
+      expect(reports.length).toBeGreaterThan(0);
+      for (const report of reports) {
+        expect(report.attributes).toMatchObject({ "error.type": "ROW_SHAPE" });
+        expect(String(report.attributes!["run.id"])).toContain("circe");
+        expect(String(report.attributes!.error)).toContain("blob");
+        expect(JSON.stringify(report)).not.toContain(mentor.id);
+      }
+
+      repair();
+      if (name.startsWith("the kind")) return;
+      const own = await answers(world, mentor, "circe");
+      expect(own.rest.status, "REPAIRED_RUN_READ").toBe(200);
+      expect(own.agent.error).toBeUndefined();
+      expect(await answers(world, odysseus, "circe"), "STILL_ANOTHER_ACCOUNTS").toEqual(unknown);
+    },
+  );
+
+  test("any failure to tell whose it is answers the same, and is logged by its class", async () => {
+    const world = setup();
+    const { db, store, odysseus, records } = world;
+    start(world, "circe", { by: odysseus });
+    finish(world, "circe");
+    const read = store.runPrincipal!;
+    store.runPrincipal = (runId) => {
+      if (runId === "circe") throw new Error("disk image malformed near circe's loom");
+      return read.call(store, runId);
+    };
+    expect(await answers(world, odysseus, "circe"), "UNREADABLE_IS_UNKNOWN").toEqual(unknown);
+    const said = records.filter((record) => record.attributes?.["run.id"] === "circe");
+    expect(said.map((record) => record.attributes!["error.class"])).toContain("Error");
+    expect(JSON.stringify(said)).not.toContain("loom");
+    store.runPrincipal = read;
+    expect((await answers(world, odysseus, "circe")).rest.status).toBe(200);
+    // Whose it is was read: what fails after that is still an error.
+    damage(db, "activity_spans", "input_tokens", "span_id = 'circe:root'");
+    const seen = connect(world, odysseus);
+    seen.subscribe({ view: "run", runId: "circe" });
+    expect(seen.frames, "VISIBLE_RUN_REFUSES_ON_THE_STREAM").toEqual([]);
+    expect((await world.get(odysseus, "/activity/runs/circe")).status, "VISIBLE_RUN_REFUSES").toBe(
+      500,
+    );
+    expect(() => world.query(odysseus, "run", 1, "circe")).toThrow(RowShapeError);
+    // And to another account it is still unknown, damaged or not.
+    expect(await answers(world, world.mentor, "circe")).toEqual(unknown);
+  });
+
+  test("a run that is read keeps its answer when only its lifecycle cannot be placed", async () => {
+    const world = setup();
+    const { db, store, odysseus, mentor } = world;
+    createTurnLifecycle(
+      store,
+      "circe",
+      "ithaca",
+      NOW,
+      () => {},
+      () => NOW,
+      odysseus.id,
+    ).finish("success");
+    start(world, "circe", { by: odysseus });
+    finish(world, "circe");
+    const repair = damage(db, "activity_turn_clients", "principal_id", "turn_id = 'circe'");
+    const read = await answers(world, odysseus, "circe");
+    expect(read.rest.status, "RUN_WITHOUT_ITS_LIFECYCLE").toBe(200);
+    expect(read.rest.body.spans).toHaveLength(1);
+    expect(read.rest.body.lifecycle).toBeUndefined();
+    expect(read.agent.spans).toHaveLength(1);
+    expect(read.stream).toHaveLength(1);
+    expect([read.stream[0].spans.length, read.stream[0].lifecycles]).toEqual([1, []]);
+    expect(await answers(world, mentor, "circe")).toEqual(unknown);
+    repair();
+    const whole = await answers(world, odysseus, "circe");
+    expect(whole.rest.body.lifecycle.outcome).toBe("success");
+    expect(whole.stream[0].lifecycles).toHaveLength(1);
+    // Placed again, a lifecycle that cannot be read is that run's own error.
+    damage(db, "activity_turn_lifecycles", "record", "turn_id = 'circe'");
+    expect((await world.get(odysseus, "/activity/runs/circe")).status).toBe(500);
+    expect((await world.get(mentor, "/activity/runs/circe")).status).toBe(404);
+  });
 
   test("a total of a window it is not in still answers", async () => {
     const world = setup();
@@ -411,6 +545,68 @@ describe("a snapshot of many runs with one damaged", () => {
       "circe:root",
     ]);
     expect(fresh.frames.at(-1).highWaterSeq.circe).toBe(store.runHighWaterSeq("circe"));
+  });
+
+  test("more damaged changes than a batch holds stop no other change, and a snapshot recovers them", () => {
+    const world = setup();
+    const { store, db, odysseus } = world;
+    for (const run of ["circe", "aeolus"]) start(world, run, { by: odysseus });
+    const view = { view: "session", sessionId: "ithaca" } as const;
+    const client = connect(world, odysseus);
+    client.subscribe(view);
+    const held = client.frames.length;
+
+    // Changes of every kind behind 250 damaged spans and 250 damaged events; a batch is 200.
+    db.transaction(() => {
+      for (let n = 0; n < 250; n++) step(world, "circe", `thread-${n}`);
+    })();
+    db.query("UPDATE activity_spans SET input_tokens = ? WHERE span_id LIKE 'circe:thread-%'").run(
+      new Uint8Array([0xff]),
+    );
+    db.query("UPDATE activity_events SET ts = ? WHERE span_id LIKE 'circe:thread-%'").run(
+      new Uint8Array([0xff]),
+    );
+    step(world, "aeolus");
+    createTurnLifecycle(
+      store,
+      "scylla",
+      "ithaca",
+      NOW,
+      () => {},
+      () => NOW,
+      odysseus.id,
+    );
+    step(world, "aeolus", "raft");
+
+    // A client that asks before the feed caught up is owed every change after its floor.
+    const early = connect(world, odysseus);
+    early.subscribe({ view: "index", spansOnly: true });
+    client.stream.pump();
+    const sent = client.frames.slice(held).filter((frame) => frame.type === "activity_delta");
+    expect(
+      sent.map((frame) => frame.span?.spanId ?? frame.event?.spanId ?? frame.runId),
+      "EVERY_OTHER_CHANGE_IN_ORDER",
+    ).toEqual(["aeolus:loom", "aeolus:loom", "lifecycle:scylla", "aeolus:raft", "aeolus:raft"]);
+    const seqs = sent.filter((frame) => frame.runId === "aeolus").map((frame) => frame.seq);
+    expect(seqs, "NO_GAP_IN_ANOTHER_RUN").toEqual([2, 3, 4, 5]);
+    expect(client.spansOf("aeolus")).toEqual(["aeolus:loom", "aeolus:raft", "aeolus:root"]);
+    expect(client.spansOf("circe"), "AS_LAST_SEEN").toEqual(["circe:root"]);
+    early.stream.pump();
+    expect(early.spansOf("aeolus")).toEqual(["aeolus:loom", "aeolus:raft", "aeolus:root"]);
+
+    db.query("UPDATE activity_spans SET input_tokens = NULL WHERE run_id = 'circe'").run();
+    db.query("UPDATE activity_events SET ts = ?").run(NOW);
+    // A later change of the run arrives alone; what was missed comes with a snapshot.
+    step(world, "circe", "last");
+    client.stream.pump();
+    expect(client.spansOf("circe")).toEqual(["circe:last", "circe:root"]);
+    for (const reader of [client, connect(world, odysseus)]) {
+      reader.subscribe(view);
+      expect(reader.spansOf("circe"), "SNAPSHOT_RECOVERS_ALL").toHaveLength(252);
+      expect(reader.spansOf("aeolus")).toHaveLength(3);
+      const floors = reader.frames.findLast((frame) => !frame.append).highWaterSeq;
+      for (const run of ["circe", "aeolus"]) expect(floors[run]).toBe(store.runHighWaterSeq(run));
+    }
   });
 
   test("a damaged change is stepped over, and the client's next snapshot has it", () => {

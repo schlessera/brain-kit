@@ -18,6 +18,8 @@
  * an owner login in every auth mode, and the operator under `none` and
  * `tailscale`; never a proxy user, a delegated agent or a system principal.
  */
+import type { Logger } from "@opentelemetry/api-logs";
+
 import type { Principal, PrincipalKind } from "../db/principals.js";
 import { leaveOut, type SkippedRow } from "../db/skipped-rows.js";
 import { durableAccount, type AccountRecord } from "../middleware/account-partition.js";
@@ -127,6 +129,35 @@ export function listedTo(
     return viewer.sees(runPrincipalOf(store, runId));
   } catch (error) {
     leaveOut(error, skipped, { "run.id": runId });
+    return false;
+  }
+}
+
+/**
+ * Whether `viewer` may be answered about the one run it named by its id. While
+ * nothing establishes that it may, whatever the reason, the caller answers as
+ * for a run that never existed (#5933), the host's owner included: any other
+ * answer would tell a reader of another account that the run is there. The
+ * host log says which run and why, never the stored value.
+ */
+export function answeredTo(
+  viewer: ActivityViewer,
+  store: { runPrincipal?(runId: string): RunPrincipal },
+  runId: string,
+  skipped: SkippedRow,
+  log?: Pick<Logger, "emit">,
+): boolean {
+  try {
+    return listedTo(viewer, store, runId, skipped);
+  } catch (error) {
+    log?.emit({
+      severityText: "WARN",
+      body: "run visibility unreadable; the run was answered as unknown",
+      attributes: {
+        "run.id": runId,
+        "error.class": error instanceof Error ? error.name : "unknown",
+      },
+    });
     return false;
   }
 }
