@@ -986,3 +986,127 @@ test("invalid encoding and invalid focus name their own paths while input/config
   expect(badInput).toMatchObject({ status: "refused", reason: "unknown-target", applied: [] });
   expect(badInput.path).toBeUndefined();
 });
+
+// --- F1: Optional omitted/null/blank status accepted without inserting status ---
+
+test("shipped research-opportunity step 7 template without status works end to end without inventing status", async () => {
+  brain();
+  const skillTemplate = [
+    "---",
+    "type: opportunity",
+    'title: "Ithaca — Navigator"',
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "tags: [job-search]",
+    "relevance: primary",
+    "stage: researching",
+    "fit: strong",
+    'summary: "Navigator at Ithaca — helm and watch"',
+    "---",
+    "",
+    "## Overview",
+    "",
+    "Company: Ithaca. Role: Navigator. Location: Remote. Source: referral.",
+    "",
+    "## Fit Assessment",
+    "",
+    "Strong match on route planning.",
+    "",
+    "### Alignment",
+    "",
+    "- Ten years navigating coastal routes.",
+    "",
+    "### Gaps",
+    "",
+    "- Night-watch tooling is new.",
+    "",
+    "## Materials Sent",
+    "",
+    "| Date | Material | Notes |",
+    "| --- | --- | --- |",
+    "",
+    "## Contacts",
+    "",
+    "| Name | Role | Relationship | Notes |",
+    "| --- | --- | --- | --- |",
+    "",
+    "## Timeline",
+    "",
+    "- 2026-07-01: Opportunity identified.",
+    "",
+    "## Notes",
+    "",
+    "Odysseus keeps the chart notes.",
+    "",
+    "## Full Job Description",
+    "",
+    "Lead navigation for the coastal return.",
+    "",
+  ].join("\n");
+  write(status, skillTemplate);
+  await apply(scheduled);
+  expect("status" in fields(status)).toBe(false);
+  expect(raw(status)).not.toContain("\nstatus:");
+  expect(fields(status).stage).toBe("interviewing");
+  expect(raw(status)).toContain("| Penelope | Steward | Interview | unknown |");
+  expect(raw(status)).toContain("Lead navigation for the coastal return.");
+});
+
+test("missing, null and blank status work on status, prep, focus and index while explicit non-active statuses refuse", async () => {
+  brain();
+  write(status, raw(status).replace("status: active\n", ""));
+  write(focus, raw(focus).replace("status: active\n", ""));
+  write(prep, doc("opportunity", prose).replace("status: active\n", ""));
+  write(
+    pipeline,
+    [
+      "---",
+      "type: index",
+      'title: "Opportunity Pipeline"',
+      "created: 2026-07-01",
+      "updated: 2026-07-05",
+      "tags: [job-search]",
+      "relevance: primary",
+      "registry:",
+      "  columns: [link, stage, fit, next_step, deadline, updated]",
+      "  where: { stage: [researching, applied, screening, interviewing, offer, closed] }",
+      "  sort: -updated",
+      "  split: { key: stage, tables: { Active: [researching, applied, screening, interviewing, offer], Closed: [closed] } }",
+      "---",
+      "",
+    ].join("\n"),
+  );
+  await apply(scheduled);
+  for (const p of [status, focus, prep, pipeline]) expect("status" in fields(p)).toBe(false);
+
+  // Null and empty-string status are also treated as active.
+  for (const statusLine of ["status:\n", 'status: ""\n']) {
+    cleanup(root);
+    brain();
+    write(status, raw(status).replace("status: active\n", statusLine));
+    await apply(scheduled);
+    expect(fields(status).stage).toBe("interviewing");
+  }
+
+  // Explicit non-active statuses refuse invalid-document with the path and unchanged bytes.
+  for (const badStatus of [
+    "status: draft\n",
+    "status: archived\n",
+    "status: unknown\n",
+    "status: false\n",
+    "status: 0\n",
+    "status: [active]\n",
+  ]) {
+    cleanup(root);
+    brain();
+    write(status, raw(status).replace("status: active\n", badStatus));
+    const before = snapshot();
+    expect(await cli(scheduled, undefined, 1), badStatus.trim()).toMatchObject({
+      status: "refused",
+      reason: "invalid-document",
+      path: status,
+      applied: [],
+    });
+    expect(snapshot()).toEqual(before);
+  }
+});

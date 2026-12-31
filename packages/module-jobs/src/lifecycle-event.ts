@@ -96,8 +96,13 @@ export function activeDocument(raw: string, on: string | null, type?: string, pa
   const data = parse(raw, path ?? "");
   const created = z.iso.date().safeParse(day(data.created));
   const updated = z.iso.date().safeParse(day(data.updated));
+  const activeStatus =
+    data.status === undefined ||
+    data.status === null ||
+    data.status === "" ||
+    data.status === "active";
   requireFact(
-    data.status === "active" &&
+    activeStatus &&
       (!type || data.type === type) &&
       created.success &&
       updated.success &&
