@@ -88,12 +88,13 @@ export function CalendarReceipt({
       case "separate_approval":
         if (
           target === operation &&
-          row.compensation === true &&
+          typeof row.compensation === "boolean" &&
           (operation === "calendar.event.create" || operation === "calendar.event.update") &&
           row.expiresAt !== undefined
         ) {
+          // False: the host holds only the review back, while Google is disconnected or cannot be checked (#5974).
           outcome = "Confirmed.";
-          review = true;
+          review = row.compensation;
         }
         break;
       default:

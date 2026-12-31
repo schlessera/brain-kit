@@ -205,16 +205,34 @@ function purgesOf(value: unknown): GoogleDisconnectIntent["purges"] | null {
   return purges;
 }
 
+/** What a kept disconnect says of its purge, for a status to report (#5974). */
+export interface GoogleDisconnectPurge {
+  /**
+   * `complete`: every path that ran recorded its purge complete. `unfinished`: one that ran did not. `unknown`: the
+   * record cannot be read, or was kept before it recorded a purge (#5775), so whether its purge finished is unknown.
+   */
+  state: "complete" | "unfinished" | "unknown";
+  /** Where to confirm the disconnect again: each unfinished path, every path when that is unknown, none when complete. */
+  confirm: GoogleDisconnectPath[];
+}
+
+/** A kept disconnect's purge, as {@link GoogleDisconnectPurge} says it. An unknown never reads as complete. */
+export function googleDisconnectPurge(
+  read: Exclude<GoogleDisconnectIntentRead, { state: "none" }>,
+): GoogleDisconnectPurge {
+  const purges = read.state === "kept" ? read.intent.purges : {};
+  if (Object.keys(purges).length === 0)
+    return { state: "unknown", confirm: [...GOOGLE_DISCONNECT_PATHS] };
+  const confirm = GOOGLE_DISCONNECT_PATHS.filter((path) => purges[path] === "unfinished");
+  return { state: confirm.length ? "unfinished" : "complete", confirm };
+}
+
 /**
  * Whether a connect must refuse (#5775): a disconnect is kept whose purge is not recorded complete on every path that
- * ran, or one is there that cannot be read, so whether its purge finished is unknown. A record kept before #5775
- * records no purge, so it is unfinished too. No kept disconnect: false.
+ * ran, or whose completion is unknown ({@link googleDisconnectPurge}). No kept disconnect: false.
  */
 export function googleDisconnectUnfinished(read: GoogleDisconnectIntentRead): boolean {
-  if (read.state === "none") return false;
-  if (read.state === "unknown") return true;
-  const states = Object.values(read.intent.purges);
-  return states.length === 0 || states.some((state) => state !== "complete");
+  return read.state !== "none" && googleDisconnectPurge(read).state !== "complete";
 }
 
 /**
@@ -223,8 +241,8 @@ export function googleDisconnectUnfinished(read: GoogleDisconnectIntentRead): bo
  * when no disconnect was kept; null when the kept one cannot be read. `path`'s purge is unfinished from here; another
  * path's state is carried over.
  *
- * The `cli` path's `ledger` is the one this run purges (resolved; null without one; undefined when it cannot be
- * resolved), unless the kept record's `cli` purge is unfinished for a ledger: that one stays, or stays unnamed, until
+ * The `cli` path's `ledger` is the one this run purges (resolved; null without one; undefined when which
+ * is unknown), unless the kept record's `cli` purge is unfinished for a ledger: that one stays, or stays unnamed, until
  * a run that empties it completes the purge. Over a record that cannot be read, the ledger is unnamed. The `host`
  * path keeps whatever ledger the record names.
  */
