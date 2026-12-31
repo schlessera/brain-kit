@@ -56,6 +56,7 @@ import type { PrincipalKind } from "../db/principals.js";
 import { createModelPricing, type PricingRates } from "../pricing/model-pricing.js";
 import {
   isPrincipalKind,
+  PRINCIPAL_KINDS,
   rowToRunRollup,
   SPAN_OUTCOMES,
   sumEffectiveCost,
@@ -328,6 +329,46 @@ export const LIFECYCLE_ROW_PRINCIPAL: RowPrincipal = {
   kind: "COALESCE((SELECT kind FROM principals WHERE id = k.principal_id), (SELECT principal_kind FROM activity_run_rollups WHERE run_id = l.turn_id AND principal_id = k.principal_id))",
 };
 
+/**
+ * `name` holds each distinct principal of `table`, one index seek apiece, and a
+ * last NULL. The first is the least at or above the empty string: any but NULL.
+ */
+const distinctPrincipals = (name: string, table: string) => `${name}(id) AS (
+    SELECT (SELECT principal_id FROM ${table} WHERE principal_id >= '' ORDER BY principal_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT principal_id FROM ${table} WHERE principal_id > ${name}.id ORDER BY principal_id LIMIT 1)
+    FROM ${name} WHERE ${name}.id IS NOT NULL)`;
+/** Whether some rollup of principal `id` (NULL: of nobody) kept the kind `kept` is at. */
+const KEPT_BY = (id: string) =>
+  `EXISTS (SELECT 1 FROM activity_run_rollups WHERE principal_id IS ${id} AND principal_kind IS kept.kind)`;
+/**
+ * The pairs of principal and kind the list filters can meet (#6943), from the
+ * distinct principals and the kinds rollups kept, never row by row: a live
+ * principal's kind is its own, a pruned one's any a rollup of it kept, or
+ * none. It covers every pair `ROLLUP_ROW_PRINCIPAL` or
+ * `LIFECYCLE_ROW_PRINCIPAL` gives a row, and may name one no row has. That
+ * admits nothing: a filter still judges each row by the row's own pair. Binds
+ * the kinds to look for, as JSON.
+ */
+const pairs = (principals: string, named: string) => `WITH RECURSIVE ${principals},
+    kept(kind) AS (SELECT value FROM json_each(?))
+  SELECT DISTINCT n.id AS principal_id, COALESCE((SELECT kind FROM principals WHERE id = n.id), n.kind) AS kind
+  FROM (${named}) n`;
+const ACCEPTED = distinctPrincipals("accepted", "activity_turn_clients");
+/** A rollup names its own principal, else its turn's, with whatever kind it kept. */
+const ROLLUP_PRINCIPALS = pairs(
+  `${distinctPrincipals("own", "activity_run_rollups")}, ${ACCEPTED}`,
+  `SELECT own.id, kept.kind FROM own CROSS JOIN kept WHERE own.id IS NOT NULL AND ${KEPT_BY("own.id")}
+   UNION ALL
+   SELECT accepted.id, kept.kind FROM kept CROSS JOIN accepted WHERE accepted.id IS NOT NULL AND ${KEPT_BY("NULL")}`,
+);
+/** A turn without a rollup of its principal has no kept kind. */
+const LIFECYCLE_PRINCIPALS = pairs(
+  ACCEPTED,
+  `SELECT accepted.id, kept.kind FROM accepted CROSS JOIN kept
+   WHERE accepted.id IS NOT NULL AND (kept.kind IS NULL OR ${KEPT_BY("accepted.id")})`,
+);
+
 export interface ActivityStore {
   writeLifecycle(record: ActivityTurnLifecycle, principalId?: string): void;
   writeClientReceipt?(
@@ -379,7 +420,8 @@ export interface ActivityStore {
   runPrincipal?(runId: string): RunPrincipal;
   /**
    * Every principal the rollup or lifecycle rows name, with its kind: what
-   * an audience filter over those rows chooses from (#5933).
+   * an audience filter over those rows chooses from (#5933). It may also hold
+   * a pair no row has, so it is no list of what is recorded (#6943).
    */
   recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[];
 
@@ -1020,16 +1062,11 @@ export function createActivityStore(
       return readSnapshot(() =>
         (
           db
-            .query(
-              // The expressions the list filters read, so each row is judged
-              // by the kind its own record gives its principal.
-              rows === "rollups"
-                ? `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
-                   FROM activity_run_rollups WHERE ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`
-                : `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
-                   FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id`,
-            )
-            .all() as Array<{ principal_id: string; kind: string | null }>
+            .query(rows === "rollups" ? ROLLUP_PRINCIPALS : LIFECYCLE_PRINCIPALS)
+            .all(JSON.stringify([null, ...PRINCIPAL_KINDS])) as Array<{
+            principal_id: string;
+            kind: string | null;
+          }>
         ).map((row) => ({
           principalId: row.principal_id,
           kind: isPrincipalKind(row.kind) ? row.kind : null,

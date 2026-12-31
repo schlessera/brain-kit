@@ -147,8 +147,8 @@ export function visiblePrincipals(
 
 /**
  * Whose a list's row is, as SQL over that row: its principal, and the kind
- * its own record gives that principal, read exactly as `recordedPrincipals`
- * reads it.
+ * its own record gives that principal. `recordedPrincipals` holds every such
+ * pair a row can have.
  */
 export interface RowPrincipal {
   id: string;

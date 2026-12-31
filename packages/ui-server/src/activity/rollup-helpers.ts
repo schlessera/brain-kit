@@ -15,8 +15,16 @@ export type SpanOutcome = (typeof SPAN_OUTCOMES)[number];
 export type SpanKind = "turn" | "tool" | "subagent" | "cron";
 export type SpanOrigin = "session" | "cron" | "autonomous" | "compute";
 
+/** Every principal kind; `satisfies` refuses a list that misses one. */
+export const PRINCIPAL_KINDS = Object.keys({
+  owner: true,
+  agent: true,
+  ambient: true,
+  system: true,
+} satisfies Record<PrincipalKind, true>) as PrincipalKind[];
+
 export function isPrincipalKind(value: unknown): value is PrincipalKind {
-  return value === "owner" || value === "agent" || value === "ambient" || value === "system";
+  return PRINCIPAL_KINDS.includes(value as PrincipalKind);
 }
 
 /** One `activity_run_rollups` row, snake→camel. */

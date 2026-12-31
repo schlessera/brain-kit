@@ -1,6 +1,6 @@
 /**
- * What the Activity timer reads stays bounded while its history grows (epic
- * #4665). The statements are the ones the call sites executed, planned with
+ * What the Activity timer, and the audience lookup behind every Activity list,
+ * read stays bounded while their history grows (epic #4665). The statements are the ones the call sites executed, planned with
  * the arguments they bound. Every case runs on a fresh database and on a
  * populated one upgraded through the migration that added its indexes.
  */
@@ -10,9 +10,25 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Hono } from "hono";
+
+import { activityViewer } from "../src/activity/audience";
 import { createActivityNotifier } from "../src/activity/notify";
-import { createActivityStore } from "../src/activity/store";
+import { runActivityQuery } from "../src/activity/query";
+import {
+  createActivityStore,
+  LIFECYCLE_ROW_PRINCIPAL,
+  ROLLUP_ROW_PRINCIPAL,
+  type ActivityStore,
+} from "../src/activity/store";
+import { createActivityStream } from "../src/activity/stream";
+import type { AppEnv } from "../src/app-env";
 import { createUiDb } from "../src/db/client";
+import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
+import { sameAccount } from "../src/middleware/account-partition";
+import { createActivityRoutes } from "../src/routes/activity";
+import type { WSContext } from "../src/ws/clients";
+import { hostOwnerRule } from "./helpers/activity-viewer";
 import { queryPlan, recordStatements } from "./helpers/statement-recorder";
 
 const cleanups: Array<() => void> = [];
@@ -225,5 +241,229 @@ for (const kind of ["fresh", "upgraded"] as const) {
       open().map((row) => row.tag),
       "A_START_SETTLES_A_DISMISSED_MISSED_ITEM",
     ).toEqual(["missed:argos-watch"]);
+  });
+}
+
+const PRINCIPAL_INDEXES = ["activity_turn_clients_principal", "idx_activity_rollups_principal"];
+const PRINCIPAL_MIGRATION = "144_activity_principal_lookups.sql";
+const SESSION = "ithaca-voyage";
+
+/**
+ * Turns of a fixed set of principals and kinds, `history` of each: Odysseus's
+ * live login, two of his whose rows were pruned, Penelope behind the proxy, a
+ * delegated agent and the scheduler. Penelope's are the newest, more than a
+ * page of them.
+ */
+function voyage(db: Database, history: number) {
+  const login = (label: string) =>
+    createPrincipal(db, { authMethod: "password", label, ttlSeconds: 3600 });
+  const home = login("Odysseus at Ithaca");
+  const ship = login("Odysseus on the ship");
+  const penelope = resolveAmbientPrincipal(db, "proxy", "penelope", "Penelope");
+  const mentor = createPrincipal(db, {
+    authMethod: "delegated",
+    label: "Mentor",
+    createdBy: ship.id,
+    ttlSeconds: 3600,
+  });
+  const newest = Date.now() - MINUTE;
+  let turns = 0;
+  /** One turn; `rollup` is the principal and kind its rollup kept, absent for a turn without one. */
+  const turn = (accepted: string | null, rollup?: [string | null, string | null]) => {
+    const id = `turn-${turns}`;
+    const started = newest - turns++ * 1000;
+    db.query("INSERT INTO activity_turn_lifecycles VALUES (?, ?, ?, ?, ?)").run(
+      id,
+      SESSION,
+      started,
+      started + 1,
+      JSON.stringify({
+        version: 1,
+        turnId: id,
+        lifecycleId: `lifecycle:${id}`,
+        sessionId: SESSION,
+        acceptedAt: started,
+        endedAt: started + 1,
+        outcome: "success",
+      }),
+    );
+    if (accepted !== null)
+      db.query("INSERT INTO activity_turn_clients (turn_id, principal_id) VALUES (?, ?)").run(
+        id,
+        accepted,
+      );
+    if (rollup)
+      db.query(
+        `INSERT INTO activity_run_rollups (run_id, origin, name, session_id, started_at, ended_at,
+           outcome, duration_ms, principal_id, principal_kind)
+         VALUES (?, 'session', 'invoke_agent', ?, ?, ?, 'success', 1, ?, ?)`,
+      ).run(id, SESSION, started, started + 1, ...rollup);
+  };
+  db.transaction(() => {
+    for (let i = 0; i < 120; i++) turn(penelope.id, [penelope.id, "ambient"]);
+    for (let i = 0; i < history; i++) {
+      turn(home.id, [home.id, "owner"]);
+      // The live row's kind counts, not the one the rollup kept.
+      turn(ship.id, [ship.id, "agent"]);
+      turn(penelope.id, [penelope.id, "ambient"]);
+      turn(mentor.id, [mentor.id, "agent"]);
+      turn("pruned-login", ["pruned-login", "owner"]);
+      // The same pruned login without a kept kind, under another, and without a rollup.
+      turn("pruned-login", ["pruned-login", null]);
+      turn("pruned-login", ["pruned-login", "agent"]);
+      turn("pruned-login");
+      // Named only by its rollups, then only by its turns.
+      turn(home.id, ["pruned-raft", "owner"]);
+      turn("pruned-turns");
+      turn("scheduler", ["scheduler", "system"]);
+      // A rollup of nobody is its turn's, with a kind it should not have, or nobody's.
+      turn(ship.id, [null, null]);
+      turn("pruned-oar", [null, "owner"]);
+      turn("pruned-loom", [null, null]);
+      turn(null, [null, null]);
+      turn(null);
+    }
+  })();
+  return { home, ship, penelope, mentor };
+}
+
+/** Every list that chooses its rows by the audience lookup, as `reader` is answered. */
+async function lists(db: Database, store: ActivityStore, reader: Principal, ownerRule: boolean) {
+  const hostOwner = ownerRule ? hostOwnerRule(db, "proxy") : () => false;
+  const viewer = activityViewer(reader, (run) => sameAccount(db, run, reader.id), hostOwner);
+  const stream = createActivityStream(store);
+  const subscribed = (view: "index" | "session") => {
+    const frames: unknown[] = [];
+    const ws = { send: (data: string) => frames.push(JSON.parse(data)) } as unknown as WSContext;
+    const scope = view === "session" ? { sessionId: SESSION } : {};
+    stream.handleSubscribe(
+      ws,
+      { type: "activity_subscribe", view, ...scope },
+      reader.id,
+      false,
+      viewer,
+    );
+    return frames;
+  };
+  const routes = new Hono<AppEnv>()
+    .use("*", async (c, next) => {
+      c.set("principal", reader);
+      await next();
+    })
+    .route("/", createActivityRoutes({ db, store, hostOwner }));
+  const get = async (path: string) => (await routes.request(path)).json();
+  try {
+    return {
+      index: subscribed("index"),
+      session: subscribed("session"),
+      runs: await get("/activity/runs"),
+      firstRuns: await get(`/activity/runs?limit=3&session=${SESSION}`),
+      rollups: await get("/activity/rollups?days=90"),
+      recent: runActivityQuery(db, store, { scope: "recent", limit: 7 }, viewer),
+      queried: runActivityQuery(db, store, { scope: "rollups" }, viewer),
+    };
+  } finally {
+    stream.close();
+  }
+}
+
+for (const kind of ["fresh", "upgraded"] as const) {
+  test(`${kind}: every Activity list finds its audience by distinct principals, however many turns they started (#6943)`, async () => {
+    const read = async (history: number) => {
+      let people!: ReturnType<typeof voyage>;
+      const db = database(kind, PRINCIPAL_MIGRATION, PRINCIPAL_INDEXES, (d) => {
+        people = voyage(d, history);
+      });
+      const recorder = recordStatements(db);
+      const store = createActivityStore(recorder.db, { writer: "test" });
+      const lookups: Array<{ rows: string; found: number; steps: string[][] }> = [];
+      const recorded = store.recordedPrincipals!;
+      store.recordedPrincipals = (rows) => {
+        const from = recorder.statements.length;
+        const found = recorded(rows);
+        const steps = recorder.statements
+          .slice(from)
+          .map((statement) =>
+            queryPlan(db, statement).filter((step) => /^(SCAN|SEARCH) (activity|princ)/.test(step)),
+          )
+          .filter((plan) => plan.length > 0);
+        lookups.push({ rows, found: found.length, steps });
+        return found;
+      };
+      await lists(db, store, people.home, true);
+      return { lookups, turns: entries(db, "activity_turn_lifecycles") };
+    };
+    const small = await read(1);
+    expect(
+      small.lookups.map(({ rows }) => rows),
+      "EVERY_LIST_LOOKS_UP_ITS_AUDIENCE",
+    ).toEqual([
+      ...["lifecycles", "lifecycles"],
+      ...["rollups", "lifecycles", "rollups", "lifecycles"],
+      ...["rollups", "rollups", "rollups"],
+    ]);
+    const seek = (index: string, terms: string) =>
+      `SEARCH ${index.includes("clients") ? "activity_turn_clients" : "activity_run_rollups"} USING COVERING INDEX ${index} (${terms})`;
+    const [clients, rollups] = PRINCIPAL_INDEXES as [string, string];
+    const kept = seek(rollups, "principal_id=? AND principal_kind=?");
+    const live = "SEARCH principals USING INDEX sqlite_autoindex_principals_1 (id=?)";
+    // The first principal and each next one; then a seek per principal and kind.
+    const walk = (index: string) => [seek(index, "principal_id>?"), seek(index, "principal_id>?")];
+    const exists = kept.replace(" USING", " EXISTS USING");
+    for (const { rows, steps } of small.lookups)
+      expect(steps, "AUDIENCE_LOOKUP_SEEKS_DISTINCT_PRINCIPALS").toEqual([
+        rows === "rollups"
+          ? [...walk(rollups), exists, ...walk(clients), exists, live]
+          : [...walk(clients), kept, live],
+      ]);
+    const large = await read(60);
+    expect(large.turns, "the history grew").toBeGreaterThan(small.turns);
+    expect(large.lookups, "HISTORY_ADDS_NO_LOOKUP").toEqual(small.lookups);
+  });
+
+  test(`${kind}: every Activity list answers as if the audience were read from every row (#6943)`, async () => {
+    let people!: ReturnType<typeof voyage>;
+    const db = database(kind, PRINCIPAL_MIGRATION, PRINCIPAL_INDEXES, (d) => {
+      people = voyage(d, 4);
+    });
+    const store = createActivityStore(db, { writer: "test" });
+    // Each row's own pair, read from all of them: the audience by definition.
+    const everyRow = {
+      rollups: `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principalId, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
+        FROM activity_run_rollups WHERE ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`,
+      lifecycles: `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principalId, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
+        FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id`,
+    };
+    const reference: ActivityStore = {
+      ...store,
+      recordedPrincipals: (rows) => db.query(everyRow[rows]).all() as never,
+    };
+    for (const rows of ["rollups", "lifecycles"] as const) {
+      const pairs = store.recordedPrincipals!(rows).map((run) => JSON.stringify(run));
+      const missing = reference.recordedPrincipals!(rows).filter(
+        (run) => !pairs.includes(JSON.stringify(run)),
+      );
+      expect(missing, "LOOKUP_COVERS_EVERY_ROWS_PAIR").toEqual([]);
+    }
+    const readers: Array<[string, Principal]> = [
+      ...Object.entries(people),
+      ["pruned login", { ...people.home, id: "pruned-login" }],
+      ["pruned turns", { ...people.home, id: "pruned-turns" }],
+    ];
+    for (const [name, reader] of readers)
+      for (const ownerRule of [true, false]) {
+        const answered = await lists(db, store, reader, ownerRule);
+        expect(answered, `SAME_LISTS_${name}_${ownerRule}`).toEqual(
+          await lists(db, reference, reader, ownerRule),
+        );
+        if (name === "home") {
+          // Penelope's newer turns fill more than a page, yet take none of it.
+          expect(answered.recent.finished, "PAGE_HOLDS_THE_READERS_RUNS").toHaveLength(7);
+          expect(answered.firstRuns.lifecycles.length).toBe(3);
+          // Five of his turns and, for the host's owner, three of host material, per round.
+          const [index] = answered.index as Array<{ lifecycles: unknown[] }>;
+          expect(index!.lifecycles.length).toBe(ownerRule ? 32 : 20);
+        }
+      }
   });
 }
