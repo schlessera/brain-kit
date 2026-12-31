@@ -74,6 +74,13 @@ const byText = (label: string) =>
     (el) => el.textContent?.trim() === label && el.getClientRects().length,
   );
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+type TopLevel = Awaited<ReturnType<typeof openScene>>;
+/** Before the page closes, also after a failure. Call it after registering the close. */
+function restoresGlobals(ctx: TestContext, page: TopLevel) {
+  ctx.onTestFinished(async () => {
+    expect(await page.call("restoreAll"), "GLOBALS_STAY_REPLACED").toEqual([]);
+  });
+}
 async function press(label: string) {
   await expect.poll(() => !!byText(label), { message: "can reach " + label }).toBe(true);
   await userEvent.click(byText(label)!);
@@ -847,6 +854,7 @@ for (const state of ["accepted", "closed", "retired"] as const)
       const peer = await first.sibling();
       ctx.onTestFinished(() => peer.close());
       await expect.poll(() => peer.call("ready")).toBe(true);
+      restoresGlobals(ctx, first);
       await first.call("settleOrder", "row first");
       await first.call("ask");
       await peer.call("ask");
@@ -885,6 +893,81 @@ for (const state of ["accepted", "closed", "retired"] as const)
       await peer.call("reconnect");
       await expect.poll(() => peer.call("ready")).toBe(true);
       await expect.poll(() => peer.call("card")).toMatchObject({ state: drawn, frames: 0 });
+      expect(await first.call("replacedGlobals"), "BACK_ONCE_THE_LOCK_IS_FREE").toEqual([]);
+    },
+    watchdogMs(60_000),
+  );
+
+// The lock can also arrive while the row is still there. A tab that takes over
+// during its own check owns a stored answer it may not touch until that check ends.
+for (const end of ["accepted", "closed", "retired", "login"] as const)
+  test(
+    "two top-level tabs – a tab that takes over an answer during its check never sends it again, " +
+      end,
+    async (ctx) => {
+      const first = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      ctx.onTestFinished(() => first.close());
+      restoresGlobals(ctx, first);
+      await expect.poll(() => first.call("ready")).toBe(true);
+      const peer = await first.sibling();
+      ctx.onTestFinished(() => peer.close());
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      await first.call("settleOrder", "lock first");
+      await first.call("ask");
+      await peer.call("ask");
+      expect(await first.call("answer")).toBe("admitted");
+      await expect
+        .poll(() => peer.call("card"))
+        .toMatchObject({ drawn: "awaiting", mirror: true, stored: 1, frames: 0 });
+      await peer.call("holdValidation");
+      const state = end === "closed" ? "closed" : "accepted";
+      const drawn = end === "closed" ? "closed" : "answered";
+      await first.call("receipt", state);
+      await expect.poll(() => first.call("card")).toMatchObject({ drawn, held: 0, stored: 1 });
+      await expect
+        .poll(() => peer.call("card"))
+        .toMatchObject({ validating: true, masked: true, held: 1, frames: 0 });
+      await expect.poll(() => peer.call("owned"), { message: "TAKEN_OVER" }).toBe(1);
+      expect(await peer.call("card"), "NOTHING_LEAVES_DURING_THE_CHECK").toMatchObject({
+        validating: true,
+        frames: 0,
+      });
+      if (end === "login") {
+        expect(await peer.call("checkEnded")).toBe(false);
+        await peer.call("otherLogin");
+        await expect
+          .poll(() => peer.call("checkEnded"), {
+            message: "A_LOGIN_CHANGE_CANCELS_THE_FROZEN_CHECK",
+          })
+          .toBe(true);
+        await expect.poll(() => peer.call("card")).toMatchObject({ state: "signedOut", held: 0 });
+      }
+      if (end === "retired") await peer.call("retire");
+      await first.call("letRowGo");
+      expect(await first.call("replacedGlobals"), "BACK_ONCE_THE_ROW_MAY_GO").toEqual([]);
+      // The list that was asked for before the change arrives last.
+      await peer.call("releaseValidation");
+      if (end === "accepted" || end === "closed") {
+        await expect
+          .poll(() => peer.call("card"), { message: "IT_ASKS_FIRST" })
+          .toMatchObject({ validating: false, held: 1, frames: 1 });
+        await peer.call("receipt", state);
+        await expect
+          .poll(() => peer.call("card"))
+          .toMatchObject({ state: drawn, drawn, masked: false });
+      }
+      for (const tab of [first, peer])
+        await expect.poll(() => tab.call("card")).toMatchObject({ held: 0, stored: 0 });
+      const asked = Number(end === "accepted" || end === "closed");
+      expect(await peer.call("card"), "NO_OTHER_FRAME").toMatchObject({ frames: asked });
+      for (const tab of [first, peer]) await tab.call("reconnect");
+      for (const tab of [first, peer]) {
+        await expect.poll(() => tab.call("connected")).toBe(true);
+        expect(await tab.call("answersSent"), "SENT_ONCE").toBe(Number(tab === first));
+      }
+      expect(await peer.call("card"), "after a reconnect").toMatchObject({ frames: asked });
     },
     watchdogMs(60_000),
   );
@@ -903,6 +986,7 @@ for (const [state, order] of [
       );
       ctx.onTestFinished(() => first.close());
       await expect.poll(() => first.call("ready")).toBe(true);
+      restoresGlobals(ctx, first);
       await first.call("settleOrder", order);
       await first.call("ask");
       await first.call("answerHeld");
@@ -950,6 +1034,7 @@ for (const [state, order] of [
       await first.call("reconnect");
       await expect.poll(() => first.call("ready")).toBe(true);
       await expect.poll(() => first.call("card")).toMatchObject({ state: drawn, held: 0 });
+      expect(await first.call("replacedGlobals"), "BACK_AFTER_THE_HANDOFF").toEqual([]);
     },
     watchdogMs(60_000),
   );
@@ -1173,6 +1258,7 @@ for (const withheld of [false, true])
       const peer = await saw.sibling();
       ctx.onTestFinished(() => peer.close());
       await expect.poll(() => peer.call("ready")).toBe(true);
+      restoresGlobals(ctx, peer);
       await peer.call("lagStorage", withheld);
       for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
         await expect.poll(() => saw.call("click", name)).toBe(true);
@@ -1208,6 +1294,7 @@ for (const first of ["the host's notice", "its own earlier read"] as const)
         await expect.poll(() => saw.call("click", name)).toBe(true);
       await expect.poll(() => peer.call("evidence")).toMatchObject({ handles: 1 });
       if (first !== "the host's notice") await peer.call("holdRead");
+      restoresGlobals(ctx, peer);
       await peer.call("lagStorage", true);
       await saw.call("finishPost");
       await expect.poll(() => saw.call("fences")).toEqual([[target, "removed"]]);
@@ -1218,6 +1305,7 @@ for (const first of ["the host's notice", "its own earlier read"] as const)
       await expect.poll(() => peer.call("evidence")).toMatchObject({ closed: true });
       expect(await peer.call("fences"), "the late tab wrote last").toEqual([[target, "1"]]);
       await peer.call("catchUp");
+      expect(await peer.call("replacedGlobals"), "BACK_ONCE_IT_HAS_CAUGHT_UP").toEqual([]);
       // A finished request offers nothing to press.
       if (await peer.call("openDetails"))
         await expect.poll(() => peer.call("click", "Retry removal")).toBe(true);
@@ -1232,6 +1320,35 @@ for (const first of ["the host's notice", "its own earlier read"] as const)
     },
     watchdogMs(60_000),
   );
+
+test("a top-level page puts back every browser global it replaced, also when a hold is cut short", async (ctx) => {
+  const page = await openScene(
+    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+  );
+  ctx.onTestFinished(() => page.close());
+  await expect.poll(() => page.call("ready")).toBe(true);
+  expect(await page.call("replacedGlobals")).toEqual([]);
+  const all = ["getItem", "setItem", "removeItem", "request", "postMessage", "timeout"];
+  const replaceAll = async () => {
+    await page.call("lagStorage", true);
+    await page.call("settleOrder", "row first");
+    await page.call("settleOrder", "lock first");
+    await page.call("holdPost");
+    expect(await page.call("replacedGlobals")).toEqual(all);
+  };
+  await replaceAll();
+  await page.reload();
+  expect(await page.call("leftReplaced"), "A_REAL_PAGEHIDE_RESTORES").toEqual([]);
+  await expect.poll(() => page.call("ready")).toBe(true);
+  await replaceAll();
+  expect(await page.call("restoreAll"), "A_FAILED_TEST_RESTORES").toEqual([]);
+  expect(await page.call("replaceControls")).toEqual({
+    held: ["held", "held", "held"],
+    later: "black",
+    back: [true, true, true],
+    own: ["fixed", "computed"],
+  });
+});
 
 test("an unavailable recovery store stops before POST, with equal reachable phone actions", async (ctx) => {
   const s = await scene(ctx, 320);

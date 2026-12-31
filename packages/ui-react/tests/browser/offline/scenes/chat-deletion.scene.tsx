@@ -21,6 +21,51 @@ const row = {
   numTurns: 1,
   totalCostUsd: 0,
 };
+// Browser globals this page may replace, as the browser defined them.
+const globals = (
+  [
+    [Storage.prototype, "getItem"],
+    [Storage.prototype, "setItem"],
+    [Storage.prototype, "removeItem"],
+    [LockManager.prototype, "request"],
+    [BroadcastChannel.prototype, "postMessage"],
+    [AbortSignal, "timeout"],
+  ] as const
+).map(([target, key]) => ({ target, key, own: Object.getOwnPropertyDescriptor(target, key) }));
+const same = (a?: PropertyDescriptor, b?: PropertyDescriptor) =>
+  !a || !b
+    ? a === b
+    : (["value", "get", "set", "writable", "enumerable", "configurable"] as const).every((field) =>
+        Object.is(a[field], b[field]),
+      );
+/** Named by what is still replaced, so an empty list means all are back. */
+const replacedGlobals = () =>
+  globals
+    .filter(({ target, key, own }) => !same(own, Object.getOwnPropertyDescriptor(target, key)))
+    .map(({ key }) => key);
+const replaced = new Set<() => void>();
+/** Replace one property until the returned function puts its own descriptor back. */
+function replace<T extends object, K extends keyof T>(target: T, key: K, value: T[K]) {
+  const own = Object.getOwnPropertyDescriptor(target, key);
+  const restore = () => {
+    if (!replaced.delete(restore)) return;
+    if (own) Object.defineProperty(target, key, own);
+    else Reflect.deleteProperty(target, key);
+  };
+  Object.defineProperty(target, key, {
+    configurable: true,
+    writable: true,
+    enumerable: own?.enumerable ?? true,
+    value,
+  });
+  replaced.add(restore);
+  return restore;
+}
+/** Newest first: a property replaced twice ends as it began. */
+function restoreAll() {
+  for (const restore of [...replaced].reverse()) restore();
+  return replacedGlobals();
+}
 // Storage reaches another tab late, and its events later still. `lagStorage`
 // fixes that order: this page reads a deletion's marker and request as the
 // last event told it. Withheld events wait, as in a busy tab, and are handled
@@ -35,18 +80,20 @@ function lagStorage(withhold: boolean) {
   const { getItem, setItem, removeItem } = Storage.prototype;
   const lags = (key: string | null) => !!key && (key.includes(markers) || key.includes(requests));
   const told = new Map(Object.entries(localStorage).filter(([key]) => lags(key)));
-  Storage.prototype.getItem = function (key) {
-    return lags(key) ? (told.get(key) ?? null) : getItem.call(this, key);
-  };
-  Storage.prototype.setItem = function (key, value) {
-    if (key.includes(markers)) written++;
-    if (lags(key)) told.set(key, value);
-    setItem.call(this, key, value);
-  };
-  Storage.prototype.removeItem = function (key) {
-    told.delete(key);
-    removeItem.call(this, key);
-  };
+  const restores = [
+    replace(Storage.prototype, "getItem", function (this: Storage, key) {
+      return lags(key) ? (told.get(key) ?? null) : getItem.call(this, key);
+    }),
+    replace(Storage.prototype, "setItem", function (this: Storage, key, value) {
+      if (key.includes(markers)) written++;
+      if (lags(key)) told.set(key, value);
+      setItem.call(this, key, value);
+    }),
+    replace(Storage.prototype, "removeItem", function (this: Storage, key) {
+      told.delete(key);
+      removeItem.call(this, key);
+    }),
+  ];
   lagged = (event) => {
     if (!lags(event.key)) return;
     if (withhold) {
@@ -57,7 +104,7 @@ function lagStorage(withhold: boolean) {
   };
   catchUp = () => {
     lagged = undefined;
-    Object.assign(Storage.prototype, { getItem, setItem, removeItem });
+    for (const restore of restores) restore();
     for (const { key, oldValue, newValue, storageArea } of waiting.splice(0))
       window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue, storageArea }));
   };
@@ -67,6 +114,7 @@ window.addEventListener("storage", (event) => lagged?.(event));
 const login = sessionStorage.getItem("oar-login") ?? "odysseus";
 let listing: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
 let validation: Promise<void> | undefined;
+let checkEnded = false;
 let stale: (() => void) | undefined;
 const removed = () => localStorage.getItem("odysseus-removed") === "1";
 // A pre-deletion backup: the host lists the chat and answers its text again.
@@ -177,7 +225,39 @@ window.addEventListener("storage", (event) => {
   if (event.key?.includes(":chat-deletions:v1:") && event.newValue) observed = event;
 });
 const late = "Penelope sees the sail";
+// Leaving interrupts any hold. The next page in this tab reads what was left.
+window.addEventListener("pagehide", () => {
+  sessionStorage.setItem("oar-left-replaced", JSON.stringify(restoreAll()));
+});
 defineScene({
+  replacedGlobals,
+  restoreAll,
+  leftReplaced: () => JSON.parse(sessionStorage.getItem("oar-left-replaced") ?? "null"),
+  /** `replace` on a property that is read-only, computed or not there at all. */
+  replaceControls() {
+    const sail = { inherited: "white" };
+    const ship = Object.create(sail, {
+      fixed: { value: "oar", writable: false, enumerable: false, configurable: true },
+      computed: { get: () => "mast", enumerable: true, configurable: true },
+    }) as Record<"fixed" | "computed" | "inherited", string>;
+    const before = Object.getOwnPropertyDescriptors(ship);
+    const keys = ["fixed", "computed", "inherited"] as const;
+    const restores = keys.map((key) => replace(ship, key, "held"));
+    const held = keys.map((key) => ship[key]);
+    for (const restore of restores) restore();
+    // A second call must not undo a later owner's value.
+    ship.inherited = "black";
+    for (const restore of restores) restore();
+    const later = ship.inherited;
+    Reflect.deleteProperty(ship, "inherited");
+    const after = Object.getOwnPropertyDescriptors(ship);
+    return {
+      held,
+      later,
+      back: keys.map((key) => same(before[key], after[key])),
+      own: Object.keys(after),
+    };
+  },
   otherAccount() {
     sessionStorage.setItem("oar-login", "telemachus");
   },
@@ -190,16 +270,19 @@ defineScene({
     const read = Promise.withResolvers<Response>();
     listing = read;
     // Opening another page can outlast this read's ten seconds. Its own tests
-    // drive that deadline, so freeze only the clock this check starts now.
-    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+    // drive that deadline, so freeze only the clock this check starts now. A
+    // login change still cancels it.
+    const restore = replace(AbortSignal, "timeout", (ms) => {
+      if (ms !== 10_000) throw new Error("Unexpected check deadline");
+      return new AbortController().signal;
+    });
     try {
-      AbortSignal.timeout = (ms) => {
-        if (ms !== 10_000) throw new Error("Unexpected check deadline");
-        return new AbortController().signal;
-      };
-      validation = deletions.validate([id]);
+      checkEnded = false;
+      validation = deletions.validate([id]).finally(() => {
+        checkEnded = true;
+      });
     } finally {
-      Object.defineProperty(AbortSignal, "timeout", descriptor);
+      restore();
     }
     stale = () => read.resolve(Response.json({ sessions: [row] }));
   },
@@ -252,6 +335,17 @@ defineScene({
   async releaseValidation() {
     stale?.();
     await validation;
+  },
+  /** True without `releaseValidation` only when the check's list was cancelled. */
+  checkEnded: () => checkEnded,
+  /** The next hello on this page's own socket belongs to another login. */
+  otherLogin() {
+    net.socket()!.deliver({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey: "telemachus",
+      capabilities: { chatDeletion: true, askReceipts: true },
+    });
   },
   check() {
     return deletions.check(deletions.getState().operations[0]!);
@@ -315,17 +409,13 @@ defineScene({
     // The refusal must arrive before the POST deadline, even when loading
     // a second page takes longer than ten seconds. Freeze only that clock.
     // The separate request and body tests drive it through 9,999 and 10,000 ms.
-    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
-    const timeout = AbortSignal.timeout;
-    const restore = () => Object.defineProperty(AbortSignal, "timeout", descriptor);
-    window.addEventListener("pagehide", restore, { once: true });
-    AbortSignal.timeout = (ms) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const restore = replace(AbortSignal, "timeout", (ms) => {
       if (!deletions.getState().operations.length) return timeout(ms);
       restore();
-      window.removeEventListener("pagehide", restore);
       if (ms !== 10_000) throw new Error("Unexpected POST deadline");
       return new AbortController().signal;
-    };
+    });
   },
   retire() {
     net
@@ -389,11 +479,11 @@ defineScene({
     const store = root.answerStorage!;
     const write = store.put;
     const hold = Promise.withResolvers<void>();
-    store.put = async (item) => {
+    const restore = replace(store, "put", async (item) => {
       await write(item);
       storing = true;
       await hold.promise;
-    };
+    });
     stored = root.connection.answers.submit({
       sessionId: id,
       requestId: "sail",
@@ -401,7 +491,7 @@ defineScene({
       payload: { kind: "ask_user", answers: { "Which harbour first?": "Ithaca" } },
     });
     finishStoring = () => {
-      store.put = write;
+      restore();
       hold.resolve();
       return stored!;
     };
@@ -415,36 +505,59 @@ defineScene({
     const { remove } = store;
     const gone = Promise.withResolvers<void>();
     if (order === "row first") {
-      store.remove = async (id) => {
-        await remove(id);
-        gone.resolve();
-      };
+      const restoreRemove = replace(store, "remove", async (id) => {
+        try {
+          await remove(id);
+        } finally {
+          // A failed removal must not keep the lock from the next tab.
+          gone.resolve();
+        }
+      });
       const request = LockManager.prototype.request as (
         this: LockManager,
         name: string,
         ...rest: unknown[]
       ) => Promise<unknown>;
-      LockManager.prototype.request = function (this: LockManager, name: string, ...rest) {
+      const restoreRequest = replace(LockManager.prototype, "request", function (
+        this: LockManager,
+        name: string,
+        ...rest: unknown[]
+      ) {
         const held = rest.pop() as (lock: Lock | null) => unknown;
         return request.call(this, name, ...rest, async (lock: Lock | null) => {
-          const result = await held(lock);
-          const answer = chat.getState().deliveries.sail?.submissionId;
-          if (answer && name.endsWith(":" + answer)) await gone.promise;
-          return result;
+          try {
+            return await held(lock);
+          } finally {
+            const answer = chat.getState().deliveries.sail?.submissionId;
+            if (answer && name.endsWith(":" + answer)) {
+              await gone.promise;
+              restoreRemove();
+              restoreRequest();
+            }
+          }
         });
-      } as typeof LockManager.prototype.request;
+      } as typeof LockManager.prototype.request);
       return;
     }
-    store.remove = async (id) => {
+    const restoreRemove = replace(store, "remove", async (id) => {
       await gone.promise;
       await remove(id);
-    };
+    });
     const { postMessage } = BroadcastChannel.prototype;
-    BroadcastChannel.prototype.postMessage = function (message: { type?: string }) {
-      if (message.type === "removed") void gone.promise.then(() => postMessage.call(this, message));
-      else postMessage.call(this, message);
+    const restorePost = replace(
+      BroadcastChannel.prototype,
+      "postMessage",
+      function (this: BroadcastChannel, message: { type?: string }) {
+        if (message.type === "removed")
+          void gone.promise.then(() => postMessage.call(this, message));
+        else postMessage.call(this, message);
+      },
+    );
+    letRowGo = () => {
+      restoreRemove();
+      restorePost();
+      gone.resolve();
     };
-    letRowGo = gone.resolve;
   },
   letRowGo: () => letRowGo(),
   finishStoring: () => finishStoring!(),
@@ -457,6 +570,11 @@ defineScene({
       ...(state === "closed" ? { reason: "ended" } : {}),
     });
   },
+  /** Answers this page drives, not only mirrors. */
+  owned: () => root.connection.answers.held().filter((answer) => answer.owned).length,
+  connected: () => connection.getState().wsStatus === "connected",
+  /** On every socket this page opened. */
+  answersSent: () => net.sockets.flatMap((s) => s.frames("ask_user_response")).length,
   /** The question's card as this page draws it, and what this page holds. */
   async card() {
     const el = document.querySelector<HTMLElement>("[data-answer-delivery]");
@@ -480,9 +598,13 @@ defineScene({
     button?.click();
     return !!button;
   },
+  /** On a new socket. An open one would ignore `reconnectNow`. */
   reconnect() {
+    const before = net.sockets.length;
+    net.drop();
     net.recover();
     root.connection.reconnectNow();
+    if (net.sockets.length !== before + 1) throw new Error("No new socket");
   },
   async evidence() {
     await root.localWork!.restoring();
