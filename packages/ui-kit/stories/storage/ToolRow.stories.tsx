@@ -174,7 +174,9 @@ export const ActionHeld = meta.story({
     await laidOut(canvasElement);
     const run = within(canvasElement).getByRole("button", { name: "Run Pack Git objects" });
     await expect(run, "held, not removed").toBeVisible();
-    await expect(run).toBeDisabled();
+    await expect(run).toHaveAttribute("aria-disabled", "true");
+    run.focus();
+    await expect(run, "a held action can still hold focus").toHaveFocus();
     run.click();
     await expect(args.onRun, "a held Run is inert").not.toHaveBeenCalled();
   },
@@ -218,7 +220,7 @@ export const Running = meta.story({
     await userEvent.click(cancel);
     await expect(args.onCancel).toHaveBeenCalledTimes(1);
     const busy = canvas.getByRole("button", { name: "Cancelling Pack Git objects" });
-    await expect(busy).toBeDisabled();
+    await expect(busy).toHaveAttribute("aria-disabled", "true");
     await expect(
       canvas.getByText("Cancelling…", { selector: "[data-tool-state] span" }),
     ).toBeVisible();
@@ -236,7 +238,7 @@ export const Cancelling = meta.story({
     const canvas = within(canvasElement);
     await expect(
       canvas.getByRole("button", { name: "Cancelling Pack Git objects" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
   },
 });
 export const CancellingDesktop = Cancelling.extend({ parameters: desktop });
@@ -273,6 +275,7 @@ export const RefusedNoSpace = meta.story({
       /Needs headroom/,
     );
     const retry = await quietWithChip(canvasElement, /^Try again Pack Git objects$/);
+    await expect(retry).toBeEnabled();
     await expect(retry).not.toHaveAttribute("aria-disabled");
   },
 });
@@ -472,6 +475,7 @@ export const HeadroomShort = meta.story({
       "short is hatched",
     ).toMatch(/^repeating-linear-gradient\(/);
     const run = await quietWithChip(canvasElement, /^Run Pack Git objects$/);
+    await expect(run, "short headroom never disables Run").toBeEnabled();
     await expect(run, "short headroom never disables Run").not.toHaveAttribute("aria-disabled");
   },
 });

@@ -937,7 +937,7 @@ export function MarkedUntrustedList({
               label="Try again"
               tone="ghost"
               size="md"
-              block={false}
+              center
               reach
               onClick={() => void marks.refresh()}
             />

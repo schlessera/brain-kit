@@ -327,10 +327,11 @@ describe("motion", () => {
 });
 
 describe("held action", () => {
-  test("actionDisabled keeps the button in place, inert", () => {
+  test("actionDisabled keeps the button in place, inert and focusable", () => {
     const html = row({ state: "running", actionDisabled: true });
     expect(html).toContain('aria-label="Cancel Pack Git objects"');
-    expect(html).toContain('disabled=""');
-    expect(row({ state: "running" })).not.toContain('disabled=""');
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).not.toContain('disabled=""');
+    expect(row({ state: "running" })).not.toContain('aria-disabled="true"');
   });
 });

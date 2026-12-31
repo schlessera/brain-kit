@@ -164,7 +164,7 @@ for (const width of [320, 1280])
           host.clientWidth + 1,
         );
         for (const target of host.querySelectorAll<HTMLElement>(
-          'select,[data-storage-indicator] [role="button"]',
+          'select,[data-storage-indicator] :is(button, [role="button"])',
         ))
           expect(
             target.getBoundingClientRect().height / zoom,
@@ -609,7 +609,7 @@ for (const state of ["low", "very-low"] as const)
     expect(name, "STORAGE_CARD_NAMED_BY_CONTENTS").toBe("Brain disk");
     const level = state === "low" ? "low" : "very low";
     await expect
-      .poll(() => warning()?.querySelector('[role="button"]')?.getAttribute("aria-label"), {
+      .poll(() => warning()?.querySelector('button, [role="button"]')?.getAttribute("aria-label"), {
         message: "STORAGE_INDICATOR_MATCHES_CARD",
       })
       .toBe(`Open Storage: ${name} ${level}`);

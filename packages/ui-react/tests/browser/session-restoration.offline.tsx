@@ -1093,3 +1093,42 @@ test("390: Retry keeps the older request's original attachments without an alter
   expect(retried?.attachmentFiles, "RETRY_ORIGINALS").toEqual([voyage]);
   expect(chatMessages(s)).toEqual([]);
 });
+
+test("390: Show earlier messages restores focus after load settles without stealing moved focus", async (ctx) => {
+  const s = await scene(ctx, 390, true);
+  const socket = s.net.socket()!;
+  flushSync(() => deliverPage(s, 200));
+  await revealTail(s);
+  const earlier = page
+    .getByRole("button", { name: "Show earlier messages", exact: true })
+    .element() as HTMLButtonElement;
+  earlier.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(resumes(s).at(-1)?.beforeIndex).toBe(200);
+  expect(earlier.disabled).toBe(true);
+  // Request fails -> Retry earlier messages re-enables and recovers focus instead of dropping to body.
+  flushSync(() =>
+    socket.deliver({
+      type: "error",
+      sessionId: OGYGIA,
+      code: "SESSION_LOAD_ERROR",
+      message: "Could not read",
+    }),
+  );
+  await paint();
+  const retry = page
+    .getByRole("button", { name: "Retry earlier messages", exact: true })
+    .element() as HTMLButtonElement;
+  expect(retry.disabled).toBe(false);
+  expect(document.activeElement, "history button recovers focus when re-enabled").toBe(retry);
+
+  // If the user moves focus to the composer during loading, settling must not steal focus.
+  await userEvent.keyboard("{Enter}");
+  expect(retry.disabled).toBe(true);
+  const composer = s.host.querySelector<HTMLTextAreaElement>("textarea[data-composer]")!;
+  composer.focus();
+  expect(document.activeElement).toBe(composer);
+  flushSync(() => deliverPage(s, 100));
+  await paint();
+  expect(document.activeElement, "moved focus in composer is never stolen").toBe(composer);
+});

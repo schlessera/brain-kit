@@ -445,6 +445,7 @@ export async function accessible(page: Page, dialog: Locator) {
         if (el.style.minHeight === "44px") return { name: el.textContent, ok: false };
         if (
           !matchMedia("(any-pointer: coarse)").matches ||
+          el.matches(":disabled") ||
           el.getAttribute("aria-disabled") === "true"
         )
           return { name: el.textContent, ok: true };

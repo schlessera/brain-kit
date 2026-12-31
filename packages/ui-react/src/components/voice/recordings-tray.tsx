@@ -560,7 +560,7 @@ export function RecordingItem({
               <Button
                 label={retry ? "Retry" : "Transcribe"}
                 ariaLabel={`${retry ? "Retry transcription of" : "Transcribe"} ${name}`}
-                block={false}
+                center
                 reach
                 disabled={busy || !row.chunkCount}
                 onClick={openConfirmation}

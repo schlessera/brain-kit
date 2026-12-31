@@ -331,6 +331,7 @@ export function useTurnRevert(
       initialFocus={heading}
       returnFocus={() =>
         reviewTrigger.current?.isConnected &&
+        !reviewTrigger.current.matches(":disabled") &&
         reviewTrigger.current.getAttribute("aria-disabled") !== "true"
           ? reviewTrigger.current
           : (controlsRef.current

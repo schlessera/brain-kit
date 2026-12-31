@@ -287,7 +287,7 @@ export const OtherOpen = meta.story({
     await expect(canvas.getAllByRole("radio")).toHaveLength(3);
 
     await userEvent.type(input, "put it with the other omens");
-    await expect(submit).not.toHaveAttribute("aria-disabled");
+    await expect(submit).toBeEnabled();
     await userEvent.click(submit);
     await expect(args.onOtherSubmit).toHaveBeenCalledWith("put it with the other omens");
     await userEvent.type(input, "{Enter}");

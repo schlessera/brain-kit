@@ -60,11 +60,9 @@ function LocalCaptureArea({
   const [leaving, setLeaving] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const area = useRef<HTMLDivElement>(null);
-  const record = useRef<HTMLDivElement>(null);
-  const focusRecord = () =>
-    record.current
-      ?.querySelector<HTMLElement>('button, [role="button"]')
-      ?.focus({ preventScroll: true });
+  const recordButton = useRef<HTMLButtonElement>(null);
+  const pendingFocusRecord = useRef(false);
+  const canRecord = ready && phase === "idle" && !leaving;
   useEffect(() => {
     heading.current?.focus();
     let live = true;
@@ -132,7 +130,7 @@ function LocalCaptureArea({
           ?.querySelector("[data-local-recording-sheet]")
           ?.contains(document.activeElement)
       )
-        focusRecord();
+        pendingFocusRecord.current = true;
     });
     return () => {
       live = false;
@@ -144,14 +142,32 @@ function LocalCaptureArea({
     };
   }, [root, store]);
   useEffect(() => {
-    if (phase === "recording")
+    if (phase === "recording") {
+      pendingFocusRecord.current = false;
       area.current
         ?.querySelector<HTMLElement>('[aria-label="Stop and save"]')
         ?.focus({ preventScroll: true });
-  }, [phase]);
+      return;
+    }
+    if (!canRecord || !pendingFocusRecord.current) return;
+    pendingFocusRecord.current = false;
+    const active = document.activeElement;
+    if (
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      area.current?.contains(active)
+    ) {
+      recordButton.current?.focus({ preventScroll: true });
+    }
+  }, [phase, canRecord]);
   const stop = async () => {
+    if (
+      area.current?.querySelector("[data-local-recording-sheet]")?.contains(document.activeElement)
+    ) {
+      pendingFocusRecord.current = true;
+    }
     await capture.stop();
-    focusRecord();
   };
   const discard = async () => {
     try {
@@ -204,7 +220,7 @@ function LocalCaptureArea({
             <p className="mb-2 text-sm">Your server is back.</p>
             <Button
               label="Continue"
-              block={false}
+              center
               reach
               disabled={!ready || leaving}
               onClick={() => void leave()}
@@ -219,12 +235,18 @@ function LocalCaptureArea({
             onStop={stop}
             onDiscard={discard}
           />
-          <div ref={record}>
+          <div>
             <Button
               label={phase === "opening" ? "Opening microphone…" : "Record on this device"}
+              buttonRef={recordButton}
               reach
-              disabled={!ready || phase !== "idle" || leaving}
-              onClick={() => void capture.start()}
+              disabled={!canRecord}
+              onClick={() => {
+                if (document.activeElement === recordButton.current) {
+                  pendingFocusRecord.current = true;
+                }
+                void capture.start();
+              }}
             />
           </div>
         </div>
@@ -255,7 +277,11 @@ function LocalCaptureArea({
               row={row}
               onDiscard={async () => {
                 await store.discard("unassigned", row.id);
-                focusRecord();
+                if (recordButton.current && !recordButton.current.disabled) {
+                  recordButton.current.focus({ preventScroll: true });
+                } else {
+                  pendingFocusRecord.current = true;
+                }
               }}
             />
           ))}

@@ -219,7 +219,7 @@ function FormRecord({ record }: { record: SummaryRecord }) {
           label={expanded ? "Show less" : record.more.label}
           tone="quiet"
           size="sm"
-          block={false}
+          center
           onClick={() => setExpanded(!expanded)}
         />
       ) : null}
@@ -593,7 +593,7 @@ export function AskUserFormCard(p: AskUserFormCardProps) {
               label={expanded ? "Show less" : `${records.length - 4} more answers`}
               tone="quiet"
               size="sm"
-              block={false}
+              center
               onClick={() => setExpanded(!expanded)}
             />
           ) : null}
