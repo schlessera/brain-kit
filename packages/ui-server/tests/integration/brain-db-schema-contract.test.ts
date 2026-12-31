@@ -17,9 +17,8 @@
  *
  * Importing `@schlessera/brain` statically from a test is deliberate and safe:
  * ui-server's `src/` only ever resolves it lazily, at runtime, so its
- * published declarations never name it. `openBrainDb` stays exported for
- * embedders' own readers under the direct-SQL guarantees, so its floor is
- * still checked here.
+ * published declarations never name it. The internal publication probe
+ * must admit this index even when core is unavailable at runtime.
  *
  * The corpus is indexed ONCE (in beforeAll) and shared by every assertion —
  * this is the one enforcement gate with real runtime cost,
@@ -35,7 +34,8 @@ import { join, resolve } from "path";
 import { buildTaxonomy, indexAll, openDatabase } from "@schlessera/brain/internal";
 import corpusConfig from "../../../core/fixtures/corpus/brain.config.ts";
 
-import { MIN_BRAIN_SCHEMA_VERSION, openBrainDb } from "../../src/db/brain-db";
+import { publishedIndexMiss } from "../../src/brain/client";
+import { MIN_BRAIN_SCHEMA_VERSION } from "../../src/db/brain-db";
 import { createCoreQueryAccess, type GraphQueries } from "../../src/core-queries";
 import {
   getClusters,
@@ -122,7 +122,11 @@ describe("schema floors are honest against what core writes", () => {
     expect(Number.isFinite(writtenSchemaVersion), DRIFT).toBe(true);
   });
 
-  test("ui-server's package-wide floor is not above core's version", () => {
+  test("the publication probe accepts the current index", async () => {
+    expect(await publishedIndexMiss(brainPath), DRIFT).toBeNull();
+  });
+
+  test("ui-server's publication floor is not above core's version", () => {
     // The floor may lag core (older repos are allowed) but must never lead it:
     // a floor above what core writes would refuse every freshly indexed brain.
     expect(writtenSchemaVersion, DRIFT).toBeGreaterThanOrEqual(MIN_BRAIN_SCHEMA_VERSION);
@@ -134,15 +138,6 @@ describe("schema floors are honest against what core writes", () => {
     const access = createCoreQueryAccess();
     expect(access.graph().ok, DRIFT).toBe(true);
     expect(access.voice().ok, DRIFT).toBe(true);
-  });
-
-  test("openBrainDb admits the database and reports core's version", () => {
-    const handle = openBrainDb(brainPath);
-    try {
-      expect(handle.schemaVersion, DRIFT).toBe(writtenSchemaVersion);
-    } finally {
-      handle.db.close();
-    }
   });
 });
 

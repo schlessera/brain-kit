@@ -7,23 +7,10 @@ import type { MetadataRoot, MetadataResult } from "./metadata.js";
 /** `root` or below it, both resolved first. */
 export const inside = (root: string, path: string) =>
   isWithin(root, path, { resolvePaths: true, separator: sep, trailingSeparator: "boundary" });
-/** Verify the installed public reader, never code or executables from content. */
-export function coreReader(brainPath: string, subpath: "storage" | "queries"): string {
-  const manifestPath = realpathSync(
-    fileURLToPath(import.meta.resolve("@schlessera/brain/package.json")),
-  );
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  if (manifest.name !== "@schlessera/brain") throw Error("storage-reader-unavailable");
-  const entry = realpathSync(fileURLToPath(import.meta.resolve(`@schlessera/brain/${subpath}`))),
-    brain = realpathSync(brainPath);
-  if (inside(brain, manifestPath) || inside(brain, entry) || !inside(dirname(manifestPath), entry))
-    throw Error("storage-reader-untrusted");
-  return entry;
-}
 /**
  * The host runtime's `/proc/<pid>/stat` reader (`readProcStat`, #5068), for the
  * storage reader child's parent guard. Resolved and verified the way
- * `coreReader` verifies the core reader: the installed package's own
+ * `resolveCore` verifies the core reader: the installed package's own
  * manifest, and an entry inside that package, so the child loads no other
  * code. The entry is a leaf that imports only `node:fs`.
  */
@@ -76,7 +63,8 @@ export async function coreMetadata(
   signal: AbortSignal,
   lease?: StorageWorkerLease,
 ): Promise<unknown> {
-  const source = `import {readStorageInventory} from ${JSON.stringify(coreReader(brainPath, "storage"))};
+  const source = `import {requireCore} from ${JSON.stringify(import.meta.resolve("../core-peer.js"))};
+const {readStorageInventory}=requireCore("storage",["readStorageInventory"],${JSON.stringify(brainPath)});
 const controller=new AbortController();process.once("SIGTERM",()=>controller.abort());
 console.log(JSON.stringify(await readStorageInventory({...${JSON.stringify({ brainPath, gitRoots })},signal:controller.signal})));`;
   return storageProcess(
@@ -178,10 +166,9 @@ export async function storageReferences(
   path: string,
   signal: AbortSignal,
 ): Promise<unknown> {
-  coreReader(brainPath, "queries"); // Refuse installation redirects into content.
-  const source = `import {createCoreQueryAccess} from ${JSON.stringify(import.meta.resolve("../core-queries.js"))};
-const feature=createCoreQueryAccess().storage?.();
-console.log(JSON.stringify(feature?.ok?feature.queries.readStorageReferences(${JSON.stringify({ brainPath, path })}):{ok:false}));`;
+  const source = `import {requireCore} from ${JSON.stringify(import.meta.resolve("../core-peer.js"))};
+const {readStorageReferences}=requireCore("references",["readStorageReferences"],${JSON.stringify(brainPath)});
+console.log(JSON.stringify(readStorageReferences(${JSON.stringify({ brainPath, path })})));`;
   return storageProcess(
     [
       process.execPath,

@@ -85,7 +85,7 @@ interface HygieneMediaSummary {
   links: MediaLinks;
 }
 
-interface HygieneNextResult {
+export interface HygieneNextResult {
   finding: HygieneNextFinding | null;
   counts: {
     eligibleRemaining: number;

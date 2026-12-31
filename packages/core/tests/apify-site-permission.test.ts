@@ -13,6 +13,7 @@ import {
   apifyRobotsUserAgent,
   createApifySitePermission,
 } from "../src/lib/apify/site-permission.js";
+import { createApifySitePermission as hostSitePermission } from "../src/host.js";
 
 let server: ReturnType<typeof Bun.serve>;
 let hits: Array<{ path: string; ua: string | null }>;
@@ -60,6 +61,17 @@ describe("Apify site permission", () => {
     const check = createApifySitePermission();
     await check(`${origin}/suitors/list`);
     expect(hits, "APIFY_ROBOTS_DEFAULT_REFUSES_LOOPBACK").toEqual([]);
+  });
+
+  test("the public host entry has no way to open the address policy", async () => {
+    const create = hostSitePermission as (options?: {
+      addressPolicy: "any";
+    }) => ReturnType<typeof hostSitePermission>;
+    // The same options do reach the loopback server through the internal checker.
+    await createApifySitePermission({ addressPolicy: "any" })(`${origin}/charts/ithaca`);
+    expect(hits).toHaveLength(1);
+    await create({ addressPolicy: "any" })(`${origin}/charts/ithaca`);
+    expect(hits, "APIFY_ROBOTS_HOST_ENTRY_PUBLIC_ONLY").toHaveLength(1);
   });
 
   test("loading the checker does not load the scraping stack", () => {

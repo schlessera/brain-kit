@@ -198,9 +198,8 @@ the bridge's `inputSafety`, which both first-party backends now call. See
 `schema_version` goes from 15 to 16. The migration adds only the index
 `idx_documents_indexed_at`, built from the rows already there, so the newest
 index run is a lookup instead of a read of every document body. No table or
-column changed: a direct SQL reader that accepts 15 reads 16 unchanged, and an
-upgraded brain needs no reindex. As with every bump, a reader from an older
-package refuses a database at the newer version. See
+column changed and an upgraded brain needs no reindex. As with every bump,
+a reader from an older package refuses a database at the newer version. See
 [the index read contract](integration-contract/frontmatter.md#braindb-direct-sql-reads).
 This ships in a minor.
 
@@ -1383,10 +1382,10 @@ commands retain their original availability versions.
 
 The disposable index moves from `<brain>/brain.db` into its own directory:
 `<brain>/.brain-index/brain.db`, with every SQLite sidecar (`-wal`, `-shm`,
-`-journal`) and the `index --embeddings` lock database beside it. A direct SQL
-reader opens the new path; the [index read contract](integration-contract/frontmatter.md#braindb-direct-sql-reads)
-states it. The schema, `schema_version` and every CLI, MCP and HTTP shape are
-unchanged; no `--json` field carries the path.
+`-journal`) and the `index --embeddings` lock database beside it. The
+[index read contract](integration-contract/frontmatter.md#braindb-direct-sql-reads)
+specifies the location. The schema, `schema_version` and every CLI, MCP and
+HTTP shape are unchanged. No `--json` field carries the path.
 
 The maintainer ruled this layout on #1668 (option B, 2026-10-22): a directory can
 be retained and replaced as a whole inside a worker's mount namespace, where a
@@ -1864,7 +1863,7 @@ Original fragment identities remain available at this entry point.
 
 <a id="braindb-direct-sql-reads"></a>
 
-- [brain.db (direct SQL reads)](integration-contract/frontmatter.md#braindb-direct-sql-reads) (original line 2249).
+- [brain.db and supported index reads](integration-contract/frontmatter.md#braindb-direct-sql-reads) (original line 2249).
 
 <a id="revision-negotiation"></a>
 

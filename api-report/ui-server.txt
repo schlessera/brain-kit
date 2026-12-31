@@ -14,7 +14,6 @@ export "." (./src/index.ts)
   type AuthorizationContext
   type BackendRegistry
   type BrainClient
-  BrainDbUnavailableError
   type BrainSyncAgent
   BrainSyncError
   type BrainSyncOutput
@@ -39,7 +38,6 @@ export "." (./src/index.ts)
   MARKUP_UPLOAD_MAX_BODY_BYTES
   MAX_ARCHIVE_BYTES
   MIN_BRAIN_CLI_VERSION
-  MIN_BRAIN_SCHEMA_VERSION
   type MetricPoint
   type MetricSnapshot
   type MetricsReader
@@ -76,10 +74,8 @@ export "." (./src/index.ts)
   createSilentObservability
   createStaticBackendRegistry
   normaliseLabel
-  openBrainDb
   resolveServerConfig
   websocket
-  withBrainDb
 
 export "./internal" (./src/internal.ts)
   type SessionCatalog
@@ -377,17 +373,6 @@ signatures (every public export and the types it is made of)
         log?: Logger;
         exec?: ExecWrapperConfig;
     }
-  BrainDbHandle (packages/ui-server/src/db/brain-db.ts)
-    export interface BrainDbHandle {
-        db: Database;
-        schemaVersion: number;
-    }
-  BrainDbUnavailableError (packages/ui-server/src/db/brain-db.ts)
-    export class BrainDbUnavailableError extends Error {
-        constructor(readonly reason: BrainDbUnavailableReason, readonly schemaVersion: number);
-    }
-  BrainDbUnavailableReason (packages/ui-server/src/db/brain-db.ts)
-    export type BrainDbUnavailableReason = "missing" | "schema";
   BrainDocument (packages/ui-server/src/brain/types.ts)
     export interface BrainDocument {
         path: string;
@@ -2096,8 +2081,6 @@ signatures (every public export and the types it is made of)
     const MAX_ARCHIVE_BYTES: number;
   MIN_BRAIN_CLI_VERSION (packages/ui-server/src/brain/client.ts)
     const MIN_BRAIN_CLI_VERSION: "0.45.0";
-  MIN_BRAIN_SCHEMA_VERSION (packages/ui-server/src/db/brain-db.ts)
-    const MIN_BRAIN_SCHEMA_VERSION: 3;
   MaintenanceHost (packages/ui-sdk/src/server/host-types.ts)
     export interface MaintenanceHost {
         tempLimits?: WorkerStateLimits;
@@ -2419,10 +2402,6 @@ signatures (every public export and the types it is made of)
         loggerProvider?: LoggerProvider;
         meterProvider?: MeterProvider;
         minSeverity?: Severity;
-    }
-  OpenBrainDbOptions (packages/ui-server/src/db/brain-db.ts)
-    export interface OpenBrainDbOptions {
-        minSchemaVersion?: number;
     }
   Operation (packages/ui-server/src/google/read-grants.ts)
     type Operation = (typeof GOOGLE_READ_OPERATIONS)[number];
@@ -3621,8 +3600,6 @@ signatures (every public export and the types it is made of)
     function maintain(): Promise<void>;
   normaliseLabel (packages/ui-server/src/labels/normalise.ts)
     export function normaliseLabel(raw: string): string | null;
-  openBrainDb (packages/ui-server/src/db/brain-db.ts)
-    export function openBrainDb(brainPath: string, options?: OpenBrainDbOptions): BrainDbHandle;
   resolveGovernancePolicy (packages/common/src/governance-policy.ts)
     export function resolveGovernancePolicy(policy: GovernancePolicyInput): {
         apify: {
@@ -3769,5 +3746,3 @@ signatures (every public export and the types it is made of)
     }>;
   websocket (packages/ui-server/src/ws/connection.ts)
     const websocket: typeof honoWebsocket;
-  withBrainDb (packages/ui-server/src/db/brain-db.ts)
-    export function withBrainDb<T>(brainPath: string, options: OpenBrainDbOptions, fn: (db: Database, schemaVersion: number) => T): T;

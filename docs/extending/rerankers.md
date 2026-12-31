@@ -215,8 +215,8 @@ business, after the same persistent opt-in as the built-in. `brain search
 --rerank jev` still names the built-in when you want to compare.
 
 `resolveReranker` only constructs a provider; it does not activate search.
-The engine's own search path (`hybridSearch`, reached by first-party code
-through the unsupported `@schlessera/brain/internal` entry) requires the
+The engine's own search function (`hybridSearch`, exported only on the
+unsupported `@schlessera/brain/internal` entry) requires the
 persistent opt-in alongside the provider; passing a provider or requesting
 `jev` alone leaves judgment off. A preview callback may inspect the request
 while off, without a call.

@@ -209,7 +209,7 @@ describe("turn runtime overhead optimizations (#6206)", () => {
     }
   });
 
-  test("brain/application.ts never imports @schlessera/brain/internal on write/edit and imports it outside BRAIN_LOCK_KEY on update", () => {
+  test("brain/application.ts never loads @schlessera/brain/host on write/edit and imports it outside BRAIN_LOCK_KEY on update", () => {
     const root = mkdtempSync(join(tmpdir(), "odysseus-app6206-"));
     try {
       const program = `
@@ -217,7 +217,7 @@ describe("turn runtime overhead optimizations (#6206)", () => {
         let imports = 0;
         let lockHeld = false;
         let importedWhileLocked = false;
-        mock.module("@schlessera/brain/internal", () => {
+        mock.module("@schlessera/brain/host", () => {
           imports++;
           if (lockHeld) importedWhileLocked = true;
           return {
