@@ -58,11 +58,38 @@ needs the hosted maintenance worker and is refused here. A `brain` command that
 prunes as part of its own work, such as `brain maintain` or a `--scratch` export,
 still does so when you or an agent runs it.
 
-In a repository you trust, the server does manage two things of its own: files
-uploaded to a chat and an index an older version left beside your documents. It
-removes an upload under `.brain-ui/attachments`, including one another server
-left there, once no chat has used it for seven days, and half-finished uploads
-when it starts. It removes the old index because the new one replaces it.
+Files you upload to a chat go into the repository, under `.brain-ui/attachments`,
+and what arrives in the Inbox under `.brain-ui/inbox`. Another local server can
+use the same repository with a state directory of its own, so the server records
+each file it creates there, by inode and birth time, in its state directory. By
+itself it removes, moves or replaces only a file with such a record:
+
+- An upload goes once no chat has used it for seven days, or an hour after it
+  arrived if none ever did. Its space is then free.
+- A half-finished upload goes at the next start, once the server that received
+  it has stopped.
+- Everything else stays, in a trusted repository too: uploads of another state
+  directory or of a hosted server, files put in by hand, and an index an older
+  version left beside your documents. The server doesn't take unknown files over.
+- A photo that would replace a file without a record is refused with `409`.
+
+What this can't do:
+
+- A copied or restored state directory has no record that counts. It never
+  removes an upload the original made. It forgets an expired one, which stays.
+- A filesystem without birth times gives no proof that lasts. The server clears
+  up after its own requests, but after a restart what it stored stays, also when
+  it expires. A contact sheet stored before the restart can't be replaced, so an
+  open photo set may have to be started again.
+- A server killed in the moment between creating a file and recording it leaves
+  that file.
+- A server in another container can't be seen to have stopped. Its half-finished
+  uploads stay, and the space they reserved is given back after an hour.
+- A file that stays after its record is gone no longer counts toward the upload
+  limit. Remove such files yourself.
+
+An interrupted media clean-up of the hygiene review is not undone at the next
+start, because a local server has no file snapshots to undo it from.
 
 The state directory and the brain may not contain each other. A failed start
 closes what it opened and leaves both in place, so you can run it again.

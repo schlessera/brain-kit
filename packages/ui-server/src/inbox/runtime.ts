@@ -4,6 +4,7 @@ import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
 import { createInboxStore } from "./store.js";
 import { createInboxBudget, reconcileInboxBudgets, type InboxBudgetOperation } from "./budget.js";
 import { failInboxWork } from "./actions.js";
+import type { LocalOwnership } from "../local/ownership.js";
 import { createInboxCleanup } from "./cleanup.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { inboxLifecycleWrites } from "./lifecycle-writes.js";
@@ -33,6 +34,8 @@ export function createInboxRuntime(
     log: Logger;
     now?: () => number;
     brainRoot?: string;
+    /** What a local server made: its cleanup removes nothing else (#3138). */
+    own?: LocalOwnership;
     timers?: Timers;
     /** Internal fixture/engine wiring, never a package extension interface. */
     dispatch?: (item: InboxQueueItem, signal: AbortSignal) => Promise<void>;
@@ -56,7 +59,11 @@ export function createInboxRuntime(
   };
   const store = createInboxStore(db, { now });
   const cleanup = deps.brainRoot
-    ? createInboxCleanup(db, deps.brainRoot, { now, afterRemove: deps.afterCleanupRemove })
+    ? createInboxCleanup(db, deps.brainRoot, {
+        now,
+        own: deps.own,
+        afterRemove: deps.afterCleanupRemove,
+      })
     : undefined;
   const budget = deps.budget ? createInboxBudget(db, { ...deps.budget, now }) : undefined;
   const dispatchEnabled = Boolean(deps.dispatch && budget && deps.operation);

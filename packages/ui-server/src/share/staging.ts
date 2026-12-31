@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import type { Logger } from "@opentelemetry/api-logs";
 import { closeSync, lstatSync } from "node:fs";
 import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import {
   SHARE_MAX_FILES,
   SHARE_MAX_FILE_BYTES,
@@ -22,6 +23,7 @@ import {
   type QueueStagingManifest,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { safeResolve } from "../files/walker.js";
+import type { LocalOwnership } from "../local/ownership.js";
 import {
   at,
   listDirectory,
@@ -291,10 +293,12 @@ function splitUrl(raw: string | undefined): { url?: string; leftover?: string } 
 }
 
 /** How many shares are staged right now (partials excluded). Read-only. */
-async function countStaged(root: string): Promise<number> {
+async function countStaged(root: string, own?: LocalOwnership): Promise<number> {
   try {
     const entries = await readdir(root, { withFileTypes: true });
-    return entries.filter((e) => e.isDirectory() && !e.name.startsWith(".")).length;
+    return entries.filter(
+      (e) => e.isDirectory() && !e.name.startsWith(".") && (!own || own.owns(join(root, e.name))),
+    ).length;
   } catch {
     return 0;
   }
@@ -337,6 +341,8 @@ export async function stageShareAt(
    * synchronous step after its gate admits it. Without one, changes run at once.
    */
   gate?: StagingWriteGate,
+  /** What a local server made (#3138): this arrival is recorded in it, and a compensation removes nothing else. */
+  own?: LocalOwnership,
 ): Promise<ShareIntakeResult> {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid staging id");
   input.signal?.throwIfAborted();
@@ -369,7 +375,7 @@ export async function stageShareAt(
   // A link out of the brain refuses as a containment failure before anything
   // is read; the count below only reads.
   const resolvedRoot = await safeResolve(SHARE_STAGING_DIR, brainPath);
-  if ((await countStaged(resolvedRoot)) >= SHARE_MAX_STAGED) {
+  if ((await countStaged(resolvedRoot, own)) >= SHARE_MAX_STAGED) {
     throw new ShareTooLargeError("inbox_full", SHARE_MAX_STAGED);
   }
 
@@ -387,13 +393,23 @@ export async function stageShareAt(
   // prune refuse it, and a link swapped in later cannot redirect a change.
   let root: StagingRoot | undefined;
   let partial: StagingDirectory;
+  const claims: Promise<void>[] = [];
+  /** Record what was just made. The records are durable before the arrival is published. */
+  const claim = (path: string) => {
+    if (!own) return;
+    const claimed = own.claim(path);
+    claimed.catch(() => {});
+    claims.push(claimed);
+  };
   try {
     partial = await run("stage", () => {
       // Judged before the staging root is opened, and again after any wait.
       check(partialDir);
       root ??= openStagingRoot(brainPath, true)!;
       root.verify();
-      return makeDirectory(root.dir, partialName);
+      const made = makeDirectory(root.dir, partialName);
+      claim(made.path);
+      return made;
     });
   } catch (err) {
     root?.close();
@@ -488,7 +504,7 @@ export async function stageShareAt(
         failed = await gate("stage", () => {
           admit();
           try {
-            writeExclusiveSync(partial, name, bytes);
+            writeExclusiveSync(partial, name, bytes, () => claim(join(partial.path, name)));
             return undefined;
           } catch (err) {
             return { err };
@@ -496,7 +512,9 @@ export async function stageShareAt(
         });
       else {
         admit();
-        failed = await writeExclusive(partial, name, bytes).then(
+        failed = await writeExclusive(partial, name, bytes, () =>
+          claim(join(partial.path, name)),
+        ).then(
           () => undefined,
           (err: unknown) => ({ err }),
         );
@@ -545,12 +563,14 @@ export async function stageShareAt(
       check(`${partialDir}/meta.json`);
       anchored();
       // Operation-owned: created exclusively, so a planted entry refuses.
+      const created = () => claim(join(partial.path, "meta.json"));
       return gate
-        ? writeExclusiveSync(partial, "meta.json", meta)
-        : writeExclusive(partial, "meta.json", meta);
+        ? writeExclusiveSync(partial, "meta.json", meta, created)
+        : writeExclusive(partial, "meta.json", meta, created);
     });
     published.set(`${dir}/meta.json`, new TextEncoder().encode(meta));
     onPublish?.(published);
+    await Promise.all(claims);
 
     // The share becomes visible here, whole, in one operation.
     input.signal?.throwIfAborted();
@@ -559,12 +579,16 @@ export async function stageShareAt(
       check(finalDir);
       staging.verify();
       publishDirectory(staging.dir, partialName, finalDir, partial);
+      // The same files under their final names.
+      for (const name of ["", "meta.json", ...staged.map((file) => file.name)])
+        claim(join(staging.dir.path, finalDir, name));
     });
+    await Promise.all(claims);
     if (input.signal?.aborted) {
       await run("compensate", () => {
         check(finalDir);
         staging.verify();
-        removeEntry(staging.dir, finalDir);
+        removeEntry(staging.dir, finalDir, own);
       });
       input.signal.throwIfAborted();
     }
@@ -576,7 +600,7 @@ export async function stageShareAt(
       await run("compensate", () => {
         check(partialDir);
         staging.verify();
-        removeEntry(staging.dir, partialName);
+        removeEntry(staging.dir, partialName, own);
       });
     } catch {
       /* A refused, held or failed removal leaves the partial for reconciliation. */

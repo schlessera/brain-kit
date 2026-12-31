@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { Logger } from "@opentelemetry/api-logs";
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
+import type { LocalOwnership } from "../local/ownership.js";
 import { removeStagedArrival, StagingTopologyError } from "../share/staging-fs.js";
 import { isUsablePrincipal, resolvePrincipal, type Principal } from "../db/principals.js";
 
@@ -61,8 +62,17 @@ interface Receipt {
   result_json: string | null;
 }
 
-/** Concrete intake for this UI store. It stages bytes and never dispatches work. */
-export function createInboxIntake(db: Database, brainRoot: string, log?: Logger) {
+/**
+ * Concrete intake for this UI store. It stages bytes and never dispatches work.
+ * A local server passes what it made (#3138): a receipt copied from another
+ * server's state is closed, and that server's files stay.
+ */
+export function createInboxIntake(
+  db: Database,
+  brainRoot: string,
+  log?: Logger,
+  own?: LocalOwnership,
+) {
   const write = inboxIntakeWrites(db);
   const active = new Set<string>();
   const pending = new Set<Promise<unknown>>();
@@ -91,7 +101,14 @@ export function createInboxIntake(db: Database, brainRoot: string, log?: Logger)
     // compensation judges each directory just before removing it, and never
     // removes during a hold (#2869). A refusal, or a hold it cannot wait out,
     // keeps the receipt for a later, safe retry.
-    const remove = () => removeStagedArrival(brainRoot, id, guard);
+    const remove = () => {
+      if (!removeStagedArrival(brainRoot, id, guard, own))
+        log?.emit({
+          severityText: "INFO",
+          body: "a staged arrival holds files this local server didn't make; they were left in place",
+          attributes: { "staging.id": id },
+        });
+    };
     if (run) await run(remove);
     else remove();
     await write("clean", id);
@@ -253,6 +270,7 @@ export function createInboxIntake(db: Database, brainRoot: string, log?: Logger)
         },
         guard,
         gate,
+        own,
       );
       const binaryHashes = result.skipped?.length
         ? []

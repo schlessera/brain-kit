@@ -55,6 +55,8 @@ export async function httpContractApp(
   options: {
     env?: Record<string, string>;
     staticRoot?: boolean;
+    /** Puts files in the brain before the app boots. */
+    prepareBrain?: (brainPath: string) => void;
     renderer?: CreateAppOptions["renderer"];
     registry?: CreateAppOptions["registry"];
     speechProvider?: SpeechProvider;
@@ -98,6 +100,7 @@ else if (args[0] === "sync") console.log("Fixture sync complete");
 else if (args[0] === "index") ${FAKE_INDEX_SOURCE}`,
   });
   createAppAttachmentRoot(brainPath);
+  options.prepareBrain?.(brainPath);
   const native = createNativeAppFixture(brainPath);
   // Each independent app owns its existing state-path admission domain.
   const config = testServerConfig(

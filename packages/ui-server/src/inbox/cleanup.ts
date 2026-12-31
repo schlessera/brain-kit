@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createInboxStore } from "./store.js";
 import { inboxLifecycleWrites } from "./lifecycle-writes.js";
+import type { LocalOwnership } from "../local/ownership.js";
 import { removeStagedArrival } from "../share/staging-fs.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { reapInboxThreadLifetimes } from "./lifetime.js";
@@ -31,6 +32,8 @@ export function createInboxCleanup(
   brainRoot: string,
   options: {
     now?: () => number;
+    /** What a local server made (#3138); an arrival it didn't make isn't cleaned, and says so. */
+    own?: LocalOwnership;
     /** Internal crash fixture between removal and acknowledgement; never wired by createApp. */
     afterRemove?: () => Promise<void>;
   } = {},
@@ -45,7 +48,8 @@ export function createInboxCleanup(
     // A final entry symlink is unlinked, never followed; a linked or changing
     // staging directory refuses, through descriptors rather than a pathname
     // check (#2907). IDs come only from the server's intake journal.
-    removeStagedArrival(brainRoot, stagingId);
+    if (!removeStagedArrival(brainRoot, stagingId, undefined, options.own))
+      throw new Error("This local server didn't make the staged files.");
   }
   async function reconcile(request?: CleanupRequest): Promise<CleanupReport> {
     request?.signal?.throwIfAborted();

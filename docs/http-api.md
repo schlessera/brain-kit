@@ -1609,7 +1609,7 @@ bound }`: what is left for more photos and the limit reached first (`photoSet`,
 | 404 | `PHOTO_SHEET_NOT_FOUND` | no stored contact sheet has this number |
 | 409 | `PHOTO_SHEET_STALE` | the contact sheet shows photo `number`, which is not stored (any more) |
 | 404 | `ATTACHMENT_NOT_FOUND` | no such set for this caller |
-| 409 | `ATTACHMENT_CHANGED` | the bytes of the photo or contact sheet no longer match its record; none of them is served |
+| 409 | `ATTACHMENT_CHANGED` | the bytes of the photo or contact sheet no longer match its record; none of them is served. On an upload, in local mode only: another file has this place in the set and this server has no record of making it, so it stays (#3138) |
 | 400 | `ATTACHMENT_INVALID` | a malformed header, number, body, `capturedAt` or `photos`, bytes that are not a JPEG, or a contact sheet with too many pixels |
 | 503 | `busy` | three uploads are already running; retry |
 
@@ -1660,6 +1660,11 @@ adopted, charged, with a fresh seven days. A photo without a record, from an
 upload cut off by a stop, is adopted on its own in the same way; a contact
 sheet without a record is removed. Clocks are the
 server's stored wall clock, never file times.
+
+A server in [local mode](local-development.md#who-owns-which-files) does this only
+to files its own state directory's servers made (#3138, #3140). At boot it adopts,
+moves and removes nothing else, and it leaves a running server's uploads alone. An
+expired record of another file is forgotten and the file stays.
 
 <a id="markup-layer-upload-additive-0450-3975"></a>
 

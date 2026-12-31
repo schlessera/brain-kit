@@ -1,10 +1,13 @@
+import { join } from "node:path";
 import type { Logger } from "@opentelemetry/api-logs";
 import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
+import type { LocalOwnership } from "../local/ownership.js";
 import {
   attachmentRoot,
   describeOrphan,
   listAttachmentDirs,
+  madeAll,
   photoSetFiles,
   pruneSheets,
   removePartial,
@@ -28,17 +31,26 @@ type SweepStore = Pick<AwaitableDraftStore, "sweepMark" | "sweepForget">;
  * Step 2 unlinks each marked directory and only then forgets its row. A
  * restart between the two finds the `deleting` rows again. If the reference
  * state cannot be read, nothing is deleted: the error propagates.
+ *
+ * A local server passes `own` (#3138): it removes only what it made. A file it
+ * can't show it made stays, and its record goes, so it is charged no longer.
  */
 export async function sweepAttachments(
   brainRoot: string,
   store: SweepStore,
   log?: Logger,
+  own?: LocalOwnership,
 ): Promise<string[]> {
   const marked = await store.sweepMark();
   const gone: string[] = [];
   for (const { fileId, state } of marked) {
     try {
-      if (state === "deleting") await unlinkAttachment(brainRoot, fileId);
+      if (state === "deleting" && !(await unlinkAttachment(brainRoot, fileId, own)))
+        log?.emit({
+          severityText: "INFO",
+          body: "an expired upload's directory holds files this local server didn't make; they were left in place",
+          attributes: { "attachment.id": fileId },
+        });
       gone.push(fileId);
     } catch (error) {
       // Left `deleting`: the next run tries again; it stays charged meanwhile.
@@ -77,16 +89,23 @@ type ReconcileStore = Pick<
  * is adopted; one whose photo was deleted is what that deletion left behind.
  * A contact sheet without a record is a leftover too (#6584): it holds nothing
  * the photos don't, so it is removed.
+ *
+ * The repository of a local server is the user's, and other servers may work
+ * in it (#3138). With `own`, a directory or file this state directory didn't
+ * make is neither adopted, moved nor removed, and one a running process made
+ * is left to it. Only the space reserved by dead processes is given back.
  */
 export async function reconcileAttachments(
   brainRoot: string,
   store: ReconcileStore,
   instanceId: string,
   log?: Logger,
+  own?: LocalOwnership,
 ): Promise<{ adopted: string[]; missing: string[] }> {
-  await store.discardReservations(instanceId);
+  if (own) await own.dropDeadReservations();
+  else await store.discardReservations(instanceId);
   const { published, partials } = await listAttachmentDirs(brainRoot);
-  for (const name of partials) await removePartial(brainRoot, name);
+  for (const name of partials) await removePartial(brainRoot, name, own);
   const inventory = new Map(store.attachmentInventory().map((r) => [r.fileId, r]));
   const present = new Set(published);
   const isSet = (id: string) => inventory.get(id)?.kind === "photo-set";
@@ -109,6 +128,10 @@ export async function reconcileAttachments(
     adopted.push(orphan.fileId);
   };
   for (const id of published) {
+    if (own && !inventory.has(id)) {
+      const dir = join(await attachmentRoot(brainRoot), id);
+      if (!(await madeAll(dir, own).catch(() => false))) continue;
+    }
     const orphan = inventory.has(id) ? null : await describeOrphan(brainRoot, id).catch(() => null);
     if (!inventory.has(id)) await adopt(id, orphan);
     if (orphan ? orphan.foundPhotos : isSet(id) && inventory.get(id)!.state === "stored")
@@ -128,12 +151,14 @@ export async function reconcileAttachments(
   async function reconcilePhotoSet(id: string): Promise<void> {
     const recorded = new Map(store.photos(id).map((photo) => [photo.number, photo]));
     const root = await attachmentRoot(brainRoot);
-    await pruneSheets(root, id, store.sheets(id));
+    await pruneSheets(root, id, store.sheets(id), own);
     for (const name of await photoSetFiles(root, id)) {
       if (sheetNumber(name) !== null) continue;
+      if (own && !own.settled(join(root, id, name))) continue;
       const photo = recorded.get(photoNumber(name) ?? 0);
-      if (photo?.deleted) await unlinkInSet(root, id, name);
-      else if (!photo) await adopt(id, await separateStray(brainRoot, id, name).catch(() => null));
+      if (photo?.deleted) await unlinkInSet(root, id, name, own);
+      else if (!photo)
+        await adopt(id, await separateStray(brainRoot, id, name, own).catch(() => null));
     }
   }
 }

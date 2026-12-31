@@ -360,6 +360,7 @@ import { needsCode, refuseFrame, refuseRequest } from "./local/gate.js";
 import { createLocalTurns } from "./local/turns.js";
 import { resolveLocalMode, untrustedConfig } from "./local/mode.js";
 import { localNativeStandIn } from "./local/native.js";
+import { createLocalOwnership } from "./local/ownership.js";
 import { refuseReference } from "./local/references.js";
 import { registerReferenceWrites } from "./brain/reference-writes.js";
 import { createReferenceSources } from "./brain/reference-source.js";
@@ -1010,7 +1011,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // an earlier release left (it holds document bodies a provider-restricted
     // turn must not read); the index is rebuilt below, never moved (#1668).
     // An untrusted repository keeps whatever it holds: nothing is moved, made or indexed in it.
-    const legacyIndex = untrusted ? { removed: [], kept: [] } : retireLegacyIndex(config.brainPath);
+    // A trusted one keeps this copy too (#3138): it is the user's file, and the turns it would
+    // have to be hidden from are refused in local mode.
+    const legacyIndex = local ? { removed: [], kept: [] } : retireLegacyIndex(config.brainPath);
     const legacyCaches = untrusted
       ? []
       : PROVIDER_CACHE_FILES.filter((name) =>
@@ -1107,6 +1110,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // the same WAL file at once. An inline writer (in memory, or the inbox
     // dispatch fixture's) commits on this connection, which stays writable.
     markAppPhase(db, "boot", { queryOnly: writer.offloop });
+    // The files this state directory's own servers made in the opened repository (#3138): no
+    // clean-up of a local server removes, moves or replaces any other. Undefined when hosted.
+    const localFiles = local && createLocalOwnership(db, writer, { dbPath: config.dbPath });
     // Authentication's per-request principal writes commit on it too (#2850).
     registerPrincipalWrites(db, writer);
     registerAccountWrites(db, writer);
@@ -1245,13 +1251,19 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       log: observability.logger("inbox"),
       // Its cleanup removes staged arrivals from the brain.
       ...(untrusted ? {} : { brainRoot: config.brainPath }),
+      own: localFiles,
       budget: inboxBudget,
       now: dispatchFixture?.now,
       afterCleanupRemove: dispatchFixture?.afterCleanupRemove,
       ...engine,
     });
     disposal.own("inbox", () => inbox.close());
-    const intake = createInboxIntake(db, config.brainPath, observability.logger("inbox"));
+    const intake = createInboxIntake(
+      db,
+      config.brainPath,
+      observability.logger("inbox"),
+      localFiles,
+    );
     disposal.own("intake", () => intake.close());
     await inbox.ready;
     if (!untrusted) await intake.recover();
@@ -1518,7 +1530,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // an earlier process left are discarded at boot. Reconciliation and sweep
     // start after `trustSettings.snapshot()` so creating `.brain-ui/` cannot
     // race the boot policy-ancestry fence.
-    const attachmentInstanceId = crypto.randomUUID();
+    const attachmentInstanceId = localFiles?.instanceId ?? crypto.randomUUID();
     const turnMaskPaths = [
       ...operationalStateMasks({
         brainPath: config.brainPath,
@@ -3367,8 +3379,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     disposal.own("reverts", () => reverts.close());
     // Media review effects (#2781) capture in this same journal under the same
     // writer gate. Once attached, an effect a restart interrupted is compensated.
-    const mediaGate = hostExecution.gate();
-    if (mediaGate && brain.hygiene && !untrusted) {
+    // A local server has no journal to capture in, so it offers none, and it undoes none that
+    // an earlier or another server's records name (#3138).
+    const mediaGate = local ? null : hostExecution.gate();
+    if (mediaGate && brain.hygiene) {
       const hygieneCli = brain.hygiene.bind(brain);
       hygieneReview.attachMedia(
         createMediaEffects(db, {
@@ -3458,6 +3472,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         brainRoot: config.brainPath,
         store: drafts,
         instanceId: attachmentInstanceId,
+        ...(localFiles ? { own: localFiles } : {}),
         waitForBoot: () => attachmentsReady,
         readable: attachmentReadable,
         log: observability.logger("attachments"),
@@ -3586,9 +3601,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const attachmentsReady = (
       untrusted
         ? Promise.resolve()
-        : reconcileAttachments(config.brainPath, drafts, attachmentInstanceId, attachmentLog).then(
-            () => sweepAttachments(config.brainPath, drafts, attachmentLog),
-          )
+        : reconcileAttachments(
+            config.brainPath,
+            drafts,
+            attachmentInstanceId,
+            attachmentLog,
+            localFiles,
+          ).then(() => sweepAttachments(config.brainPath, drafts, attachmentLog, localFiles))
     ).catch((error) =>
       attachmentLog.emit({
         severityText: "ERROR",
@@ -3600,7 +3619,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const attachmentSweep = setInterval(() => {
       if (untrusted) return;
       attachmentSweepRun = attachmentSweepRun
-        .then(() => sweepAttachments(config.brainPath, drafts, attachmentLog))
+        .then(() => sweepAttachments(config.brainPath, drafts, attachmentLog, localFiles))
         .catch((error) =>
           attachmentLog.emit({
             severityText: "ERROR",
