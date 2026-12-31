@@ -11,6 +11,11 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
 import { Composer } from "../../src/chrome/Composer.js";
+import { AttachmentRow } from "../../src/conversation/AttachmentRow.js";
+import { InlineToast } from "../../src/conversation/InlineToast.js";
+import { RelatedFiles } from "../../src/conversation/RelatedFiles.js";
+import { StreamingAnswer } from "../../src/conversation/StreamingAnswer.js";
+import { SuggestionChips } from "../../src/conversation/SuggestionChips.js";
 import "../../src/styles.css";
 
 let root: Root | undefined;
@@ -195,6 +200,109 @@ describe("Composer native buttons (#2759)", () => {
 
   test("static composer with no handlers renders no buttons or roles", () => {
     const stage = mount(<Composer provider="local · 8b" recall={[{ label: "circe.md" }]} />);
+    expect(stage.querySelectorAll("button")).toHaveLength(0);
+    expect(stage.querySelectorAll('[role="button"]')).toHaveLength(0);
+    expect(stage.querySelectorAll("[tabindex]")).toHaveLength(0);
+  });
+});
+
+describe("Conversation native buttons (#2760)", () => {
+  test("SuggestionChips enabled and disabled chips are native buttons with single activation and inert disabled", async () => {
+    const onRun = vi.fn();
+    const onBlocked = vi.fn();
+    const stage = mount(
+      <SuggestionChips
+        label="Next"
+        items={[
+          { label: "Check the harbour", onClick: onRun },
+          { label: "Call the fleet", disabled: true, why: "needs the host", onClick: onBlocked },
+        ]}
+      />,
+    );
+
+    const chips = [...stage.querySelectorAll<HTMLElement>(".bk-suggestion")];
+    expect(chips).toHaveLength(2);
+    expectNativeButton(chips[0]!, "SuggestionChips enabled");
+    await expectSingleActivation(chips[0]!, onRun, "SuggestionChips enabled");
+
+    const disabledChip = chips[1]!;
+    expectNativeButton(disabledChip, "SuggestionChips disabled");
+    expect(disabledChip.getAttribute("aria-disabled")).toBe("true");
+    expect(disabledChip.hasAttribute("disabled")).toBe(false);
+    expect(disabledChip.textContent).toContain("needs the host");
+
+    chips[0]!.focus();
+    await userEvent.tab();
+    expect(document.activeElement, "Tab reaches disabled SuggestionChip").toBe(disabledChip);
+    await userEvent.click(disabledChip, { force: true });
+    disabledChip.click();
+    disabledChip.focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
+    expect(onBlocked, "disabled SuggestionChip ignores activation").not.toHaveBeenCalled();
+  });
+
+  test("StreamingAnswer Stop renders a native button with single activation", async () => {
+    const onStop = vi.fn();
+    const stage = mount(<StreamingAnswer text="Sailing past Scylla" stoppable onStop={onStop} />);
+    const stop = [...stage.querySelectorAll<HTMLElement>(".bk-control")].find(
+      (el) => el.textContent?.trim() === "Stop",
+    );
+    expectNativeButton(stop ?? null, "StreamingAnswer Stop");
+    await expectSingleActivation(stop!, onStop, "StreamingAnswer Stop");
+  });
+
+  test("RelatedFiles rows render native buttons with single activation", async () => {
+    const onOpen = vi.fn();
+    const stage = mount(
+      <RelatedFiles
+        items={[
+          { path: "voyage/ithaca.md", score: "0.92", reason: "Matches the route", onClick: onOpen },
+        ]}
+      />,
+    );
+    const row = stage.querySelector<HTMLElement>(".bk-row");
+    expectNativeButton(row, "RelatedFiles row");
+    expect(row!.querySelectorAll("div")).toHaveLength(0);
+    await expectSingleActivation(row!, onOpen, "RelatedFiles row");
+  });
+
+  test("InlineToast Undo renders a native button with single activation", async () => {
+    const onUndo = vi.fn();
+    const stage = mount(<InlineToast text="Filed" target="voyage/log.md" onUndo={onUndo} />);
+    const undo = stage.querySelector<HTMLElement>(".bk-undo");
+    expectNativeButton(undo, "InlineToast Undo");
+    await expectSingleActivation(undo!, onUndo, "InlineToast Undo");
+  });
+
+  test("AttachmentRow renders a native button with single activation and phrasing descendants", async () => {
+    const onOpen = vi.fn();
+    const stage = mount(
+      <AttachmentRow
+        kind="doc"
+        label="route-plan.md"
+        meta={["12 KB", "sent"]}
+        extract="Steer north of the strait"
+        trust="Relayed from outside"
+        onClick={onOpen}
+      />,
+    );
+    const row = stage.querySelector<HTMLElement>("[data-kit-attachment-row]");
+    expectNativeButton(row, "AttachmentRow");
+    expect(row!.querySelectorAll("div")).toHaveLength(0);
+    await expectSingleActivation(row!, onOpen, "AttachmentRow");
+  });
+
+  test("static conversation components render no buttons or roles", () => {
+    const stage = mount(
+      <div>
+        <SuggestionChips items={[{ label: "Static chip" }]} />
+        <StreamingAnswer text="Done" stoppable />
+        <RelatedFiles items={[{ path: "voyage/ithaca.md" }]} />
+        <InlineToast text="Filed" target="voyage/log.md" />
+        <AttachmentRow kind="doc" label="route-plan.md" />
+      </div>,
+    );
     expect(stage.querySelectorAll("button")).toHaveLength(0);
     expect(stage.querySelectorAll('[role="button"]')).toHaveLength(0);
     expect(stage.querySelectorAll("[tabindex]")).toHaveLength(0);

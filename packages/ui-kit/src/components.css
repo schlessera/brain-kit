@@ -334,9 +334,9 @@
 }
 
 /* Reset UA button styling for migrated native `<button type="button">` controls
- * (#2586) without injecting inline shorthand properties that conflict with
- * per-component longhands (such as Composer's conditional `marginBottom`). */
-.bk-native-btn {
+ * (#2586) at zero specificity so author classes and inline longhands always win
+ * without changing class lists or colliding with React shorthand/longhand rules. */
+:where(button.bk-native-btn, button.bk-control, button.bk-row, button.bk-disabled-control, button.bk-suggestion) {
   appearance: none;
   margin: 0;
   padding: 0;

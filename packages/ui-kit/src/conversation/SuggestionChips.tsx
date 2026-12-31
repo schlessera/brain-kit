@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent } from "react";
+import type { CSSProperties } from "react";
 
 import { warnOnce } from "../internal/dev.js";
 import { Chip } from "../primitives/Chip.js";
@@ -196,39 +196,9 @@ export function SuggestionChips(p: SuggestionChipsProps) {
             } as CSSProperties),
           };
 
-          function onKeyDown(event: KeyboardEvent<HTMLSpanElement>) {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
-            if (!off) it.onClick?.();
-          }
-
           const glyph = it.icon ? <Icon icon={it.icon} size={12} color={ink} /> : null;
-          return (
-            <span
-              key={i}
-              style={chip}
-              className={
-                act
-                  ? [
-                      off ? "bk-suggestion" : "bk-control bk-suggestion",
-                      p.wrap !== false && "bk-control-inset",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")
-                  : undefined
-              }
-              role={act ? "button" : undefined}
-              tabIndex={act ? 0 : undefined}
-              aria-disabled={off ? true : undefined}
-              onClick={off ? undefined : it.onClick}
-              onFocus={
-                act && p.wrap === false
-                  ? (event) =>
-                      event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })
-                  : undefined
-              }
-              onKeyDown={act ? onKeyDown : undefined}
-            >
+          const content = (
+            <>
               {off ? (
                 <span
                   style={{ display: "inline-flex", alignItems: "center", gap: 6, opacity: 0.45 }}
@@ -248,7 +218,37 @@ export function SuggestionChips(p: SuggestionChipsProps) {
                   {why}
                 </span>
               ) : null}
-            </span>
+            </>
+          );
+          if (!act) {
+            return (
+              <span key={i} style={chip}>
+                {content}
+              </span>
+            );
+          }
+          return (
+            <button
+              key={i}
+              type="button"
+              style={chip}
+              className={[
+                off ? "bk-suggestion" : "bk-control bk-suggestion",
+                p.wrap !== false && "bk-control-inset",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              aria-disabled={off ? true : undefined}
+              onClick={off ? undefined : it.onClick}
+              onFocus={
+                p.wrap === false
+                  ? (event) =>
+                      event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })
+                  : undefined
+              }
+            >
+              {content}
+            </button>
           );
         })}
       </div>

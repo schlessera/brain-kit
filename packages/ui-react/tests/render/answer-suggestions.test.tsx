@@ -480,9 +480,9 @@ describe("the welcome chips", () => {
       expect(text).toContain("Start with");
       expect(text).toContain("What's new?");
       expect(page.shown()).toBe(false);
-      // The kit's chip is a pressable span; only the answer row draws <button>s.
-      const welcome = page.view.getByText("What's new?").closest('[role="button"]');
-      expect(welcome?.tagName).toBe("SPAN");
+      // The welcome row renders the kit's native SuggestionChips (.bk-suggestion), not the closing answer row.
+      const welcome = page.view.getByText("What's new?").closest("button.bk-suggestion");
+      expect(welcome?.tagName).toBe("BUTTON");
     } finally {
       page.done();
     }
