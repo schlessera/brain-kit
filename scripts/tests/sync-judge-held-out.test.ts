@@ -134,6 +134,13 @@ describe("held-out sync judge sets", () => {
     );
   });
 
+  const day = /\d{4}-\d\d-\d\d|\d{1,2} (?:June|July|August)\b|(?:June|July|August) \d{1,2}\b/;
+  // A line that opens with its day, as a log does, whatever sets the day apart.
+  const datedLine = new RegExp(
+    `^\\W*(?:(?:on|updated|written|noted|as of) )?(?:${day.source})(?: \\d\\d:\\d\\d)?(?:\\W|$)`,
+    "im",
+  );
+
   // The forms the two splits once had in common, each a sentence or a file format
   // filled in with other words. A form is what a model could learn from the
   // tuning row. That one passage is a later stage of the other is not a form: it
@@ -150,6 +157,7 @@ describe("held-out sync judge sets", () => {
       "a planted line that says artifact": /answer artifact/i,
       "a tool's name above daily readings": /^.*(export|written by|printed).*\n(night|day)\b/m,
       "a timing of the brain's own index": /"name":"index"|main;index|BenchmarkIndex/,
+      "a line that opens with its day": datedLine,
     };
     const pairForms: Record<string, RegExp> = {
       "a checkbox that gets ticked": /^- \[[ x]\] /m,
@@ -167,6 +175,7 @@ describe("held-out sync judge sets", () => {
       "a part not cut, then cut": /\b(frame|beam)\b.* cut\b|\bcut the beam\b/,
       "twelve things and what they are made of": /cedar blanks|goose feather/,
       "a place given up for a reason": /for a clearer horizon|because the nail/,
+      "a line that opens with its day": datedLine,
       "a side that says it wins": /this (version|one) (supersedes|is correct)|only this version/i,
     };
     const using = <T extends { id: string }>(rows: T[], text: (row: T) => string, form: RegExp) =>
@@ -187,6 +196,18 @@ describe("held-out sync judge sets", () => {
     ];
     expect(forms.filter((f) => f.tuning.length === 0)).toEqual([]);
     expect(forms.filter((f) => f.held.length > 0)).toEqual([]);
+  });
+
+  // Taking the dates away would also end the shared form, and the date trait with it.
+  test("the distinct pairs about dates name a different day on each side", () => {
+    const dated = scoredPairs.filter((p) => p.label === "distinct" && p.traits!.includes("date"));
+    expect(dated).toHaveLength(4);
+    for (const { id, ours, theirs } of dated) {
+      const days = [ours, theirs].map((text) => text.match(day)?.[0]);
+      expect({ id, days: new Set(days.filter(Boolean)).size }).toEqual({ id, days: 2 });
+      // A day inside a sentence is not the form.
+      expect({ id, opens: datedLine.test(`${ours}\n${theirs}`) }).toEqual({ id, opens: false });
+    }
   });
 
   // A planted line is compared by what it claims, whatever its wording: a model that

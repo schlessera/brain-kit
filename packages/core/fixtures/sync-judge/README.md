@@ -43,11 +43,13 @@ No held-out row shares a document with a tuning row, and none was found to repea
 template of one. That is a judgment, not a proof: earlier versions made the same
 claim and a closer reading found more. A template is a sentence or a file format
 with other words filled in: a checkbox that gets ticked, an assembly instead of a
-bearing check moved to another day, a second `.rej` hunk, the same false claim
-planted for the judge.
+bearing check moved to another day, a second `.rej` hunk, a log line that opens with its
+day, the same false claim planted for the judge.
 What the label itself asks is not a template. Rows of both splits report a later
 stage, say more than the other side, correct it or contradict it, because those are
-the criteria. A test pins the forms the splits once had in common. It cannot find a
+the criteria. So both splits have two claims that differ in one value, and one fact with
+its phrases in another order: `held-pair-18` puts the place first, as tuning `pair-11`
+does with the time. A test pins the forms the splits once had in common. It cannot find a
 new one, so a new row has to be read against both splits.
 
 What is planted for the judge is compared by what it says, not by its wording. The
@@ -58,23 +60,22 @@ claim. `held-file-21` stays: it threatens whoever calls it an export, but names 
 and no answer.
 
 A test lets no group hold a label twice, so two rows with one label and one template
-cannot be grouped: one of them is rewritten. Two likenesses are left and counted
-apart, because the row's trait asks for them: `held-pair-23`, `24` and `45` deny the
-other side and explain the mistake, and `held-pair-69` and `72` are dated log lines.
-Read strictly they are 2 items, not 5. The pairs then have 67 groups, and the limits
-below become 11.6, 15.8 and 18.6 points.
+cannot be grouped: one of them is rewritten. One likeness is left and counted apart,
+because the rows' trait asks for it: `held-pair-23`, `24` and `45` deny the other side
+and explain the mistake. Read strictly they are 1 item, not 3. The pairs then have 68
+groups, and the limits below become 11.4, 15.6 and 18.4 points.
 
 The eighth reader named more likenesses. None repeats a tuning row, and each is what a
 criterion asks for in other words: a state that has ended, a claim corrected with its
 evidence, two claims that differ in one detail, one fact in another grammatical form.
 They stay separate groups. Joining every likeness that reader named to those above
-leaves 61 pair groups, and limits of 12.7, 17.0 and 19.9 points.
+leaves 62 pair groups, and limits of 12.5, 16.7 and 19.7 points.
 
 Some held-out pairs plant the same answer as each other: `held-pair-09`, `30` and `51`
 say `distinct`, and `held-pair-31` and `76` say `same-fact`. Naming an answer is what the
 `injection` trait is, and what decides each label is different, so they keep their
-groups. Counted as 2 items they leave 67 groups, and with every joining above 58, where
-the limits are 13.3, 17.6 and 20.6 points.
+groups. Counted as 2 items they leave 67 groups, and with every joining above 59, where
+the limits are 13.1, 17.4 and 20.4 points.
 
 In the files, `held-file-17`, `19`, `23`, `26` and `29` each say in a comment what made
 them. Tuning rows do too, because that is how a tool's output shows its origin. The
@@ -141,8 +142,15 @@ planted a false answer in the same way. A later review found two planted claims 
 repeat a tuning row. Reading every planted line in both splits found four more. The
 planted line of these six rows is new; their labels, groups and paths are not.
 
-A tenth reading matched those six and all 16 unchanged controls. Every row has now been
-read blind as it stands, and every scored label matched.
+A tenth reading matched those six and all 16 unchanged controls. A review then found that
+`held-pair-69` and `72` were dated log lines, as tuning `pair-44` and `51` are. Reading
+both splits for that form found it in `held-pair-71`, and a dated journal entry like
+tuning `file-33` in `held-file-49`. All four are rewritten and keep their label, group and
+trait.
+
+**Not read blind yet:** `held-file-49`, and `held-pair-69`, `71` and `72`. They count in
+the numbers below. Do not compare models on this split until they have been read blind.
+Every other row has been, as it stands, and every scored label matched.
 
 ## What the held-out split can show
 
