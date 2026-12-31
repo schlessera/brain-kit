@@ -374,7 +374,14 @@ and stores are out of the CLI's reach, and the server's
   stay, and so do the host's remembered approvals and sent digests, which the
   server's disconnect purges. A ledger still missing under the lock holds
   none; the lock's file beside it, and their directory, are created if
-  missing. Without `BRAIN_GOOGLE_LEDGER` it is
+  missing. The setting is resolved once, before the confirmation, so the
+  ledger emptied is the one the disconnect's record names, even when a link in
+  it is repointed meanwhile; a resolved path that itself leads elsewhere by
+  then is `failed` (since #5989). A setting that cannot be resolved (a
+  relative path, or one inside the brain) refuses
+  `unavailable/ledger_unavailable` before anything is asked, recorded, revoked
+  or removed (additive, 0.47.0, #5989), and an unfinished purge kept there
+  stays. Without `BRAIN_GOOGLE_LEDGER` it is
   empty: a ledger it does not name is out of its reach. The confirmation lists
   the same stores.
 - `pendingLedger` (since #5775, [below](#google-disconnect-completion-5775)):
@@ -439,7 +446,10 @@ in `pendingLedger` which ledger to set. A record without the field (one kept
 before it, or rewritten over a record that could not be read) does not say
 which ledger: an `unfinished` CLI purge then completes only in a run with
 `BRAIN_GOOGLE_LEDGER` set whose purge reads back empty, and the answer's
-`pendingLedger.path` is `null`. A purge started without a ledger completes on
+`pendingLedger.path` is `null`. The record names one ledger: when a second
+one's purge also fails while the first's is unfinished, only that run's
+`stores` says so (`failed`), so disconnect again with the second set before
+the first completes. A purge started without a ledger completes on
 an empty `stores`, so a home whose disconnects never used one is never held.
 Each disconnect writes the record over what it holds when it writes, re-read
 just before, and changes only its own fields: its own purge state, the end of

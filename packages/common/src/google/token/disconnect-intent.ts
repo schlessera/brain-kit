@@ -241,8 +241,8 @@ export function googleDisconnectUnfinished(read: GoogleDisconnectIntentRead): bo
  * when no disconnect was kept; null when the kept one cannot be read. `path`'s purge is unfinished from here; another
  * path's state is carried over.
  *
- * The `cli` path's `ledger` is the one this run purges (resolved; null without one; undefined when it cannot be
- * resolved), unless the kept record's `cli` purge is unfinished for a ledger: that one stays, or stays unnamed, until
+ * The `cli` path's `ledger` is the one this run purges (resolved; null without one; undefined when which
+ * is unknown), unless the kept record's `cli` purge is unfinished for a ledger: that one stays, or stays unnamed, until
  * a run that empties it completes the purge. Over a record that cannot be read, the ledger is unnamed. The `host`
  * path keeps whatever ledger the record names.
  */
