@@ -223,7 +223,11 @@ export const SCHEDULED_TASK_SCHEMA = /* @__PURE__ */ z.strictObject({
 });
 export type ScheduledTask = z.infer<typeof SCHEDULED_TASK_SCHEMA>;
 
-/** Every code a schedule request can refuse with, on every consumer. */
+/**
+ * Every code a schedule request can refuse with. All but `provider_masked` are
+ * shared by every consumer; that one is a turn's own: a turn with masked
+ * folders reaches no stored task.
+ */
 export const SCHEDULE_ERROR_CODES = /* @__PURE__ */ Object.freeze([
   "invalid_request",
   "invalid_cursor",
@@ -235,6 +239,7 @@ export const SCHEDULE_ERROR_CODES = /* @__PURE__ */ Object.freeze([
   "definition_conflict",
   "server_unavailable",
   "unsupported_capability",
+  "provider_masked",
 ] as const);
 export type ScheduleToolErrorCode = (typeof SCHEDULE_ERROR_CODES)[number];
 

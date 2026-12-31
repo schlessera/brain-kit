@@ -1,7 +1,10 @@
 import type { ScheduleToolErrorCode } from "@schlessera/brain-ui-sdk/tool-contracts";
 
-/** Every consumer refuses with the same codes: the tools' contract lists them (#916). */
-export type ScheduleErrorCode = ScheduleToolErrorCode;
+/**
+ * Every consumer refuses with the same codes: the tools' contract lists them
+ * (#916). Only a turn has masked folders, so the store never refuses for them.
+ */
+export type ScheduleErrorCode = Exclude<ScheduleToolErrorCode, "provider_masked">;
 const STATUS: Record<ScheduleErrorCode, number> = {
   invalid_request: 400,
   invalid_cursor: 400,

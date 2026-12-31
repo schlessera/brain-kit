@@ -5684,7 +5684,8 @@ for that proposal is used when `approvalId` is omitted, which lets a creator
 publish after an operator approved elsewhere. Only the proposal's creator can
 publish it. Approval requires an `owner` principal (password mode) or the
 ambient principal (other modes); a delegated `agent` credential gets
-`unauthorized`. Delegated principals see and cancel only the tasks they
+`unauthorized`. An approval given here is stored with the channel `http`; one
+an operator gives on a chat's card (#916) is stored as `card`. Delegated principals see and cancel only the tasks they
 created; operators see all. The occurrence stop route is not mounted yet.
 All responses carry `Cache-Control: no-store`.
 

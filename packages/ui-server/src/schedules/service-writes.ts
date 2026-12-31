@@ -19,7 +19,13 @@ import type { StoredDefinition } from "./definition.js";
 import { ScheduleError, type ScheduleErrorCode } from "./errors.js";
 import { dropUnstartedItems } from "./queue-items.js";
 import { parseInstant, SCHEDULE_FRESHNESS_MS } from "./time.js";
-import type { ApprovalRow, ExecutionPolicy, ProposalRow, TaskRow } from "./service.js";
+import type {
+  ApprovalRow,
+  ExecutionPolicy,
+  ProposalRow,
+  ScheduleApprovalChannel,
+  TaskRow,
+} from "./service.js";
 
 export const url = import.meta.url;
 interface Root {
@@ -121,7 +127,13 @@ export function setup(db: Database, root: Root) {
         })
         .immediate();
     },
-    approve(actor: Principal, proposal: ProposalRow, fingerprint: string, policy: ExecutionPolicy) {
+    approve(
+      actor: Principal,
+      proposal: ProposalRow,
+      fingerprint: string,
+      policy: ExecutionPolicy,
+      channel: ScheduleApprovalChannel,
+    ) {
       return db
         .transaction(() => {
           caller(actor);
@@ -149,11 +161,12 @@ export function setup(db: Database, root: Root) {
             );
           const id = newId("approval");
           db.query(`INSERT INTO schedule_approvals (id, proposal_id, approver_principal_id, approver_kind, channel,
-          fingerprint, nonce, approved_at) VALUES (?, ?, ?, ?, 'http', ?, ?, ?)`).run(
+          fingerprint, nonce, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
             id,
             proposal.id,
             actor.id,
             actor.kind,
+            channel,
             fingerprint,
             randomBytes(16).toString("hex"),
             now(),

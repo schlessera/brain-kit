@@ -32,8 +32,8 @@ export class ProviderMaskRefusedError extends Error {
 
 /**
  * A host read of the server's own records, refused whole while the turn has
- * masked folders (#2698, option A). The activity record and inbox items keep
- * free text from earlier runs, which may quote a masked document; no field
+ * masked folders (#2698, option A). The activity record, inbox items and
+ * scheduled tasks keep free text from earlier runs, which may quote a masked document; no field
  * says which, so nothing is filtered and nothing is read.
  */
 export class ProviderRecordsRefusedError extends Error {

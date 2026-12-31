@@ -23,7 +23,16 @@ contract is in [the MCP component](../integration-contract/mcp.md#schedule-tools
   verified (`retainApprovalAnswer`, `packages/ui-server/src/ws/approval-answer.ts`).
   A decision without such an answer (a remembered grant, an expired card)
   approves nothing, and neither does a spoken or edited one. The approval that
-  is stored is the store's own, under its own operator rule.
+  is stored is the store's own, under its own operator rule. It records the
+  channel the host verified: `card` here, `http` for the approval route.
+- **A device's zone is a fallback, not a request.** The model did not send it,
+  so it cannot turn a retry from another device into a different task. The
+  first request with a key settles the zone, and a retry returns that task. A
+  client zone sent over HTTP is part of that request and still binds its key.
+- **Masked folders refuse all three.** A task keeps an earlier chat's prompt and
+  a run's result, and every tool here answers with stored tasks. A turn with
+  masked folders is refused them whole, as it is the activity record and the
+  inbox ([#2698](https://github.com/schlessera/brain-kit/issues/2698), option A).
 - **No tool approves.** The card is host-owned, so neither backend adds a
   second runtime card, and no rememberable grant is offered.
 - **Schedules are the fifth configured capability.** Its setting is
@@ -44,5 +53,8 @@ contract is in [the MCP component](../integration-contract/mcp.md#schedule-tools
 - **The backend's ordinary permission card.** Rejected: it shows the model's
   input, before the host resolved the zone, the limits and the execution
   policy, and it can be remembered.
+- **Let a masked turn create or cancel, and refuse only the list.** Rejected: a
+  create retry and a cancellation return the stored task too, and leaving text
+  out would guess at what quotes a masked document.
 - **Register the tools in every session.** Rejected by the
   configured-capability ruling.

@@ -533,7 +533,7 @@ changeCount }` naming it, failure once and success once, before the turn's
 terminal record. No earlier result or provider message is rewritten. A failed
 turn-end update is on that record, and its paths are retried by the next reader. A refused result is visible to
 the agent and recorded as a server-authored `brain_application` activity event;
-policy denial, provider-mask refusal (`provider_masked`, #2690; whole-tool for `query_activity`, `inbox_list` and `inbox_get`, #2698; an autonomous origin thread without compatible provenance, #2741), alias denial, topology change, stale base, revoked authority,
+policy denial, provider-mask refusal (`provider_masked`, #2690; whole-tool for `query_activity`, `inbox_list` and `inbox_get`, #2698, and the schedule tools, #916; an autonomous origin thread without compatible provenance, #2741), alias denial, topology change, stale base, revoked authority,
 membership, permission, invalid request, unsupported kind/host, payload and
 cancellation errors never silently merge or replay. Error codes are additive;
 consumers tolerate unknown codes. Claude wraps the result in MCP text with
@@ -2048,20 +2048,28 @@ level and a billing identity. There is no approval tool.
   the store applies the same operator rule as the HTTP approval route. The
   card shows the complete materialized task: prompt, timing with the zone and
   where it came from, scope, limits, notification choice, execution policy and
-  the proposal's fingerprint. A remembered grant, an expired card, a spoken
+  the proposal's fingerprint. The stored approval records `card` as its
+  channel; one given over the HTTP route records `http`. The host sets it, and
+  no request can name it. A remembered grant, an expired card, a spoken
   answer or an edited card approves nothing.
 - **Time zone.** A zone in the definition wins. Without one the host uses the
   zone the device reported with the message, then UTC, and `zoneSource` says
-  which.
+  which. That fallback is settled once, by the first request with its `key`.
 - **Retry.** The same `key` with the same definition returns the same task
-  (`created: false`) without a second card. The same `key` with another
-  definition is `key_conflict`. A declined proposal can be asked again with
+  (`created: false`) without a second card, from any device: without a zone in
+  the definition it keeps the zone it first got. The same `key` with another
+  definition is `key_conflict`, which includes a zone added or removed. A declined proposal can be asked again with
   the same `key` until it expires. A cancel retry changes nothing, and a
   cancel `key` used for another task is `key_conflict`.
 - **Cancelling** a task that has already ended raises no card and answers
   `changed: false`. Cancelling never stops a run that already started.
 - **Visibility.** As on the other routes: a delegated agent sees and cancels
   only the tasks it created, and another's is `not_found`.
+- **Masked folders.** A turn whose provider rules mask a folder is refused all
+  three with `provider_masked`, before the store is reached. Every result
+  carries stored tasks, whose prompts and results may quote a masked document.
+  The tools stay registered, and the user still reads the tasks in the app or
+  with `brain schedule`.
 - **Voice and unattended turns.** Voice turns refuse all three. A turn that
   can show no card refuses `schedule_task` and `cancel_scheduled_task` before
   the host is reached. Autonomous turns register none of them.
@@ -2070,7 +2078,8 @@ A refusal is a tool error whose text is
 `{ ok: false, error: { code, message } }`. The codes are `invalid_request`,
 `invalid_cursor`, `unauthorized`, `not_found`, `key_conflict`,
 `approval_required`, `approval_expired`, `definition_conflict`,
-`server_unavailable` and `unsupported_capability`. A refusal stores no task.
+`server_unavailable`, `unsupported_capability` and `provider_masked`, which
+only these tools return. A refusal stores no task.
 A declined card leaves its unapproved proposal, which expires.
 
 A session that carries the tools gains one brief in its retained append. A

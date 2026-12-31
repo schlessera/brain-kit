@@ -192,10 +192,11 @@ describe.each(["claude", "pi"] as const)("schedule tools through %s", (backendId
     for (const key of ["command", "cmd", "file_path", "notebook_path", "path", "url", "target"])
       expect(card!.input, "CARD_SHOWS_EVERY_FIELD").not.toHaveProperty(key);
     const approval = f.store.db
-      .query("SELECT approver_principal_id, fingerprint FROM schedule_approvals")
+      .query("SELECT approver_principal_id, channel, fingerprint FROM schedule_approvals")
       .get();
     expect(approval, "APPROVAL_IS_THE_ANSWERED_CARD").toEqual({
       approver_principal_id: f.answering.id,
+      channel: "card",
       fingerprint: card!.input.proposal.fingerprint,
     });
     // One store: the service every other consumer uses lists the same task.
@@ -256,6 +257,7 @@ describe.each(["claude", "pi"] as const)("schedule tools through %s", (backendId
       { actor: f.store.owner.id },
       { principalId: f.store.owner.id },
       { decision: "approve" },
+      { channel: "card" },
       { executionPolicy: { backendId: "claude", profileId: null, inferenceOrigins: [] } },
       { clientTimeZone: "Europe/Athens" },
     ]) {
@@ -320,6 +322,24 @@ describe("who approves", () => {
       f.store.db.query("SELECT approver_principal_id AS id FROM schedule_approvals").get(),
       "APPROVER_IS_WHO_ANSWERED",
     ).toEqual({ id: f.answering.id });
+  });
+
+  test("an approval records how it was given: the first one stands", async () => {
+    const channels = (f: Fixture) =>
+      f.store.db.query("SELECT channel FROM schedule_approvals ORDER BY approved_at").all();
+    // Asked for in chat and declined there, then approved over HTTP: the retry adds no card and no claim.
+    const f = await fixture({ answer: deny });
+    await f.call("schedule_task", create("ithaca-01"));
+    const { id, fingerprint } = f.cards[0]!.input.proposal;
+    await f.service.approve(f.store.owner, id, { fingerprint, decision: "approve" });
+    expect((await f.call("schedule_task", create("ithaca-01"))).body.created).toBe(true);
+    expect(f.cards).toHaveLength(1);
+    expect(channels(f), "HTTP_APPROVAL_STAYS_HTTP").toEqual([{ channel: "http" }]);
+    // The request body cannot name a channel.
+    await expect(
+      f.service.approve(f.store.owner, id, { fingerprint, decision: "approve", channel: "card" }),
+      "BODY_NAMES_NO_CHANNEL",
+    ).rejects.toMatchObject({ code: "invalid_request" });
   });
 
   test("a delegated agent cannot approve its own request", async () => {
@@ -542,7 +562,7 @@ describe("what the host refuses", () => {
 describe("the time zone", () => {
   const zoneless = { ...cronDefinition(), when: { kind: "cron", cron: "0 7 * * *" } };
   test.each([
-    ["the device's zone", "Europe/Athens", "client", "Europe/Athens", "from your device"],
+    ["the device's zone", "Europe/Athens", "client", "Europe/Athens", "from the device that asked"],
     ["UTC without one", undefined, "utc_fallback", "UTC", "no zone was given"],
     [
       "UTC when the device's is unreadable",
@@ -559,6 +579,81 @@ describe("the time zone", () => {
       definition: { when: { timeZone: zone } },
     });
     expect(f.cards[0]!.description, "ZONE_SOURCE_ON_THE_CARD").toContain(wording);
+  });
+
+  // The device's zone is ambient: the model never sent it, so it cannot make a retry another request.
+  const devices = ["Europe/Athens", "Asia/Tokyo", undefined, "Aegean/Ithaca"] as const;
+  describe.each(["claude", "pi"] as const)("on a retry through %s", (backendId) => {
+    test.each(
+      devices.flatMap((first) =>
+        devices
+          .filter((then) => then !== first)
+          .map((then) => [String(first), String(then), first, then] as const),
+      ),
+    )("a task asked for from %s is the same task from %s", async (_first, _then, first, then) => {
+      const f = await fixture({ backendId, clientTimeZone: first });
+      const made = await f.call("schedule_task", create("ithaca-01", zoneless));
+      expect(made.body.created).toBe(true);
+      const later = await fixture({ backendId, clientTimeZone: then, store: f.store });
+      const again = await later.call("schedule_task", create("ithaca-01", zoneless));
+      expect(again.body, "RETRY_KEEPS_ITS_FIRST_ZONE").toEqual({ ...made.body, created: false });
+      expect([later.cards.length, later.count("schedule_tasks")]).toEqual([0, 1]);
+      // What the model itself sends still binds the key.
+      for (const [change, definition] of [
+        ["cron", { ...zoneless, when: { kind: "cron", cron: "0 8 * * *" } }],
+        ["zone", { ...zoneless, when: { ...zoneless.when, timeZone: "Europe/Athens" } }],
+        ["prompt", { ...zoneless, prompt: "Count the oars." }],
+      ] as const) {
+        const changed = await later.call("schedule_task", create("ithaca-01", definition));
+        expect(changed.body.error?.code, `CHANGED_INPUT_CONFLICTS ${change}`).toBe("key_conflict");
+      }
+    });
+
+    test("an explicit request does not become a zoneless one", async () => {
+      const f = await fixture({ backendId, clientTimeZone: "Europe/Athens" });
+      const explicit = { ...zoneless, when: { ...zoneless.when, timeZone: "Europe/Athens" } };
+      await f.call("schedule_task", create("ithaca-01", explicit));
+      const changed = await f.call("schedule_task", create("ithaca-01", zoneless));
+      expect(changed.body.error?.code, "DROPPED_ZONE_CONFLICTS").toBe("key_conflict");
+    });
+
+    test("a declined request asked again from another device shows its first zone", async () => {
+      const f = await fixture({ backendId, clientTimeZone: "Europe/Athens", answer: deny });
+      await f.call("schedule_task", create("ithaca-01", zoneless));
+      const later = await fixture({ backendId, clientTimeZone: "Asia/Tokyo", store: f.store });
+      const made = await later.call("schedule_task", create("ithaca-01", zoneless));
+      expect(later.cards[0]?.input, "CARD_SHOWS_THE_STORED_ZONE").toEqual(f.cards[0]!.input);
+      expect(made.body.task.definition.when.timeZone).toBe("Europe/Athens");
+    });
+  });
+
+  test("two devices asking at once make one task", async () => {
+    const f = await fixture({ clientTimeZone: "Europe/Athens" });
+    const other = await fixture({ clientTimeZone: "Asia/Tokyo", store: f.store });
+    const made = await Promise.all(
+      [f, other].map((from) => from.call("schedule_task", create("ithaca-01", zoneless))),
+    );
+    expect(
+      made.map(({ body }) => body.error?.code ?? "stored"),
+      "CONCURRENT_DEVICES_AGREE",
+    ).toEqual(["stored", "stored"]);
+    expect(made[0]!.body.task).toEqual(made[1]!.body.task);
+    expect(f.count("schedule_tasks")).toBe(1);
+  });
+
+  test("a client zone sent over HTTP is part of the request and still binds the key", async () => {
+    const f = await fixture({ clientTimeZone: "Asia/Tokyo" });
+    const send = (zone?: string) =>
+      f.service.propose(f.store.owner, {
+        ...create("ithaca-01", zoneless),
+        ...(zone ? { clientTimeZone: zone } : {}),
+      });
+    const { proposal } = await send("Europe/Athens");
+    expect((await send("Europe/Athens")).proposal.id).toBe(proposal.id);
+    for (const zone of ["Asia/Tokyo", undefined])
+      await expect(send(zone), `HTTP_ZONE_BINDS ${zone}`).rejects.toMatchObject({
+        code: "key_conflict",
+      });
   });
 
   test("a zone the user named wins over the device's", async () => {

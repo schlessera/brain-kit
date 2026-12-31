@@ -9,6 +9,7 @@ import {
   type BackendActivityEvent,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
+import { boundedScheduleMessage } from "../../schedules/tools.js";
 import { ProviderRecordsRefusedError } from "../../brain/provider-mask-refusal.js";
 import { withTurnScope } from "../frames.js";
 import type { BridgeContext, BridgeSlice, MakeBridgeOptions } from "./context.js";
@@ -280,9 +281,11 @@ export function createActivity(
  * Masks the server's own records on a bridge whose turn has masked folders.
  * `inbox_add` refuses a masked staging directory at entry, and again before
  * each intake write, since the staging directory may move during a hold.
- * The activity record and inbox items are the server's own text, kept from
- * earlier runs, and may quote a masked document. They are refused whole,
- * before any record is read; the tools stay registered (#2698, option A).
+ * The activity record, inbox items and scheduled tasks are the server's own
+ * text, kept from earlier runs, and may quote a masked document. They are
+ * refused whole, before any record is read; the tools stay registered (#2698,
+ * option A). Every schedule tool answers with a stored task, a create retry
+ * and a cancellation included, so none is an exception (#916).
  */
 export function guardMaskedRecords(ctx: BridgeContext, bridge: BackendBridge): void {
   const { maskGuard, toolName } = ctx;
@@ -303,4 +306,14 @@ export function guardMaskedRecords(ctx: BridgeContext, bridge: BackendBridge): v
           throw new ProviderRecordsRefusedError(toolName(tool), maskGuard.folders, what);
         };
     }
+  // This bridge call answers refusals instead of throwing them.
+  if (maskGuard && bridge.schedules)
+    bridge.schedules = async ({ tool }) => {
+      const { code, message } = new ProviderRecordsRefusedError(
+        toolName(tool),
+        maskGuard.folders,
+        "The schedule store",
+      );
+      return { ok: false, error: { code, message: boundedScheduleMessage(message) } };
+    };
 }

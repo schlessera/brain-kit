@@ -47,12 +47,17 @@ export interface ScheduleTools {
   call(turn: ScheduleToolsTurn, call: ScheduleToolCall): Promise<ScheduleToolResult>;
 }
 
+/** A refusal's message within the contract's bound. */
+export function boundedScheduleMessage(message: string): string {
+  return message.length <= MAX_MESSAGE ? message : `${message.slice(0, MAX_MESSAGE - 3)}...`;
+}
+
 function refusal(code: ScheduleToolErrorCode, message: string): ScheduleToolResult {
   return {
     ok: false,
     error: {
       code,
-      message: message.length <= MAX_MESSAGE ? message : `${message.slice(0, MAX_MESSAGE - 3)}...`,
+      message: boundedScheduleMessage(message),
     },
   };
 }
@@ -122,11 +127,8 @@ export function createScheduleTools(
   ): Promise<ScheduleToolResult> {
     const creator = principal(turn.principalId);
     // An unreadable device zone is no zone: the store then uses UTC and says so.
-    const zone =
-      definition.when.timeZone === undefined && canonicalTimeZone(turn.clientTimeZone)
-        ? { clientTimeZone: turn.clientTimeZone }
-        : {};
-    const { proposal } = await service.propose(creator, { key, definition, ...zone });
+    const deviceTimeZone = canonicalTimeZone(turn.clientTimeZone) ?? undefined;
+    const { proposal } = await service.propose(creator, { key, definition }, { deviceTimeZone });
     // A retry of an approved request finishes it: its operator already decided.
     if (proposal.approvalState === "pending") {
       const { prompt, when, scope, limits, notifyOnSuccess } = proposal.definition;
@@ -149,13 +151,16 @@ export function createScheduleTools(
             ? `once, at ${when.at}`
             : `repeatedly, at cron ${when.cron}${when.endAt ? ` until ${when.endAt}` : ""}`
         } (${when.timeZone}${
-          { explicit: "", client: ", from your device", utc_fallback: ", no zone was given" }[
-            zoneSource
-          ]
+          {
+            explicit: "",
+            client: ", from the device that asked",
+            utc_fallback: ", no zone was given",
+          }[zoneSource]
         }). Approving stores it for unattended runs; it runs nothing now.`,
         `The operator did not approve this schedule, so no task was created. The proposal ${proposal.id} stays unapproved until it expires.`,
       );
-      await service.approve(operator, proposal.id, { fingerprint, decision: "approve" });
+      // `approver` took a person's answer to the host's card, so that is the channel on record.
+      await service.approve(operator, proposal.id, { fingerprint, decision: "approve" }, "card");
     }
     const { created, task } = await service.publish(creator, { proposalId: proposal.id });
     return { ok: true, created, task };
