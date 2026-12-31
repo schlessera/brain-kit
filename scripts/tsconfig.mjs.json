@@ -15,6 +15,7 @@
     "proof-case-report.mjs",
     "workspace-lease.mjs",
     "ci-compiler-runtime.cjs",
+    "../tests/helpers/unlinked-fifo-fault.cjs",
     "../tests/fixtures/browser-deadlines/vitest.config.mjs",
     "../tests/fixtures/browser-deadlines/*.repeat.js",
     "../tests/fixtures/browser-determinism/vitest.config.mjs",

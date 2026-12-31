@@ -6,6 +6,10 @@
  */
 const { fstatSync } = require("node:fs");
 
+/**
+ * @param {number} fd
+ * @param {import("node:fs").StatOptions} [options]
+ */
 module.exports.fstatWithoutUnlinkedFifos = (fd, options) => {
   const info = fstatSync(fd, options);
   if (info.isFIFO() && Number(info.nlink) === 0)
