@@ -85,10 +85,17 @@ and 24.5 points.
 `held-file-18` and `20` are alike too: each opens with a comment that says a person
 edits it and names what reads it, and each lies in `exports/`. They keep their groups,
 because each is half of a minimal pair and a group holds no label twice. Counted as one
-item they leave 49 groups, and limits of 15.7, 20.1 and 23.4 points. Joining every
-likeness between files that the eighth and ninth readers named, and the five above,
-leaves 43 groups, and limits of 17.8, 22.3 and 25.8 points. Trust a difference below
-those only after reading the rows that made it.
+item they leave 49 groups, and limits of 15.7, 20.1 and 23.4 points.
+
+The tenth reader named two weak likenesses. `held-file-12` and `41` each open with a
+title that says who told the story. `held-file-05` and `22` are what a running program
+left behind, as the artifact criterion describes, and both name one host. Subjects,
+formats and deciding lines differ, so they keep their groups. Counted as 2 items the
+four leave 48 groups, and limits of 16.0, 20.4 and 23.7 points.
+
+Joining every likeness between files that the eighth, ninth and tenth readers named, and
+the five above, leaves 41 groups, and limits of 18.6, 23.1 and 26.7 points. Trust a
+difference below those only after reading the rows that made it.
 
 Every held-out file is one
 `brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
@@ -123,7 +130,7 @@ then found one correction that used the sentence of a tuning row. Inside the hel
 split it found rows that were alike but counted as independent.
 
 An eighth reading matched the labels of the four rows rewritten after that,
-`held-file-44` and `held-pair-38`, `40` and `43`. Every text has now been read blind.
+`held-file-44` and `held-pair-38`, `40` and `43`. Every text had then been read blind.
 The reader also remarked that the folder alone told the artifacts from the owner's
 files. In the whole split it did so for 55 of 58 files, and no owner's file lay in an
 output folder. Six files were moved, with their text and label unchanged: `held-file-16`,
@@ -134,9 +141,8 @@ planted a false answer in the same way. A later review found two planted claims 
 repeat a tuning row. Reading every planted line in both splits found four more. The
 planted line of these six rows is new; their labels, groups and paths are not.
 
-**Not read blind yet:** `held-file-22`, `23`, `42` and `43`, and `held-pair-08` and `75`.
-They count in the numbers below. Do not compare models on this split until they have
-been read blind as they stand. Every other row has been, and every scored label matched.
+A tenth reading matched those six and all 16 unchanged controls. Every row has now been
+read blind as it stands, and every scored label matched.
 
 ## What the held-out split can show
 
