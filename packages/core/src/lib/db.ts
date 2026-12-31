@@ -35,12 +35,11 @@ const documentHashRow = rowShape("document hash", {
 /**
  * The brain.db schema this build writes, and the ONE place the number lives.
  *
- * Exported because it is a published contract, not an implementation detail:
- * `brain doctor` compares an existing database against it, the
- * integration-contract doc quotes it, and out-of-tree readers (ui-server's
- * graph reader and keyterm builder) gate their SQL on it. Those all used to
- * carry their own copy of the digit, so a bump meant four silent edits.
- * `tests/brain-db-contract.test.ts` now fails when any of them drifts.
+ * The supported diagnostic lets `brain doctor` and clients identify the
+ * writer version. Query compatibility belongs to core. Callers must never
+ * infer a supported SQL layout from this number.
+ * `tests/brain-db-contract.test.ts` checks the stamped value, documented
+ * diagnostic and the host's internal publication floor.
  *
  * Bumping it is a contract change: update docs/integration-contract.md in the
  * same commit and re-check every floor the contract test lists.
