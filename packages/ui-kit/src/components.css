@@ -334,18 +334,21 @@
 }
 
 /* Reset UA button styling for migrated native `<button type="button">` controls
- * (#2586) at zero specificity so author classes and inline longhands always win
- * without changing class lists or colliding with React shorthand/longhand rules. */
-:where(button.bk-native-btn, button.bk-control, button.bk-row, button.bk-disabled-control, button.bk-suggestion, button.bk-stretched-trigger) {
-  appearance: none;
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font: inherit;
-  color: inherit;
-  text-align: inherit;
-  -webkit-tap-highlight-color: transparent;
+ * (#2586) in `@layer base` at zero specificity so Tailwind utilities, author
+ * classes and inline longhands always win without changing class lists or
+ * colliding with React shorthand/longhand rules. */
+@layer base {
+  :where(button.bk-native-btn, button.bk-control, button.bk-row, button.bk-disabled-control, button.bk-suggestion, button.bk-stretched-trigger) {
+    appearance: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    text-align: inherit;
+    -webkit-tap-highlight-color: transparent;
+  }
 }
 
 .bk-control:hover {

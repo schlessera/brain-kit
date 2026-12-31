@@ -169,7 +169,7 @@ async function mount(width: number, height: number, theme: "dark" | "light") {
 const sibling = (root: HTMLElement, runId: string) =>
   root.querySelector<HTMLButtonElement>(`button[data-report-run="${runId}"]`)!;
 const rowOf = (button: HTMLElement) =>
-  button.closest("[data-failed-run]")!.querySelector<HTMLElement>("[role=button]")!;
+  button.closest("[data-failed-run]")!.querySelector<HTMLElement>("button.bk-row")!;
 const visible = (el: HTMLElement) =>
   [...el.querySelectorAll("span")]
     .filter((s) => s.getClientRects().length > 0)

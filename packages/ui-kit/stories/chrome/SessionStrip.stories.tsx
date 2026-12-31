@@ -77,9 +77,7 @@ export const Overflow = meta.story({
     await userEvent.click(summary);
     const sheet = await screen.findByRole("dialog", { name: "Working" });
     await expect(sheet.querySelectorAll("[data-session]")).toHaveLength(5);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(sheet.querySelector('[role="button"]')),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(sheet.querySelector("button.bk-row")));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await expect(document.activeElement).toBe(summary);

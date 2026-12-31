@@ -27,7 +27,7 @@ import type { AttachmentKind, AttachmentTone } from "../types.js";
  * which in this kit is every `Surface`.
  *
  * Opening an attachment is navigation, not an effect, so the whole card is one
- * `role="button"` and carries no effect chip. Gated on the handler like
+ * native `<button type="button">` and carries no effect chip. Gated on the handler like
  * everything else: no `onClick`, no class, no role, no tab stop, no ring.
  *
  * **`preview` shows the picture itself** in place of the hatched placeholder

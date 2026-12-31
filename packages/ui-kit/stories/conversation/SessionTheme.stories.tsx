@@ -128,9 +128,9 @@ export const Phone = meta.story({
       ).toBe(94);
       await expect(shadow.querySelector("[data-sessions-pane]")).toBeNull();
     }
-    const first = tracked[0]!.matches('[role="button"]')
+    const first = tracked[0]!.matches("button")
       ? tracked[0]!
-      : tracked[0]!.querySelector<HTMLElement>('[role="button"]')!;
+      : tracked[0]!.querySelector<HTMLElement>("button")!;
     first.focus();
     await expect(shadow.activeElement).toBe(first);
     await userEvent.keyboard("{Enter}");

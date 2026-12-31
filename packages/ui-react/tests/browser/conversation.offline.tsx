@@ -877,12 +877,10 @@ test("one tracker activation leaves voice and preserves the original draft witho
   await expect.poll(() => s.host.querySelector("[data-strip-summary]")).not.toBe(null);
   await userEvent.click(s.host.querySelector<HTMLElement>("[data-strip-summary]")!);
   await expect
-    .poll(() => document.querySelector('[data-working-sheet] [role="button"]'))
+    .poll(() => document.querySelector("[data-working-sheet] button.bk-row"))
     .not.toBe(null);
   s.input("Save the departure note", "final");
-  await userEvent.click(
-    document.querySelector<HTMLElement>('[data-working-sheet] [role="button"]')!,
-  );
+  await userEvent.click(document.querySelector<HTMLElement>("[data-working-sheet] button.bk-row")!);
   await expect.poll(() => s.ui.stores.chat.getState().activeSessionId).toBe("odysseus-timber");
   expect(s.client.state.getState().active).toBe(false);
   expect(s.client.state.getState().micOn).toBe(false);

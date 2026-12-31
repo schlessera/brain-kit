@@ -92,7 +92,7 @@ for (const width of [320, 1280])
           </BrainUiProvider>,
         ),
       );
-      const rows = [...host.querySelectorAll<HTMLElement>('.bk-row[role="button"]')];
+      const rows = [...host.querySelectorAll<HTMLElement>("button.bk-row")];
       expect(rows).toHaveLength(4);
       for (const row of rows)
         expect(row.getBoundingClientRect().height, "supporting row target").toBeGreaterThanOrEqual(

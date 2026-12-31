@@ -257,7 +257,11 @@ async function mount(
 function find(s: Scene, name: string | RegExp, role?: string): HTMLElement | null {
   const all = [
     ...s.host.querySelectorAll<HTMLElement>(
-      role ? `[role="${role}"]` : 'button, [role="button"], [role="tab"], [role="option"]',
+      role === "button"
+        ? 'button, [role="button"]'
+        : role
+          ? `[role="${role}"]`
+          : 'button, [role="button"], [role="tab"], [role="option"]',
     ),
   ];
   return (
@@ -456,7 +460,7 @@ const session: Step = {
   name: "Raft supplies for Ogygia",
   find: (s) =>
     s.host.querySelector<HTMLElement>(
-      '[data-session="odysseus-B"] [data-session-main] [role="button"]',
+      '[data-session="odysseus-B"] [data-session-main] button.bk-row',
     ),
 };
 

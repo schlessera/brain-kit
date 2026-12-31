@@ -1267,7 +1267,7 @@ export async function neverDone(run: Run, page: Page, sessionIds: string[]) {
   const words = await page
     .locator(
       wide(run)
-        ? "section[data-sessions-pane] [data-working-row] [role=button]"
+        ? "section[data-sessions-pane] [data-working-row] button.bk-row"
         : '[data-row-half="left"] [data-session-strip] button[data-pill]',
     )
     .evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") ?? ""));

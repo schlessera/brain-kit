@@ -54,26 +54,19 @@ export function ZoomableImage({
   const [zoomed, setZoomed] = useState(false);
   const filename = imageFilenameFromSrc(src, mime);
 
+  const label = alt?.trim() ? undefined : "Open image preview";
+
   return (
     <span className="group relative inline-block max-w-full align-top">
-      <img
-        {...imgProps}
-        src={src}
-        alt={alt ?? ""}
-        // The whole image is the affordance — the hover button is pointer-only,
-        // and this has to work on a touch screen. Focusable and Enter/Space
-        // activated because for a thumbnail (toolbar off) this is the ONLY way
-        // in, so it cannot be pointer-only either.
-        role="button"
-        tabIndex={0}
+      <button
+        // raw-button: canvas — wraps the zoomable inline image preview in a native button
+        type="button"
+        aria-label={label}
         onClick={() => setZoomed(true)}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
-          setZoomed(true);
-        }}
-        className={className}
-      />
+        className="block max-w-full cursor-pointer border-0 bg-transparent p-0 text-left align-top focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bk-focus-ring)]"
+      >
+        <img {...imgProps} src={src} alt={alt ?? ""} className={className} />
+      </button>
       {toolbar && (
         <span className="absolute right-2 top-2 flex opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
           <IconButton

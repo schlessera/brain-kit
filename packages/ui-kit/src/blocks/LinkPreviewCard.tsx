@@ -24,7 +24,7 @@ import { accent, color, font, token } from "../var-tokens.js";
  * SYSTEM'S rather than this component's invention: `.bk-row`, not
  * `.bk-control`, because a preview card is a full-width block and a ring at
  * +2 would be clipped by the first `overflow: hidden` ancestor. Opening one is
- * navigation, so the whole card is a single `role="button"` with one accessible
+ * navigation, so the whole card is a single native `<button type="button">` with one accessible
  * name — its title, meta and provenance line, read as one thing, which is what
  * a card that is one target should sound like.
  *

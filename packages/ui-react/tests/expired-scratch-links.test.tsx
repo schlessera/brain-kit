@@ -304,8 +304,9 @@ if (!process.env[CHILD_MARKER]) {
         root,
         <BrainMarkdown content={`[![Hull](assets/hull.png)](${pdf})`} fileLinks />,
       );
-      // Live, the picture inside the link is the zoomable one.
-      expect(container.querySelector('img[role="button"]')).not.toBeNull();
+      // Live, the picture inside the link is wrapped in the zoomable native button.
+      expect(container.querySelector("button img")).not.toBeNull();
+      expect(container.querySelector('img[role="button"]')).toBeNull();
       const link = await screen.findByRole("link", { name: "Hull expired" });
       expect(link.getAttribute("aria-disabled")).toBe("true");
       expect(link.querySelector("button, [role=button], [tabindex], a")).toBeNull();

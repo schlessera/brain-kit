@@ -509,7 +509,7 @@ function chatTab(s: Scene) {
 function sessionRow(s: Scene, title: string) {
   const root = panel(s, "Sessions");
   return (
-    [...(root?.querySelectorAll<HTMLElement>('[role="button"]') ?? [])].find((r) =>
+    [...(root?.querySelectorAll<HTMLElement>("button.bk-row") ?? [])].find((r) =>
       textOf(r).startsWith(title),
     ) ?? null
   );
@@ -517,8 +517,8 @@ function sessionRow(s: Scene, title: string) {
 function workingRow(s: Scene, title: string) {
   const root = panel(s, "Sessions");
   return (
-    [...(root?.querySelectorAll<HTMLElement>('[data-working-row] [role="button"]') ?? [])].find(
-      (r) => textOf(r).startsWith(title),
+    [...(root?.querySelectorAll<HTMLElement>("[data-working-row] button.bk-row") ?? [])].find((r) =>
+      textOf(r).startsWith(title),
     ) ?? null
   );
 }
@@ -621,7 +621,7 @@ async function press(s: Scene, spec: Spec, how: "pointer" | "chord", mode: strin
           () => [...s.host.querySelectorAll<HTMLElement>(`${PHONE_BAR} [role="tab"]`)][4] ?? null,
           () =>
             [
-              ...s.host.querySelectorAll<HTMLElement>('[data-overlay-site="more"] [role="button"]'),
+              ...s.host.querySelectorAll<HTMLElement>('[data-overlay-site="more"] button.bk-row'),
             ].find((r) => textOf(r) === "Settings") ?? null,
         ]
       : [

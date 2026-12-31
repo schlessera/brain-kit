@@ -412,7 +412,11 @@ function find(
 ): HTMLElement | null {
   const all = [
     ...within.querySelectorAll<HTMLElement>(
-      role ? `[role="${role}"]` : 'button, [role="button"], [role="tab"]',
+      role === "button"
+        ? 'button, [role="button"]'
+        : role
+          ? `[role="${role}"]`
+          : 'button, [role="button"], [role="tab"]',
     ),
   ];
   return (
