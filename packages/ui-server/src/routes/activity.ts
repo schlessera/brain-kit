@@ -58,9 +58,10 @@ import {
  * cannot be filtered out of (the stored digest, runtime stats, the
  * notification inbox, the turn timing summary) answer the host's owner only.
  *
- * Resolution rules (origin R26): a run id that ever existed resolves — to
- * the full span tree while detail is retained, to its rollup ("detail
- * pruned") afterwards; only never-existed ids 404. Cost/token aggregates
+ * Resolution rules (origin R26): a run id resolves to the full span tree
+ * while detail is retained, to its rollup ("detail pruned") afterwards. A
+ * never-existed id 404s, and so does a pruned run that never got a rollup,
+ * such as a maintenance receipt of no turn (#5924). Cost/token aggregates
  * read per-run rollups, which carry ROOT-span accounting only.
  */
 /**

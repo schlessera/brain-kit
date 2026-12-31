@@ -2562,7 +2562,9 @@ deletion that succeeds after one, is also a `native_stage_deletion` Activity
 event in the run `native-stage:<stage>` with `stage`, `checkpointId`,
 `attempt`, `outcome` (`retry` or `deleted`), `at`, `durationMs`, `errorClass`
 and `errorCode` where known, `keeps` and `outputStagingBytes`. A recovery never
-clears `lastFailure`.
+clears `lastFailure`. That run has no rollup, so Activity retention removes it
+whole and its id then answers `404`, while `lastFailure` can still name the
+stage (#5924).
 
 
 ### Prospective origin enforcement (breaking before 1.0, #3609)

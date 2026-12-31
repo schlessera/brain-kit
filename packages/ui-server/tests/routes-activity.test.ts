@@ -14,7 +14,7 @@ import { createUiDb } from "../src/db/client";
 import { createActivityRoutes } from "../src/routes/activity";
 import { createSessionRoutes } from "../src/routes/sessions";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { setSetting } from "../src/db/settings";
+import { getSetting, setSetting } from "../src/db/settings";
 import type { AppEnv } from "../src/app-env";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
@@ -196,6 +196,41 @@ describe("activity routes", () => {
 
     const unknown = await request(app, "/activity/runs/never-existed");
     expect(unknown.status).toBe(404);
+    db.close();
+  });
+
+  test("a pruned run that never had a rollup is an unknown run, while a stored failure still names it (#5924)", async () => {
+    const { db, store } = seeded();
+    const runId = "native-stage:argo";
+    const spanId = `${runId}:native_stage_deletion:1`;
+    const at = Date.now();
+    store.startSpan({
+      spanId,
+      parentSpanId: `${runId}:turn`,
+      runId,
+      name: "Native stage deletion",
+      kind: "tool",
+      origin: "session",
+      startedAt: at - 1,
+    });
+    store.endSpan(spanId, { outcome: "error", endedAt: at });
+    const failure = { kind: "native_stage_deletion_retry", stage: "argo" };
+    setSetting(db, "journal.cleanup.lastFailure", failure);
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
+    expect((await request(app, `/activity/runs/${runId}`)).status).toBe(200);
+    store.prune({
+      digestFloorAt: at + 1000,
+      detailRetentionMs: 0,
+      hardCeilingMs: 0,
+      now: at + 1000,
+    });
+    const pruned = await request(app, `/activity/runs/${runId}`);
+    expect(pruned.status, "PRUNED_UNROLLED_RUN_IS_UNKNOWN").toBe(404);
+    expect(await pruned.json()).toEqual({ error: "Unknown run" });
+    expect((await request(app, "/activity/runs/turn-1")).status, "ROLLED_UP_RUN_RESOLVES").toBe(
+      200,
+    );
+    expect(getSetting<unknown>(db, "journal.cleanup.lastFailure", null)).toEqual(failure);
     db.close();
   });
 

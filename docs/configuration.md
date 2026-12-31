@@ -1108,10 +1108,15 @@ via SQL or a future settings screen; every key has a safe default):
 | `activity.watchdog.perJobMs` | `{}` | Per-job overrides, e.g. `{"sync": 7200000}` |
 | `activity.notify.completions` | `[]` | Job names whose successful completion also notifies |
 
-Retention: full-detail spans are pruned once the daily digest has covered
-them (and unconditionally after ~90 days, so a broken digest job cannot
-freeze pruning); per-run rollups are kept forever, so any run id that ever
-existed still resolves. VAPID keys for web push are generated at first boot
+Retention: a finished run's full-detail spans are pruned once the run ended
+more than 7 days ago and the daily digest has covered it (and unconditionally
+after ~90 days, so a broken digest job cannot freeze pruning). A turn or job
+has a per-run rollup, which is kept forever, so its run id still resolves. A
+run that never got a rollup, such as a native stage's deletion receipts
+(`native-stage:<stage>`), is removed whole on the same schedule: its id then
+answers `404`, also where a retained diagnostic such as
+`journalCleanup.lastFailure` still names the stage. A run with an unfinished
+span is kept. VAPID keys for web push are generated at first boot
 and live in their own table — there is nothing to configure and no key to
 provision.
 
