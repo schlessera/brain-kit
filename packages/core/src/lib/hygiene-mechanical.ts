@@ -354,7 +354,7 @@ export async function mechanicalHygiene(
     const { path, raw, updated, created, doc } = source;
     const index = doc.type === "index" || path.endsWith("_index.md");
     if (updated < created) {
-      if (index && raw.includes("|")) {
+      if (index && lagByPath.has(path)) {
         skip(path, "Review combined date and table edits together");
         continue;
       }

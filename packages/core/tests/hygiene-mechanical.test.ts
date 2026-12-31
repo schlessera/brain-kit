@@ -1393,3 +1393,129 @@ test("manual validation-overlapping entries join existing validation IDs while s
     ),
   ).toBe(true);
 });
+
+test("reversed index date repairs and acknowledges when pipes or current tables have no lag, while real lag stays combined manual review", async () => {
+  const detailDoc = [
+    "---",
+    "type: context",
+    "title: Raft",
+    "status: active",
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "tags: [voyage]",
+    "---",
+    "",
+    "Odysseus inspects the hull.",
+    "",
+  ].join("\n");
+
+  // 1. Reversed index date with piped wiki-link prose (no table): date-only repair applies and acknowledges mtime.
+  const pipedProseIndex = [
+    "---",
+    "type: index",
+    "title: Voyage notes",
+    "status: active",
+    "created: 2026-07-08",
+    "updated: 2026-07-05",
+    "tags: [voyage]",
+    "---",
+    "",
+    "See [[context/raft|the raft]] for build notes.",
+    "",
+  ].join("\n");
+  brain(
+    { "context/_index.md": pipedProseIndex, "context/raft.md": detailDoc },
+    "2026-07-10T12:00:00Z",
+  );
+  const p1 = await run();
+  expect(p1.manual).toEqual([]);
+  expect(p1.proposals).toEqual([
+    { path: "context/_index.md", fix: "Set created and updated to 2026-07-10" },
+  ]);
+  const a1 = await run(p1.previewToken);
+  expect(a1.status).toBe("applied");
+  expect(a1.applied).toEqual(["context/_index.md"]);
+  expect(readFileSync(join(root, "context/_index.md"), "utf8")).toBe(
+    pipedProseIndex
+      .replace("created: 2026-07-08", "created: 2026-07-10")
+      .replace("updated: 2026-07-05", "updated: 2026-07-10"),
+  );
+  const rec1 = await runCliInProcess(root, ["hygiene", "reconcile", "--dry-run", "--json"]);
+  expect(rec1.code, rec1.stderr).toBe(0);
+  expect(
+    JSON.parse(rec1.stdout).detected.filter(
+      (d: { category: string; path: string }) =>
+        d.category === "silent-edit" && d.path === "context/_index.md",
+    ),
+  ).toEqual([]);
+
+  // 2. Reversed index date with a fully current table (no lag): date-only repair applies, keeps table, acknowledges mtime.
+  cleanup(root);
+  const currentTableIndex = [
+    "---",
+    "type: index",
+    "title: Voyage index",
+    "status: active",
+    "created: 2026-07-08",
+    "updated: 2026-07-05",
+    "tags: [voyage]",
+    "---",
+    "",
+    "| Link | Status | Updated |",
+    "| --- | --- | --- |",
+    "| [Raft](raft.md) | active | 2026-07-05 |",
+    "",
+  ].join("\n");
+  brain(
+    { "context/_index.md": currentTableIndex, "context/raft.md": detailDoc },
+    "2026-07-10T12:00:00Z",
+  );
+  const p2 = await run();
+  expect(p2.manual).toEqual([]);
+  expect(p2.proposals).toEqual([
+    { path: "context/_index.md", fix: "Set created and updated to 2026-07-10" },
+  ]);
+  const a2 = await run(p2.previewToken);
+  expect(a2.status).toBe("applied");
+  expect(a2.applied).toEqual(["context/_index.md"]);
+  expect(readFileSync(join(root, "context/_index.md"), "utf8")).toBe(
+    currentTableIndex
+      .replace("created: 2026-07-08", "created: 2026-07-10")
+      .replace("updated: 2026-07-05", "updated: 2026-07-10"),
+  );
+  const rec2 = await runCliInProcess(root, ["hygiene", "reconcile", "--dry-run", "--json"]);
+  expect(rec2.code, rec2.stderr).toBe(0);
+  expect(
+    JSON.parse(rec2.stdout).detected.filter(
+      (d: { category: string; path: string }) =>
+        d.category === "silent-edit" && d.path === "context/_index.md",
+    ),
+  ).toEqual([]);
+
+  // 3. Reversed index date with a real lagging wiki-link row still refuses combined review with unchanged bytes.
+  cleanup(root);
+  const laggingWikiIndex = currentTableIndex.replace(
+    "| [Raft](raft.md) | active | 2026-07-05 |",
+    "| [[context/raft]] | draft | 2026-07-04 |",
+  );
+  brain(
+    { "context/_index.md": laggingWikiIndex, "context/raft.md": detailDoc },
+    "2026-07-10T12:00:00Z",
+  );
+  const beforeLag = snapshot({
+    "context/_index.md": laggingWikiIndex,
+    "context/raft.md": detailDoc,
+  });
+  const p3 = await run();
+  expect(p3.proposals).toEqual([]);
+  expect(p3.manual).toContainEqual(
+    expect.objectContaining({
+      path: "context/_index.md",
+      category: "mechanical-review",
+      message: "Review combined date and table edits together",
+    }),
+  );
+  expect(snapshot({ "context/_index.md": laggingWikiIndex, "context/raft.md": detailDoc })).toEqual(
+    beforeLag,
+  );
+});
