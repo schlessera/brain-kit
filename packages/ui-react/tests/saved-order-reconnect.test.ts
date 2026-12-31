@@ -2145,6 +2145,30 @@ for (const backend of BACKENDS) {
     expect(h.drawn().join(""), "CALL_ONCE").toBe("> Set sail[mast]Oars out. > RowAnchor down. ");
   });
 
+  test(`#6832 the end of an earlier turn is not joined to the reply that runs, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.ask("harbour");
+    h.greet(false);
+    await h.history();
+    h.request("harbour");
+    h.answer("harbour");
+    h.leave();
+    h.ask("crew");
+    h.greet(false);
+    h.request("crew");
+    h.answer("crew");
+    h.say("Oars out. ");
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.say("Anchor down. ");
+    h.call("wind");
+    await h.history();
+    expect(h.drawn().join("").split("Oars out. "), "TEXT_ONCE").toHaveLength(2);
+    expect(h.drawn().slice(-2), "NEXT_TURN").toEqual(["> Row", "Anchor down. [wind]"]);
+  });
+
   test(`#6832 a turn the page has nothing of does not double the next one, ${backend}`, async () => {
     const h = voyage(backend);
     h.leave();
@@ -2153,13 +2177,13 @@ for (const backend of BACKENDS) {
     await h.end();
     h.prompt("two", "Row", "elsewhere");
     h.ask("sail");
-    h.greet();
+    h.greet(false);
     h.request("sail");
     h.defer("sail");
     h.say("Anchor down. ");
     h.leave();
     await h.end();
-    h.greet();
+    h.greet(false);
     await h.history();
     expect(h.drawn().join("").split("Anchor down. "), "TEXT_ONCE").toHaveLength(2);
   });

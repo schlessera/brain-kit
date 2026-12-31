@@ -396,7 +396,7 @@ function joinGrownStep<T extends Pick<SessionChat, "messages">>(drawn: T, next: 
   const saved = next[at];
   if (step?.role !== "assistant" || saved?.role !== "assistant") return drawn;
   const reply = drawn.messages[at + 1]!;
-  if (saved.turnId && saved.turnId !== drawnTurnOf(reply)) return drawn;
+  if (drawnTurnOf(step) || (saved.turnId && saved.turnId !== drawnTurnOf(reply))) return drawn;
   const since = grownStep(saved, step);
   if (!savedLength(drawnText(reply), drawnText(since))) return drawn;
   return { ...drawn, messages: drawn.messages.toSpliced(at, 2, joinShell(step, reply)) };
