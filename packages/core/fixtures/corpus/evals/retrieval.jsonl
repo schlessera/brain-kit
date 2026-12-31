@@ -12,7 +12,7 @@
 {"id": "filename-sail-repairs", "q": "sail repairs status file", "class": "ambiguous-filename", "split": "tuning", "expected": ["projects/active/sail-repairs/status.md"]}
 {"id": "time-due-next", "q": "what is due next", "class": "time", "split": "tuning", "expect": {"select": {"field": "deadline", "after": "now", "order": "asc", "take":1}}}
 {"id": "time-review", "q": "what should I review next", "class": "time", "split": "tuning", "expect": {"select": {"type": "context", "field": "next_review", "after": "now", "order": "asc", "take":1}}}
-{"id": "stale-bio", "q": "source of truth for my short bio", "class": "stale-vs-current", "split": "tuning", "expected": ["me/basics/FACTS.md"], "stale": ["me/basics/short-bio.md"]}
+{"id": "stale-bio", "q": "what year does the authoritative document for my bio give for the fall of Troy", "class": "stale-vs-current", "split": "tuning", "expected": ["me/basics/FACTS.md"], "stale": ["me/basics/long-bio.md"]}
 {"id": "stale-facts", "q": "canonical biographical facts", "class": "stale-vs-current", "split": "tuning", "expected": ["me/basics/FACTS.md"], "stale": ["me/basics/long-bio.md", "me/basics/short-bio.md"]}
 {"id": "no-answer-tribute", "q": "tribute return deadline", "class": "no-answer", "split": "tuning", "expected": []}
 {"id": "multi-hop-orient", "q": "orientation steps in the guide to re-read before the night-sailing passage", "class": "multi-hop", "split": "tuning", "expected": ["studies/star-bearings.md"]}

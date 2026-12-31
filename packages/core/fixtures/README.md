@@ -212,8 +212,10 @@ reviewer from a different model family then answered all 120 blind
 ([the record](https://github.com/schlessera/brain-kit/issues/920#issuecomment-8238097237))
 and matched 78 of the 80 held-out labels. The two others, `thief-goat` and
 `save-battery`, were narrowed, and 13 tuning queries were reworded or relabelled.
-Those 15 need a new blind reading before a reranker decision uses the set, and so
-does any query changed later.
+A [second blind reading](https://github.com/schlessera/brain-kit/issues/920#issuecomment-8239310083)
+matched 14 of those 15, both held-out ones included. The last, `stale-bio`, was
+reworded again. It needs a new blind reading before a reranker decision uses the
+set, and so does any query changed later.
 
 `evals/expected-ranks.json` records, per query, the rank of its expected path
 from `brain eval --mode fts --rerank heuristic`, plus `current_first` for
