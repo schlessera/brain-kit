@@ -103,6 +103,25 @@ export "." (./src/index.ts)
 
 export "./cli" (./src/cli/brain.ts)
 
+export "./host" (./src/host.ts)
+  type ComputeBudget
+  type ComputeCaller
+  type ComputeJobOutput
+  type ComputePlan
+  type HostedComputeOps
+  type HostedComputeOptions
+  type IngestInput
+  canonicalFindings
+  computeBuiltinInfo
+  createApifySitePermission
+  createHostedComputeOps
+  hygieneReviewRank
+  indexBrain
+  planCapture
+  relevanceOnArchive
+  selectHygieneNext
+  updateDocument
+
 export "./internal" (./src/internal.ts)
   type ArchiveResult
   BRAIN_READ_DEFINITION_VERSION
@@ -564,6 +583,36 @@ signatures (every public export and the types it is made of)
     }
   CompletionsConfig (packages/core/src/lib/registry.ts)
     type CompletionsConfig = NonNullable<BrainConfig["completions"]>;
+  ComputeActiveState (packages/core/src/lib/compute/types.ts)
+    type ComputeActiveState = "admitted" | "allocating" | "staging" | "running" | "collecting" | "releasing" | "uncertain";
+  ComputeApproval (packages/core/src/lib/compute/types.ts)
+    export type ComputeApproval = "approved" | "required" | "denied";
+  ComputeArtifactRecord (packages/core/src/lib/compute/types.ts)
+    interface ComputeArtifactRecord {
+        path: string;
+        maxBytes: number;
+        status: "pending" | "collected" | "missing" | "too_large" | "not_collected";
+        bytes: number | null;
+        sha256: string | null;
+    }
+  ComputeBudget (packages/core/src/lib/compute/types.ts)
+    export interface ComputeBudget {
+        reserve(jobId: string, usd: number | null, caller: ComputeCaller): Promise<"ok" | "exceeded"> | "ok" | "exceeded";
+        settle(jobId: string, actualUsd: number | null, reservedUsd: number | null): Promise<void> | void;
+    }
+  ComputeCaller (packages/core/src/lib/compute/types.ts)
+    export type ComputeCaller = {
+        kind: "cli";
+        principal: string;
+    } | {
+        kind: "mcp";
+        principal: string;
+    } | {
+        kind: "hosted";
+        principal: string;
+        session: string;
+        turn: string;
+    };
   ComputeCapabilities (packages/core/src/lib/seams.ts)
     export interface ComputeCapabilities {
         commands: true;
@@ -583,6 +632,32 @@ signatures (every public export and the types it is made of)
         remoteExpiry: boolean;
         usage: "actual" | "none";
     }
+  ComputeCleanupState (packages/core/src/lib/compute/types.ts)
+    type ComputeCleanupState = "none" | "pending" | "released" | "release_failed" | "retained" | "unknown";
+  ComputeCollectEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputeCollectEnvelope = {
+        ok: true;
+        job: ComputeJobOutput;
+        output: ComputeCollection["output"];
+        artifacts: ComputeCollection["artifacts"];
+    } | ComputeErrorEnvelope;
+  ComputeCollection (packages/core/src/lib/compute/service.ts)
+    export interface ComputeCollection {
+        ok: true;
+        job: ComputeJobView;
+        output: {
+            stdout: string | null;
+            stderr: string | null;
+            truncated: boolean;
+        };
+        artifacts: {
+            path: string;
+            status: string;
+            bytes: number | null;
+            sha256: string | null;
+            file: string | null;
+        }[];
+    }
   ComputeContext (packages/core/src/lib/seams.ts)
     export interface ComputeContext {
         instanceId: string;
@@ -592,6 +667,14 @@ signatures (every public export and the types it is made of)
         deadline: number;
         fetch: typeof fetch;
         log: ComputeLogger;
+    }
+  ComputeErrorEnvelope (packages/core/src/lib/ops/compute.ts)
+    export interface ComputeErrorEnvelope {
+        ok: false;
+        error: {
+            code: ComputeRefusalCode;
+            message: string;
+        };
     }
   ComputeExitReason (packages/core/src/lib/seams.ts)
     export type ComputeExitReason = "exited" | "signal" | "oom" | "provider_error" | "killed";
@@ -608,6 +691,125 @@ signatures (every public export and the types it is made of)
         kind: "unavailable";
         reason: string;
     };
+  ComputeHealthEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputeHealthEnvelope = {
+        ok: true;
+        enabled: boolean;
+        instances: {
+            id: string;
+            provider: string | null;
+            status: ComputeHealthReport["instances"][number]["status"];
+            reason: string | null;
+            capabilities: ComputeCapabilities | null;
+        }[];
+    } | ComputeErrorEnvelope;
+  ComputeHealthInput (packages/core/src/lib/compute-schemas.ts)
+    export type ComputeHealthInput = z.infer<typeof computeHealthInput>;
+  ComputeHealthReport (packages/core/src/lib/compute/service.ts)
+    export interface ComputeHealthReport {
+        ok: true;
+        enabled: boolean;
+        instances: ComputeInstanceHealth[];
+    }
+  ComputeInstanceHealth (packages/core/src/lib/compute/service.ts)
+    export interface ComputeInstanceHealth {
+        id: string;
+        provider: string | null;
+        status: "ready" | "provider_unknown" | "provider_unavailable";
+        reason: string | null;
+        capabilities: ComputeCapabilities | null;
+    }
+  ComputeJobEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputeJobEnvelope = {
+        ok: true;
+        job: ComputeJobOutput;
+    } | ComputeErrorEnvelope;
+  ComputeJobExitReason (packages/core/src/lib/compute/types.ts)
+    type ComputeJobExitReason = ComputeExitReason | "unknown";
+  ComputeJobInput (packages/core/src/lib/compute-schemas.ts)
+    export type ComputeJobInput = z.infer<typeof computeJobInput>;
+  ComputeJobOutput (packages/core/src/lib/ops/compute.ts)
+    export interface ComputeJobOutput {
+        id: string;
+        instance: string;
+        provider: string;
+        state: ComputeJobView["state"];
+        createdAt: string;
+        updatedAt: string;
+        lease: {
+            seconds: number;
+            deadline: string;
+        };
+        source: {
+            hash: string;
+            files: number;
+        };
+        exit: ComputeJobView["exit"];
+        artifacts: ComputeJobView["artifacts"];
+        cleanup: {
+            state: ComputeJobView["cleanup"]["state"];
+            retainedUntil: string | null;
+            lastError: string | null;
+        };
+        cost: JobCost;
+        cancelRequested: boolean;
+        uncertain: ComputeJobView["uncertain"];
+        terminal: {
+            state: NonNullable<ComputeJobView["terminal"]>["state"];
+            at: string;
+            reason: string;
+        } | null;
+        blocked: string | null;
+        settled: boolean;
+    }
+  ComputeJobState (packages/core/src/lib/compute/types.ts)
+    type ComputeJobState = ComputeActiveState | ComputeTerminalState;
+  ComputeJobView (packages/core/src/lib/compute/types.ts)
+    export interface ComputeJobView {
+        id: string;
+        instance: string;
+        provider: string;
+        state: ComputeJobState;
+        createdAt: number;
+        updatedAt: number;
+        lease: {
+            seconds: number;
+            deadline: number;
+        };
+        source: {
+            hash: string;
+            files: number;
+        };
+        exit: {
+            code: number | null;
+            signal: string | null;
+            reason: ComputeJobExitReason;
+        } | null;
+        artifacts: {
+            path: string;
+            status: ComputeArtifactRecord["status"];
+            bytes: number | null;
+            sha256: string | null;
+        }[];
+        cleanup: {
+            state: ComputeCleanupState;
+            retainedUntil: number | null;
+            lastError: string | null;
+        };
+        cost: JobCost;
+        cancelRequested: boolean;
+        uncertain: {
+            step: "allocate" | "exec";
+            reason: string;
+        } | null;
+        terminal: {
+            state: ComputeTerminalState;
+            at: number;
+            reason: string;
+        } | null;
+        blocked: string | null;
+        settled: boolean;
+    }
   ComputeJsonValue (packages/core/src/lib/seams.ts)
     export type ComputeJsonValue = null | boolean | number | string | ComputeJsonValue[] | {
         [key: string]: ComputeJsonValue;
@@ -633,6 +835,38 @@ signatures (every public export and the types it is made of)
             };
         };
     }
+  ComputePlan (packages/core/src/lib/compute/types.ts)
+    export interface ComputePlan {
+        instance: string;
+        provider: string;
+        lease: {
+            seconds: number;
+            releaseAllowanceSeconds: number;
+        };
+        source: {
+            files: {
+                path: string;
+                sha256: string;
+                bytes: number;
+            }[];
+            hash: string;
+        };
+        artifacts: {
+            path: string;
+            maxBytes: number;
+        }[];
+        estimate: JobCost["estimate"];
+        retain: boolean;
+        slots: {
+            used: number;
+            max: number;
+        };
+    }
+  ComputePlanEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputePlanEnvelope = {
+        ok: true;
+        plan: ComputePlan;
+    } | ComputeErrorEnvelope;
   ComputeProvider (packages/core/src/lib/seams.ts)
     export interface ComputeProvider {
         readonly id: string;
@@ -676,6 +910,14 @@ signatures (every public export and the types it is made of)
         code: ComputeRefusalCode;
         reason: string;
     }
+  ComputeRequestInput (packages/core/src/lib/compute-schemas.ts)
+    export type ComputeRequestInput = z.infer<typeof computeRequestInput>;
+  ComputeRunHooks (packages/core/src/lib/compute/service.ts)
+    export interface ComputeRunHooks {
+        onCreated?(jobId: string): void | "cancel";
+    }
+  ComputeTerminalState (packages/core/src/lib/compute/types.ts)
+    export type ComputeTerminalState = "succeeded" | "failed" | "cancelled" | "expired" | "abandoned";
   ComputeUncertain (packages/core/src/lib/seams.ts)
     export interface ComputeUncertain {
         kind: "uncertain";
@@ -757,6 +999,8 @@ signatures (every public export and the types it is made of)
         truncated?: true;
         warnings: string[];
     }
+  DocumentType (packages/core/src/lib/types.ts)
+    export type DocumentType = string;
   DynamicEnvReadSpec (packages/common/src/env-core.ts)
     export interface DynamicEnvReadSpec {
         source: string;
@@ -818,6 +1062,8 @@ signatures (every public export and the types it is made of)
         delims?: string | string[];
         lang?: string;
     }
+  FrontmatterValue (packages/core/src/lib/frontmatter-edit.ts)
+    export type FrontmatterValue = string | string[] | null;
   GEMINI_FLASH_MODEL (packages/core/src/lib/llm-defaults.ts)
     const GEMINI_FLASH_MODEL: string;
   GeminiCompletionConfig (packages/core/src/providers/completions/gemini.ts)
@@ -841,6 +1087,50 @@ signatures (every public export and the types it is made of)
         } | null;
         layoutSkipped?: boolean;
     }
+  HostedComputeOps (packages/core/src/lib/ops/compute.ts)
+    export interface HostedComputeOps {
+        health(input: ComputeHealthInput): Promise<ComputeHealthEnvelope>;
+        plan(input: ComputeRequestInput): Promise<ComputePlanEnvelope>;
+        run(input: ComputeRequestInput, hooks?: ComputeRunHooks): Promise<ComputeJobEnvelope>;
+        status(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
+        cancel(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
+        collect(input: ComputeJobInput): Promise<ComputeCollectEnvelope>;
+        abandonHosted?(input: ComputeJobInput, authorize: () => Promise<boolean>): Promise<ComputeJobEnvelope>;
+    }
+  HostedComputeOptions (packages/core/src/host.ts)
+    export interface HostedComputeOptions {
+        root: string;
+        config: {
+            compute: NonNullable<BrainConfig["compute"]>;
+        };
+        caller: ComputeCaller;
+        env: NodeJS.ProcessEnv;
+        serviceOptions: {
+            stateDir: string;
+        };
+        hosted: {
+            sourcePolicy: {
+                providers: Array<{
+                    paths: string[];
+                    types?: string[];
+                    allow: string[];
+                }>;
+            };
+            approve: (plan: ComputePlan, caller: ComputeCaller) => Promise<ComputeApproval> | ComputeApproval;
+            budget: ComputeBudget;
+            recheck?: (caller: ComputeCaller) => boolean | Promise<boolean>;
+        };
+    }
+  HygieneCandidate (packages/core/src/lib/hygiene.ts)
+    export interface HygieneCandidate {
+        category: string;
+        path: string;
+        evidence: string;
+        message: string;
+        source?: HygieneSource;
+        urgency?: string;
+        facts?: Record<string, string>;
+    }
   HygieneCheck (packages/core/src/lib/module-types.ts)
     export type HygieneCheck<C = unknown> = {
         bivariantHygieneCheck(ctx: HygieneContext<C>): AuditIssue[] | Promise<AuditIssue[]>;
@@ -850,6 +1140,133 @@ signatures (every public export and the types it is made of)
         queries: ContentIndexQueries;
         root: string;
         config: C;
+    }
+  HygieneFinding (packages/core/src/lib/hygiene.ts)
+    export interface HygieneFinding {
+        id: string;
+        category: string;
+        path: string;
+        evidence: string;
+        message: string;
+        severity: HygieneSeverity | null;
+        urgency: string | null;
+        sources: HygieneSource[];
+        fingerprint: string;
+        fingerprintFields: Record<string, string>;
+    }
+  HygieneLogEntry (packages/core/src/lib/hygiene.ts)
+    export interface HygieneLogEntry {
+        id: string;
+        state: HygieneState;
+        path: string | null;
+        issue: string | null;
+        firstSeen: string | null;
+        lastSeen: string | null;
+        until: string | null;
+        dueAt: string | null;
+        resolvedBy: string | null;
+        resolvedOn: string | null;
+        sources: HygieneSource[];
+        severity: HygieneSeverity | null;
+        fingerprint: string | null;
+        disposition: {
+            kind: "dismissed" | "snoozed" | "kept";
+            on: string | null;
+            reason: string | null;
+            fingerprint: string | null;
+        } | null;
+        invalidation: {
+            on: string;
+            disposition: "dismissed" | "snoozed" | "kept";
+            dispositionOn: string | null;
+            changed: string[];
+            previousId: string | null;
+        } | null;
+        copy: string | null;
+        copySha256: string | null;
+        keptOn: string | null;
+    }
+  HygieneMediaDetail (packages/core/src/lib/hygiene-next.ts)
+    interface HygieneMediaDetail {
+        source: "content" | "scratch";
+        classes: MediaClass[];
+        bytes: number;
+        sha256: string;
+        links: {
+            state: PinSnapshotState;
+            conversations: number;
+        };
+    }
+  HygieneMediaSummary (packages/core/src/lib/hygiene-next.ts)
+    interface HygieneMediaSummary {
+        awaitingReview: number;
+        setAside: number;
+        kept: number;
+        links: MediaLinks;
+    }
+  HygieneNextFinding (packages/core/src/lib/hygiene-next.ts)
+    interface HygieneNextFinding extends HygieneFinding {
+        title: string;
+        line: number | null;
+        field: string | null;
+        excerpt: string | null;
+        handler: "manual";
+        firstSeen: string | null;
+        invalidation: HygieneLogEntry["invalidation"];
+        priorityReason: HygienePriorityReason;
+        media?: HygieneMediaDetail;
+    }
+  HygieneNextResult (packages/core/src/lib/hygiene-next.ts)
+    export interface HygieneNextResult {
+        finding: HygieneNextFinding | null;
+        counts: {
+            eligibleRemaining: number;
+            fixed: number;
+            dismissed: number;
+            snoozed: number;
+            nextSnoozeDueAt: string | null;
+            informationalNotShown: number;
+            kept: number;
+        };
+        media: HygieneMediaSummary;
+    }
+  HygienePriorityReason (packages/core/src/lib/hygiene-next.ts)
+    interface HygienePriorityReason {
+        severity: ReviewSeverity;
+        urgency: ReviewUrgency;
+        ageDays: number | null;
+        newerWithSameRank: number;
+        tieBreak: "only-finding" | "severity" | "urgency" | "age" | "identity";
+    }
+  HygieneSeverity (packages/core/src/lib/hygiene.ts)
+    export type HygieneSeverity = "error" | "warning" | "info";
+  HygieneSource (packages/core/src/lib/hygiene.ts)
+    export interface HygieneSource {
+        source: HygieneSourceKind;
+        name: string;
+        severity: HygieneSeverity | null;
+    }
+  HygieneSourceKind (packages/core/src/lib/hygiene.ts)
+    export type HygieneSourceKind = "audit" | "hygiene" | "module" | "skill" | "validation";
+  HygieneState (packages/core/src/lib/hygiene.ts)
+    export type HygieneState = "open" | "snoozed" | "dismissed" | "resolved" | "kept";
+  IngestInput (packages/core/src/lib/types.ts)
+    export interface IngestInput {
+        content: string;
+        type?: DocumentType;
+        title?: string;
+        tags?: string[];
+        path?: string;
+        smart?: boolean;
+    }
+  IngestOutcome (packages/core/src/lib/ingestion.ts)
+    export interface IngestOutcome {
+        action: "created" | "appended";
+        path: string;
+        title: string;
+        type: DocumentType;
+        indexed: boolean;
+        indexError?: string;
     }
   JobCost (packages/core/src/lib/seams.ts)
     export interface JobCost {
@@ -925,6 +1342,16 @@ signatures (every public export and the types it is made of)
         line: number;
         start: number;
         end: number;
+    }
+  MediaClass (packages/core/src/lib/media-inventory.ts)
+    export type MediaClass = "MEDIA" | "LARGE";
+  MediaLinks (packages/core/src/lib/media-inventory.ts)
+    export interface MediaLinks {
+        state: PinSnapshotState;
+        observed: number;
+        limit: number;
+        tooLarge: boolean;
+        symlinks: number;
     }
   ModuleContribution (packages/core/src/lib/module-types.ts)
     export interface ModuleContribution<C = unknown> {
@@ -1104,6 +1531,8 @@ signatures (every public export and the types it is made of)
     }
   ParsedFrontmatter (packages/common/src/frontmatter-parse.ts)
     export type ParsedFrontmatter = matter.GrayMatterFile<string>;
+  PinSnapshotState (packages/core/src/lib/media-inventory.ts)
+    export type PinSnapshotState = "complete" | "incomplete" | "unknown";
   PropagationRule (packages/core/src/lib/config.ts)
     export type PropagationRule = z.infer<typeof propagationRuleSchema>;
   QueryCode (packages/core/src/queries/types.ts)
@@ -1198,6 +1627,10 @@ signatures (every public export and the types it is made of)
         owner: "core" | `module:${string}` | "user";
         prefixes: string[];
     }
+  ReviewSeverity (packages/core/src/lib/hygiene-next.ts)
+    type ReviewSeverity = "error" | "warning" | "unknown" | "info";
+  ReviewUrgency (packages/core/src/lib/hygiene-next.ts)
+    type ReviewUrgency = "immediate" | "overdue" | "due" | "upcoming" | "unknown";
   Root (packages/core/src/queries/types.ts)
     export interface Root {
         brainPath: string;
@@ -2095,10 +2528,43 @@ signatures (every public export and the types it is made of)
     }): Taxonomy;
   candidateKey (packages/core/src/lib/reranker.ts)
     export function candidateKey(c: RerankCandidate): string;
+  canonicalFindings (packages/core/src/lib/hygiene.ts)
+    export function canonicalFindings(candidates: HygieneCandidate[]): Map<string, HygieneFinding>;
+  computeBuiltinInfo (packages/core/src/host.ts)
+    export function computeBuiltinInfo(name: string): Promise<{
+        remoteExpiry: boolean;
+        defaultKeyEnv: string | null;
+    } | undefined>;
+  computeHealthInput (packages/core/src/lib/compute-schemas.ts)
+    const computeHealthInput: z.ZodObject<{
+        provider: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>;
+  computeJobInput (packages/core/src/lib/compute-schemas.ts)
+    const computeJobInput: z.ZodObject<{
+        job: z.ZodString;
+    }, z.core.$strict>;
+  computeRequestInput (packages/core/src/lib/compute-schemas.ts)
+    const computeRequestInput: z.ZodObject<{
+        argv: z.ZodArray<z.ZodString>;
+        artifacts: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            max_bytes: z.ZodOptional<z.ZodNumber>;
+            path: z.ZodString;
+        }, z.core.$strict>>>;
+        cwd: z.ZodOptional<z.ZodString>;
+        env: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        lease_seconds: z.ZodOptional<z.ZodNumber>;
+        provider: z.ZodString;
+        retain: z.ZodOptional<z.ZodBoolean>;
+        source: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    }, z.core.$strict>;
   configurationRoot (packages/core/src/lib/config.ts)
     export function configurationRoot(root: string): string;
+  createApifySitePermission (packages/core/src/host.ts)
+    const createApifySitePermission: () => (url: string, signal?: AbortSignal) => Promise<boolean>;
   createEnrichment (packages/core/src/lib/enrichment.ts)
     export function createEnrichment(provider: CompletionProvider): Enrichment;
+  createHostedComputeOps (packages/core/src/host.ts)
+    export function createHostedComputeOps(options: HostedComputeOptions): HostedComputeOps;
   defineAgentRunner (packages/core/src/lib/seams.ts)
     export function defineAgentRunner(runner: AgentRunner): AgentRunner;
   defineCompletionProvider (packages/core/src/lib/seams.ts)
@@ -2138,6 +2604,13 @@ signatures (every public export and the types it is made of)
     export function geminiCompletions(config?: GeminiCompletionConfig): CompletionProvider;
   getMarkdownFiles (packages/core/src/lib/indexer/scan.ts)
     export function getMarkdownFiles(root: string, taxonomy: Taxonomy): string[];
+  hygieneReviewRank (packages/core/src/host.ts)
+    export function hygieneReviewRank(severity: string | null, urgency: string | null): [
+        number,
+        number
+    ];
+  indexBrain (packages/core/src/host.ts)
+    export function indexBrain(root: string, paths?: readonly string[]): Promise<void>;
   inertGeneratedText (packages/core/src/lib/generated-regions.ts)
     export function inertGeneratedText(text: string): string;
   inspectStorageAttachment (packages/core/src/lib/storage-attachments.ts)
@@ -2179,6 +2652,13 @@ signatures (every public export and the types it is made of)
     export function parseFrontmatter(input: string, options?: FrontmatterParseOptions): ParsedFrontmatter;
   partitionForRerank (packages/core/src/lib/reranker.ts)
     export function partitionForRerank<T>(candidates: readonly T[], isExcluded: ((candidate: T) => boolean) | undefined): RerankPartition<T>;
+  planCapture (packages/core/src/host.ts)
+    export function planCapture(root: string, input: IngestInput, readDocument: (path: string) => string | null, readonlyIndex?: boolean): Promise<{
+        path: string;
+        content: string;
+        baseContent: string | null;
+        outcome: Omit<IngestOutcome, "indexed" | "indexError">;
+    }>;
   propagationRuleSchema (packages/core/src/lib/config.ts)
     const propagationRuleSchema: z.ZodObject<{
         derivatives: z.ZodString;
@@ -2244,6 +2724,8 @@ signatures (every public export and the types it is made of)
     export function readVoiceVocabulary(opts: Root & {
         limit: number;
     }): QueryResult<VoiceVocabulary>;
+  relevanceOnArchive (packages/core/src/lib/archiver.ts)
+    export function relevanceOnArchive(raw: string, requested?: string): "historical" | undefined;
   removeStorageAttachment (packages/core/src/lib/storage-attachments.ts)
     export function removeStorageAttachment(root: string, path: string, expected: StorageAttachmentVersion, signal?: AbortSignal, assertCurrent?: () => void): Promise<void>;
   renderHtmlArtifact (packages/core/src/lib/render-artifact.ts)
@@ -2287,6 +2769,8 @@ signatures (every public export and the types it is made of)
     export function safeResolve(root: string, relPath: string): string | null;
   scratchName (packages/core/src/lib/scratch.ts)
     export function scratchName(stem: string, ext: string, now?: Date): string;
+  selectHygieneNext (packages/core/src/host.ts)
+    export function selectHygieneNext(root: string, findings: Map<string, HygieneFinding>, entries: HygieneLogEntry[], now: Date, findingId?: string): HygieneNextResult;
   splitFrontmatterBlock (packages/core/src/lib/generated-regions.ts)
     export function splitFrontmatterBlock(raw: string): {
         frontmatter: string;
@@ -2412,6 +2896,8 @@ signatures (every public export and the types it is made of)
             warning: "warning";
         }>>;
     }, z.core.$strict>;
+  updateDocument (packages/core/src/lib/frontmatter-edit.ts)
+    export function updateDocument(raw: string, updates: Record<string, FrontmatterValue>, append?: string): string;
   writeFileSafely (packages/core/src/lib/safe-path.ts)
     export function writeFileSafely(abs: string, data: string | Uint8Array, { replace = true, mode, beforePublish }?: WriteFileSafelyOptions): void;
   writeScratchFile (packages/core/src/lib/scratch.ts)

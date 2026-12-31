@@ -43,15 +43,6 @@ export { type AuthMode } from "./middleware/auth.js";
 
 export { type Principal } from "./db/principals.js";
 
-// Brain database access (read-only, schema-gated) for embedders adding
-// their own readers, under the integration contract's direct-SQL guarantees.
-export {
-  openBrainDb,
-  withBrainDb,
-  BrainDbUnavailableError,
-  MIN_BRAIN_SCHEMA_VERSION,
-} from "./db/brain-db.js";
-
 // WebSocket host for embedders: the type of `BrainUiApp.wsHost`. Its
 // connection, catalog and turn wiring is `@internal` (#1053).
 export { WsHost, type WsHostOptions } from "./ws/host.js";
