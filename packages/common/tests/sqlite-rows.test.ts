@@ -73,7 +73,7 @@ describe("row shapes", () => {
   test("the last row is checked as well as the first", () => {
     expect(refusal(() => shipRow.all([good, good, { ...good, oars: null }])).column).toBe("oars");
     const read = shipRow.each([good, { ...good, oars: null }]);
-    expect(read.next().value).toBe(good);
+    expect(read.next().value).toBe(good as never);
     expect(refusal(() => read.next()).column).toBe("oars");
   });
 
