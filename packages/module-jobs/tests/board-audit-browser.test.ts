@@ -18,6 +18,7 @@ import { ADAPTERS } from "../src/scrape";
 import {
   BROWSER_BOARDS,
   LITERAL_HTML,
+  LITERAL_TEXT,
   UNKNOWN_PAY,
   type BoardAudit,
   answers,
@@ -59,6 +60,7 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     board: BoardAudit,
     replace: { listing?: string; robots?: string; detail?: string } = {},
     listingRobots = "reporting/robots-allowed.txt",
+    db = join(tempDir("board-audit-browser-"), "jobs.db"),
   ) {
     const [path, body] = Object.entries(board.listing)[0];
     const hits: string[] = [];
@@ -80,7 +82,6 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     const saved = process.env.SCRAPE_CHROME_URL;
     process.env.SCRAPE_CHROME_URL = `http://127.0.0.1:${new URL(chrome.wsEndpoint()).port}`;
     try {
-      const db = join(tempDir("board-audit-browser-"), "jobs.db");
       const audited = await auditRun(board, answers(board, replace), db);
       return { ...audited, db, listed: hits.filter((hit) => hit === path) };
     } finally {
@@ -280,6 +281,24 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
       expect(literalRows(rows, db)).toEqual(board.rows.map((row) => keptLiteral(row.source_id)));
     },
   );
+
+  test.each(each)("%s: a stored description when the job is listed again (#1816)", async (_, b) => {
+    const board = literalBoard(b);
+    const captured = page(Object.values(board.listing)[0]);
+    const described = (html: string) => ({
+      listing: board.detail
+        ? captured
+        : captured.replace(/(?<="description": ")Architect and operate[^"]*/, () => html),
+      detail: jobPage(html),
+    });
+    const { db } = await run(board, described("Keep the lamp lit."));
+    const { rows } = await run(board, described(LITERAL_HTML), undefined, db);
+
+    // Only a listing that carries the description can correct it.
+    expect(rows.map((row) => row.description_text)).toEqual(
+      board.rows.map(() => (board.detail ? "Keep the lamp lit." : LITERAL_TEXT)),
+    );
+  });
 
   test.each(each)("%s: a refused listing is never opened", async (_, board) => {
     const audited = await run(board, {}, "reporting/robots-refused.txt");

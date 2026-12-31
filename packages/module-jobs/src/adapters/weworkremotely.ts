@@ -1,6 +1,6 @@
 import { BaseAdapter, newestPublished } from "./base.js";
 import type { RawJob } from "../types.js";
-import { parseRssItems, type AdapterRunOptions } from "@schlessera/brain-scrape";
+import { parseRssItemsWithHtmlDescription, type AdapterRunOptions } from "@schlessera/brain-scrape";
 
 const RSS_URL = "https://weworkremotely.com/remote-jobs.rss";
 
@@ -23,7 +23,7 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
         }),
       );
 
-      const items = parseRssItems(page.body);
+      const items = parseRssItemsWithHtmlDescription(page.body);
       // The FULL feed is ingested every run (single cheap request) so the
       // upsert refreshes last_seen_at on jobs that are still live. The cursor
       // only tracks the newest publication date for run metadata.
@@ -85,7 +85,7 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
       // A feed document with a channel and no item markup at all is the board
       // saying it has no postings. Two other things yield no postings and must
       // not be mistaken for it: an HTML error page served with a 200, which
-      // carries no channel; and a feed whose items `parseRssItems` cannot read
+      // carries no channel; and a feed whose items the parser cannot read
       // or whose fields have moved, which still carries item markup.
       const channel = /<channel[\s>]/i.test(page.body);
       const anyItemMarkup = /<item[\s>]/i.test(page.body);

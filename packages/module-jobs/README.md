@@ -318,6 +318,9 @@ description is never replaced and a row described by an earlier run is not
 fetched again. `builtin` reads its descriptions off its own listing's
 structured data and needs no detail page.
 
+When a job is listed again, a description in the listing replaces the stored
+one. A description taken from a job page stays as it was first stored.
+
 Only the board's own page for a job is followed: its `source_url`, and only on
 the hosts the adapter names for its job pages, never an apply link on another
 site. Every detail request goes through the same client and `--proxy` as the

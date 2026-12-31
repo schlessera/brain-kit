@@ -11,8 +11,9 @@
  * Namespaced tags are flattened with an underscore (`dc:creator` →
  * `dc_creator`), so a caller reads one flat record per item.
  *
- * `description` is the HTML that was sent, whether the feed wrapped it in CDATA
- * or escaped it for XML (#1816). Every other field keeps its XML escaping: a
+ * `parseRssItems` returns every field with the XML escaping the feed wrote.
+ * `parseRssItemsWithHtmlDescription` reads the same items and gives the HTML that
+ * `description` carries (#1816). The other fields stay escaped there too: a
  * caller may already store a `guid` or a `link` as it is written.
  */
 
@@ -75,8 +76,23 @@ function descriptionHtml(value: string): string {
  * Self-closing tags carrying a `url` attribute (`<media:content url="…"/>`,
  * `<enclosure url="…"/>`) are surfaced as `<tag>_url`, since that is the only
  * part of them anyone reads.
+ *
+ * A value that is one CDATA section is unwrapped. Any other XML escaping stays.
  */
 export function parseRssItems(xml: string): FeedItem[] {
+  return readItems(xml, unwrapCdata);
+}
+
+/**
+ * `parseRssItems`, with `description` as the HTML the feed sent. A feed may wrap
+ * that HTML in CDATA, escape it for XML, or mix the two; each gives the same
+ * result. A function of its own, so `parseRssItems` stays usable in `map`.
+ */
+export function parseRssItemsWithHtmlDescription(xml: string): FeedItem[] {
+  return readItems(xml, descriptionHtml);
+}
+
+function readItems(xml: string, readDescription: (value: string) => string): FeedItem[] {
   const items: FeedItem[] = [];
   // The tag may carry attributes, and a quoted one may hold a `>`. `<items>`
   // and `<item-foo>` are other elements.
@@ -92,7 +108,7 @@ export function parseRssItems(xml: string): FeedItem[] {
     while ((tagMatch = tagRegex.exec(itemXml)) !== null) {
       const name = tagMatch[1].replace(":", "_");
       const value = tagMatch[2].trim();
-      item[name] = name === "description" ? descriptionHtml(value) : unwrapCdata(value);
+      item[name] = name === "description" ? readDescription(value) : unwrapCdata(value);
     }
 
     const selfClosingRegex = /<([\w:-]+)\s+([^>]*?)\/>/g;

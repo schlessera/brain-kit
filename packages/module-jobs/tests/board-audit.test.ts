@@ -1030,6 +1030,46 @@ describe("a description that writes tags and entities as text (#1816)", () => {
     );
   });
 
+  const wrong = "Keep the lamp lit on the pier.";
+  test.each(["remoteok", "remotive", "weworkremotely", "workingnomads"])(
+    "%s: a feed's stored description is replaced when it is listed again",
+    async (source) => {
+      const feed = board(source);
+      const [url, path] = Object.entries(feed.listing)[0];
+      const listed = (html: string) => {
+        const base = answers(feed);
+        const body = page(path).replace(/<p>Lead the hull review.*?<\/p>/, () => html);
+        return (asked: string) => (asked === url ? body : base(asked));
+      };
+      const db = dbPath();
+      const before = await auditRun(feed, listed(`<p>${wrong}</p>`), db);
+      expect(before.rows[0].description_text).toBe(wrong);
+      const { rows } = await auditRun(feed, listed(LITERAL_HTML), db);
+
+      expect(literalRows(rows, db)[0]).toMatchObject({ text: LITERAL_TEXT, found: true });
+    },
+  );
+
+  test.each(["simplyhired", "jobgether", "remotelyde"])(
+    "%s: a description from a job page is kept when it is listed again",
+    async (source) => {
+      const listed = board(source);
+      const db = dbPath();
+      await auditRun(listed, answers(listed, { detail: jobPage(wrong) }), db);
+      const { rows, requests } = await auditRun(
+        listed,
+        answers(listed, { detail: jobPage(LITERAL_HTML) }),
+        db,
+      );
+
+      // The featured remotelyde card is described by its teaser.
+      const paged = rows.filter((row) => row.source_id !== featured.source_id);
+      expect(paged.length).toBeGreaterThan(0);
+      expect(paged.map((row) => row.description_text)).toEqual(paged.map(() => wrong));
+      expect(requests.filter((url) => listed.rows.some((row) => row.url === url))).toEqual([]);
+    },
+  );
+
   test("remotelyde: a teaser stored wrongly is corrected when it is listed again", async () => {
     const db = dbPath();
     await auditRun(remotely, teased("Use on C&amp;C, escape &lt;oar&gt; as text &amp; row"), db);

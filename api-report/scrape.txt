@@ -51,6 +51,7 @@ export "." (./src/index.ts)
   ok
   parseHtml
   parseRssItems
+  parseRssItemsWithHtmlDescription
   partial
   resolveEnv
   runAdapters
@@ -316,6 +317,8 @@ signatures (every public export and the types it is made of)
     export function parseHtml(html: string): CheerioAPI;
   parseRssItems (packages/scrape/src/parse/feed.ts)
     export function parseRssItems(xml: string): FeedItem[];
+  parseRssItemsWithHtmlDescription (packages/scrape/src/parse/feed.ts)
+    export function parseRssItemsWithHtmlDescription(xml: string): FeedItem[];
   partial (packages/scrape/src/adapter/types.ts)
     export function partial<T>(items: T[], error: unknown, cursor?: string): AdapterResult<T>;
   resolveEnv (packages/scrape/src/config/env.ts)

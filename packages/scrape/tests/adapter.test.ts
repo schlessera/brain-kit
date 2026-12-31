@@ -10,7 +10,7 @@ import { extractCards, type SiteSelectors } from "../src/adapter/selectors.js";
 import { ok, partial, type SiteAdapter } from "../src/adapter/types.js";
 import { ScrapeClient } from "../src/fetch/http.js";
 import { parseHtml, stripHtml } from "../src/parse/html.js";
-import { parseRssItems } from "../src/parse/feed.js";
+import { parseRssItems, parseRssItemsWithHtmlDescription } from "../src/index.js";
 
 const LISTING = `
 <html><body>
@@ -237,9 +237,10 @@ line & sea]]> </description>
   });
 });
 
-describe("parseRssItems: the description is the HTML that was sent (#1816)", () => {
+describe("parseRssItemsWithHtmlDescription: the description is the HTML that was sent (#1816)", () => {
   const read = (description: string) =>
-    parseRssItems(`<item><description>${description}</description></item>`)[0].description;
+    parseRssItemsWithHtmlDescription(`<item><description>${description}</description></item>`)[0]
+      .description;
 
   test.each([
     [
@@ -275,10 +276,10 @@ describe("parseRssItems: the description is the HTML that was sent (#1816)", () 
     expect(read(sent)).toBe(html);
   });
 
-  test("every other field is returned as it was written", () => {
+  test("every other field is what parseRssItems returns", () => {
     const xml = `<item><title>R&amp;D: Rigger</title><link>https://ithaca.example/?a=1&amp;b=2</link>
       <guid>id&#38;1</guid><media:description>&lt;b&gt;</media:description></item>`;
-    expect(parseRssItems(xml)).toEqual([
+    expect(parseRssItemsWithHtmlDescription(xml)).toEqual([
       {
         title: "R&amp;D: Rigger",
         link: "https://ithaca.example/?a=1&amp;b=2",
@@ -286,6 +287,28 @@ describe("parseRssItems: the description is the HTML that was sent (#1816)", () 
         media_description: "&lt;b&gt;",
       },
     ]);
+  });
+});
+
+describe("parseRssItems: a description keeps its XML escaping (#1816)", () => {
+  const feed = (description: string) => `<item><description>${description}</description></item>`;
+
+  test.each([
+    ["XML references", "&lt;b&gt; &amp;amp; &#60; &#x3c;", "&lt;b&gt; &amp;amp; &#60; &#x3c;"],
+    ["one CDATA section", "<![CDATA[<p>&lt;oar&gt;</p>]]>", "<p>&lt;oar&gt;</p>"],
+    ["two CDATA sections", "<![CDATA[a]]><![CDATA[b]]>", "a]]><![CDATA[b"],
+    ["CDATA and references", "<![CDATA[a]]> &lt;b&gt;", "<![CDATA[a]]> &lt;b&gt;"],
+    ["inline markup", "<p>&lt;oar&gt;</p>", "<p>&lt;oar&gt;</p>"],
+  ])("%s", (_, sent, returned) => {
+    expect(parseRssItems(feed(sent))[0].description).toBe(returned);
+  });
+
+  test("it is a callback for map, whose index and array change nothing", () => {
+    const sent = ["&lt;a&gt;", "&lt;b&gt;", "&lt;c&gt;"];
+    const items = sent.map(feed).map(parseRssItems);
+
+    expect(items).toEqual(sent.map((description) => [{ description }]));
+    expect(parseRssItems.length).toBe(1);
   });
 });
 
