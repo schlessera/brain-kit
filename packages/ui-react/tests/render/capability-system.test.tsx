@@ -238,16 +238,23 @@ describe("System", () => {
 });
 
 describe("one report", () => {
-  test("an older answer that arrives late, and an older generation, change nothing", async () => {
+  test("an older answer that arrives late and an older generation change nothing, and a restarted server's is taken", async () => {
     const late = Promise.withResolvers<CapabilityReport>();
     const newest = {
       ...report("localTrusted", { undo: { availability: "available" } }),
       generation: 5,
     };
-    const { root, view } = mount(<SystemTab active />, [
+    // The same server started again: another application identity, which counts from one.
+    const restarted = {
+      ...report("localTrusted"),
+      identity: { ...newest.identity, app: "app-restarted" },
+      generation: 1,
+    };
+    const { root, view, calls } = mount(<SystemTab active />, [
       late.promise,
       newest,
       { ...report("localTrusted"), generation: 4 },
+      restarted,
     ]);
     await opened();
     await reread(root);
@@ -262,8 +269,12 @@ describe("one report", () => {
     expect(fact(view.container, "undo", "availability"), "OLD_GENERATION_DROPPED").toStartWith(
       "Availability: Available",
     );
-    // The same server restarted: a new identity starts again at any generation.
-    expect(newest.generation).toBeGreaterThan(report("localTrusted").generation);
+    expect(calls).toHaveLength(3);
+    await reread(root);
+    expect(calls).toHaveLength(4);
+    expect(fact(view.container, "undo", "availability"), "RESTARTED_SERVER_ACCEPTED").toStartWith(
+      "Availability: Not available",
+    );
   });
 
   const both = (
