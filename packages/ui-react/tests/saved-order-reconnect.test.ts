@@ -1090,3 +1090,26 @@ for (const backend of BACKENDS)
     await h.history();
     expect(h.buffer().askUser?.requestId, "WAITS_AFTER_HISTORY").toBe("harbour");
   });
+
+for (const backend of BACKENDS)
+  for (const by of ["here", "elsewhere"] as const)
+    test(`#6832 a call of the next turn is drawn once when history comes only then, prompted ${by}, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.say("Oars out. ");
+      h.leave();
+      await h.end();
+      h.greet();
+      h.prompt("two", "Row", by);
+      h.call("crew");
+      h.finish("crew");
+      h.say("Row on. ");
+      await h.end();
+      await h.history();
+      expect(h.drawn(), "EACH_CALL_ONCE").toEqual([
+        "> Set sail",
+        "Oars out. ",
+        "> Row",
+        ...(backend === "pi" ? ["[crew]", "Row on. "] : ["[crew]Row on. "]),
+      ]);
+    });
