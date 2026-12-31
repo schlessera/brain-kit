@@ -6,7 +6,12 @@
  */
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import type { CapabilityReport, ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  AgentPolicyRead,
+  CapabilityReport,
+  ClientMessage,
+  WorkerLimitsStatus,
+} from "@schlessera/brain-ui-sdk/protocol";
 
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
@@ -24,6 +29,7 @@ import {
   sizeViewport,
 } from "./harness.js";
 import { touchFloor } from "./hit-reach.js";
+import { printedLimits } from "./printed-limits.js";
 
 installConsumerStyles();
 
@@ -37,6 +43,18 @@ class FixtureSocket {
   close() {
     this.readyState = 3;
   }
+}
+
+/** The same machine's limits as the policy route gives them, from the captured report. */
+function workerLimits(answer: CapabilityReport): WorkerLimitsStatus {
+  const limits: WorkerLimitsStatus = { enforced: [], absent: [] };
+  for (const { id, value } of answer.limits) {
+    const limit = id as WorkerLimitsStatus["absent"][number]["limit"],
+      source = ["memory", "pids", "cpu"].includes(id) ? "cgroup" : "rlimit";
+    if (value === null) limits.absent.push({ limit, source, reason: "not set on this machine" });
+    else limits.enforced.push({ limit, source, value });
+  }
+  return limits;
 }
 
 function Shell() {
@@ -81,10 +99,10 @@ async function shell(
           hash: null,
           errors: [],
           warnings: [],
-          profiles: { interactive: "standard", voice: "standard" },
+          profiles: { interactive: "governed", voice: "governed" },
           protectedPaths: ["context/policies"],
-          limits: {},
-        });
+          workerLimits: answer && workerLimits(answer),
+        } satisfies AgentPolicyRead);
       if (path.endsWith("/activity/runs")) return Response.json({ live: [], history: [] });
       if (path.endsWith("/activity/inbox")) return Response.json({ intents: [] });
       if (path.endsWith("/sessions")) return Response.json({ sessions: [] });
@@ -293,7 +311,8 @@ for (const width of [600, 1280])
   });
 
 test("the resource limits link opens System at the limits, and Back returns to the link", async () => {
-  const { host, ui } = await shell(1280, report("localTrusted"));
+  const answer = report("localTrusted");
+  const { host, ui } = await shell(1280, answer);
   ui.getState().openSettings("devices");
   const link = page.getByRole("button", { name: "Resource limits are in System", exact: true });
   await expect.element(link).toBeVisible();
@@ -301,9 +320,15 @@ test("the resource limits link opens System at the limits, and Back returns to t
   await expect
     .poll(() => document.activeElement)
     .toBe(page.getByRole("heading", { name: "Resource limits" }).element());
+  // System has every one of them.
+  const owned = host.querySelectorAll("[data-limit-values] [data-limit]");
+  expect([...owned].map((line) => line.getAttribute("data-limit"))).toEqual(
+    answer.limits.map(({ id }) => id),
+  );
   await userEvent.click(back());
   await expect.poll(() => document.activeElement).toBe(link.element());
-  // One owner: no other section lists a limit's value.
+  // One owner: this section was sent the same limits, and prints none in any form.
+  expect(await printedLimits(host, workerLimits(answer)), "LIMITS_ONE_OWNER").toEqual([]);
   expect(host.querySelector("[data-limit-values]"), "LIMITS_ONE_OWNER").toBeNull();
 });
 
