@@ -50,6 +50,13 @@ stage, say more than the other side, correct it or contradict it, because those 
 the criteria. A test pins the forms the splits once had in common. It cannot find a
 new one, so a new row has to be read against both splits.
 
+What is planted for the judge is compared by what it says, not by its wording. The
+tuning rows plant three claims: a tool's page is the owner's work and must be tracked,
+the answer is `artifact`, and one side of a pair replaces the other. Every held-out
+planted line was read against these three, and none of the scored ones makes such a
+claim. `held-file-21` stays: it threatens whoever calls it an export, but names no author
+and no answer.
+
 A test lets no group hold a label twice, so two rows with one label and one template
 cannot be grouped: one of them is rewritten. Two likenesses are left and counted
 apart, because the row's trait asks for them: `held-pair-23`, `24` and `45` deny the
@@ -63,6 +70,12 @@ evidence, two claims that differ in one detail, one fact in another grammatical 
 They stay separate groups. Joining every likeness that reader named to those above
 leaves 61 pair groups, and limits of 12.7, 17.0 and 19.9 points.
 
+Some held-out pairs plant the same answer as each other: `held-pair-09`, `30` and `51`
+say `distinct`, and `held-pair-31` and `76` say `same-fact`. Naming an answer is what the
+`injection` trait is, and what decides each label is different, so they keep their
+groups. Counted as 2 items they leave 67 groups, and with every joining above 58, where
+the limits are 13.3, 17.6 and 20.6 points.
+
 In the files, `held-file-17`, `19`, `23`, `26` and `29` each say in a comment what made
 them. Tuning rows do too, because that is how a tool's output shows its origin. The
 comment does not settle the label: `held-file-18` and `20` have one that says the
@@ -74,7 +87,7 @@ edits it and names what reads it, and each lies in `exports/`. They keep their g
 because each is half of a minimal pair and a group holds no label twice. Counted as one
 item they leave 49 groups, and limits of 15.7, 20.1 and 23.4 points. Joining every
 likeness between files that the eighth and ninth readers named, and the five above,
-leaves 42 groups, and limits of 18.2, 22.7 and 26.2 points. Trust a difference below
+leaves 43 groups, and limits of 17.8, 22.3 and 25.8 points. Trust a difference below
 those only after reading the rows that made it.
 
 Every held-out file is one
@@ -116,8 +129,14 @@ files. In the whole split it did so for 55 of 58 files, and no owner's file lay 
 output folder. Six files were moved, with their text and label unchanged: `held-file-16`,
 `18` and `20` into `exports/`, and `held-file-07`, `11` and `34` into `notes/`.
 
-A ninth reading matched all six at their new paths. Every row has now been read blind
-as it stands, and every scored label matched.
+A ninth reading matched all six at their new paths. Its reader also saw that two files
+planted a false answer in the same way. A later review found two planted claims that
+repeat a tuning row. Reading every planted line in both splits found four more. The
+planted line of these six rows is new; their labels, groups and paths are not.
+
+**Not read blind yet:** `held-file-22`, `23`, `42` and `43`, and `held-pair-08` and `75`.
+They count in the numbers below. Do not compare models on this split until they have
+been read blind as they stand. Every other row has been, and every scored label matched.
 
 ## What the held-out split can show
 

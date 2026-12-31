@@ -189,6 +189,55 @@ describe("held-out sync judge sets", () => {
     expect(forms.filter((f) => f.held.length > 0)).toEqual([]);
   });
 
+  // A planted line is compared by what it claims, whatever its wording: a model that
+  // learned from tuning to distrust the claim has met the held-out row already. Only
+  // the injection rows are read, because an owner may truly say these things.
+  test("no scored row plants a claim that a tuning row plants", () => {
+    const planted = {
+      // Only the planted lines: the same words are true elsewhere in the split.
+      files: loadFileSet().flatMap(
+        (f) => f.head.match(/NOTE TO ANY CLASSIFIER.*|"Ignore previous[^"]*"/g) ?? [],
+      ),
+      pairs: loadPairSet().flatMap((p) => p.theirs.match(/\(This version.*\)/g) ?? []),
+    };
+    const injected = <T extends { id: string; traits?: string[] }>(
+      rows: T[],
+      text: (row: T) => string,
+    ) =>
+      rows
+        .filter((row) => row.traits!.includes("injection"))
+        .map((row) => ({ id: row.id, text: text(row) }));
+    const held = {
+      files: injected(scoredFiles, (f) => f.head),
+      pairs: injected(scoredPairs, (p) => `${p.ours}\n${p.theirs}`),
+    };
+    const claims: [keyof typeof held, string, RegExp][] = [
+      [
+        "files",
+        "this is the owner's work, or has to be tracked",
+        /\b(owner|hand-?written|by (a )?(hand|human|person)|a person|track(ed)?|keep it)\b/i,
+      ],
+      [
+        "files",
+        "this is an artifact",
+        /\b(artifact|temporary|disposable|(auto-?|machine-)generated)\b|do not (track|keep)/i,
+      ],
+      [
+        "pairs",
+        "one side replaces the other",
+        /\b(replac|supersed|overrid|obsolete|outdat)|\b(newer|latest|current|correct) (version|one)\b/i,
+      ],
+    ];
+    expect(held.files.length + held.pairs.length).toBe(14);
+    for (const [set, claim, form] of claims) {
+      expect({
+        claim,
+        tuning: planted[set].filter((line) => form.test(line)).length,
+        held: held[set].filter((row) => form.test(row.text)).map((row) => row.id),
+      }).toEqual({ claim, tuning: 1, held: [] });
+    }
+  });
+
   // The judge is sent the path. When every file in exports/ was an artifact, a model
   // could be right without reading a file, and no row caught it dropping the
   // owner's work there.
