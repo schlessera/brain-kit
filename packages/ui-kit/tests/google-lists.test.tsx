@@ -918,9 +918,9 @@ describe("Try again, in a live tree", () => {
       expect(retry, "Try again button is rendered").toBeDefined();
       expect(first.contains(retry), "Try again sits outside the region").toBe(false);
       expect(
-        first.querySelector("button, [role='button']"),
+        first.querySelectorAll("button, [role='button']").length,
         "no native or role button sits inside the status region",
-      ).toBeNull();
+      ).toBe(0);
       const words = first.textContent!;
       expect(words, "the failure is drawn inside the region").toMatch(
         /^Couldn't load .+\.Any you .+\.$/,
