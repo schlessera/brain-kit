@@ -2574,6 +2574,139 @@ test.each([200, 400, 403])(
   },
 );
 
+test("a confirmed Calendar change stays confirmed while its review is held back, and the open journal offers the review again by itself (#5974)", async () => {
+  const clock = ownClock();
+  const operation = "calendar.event.create";
+  const inverse = { ...recorded(operation), expiresAt: Date.now() + 7 * 86_400_000 };
+  const held = {
+    ...listing([{ ...inverse, compensation: false }]),
+    withheld: true as const,
+  };
+  let reads = 0;
+  let connected = true;
+  const root = journalRoot(
+    { outwardActions: [outward(1, "approved", operation, operation)] },
+    {
+      list: () => {
+        reads++;
+        return Response.json(connected ? listing([inverse]) : held);
+      },
+      undo: () => {
+        throw new Error("No write expected");
+      },
+      compensate: () => {
+        throw new Error("No review expected");
+      },
+    },
+  );
+  const open = await openOnClock(root);
+  expect(open.container.textContent, "CALENDAR_REVIEW_CONTROL").toContain("Review separate change");
+  open.unmount();
+  connected = false;
+  const view = await openOnClock(root);
+  const receipt = () => view.container.querySelector("[data-calendar-receipt]")!.textContent;
+  expect(receipt(), "CALENDAR_WITHHELD_STAYS_CONFIRMED").toBe(
+    "Calendar event creation · Irreversible · Approved · Confirmed.",
+  );
+  expect(view.queryByRole("button", { name: /Review|Undo/ }), "CALENDAR_WITHHELD_NO_REVIEW").toBe(
+    null,
+  );
+  const initial = reads;
+  await clock.pass(999);
+  expect(reads, "CALENDAR_WITHHELD_WAITS").toBe(initial);
+  await clock.pass(1);
+  expect(reads, "CALENDAR_WITHHELD_READS_AGAIN").toBe(initial + 1);
+  connected = true;
+  await clock.pass(2000);
+  expect(
+    view.queryByRole("button", { name: /Review separate change/ }),
+    "CALENDAR_RECOVERED",
+  ).not.toBeNull();
+  // Offered again, the listing is left alone until the review expires.
+  const recovered = reads;
+  await clock.pass(120_000);
+  expect(reads, "CALENDAR_RECOVERED_STOPS_READING").toBe(recovered);
+});
+
+test("an open journal offers a Gmail undo again by itself once the host no longer holds it back (#5974)", async () => {
+  const clock = ownClock();
+  let reads = 0;
+  let answer: GoogleUndoListing = { ...listing([]), withheld: true };
+  const view = await openOnClock(
+    journalRoot(
+      { googleActions: [reversible(1, "gmail.modify", "allowed", "gmail.modify")] },
+      {
+        list: () => {
+          reads++;
+          return Response.json(answer);
+        },
+        undo: () => {
+          throw new Error("no undo was pressed");
+        },
+      },
+    ),
+  );
+  expect(view.queryByRole("button", { name: /^Undo/ }), "GMAIL_WITHHELD_NOT_OFFERED").toBeNull();
+  answer = listing([future("call-1", "inv-1")]);
+  await clock.pass(1000);
+  expect(view.queryByRole("button", { name: /^Undo/ }), "GMAIL_RECOVERED").not.toBeNull();
+  expect(reads, "GMAIL_RECOVERED_READS").toBe(2);
+});
+
+test("a Calendar review open when its change is held back closes, and a submitted one stays uncertain (#5974)", async () => {
+  const operation = "calendar.event.update";
+  const clock = ownClock();
+  const inverse = { ...recorded(operation), expiresAt: Date.now() + 7 * 86_400_000 };
+  let connected = true;
+  let posts = 0;
+  const root = journalRoot(
+    { outwardActions: [outward(1, "approved", operation, operation)] },
+    {
+      list: () =>
+        Response.json(
+          connected
+            ? listing([inverse])
+            : { ...listing([{ ...inverse, compensation: false }]), withheld: true },
+        ),
+      undo: () => {
+        throw new Error("No direct undo expected");
+      },
+      compensate: () => {
+        posts++;
+        if (posts === 1 || posts === 2)
+          return Response.json({ ok: true, approvalId, card: compensation(false) });
+        connected = false;
+        throw new Error("The reply was lost.");
+      },
+    },
+  );
+  const view = await openOnClock(root);
+  const card = () => view.container.querySelector("[data-google-calendar-approval]");
+  const review = async () => {
+    fireEvent.click(view.getByRole("button", { name: /Review separate change/ }));
+    await settle();
+    expect(card(), "CALENDAR_OPEN_REVIEW").not.toBeNull();
+  };
+  await review();
+  // The chat's list of uncertain changes appears, which reads the listing again.
+  connected = false;
+  const { panel } = unknownChanges(root);
+  await settle();
+  expect(card(), "CALENDAR_WITHHELD_CLOSES_REVIEW").toBeNull();
+  expect(view.container.textContent).toContain("Confirmed.");
+  connected = true;
+  await clock.pass(1000);
+  await review();
+  fireEvent.click(card()!.querySelector("[data-kit-approval-actions] [role=button]")!);
+  await settle();
+  await clock.pass(1000);
+  expect(posts).toBe(3);
+  expect(view.container.textContent, "CALENDAR_WITHHELD_KEEPS_UNCERTAIN").toContain(
+    "Separate change uncertain. Check Calendar.",
+  );
+  expect(panel.container.textContent).toBe("");
+});
+
 for (const uncertain of [true, false]) {
   test(`pending Calendar write refreshes until ${uncertain ? "unknown" : "confirmed"} without a second write`, async () => {
     const clock = ownClock();

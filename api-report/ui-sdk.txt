@@ -17039,6 +17039,7 @@ signatures (every public export and the types it is made of)
             count: number;
             changes: GoogleUndoUnknownChange[];
         };
+        withheld?: true;
     }
   GoogleUndoReason (packages/ui-sdk/src/turn-journal.ts)
     export type GoogleUndoReason = "separate_approval" | "undo_running" | "undone" | "undone_partly" | "outcome_unknown" | "undo_outcome_unknown" | "expired" | "write_in_progress" | "draft_cannot_be_deleted" | "undo_would_clear" | "snapshot_not_restorable" | "nothing_to_undo" | "record_unreadable";

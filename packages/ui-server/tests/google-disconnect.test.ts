@@ -3829,6 +3829,8 @@ describe("Gmail writes (#5756)", () => {
         offered: listing.inverses.filter((e) => e.undo.available).map((e) => e.inverseId),
         history: listing.inverses.filter((e) => !e.undo.available).map((e) => e.inverseId),
         unknown: listing.unknown.changes.map((change) => change.inverseId),
+        // A reader asks again only while something is held back.
+        withheld: listing.withheld ?? false,
       };
     };
     const history = { history: ["undone", "unknown"], unknown: ["unknown"] };
@@ -3836,8 +3838,8 @@ describe("Gmail writes (#5756)", () => {
       f,
       id: offered,
       listed,
-      all: { offered: [offered], ...history },
-      known: { offered: [], ...history },
+      all: { offered: [offered], ...history, withheld: false },
+      known: { offered: [], ...history, withheld: true },
     };
   }
 

@@ -163,6 +163,81 @@ afterEach(async () => {
 });
 for (const width of [320, 1280])
   for (const theme of ["light", "dark"]) {
+    test(`${theme} ${width}: a confirmed Calendar change stays confirmed while its review is held back, then offers it again`, async () => {
+      viewport = { width: innerWidth, height: innerHeight };
+      previousTheme = document.documentElement.dataset.theme;
+      outer = await commands.formViewport(width, 700);
+      await page.viewport(width, 700);
+      document.documentElement.dataset.theme = theme;
+      const operation = "calendar.event.create";
+      const change = {
+        ...undo("call-31", "inv-31", operation),
+        expiresAt: Date.now() + 7 * 86_400_000,
+        undo: { available: false, reason: "separate_approval" },
+      };
+      let connected = false;
+      root = createBrainUiRoot({
+        storage: null,
+        request: async (input) => {
+          const path = new URL(String(input), location.href).pathname;
+          if (path === "/api/sessions/ithaca/google/inverses")
+            return Response.json({
+              inverses: [{ ...change, compensation: connected }],
+              truncated: false,
+              unknown: { count: 0, changes: [] },
+              ...(connected ? {} : { withheld: true }),
+            });
+          if (path.endsWith("/journal"))
+            return Response.json({
+              ...details,
+              googleActions: [],
+              outwardActions: [google(31, "approved", operation, operation)],
+            });
+          if (path.endsWith("/plan")) return Response.json({ turnId, action: "revert", paths: [] });
+          throw new Error(`Unexpected journal request: ${path}`);
+        },
+      });
+      root.stores.chat.getState().setActiveSession("ithaca");
+      host = document.createElement("div");
+      host.style.cssText = `width:${width}px;background:var(--bk-color-canvas);color:var(--bk-color-ink)`;
+      document.body.append(host);
+      renderer = createRoot(host);
+      flushSync(() =>
+        renderer!.render(
+          <BrainUiProvider root={root!}>
+            <TurnJournal turnId={turnId} summary={summary} />
+          </BrainUiProvider>,
+        ),
+      );
+      const shot = (state: string) =>
+        page.screenshot({
+          element: host!,
+          path: `../../.vitest-attachments/turn-journal-google/calendar-${state}-${theme}-${width}.png`,
+        });
+      await userEvent.click(page.getByRole("button", { name: /changed file/ }));
+      await expect
+        .poll(() => host!.querySelector("[data-calendar-receipt]")?.textContent)
+        .toBe("Calendar event creation · Irreversible · Approved · Confirmed.");
+      expect(host.querySelector("[data-calendar-receipt] [role='button']")).toBeNull();
+      await shot("withheld");
+      // Nothing is pressed: the open journal asks the host again.
+      connected = true;
+      await expect
+        .poll(() => host!.querySelector("[data-calendar-receipt] [role='button']")?.textContent, {
+          timeout: 10_000,
+        })
+        .toBe("Review separate change");
+      const receipt = host.querySelector<HTMLElement>("[data-calendar-receipt]")!;
+      expect(receipt.textContent).toContain("Confirmed.");
+      expect(
+        receipt.querySelector("[role='button']")!.getBoundingClientRect().right,
+        "the review fits its row",
+      ).toBeLessThanOrEqual(receipt.getBoundingClientRect().right + 1);
+      expect(host.scrollWidth, "journal has no horizontal overflow").toBeLessThanOrEqual(
+        host.clientWidth + 1,
+      );
+      await shot("offered");
+    });
     test(`${theme} ${width}: reversible Google calls sit ahead of the outward receipts and fit`, async () => {
       viewport = { width: innerWidth, height: innerHeight };
       previousTheme = document.documentElement.dataset.theme;

@@ -1,0 +1,7 @@
+---
+"@schlessera/brain-ui-sdk": minor
+"@schlessera/brain-ui-server": minor
+"@schlessera/brain-ui-react": minor
+---
+
+The listing of a chat's recorded Google changes gains `withheld: true` while Google is disconnected, or cannot be checked, and an undo or a Calendar review is held back for it. An open turn journal then reads the listing again until Google can be checked, so the undo or review comes back by itself. A confirmed Calendar change still reads as confirmed meanwhile.

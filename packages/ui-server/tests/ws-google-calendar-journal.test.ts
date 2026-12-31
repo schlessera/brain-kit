@@ -6,7 +6,7 @@
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import { chmod, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   removeGoogleDisconnectIntent,
@@ -68,7 +68,37 @@ test("calendar journal compensation answers once and displays a separate receipt
       async inspect(app, _reload, frames, principal) {
         const request = await calendarJournal(app, principal);
         const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
-        // A disconnect whose purge left the change: its review is not offered until Google is connected (#5974).
+        // The change stays listed as confirmed, which the host knows from its own record; only its review is held back
+        // while Google is disconnected or its home cannot be read, and it comes back by itself (#5974).
+        const listed = async () => {
+          const { inverses, unknown, withheld } = await request();
+          return { inverses, unknown, withheld };
+        };
+        const offered = {
+          inverses: [
+            expect.objectContaining({
+              inverseId,
+              operation: "calendar.event.create",
+              compensation: true,
+              undo: { available: false, reason: "separate_approval" },
+            }),
+          ],
+          unknown: { count: 0, changes: [] },
+          withheld: undefined,
+        };
+        const confirmed = {
+          ...offered,
+          inverses: [
+            expect.objectContaining({
+              inverseId,
+              operation: "calendar.event.create",
+              compensation: false,
+              undo: { available: false, reason: "separate_approval" },
+            }),
+          ],
+          withheld: true,
+        };
+        expect(await listed(), "CALENDAR_CONNECTED_CONTROL").toEqual(offered);
         const home = (await app.wsHost.google!.status()).home.path!;
         writeGoogleDisconnectIntent(
           home,
@@ -81,11 +111,24 @@ test("calendar journal compensation answers once and displays a separate receipt
           },
           new Date("2026-07-12T09:00:00Z"),
         );
-        expect((await request()).inverses, "CALENDAR_DISCONNECTED_NOT_OFFERED").toEqual([]);
+        expect(await listed(), "CALENDAR_DISCONNECTED_CONFIRMED_NOT_OFFERED").toEqual(confirmed);
+        expect(
+          await request("/compensation", { inverseId }),
+          "CALENDAR_DISCONNECTED_REVIEW_REFUSED",
+        ).toMatchObject({ ok: false });
         removeGoogleDisconnectIntent(home);
-        expect((await request()).inverses, "CALENDAR_CONNECTED_OFFERED").toMatchObject([
-          { inverseId, compensation: true },
-        ]);
+        expect(await listed(), "CALENDAR_CONNECTED_OFFERED").toEqual(offered);
+        await chmod(home, 0o755);
+        try {
+          expect(await listed(), "CALENDAR_UNPLACED_CONFIRMED_NOT_OFFERED").toEqual(confirmed);
+          expect(
+            await request("/compensation", { inverseId }),
+            "CALENDAR_UNPLACED_REVIEW_REFUSED",
+          ).toMatchObject({ ok: false });
+        } finally {
+          await chmod(home, 0o700);
+        }
+        expect(await listed(), "CALENDAR_REPLACED_OFFERED").toEqual(offered);
         const preview = await request("/compensation", { inverseId });
         expect(preview.ok).toBe(true);
         const commit = spyOn(app.wsHost.googleState!, "commitGoogleDecision");

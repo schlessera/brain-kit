@@ -2831,7 +2831,7 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, compensation?, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, compensation?, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] }, withheld? }` |
 | `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored, reads? }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change>, reads? }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
@@ -2853,9 +2853,14 @@ deletion or disconnect removes it: `cause` is `write` or `undo`, `messageIds`
 and `draftIds` what it may have touched, `unnamedDraft` a new draft Google may
 hold whose id never came back, and `count` their total; `unknown.count` is the
 sum. While Google is disconnected on the host, or whether it is cannot
-be read (its Google home fails its placement check, for example), `inverses` leaves out every change whose undo it would otherwise
-offer (since #5974): running one would refuse, and one still stored is what an
-unfinished purge left. Used and unknown changes stay listed. Additively since #5604, `setAside: { reason, at }` is present only on a
+be read (its Google home fails its placement check, for example), `inverses`
+leaves out every change whose undo it would otherwise offer (since #5974):
+running one would refuse, and one still stored is what an unfinished purge
+left. A Calendar change whose [separate review](#calendar-compensation-additive-4226)
+it would offer stays listed as confirmed, with `compensation: false`. Used and
+unknown changes stay listed. `withheld: true` (additive, 0.47.0, #5974) is
+present only while an undo or a review is held back this way; a later read
+offers it again once Google can be checked and is not disconnected. Additively since #5604, `setAside: { reason, at }` is present only on a
 change host start set aside: the record a stopped host left could not be read
 or settled, so the row became unknown with its record kept as stored.
 `reason` is `write_record_unreadable` (the write's record) or
@@ -2966,6 +2971,8 @@ for seven days. Guest changes, events with other attendees, changes involving
 public visibility, deletion, RSVP and edits whose restoration would lose a
 named time zone have
 `compensation: false` and `undo.reason: "snapshot_not_restorable"`.
+`compensation: false` beside `separate_approval` (since #5974) is a confirmed,
+eligible change whose review is held back while the listing is `withheld`.
 A removal preview includes the account when Google recorded it as an
 attendee on creation. The current invitation list must cover that account
 and the locked read must confirm that membership.

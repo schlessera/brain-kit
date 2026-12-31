@@ -33,8 +33,9 @@ import { ApiRequestError, requestJson } from "./api-client.js";
  * appears (joining a read already in flight), again whenever what a
  * component shows it for may have changed it (a Google write's result in the
  * chat), after every undo whatever it answered, just after the earliest
- * live inverse's `expiresAt`, and on a backoff while a result is pending
- * or a listing read failed transiently. Nothing is read while nothing on screen shows the chat's undo.
+ * live inverse's `expiresAt`, and on a backoff while a result is pending,
+ * the host holds an undo or a review back while Google is disconnected or
+ * cannot be checked (#5974), or a listing read failed transiently. Nothing is read while nothing on screen shows the chat's undo.
  * A write's result never cuts a read in flight short or moves its deadline:
  * however many results come while it is in flight, one more read follows it
  * once it settles, so a listing settles while results keep coming (#5599).
@@ -95,7 +96,8 @@ const INVERSE = z
     turnId: z.string().optional().catch(undefined),
     // An older host can omit the operation. A malformed one is not a legacy Gmail entry.
     operation: z.string().optional().catch("unknown"),
-    compensation: z.boolean().optional().catch(false),
+    // Null is unreadable: neither offered nor the host's word that the review is held back.
+    compensation: z.boolean().nullable().optional().catch(null),
     expiresAt: z.number().optional(),
     undo: z.object({ available: z.boolean(), reason: z.string().nullable() }),
     reads: ANSWERED_READS,
@@ -116,6 +118,8 @@ const INVERSE = z
 const LISTING = z.object({
   inverses: z.array(INVERSE),
   unknown: z.object({ changes: z.array(UNKNOWN_CHANGE) }),
+  // Something is not offered only while Google is disconnected or cannot be checked (#5974).
+  withheld: z.literal(true).optional().catch(undefined),
 });
 const RESULT = z.union([
   z.object({ ok: z.literal(true), reads: ANSWERED_READS }),
@@ -327,6 +331,8 @@ function schedule(chat: ChatUndo) {
   // Refresh only the listing, never the change itself.
   const pending =
     chat.retryListing ||
+    // The host offers it again once Google can be checked, and nothing else on this screen would say so (#5974).
+    chat.view.listing?.withheld === true ||
     inverses.some((entry) => {
       if (entry.undo.reason === "undo_running") return !chat.undos.has(entry.inverseId);
       if (entry.undo.reason === "write_in_progress")

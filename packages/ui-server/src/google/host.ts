@@ -607,7 +607,7 @@ export interface GoogleToolsHost {
    */
   undo?: {
     compensate?: CalendarCompensate;
-    /** Resolves without what a disconnected host cannot run (#5974): see `list`, `./undo.ts`. */
+    /** Offers nothing a disconnected host cannot run (#5974): see `list`, `./undo.ts`. */
     list(sessionId: string): Promise<GoogleUndoListing>;
     run(principalId: string, sessionId: string, inverseId: string): Promise<GoogleUndoRun>;
   };

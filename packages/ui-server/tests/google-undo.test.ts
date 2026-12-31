@@ -786,6 +786,7 @@ test("a disconnected host's listing offers no inverse a failed purge left, and s
     return [
       listing.inverses.map((entry) => [entry.inverseId, entry.undo.reason]),
       listing.unknown.changes.map((change) => change.inverseId),
+      listing.withheld ?? false,
     ];
   };
   const all = [
@@ -795,6 +796,7 @@ test("a disconnected host's listing offers no inverse a failed purge left, and s
       [offered, null],
     ],
     [unknown],
+    false,
   ];
   const kept = [
     [
@@ -802,6 +804,7 @@ test("a disconnected host's listing offers no inverse a failed purge left, and s
       [unknown, "outcome_unknown"],
     ],
     [unknown],
+    true,
   ];
   expect(await listed(), "CONNECTED_LISTING_CONTROL").toEqual(all);
   // The kept disconnect decides after a restart, when no fence stands; one that cannot be read does too.
@@ -837,6 +840,9 @@ test("a disconnected host's listing offers no inverse a failed purge left, and s
   // The fence closes Google before the disconnect is kept, or when it could not be.
   await f.host.fence();
   expect(await listed(), "FENCED_LISTING_OFFERS_NOTHING").toEqual(kept);
+  // With nothing left to hold back, a disconnected host's listing says so, and no reader keeps asking.
+  f.db.query("DELETE FROM google_inverses WHERE inverse_id=?").run(offered);
+  expect(await listed(), "PURGED_LISTING_HOLDS_NOTHING_BACK").toEqual([...kept.slice(0, 2), false]);
 });
 
 test("a row host start set aside is listed unknown with why and when it was set aside; another unknown change says nothing of it (#5604)", async () => {
