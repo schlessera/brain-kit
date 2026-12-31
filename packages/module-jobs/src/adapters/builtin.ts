@@ -84,11 +84,14 @@ export class BuiltInAdapter extends BrowserAdapter {
       const title = link.textContent?.trim();
       if (!title || title.length < 5 || title.length > 200) continue;
 
-      const company =
-        link
-          .closest('[data-id="job-card"]')
-          ?.querySelector('a[data-id="company-title"]')
-          ?.textContent?.trim() || "";
+      const card = link.closest('[data-id="job-card"]');
+      const company = card?.querySelector('a[data-id="company-title"]')?.textContent?.trim() || "";
+
+      // The salary has no attribute of its own: it is the text beside the
+      // card's money icon (#2494). Only a dollar range is taken, because every
+      // salary a browser board stores is labelled USD.
+      const beside = card?.querySelector("i.fa-sack-dollar")?.parentElement?.nextElementSibling;
+      const pay = beside?.textContent?.trim() || "";
 
       const absolute = href.startsWith("http") ? href : `https://builtin.com${href}`;
       jobs.push({
@@ -97,6 +100,7 @@ export class BuiltInAdapter extends BrowserAdapter {
         description: descriptions.get(key(absolute)),
         href: absolute,
         location: "Remote",
+        salary: /^\$?\d/.test(pay) ? pay : "",
         remote_type: "fully_remote",
       });
     }
