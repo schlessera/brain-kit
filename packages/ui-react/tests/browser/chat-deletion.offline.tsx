@@ -1141,6 +1141,35 @@ test(
   watchdogMs(90_000),
 );
 
+for (const withheld of [false, true])
+  test(
+    `another tab that reads the marker late cannot undo a finished deletion, ${withheld ? "told by the host first" : "told by the storage event"}`,
+    async (ctx) => {
+      const saw = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      ctx.onTestFinished(() => saw.close());
+      await expect.poll(() => saw.call("ready")).toBe(true);
+      const peer = await saw.sibling();
+      ctx.onTestFinished(() => peer.close());
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      await peer.call("lagStorage", withheld);
+      for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+        await expect.poll(() => saw.call("click", name)).toBe(true);
+      await expect.poll(() => saw.call("evidence")).toMatchObject({ local: true, listed: false });
+      expect(await saw.call("fences")).toEqual([[target, "removed"]]);
+      if (withheld) await peer.call("retire");
+      await expect.poll(() => peer.call("evidence")).toMatchObject({ closed: true });
+      expect(await peer.call("markersWritten"), "WHAT_THE_LATE_TAB_WROTE").toBe(withheld ? 1 : 0);
+      for (const page of [saw, peer])
+        await expect
+          .poll(() => page.call("fences"), { message: "THE_DELETION_STAYS_FINISHED" })
+          .toEqual([[target, "removed"]]);
+      expect(await peer.call("evidence")).toMatchObject({ listed: false, blocked: true });
+    },
+    watchdogMs(60_000),
+  );
+
 test("an unavailable recovery store stops before POST, with equal reachable phone actions", async (ctx) => {
   const s = await scene(ctx, 320);
   await review();

@@ -21,6 +21,32 @@ const row = {
   numTurns: 1,
   totalCostUsd: 0,
 };
+// Storage reaches another tab late, and its events later still. `lagStorage`
+// fixes that order: this page reads a closed chat's marker as the last event
+// told it, or as never written when the events are withheld too.
+const markers = ":retired-chat:v1:";
+let written = 0;
+function lagStorage(withhold: boolean) {
+  const { getItem, setItem } = Storage.prototype;
+  let told: string | null = null;
+  Storage.prototype.getItem = function (key) {
+    return key.includes(markers) ? told : getItem.call(this, key);
+  };
+  Storage.prototype.setItem = function (key, value) {
+    if (key.includes(markers)) {
+      written++;
+      told = value;
+    }
+    setItem.call(this, key, value);
+  };
+  lagged = (event) => {
+    if (withhold) event.stopImmediatePropagation();
+    else if (event.key?.includes(markers)) told = event.newValue;
+  };
+}
+let lagged: ((event: StorageEvent) => void) | undefined;
+// Registered before the root's own listener.
+window.addEventListener("storage", (event) => lagged?.(event));
 const login = sessionStorage.getItem("oar-login") ?? "odysseus";
 let listing: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
 let validation: Promise<void> | undefined;
@@ -162,9 +188,11 @@ defineScene({
     stale = () => read.resolve(Response.json({ sessions: [row] }));
     return !listing;
   },
+  lagStorage,
+  markersWritten: () => written,
   fences: () =>
     Object.entries(localStorage)
-      .filter(([key]) => key.includes(":retired-chat:v1:"))
+      .filter(([key]) => key.includes(markers))
       .map(([key, value]) => [key.split(":").at(-1), value]),
   async releaseValidation() {
     stale?.();

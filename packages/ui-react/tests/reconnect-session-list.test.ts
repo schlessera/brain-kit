@@ -168,7 +168,7 @@ test("a reconnect during a slow read keeps the rows, says it is loading, and dro
   expect(page.pane()).toEqual({ rows: ["ithaca", "pylos"], loading: true, warning: null });
   const names: string[] = [];
   const stop = page.root.stores.sessions.subscribe((s) =>
-    names.push(...s.sessions.map((r) => r.title)),
+    names.push(...s.sessions.map((r) => r.title ?? "")),
   );
   slow.resolve(listing([{ id: "ithaca", title: "Read before the drop" }]));
   await old;

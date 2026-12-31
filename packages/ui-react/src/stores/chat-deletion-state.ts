@@ -325,7 +325,9 @@ export function createChatDeletions(env: StoreEnvironment) {
         retired.add(key);
         try {
           const store = storage();
-          if (store && store.getItem(fence + key) !== "removed") store.setItem(fence + key, "1");
+          // Told of a peer's fence, this tab can still read "1" when that peer
+          // has already stored "removed". Writing "1" again would undo it.
+          if (store && !fenced(store.getItem(fence + key))) store.setItem(fence + key, "1");
         } catch {
           /* keep this lifetime fenced */
         }
@@ -958,6 +960,13 @@ export function createChatDeletions(env: StoreEnvironment) {
       const onStorage = (event: StorageEvent) => {
         if (event.key?.startsWith(prefix)) peerOperation(event.key);
         if (fenced(event.newValue) && event.key?.startsWith(fence)) {
+          // A tab that had not yet seen "removed" stored its own closure over it.
+          if (event.oldValue === "removed" && event.newValue !== "removed")
+            try {
+              storage()?.setItem(event.key, "removed");
+            } catch {
+              /* the chat stays fenced */
+            }
           const key = event.key.slice(fence.length);
           if (!completed(key) && !retired.has(key)) close(key);
         }
