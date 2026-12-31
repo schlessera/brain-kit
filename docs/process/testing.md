@@ -216,16 +216,19 @@ unshare --user --map-current-user --keep-caps --mount sh -eu -c '
 
 ### Capacity for fixtures that require running turns
 
-The connection-continuity, parallel-sessions and Claude cancellation fixtures
-explicitly call the test-only `requireTurnFreeSpace` helper before their first
-turn. It reads `statfs` on the actual brain path and requires available bytes
+The connection-continuity, parallel-sessions, Claude cancellation and Gmail
+write fixtures explicitly call the test-only `requireTurnFreeSpace` helper
+before their first turn. It reads `statfs` on the actual brain path and requires available bytes
 (`bavail * bsize`) to meet `max(5% of total bytes, SCOPE_FREE_BYTES)`.
 `SCOPE_FREE_BYTES` is the production 2 GiB minimum. Equality passes. On a large
 filesystem the 5% term can require much more than 2 GiB free.
 
 Below that floor, `TurnFixtureFreeSpaceError` names the brain path, available
 bytes, required bytes and the remedy: point `TMPDIR` at a sufficiently
-provisioned filesystem. Provision storage explicitly before starting proof;
+provisioned filesystem. `ws-google-write.test.ts` keeps its brain in the
+checkout, because the host refuses a Google home inside a temp area
+(`home_overlaps_temp`), so its remedy is a checkout on a larger filesystem.
+Provision storage explicitly before starting proof;
 neither the helper, `createFixtureApp` nor the offline launcher mounts it for
 you. Suites that do not need running turns have no blanket capacity check.
 This is a test prerequisite selected in

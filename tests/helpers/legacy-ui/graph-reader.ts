@@ -2,8 +2,8 @@
  * FROZEN BASELINE, not production code: the pre-#697 ui-server reader, kept
  * verbatim from 33af7e29 apart from this header and its import path, so parity
  * tests and route measurements can compare core's supported query results
- * with what the server used to compute through its own SQL. Do not fix or
- * extend it; it goes with the direct-SQL guarantees it mirrors (#701).
+ * with what the server used to compute through its own SQL. This is an
+ * internal comparison fixture after the SQL retirement (#701).
  */
 /**
  * Read side of the knowledge graph.
@@ -31,10 +31,7 @@ import type {
   GraphNodePayload,
   GraphSubgraphResponse,
 } from "@schlessera/brain-ui-sdk/internal";
-import {
-  BrainDbUnavailableError,
-  openBrainDb,
-} from "../../../packages/ui-server/src/db/brain-db.js";
+import { BrainDbUnavailableError, openBrainDb } from "./brain-db.js";
 
 /** brain.db schema that first carries the graph tables. */
 export const MIN_SCHEMA_VERSION = 8;

@@ -4,7 +4,7 @@
  * caller checks itself (#5262). ui-server constructs `bun:sqlite` connections
  * only under src/db/ (`scripts/checks/check-sqlite-open.ts`), so each one is opened
  * where the rules for the UI database (`createUiDb`) and the brain index
- * (`openBrainDb`) live, and a file or an image with none still comes through
+ * (`canReadPublishedIndex`) live, and a file or an image with none still comes through
  * here.
  */
 import { Database } from "bun:sqlite";

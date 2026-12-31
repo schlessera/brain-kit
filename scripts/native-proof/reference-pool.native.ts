@@ -1900,7 +1900,7 @@ if (RUN_EXTENDED) {
     const { createHygieneReview } =
       await import("../../packages/ui-server/src/inbox/hygiene-review.js");
     const { createInboxStore } = await import("../../packages/ui-server/src/inbox/store.js");
-    const core = await import("@schlessera/brain/internal");
+    const core = await import("@schlessera/brain/host");
     const hygiene = createReferenceWorktreeHygiene({
       db,
       worktrees,

@@ -7,6 +7,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { GoogleReadAnsweredTurn } from "../../src/components/chat/google-read-answered.js";
 import { timelineHeaders } from "./timeline-headers.js";
+import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { ToolMessage } from "../tool-message.js";
 import { activeChat, useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
@@ -162,6 +163,115 @@ for (const width of [320, 1280])
       expect(requests).toEqual([]);
     });
   }
+
+/** A card's two decision labels as drawn, printed key included. */
+const decisions = (card: Element) =>
+  [...card.querySelectorAll("[data-kit-approval-actions] [data-bk-button]")]
+    .slice(0, 2)
+    .map((button) => button.querySelector("span")?.textContent ?? "");
+for (const surface of ["chat", "Actions pane"] as const)
+  for (const effect of ["reversible", "irreversible"] as const)
+    test(`${surface}: a real a press never allows a ${effect} trash, d denies it, and a modify keeps its a (#6003)`, async () => {
+      viewport = { width: innerWidth, height: innerHeight };
+      previousTheme = document.documentElement.dataset.theme;
+      outer = await commands.formViewport(1280, 1100);
+      await page.viewport(1280, 1100);
+      expect(matchMedia("(pointer: fine)").matches, "a fine pointer prints the keys").toBe(true);
+      const sent: ClientMessage[] = [];
+      const app = createBrainUiRoot({
+        storage: null,
+        request: async () => {
+          throw new Error("No approval lookup");
+        },
+      });
+      root = app;
+      app.stores.ui.getState().setSingleKeyShortcuts(true);
+      app.connection.send = (frame) => {
+        sent.push(frame);
+        return true;
+      };
+      const chat = app.stores.chat.getState();
+      chat.setActiveSession("ithaca");
+      chat.startAssistantMessage("ithaca", "turn-ithaca");
+      const ask = (id: string, tool: string, input: Record<string, unknown>) =>
+        chat.requestToolApproval(
+          "ithaca",
+          id,
+          tool,
+          input,
+          undefined,
+          "google",
+          false,
+          "turn-ithaca",
+        );
+      const trash = { ...googleApproval("gmail.trash"), effect };
+      ask("trash-allowed", "brain_google_gmail_trash", trash);
+      ask("trash-denied", "brain_google_gmail_trash", trash);
+      ask("modify", "brain_google_gmail_modify", googleApproval());
+      const reply = (drawn: ToolCall, approved: boolean, always?: boolean) =>
+        replyToToolApproval(app, "ithaca", app.connection.send, drawn, approved, always);
+      function View() {
+        const messages = useChatStore((s) => activeChat(s).messages);
+        return surface === "chat" ? (
+          <ToolMessage live toolCalls={messages.flatMap((m) => m.toolCalls)} onApproval={reply} />
+        ) : (
+          <ActivityPage />
+        );
+      }
+      host = document.createElement("div");
+      document.body.append(host);
+      renderer = createRoot(host);
+      flushSync(() =>
+        renderer!.render(
+          <BrainUiProvider root={app}>
+            <View />
+            <textarea data-composer aria-label="Continue the chat" />
+          </BrainUiProvider>,
+        ),
+      );
+      const cards = () => [...host!.querySelectorAll<HTMLElement>("[data-approval-card]")];
+      const named = (operation: string) =>
+        cards().filter((card) =>
+          card.querySelector(`[data-google-mail-approval="${operation}"][data-effect]`),
+        );
+      await expect.poll(() => cards().length).toBe(3);
+      for (const card of named("gmail.trash")) {
+        expect(card.querySelector("[data-effect]")!.getAttribute("data-effect")).toBe(effect);
+        await expect
+          .poll(() => decisions(card), { message: "TRASH_PRINTS_D_ONLY" })
+          .toEqual(["Move 1 to Trash", "Don't trash d"]);
+      }
+      await expect
+        .poll(() => decisions(named("gmail.modify")[0]!), { message: "MODIFY_PRINTS_BOTH" })
+        .toEqual([expect.stringMatching(/ a$/), expect.stringMatching(/ d$/)]);
+      const first = named("gmail.trash")[0]!;
+      first.focus();
+      expect(document.activeElement).toBe(first);
+      await userEvent.keyboard("a");
+      expect(sent, "TRASH_A_SENDS_NOTHING").toEqual([]);
+      expect(cards(), "TRASH_A_KEEPS_THE_CARD").toHaveLength(3);
+      expect(document.activeElement, "TRASH_A_KEEPS_FOCUS").toBe(first);
+      // The explicit choice still answers, by a real press on its button.
+      await userEvent.click(first.querySelector("[data-kit-approval-actions] [data-bk-button]")!);
+      await expect.poll(() => sent.length).toBe(1);
+      expect(sent[0], "TRASH_BUTTON_ALLOWS_ONCE").toMatchObject({
+        type: "tool_approval",
+        channel: "card",
+      });
+      await expect.poll(() => named("gmail.trash").length).toBe(1);
+      named("gmail.trash")[0]!.focus();
+      await userEvent.keyboard("d");
+      await expect.poll(() => sent.length).toBe(2);
+      expect(sent[1], "TRASH_D_DENIES").toMatchObject({ type: "tool_denial", channel: "card" });
+      await expect.poll(() => cards().length).toBe(1);
+      named("gmail.modify")[0]!.focus();
+      await userEvent.keyboard("a");
+      await expect.poll(() => sent.length).toBe(3);
+      expect(sent[2], "MODIFY_A_ALLOWS").toMatchObject({
+        type: "tool_approval",
+        toolUseId: "modify",
+      });
+    });
 
 test("Calendar invitation in the timeline sends only an exact, current card", async () => {
   viewport = { width: innerWidth, height: innerHeight };

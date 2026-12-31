@@ -12,6 +12,7 @@ import {
 
 const MESSAGE = "18f3a2b4c5d6e7f8";
 const THREAD = "18f3a2b4c5d6e7f0";
+const OTHER = "18f3a2b4c5d6e7f9";
 const DRAFT = "r-7350000000000000012";
 const OTHER_DRAFT = "r-7350000000000000013";
 const RECORDED = "a".repeat(64);
@@ -30,6 +31,17 @@ const draftFacts = (overrides: Record<string, unknown> = {}): GoogleCallFacts =>
     } as never,
   },
 });
+/** What the host read of each message a trash moves: its id, its thread and the labels it carried. */
+const trashFacts = (...messages: [string, string | null, unknown[]][]): GoogleCallFacts => ({
+  gmail: {
+    trash: messages.map(([message_id, thread_id, label_ids]) => ({
+      message_id,
+      thread_id,
+      label_ids: label_ids as string[],
+    })),
+  },
+});
+const userLabels = (count: number) => Array.from({ length: count }, (_, i) => `Label_${i + 1}`);
 const modify = (change: Record<string, string[]>) => ({ message_ids: [MESSAGE], ...change });
 const update = { action: "update", draft_id: DRAFT, body: "The shroud is finished." };
 
@@ -228,18 +240,87 @@ const rows: Row[] = [
     expected: "irreversible",
   },
 
-  // Trash stays irreversible.
+  // A trash is reversible only while an undo can restore every label its messages carried (#6003).
   {
-    name: "trash stays irreversible",
+    name: "a thread trash the host read nothing for escalates",
     operation: "gmail.trash",
     input: { thread_ids: [THREAD] },
     expected: "irreversible",
   },
   {
-    name: "trash stays irreversible whatever the facts",
+    name: "a trash with only draft facts escalates",
     operation: "gmail.trash",
     input: { message_ids: [MESSAGE] },
     facts: draftFacts(),
+    expected: "irreversible",
+  },
+  ...(
+    [
+      ["no labels", [], "reversible"],
+      ["INBOX and UNREAD", ["INBOX", "UNREAD"], "reversible"],
+      ["a user label", ["INBOX", "Label_12"], "reversible"],
+      [
+        "STARRED, IMPORTANT and a category",
+        ["STARRED", "IMPORTANT", "CATEGORY_UPDATES"],
+        "reversible",
+      ],
+      ["SENT, which an untrash keeps", ["SENT", "UNREAD"], "reversible"],
+      ["ten labels to put back beside SENT", ["SENT", ...userLabels(10)], "reversible"],
+      ["eleven labels to put back", userLabels(11), "irreversible"],
+      ["SPAM", ["SPAM"], "irreversible"],
+      ["TRASH already", ["TRASH"], "irreversible"],
+      ["DRAFT", ["DRAFT"], "irreversible"],
+      ["a superstar", ["YELLOW_STAR"], "irreversible"],
+      ["an unknown system label", ["INBOX", "MYSTERY_LABEL"], "irreversible"],
+      ["a label that is no text", [7], "irreversible"],
+    ] as [string, unknown[], GoogleEffectClass][]
+  ).map(([label, labels, expected]) => ({
+    name: `a trash of a message carrying ${label} is ${expected}`,
+    operation: "gmail.trash" as const,
+    input: { message_ids: [MESSAGE] },
+    facts: trashFacts([MESSAGE, THREAD, labels]),
+    expected,
+  })),
+  {
+    name: "a thread trash is reversible by what the host read of each of its messages",
+    operation: "gmail.trash",
+    input: { thread_ids: [THREAD] },
+    facts: trashFacts([MESSAGE, THREAD, ["INBOX"]], [OTHER, THREAD, ["SENT"]]),
+    expected: "reversible",
+  },
+  {
+    name: "a trash of two messages an undo can restore is reversible",
+    operation: "gmail.trash",
+    input: { message_ids: [MESSAGE, OTHER] },
+    facts: trashFacts([MESSAGE, THREAD, ["INBOX"]], [OTHER, THREAD, ["UNREAD"]]),
+    expected: "reversible",
+  },
+  {
+    name: "one message an undo cannot restore escalates the whole trash",
+    operation: "gmail.trash",
+    input: { message_ids: [MESSAGE, OTHER] },
+    facts: trashFacts([MESSAGE, THREAD, ["INBOX"]], [OTHER, THREAD, ["SPAM"]]),
+    expected: "irreversible",
+  },
+  {
+    name: "a target the host read nothing for escalates",
+    operation: "gmail.trash",
+    input: { message_ids: [MESSAGE, OTHER] },
+    facts: trashFacts([MESSAGE, THREAD, ["INBOX"]]),
+    expected: "irreversible",
+  },
+  {
+    name: "facts for a message the trash does not name escalate",
+    operation: "gmail.trash",
+    input: { message_ids: [MESSAGE] },
+    facts: trashFacts([MESSAGE, THREAD, ["INBOX"]], [OTHER, THREAD, ["INBOX"]]),
+    expected: "irreversible",
+  },
+  {
+    name: "facts for a message of no known thread escalate a thread trash",
+    operation: "gmail.trash",
+    input: { thread_ids: [THREAD] },
+    facts: trashFacts([MESSAGE, THREAD, ["INBOX"]], [OTHER, null, ["INBOX"]]),
     expected: "irreversible",
   },
 

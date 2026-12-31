@@ -50,6 +50,9 @@
     } } },
     { "name": "trash_message", "inputSchema": { "type": "object", "required": ["messageId"], "properties": {
       "messageId": { "type": "string" }
+    } } },
+    { "name": "untrash_message", "inputSchema": { "type": "object", "required": ["messageId"], "properties": {
+      "messageId": { "type": "string" }
     } } }
   ],
   "steps": { "search_threads": [{ "data": { "threads": [{ "id": "abc1" }] } }] },
