@@ -237,8 +237,8 @@ describe("GoogleApprovalList", () => {
       "Remembered approvals can't be read right now, so every Gmail change asks until they can.",
     );
     expect(
-      unavailable.querySelectorAll("[role='button']"),
-      "unavailable draws no rows",
+      unavailable.querySelectorAll("button, [role='button']"),
+      "unavailable draws no rows or buttons",
     ).toHaveLength(0);
 
     const loading = draw(
@@ -249,7 +249,7 @@ describe("GoogleApprovalList", () => {
       loading.querySelectorAll("[aria-busy='true'] .bk-ghost"),
       "two ghost lines",
     ).toHaveLength(2);
-    expect(loading.querySelectorAll("[role='button']")).toHaveLength(0);
+    expect(loading.querySelectorAll("button, [role='button']")).toHaveLength(0);
 
     const error = draw(
       <GoogleApprovalList
@@ -324,10 +324,10 @@ describe("GoogleAllowanceList", () => {
       color.inkDim,
     );
     expect((open.firstElementChild!.firstElementChild as HTMLElement).style.color).toBe(color.ink);
-    expect(
-      used.querySelector("button")?.getAttribute("aria-disabled"),
-      "still revocable",
-    ).toBeNull();
+    const revoke = used.querySelector<HTMLButtonElement>("button");
+    expect(revoke, "used allowance still draws Revoke").not.toBeNull();
+    expect(revoke!.hasAttribute("disabled"), "still revocable (not disabled)").toBe(false);
+    expect(revoke!.getAttribute("aria-disabled"), "still revocable").toBeNull();
   });
 
   test("actions join with · and names with and; the address shows only across accounts", () => {
@@ -914,6 +914,13 @@ describe("Try again, in a live tree", () => {
       expect(first.closest("[role='alert']"), "not an alert").toBeNull();
       await render(element("failed", noop));
       expect(region(), "KIT_GOOGLE_STATUS_PERSISTS").toBe(first);
+      const retry = retryButton();
+      expect(retry, "Try again button is rendered").toBeDefined();
+      expect(first.contains(retry), "Try again sits outside the region").toBe(false);
+      expect(
+        first.querySelector("button, [role='button']"),
+        "no native or role button sits inside the status region",
+      ).toBeNull();
       const words = first.textContent!;
       expect(words, "the failure is drawn inside the region").toMatch(
         /^Couldn't load .+\.Any you .+\.$/,
@@ -922,10 +929,6 @@ describe("Try again, in a live tree", () => {
         document.body.textContent!.split(words).length - 1,
         "KIT_GOOGLE_STATUS_ONCE: the words are drawn once, not copied for the region",
       ).toBe(1);
-      expect(
-        first.querySelector("[role='button']"),
-        "Try again sits outside the region",
-      ).toBeNull();
       await render(element("loading", noop));
       expect(region(), "KIT_GOOGLE_STATUS_PERSISTS").toBe(first);
       expect(first.textContent, "KIT_GOOGLE_STATUS_NOT_LOADING: loading says nothing").toBe("");
