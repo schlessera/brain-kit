@@ -674,6 +674,8 @@ describe("simplyhired: the salary of one card (#2494)", () => {
     ["ca$60 - ca$75 an hour", null, null],
     ["eur 60 - $75 an hour", null, null],
     ["$60,50 - $75,50 cad an hour", null, null],
+    ["$115,000 - $180,000 a year<!-- -->CAD", null, null],
+    ["$115,000 - $180,000 plus bonus<!-- -->CAD", null, null],
     ...[
       "$5,000 - $10,000 signing bonus",
       "$5,000 - $10,000 (signing bonus)",

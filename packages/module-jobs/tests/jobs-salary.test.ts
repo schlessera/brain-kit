@@ -338,6 +338,52 @@ describe("salaryFields", () => {
     expect(salaryFields(raw)).toEqual({});
   });
 
+  // Every code the guard has ever named, written out so that losing one fails.
+  const codes =
+    "EUR GBP CHF PLN CZK SEK NOK DKK CAD CDN AUD NZD SGD HKD TWD MXN ARS CLP COP INR JPY CNY KRW BRL ZAR ILS";
+  test.each(codes.split(" "))("%s is not stored as dollars, whatever it touches", (code) => {
+    const touching = [
+      `$100,000 - $120,000 plus bonus${code}`,
+      `$75 - $90/hr${code}`,
+      `$100,000 - $120,000 a year${code}`,
+      `$100,000 - $120,000${code}`,
+      `$100K - $120K${code}`,
+      `$100,000 - $120,000 ${code}plus bonus`,
+      `$100,000 - $120,000 plus bonus${code}per year`,
+      `Salary${code} $100,000 - $120,000`,
+      `${code}$100,000 - ${code}$120,000`,
+      `$100,000 - $120,000 plus bonus_${code}_`,
+      `$100,000 - $120,000 plus bonus, ${code.toLowerCase()}`,
+      `$100,000 - $120,000${code.toLowerCase()}`,
+    ];
+    expect(touching.filter((raw) => salaryFields(raw).salary_currency)).toEqual([]);
+  });
+
+  test.each([
+    "$100,000 - $120,000 plus a$5,000 bonus",
+    "$100,000 - $120,000 plus a $5,000 bonus",
+    "$100,000 - $120,000 plus up to$5,000 bonus",
+    "$100,000 - $120,000 plus copay, a decade of scads and parsers",
+    "$100,000 - $120,000 plus bonus at an Academy",
+  ])("ordinary words are not a currency: %s", (raw) => {
+    expect(salaryFields(raw)).toEqual({
+      salary_raw: raw,
+      salary_min: 100_000,
+      salary_max: 120_000,
+      salary_currency: "USD",
+    });
+  });
+
+  test.each([
+    "a$75 - a$90 per hour",
+    "Salary: a$75 to a$90",
+    "$75 to a$90 per hour",
+    "A$75 - A$90",
+    "plus A$5,000",
+  ])("Australian dollars are not an article: %s", (raw) => {
+    expect(salaryFields(raw)).toEqual({});
+  });
+
   test("a word that touches the dollar sign is not a currency", () => {
     expect(salaryFields("$75 to$90 per hour")).toMatchObject({
       salary_min: 156_000,

@@ -178,6 +178,30 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     },
   );
 
+  // The page's text has no space between two inline elements.
+  const joined = (["dice", "builtin", "nodesk"] as const).flatMap((source) =>
+    [
+      "$100,000 - $120,000 plus bonus<span>CAD</span>",
+      "$75 - $90/hr<b>EUR</b>",
+      "<span>$100,000 - $120,000 a year</span><span>AUD</span>",
+    ].map((markup) => [source, markup] as const),
+  );
+  test.each(joined)(
+    "%s: a currency in its own element is seen: %s (#6876)",
+    async (source, markup) => {
+      const board = BROWSER_BOARDS.find((entry) => entry.source === source)!;
+      const captured = page(Object.values(board.listing)[0]);
+      const listing = captured.replaceAll(written[source], () => markup);
+      expect(listing).not.toBe(captured);
+      const { rows } = await run(board, { listing });
+
+      expect(storedIdentity(rows)).toEqual(expectedRows(board));
+      expect(
+        rows.map((r) => [r.salary_min, r.salary_max, r.paid, r.salary_raw, r.salary_currency]),
+      ).toEqual([[...unpaid, null, null]]);
+    },
+  );
+
   test("dice: a label with no amount leaves the salary to the card's lines (#2494)", async () => {
     const board = BROWSER_BOARDS.find((entry) => entry.source === "dice")!;
     const listing = fixture("boards/dice/rendered-card.html").replace(

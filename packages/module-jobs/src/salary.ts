@@ -31,16 +31,25 @@ const FOREIGN_DOLLARS = String.raw`(?:CA|C|AU|A|NZ|HK|SG|S)\$`;
 const SMALL_UNIT_RE = /^(?:ARS|CLP|COP|INR|JPY|KRW|[¥₹₩₫])$/;
 
 /**
- * Amounts of another currency: `CA$`, `€`, or a code, in either case. A code
- * may touch the amount before it, as in `278KCAD`.
+ * Amounts of another currency: `CA$`, `€`, or a code in capitals. Capitals stand
+ * out from a lower-case word they touch, as in `a yearCAD`, which is how a page's
+ * text joins two elements.
  */
 const OTHER_CURRENCY_RE = new RegExp(
-  String.raw`\b${FOREIGN_DOLLARS}|${FOREIGN_SYMBOLS}|(?<!(?<!\d)[a-z])(?:${FOREIGN_CODES}|euros?)(?![a-z])`,
-  "i",
+  String.raw`\b(?!USD?\$)[A-Z]{1,3}\$|${FOREIGN_SYMBOLS}|(?<![A-Z])(?:${FOREIGN_CODES})(?![A-Z])`,
 );
 
-/** Any other capitals before the sign, as in `MX$`. In lower case they can be a word: `$75 to$90`. */
-const OTHER_DOLLAR_RE = /\b(?!USD?\$)[A-Z]{1,3}\$/;
+/**
+ * The same in any case, where only a whole word is a currency: `cad` is in
+ * `decade`, and `$75 to$90` is in dollars. A code may touch the amount before it,
+ * as in `278kcad`. An `a$` after a word is an article (`plus a$5,000 bonus`),
+ * unless the word is the `to` of a range.
+ */
+const ANY_CASE_CURRENCY_RE = new RegExp(
+  String.raw`\b(?:CA|C|AU|NZ|HK|SG|S)\$|(?<!\b(?!to\b)[a-z]+\s*)\bA\$|` +
+    String.raw`(?<!(?<!\d)[a-z])(?:${FOREIGN_CODES}|euros?)(?![a-z])`,
+  "i",
+);
 
 /**
  * Fallback conversion rates to EUR, used only to make salaries in different
@@ -270,7 +279,7 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
 export function salaryFields(
   raw: string | undefined,
 ): Pick<RawJob, "salary_raw" | "salary_min" | "salary_max" | "salary_currency"> {
-  if (!raw || OTHER_CURRENCY_RE.test(raw) || OTHER_DOLLAR_RE.test(raw)) return {};
+  if (!raw || OTHER_CURRENCY_RE.test(raw) || ANY_CASE_CURRENCY_RE.test(raw)) return {};
   const { min, max, annualizedFromHourly } = parseSalaryRange(raw);
   return {
     salary_raw: annualizedFromHourly ? `${raw} ${ANNUALIZED_MARKER}` : raw,
