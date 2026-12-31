@@ -22,6 +22,7 @@ import {
   insertGovernanceEvent,
   type GovernanceEventInput,
 } from "../governance/events.js";
+import { writerFenced, type GovernanceWriterGeneration } from "../governance/writer-fence.js";
 
 // A damaged operation must not hide an event's newer write or keep its
 // expired snapshot. Use the record's Calendar fields as independent evidence.
@@ -449,15 +450,25 @@ export function setup(db: Database) {
           ).run(now, now);
         })
         .immediate(),
-    /** `hostEpoch` is the host whose write it is (#5604): host start settles its prepared row only once that host's lease lapsed. */
+    /**
+     * `hostEpoch` is the host whose write it is (#5604): host start settles its prepared row only once that host's lease lapsed.
+     * `generation` names the fence epoch the deciding call was admitted in (#5974): once a disconnect's purge fenced it,
+     * the decision is refused here, in the procedure that would insert it, so neither its receipt nor its inverse lands
+     * behind the purge, and its write, which needs the decision committed, never leaves.
+     */
     commitGoogleDecision: (
       event: GoogleDecisionEvent,
       rawInverse: GoogleInversePrepared | null,
       hostEpoch: string | null = null,
+      generation: GovernanceWriterGeneration | null = null,
     ) =>
       db
         .transaction(() => {
           id.nullable().parse(hostEpoch);
+          if (generation && writerFenced(db, generation))
+            throw new Error(
+              "Google decision refused: a disconnect purged after its call was admitted",
+            );
           if (
             event.kind !== "google_reversible_action" &&
             !(event.kind === "outward_action" && event.payload.action === "google_write")
@@ -1276,8 +1287,11 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
     ) => call("reserveDraftMutation", reservationId, brainId, account, draftId, host),
     releaseDraftMutation: (reservationId: string) => call("releaseDraftMutation", reservationId),
     clearSendLocksAtHostStart: (now?: number) => call("clearSendLocksAtHostStart", now),
-    commitGoogleDecision: (event: GoogleDecisionEvent, inverse: GoogleInversePrepared | null) =>
-      call("commitGoogleDecision", event, inverse, host),
+    commitGoogleDecision: (
+      event: GoogleDecisionEvent,
+      inverse: GoogleInversePrepared | null,
+      generation?: GovernanceWriterGeneration,
+    ) => call("commitGoogleDecision", event, inverse, host, generation ?? null),
     confirmInverse: (sessionId: string, inverseId: string, result?: GoogleInverseResult) =>
       call("confirmInverse", sessionId, inverseId, result),
     inverseState: (sessionId: string, inverseId: string, result?: GoogleInverseResult) =>

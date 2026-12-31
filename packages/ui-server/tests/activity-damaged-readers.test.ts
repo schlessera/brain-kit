@@ -958,6 +958,84 @@ describe("notifications the inbox leaves out as damaged", () => {
     },
   );
 
+  test("an owner rule that cannot be read refuses before a damaged row is read, and the next request leaves only that row out (#5972)", async () => {
+    const world = notices();
+    const { db, store, log, records, notifier, odysseus, mentor } = world;
+    store.rollupRun("aeolus");
+    store.rollupRun("circe");
+    const repairs = [
+      damage(db, "notification_intents", "title", "run_id = 'circe'"),
+      damage(db, "activity_run_rollups", "duration_ms", "run_id = 'circe'"),
+    ];
+    let unreadable = true;
+    const rule = hostOwnerRule(db);
+    const routes = createActivityRoutes({
+      db,
+      store,
+      notifier,
+      log,
+      hostOwner: (principal) => {
+        if (unreadable) throw new RowShapeError("principal", "kind", "text", "a blob");
+        return rule(principal);
+      },
+    });
+    const ask = async (principal: Principal, method: string, path: string) => {
+      const response = await new Hono<AppEnv>()
+        .use("*", async (c, next) => {
+          c.set("principal", principal);
+          await next();
+        })
+        .route("/", routes)
+        .request(path, { method });
+      return { status: response.status, body: (await response.json()) as any };
+    };
+    const refused = { status: 403, body: { error: "Owner access required" } };
+    const OWNER_ONLY = [
+      ["GET", "/activity/inbox"],
+      ["POST", "/activity/inbox/ack-all"],
+      ["POST", "/activity/inbox/1/ack"],
+      ["GET", "/activity/stats"],
+      ["GET", "/activity/turn-timings/summary"],
+      ["POST", "/activity/digest/generate"],
+      ["GET", "/activity/digest"],
+      ["POST", "/activity/digest/dismiss"],
+    ] as const;
+    records.length = 0;
+    for (const [method, path] of OWNER_ONLY)
+      expect(await ask(odysseus, method, path), `UNREADABLE_OWNER_${method}_${path}`).toEqual(
+        refused,
+      );
+    expect(
+      records.map((record) => [
+        record.attributes?.["error.class"],
+        record.attributes?.["url.path"],
+      ]),
+      "ONLY_THE_OWNER_RULE_IS_LOGGED",
+    ).toEqual(OWNER_ONLY.map(([, path]) => ["RowShapeError", path]));
+
+    unreadable = false;
+    records.length = 0;
+    const inbox = await ask(odysseus, "GET", "/activity/inbox");
+    expect([inbox.status, ids(inbox.body.intents)], "INBOX_GOES_ON").toEqual([200, ["aeolus"]]);
+    const runs = await ask(odysseus, "GET", "/activity/runs");
+    expect([runs.status, ids(runs.body.history)], "RUNS_GO_ON").toEqual([200, ["aeolus"]]);
+    expect(
+      records.map((record) => record.body),
+      "EACH_DAMAGED_ROW_REPORTED",
+    ).toEqual(["damaged stored row left out", "damaged stored row left out"]);
+    expect(await ask(mentor, "GET", "/activity/inbox"), "NEVER_ANOTHER_ACCOUNTS").toEqual(refused);
+    expect((await ask(odysseus, "POST", "/activity/inbox/ack-all")).body).toEqual({
+      acknowledged: 1,
+    });
+
+    for (const repair of repairs) repair();
+    expect(ids((await ask(odysseus, "GET", "/activity/inbox")).body.intents)).toEqual(["circe"]);
+    expect(ids((await ask(odysseus, "GET", "/activity/runs")).body.history).sort()).toEqual([
+      "aeolus",
+      "circe",
+    ]);
+  });
+
   test("a notice whose identifier cannot be read is not acknowledged", () => {
     const { db, notifier } = notices();
     // The key column holds only integers, so a table that lost its key stands in for one that does not.

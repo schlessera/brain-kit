@@ -1,7 +1,7 @@
 import { readBatch } from "./read-batch.js";
 import type { Logger } from "@opentelemetry/api-logs";
 
-import { requireHostOwner } from "../middleware/require-owner.js";
+import { hostOwnerOfRequest, ownerRefusal, requireHostOwner } from "../middleware/require-owner.js";
 import { sameAccount } from "../middleware/account-partition.js";
 import type { Principal } from "../db/principals.js";
 import {
@@ -16,7 +16,7 @@ import {
 import { turnTimingSummary } from "../activity/turn-timing-summary.js";
 import { cacheDiagnostics } from "../activity/cache-diagnostics.js";
 import { hostContext } from "../activity/host-context.js";
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 import {
@@ -102,20 +102,14 @@ export function createActivityRoutes(deps: {
    * The turn timing summary answers the host's owner only too (#5945).
    */
   hostOwner: HostOwner;
-  /** Where a host's owner rule the turn timing summary cannot read is logged, by class (#5945). */
+  /** Where a host's owner rule an aggregate cannot read is logged, by class (#5945, #5972). */
   log?: Logger;
 }): Hono<AppEnv> {
   const { db, store, notifier, actionNotices, hostOwner } = deps;
   const writes = deps.settingsWrites ?? createSettingsWrites(db);
   const skipped = skippedRows(deps.log);
-  /** Whether the request's principal is the host's owner; no principal is nobody. */
-  const isOwner = (principal: Principal | undefined) =>
-    principal !== undefined && hostOwner(principal);
-  /** `requireOwner`'s answer, over the host's owner rule rather than `principal.kind`. */
-  const ownerOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
-    if (!isOwner(c.get("principal"))) return c.json({ error: "Owner access required" }, 403);
-    await next();
-  };
+  /** `requireOwner`'s answer, over the host's owner rule; one that cannot be read refuses too (#5972). */
+  const ownerOnly = requireHostOwner(hostOwner, deps.log);
 
   function readDetail(
     runId: string,
@@ -210,7 +204,10 @@ export function createActivityRoutes(deps: {
         // The stored digest counts every run on the host: it is the host
         // owner's (#5933). The owner's authenticated fetch IS the app opening —
         // the marker the next digest window's framing leans on.
-        const owner = isOwner(principal);
+        const asked = hostOwnerOfRequest(c, hostOwner, deps.log);
+        // Unproven either way: refused, not answered as a host with no digest (#5972).
+        if (asked === "unreadable") return ownerRefusal(c);
+        const owner = asked === "owner";
         if (owner) await writes.setSetting("activity.lastVisitAt", Date.now());
         // A client return is also a generation opportunity for this context's
         // Actions/FYI summary: one current catch-up, never a replay of slots.
@@ -232,7 +229,10 @@ export function createActivityRoutes(deps: {
       try {
         const principal = c.get("principal");
         // Only the host's owner holds the stored digest, so only it dismisses it (#5933).
-        if (isOwner(principal)) await writes.dismissActivityDigest(Date.now());
+        // A rule that cannot be read refuses before anything is dismissed (#5972).
+        const asked = hostOwnerOfRequest(c, hostOwner, deps.log);
+        if (asked === "unreadable") return ownerRefusal(c);
+        if (asked === "owner") await writes.dismissActivityDigest(Date.now());
         // The Actions contribution is per client context: dismissing here
         // never hides another browser's unseen summary.
         const clientId = noticeClientId(c.req.query("client"));
@@ -296,7 +296,7 @@ export function createActivityRoutes(deps: {
         return c.json({ error: err instanceof Error ? err.message : "Failed to acknowledge" }, 500);
       }
     })
-    .get("/activity/turn-timings/summary", requireHostOwner(hostOwner, deps.log), (c) => {
+    .get("/activity/turn-timings/summary", ownerOnly, (c) => {
       // A host-wide aggregate like the stats: the host's owner's, by the same rule (#5945).
       const limit = Number(c.req.query("limit") ?? 100),
         since = Number(c.req.query("since") ?? 0);

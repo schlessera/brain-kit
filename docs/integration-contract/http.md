@@ -710,8 +710,12 @@ otherwise pass, until every such view has ended or its directory keeps the
 identity out again, and no running worker is stopped for it),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
-at }`, or `null`, as `brain google status` reports them
-([CLI](cli.md#google-commands-additive-0460-4208)). Additively since #5612 item 60, each
+at, purge }`, or `null`, as `brain google status` reports them
+([CLI](cli.md#google-commands-additive-0460-4208)); `purge` (additive, 0.47.0,
+#5974) is `{ state, confirm }` here, without the CLI's `message`. Its `state`
+is `complete`, `unfinished` or `unknown`, and `confirm` lists where to confirm
+the disconnect again: `host`, the [disconnect action](#google-disconnect), or
+`cli`, `brain google disconnect`. Additively since #5612 item 60, each
 change of `state` and `reason` into, between or out of a `home_*` reason
 other than `home_unset` is also kept as the governance event `google_availability`, once per change and
 across a restart ([governance events](../http-api.md#governance-event-kinds)),
@@ -734,7 +738,9 @@ restriction. While a disconnect is kept, `reason` is `disconnected` whatever
 the home still holds: `phase` is `started` (it did not reach its end) or
 `ended`, `cause` the step that did not finish (`revocation_failed`,
 `token_not_removed`) or `null`, and a record that cannot be read is `{ phase:
-null, cause: "record_unreadable", at: null }`, which restricts too. Only a
+null, cause: "record_unreadable", at: null }` with a `purge` of `unknown`,
+which restricts too. `null` beside a `home_*` or `probe_failed` reason says
+nothing: the home's record was not read. Only a
 completed connect clears it. A connect that started replacing the token and
 has not published its connection marker closes Google too, whatever records
 the home keeps (since #5594): `reason` is `connect_incomplete` unless another
@@ -743,8 +749,9 @@ connect completes. So does a marker another connect published for another
 token than the file holds (since #5612). A marker that cannot be read, or
 holds nothing connect writes, closes Google as `connection_marker_unreadable`
 (since #5612), for that home only, until it reads again or a connect completes;
-every call reads it again. Other principals never receive the field; it
-carries no token, secret or mail.
+every call reads it again. Other principals never receive the field, and a
+request whose owner rule cannot be read omits it, which the host logs by its
+error class (since #5972); it carries no token, secret or mail.
 
 <a id="no-google-owner-under-proxy-auth"></a>
 
@@ -1896,7 +1903,9 @@ login and a system principal never are.
 - `GET /api/activity/stats`, `GET /api/activity/inbox`,
   `POST /api/activity/inbox/ack-all`, `POST /api/activity/inbox/:id/ack` and
   `POST /api/activity/digest/generate` answer the host's owner only; any
-  other principal gets `403 { error: "Owner access required" }`. The stats
+  other principal gets `403 { error: "Owner access required" }`, as does a
+  request whose owner rule cannot be read, which the host logs by its error
+  class (since #5972). The stats
   read the whole session catalog and database, and the inbox is one
   acknowledgement per notification shared by every reader, so neither can be
   cut to one account.
@@ -1904,7 +1913,9 @@ login and a system principal never are.
   records the app visit only for the host's owner; any other principal gets
   `digest: null` and `dismissedAt: 0`, and its own `actions`.
   `POST /api/activity/digest/dismiss` dismisses the stored digest only for
-  the host's owner, and the caller's own `actions` for anyone.
+  the host's owner, and the caller's own `actions` for anyone. A request
+  whose owner rule cannot be read gets the same 403 from both, records no
+  visit and dismisses nothing (since #5972).
 - `GET /api/activity/turn-timings/summary` answers the host's owner only
   (#5945); any other principal gets `403 { error: "Owner access required" }`,
   as does a request whose owner rule cannot be read, which the host logs by
@@ -2823,7 +2834,7 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, compensation?, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, compensation?, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] }, withheld? }` |
 | `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored, reads? }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change>, reads? }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
@@ -2844,7 +2855,17 @@ of the chat whose outcome is unknown, expired ones included, until the chat's
 deletion or disconnect removes it: `cause` is `write` or `undo`, `messageIds`
 and `draftIds` what it may have touched, `unnamedDraft` a new draft Google may
 hold whose id never came back, and `count` their total; `unknown.count` is the
-sum. Additively since #5604, `setAside: { reason, at }` is present only on a
+sum. While Google is disconnected on the host, or whether it is cannot
+be read (its Google home fails its placement check, for example), `inverses`
+leaves out every change whose undo it would otherwise offer (since #5974):
+running one would refuse, and one still stored is what an unfinished purge
+left. A Calendar change whose [separate review](#calendar-compensation-additive-4226)
+it would offer stays listed as confirmed, with `compensation: false`. Used and
+unknown changes stay listed. `withheld: true` (additive, 0.47.0, #5974) is
+present only while an undo or a review is held back this way; a later read
+offers it again once Google can be checked and is not disconnected. It speaks
+for the listing, never for one change: a disconnect deletes only its own
+account's changes, so a change missing beside it may be held back or deleted. Additively since #5604, `setAside: { reason, at }` is present only on a
 change host start set aside: the record a stopped host left could not be read
 or settled, so the row became unknown with its record kept as stored.
 `reason` is `write_record_unreadable` (the write's record) or
@@ -2966,6 +2987,8 @@ for seven days. Guest changes, events with other attendees, changes involving
 public visibility, deletion, RSVP and edits whose restoration would lose a
 named time zone have
 `compensation: false` and `undo.reason: "snapshot_not_restorable"`.
+`compensation: false` beside `separate_approval` (since #5974) is a confirmed,
+eligible change whose review is held back while the listing is `withheld`.
 A removal preview includes the account when Google recorded it as an
 attendee on creation. The current invitation list must cover that account
 and the locked read must confirm that membership.
@@ -3164,7 +3187,10 @@ Otherwise confirm, in order:
    governance log (`google_reversible_action` and `outward_action` with
    `action` `google_write`, including Calendar compensation) goes with every
    chat the owner does not keep, including previously deleted chats. A kept
-   chat's receipts and other tools' outward actions stay unchanged. The
+   chat's receipts and other tools' outward actions stay unchanged. Since
+   #5974 a receipt of a write or compensation admitted before this step is
+   refused when it lands after it, a kept chat's too, so its write is not
+   sent. The
    ledger's standalone inverses are `brain google disconnect`'s
    ([cli](cli.md#google-commands-additive-0460-4208)): a standalone write
    refuses the server's home (`host_home`), so each belongs to a standalone
@@ -3372,7 +3398,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
   them ([Google availability](#google-availability)); `disconnect` here adds
   `manualStep` (additive, #5599): for a `cause` of `revocation_failed`, the
   same words the disconnect's answer gives for ending the grant by hand,
-  otherwise `null`. An `ended` record means its steps in the Google home
+  otherwise `null`, and leaves out `purge`. An `ended` record means its steps in the Google home
   ended, not that the purge of the host's stores and chats did. `endpoints` lists the
   Workspace MCP endpoint of each service the policy in force turns on
   (`{ service, url, state, reason, missingTools, incompatibleTools, checkedAt }`) as the last
