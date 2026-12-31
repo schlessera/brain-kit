@@ -253,6 +253,12 @@ export interface WsHostOptions {
    * Absent means bridge tools do not prune.
    */
   scratchPrune?: () => Promise<void>;
+  /**
+   * Set in local mode (#3140): an applied mask or markup layer does not prune
+   * the scratch area of the developer's own brain.
+   * @internal Supplied by createApp.
+   */
+  keepScratch?: boolean;
   /** Display name used in connection/status copy. */
   appName?: string;
   /** Per-turn timeout in ms (default 10 minutes). */
@@ -536,6 +542,8 @@ export class WsHost {
   readonly labels: PillLabels | null;
   /** @internal Host wiring (#1053). */
   readonly scratchPrune?: () => Promise<void>;
+  /** @internal Host wiring (#3140). */
+  readonly keepScratch: boolean;
   /**
    * Scoped instruments, resolved once — `[ws]` is the existing log prefix.
    * @internal Host wiring (#1053).
@@ -750,6 +758,7 @@ export class WsHost {
         })
       : null;
     if (options.scratchPrune) this.scratchPrune = options.scratchPrune;
+    this.keepScratch = options.keepScratch ?? false;
     // A failed history read's text is withheld in a chat that holds Google data (#5612 item 61).
     this.failureReplay = new FailureReplay(
       this.catalog,

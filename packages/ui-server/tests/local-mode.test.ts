@@ -4,7 +4,7 @@
  * WebSocket, and what trusting it changes.
  */
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -15,6 +15,8 @@ import {
   renameSync,
   rmSync,
   statSync,
+  truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,11 +28,13 @@ import type {
   CapabilityReport,
 } from "@schlessera/brain-ui-sdk/protocol";
 
+import { watchdogMs } from "../../../scripts/test-deadlines";
 import { until } from "../../../tests/helpers/until";
 import { CAPTURED, reportedFacts } from "../../ui-react/tests/fixtures/capability-reports";
 import { createApp, type BrainUiApp, type CreateAppOptions } from "../src/app";
 import { createHostBoundary } from "../src/brain/host-boundary";
 import type { ServerConfig } from "../src/config/env";
+import { SCRATCH_PRUNE_INTERVAL_MS } from "../src/cron/scratch-prune";
 import { resolveLocalMode } from "../src/local/mode";
 import { rawWebSocketPeer } from "./helpers/raw-websocket-peer";
 import { testServerConfig } from "./helpers/test-config";
@@ -552,6 +556,101 @@ describe("a trusted repository", () => {
     await app.close();
     expect(record(other.ran)).toBe("");
   });
+});
+
+/**
+ * What a developer left in the scratch area that the prune policy would take:
+ * one note past seven days, and a file that puts the area over one gigabyte.
+ */
+function pruneable(brain: string) {
+  const area = join(brain, ".brain/scratch"),
+    aged = (name: string, days: number) => {
+      const at = new Date(Date.now() - days * 86_400_000);
+      utimesSync(join(area, name), at, at);
+      return join(area, name);
+    };
+  mkdirSync(area, { recursive: true });
+  for (const name of ["old-chart.md", "hull.bin", "crew.md"])
+    writeFileSync(join(area, name), "Odysseus drew this.\n");
+  truncateSync(join(area, "hull.bin"), 1024 ** 3);
+  return { old: aged("old-chart.md", 10), large: aged("hull.bin", 1), recent: aged("crew.md", 0) };
+}
+
+describe("a developer's own scratch files (#3140)", () => {
+  test.each([["untrusted"], ["trusted"]] as const)(
+    "nothing removes them from an opened repository (%s) at boot, hourly or on a tool's request",
+    async (trust) => {
+      const repository = hostileRepository(`scratch-${trust}`),
+        files = pruneable(repository.brain),
+        kept = () => Object.values(files).map((path) => existsSync(path));
+      // The brain's real CLI, so a pass that is started does remove files.
+      writeFileSync(
+        join(repository.brain, "node_modules/.bin/brain"),
+        `#!/bin/sh\necho "cli $*" >> '${repository.ran}'\nexec '${process.execPath}' '${join(import.meta.dir, "../../core/src/cli/brain.ts")}' "$@"\n`,
+      );
+      const hourly: (() => void)[] = [],
+        interval = spyOn(globalThis, "setInterval");
+      let server: Awaited<ReturnType<typeof start>>;
+      try {
+        server = await start(
+          repository,
+          trust === "trusted" ? { BRAIN_UI_LOCAL_TRUST: repository.brain } : {},
+        );
+        for (const [callback, ms] of interval.mock.calls)
+          if (ms === SCRATCH_PRUNE_INTERVAL_MS) hourly.push(callback as () => void);
+      } finally {
+        interval.mockRestore();
+      }
+      const { app, get } = server;
+      // Joins the pass boot started, or asks for one as a bridge tool does.
+      await app.wsHost.scratchPrune!();
+      expect(kept(), "BOOT_KEEPS_SCRATCH").toEqual([true, true, true]);
+      if (trust === "trusted") expect(hourly.length, "HOURLY_TIMER_FOUND").toBeGreaterThan(0);
+      for (const check of hourly) check();
+      await app.wsHost.scratchPrune!();
+      expect(kept(), "HOURLY_KEEPS_SCRATCH").toEqual([true, true, true]);
+      expect(record(repository.ran), "NO_PRUNE_STARTED").not.toContain("scratch prune");
+      if (trust === "trusted") expect(app.wsHost.keepScratch, "MASKS_KEEP_SCRATCH").toBe(true);
+
+      const id = `odysseus-prune-${trust}`,
+        asked = await fetch(new URL("/api/storage/maintenance", server.server.url), {
+          method: "POST",
+          headers: { Origin: server.server.url.origin, "Content-Type": "application/json" },
+          body: JSON.stringify({ id, operation: "prune-scratch" }),
+        });
+      if (trust === "untrusted") {
+        expect([asked.status, await asked.json()]).toEqual([
+          503,
+          expect.objectContaining({ capabilityId: "repository_code", reason: "pre_trust" }),
+        ]);
+        expect(kept(), "UNTRUSTED_MANUAL_KEEPS_SCRATCH").toEqual([true, true, true]);
+        expect(record(repository.ran)).toBe("");
+        return;
+      }
+      // No maintenance worker here, so the owner's request is refused, not
+      // answered with a success that removed nothing.
+      expect(asked.status, await asked.clone().text()).toBe(202);
+      type Receipt = { state: string; reason: string | null };
+      let receipt: Receipt;
+      const stop = Date.now() + watchdogMs(20_000);
+      do {
+        receipt = (await (await get(`/api/storage/maintenance/${id}`)).json()) as Receipt;
+        await Bun.sleep(10);
+      } while (["waiting", "running"].includes(receipt.state) && Date.now() < stop);
+      expect([receipt.state, receipt.reason]).toEqual(["refused", "owner_unavailable"]);
+      expect(kept(), "REFUSED_PRUNE_KEEPS_SCRATCH").toEqual([true, true, true]);
+
+      // The developer's own command does remove them: the server's pins are
+      // complete, and the files above were kept, not out of the policy's reach.
+      const pruned = Bun.spawnSync(
+        [join(repository.brain, "node_modules/.bin/brain"), "scratch", "prune"],
+        { cwd: repository.brain },
+      );
+      expect(pruned.exitCode, `${pruned.stdout}${pruned.stderr}`).toBe(0);
+      expect(kept(), "OWNER_PRUNE_REMOVES").toEqual([false, false, true]);
+    },
+    60_000,
+  );
 });
 
 test("the boundary asks before every kind of launch, and again right before the spawn", async () => {

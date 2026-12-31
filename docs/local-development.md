@@ -46,10 +46,23 @@ argument is missing or wrong, and 1 when the server refuses to start.
 | ------------------------------ | -------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `--state`                      | This command         | Kept between runs. Delete the directory to start over. It must be new or empty, or one the command made.       |
 | `--state`/`sample-brain`       | This command         | A Git repository copied once from the fixture corpus. Agent changes stay in it.                                |
-| `--brain`                      | You                  | Never cleaned up. Before trust nothing is written there. After trust an agent, or an edit you make, may be.    |
+| `--brain`                      | You                  | See below. Before trust nothing is written there. After trust an agent, or an edit you make, may be.           |
 | Temporary files of a turn      | The server           | In `TMPDIR`, or `/tmp`. Removed when the turn ends and when the server closes. A killed server can leave some. |
 | Agent sessions and logins      | The agent's own tool | In its own folders, such as `~/.claude` and `~/.pi/agent`. This command never deletes them.                    |
 | Built packages in the checkout | The repository build | `bun run clean`                                                                                                |
+
+The server never prunes `.brain/scratch` in a local repository: not when it
+starts, not every hour, and not when a tool asks. A hosted server does.
+To free that space, run `brain scratch prune` yourself. **Free up** in Settings
+needs the hosted maintenance worker and is refused here. A `brain` command that
+prunes as part of its own work, such as `brain maintain` or a `--scratch` export,
+still does so when you or an agent runs it.
+
+In a repository you trust, the server does manage two things of its own: files
+uploaded to a chat and an index an older version left beside your documents. It
+removes an upload under `.brain-ui/attachments`, including one another server
+left there, once no chat has used it for seven days, and half-finished uploads
+when it starts. It removes the old index because the new one replaces it.
 
 The state directory and the brain may not contain each other. A failed start
 closes what it opened and leaves both in place, so you can run it again.

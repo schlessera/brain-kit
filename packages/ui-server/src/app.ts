@@ -1480,6 +1480,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           brain,
           pins: scratchPins,
           governance: activity.governanceWrites,
+          keep: local !== undefined,
           log: observability.logger("cron"),
         });
     disposal.own("scratch-prune", () => scratchPrune.close());
@@ -2394,6 +2395,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         activity: { store: activity.store, onWrite: () => activity.stream.pump() },
       }),
       scratchPrune: () => scratchPrune.tick(),
+      keepScratch: local !== undefined,
       ...(options.conversationProvider !== undefined
         ? { conversationProvider: options.conversationProvider }
         : {}),

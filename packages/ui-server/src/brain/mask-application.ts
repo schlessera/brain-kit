@@ -176,6 +176,8 @@ export function readMaskBase(
 
 export function createMaskApplication(options: {
   maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+  /** Local mode (#3140): write the PNG and remove nothing else. */
+  keepScratch?: boolean;
   root: string;
   /** The turn's backend's own naming rule (#2772); never selected by a worker message. */
   maskFilename: MaskFilename;
@@ -348,7 +350,7 @@ export function createMaskApplication(options: {
               effects.push({ path: input.maskPath, content: png, base: mask.bytes ?? null });
               fsyncSync(mask.chain.at(-1)!.fd);
               let pruneError: string | undefined;
-              if (scratch) {
+              if (scratch && !options.keepScratch) {
                 try {
                   const core = await import("@schlessera/brain/internal");
                   authority(request.principalId, request.turnId);
