@@ -489,6 +489,39 @@ test("undo-media while another card is pending, or after the pass ended, counts 
   });
 });
 
+test("undo-media is recorded and answered when only the selection after it met a damaged item (#1369)", async () => {
+  const f = await setup();
+  const card = await reviewWithTwo(f);
+  await resolveWith(f, card.id, "media-delete");
+  const second = f.review.read().action!;
+  const journalId = createInboxStoreRead(f.db, card.id)!.hygiene!.outcome!.media!.journalId;
+  // Nothing shows whose card the second is, so no finding may be given a new one.
+  f.db.exec("PRAGMA ignore_check_constraints = ON; DROP TRIGGER inbox_action_context_no_update");
+  const blob = Buffer.from("unreadable");
+  f.db.query("UPDATE inbox_items SET data_json = ? WHERE id = ?").run(blob, second.id);
+  f.db
+    .query("UPDATE inbox_action_contexts SET options_json = ? WHERE item_id = ?")
+    .run(blob, second.id);
+  f.db
+    .query("UPDATE hygiene_review SET data_json = json_remove(data_json, '$.pendingActionId')")
+    .run();
+  const undone = await f.review.undoMedia(f.reviewer.id, journalId).catch((error) => {
+    expect(String(error), "UNDO_ANSWERED_PAST_DAMAGE").toBe("");
+    throw error;
+  });
+  expect(undone).toMatchObject({
+    mediaUndo: { outcome: "undone" },
+    review: { status: "active", fixed: 0 },
+    action: null,
+  });
+  // The repaired item is the second finding's card again, and the first gets its successor.
+  f.db
+    .query("UPDATE inbox_items SET data_json = ? WHERE id = ?")
+    .run(JSON.stringify(second), second.id);
+  await f.review.recover();
+  expect(f.review.read().action?.hygiene?.finding.category).toBe("media");
+});
+
 test("undo-media refuses before any write when a file changed since, and the card shows why", async () => {
   const f = await setup();
   const card = await reviewWithTwo(f);

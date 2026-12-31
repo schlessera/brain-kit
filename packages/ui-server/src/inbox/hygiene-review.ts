@@ -38,7 +38,7 @@ import type { ReferenceWorktreeHygiene } from "../brain/reference-worktree-hygie
 import { isHumanOwner, isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { createInboxResolver } from "./resolve.js";
 import { leaveOut, skippedRows, type SkippedRow } from "../db/skipped-rows.js";
-import { createInboxStore } from "./store.js";
+import { createInboxStore, type HeldCard } from "./store.js";
 import { MAX_WS_MESSAGE_BYTES } from "../ws/shrink.js";
 
 import {
@@ -67,6 +67,17 @@ const attemptRow = rowShape<Attempt>("hygiene attempt", {
   effect_json: textColumn,
   wait_until: nullable(number),
 });
+/** One selection's findings with a damaged card, and the counts read before the first was passed over. */
+interface SelectionPass {
+  held: Array<{ id: string; fingerprint: string }>;
+  chosen?: { id: string; fingerprint: string };
+  first?: Exclude<z.infer<typeof nextSchema>, { blocker: unknown }>;
+}
+/** The log attribute naming the damaged item that holds a finding, where its id can be read. */
+const heldItem = (error: unknown): Record<string, string> => {
+  const id = (error as Partial<HeldCard> | null)?.heldItemId;
+  return id ? { "inbox.item.id": id } : {};
+};
 export { HygieneAuthorityError } from "./hygiene-writes.js";
 
 const id = z.string().min(1).max(256),
@@ -150,7 +161,16 @@ export function createHygieneReview(
         ],
       };
     if (listed && typeof listed === "object" && "blocker" in listed) return listed;
-    return host.merge(listed as never, (await own) as never);
+    const backlog = (await own) as { finding?: { id: string; fingerprint: string } | null };
+    // The host answers its first finding whatever this selection passes over.
+    const passed = args[args.indexOf("--defer") + 1]?.split(",") ?? [];
+    const { finding } = backlog;
+    return host.merge(
+      listed as never,
+      (finding && passed.includes(`${finding.id}=${finding.fingerprint}`)
+        ? { ...backlog, finding: null }
+        : backlog) as never,
+    );
   }
   function state(): HygieneReviewState {
     const row = reviewRow.maybe(
@@ -446,14 +466,50 @@ export function createHygieneReview(
     authority(principalId);
     return await write("refresh", now(), principalId, old, next, finding, options, verified);
   }
+  /**
+   * Select the next finding. One whose own card is damaged keeps it: this pass
+   * goes on to the next finding and tries that one again at every selection.
+   * Throws the damage when nothing else can be selected, leaving the review
+   * active with no card, never complete.
+   */
   async function select(principalId?: string, resumeRetired = false) {
+    const pass: SelectionPass = { held: [] };
+    let damage: unknown;
+    for (;;)
+      try {
+        if ((await selectPast(pass, principalId, resumeRetired)) && damage) throw damage;
+        return;
+      } catch (error) {
+        const { chosen } = pass;
+        if (
+          error === damage ||
+          !(error as Partial<HeldCard>).heldOneFinding ||
+          !chosen ||
+          pass.held.some((h) => h.id === chosen.id)
+        )
+          throw error;
+        leaveOut(error, skipped, heldItem(error));
+        damage ??= error;
+        pass.held.push(chosen);
+      }
+  }
+  /** One selection past `pass.held`. True when no finding is left to select. */
+  async function selectPast(
+    pass: SelectionPass,
+    principalId: string | undefined,
+    resumeRetired: boolean,
+  ): Promise<boolean> {
+    pass.chosen = undefined;
     const generation = pauseGeneration;
     const paused = state().pauseReason;
     // Recovery/next-item selection cannot authorize re-admission after retirement.
-    if (paused && (!principalId || !resumeRetired)) return;
+    if (paused && (!principalId || !resumeRetired)) return false;
     // CLI selection/reconciliation and previews are outside write transactions.
     // Findings left pending this pass are skipped while their fingerprint holds.
-    const deferred = state().deferred ?? [];
+    const deferred = [
+      ...(state().deferred ?? []),
+      ...pass.held.map((h) => ({ findingId: h.id, fingerprint: h.fingerprint })),
+    ];
     const nextArgs =
       deferred.length > 0
         ? ["next", "--defer", deferred.map((d) => `${d.findingId}=${d.fingerprint}`).join(",")]
@@ -508,8 +564,26 @@ export function createHygieneReview(
       options = await prepareOptions(finding);
     }
     if (principalId) authority(principalId);
-    if (generation !== pauseGeneration) return;
-    await write("select", now(), principalId, resumeRetired, paused, next, finding, options);
+    if (generation !== pauseGeneration) return false;
+    if (!("blocker" in next)) {
+      // A held finding is still open: the counts are those read before it was passed over.
+      pass.first ??= next;
+      next = { ...next, counts: pass.first.counts, media: pass.first.media };
+    }
+    // A retired finding still owed its readmission is chosen again above, which ends the pass.
+    if (finding) pass.chosen = { id: finding.id, fingerprint: finding.fingerprint };
+    await write(
+      "select",
+      now(),
+      principalId,
+      resumeRetired,
+      paused,
+      next,
+      finding,
+      options,
+      pass.held.length > 0,
+    );
+    return !finding && !("blocker" in next);
   }
   /** The counts the pass's next selection would store, read with its deferrals, without selecting. */
   async function recount(principalId: string) {
@@ -530,6 +604,18 @@ export function createHygieneReview(
         preparing = null;
       });
     await preparing;
+  }
+  /**
+   * Select after work that is already recorded, or at a start. Damage that
+   * stops the selection is reported and undoes nothing. The review stays active
+   * with no card, and the next selection or start tries again.
+   */
+  async function selectAfter(principalId?: string) {
+    try {
+      if (state().status === "active" && !state().pendingActionId) await ensureNext(principalId);
+    } catch (error) {
+      leaveOut(error, skipped, heldItem(error));
+    }
   }
   async function command(principalId: string, operation: "start" | "pause" | "resume" | "refresh") {
     authority(principalId);
@@ -579,7 +665,7 @@ export function createHygieneReview(
     );
     // The finding is pending again; an active review with no card selects it in order.
     if (receipt.outcome === "undone" && state().status === "active" && !state().pendingActionId)
-      await ensureNext(principalId);
+      await selectAfter(principalId);
     // Otherwise nothing selects now, and the stored count must not keep the effect's (#2783).
     else if (receipt.outcome === "undone") await recount(principalId);
     return { ...read(), mediaUndo: receipt };
@@ -784,8 +870,7 @@ export function createHygieneReview(
         ];
     }
     await write("finish", now(), attempt, result, options);
-    if (state().status === "active" && !state().pendingActionId)
-      await ensureNext(recovering ? undefined : attempt.principal_id);
+    await selectAfter(recovering ? undefined : attempt.principal_id);
   }
   async function apply(principalId: string, request: ClientInboxResolve) {
     authority(principalId);
@@ -932,7 +1017,7 @@ export function createHygieneReview(
         leaveOut(error, left, { "inbox.item.id": attempt.item_id });
       }
     }
-    if (state().status === "active" && !state().pendingActionId) await ensureNext();
+    await selectAfter();
   }
   return {
     read,

@@ -110,6 +110,16 @@ column, config, requests and pipe frames.
      it to `leaveOut` (`packages/ui-server/src/db/skipped-rows.ts`), with any
      writes for that record in their own transaction, so recovery, expiry and
      notices go on for the others.
+     A check that something does not exist yet must account for every damaged
+     record. Leaving one out answers "absent" and creates a duplicate. Hygiene
+     review asks for a finding's card this way (`hygieneCard`,
+     `packages/ui-server/src/inbox/store.ts`). A damaged item is passed over only
+     when what is left of it, or the options recorded when it was admitted, shows
+     it is not that card. One tied to the finding holds that finding alone. One
+     tied to nothing stops the selection. The review then stays active with no
+     card, and each later selection and start tries again. Work already recorded
+     before the selection, such as an answer, stands (`selectAfter`,
+     `packages/ui-server/src/inbox/hygiene-review.ts`).
      A limit counts only the rows the list shows (`readablePage`, same file). A
      damaged row stays where it is until it is repaired, so a limit that
      counted it would hold back the same good rows on every read. The read

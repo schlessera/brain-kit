@@ -2247,7 +2247,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       catalog,
       // Exact-operation approvals remain fail-closed until the full-v1 engine
       // wires current server authority. Dismiss/cancel/snooze need no grant.
-      inboxTools: createInboxBridgeTools(db, intake, hygieneReview.resolver, config.brainPath),
+      inboxTools: createInboxBridgeTools(
+        db,
+        intake,
+        hygieneReview.resolver,
+        config.brainPath,
+        observability.logger("inbox"),
+      ),
       inbox: createInboxStream(
         createInboxStore(db),
         db,

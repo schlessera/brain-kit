@@ -15,9 +15,11 @@ import {
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { isIP, Socket } from "node:net";
+import * as brainClient from "../src/brain/client.js";
 import { createUiDb } from "../src/db/client.js";
 import { createInboxStore, InboxStore } from "../src/inbox/store.js";
 import { createActivityStore } from "../src/activity/store.js";
+import { IDLE_REVIEW } from "../src/inbox/hygiene-writes.js";
 import { createInboxRuntime } from "../src/inbox/runtime.js";
 import { createInboxPokeAuth } from "../src/routes/internal.js";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
@@ -47,7 +49,9 @@ beforeEach(() => {
   servers = [];
   children = [];
 });
+const clients: Array<{ mockRestore(): void }> = [];
 afterEach(async () => {
+  for (const client of clients.splice(0)) client.mockRestore();
   for (const child of children) {
     if (child.exitCode === null) child.kill();
     await child.exited;
@@ -608,6 +612,124 @@ test("the server starts past a damaged inbox item, reservation, arrival and revi
   } finally {
     reader.close();
   }
+});
+
+test("the server starts with a hygiene review waiting for its next card past a damaged item, and past its repair (#1369)", async () => {
+  // The CLI runs in a worker sandbox; only its hygiene answers are replaced here.
+  const asked: string[] = [];
+  const createBrainClient = brainClient.createBrainClient;
+  const cli = spyOn(brainClient, "createBrainClient").mockImplementation((options) => ({
+    ...createBrainClient(options),
+    hygiene: async (args) => {
+      asked.push(args.join(" "));
+      const finding = {
+        id: "loom-0001",
+        fingerprint: "1".repeat(12),
+        path: "journeys/loom.md",
+        title: "Penelope's loom",
+        handlers: [
+          {
+            name: "look",
+            kind: "manual",
+            input: { type: "none" },
+            effect: "Look",
+            explanation: "Only a person can tell.",
+          },
+        ],
+      };
+      return {
+        finding: args.includes("--defer") ? null : finding,
+        counts: {
+          eligibleRemaining: 1,
+          fixed: 0,
+          dismissed: 0,
+          snoozed: 0,
+          nextSnoozeDueAt: null,
+          informationalNotShown: 0,
+          kept: 0,
+        },
+      };
+    },
+  }));
+  clients.push(cli);
+  const dbPath = join(dir, "app-0.db");
+  const blob = Buffer.from("unreadable");
+  const waiting = JSON.stringify({ ...IDLE_REVIEW, status: "active" });
+  const edit = (change: (host: ReturnType<typeof createUiDb>) => void) => {
+    const host = createUiDb(dbPath);
+    try {
+      host.exec("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON");
+      change(host);
+    } finally {
+      host.close();
+    }
+  };
+  const stored = () => {
+    const reader = createUiDb(dbPath);
+    try {
+      return {
+        review: JSON.parse(
+          (reader.query("SELECT data_json FROM hygiene_review").get() as { data_json: string })
+            .data_json,
+        ),
+        cards: reader.query("SELECT id FROM inbox_items WHERE queue = 'actions'").all() as Array<{
+          id: string;
+        }>,
+      };
+    } finally {
+      reader.close();
+    }
+  };
+  const start = async () => {
+    const { app } = await boot("none");
+    // The next start is of this same database.
+    apps.pop();
+    for (const server of servers.splice(0)) server.stop(true);
+    await app.close();
+  };
+  edit((host) => {
+    createInboxStore(host).ingest({
+      threadId: "circe",
+      itemId: "circe",
+      dedupKey: "circe",
+      stagingId: "circe",
+      source: "share",
+      stakes: 2,
+      expiresAt: Date.now() + 86_400_000,
+    });
+    host.query("UPDATE inbox_items SET dedup_key = ? WHERE id = 'circe'").run(blob);
+    host.query("INSERT INTO hygiene_review (singleton, data_json) VALUES (1, ?)").run(waiting);
+  });
+  await start();
+  const first = stored();
+  expect(first.cards, "SELECTED_AT_START_PAST_UNRELATED_DAMAGE").toHaveLength(1);
+  expect(first.review.pendingActionId).toBe(first.cards[0]!.id);
+
+  // The finding's own card is now the damaged one, and the review waits again.
+  let content = "";
+  edit((host) => {
+    content = (
+      host.query("SELECT data_json FROM inbox_items WHERE queue = 'actions'").get() as {
+        data_json: string;
+      }
+    ).data_json;
+    host.query("UPDATE inbox_items SET data_json = ? WHERE queue = 'actions'").run(blob);
+    host.query("UPDATE hygiene_review SET data_json = ?").run(waiting);
+  });
+  await start();
+  expect(stored().cards, "NO_SECOND_CARD_AT_START").toEqual(first.cards);
+  expect(stored().review).toMatchObject({ status: "active" });
+  expect(stored().review.pendingActionId).toBeUndefined();
+
+  edit((host) => {
+    host.query("UPDATE inbox_items SET data_json = ? WHERE queue = 'actions'").run(content);
+  });
+  await start();
+  expect(stored().review.pendingActionId, "SHOWN_AGAIN_AFTER_REPAIR").toBe(first.cards[0]!.id);
+  expect(stored().cards).toEqual(first.cards);
+  // A start selects twice while no card is found: before and after media effects attach.
+  const held = ["next", "next --defer loom-0001=111111111111"];
+  expect(asked).toEqual(["next", ...held, ...held, "next"]);
 });
 
 describe("mounted internal poke", () => {

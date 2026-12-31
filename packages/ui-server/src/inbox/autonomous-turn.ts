@@ -503,6 +503,8 @@ async function executeAutonomousTurn(
     deps.db,
     intake,
     createInboxResolver(deps.db, { allowedOperations: () => [] }),
+    undefined,
+    deps.log,
   ).forTurn({
     principalId,
     turnId: input.turnId,

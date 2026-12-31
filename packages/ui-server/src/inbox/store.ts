@@ -34,6 +34,7 @@ import {
   number,
   oneOf,
   rowShape,
+  RowShapeError,
   text,
 } from "@schlessera/brain-common/internal/sqlite-rows";
 
@@ -276,6 +277,25 @@ function wireThread(row: ThreadRow): InboxThread {
 }
 function wireItem(row: ItemRow): InboxItem {
   return inboxItemSchema.parse(JSON.parse(row.data_json));
+}
+/** A damaged item that may be a finding's review card. Flat, so it crosses the write worker. */
+export interface HeldCard {
+  /** The damaged item, or null when its id is what cannot be read. */
+  heldItemId: string | null;
+  /** Whether what can be read ties the item to this one finding. If not, it may be any finding's. */
+  heldOneFinding: boolean;
+}
+const heldCard = (error: RowShapeError, heldItemId: unknown, heldOneFinding: boolean) =>
+  Object.assign(error, {
+    heldItemId: typeof heldItemId === "string" ? heldItemId : null,
+    heldOneFinding,
+  } satisfies HeldCard);
+function parsed(json: unknown): unknown {
+  try {
+    return typeof json === "string" ? JSON.parse(json) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 function checkpoint(row: CheckpointRow): InboxCheckpoint {
   return {
@@ -587,6 +607,100 @@ export class InboxStore {
       this.db.query("SELECT * FROM inbox_items WHERE id = ? AND deleted_at IS NULL").get(id),
     );
     return row ? wireItem(row) : null;
+  }
+  /** {@link getItem} for an item only `finding`'s card can be: a damaged one holds that finding. */
+  private cardItem(id: string): InboxItem | null {
+    try {
+      return this.getItem(id);
+    } catch (error) {
+      if (error instanceof RowShapeError) throw heldCard(error, id, true);
+      throw error;
+    }
+  }
+  /**
+   * A finding's review card, or null when no stored item can be it. `successor`
+   * names the card that follows a finished one, if one does. A damaged item is
+   * passed over only when what is left of it shows it is not this card.
+   * Otherwise its error is thrown with a {@link HeldCard}: read as absent, the
+   * finding would get a second card.
+   */
+  hygieneCard(
+    finding: { id: string; fingerprint: string },
+    firstId: string,
+    successor: (prior: InboxItem) => string | null,
+  ): { id: string; card: InboxItem | null } {
+    let id = firstId;
+    for (let prior = this.cardItem(id); prior; prior = this.cardItem(id)) {
+      const next = successor(prior);
+      if (next === null) break;
+      id = next;
+    }
+    const live: InboxActionItem[] = [];
+    // An item's queue and type never change, so readable ones decide here.
+    const rows = this.db
+      .query(
+        "SELECT * FROM inbox_items WHERE queue IS NOT 'queue' AND type IS NOT 'fyi' AND typeof(deleted_at) != 'integer' ORDER BY id",
+      )
+      .all();
+    for (const row of rows) {
+      let item: InboxItem;
+      try {
+        item = wireItem(itemDbRow.one(row));
+      } catch (error) {
+        if (!(error instanceof RowShapeError)) throw error;
+        const stored = row as Record<string, unknown>;
+        const names = this.damagedCardNames(stored, finding);
+        const over = typeof stored.status === "string" && TERMINAL.has(stored.status);
+        if (stored.id !== id && (names === false || (over && typeof stored.id === "string")))
+          continue;
+        throw heldCard(error, stored.id, names === true || stored.id === id);
+      }
+      if (
+        item.queue === "actions" &&
+        item.hygiene?.findingId === finding.id &&
+        item.hygiene.fingerprint === finding.fingerprint &&
+        ["pending", "snoozed"].includes(item.status)
+      )
+        live.push(item);
+    }
+    live.sort((a, b) => a.createdAt - b.createdAt);
+    const card = live[0];
+    if (!card) return { id, card: this.cardItem(id) };
+    try {
+      // Nobody can answer a card whose thread cannot be read.
+      this.getThread(card.threadId);
+    } catch (error) {
+      if (error instanceof RowShapeError) throw heldCard(error, card.id, true);
+      throw error;
+    }
+    return { id, card };
+  }
+  /**
+   * Whether a damaged item's content, or else the options recorded when it was
+   * admitted, name `finding`. Undefined when neither can be read.
+   */
+  private damagedCardNames(
+    row: Record<string, unknown>,
+    finding: { id: string; fingerprint: string },
+  ): boolean | undefined {
+    const item = inboxItemSchema.safeParse(parsed(row.data_json)).data;
+    if (item)
+      return (
+        item.queue === "actions" &&
+        item.hygiene?.findingId === finding.id &&
+        item.hygiene.fingerprint === finding.fingerprint
+      );
+    if (typeof row.id !== "string") return undefined;
+    const context = this.db
+      .query("SELECT options_json FROM inbox_action_contexts WHERE item_id = ?")
+      .get(row.id) as { options_json: unknown } | null;
+    const options = inboxOptionSchema.array().min(1).safeParse(parsed(context?.options_json)).data;
+    return options?.some(
+      ({ effect }) =>
+        effect.kind === "hygiene" &&
+        effect.findingId === finding.id &&
+        effect.fingerprint === finding.fingerprint,
+    );
   }
   checkpoints(threadId: string): InboxCheckpoint[] {
     return checkpointRow

@@ -308,6 +308,7 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
       next: z.infer<typeof nextSchema>,
       finding: z.infer<typeof findingSchema> | null,
       options: InboxOption[],
+      held: boolean,
     ) {
       at = time;
       if (principalId) authority(principalId);
@@ -333,6 +334,11 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
           }
           // Every remaining finding left pending is a complete pass too: the counts stay truthful.
           if (!finding) {
+            // A finding whose card cannot be read is still open, so this pass is not over.
+            if (held) {
+              save({ ...review, counts: next.counts, media: mediaOf(next) });
+              return;
+            }
             save({
               ...review,
               status: "complete",
@@ -346,33 +352,19 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
             paused &&
             action(paused.retiredActionId).hygiene!.findingId === finding.id &&
             action(paused.retiredActionId).hygiene!.fingerprint === finding.fingerprint;
-          let itemId = readmitting
+          const firstId = readmitting
             ? inboxIdentity("hygiene-readmission", paused.retiredActionId)
             : inboxIdentity("hygiene", finding.id, finding.fingerprint);
           // A media effect undone from review (#2781) leaves its card resolved and the finding
           // pending at the same fingerprint: the finding gets a successor card, never the old one back.
-          let afterUndo = false;
-          for (
-            let prior = store.getItem(itemId);
-            prior?.queue === "actions" &&
+          const { id: itemId, card: existing } = store.hygieneCard(finding, firstId, (prior) =>
+            prior.queue === "actions" &&
             prior.status === "resolved" &&
-            prior.hygiene?.outcome?.status === "undone";
-            prior = store.getItem(itemId)
-          ) {
-            itemId = inboxIdentity("hygiene-after-undo", prior.id);
-            afterUndo = true;
-          }
-          const existing =
-            store
-              .orderedItems()
-              .map((v) => v.item)
-              .find(
-                (i) =>
-                  i.queue === "actions" &&
-                  i.hygiene?.findingId === finding.id &&
-                  i.hygiene.fingerprint === finding.fingerprint &&
-                  ["pending", "snoozed"].includes(i.status),
-              ) ?? store.getItem(itemId);
+            prior.hygiene?.outcome?.status === "undone"
+              ? inboxIdentity("hygiene-after-undo", prior.id)
+              : null,
+          );
+          const afterUndo = itemId !== firstId;
           if (existing) {
             if (existing.queue === "actions" && ["pending", "snoozed"].includes(existing.status)) {
               if (existing.status === "snoozed")
