@@ -12,7 +12,12 @@ import {
 import type { JournalOutwardAction, TurnJournalDetails } from "@schlessera/brain-ui-sdk/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBrainUiRoot } from "../../root-context.js";
-import { undoGoogleInverse, useGoogleUndo } from "../../lib/google-undo.js";
+import {
+  undoGoogleInverse,
+  unlistedUndo,
+  USED_UNDO,
+  useGoogleUndo,
+} from "../../lib/google-undo.js";
 
 /*
  * The turn journal's Google block (#4216, #4217): the reversible calls and the
@@ -31,15 +36,15 @@ import { undoGoogleInverse, useGoogleUndo } from "../../lib/google-undo.js";
  * The Google read requests an undo answered (#5774) are drawn under its row:
  * the listing's alone for a used inverse (#5968), or, for one its refusal gave
  * back, what this screen's last answer named.
+ * A change the listing leaves out draws no undo, unless Undo was pressed for
+ * it on this screen (#5974): its row then keeps that answer, and offers none,
+ * until the listing shows the change used since (#6840).
  */
 
 const KNOWN_REASONS = new Set<string>(Object.keys(GOOGLE_UNDO_WORDS));
 /** A reason this kit has no words for (a newer host's) reads as a plain "No undo.". */
 const reasonOf = (reason: string | null): GoogleUndoReason | null =>
   reason !== null && KNOWN_REASONS.has(reason) ? (reason as GoogleUndoReason) : null;
-
-/** The reasons of an inverse an undo used, or is using: its reads are the listing's alone (#5968). */
-const USED = new Set<string>(["undo_running", "undone", "undone_partly", "undo_outcome_unknown"]);
 
 /** Shown once a read failed: every row keeps what it last said, and nothing offers Undo until a read succeeds. */
 const UNDO_LIST_UNVERIFIED =
@@ -79,12 +84,24 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
   );
 
   const byCall = new Map(view.listing?.inverses.map((entry) => [entry.callId, entry]) ?? []);
+  // Undo was pressed for it here, and the listing since leaves it out (#5974). The row says how the press was answered,
+  // and that there is no undo now: not that one is held, since the listing never says whether this change survives.
+  const unlistedFor = (callId: string): GoogleCallUndo | undefined => {
+    const undo = unlistedUndo(root, view, callId);
+    if (!undo) return undefined;
+    const { inverseId, running } = undo;
+    if (running)
+      return inverseId === mine
+        ? { inverseId, available: true, reason: null }
+        : { inverseId, available: false, reason: "undo_running" };
+    const refusal = view.refusals[inverseId];
+    return { inverseId, available: false, reason: null, ...(refusal ? { refusal } : {}) };
+  };
   const undoFor = (callId: string, operation: string): GoogleCallUndo | undefined => {
+    if (typeof operation !== "string" || !operation.startsWith("gmail.")) return undefined;
     const entry = byCall.get(callId);
+    if (!entry) return unlistedFor(callId);
     if (
-      !entry ||
-      typeof operation !== "string" ||
-      !operation.startsWith("gmail.") ||
       (entry.operation !== undefined && !entry.operation.startsWith("gmail.")) ||
       entry.compensation !== undefined
     )
@@ -93,7 +110,7 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
     const refusal = entry.undo.reason === "undone" ? undefined : view.refusals[entry.inverseId];
     // The reads its undo answered (#5774): the listing's for a used inverse, even when it names none (#5968), else what
     // this screen's last answer named.
-    const reads = USED.has(entry.undo.reason ?? "")
+    const reads = USED_UNDO.has(entry.undo.reason)
       ? entry.reads
       : (entry.reads ?? view.reads[entry.inverseId]);
     const elsewhere = entry.inverseId !== mine && view.running.includes(entry.inverseId);

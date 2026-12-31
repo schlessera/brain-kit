@@ -607,7 +607,8 @@ export interface GoogleToolsHost {
    */
   undo?: {
     compensate?: CalendarCompensate;
-    list(sessionId: string): GoogleUndoListing;
+    /** Offers nothing a disconnected host cannot run (#5974): see `list`, `./undo.ts`. */
+    list(sessionId: string): Promise<GoogleUndoListing>;
     run(principalId: string, sessionId: string, inverseId: string): Promise<GoogleUndoRun>;
   };
   /**
@@ -1251,6 +1252,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   // This host as the writer of its `google_call` lines (#5604 review F1): each line names it with its call's epoch.
   const auditWriter = randomUUID();
 
+  /** The generation of the call or undo a flight counts: what it records names it. */
+  const generationOf = (flight: GoogleFlight): GovernanceWriterGeneration => ({
+    writer: auditWriter,
+    epoch: flight.epoch,
+  });
+
   /** A call or display read starts: it is counted before its first await, so a fence raised after this sees it. Reads nothing the caller gave. */
   function enter(): GoogleFlight {
     const controller = new AbortController();
@@ -1378,6 +1385,16 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         requestPermission: {
           enumerable: true,
           value: wrap((request) => surface.requestPermission(request)),
+        },
+        // A decision names its call's generation, so the store refuses one still on its way once the purge fenced it (#5974).
+        record: {
+          enumerable: true,
+          value: ((event, inverse) =>
+            surface.record(
+              event,
+              inverse,
+              generationOf(flight),
+            )) satisfies GoogleWriteTurn["record"],
         },
         [GOOGLE_WRITE_SURFACE]: { value: surface },
       }) as GoogleWriteTurn);
@@ -2343,7 +2360,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     scope: () => GoogleAuditScope,
     event: () => GoogleCallAudit,
   ): Promise<void> {
-    const generation: GovernanceWriterGeneration = { writer: auditWriter, epoch: flight.epoch };
+    const generation = generationOf(flight);
     // Everything, the line's own fields included, is read inside the guard.
     let service = "Google";
     try {
@@ -2910,7 +2927,25 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     ...(undo
       ? {
           undo: {
-            list: (sessionId: string) => undo.list(sessionId),
+            // While Google is disconnected, or that cannot be told, no inverse is offered (#5974): the undo would
+            // refuse. The home's kept disconnect says so after a restart too, the fence before it is kept. A status
+            // whose home failed its check, or whose probe did, never read that record: its null proves nothing.
+            list: async (sessionId: string) => {
+              const flight = enter();
+              try {
+                let connected = false;
+                try {
+                  const status = await options.credential.status();
+                  connected =
+                    status.home.check === "ok" && !status.disconnect && (await admitted(flight));
+                } catch {
+                  /* Unknown is not connected. */
+                }
+                return undo.list(sessionId, connected && live(flight));
+              } finally {
+                flight.end();
+              }
+            },
             compensate: async (principalId, sessionId, request, owns) => {
               const flight = enter();
               const current = () =>
@@ -2950,6 +2985,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                       flight.controller.signal,
                       audit,
                       () => flight.epoch < purgedEpoch,
+                      generationOf(flight),
                     ),
                 );
                 // As for a turn write, a cancelled dispatch gets either
