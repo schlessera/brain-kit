@@ -262,6 +262,11 @@ describe("parseRssItems: the description is the HTML that was sent (#1816)", () 
       "&#0; &#xD800; &#x110000; &#99999999999;",
       "&#0; &#xD800; &#x110000; &#99999999999;",
     ],
+    [
+      "inline markup after CDATA",
+      "<![CDATA[a]]> <b>&lt;oar&gt;</b>",
+      "<![CDATA[a]]> <b>&lt;oar&gt;</b>",
+    ],
     ["an unclosed CDATA section", "&lt;b&gt; <![CDATA[oar", "&lt;b&gt; <![CDATA[oar"],
     ["a CDATA start inside CDATA", "<![CDATA[a <![CDATA[ b &lt;]]>", "a <![CDATA[ b &lt;"],
     ["nothing", "", ""],
