@@ -214,8 +214,14 @@ and matched 78 of the 80 held-out labels. The two others, `thief-goat` and
 `save-battery`, were narrowed, and 13 tuning queries were reworded or relabelled.
 A [second blind reading](https://github.com/schlessera/brain-kit/issues/920#issuecomment-8239310083)
 matched 14 of those 15, both held-out ones included. The last, `stale-bio`, was
-reworded again. It needs a new blind reading before a reranker decision uses the
-set, and so does any query changed later.
+reworded, and a third reading matched it. That reading also repeated five
+unchanged tuning queries. It gave the same current answers, but for `leave-date`
+it left out the four notes marked `stale`. They say that permission to leave is
+still pending, which a later message settles, but they name no day. Whether such
+a note is an outdated answer or none at all is a judgment: the first two readings
+counted them and the third did not. They stay marked, so read that query's
+`current_first` with care. A query that changes later needs a new blind reading
+before a reranker decision uses the set.
 
 `evals/expected-ranks.json` records, per query, the rank of its expected path
 from `brain eval --mode fts --rerank heuristic`, plus `current_first` for
