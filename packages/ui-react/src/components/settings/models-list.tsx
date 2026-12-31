@@ -8,7 +8,6 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils.js";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { PANE_GRID, Prose, WIDE_CONTENT } from "./prose.js";
 
 /**
@@ -38,7 +37,6 @@ interface ModelsCatalogViewProps {
 }
 
 export function ModelsCatalogView(p: ModelsCatalogViewProps) {
-  const refreshFocus = useRestoreDisabledFocus(p.refreshing);
   const catalog = p.catalog;
   const visibleCount = catalog?.models.filter((m) => !m.hidden).length ?? 0;
   return (
@@ -123,11 +121,7 @@ export function ModelsCatalogView(p: ModelsCatalogViewProps) {
           size="sm"
           block={false}
           disabled={p.refreshing}
-          buttonRef={refreshFocus.ref}
-          onClick={() => {
-            refreshFocus.arm();
-            p.onRefresh();
-          }}
+          onClick={p.onRefresh}
         />
       </div>
     </div>

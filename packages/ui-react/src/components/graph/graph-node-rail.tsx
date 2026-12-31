@@ -114,7 +114,13 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
 
   return (
     <>
-      <div ref={detailsHost} data-discovery-node-details="">
+      <div
+        ref={detailsHost}
+        data-discovery-node-details=""
+        data-discovery-expand-disabled={
+          actions.expandDisabled && !actions.expandLoading ? "" : undefined
+        }
+      >
         <ContactCard
           label={node.title || node.path}
           role={`${kindLabel} · ${node.path}`}

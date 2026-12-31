@@ -3,7 +3,6 @@ import { useShallow } from "zustand/react/shallow";
 import { Button, StatusIndicator, type StatusIndicatorFact } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import { useLocalWorkStatus } from "../../hooks/use-local-work.js";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { draftIndicatorView } from "../../lib/draft-indicator.js";
 import { CompareDrafts, openOtherVersion } from "./draft-save-line.js";
 import type { QueuedFile } from "../../lib/attachment-queue.js";
@@ -53,7 +52,6 @@ export const DraftIndicator = memo(function DraftIndicator({
   const [epoch, setEpoch] = useState(0);
   const [comparing, setComparing] = useState(false);
   const [checking, setChecking] = useState(false);
-  const checkFocus = useRestoreDisabledFocus(checking);
   const [checked, setChecked] = useState<{
     edit: number;
     result: Exclude<CheckResult, "saved">;
@@ -159,9 +157,7 @@ export const DraftIndicator = memo(function DraftIndicator({
         reach
         {...extra}
         onClick={onClick}
-        buttonRef={
-          name === "compare" ? compareButton : name === "check" ? checkFocus.ref : undefined
-        }
+        buttonRef={name === "compare" ? compareButton : undefined}
       />
     </span>
   );
@@ -172,7 +168,6 @@ export const DraftIndicator = memo(function DraftIndicator({
         "check",
         checking ? "Checking…" : "Check again",
         () => {
-          checkFocus.arm();
           void check();
         },
         { disabled: checking },

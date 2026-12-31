@@ -12,7 +12,6 @@ import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { z } from "zod";
 import { Button, Overlay, TextButton } from "@schlessera/brain-ui-kit";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { ATTACHMENT_DIR, type FileContentResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { ApiRequestError, requestJson } from "../../lib/api-client.js";
 import { watchSignIn } from "../../lib/auth-lock.js";
@@ -333,8 +332,6 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
     if (created) field.current?.focus();
   }, [created]);
   const busy = status === "revoking";
-  const revokeFocus = useRestoreDisabledFocus(busy);
-  const copyFocus = useRestoreDisabledFocus(busy || status === "copying");
   async function copy(url: string) {
     setStatus("copying");
     try {
@@ -400,11 +397,7 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
           tone="danger"
           block={false}
           reach
-          buttonRef={revokeFocus.ref}
-          onClick={() => {
-            revokeFocus.arm();
-            void revoke();
-          }}
+          onClick={() => void revoke()}
           disabled={busy}
         />
         {"url" in item && (
@@ -412,11 +405,7 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
             label="Copy link"
             block={false}
             reach
-            buttonRef={copyFocus.ref}
-            onClick={() => {
-              copyFocus.arm();
-              void copy(item.url);
-            }}
+            onClick={() => void copy(item.url)}
             disabled={busy || status === "copying"}
           />
         )}

@@ -8,7 +8,6 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 
 const pending = (receipt: TurnRevertReceipt | null) =>
   !!receipt && ["waiting", "applying", "unknown"].includes(receipt.state);
@@ -49,7 +48,6 @@ export function useTurnRevert(
     operation = useRef<string | null>(null),
     announced = useRef<string | null>(null);
   const latestReceipt = useRef<TurnRevertReceipt | null>(null);
-  const checkFocus = useRestoreDisabledFocus(posting);
   const [announcement, setAnnouncement] = useState(""),
     [loadedKey, setLoadedKey] = useState(key);
   if (loadedKey !== key) {
@@ -286,11 +284,7 @@ export function useTurnRevert(
               tone="quiet"
               reach
               disabled={posting}
-              buttonRef={checkFocus.ref}
-              onClick={() => {
-                checkFocus.arm();
-                void check();
-              }}
+              onClick={() => void check()}
             />
           )}
           {["complete", "partial"].includes(receipt.state) && receipt.undoAvailable && (

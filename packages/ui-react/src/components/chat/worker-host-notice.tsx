@@ -1,6 +1,5 @@
 import { Button, Callout, UnreadableFoldersNotice } from "@schlessera/brain-ui-kit";
 
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { useWorkerHostStatus } from "../../hooks/use-worker-host.js";
 import { ProseLink } from "./prose-link.js";
 
@@ -26,7 +25,6 @@ interface WorkerHostNoticeViewProps {
  * server with the same requirement.
  */
 function WorkerHostNoticeView({ requirement, checking, onCheck }: WorkerHostNoticeViewProps) {
-  const checkFocus = useRestoreDisabledFocus(checking);
   return (
     <div className="mb-2 flex items-start gap-2" role="status" data-worker-host-notice="">
       <div className="min-w-0 flex-1">
@@ -45,12 +43,8 @@ function WorkerHostNoticeView({ requirement, checking, onCheck }: WorkerHostNoti
         size="sm"
         block={false}
         disabled={checking}
-        buttonRef={checkFocus.ref}
         reach
-        onClick={() => {
-          checkFocus.arm();
-          onCheck();
-        }}
+        onClick={onCheck}
       />
     </div>
   );

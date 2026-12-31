@@ -1,5 +1,4 @@
 import { Button, IconButton, Toggle, Placeholder } from "@schlessera/brain-ui-kit";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { Loader2, Pencil, Trash2, Upload } from "../icons.js";
 import type { SkillEntry, SkillInstallOutcome } from "../../lib/api-client.js";
 import { cn } from "../../lib/utils.js";
@@ -280,7 +279,6 @@ interface SkillEditorProps {
 }
 
 export function SkillEditor(p: SkillEditorProps) {
-  const saveFocus = useRestoreDisabledFocus(p.saving);
   return (
     <div className="flex h-full min-h-0 flex-col p-4">
       <div className="flex items-center justify-between gap-2">
@@ -299,11 +297,7 @@ export function SkillEditor(p: SkillEditorProps) {
               size="sm"
               block={false}
               disabled={p.saving}
-              buttonRef={saveFocus.ref}
-              onClick={() => {
-                saveFocus.arm();
-                p.onSave();
-              }}
+              onClick={p.onSave}
             />
           )}
           <Button

@@ -1,5 +1,4 @@
 import { Button, IconButton } from "@schlessera/brain-ui-kit";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { trackBytes, trackDisplayName } from "../../lib/track-uploads.js";
 import { useEffect, useMemo, useRef } from "react";
 import { Share2, X } from "../icons.js";
@@ -52,7 +51,6 @@ function ShareCard({
   onConfirm: () => void;
   onDismiss: () => void;
 }) {
-  const addFocus = useRestoreDisabledFocus(busy);
   const images = useMemo(
     () => record.files.filter((file) => file.type.startsWith("image/")).slice(0, 4),
     [record.files],
@@ -107,11 +105,7 @@ function ShareCard({
           reach
           label={busy ? "Adding…" : "Add to brain"}
           disabled={busy}
-          buttonRef={addFocus.ref}
-          onClick={() => {
-            addFocus.arm();
-            onConfirm();
-          }}
+          onClick={onConfirm}
         />
         <Button tone="ghost" size="sm" block={false} reach label="Dismiss" onClick={onDismiss} />
       </div>

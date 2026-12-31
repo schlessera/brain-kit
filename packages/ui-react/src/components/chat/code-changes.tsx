@@ -2,7 +2,6 @@ import { useState } from "react";
 import type { CodeChangeReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { Button, DiffBlock } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useRestoreDisabledFocusGroup } from "../../hooks/use-restore-disabled-focus.js";
 
 /** One checkout entry inside the existing turn history. */
 export function CodeChanges({
@@ -24,7 +23,6 @@ export function CodeChanges({
   } | null>(null);
   const [confirming, setConfirming] = useState(false),
     [pending, setPending] = useState(false);
-  const focus = useRestoreDisabledFocusGroup(pending);
   const [operation, setOperation] = useState<string | null>(null),
     [message, setMessage] = useState("");
   const [conflict, setConflict] = useState<{
@@ -105,9 +103,7 @@ export function CodeChanges({
           reach
           block={false}
           disabled={pending}
-          buttonRef={focus.refFor("review")}
           onClick={() => {
-            focus.arm("review");
             void review();
           }}
         />
@@ -118,11 +114,7 @@ export function CodeChanges({
             reach
             block={false}
             disabled={pending}
-            buttonRef={focus.refFor("revert")}
-            onClick={() => {
-              focus.arm("revert");
-              setConfirming(true);
-            }}
+            onClick={() => setConfirming(true)}
           />
         )}
         {operation && (
@@ -132,9 +124,7 @@ export function CodeChanges({
             reach
             block={false}
             disabled={pending}
-            buttonRef={focus.refFor("reconcile")}
             onClick={() => {
-              focus.arm("reconcile");
               void reconcile();
             }}
           />
@@ -152,9 +142,7 @@ export function CodeChanges({
               reach
               block={false}
               disabled={pending}
-              buttonRef={focus.refFor("confirm")}
               onClick={() => {
-                focus.arm("confirm");
                 void revert();
               }}
             />

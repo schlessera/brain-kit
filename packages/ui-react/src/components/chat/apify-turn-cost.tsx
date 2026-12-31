@@ -3,7 +3,6 @@ import { Button, Callout } from "@schlessera/brain-ui-kit";
 import type { ApifySettingsRead, TurnBudgetReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { openApifySettings } from "../../lib/apify-focus.js";
 import { COVERAGE_NOTE, receiptApify, runLine, scopeSummary, usd } from "../../lib/apify.js";
 
@@ -221,7 +220,6 @@ export function useApifyTurn(
 
 /** Above the turn: unresolved remote work after a local stop or an unknown start. */
 export function ApifyTurnNotice({ state }: { state: ReturnType<typeof useApifyTurn> }) {
-  const checkFocus = useRestoreDisabledFocus(state.checking);
   const runs = state.read?.spend.unresolved ?? [];
   if (!runs.length) return null;
   const bound = runs.reduce((sum, run) => sum + run.liability_usd, 0);
@@ -243,11 +241,7 @@ export function ApifyTurnNotice({ state }: { state: ReturnType<typeof useApifyTu
           block={false}
           reach
           disabled={state.checking}
-          buttonRef={checkFocus.ref}
-          onClick={() => {
-            checkFocus.arm();
-            state.check();
-          }}
+          onClick={state.check}
         />
         <Button
           label="Details"

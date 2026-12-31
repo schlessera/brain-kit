@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Overlay } from "@schlessera/brain-ui-kit";
-import { useRestoreDisabledFocusGroup } from "../../../hooks/use-restore-disabled-focus.js";
 import type { BrainUiRoot } from "../../../root.js";
 import { bytes, exactBytes, humanReason, knownLinks, time } from "./storage-model.js";
 import { StorageDelta } from "./storage-observations.js";
@@ -38,7 +37,6 @@ export function StorageDialogs({
 }) {
   const fileHeading = useRef<HTMLHeadingElement>(null),
     reviewHeading = useRef<HTMLHeadingElement>(null);
-  const receiptFocus = useRestoreDisabledFocusGroup(view.busy);
   const file = view.inspected,
     receipt = view.receipt,
     review = receipt?.review,
@@ -320,11 +318,7 @@ export function StorageDialogs({
                           ariaLabel={`Undo removal of ${item.path}`}
                           reach
                           disabled={view.busy || running(receipt.state)}
-                          buttonRef={receiptFocus.refFor(`undo:${item.path}`)}
-                          onClick={() => {
-                            receiptFocus.arm(`undo:${item.path}`);
-                            void view.undo(item.path);
-                          }}
+                          onClick={() => void view.undo(item.path)}
                         />
                       ) : (
                         item.state === "removed" && (
@@ -340,11 +334,7 @@ export function StorageDialogs({
                     tone="quiet"
                     reach
                     disabled={view.busy}
-                    buttonRef={receiptFocus.refFor("cancel")}
-                    onClick={() => {
-                      receiptFocus.arm("cancel");
-                      void view.cancelRemoval();
-                    }}
+                    onClick={() => void view.cancelRemoval()}
                   />
                 )}
                 <Button
@@ -352,11 +342,7 @@ export function StorageDialogs({
                   tone="quiet"
                   reach
                   disabled={view.busy}
-                  buttonRef={receiptFocus.refFor("check")}
-                  onClick={() => {
-                    receiptFocus.arm("check");
-                    void view.checkReceipt();
-                  }}
+                  onClick={() => void view.checkReceipt()}
                 />
                 {terminal && (
                   <>

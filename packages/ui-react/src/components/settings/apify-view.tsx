@@ -1,6 +1,5 @@
 import { useRef, type KeyboardEvent, type Ref } from "react";
 import { Button, Callout, Surface } from "@schlessera/brain-ui-kit";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import type {
   ApifyGrantRead,
   ApifyPolicyMode,
@@ -138,7 +137,6 @@ function ProviderCard({
   headingRef?: Ref<HTMLHeadingElement>;
 }) {
   const enabled = read.policy.enabled;
-  const checkFocus = useRestoreDisabledFocus(checking);
   return (
     <section aria-labelledby="apify-provider-heading" className="space-y-2">
       <h4 id="apify-provider-heading" ref={headingRef} tabIndex={-1} className={HEADING}>
@@ -212,11 +210,7 @@ function ProviderCard({
                 block={false}
                 reach
                 disabled={checking}
-                buttonRef={checkFocus.ref}
-                onClick={() => {
-                  checkFocus.arm();
-                  onCheck();
-                }}
+                onClick={onCheck}
               />
             )}
             {card.view === "policy_invalid" && (

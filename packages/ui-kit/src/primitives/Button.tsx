@@ -1,8 +1,11 @@
 import {
   forwardRef,
   useCallback,
+  useEffect,
+  useRef,
   type AriaAttributes,
   type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
   type MouseEvent,
   type Ref,
 } from "react";
@@ -141,6 +144,11 @@ export type ButtonProps = {
     }
 );
 
+const focusLostToDocument = (doc: Document): boolean => {
+  const active = doc.activeElement;
+  return !active || active === doc.body || active === doc.documentElement;
+};
+
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   { buttonRef, ...p },
   ref,
@@ -164,13 +172,87 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   const ariaDisabled = !disabled && p.ariaDisabled === true;
   const layout = buildButtonLayout(p, true);
 
+  const elRef = useRef<HTMLButtonElement | null>(null);
+  const armedRef = useRef(false);
+  const sawDisabledRef = useRef(disabled);
+  const disarmFrameRef = useRef<number | null>(null);
+
+  const cancelDisarmFrame = () => {
+    if (disarmFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(disarmFrameRef.current);
+      disarmFrameRef.current = null;
+    }
+  };
+
+  useEffect(() => cancelDisarmFrame, []);
+
   const setRef = useCallback(
     (node: HTMLButtonElement | null) => {
+      elRef.current = node;
       assignRef(ref, node);
       assignRef(buttonRef, node);
     },
     [ref, buttonRef],
   );
+
+  // A focused native <button> drops focus to document.body when disabled.
+  // Restore focus once the transient disabled hold clears only when this
+  // button was pressed while focused, and only if neither the user nor parent
+  // focus management (dialog, error field, etc.) moved focus elsewhere (#1474).
+  useEffect(() => {
+    const button = elRef.current;
+    if (!button) return;
+    const doc = button.ownerDocument;
+
+    if (disabled) {
+      cancelDisarmFrame();
+      sawDisabledRef.current = true;
+      if (!armedRef.current) return;
+      if (!focusLostToDocument(doc) && doc.activeElement !== button) {
+        armedRef.current = false;
+        return;
+      }
+      const onFocusIn = (event: FocusEvent) => {
+        if (event.target instanceof Node && event.target !== elRef.current) {
+          armedRef.current = false;
+        }
+      };
+      const onPointerDown = (event: PointerEvent) => {
+        const current = elRef.current;
+        if (
+          event.target instanceof Node &&
+          (!current || (event.target !== current && !current.contains(event.target)))
+        ) {
+          armedRef.current = false;
+        }
+      };
+      doc.addEventListener("focusin", onFocusIn, true);
+      doc.addEventListener("pointerdown", onPointerDown, true);
+      return () => {
+        doc.removeEventListener("focusin", onFocusIn, true);
+        doc.removeEventListener("pointerdown", onPointerDown, true);
+      };
+    }
+
+    const wasDisabled = sawDisabledRef.current;
+    sawDisabledRef.current = false;
+    const wasArmed = armedRef.current;
+    armedRef.current = false;
+    if (!wasDisabled || !wasArmed) return;
+
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const current = elRef.current;
+      if (!current || !current.isConnected || current.disabled) return;
+      if (focusLostToDocument(current.ownerDocument)) {
+        current.focus({ preventScroll: true });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [disabled]);
 
   const dataAttrs: Record<string, string> = {};
   for (const [key, value] of Object.entries(p)) {
@@ -179,14 +261,35 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     }
   }
 
+  const disarmIfNotDisabled = () => {
+    disarmFrameRef.current = null;
+    if (!elRef.current?.disabled) {
+      armedRef.current = false;
+    }
+  };
+
   const handleClick = disabled
     ? undefined
-    : ariaDisabled && type !== "button"
-      ? (event: MouseEvent<HTMLButtonElement>) => {
-          event.preventDefault();
-          p.onClick?.(event);
+    : (event: MouseEvent<HTMLButtonElement>) => {
+        const current = elRef.current;
+        if (current && current.ownerDocument.activeElement === current) {
+          armedRef.current = true;
+          cancelDisarmFrame();
+          if (typeof requestAnimationFrame === "function") {
+            disarmFrameRef.current = requestAnimationFrame(disarmIfNotDisabled);
+          }
         }
-      : p.onClick;
+        if (ariaDisabled && type !== "button") {
+          event.preventDefault();
+        }
+        p.onClick?.(event);
+      };
+
+  const handleBlur = (event: ReactFocusEvent<HTMLButtonElement>) => {
+    if (event.relatedTarget !== null || !elRef.current?.disabled) {
+      armedRef.current = false;
+    }
+  };
 
   return (
     <button
@@ -222,6 +325,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       formMethod={p.formMethod}
       formNoValidate={p.formNoValidate}
       formTarget={p.formTarget}
+      onBlur={handleBlur}
       onClick={handleClick}
     >
       {renderButtonInner(p, layout)}

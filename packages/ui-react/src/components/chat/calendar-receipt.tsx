@@ -1,5 +1,4 @@
 import { Button, GoogleCalendarApprovalCard } from "@schlessera/brain-ui-kit";
-import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import type { JournalOutwardAction } from "@schlessera/brain-ui-sdk/protocol";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -145,7 +144,6 @@ function SeparateChange({
   const [preview, setPreview] = useState<CalendarPreview>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const reviewFocus = useRestoreDisabledFocus(busy);
   const pending = useRef(false);
   const [closed, setClosed] = useState(() => Date.now() >= expiresAt);
   useEffect(() => {
@@ -204,11 +202,7 @@ function SeparateChange({
           label={busy ? "Checking Calendar…" : "Review separate change"}
           reach
           disabled={busy}
-          buttonRef={reviewFocus.ref}
-          onClick={() => {
-            reviewFocus.arm();
-            void review();
-          }}
+          onClick={() => void review()}
         />
       )}
     </div>
