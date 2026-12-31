@@ -2,8 +2,8 @@
  * The session list across a reconnect (#3231). The same login keeps its rows
  * until the next read answers: a failed or slow read must not empty the pane.
  * A read begun on the earlier connection can no longer change them, a chat the
- * host says is gone leaves at once, and another login's rows never stay. Real
- * roots and their real stores; only the socket and the host are scripted.
+ * host says is gone leaves at once, and once the page has met chat deletion
+ * another login's rows never stay. Real roots and their real stores; only the socket and the host are scripted.
  */
 import { afterEach, expect, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
@@ -57,7 +57,7 @@ const listing = (rows: Row[], retained: object = {}) =>
   Response.json({ sessions: rows, ...retained });
 const down = () => new Response(null, { status: 503 });
 
-async function boot(chatDeletion: boolean) {
+async function boot(chatDeletion: boolean, login: string | null = "odysseus") {
   const host = {
     list: (_cursor: string | null): Response | Promise<Response> => listing([ithaca, pylos]),
     history: (id: string): Response | Promise<Response> => Response.json({ id, messages: [] }),
@@ -88,7 +88,7 @@ async function boot(chatDeletion: boolean) {
     socket.onopen?.();
     socket.onmessage?.({ data: JSON.stringify(first) } as MessageEvent);
   };
-  greet(hello("odysseus", chatDeletion));
+  greet(hello(login, chatDeletion));
   await sessions.getState().refresh();
   await settle();
   const page = {
@@ -139,22 +139,80 @@ for (const [name, before, after] of [
     await page.refresh();
     expect(page.pane()).toEqual({ rows: ["pylos"], loading: false, warning: null });
   });
+}
 
+/** Every pane and link the page showed from now until `stop`. */
+function watch(page: Awaited<ReturnType<typeof boot>>) {
+  const shown: string[] = [];
+  const { sessions, handoff } = page.root.stores;
+  const stops = [
+    sessions.subscribe((s) => shown.push(...s.sessions.map((r) => r.id))),
+    handoff.subscribe((s) => shown.push(...Object.keys(s.from))),
+  ];
+  return () => {
+    for (const stop of stops) stop();
+    return shown;
+  };
+}
+
+// A page that has met chat deletion, before the switch or with it.
+for (const [name, before, after, first, next] of [
+  ["with chat deletion", true, true, "odysseus", "telemachus"],
+  ["rolled back", true, false, "odysseus", "telemachus"],
+  ["rolled back to a host that names no login", true, false, "odysseus", null],
+  ["upgraded", false, true, "odysseus", "telemachus"],
+  ["upgraded from a host that named no login", false, true, null, "telemachus"],
+] as const) {
   test(`another login's rows never stay, ${name}`, async () => {
-    const page = await boot(before);
+    const page = await boot(before, first);
     page.host.list = down;
-    const shown: string[][] = [];
-    const stop = page.root.stores.sessions.subscribe((s) =>
-      shown.push(s.sessions.map((r) => r.id)),
-    );
-    page.reconnect(hello("telemachus", after));
-    // A page that never met deletion hides nothing on a switch, as before it existed.
-    if (before) expect([page.rows(), page.links()]).toEqual([[], []]);
+    const stop = watch(page);
+    page.reconnect(hello(next, after));
+    expect([page.rows(), page.links()], "AT_THE_HELLO").toEqual([[], []]);
     await settle();
-    stop();
-    if (before) expect(shown.flat()).toEqual([]);
+    await page.refresh();
+    expect(stop(), "a failed read brings nothing back").toEqual([]);
+    expect(page.pane()).toEqual({ rows: [], loading: false, warning: RETRY });
+    page.host.list = () => listing([{ id: "sparta", title: "Menelaus remembers" }]);
+    await page.refresh();
+    expect(page.pane()).toEqual({ rows: ["sparta"], loading: false, warning: null });
+  });
+
+  test(`the new login's list is asked for at once, and no earlier read answers for it, ${name}`, async () => {
+    const page = await boot(before, first);
+    const slow = Promise.withResolvers<Response>();
+    page.host.list = () => slow.promise.then((r) => r.clone());
+    void page.refresh();
+    await settle();
+    const stop = watch(page);
+    page.host.list = () => listing([]);
+    page.reconnect(hello(next, after));
+    expect(page.pane(), "not an empty account yet").toEqual({
+      rows: [],
+      loading: true,
+      warning: null,
+    });
+    slow.resolve(listing([ithaca, pylos]));
+    await settle();
+    expect(page.pane()).toEqual({ rows: [], loading: false, warning: null });
+    expect(stop()).toEqual([]);
   });
 }
+
+// Not a promise of this page: without chat deletion on either side it keeps
+// the earlier login's rows until the next read, as it did before #3231.
+test("a page that never met chat deletion replaces another login's rows with its next list only", async () => {
+  const page = await boot(false);
+  const { lists } = page.host;
+  page.host.list = down;
+  page.reconnect(hello("telemachus", false));
+  await settle();
+  expect([page.rows(), page.links()]).toEqual([["ithaca", "pylos"], ["pylos"]]);
+  expect(page.host.lists, "the hello asks for no list").toBe(lists);
+  page.host.list = () => listing([{ id: "sparta", title: "Menelaus remembers" }]);
+  await page.refresh();
+  expect([page.rows(), page.links()]).toEqual([["sparta"], []]);
+});
 
 test("a reconnect during a slow read keeps the rows, says it is loading, and drops that read's answer", async () => {
   const page = await boot(true);
@@ -216,24 +274,6 @@ test("the later pages of a walk begun before the reconnect change nothing", asyn
   await old;
   await settle();
   expect(page.pane()).toEqual({ rows: ["ithaca", "pylos"], loading: false, warning: RETRY });
-});
-
-test("another login's empty list says it is loading while the earlier read is out", async () => {
-  const page = await boot(true);
-  const slow = Promise.withResolvers<Response>();
-  page.host.list = () => slow.promise.then((r) => r.clone());
-  void page.refresh();
-  await settle();
-  page.host.list = () => listing([]);
-  page.reconnect(hello("telemachus", true));
-  expect(page.pane(), "not an empty account yet").toEqual({
-    rows: [],
-    loading: true,
-    warning: null,
-  });
-  slow.resolve(listing([ithaca]));
-  await settle();
-  expect(page.pane()).toEqual({ rows: [], loading: false, warning: null });
 });
 
 test("a chat deleted while the page was away leaves the kept rows without a new list", async () => {

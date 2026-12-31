@@ -467,6 +467,40 @@ test("a page that never met deletion is not checked at all", async () => {
   expect(page.requests.filter((r) => r.includes("/sessions"))).toHaveLength(before);
 });
 
+for (const first of ["odysseus", null])
+  test(`a login change on the hello that brings chat deletion hides the earlier login's chat, first ${first}`, async () => {
+    const page = boot(null, hello(first));
+    await settle();
+    const { deletions, sessions } = page.root.stores;
+    await sessions.getState().refresh();
+    page.host.list = () => new Response(null, { status: 503 });
+    page.host.history = () => new Response(null, { status: 503 });
+    await page.reconnect(hello("telemachus", true));
+    expect([page.hidden(), page.previous()], "KEPT_FOR_THE_EARLIER_LOGIN").toEqual([true, true]);
+    expect(deletions.getState().loginEpoch).toBe(1);
+    expect(sessions.getState().sessions).toEqual([]);
+    page.host.list = () => listing([other]);
+    await deletions.recheck();
+    expect(page.hidden(), "nor on Telemachus's own list").toBe(true);
+    page.host.list = () => listing([target]);
+    await page.reconnect(hello("odysseus", true));
+    expect([page.hidden(), page.previous()]).toEqual([false, false]);
+  });
+
+test("the same login on the hello that brings chat deletion is no switch", async () => {
+  const page = boot(null, hello("odysseus"));
+  await settle();
+  const { deletions } = page.root.stores;
+  const covered: boolean[] = [];
+  const stop = deletions.subscribe(() => covered.push(page.previous()));
+  await page.reconnect(hello("odysseus", true));
+  stop();
+  expect(covered, "a cover would unmount the composer in use").not.toContain(true);
+  expect(page.hidden()).toBe(false);
+  expect(deletions.getState().loginEpoch).toBe(0);
+  page.kept();
+});
+
 test("signing out during the older host's check leaves the chat hidden for the next login", async () => {
   const page = boot();
   await settle();

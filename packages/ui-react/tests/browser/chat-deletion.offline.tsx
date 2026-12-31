@@ -3962,6 +3962,58 @@ for (const stored of [true, false])
       expect(host.textContent).not.toContain("Oar over the shoulder");
     });
 
+for (const next of [owner, "telemachus"])
+  test(`a hello that brings chat deletion to an open page keeps only its own login's chats, ${next}`, async (ctx) => {
+    const s = await scene(ctx);
+    s.dispose();
+    s.model.capable = false;
+    // Without storage nothing tells this page that a host here ever deleted chats.
+    const { ui, host } = await s.tab(undefined, false, null);
+    const { chat, deletions, sessions, connection } = ui.stores;
+    chat.getState().setActiveSession(target);
+    chat.getState().addUserMessage(target, "Oar over the shoulder");
+    const composer = () => host.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+    await expect.poll(composer).not.toBeNull();
+    await userEvent.fill(composer()!, "Row at dawn");
+    const field = composer()!;
+    expect(document.activeElement).toBe(field);
+    expect(host.textContent).toContain(marker);
+    const list = Promise.withResolvers<Response>();
+    s.model.list = () => list.promise.then((r) => r.clone());
+    s.model.capable = true;
+    s.model.login = next;
+    s.net.drop();
+    await expect.poll(() => connection.getState().wsStatus).not.toBe("connected");
+    s.net.recover();
+    ui.connection.reconnectNow();
+    await expect.poll(() => deletions.getState().principal).toBe(next);
+    await frame();
+    const titles = () => [...host.querySelectorAll("[data-session]")].length;
+    if (next === owner) {
+      expect(titles(), "the same login keeps its rows").toBe(2);
+      list.resolve(Response.json({ sessions: s.model.rows }));
+      await expect.poll(() => deletions.getState().validating.size).toBe(0);
+      await expect.poll(() => sessions.getState().loading).toBe(false);
+      expect(composer(), "the composer was not mounted anew").toBe(field);
+      expect(field.value).toBe("Row at dawn");
+      await expect.poll(() => document.activeElement === field).toBe(true);
+      return;
+    }
+    expect(titles(), "ROWS_OF_THE_EARLIER_LOGIN").toBe(0);
+    expect(host.textContent).not.toContain(marker);
+    list.resolve(new Response(null, { status: 503 }));
+    await expect.poll(() => sessions.getState().refreshFailed).toBe(true);
+    await frame();
+    expect(titles(), "a failed read brings none back").toBe(0);
+    expect(host.textContent).not.toContain(marker);
+    expect(host.textContent).not.toContain("Oar over the shoulder");
+    expect(composer()?.value ?? "").not.toContain("Row at dawn");
+    s.model.list = () => Response.json({ sessions: [row("sparta", "Menelaus remembers")] });
+    await sessions.getState().refresh();
+    await expect.poll(() => host.textContent).toContain("Menelaus remembers");
+    expect(s.net.requests.filter((r) => r.url.includes("/chat-deletions"))).toEqual([]);
+  });
+
 /** A voice chat with no session of its own: only its opened profile names its owner. */
 async function voiceOnly(s: Awaited<ReturnType<typeof scene>>) {
   const voice = s.ui.connection.conversation;
