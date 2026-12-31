@@ -388,6 +388,12 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
   "module-jobs -> tests": {
     direction: "shared",
     imports: {
+      "packages/module-jobs/tests/board-audit-browser.test.ts": [
+        "tests/helpers/browser-launch.ts",
+        "tests/helpers/chrome-path.ts",
+        "tests/helpers/temp.ts",
+      ],
+      "packages/module-jobs/tests/board-audit.test.ts": ["tests/helpers/temp.ts"],
       "packages/module-jobs/tests/browser-absence.test.ts": ["tests/helpers/temp.ts"],
       "packages/module-jobs/tests/browser-politeness.test.ts": [
         "tests/helpers/browser-launch.ts",
