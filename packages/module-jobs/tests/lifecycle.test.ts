@@ -880,7 +880,7 @@ test("generated pipeline index newer than event date succeeds without moving ind
   const pipeRun = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
   expect(pipeRun.code, pipeRun.stderr).toBe(0);
   // Real pipeline run (stamped with today) does not block an earlier confirmed event.
-  const todayPipe = day(fields(pipeline).updated);
+  const todayPipe = String(day(fields(pipeline).updated));
   await apply(scheduled);
   expect(day(fields(pipeline).updated)).toBe(todayPipe >= on ? todayPipe : on);
   expect(day(fields(status).updated)).toBe(on);
