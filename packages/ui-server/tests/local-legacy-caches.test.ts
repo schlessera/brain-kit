@@ -23,7 +23,6 @@ import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { PROVIDER_CACHE_FILES } from "@schlessera/brain-host-runtime/internal";
 
 import { BRAIN_BIN, cleanup, makeTempBrain, runCli } from "../../core/tests/cli-harness";
-import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { until } from "../../../tests/helpers/until";
 import { createApp } from "../src/app";
 import {
@@ -32,7 +31,7 @@ import {
   type BrainApplicationIndexOutcome,
 } from "../src/brain/application";
 import { createBrainClient } from "../src/brain/client";
-import type { HostBoundary } from "../src/brain/host-boundary";
+import { createHostBoundary, type HostBoundary } from "../src/brain/host-boundary";
 import { createIndexBatch } from "../src/brain/index-batch";
 import { setCoreModuleLoaderForTesting } from "../src/core-peer";
 import { createUiDb } from "../src/db/client";
@@ -40,8 +39,10 @@ import { createInboxAction } from "../src/inbox/actions";
 import { createInboxStore } from "../src/inbox/store";
 import { indexReadBarrier } from "../src/routes/index-barrier";
 import { createFixtureApp } from "./helpers/native-app-fixture";
+import { installNativeBrainClientFixtures } from "./helpers/native-brain-client-fixture";
 import { testServerConfig } from "./helpers/test-config";
 
+const { createFixtureBrainClient } = installNativeBrainClientFixtures();
 const CACHES = [".context-cache.jsonl", ".asset-cache.jsonl"];
 const HELD =
   "not run, because an index would move .context-cache.jsonl and .asset-cache.jsonl into .brain-cache/; " +
@@ -166,22 +167,22 @@ test("a trusted boot leaves both files as they are, and says so", async () => {
 test("a hosted boot still starts the index that moves them", async () => {
   const repo = await repository(),
     server = await start(repo, "hosted");
-  const gone = () => repo.held().every((value) => value === null);
-  // Its index needs an isolated worker. Where the machine has none, the run it started fails.
+  // The index runs in the server's isolated worker, which publishes both moves together.
   await until(
-    () => gone() || server.lines.some((line) => line.includes("the keyed reindex")),
-    "the hosted boot's index",
-    watchdogMs(20_000),
+    () => repo.migrated() && repo.held().every((value) => value === null),
+    () => `HOSTED_BOOT_MIGRATES: ${server.lines.join("\n")}`,
+    20_000,
   );
   expect(server.lines.join("\n"), "HOSTED_IS_NOT_HELD").not.toContain("not run, because");
 }, 60_000);
 
 test("a hosted server's own index command still moves them", async () => {
   const repo = await repository();
-  await createBrainClient({ brainPath: repo.brain }).index();
+  // As a hosted server makes it: with a native manager, so it runs in the isolated worker.
+  await createFixtureBrainClient({ brainPath: repo.brain }).index();
   expect(repo.held(), "HOSTED_INDEX_MIGRATES").toEqual([null, null]);
   expect(repo.migrated()).toBe(true);
-});
+}, 60_000);
 
 test("the server refuses each of its own commands that would index, until the developer moves them", async () => {
   const repo = await repository(),
@@ -222,7 +223,12 @@ test("the server refuses each of its own commands that would index, until the de
 
 test("reading the hygiene list indexes nothing, so it is not refused", async () => {
   const repo = await repository(),
-    client = createBrainClient({ brainPath: repo.brain, keepLegacyCaches: true });
+    // As a trusted local server makes it.
+    client = createBrainClient({
+      brainPath: repo.brain,
+      boundary: createHostBoundary({ brainPath: repo.brain, exec: {}, local: { require() {} } }),
+      keepLegacyCaches: true,
+    });
   expect(await client.hygiene!(["list"]), "LIST_STAYS").toHaveProperty("entries");
   expect(repo.held()).toEqual(KEPT);
 });
