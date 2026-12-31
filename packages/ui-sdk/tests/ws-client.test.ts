@@ -14,14 +14,17 @@ import {
   type ServerMessage,
   type WebSocketClose,
 } from "../src/client/index.js";
+import type { BootstrapRequest } from "../src/protocol.js";
 
 // Observe native handles rather than replacing the clock: a silent fake socket
 // still owns a real handshake deadline, and its retries can outlive this file.
 let timeoutDescriptor: PropertyDescriptor;
 const timers = new Set<ReturnType<typeof setTimeout>>();
 const clients = new Set<BrainUiClient>();
+const scheduled: number[] = [];
 beforeEach(() => {
   timers.clear();
+  scheduled.length = 0;
   timeoutDescriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!;
   const timeout = globalThis.setTimeout;
   Object.defineProperty(globalThis, "setTimeout", {
@@ -29,6 +32,7 @@ beforeEach(() => {
     value: ((...args: Parameters<typeof setTimeout>) => {
       const handle = Reflect.apply(timeout, globalThis, args);
       timers.add(handle);
+      scheduled.push(Number(args[1]));
       return handle;
     }) as typeof setTimeout,
   });
@@ -1138,11 +1142,13 @@ describe("the client hello", () => {
         sessionSafetyHistory: true,
         askReceipts: true,
         followUpQueue: true,
+        historyPaging: true,
         followUpActions: true,
         toolResolution: true,
         sessionDialogue: true,
         dialogueTools: true,
         activityCompute: true,
+        budgetCompute: true,
         attachmentReads: true,
         imageMarkup: true,
         secretCapture: true,
@@ -1150,6 +1156,9 @@ describe("the client hello", () => {
         networkApprovalScopes: true,
         networkGrants: true,
         networkTurns: true,
+        incrementalHistory: true,
+        compactHistory: true,
+        inboxCatchUp: true,
       },
     });
   });
@@ -1236,11 +1245,13 @@ for (const capabilities of legacyHostCapabilities)
           sessionSafetyHistory: true,
           askReceipts: true,
           followUpQueue: true,
+          historyPaging: true,
           followUpActions: true,
           toolResolution: true,
           sessionDialogue: true,
           dialogueTools: true,
           activityCompute: true,
+          budgetCompute: true,
           attachmentReads: true,
           imageMarkup: true,
           secretCapture: true,
@@ -1248,7 +1259,145 @@ for (const capabilities of legacyHostCapabilities)
           networkApprovalScopes: true,
           networkGrants: true,
           networkTurns: true,
+          incrementalHistory: true,
+          compactHistory: true,
+          inboxCatchUp: true,
         },
       });
     },
   );
+
+test("only an established visible transport loss schedules the 150 ms retry", () => {
+  for (const [code, visible, first, delay] of [
+    [1006, true, "server_hello", 150],
+    [1006, true, "status", 150],
+    [1006, false, "status", 1000],
+    [1006, true, "invalid", 1000],
+    [1000, true, "status", 1000],
+    [1008, true, "status", 1000],
+    [4008, true, "status", 1000],
+  ] as const) {
+    const { client, socket } = setup();
+    client.setForeground(visible);
+    if (first === "server_hello") socket.deliver({ type: first, protocolRev: 5, capabilities: {} });
+    else socket.deliver({ type: first, status: "idle" });
+    scheduled.length = 0;
+    socket.close(code);
+    expect(scheduled).toEqual([delay]);
+    client.close();
+  }
+});
+
+describe("requests in the hello (#6278)", () => {
+  const resume = { type: "session_resume", sessionId: "raft" } as const;
+  const inbox = { type: "inbox_subscribe", view: "actions" } as const;
+  const proven = { ...resume, sinceIndex: 4, headDigest: "a".repeat(64) };
+  const greeting = (principalKey: string, helloBootstrap = true) => ({
+    type: "server_hello",
+    protocolRev: PROTOCOL_REV,
+    capabilities: { helloBootstrap },
+    principalKey,
+  });
+
+  /** A connection whose hello carries both requests. `during` runs with the host's first frame. */
+  function asking(
+    during: (client: BrainUiClient) => void = () => {},
+    hellos = Infinity,
+    chat: BootstrapRequest = proven,
+  ) {
+    const sockets: FakeSocket[] = [];
+    const urls: string[] = [];
+    let attempt = 0;
+    const client = ownedClient({
+      url: () => `ws://test/ws?attempt=${++attempt}`,
+      bootstrap: () =>
+        attempt > hellos ? null : { principalKey: "odysseus", requests: [chat, inbox] },
+      handlers: { onAny: () => during(client) },
+      socketFactory: (url) => {
+        urls.push(url);
+        sockets.push(new FakeSocket());
+        return sockets.at(-1) as unknown as WebSocket;
+      },
+    });
+    const open = () => {
+      sockets.at(-1)!.open();
+      return sockets.at(-1)!;
+    };
+    client.connect();
+    const socket = open();
+    const after = (of = socket) => of.sent.slice(1).map((raw) => JSON.parse(raw));
+    return { client, socket, sockets, urls, open, after };
+  }
+
+  test("a host that takes them is not asked again, until its first frame is handled", () => {
+    const { client, socket, after } = asking((it) => expect(it.send(inbox)).toBe(true));
+    expect(JSON.parse(socket.sent[0]!).bootstrap).toEqual({
+      principalKey: "odysseus",
+      requests: [proven, inbox],
+    });
+    // Asked before the greeting, as a page without a login gate does.
+    expect(client.send(resume)).toBe(true);
+    // Another chat is another request.
+    expect(client.send({ ...resume, sessionId: "scylla" })).toBe(true);
+    socket.deliver(greeting("odysseus"));
+    expect(after()).toEqual([{ ...resume, sessionId: "scylla" }]);
+    expect(client.send(resume)).toBe(true);
+    expect(after().at(-1)).toEqual(resume);
+  });
+
+  for (const [host, first] of Object.entries({
+    "does not take them": greeting("odysseus", false),
+    "greets another login": greeting("circe"),
+    "sends no hello": { type: "status", status: "idle" },
+  }))
+    test(`a host that ${host} gets each request made, once, after its first frame`, () => {
+      const { client, socket, after } = asking((it) => it.send(resume));
+      expect(client.send(proven)).toBe(true);
+      expect(client.send(resume)).toBe(true);
+      expect(after()).toEqual([]);
+      socket.deliver(first);
+      // Nobody asked for the inbox, so nothing asks this host for it.
+      expect(after()).toEqual([resume]);
+      socket.deliver({ type: "status", status: "idle" });
+      expect(after()).toEqual([resume, resume]);
+    });
+
+  test("a page of a chat and all of it are two requests, and each is asked once (#6706)", () => {
+    const paged = { ...resume, pageId: "voyage", limit: 100 };
+    for (const [offered, other] of [
+      [paged, resume],
+      [resume, paged],
+      [paged, { ...paged, pageId: "return" }],
+    ]) {
+      const { client, socket, after } = asking(undefined, Infinity, offered);
+      expect(client.send(offered!)).toBe(true);
+      expect(client.send(other!)).toBe(true);
+      socket.deliver(greeting("odysseus"));
+      expect(after()).toEqual([other]);
+    }
+  });
+
+  test("a pong settles nothing, and a drop before the greeting leaves nothing to send", () => {
+    const { client, socket, sockets, urls, open, after } = asking();
+    client.send(resume);
+    socket.deliver({ type: "pong", probeId: "p1" });
+    expect(after()).toEqual([]);
+    socket.close(1006);
+    client.reconnectNow();
+    expect(sockets).toHaveLength(2);
+    const next = open();
+    next.deliver(greeting("odysseus", false));
+    expect(after(next)).toEqual([]);
+    expect(urls).toEqual(["ws://test/ws?attempt=1", "ws://test/ws?attempt=2"]);
+  });
+
+  test("a hello without requests leaves none of the last one's claimed", () => {
+    const { client, socket, open, after } = asking(undefined, 1);
+    socket.close(1006);
+    client.reconnectNow();
+    const next = open();
+    expect(JSON.parse(next.sent[0]!)).not.toHaveProperty("bootstrap");
+    client.send(resume);
+    expect(after(next)).toEqual([resume]);
+  });
+});

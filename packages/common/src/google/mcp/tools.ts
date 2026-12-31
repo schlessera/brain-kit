@@ -29,8 +29,8 @@ import type { outputs } from "./codecs.js";
  * the model's input. `send_message` takes explicit fields only: never a
  * `draftId`, which sends whatever the draft holds at send time, and never a
  * `replyToMessageId`, whose effect on the sent body the reference does not
- * state; a reply joins its thread by `replyThreadId`. `trash_message` takes
- * one message id.
+ * state; a reply joins its thread by `replyThreadId`. `trash_message` and
+ * `untrash_message` (an undo's, #6003) take one message id.
  */
 function writeTools() {
   const plain = z
@@ -100,6 +100,7 @@ function writeTools() {
       includeSignature: z.literal(false),
     }),
     trash_message: z.strictObject({ messageId }),
+    untrash_message: z.strictObject({ messageId }),
   };
 }
 
@@ -277,6 +278,7 @@ const MCP_WRITE_TOOLS = [
   "update_draft",
   "send_message",
   "trash_message",
+  "untrash_message",
 ] as const satisfies readonly Tool[];
 export type McpWriteTool = (typeof MCP_WRITE_TOOLS)[number];
 export type McpWriteInput<T extends McpWriteTool> = z.input<(typeof tools)[T]>;

@@ -9,11 +9,8 @@ import {
   WITHHELD_KEYS_ENV,
 } from "@schlessera/brain-common/internal/provider-unavailable";
 import { PROVIDER_RELAY_SOCKET_ENV } from "@schlessera/brain-common/internal/provider-relay";
-import {
-  HOST_GIT_CREDENTIAL_ENV,
-  HOST_ONLY_SECRET_ENV,
-  WORKER_PROVIDER_CREDENTIAL_ENV,
-} from "@schlessera/brain-ui-sdk/internal";
+import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
+import { HOST_GIT_CREDENTIAL_ENV, HOST_ONLY_SECRET_ENV } from "@schlessera/brain-ui-sdk/internal";
 import {
   MODULE_GITHUB_SOCKET_ENV,
   workerEnvironmentArgs,

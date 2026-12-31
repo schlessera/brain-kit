@@ -13,7 +13,8 @@
  *   host is one the adapter names in `detailHosts`. Never `url`: on boards
  *   that have one it is the apply link, somebody else's site. A board that
  *   names no detail hosts is never enriched, so a feed URL pointing
- *   anywhere cannot send enrichment off the board.
+ *   anywhere cannot send enrichment off the board. Its rows that end up with
+ *   no description are counted in one report line instead (#6864).
  * - **Once per posting.** Rows with the same `(source, source_id)` are one
  *   stored row, so they cost one request and count once — and if any of them
  *   already has a description, none is fetched, since the upsert would let
@@ -41,12 +42,13 @@
 import {
   extractJsonLd,
   jsonLdByType,
-  stripHtml,
   type FetchOptions,
   type ScrapeClient,
+  Semaphore,
+  hostOf,
 } from "@schlessera/brain-scrape";
-import { Semaphore, hostOf } from "@schlessera/brain-scrape/internal";
 
+import { htmlToText } from "./html-text.js";
 import type { RawJob, Source } from "./types.js";
 
 export interface EnrichmentConfig {
@@ -123,6 +125,8 @@ interface BoardPlan {
   /** One entry per posting; `jobs` holds every row that shares its identity. */
   wanted: Array<{ jobs: RawJob[]; url: string }>;
   granted: number;
+  /** Postings with no description, on a board that names no detail hosts. */
+  undescribed: number;
 }
 
 /** The part of an error worth quoting: its first line, not a whole HTML body. */
@@ -147,7 +151,7 @@ function detailUrl(job: RawJob, hosts: readonly string[]): string | undefined {
  * stores. `<p>&nbsp;</p>` is not a description, from a page or from a feed.
  */
 function hasText(description: string | undefined): boolean {
-  return !!description && stripHtml(description).trim().length > 0;
+  return !!description && htmlToText(description).trim().length > 0;
 }
 
 /** The first `JobPosting` description on a page that has text, as served. */
@@ -186,14 +190,19 @@ export function createEnricher(
       else groups.set(job.source_id, [job]);
     }
     const wanted: BoardPlan["wanted"] = [];
+    let undescribed = 0;
     for (const jobs of groups.values()) {
       if (jobs.some((job) => hasText(job.description))) continue;
+      if (hosts.length === 0) {
+        if (!board.isDescribed?.(jobs[0])) undescribed++;
+        continue;
+      }
       const url = jobs.map((job) => detailUrl(job, hosts)).find(Boolean);
       if (!url) continue;
       if (board.isDescribed?.(jobs[0])) continue;
       wanted.push({ jobs, url });
     }
-    return { board, wanted, granted: 0 };
+    return { board, wanted, granted: 0, undescribed };
   }
 
   /**
@@ -216,7 +225,8 @@ export function createEnricher(
     }
   }
 
-  async function fetchPlan({ board, wanted, granted: count }: BoardPlan): Promise<EnrichmentStats> {
+  async function fetchPlan(entry: BoardPlan): Promise<EnrichmentStats> {
+    const { board, wanted, granted: count, undescribed } = entry;
     const stats: EnrichmentStats = { enriched: 0, failed: 0, truncated: 0, errors: [] };
     const granted = wanted.slice(0, count);
     stats.truncated = wanted.length - granted.length;
@@ -261,6 +271,12 @@ export function createEnricher(
       stats.errors.push(
         `${board.name}: ${stats.truncated} jobs left without a description — ` +
           `the run's cap of ${maxDetailPages} detail pages was reached`,
+      );
+    }
+    if (undescribed > 0) {
+      stats.errors.push(
+        `${board.name}: ${undescribed} jobs stored without a description — ` +
+          `the listing carried none and the board has no detail page to follow`,
       );
     }
     return stats;

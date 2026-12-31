@@ -57,7 +57,7 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { HOST_STOP_REASONS } from "../src/ws/host-stop";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import {
   SAFETY_ADMISSION_REFUSALS,
@@ -1322,13 +1322,7 @@ for (const change of ["review", "new-input", "remove", "revoke"] as const)
           }),
           "LIVE_WITHDRAWAL_COMMITS_BEFORE_BACKEND_SETTLES",
         ).toHaveLength(1);
-        req.bridge.emit({
-          type: "result",
-          sessionId: "ithaca",
-          isError: false,
-          durationMs: 1,
-          numTurns: 1,
-        });
+        req.bridge.emit(resultFrame("ithaca", { outcome: undefined, costUsd: undefined }));
         completed.resolve();
       },
     });
@@ -1701,13 +1695,7 @@ for (const kind of ["tool", "command", "policy", "actor", "google"] as const)
           });
           decision = result.behavior;
           if (result.behavior === "allow") await fetch(origin.url);
-          req.bridge.emit({
-            type: "result",
-            sessionId: "ithaca",
-            isError: false,
-            durationMs: 1,
-            numTurns: 1,
-          });
+          req.bridge.emit(resultFrame("ithaca", { outcome: undefined, costUsd: undefined }));
         },
       });
       const store = createActivityStore(f.db);
@@ -1850,13 +1838,7 @@ for (const failStore of [false, true])
           });
           decision = result.behavior;
           if (result.behavior === "allow") await fetch(origin.url);
-          req.bridge.emit({
-            type: "result",
-            sessionId: "ithaca",
-            isError: false,
-            durationMs: 1,
-            numTurns: 1,
-          });
+          req.bridge.emit(resultFrame("ithaca", { outcome: undefined, costUsd: undefined }));
         },
       });
       const store = createActivityStore(f.db);
@@ -3525,6 +3507,7 @@ for (const seeded of [false, true])
             createBridgeContext(host, turn, {
               promptText: "Return to Ithaca",
               backendId: "claude",
+              bridgeToolPrefix: "mcp__brain-ui__",
             }),
             () => bridge,
           ),
@@ -3671,6 +3654,7 @@ for (const invalidation of ["evidence", "trust", "authority"] as const)
         createBridgeContext(host, turn, {
           promptText: "Return to Ithaca",
           backendId: "claude",
+          bridgeToolPrefix: "mcp__brain-ui__",
         }),
         () => bridge,
       ),
@@ -3887,6 +3871,7 @@ test("host policy card opened after pending recording settles records root revis
       createBridgeContext(host, turn, {
         promptText: "Return to Ithaca",
         backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
       }),
       () => bridge,
     ),
@@ -4033,6 +4018,7 @@ test("host card fails closed instead of substituting causal local revision when 
       createBridgeContext(host, turn, {
         promptText: "Return to Ithaca",
         backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
       }),
       () => bridge,
     ),

@@ -62,7 +62,12 @@ const originalSendDescriptor = Object.getOwnPropertyDescriptor(ObservedSocket.pr
 if (observePreparation) Object.defineProperty(ObservedSocket.prototype, "send", { configurable: true, writable: true,
   value: function(this: WebSocket, ...args: Parameters<typeof originalSend>) {
     const result = Reflect.apply(originalSend, this, args);
-    try { recordPreparation(socketIds.get(this) ?? 0, "sent", JSON.parse(String(args[0]))); }
+    try {
+      const frame = JSON.parse(String(args[0]));
+      // A hello's requests are answered like frames of their own (#6278).
+      for (const each of [frame, ...(frame.bootstrap?.requests ?? [])])
+        recordPreparation(socketIds.get(this) ?? 0, "sent", each);
+    }
     catch { observationErrors++; }
     return result;
   } });
@@ -85,7 +90,17 @@ let disposeRoot: (() => void) | undefined;
 try {
   const root = createBrainUiRoot({ storagePrefix: "odysseus-continuity", config: { appName: "Odysseus’s notebook", assistantName: "Brain" } });
 
-  disposeRoot = () => root.dispose();
+  // The raw message listener above runs before the SDK starts its stability
+  // interval. Count only time after this socket's first frame was handled.
+  let readyAt: number | undefined;
+  const stopObserving = root.stores.connection.subscribe((state) => {
+    if (state.wsStatus !== "connected" || state.awaitingFirstFrame) readyAt = undefined;
+    else readyAt ??= Date.now();
+  });
+  disposeRoot = () => {
+    stopObserving();
+    root.dispose();
+  };
   const mount = document.getElementById("app");
   if (!mount) throw new Error("Connection-continuity fixture mount is missing");
   createRoot(mount).render(
@@ -113,6 +128,8 @@ try {
     __continuity: {
       backoff,
       connectionAttempts: () => connectionAttempts,
+      sinceReady: () => readyAt === undefined ? 0 : Date.now() - readyAt,
+      lastCloseCode: () => root.stores.connection.getState().lastCloseCode,
       handshakeFailures: () => root.stores.connection.getState().handshakeFailures,
       diagnostic: () => {
         const chat = root.stores.chat.getState();
@@ -165,6 +182,13 @@ try {
         if (queueReceiptOverflow) throw new Error("Continuity queue receipt capacity exceeded");
         return messages.map(message => queueReceipts.get(message) ?? 0);
       },
+      queueConfirmed: (sessionId: string) => {
+        const pending = root.stores.followUp.getState().pending[sessionId] ?? [];
+        const entry = pending[0];
+        return root.stores.chat.getState().activeSessionId === sessionId
+          && pending.length === 1 && entry?.confirmed === true && !!entry.requestId
+          && root.stores.drafts.getState().sends[entry.requestId]?.state === "accepted";
+      },
       queueOnlyUpdate: (message: string) => {
         const report = JSON.parse(message);
         const buffer = root.stores.chat.getState().buffers[report.sessionId];
@@ -196,7 +220,7 @@ try {
   });
   window.addEventListener("pagehide", () => {
     try { disposePreparation(); }
-    finally { try { root.dispose(); } finally { backoff.dispose(); } }
+    finally { try { disposeRoot?.(); } finally { backoff.dispose(); } }
   }, { once: true });
 } catch (error) {
   // Initialization can fail before pagehide is installed. Restore the fixture's

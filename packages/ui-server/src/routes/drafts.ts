@@ -1,14 +1,23 @@
+import { readBatch } from "./read-batch.js";
 import { Hono, type Context } from "hono";
 import { readBodyBytes } from "../middleware/body-limit.js";
 import {
   ALLOWED_IMAGE_MEDIA_TYPES,
   MAX_IMAGE_BYTES,
   SESSION_DRAFT_LIMITS,
-  type DraftOutgoing,
-  type DraftSnapshotWrite,
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import type { AppEnv } from "../app-env.js";
+import { invalid } from "../drafts/errors.js";
+import {
+  checkedDraftId,
+  checkedIdempotencyKey,
+  CONTROL,
+  draftSaveContent,
+  MAX_SNAPSHOTS,
+  preconditionRequired,
+  reference,
+} from "../drafts/save-request.js";
 import {
   DraftAuthError,
   DraftError,
@@ -23,8 +32,6 @@ import {
  * nothing. Responses are never cached: they carry unsent private text.
  */
 
-/** Most outgoing snapshots one save lists (#3588). */
-const MAX_SNAPSHOTS = SESSION_DRAFT_LIMITS.maxOutgoingSnapshots ?? 10;
 /**
  * A save body: the composer's 64 KiB of text and each snapshot's, even at
  * JSON's six-byte escapes, plus 64 KiB for ids (4,390,912 bytes).
@@ -32,17 +39,9 @@ const MAX_SNAPSHOTS = SESSION_DRAFT_LIMITS.maxOutgoingSnapshots ?? 10;
 const MAX_SAVE_BODY_BYTES = (1 + MAX_SNAPSHOTS) * 6 * SESSION_DRAFT_LIMITS.maxTextBytes + 64 * 1024;
 const MAX_BIND_BODY_BYTES = 4 * 1024;
 const MAX_NAME_CHARS = 255;
-const MAX_REFERENCE_CHARS = 256;
-const DRAFT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const REVISION = /^"?(\d{1,15})"?$/;
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
 
 class BodyTooLarge extends Error {}
-
-function invalid(message: string): DraftError {
-  return new DraftError(400, { error: "DRAFT_INVALID", message });
-}
 
 /** Read at most `limit` bytes, whatever Content-Length claims. */
 async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
@@ -75,54 +74,19 @@ async function readJson(c: Context, limit: number): Promise<Record<string, unkno
 class UnsupportedMedia extends Error {}
 
 function draftIdOf(c: Context): string {
-  const id = c.req.param("draftId") ?? "";
-  if (!DRAFT_ID.test(id)) throw invalid("The draft id is malformed.");
-  return id;
+  return checkedDraftId(c.req.param("draftId") ?? "");
 }
 
 function ifMatchOf(c: Context): number {
   const raw = c.req.header("if-match");
-  if (raw === undefined) {
-    throw new DraftError(428, {
-      error: "DRAFT_PRECONDITION_REQUIRED",
-      message: "Send If-Match with the revision you edited (0 to create).",
-    });
-  }
+  if (raw === undefined) throw preconditionRequired();
   const match = REVISION.exec(raw.trim());
   if (!match) throw invalid("If-Match must be a revision number.");
   return Number(match[1]);
 }
 
 function idempotencyKeyOf(c: Context): string {
-  const key = c.req.header("idempotency-key");
-  if (!key || !IDEMPOTENCY_KEY.test(key))
-    throw invalid("Send an Idempotency-Key of 1–128 letters, digits or ._:-");
-  return key;
-}
-
-function reference(value: unknown, label: string): string {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > MAX_REFERENCE_CHARS ||
-    CONTROL.test(value)
-  ) {
-    throw invalid(`${label} must be a short identifier.`);
-  }
-  return value;
-}
-
-const FILE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-
-function fileIdList(value: unknown, label: string): string[] {
-  if (
-    !Array.isArray(value) ||
-    value.length > 10 ||
-    value.some((id) => typeof id !== "string" || !FILE_ID.test(id))
-  ) {
-    throw invalid(`${label} must be an array of at most 10 file ids.`);
-  }
-  return value as string[];
+  return checkedIdempotencyKey(c.req.header("idempotency-key"));
 }
 
 export function createDraftRoutes(store: AwaitableDraftStore): Hono<AppEnv> {
@@ -162,7 +126,26 @@ export function createDraftRoutes(store: AwaitableDraftStore): Hono<AppEnv> {
     "/drafts",
     run(async (c, principalId) => {
       await store.settled?.();
-      return c.json(store.list(principalId));
+      const list = store.list(principalId);
+      if (c.req.query("include") !== "body") return c.json(list);
+      const revisions = new Map(list.drafts.map((draft) => [draft.draftId, draft.revision]));
+      const { values, omitted } = readBatch([...revisions.keys()], (draftId) => {
+        try {
+          const body = store.get(principalId, draftId);
+          return body.revision === revisions.get(draftId) ? body : undefined;
+        } catch (error) {
+          if (error instanceof DraftAuthError) throw error;
+          // Deleted, replaced or unavailable during the read. The summary
+          // remains authoritative for the instant at which it was listed.
+          return;
+        }
+      });
+      return c.json({
+        ...list,
+        bodies: values,
+        omittedDraftIds: omitted,
+        draftCount: list.drafts.length,
+      });
     }),
   );
 
@@ -181,63 +164,11 @@ export function createDraftRoutes(store: AwaitableDraftStore): Hono<AppEnv> {
       const ifMatch = ifMatchOf(c);
       const idempotencyKey = idempotencyKeyOf(c);
       const body = await readJson(c, MAX_SAVE_BODY_BYTES);
-      const { sessionId, text, attachmentIds, fileIds, outgoing, snapshots } = body;
-      if (sessionId !== null) reference(sessionId, "sessionId");
-      if (typeof text !== "string") throw invalid("text must be a string.");
-      if (
-        !Array.isArray(attachmentIds) ||
-        attachmentIds.some((id) => typeof id !== "string" || !DRAFT_ID.test(id))
-      ) {
-        throw invalid("attachmentIds must be an array of attachment ids.");
-      }
-      const files = fileIds === undefined ? undefined : fileIdList(fileIds, "fileIds");
-      let snapshot: DraftOutgoing | null | undefined;
-      if (outgoing === null) snapshot = null;
-      else if (outgoing !== undefined) {
-        if (!outgoing || typeof outgoing !== "object" || Array.isArray(outgoing))
-          throw invalid("outgoing must be an object or null.");
-        const o = outgoing as Record<string, unknown>;
-        if (typeof o.text !== "string") throw invalid("outgoing.text must be a string.");
-        if (o.state !== "held" && o.state !== "dispatched")
-          throw invalid("outgoing.state must be held or dispatched.");
-        snapshot = {
-          requestId: reference(o.requestId, "outgoing.requestId"),
-          text: o.text,
-          fileIds: fileIdList(o.fileIds, "outgoing.fileIds"),
-          state: o.state,
-        };
-      }
-      let list: DraftSnapshotWrite[] | undefined;
-      if (snapshots !== undefined) {
-        if (outgoing !== undefined) throw invalid("Send either outgoing or snapshots, not both.");
-        if (!Array.isArray(snapshots) || snapshots.length > MAX_SNAPSHOTS)
-          throw invalid(`snapshots must be an array of at most ${MAX_SNAPSHOTS} snapshots.`);
-        list = snapshots.map((item, i) => {
-          if (!item || typeof item !== "object" || Array.isArray(item))
-            throw invalid(`snapshots[${i}] must be an object.`);
-          const o = item as Record<string, unknown>;
-          if (typeof o.text !== "string") throw invalid(`snapshots[${i}].text must be a string.`);
-          if (o.state !== "held" && o.state !== "returned" && o.state !== "dispatched")
-            throw invalid(`snapshots[${i}].state must be held, returned or dispatched.`);
-          return {
-            snapshotId: reference(o.snapshotId, `snapshots[${i}].snapshotId`),
-            requestId: reference(o.requestId, `snapshots[${i}].requestId`),
-            text: o.text,
-            fileIds: fileIdList(o.fileIds, `snapshots[${i}].fileIds`),
-            state: o.state,
-          };
-        });
-      }
       return c.json(
         await store.save(principalId, draftId, {
           ifMatch,
           idempotencyKey,
-          sessionId: sessionId as string | null,
-          text,
-          attachmentIds: attachmentIds as string[],
-          ...(files !== undefined ? { fileIds: files } : {}),
-          ...(snapshot !== undefined ? { outgoing: snapshot } : {}),
-          ...(list !== undefined ? { snapshots: list } : {}),
+          ...draftSaveContent(body),
         }),
       );
     }),

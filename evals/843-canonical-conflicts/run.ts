@@ -1,4 +1,5 @@
 /** Explicit live spike; never imported by ordinary CI. Run with --labels, then --run. */
+import { currentRun } from "../current";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
@@ -15,13 +16,14 @@ import {
 } from "../../packages/core/src/lib/jev";
 import { metrics, type Label, type Row } from "./score";
 
-type Case = {
+export type Case = {
   id: string;
   split: string;
   canonicalIdentity: string | null;
   documents: Record<string, string>;
   golden: { conflict: Label; reason: string };
 };
+const batch = currentRun(843);
 const base = resolve(import.meta.dir),
   repo = resolve(base, "../..");
 const scratch = process.env.EVAL_SCRATCH;
@@ -30,11 +32,15 @@ const skill = readFileSync(join(repo, "packages/core/skills/content-hygiene/SKIL
 const phase2 = skill.split("## Phase 2")[1]!.split("## Phase 3")[0]!;
 // EVAL_CLAUDE_MODEL overrides only the measured current arm; label checks and reviews keep Sonnet.
 const model = process.env.EVAL_CLAUDE_MODEL ?? "claude-sonnet-5-5",
-  replay = model !== "claude-sonnet-5-5";
-const file = join(
-  base,
-  replay ? `results-${model.replace(/^claude-/, "")}-2026-10-11.json` : "results-2026-10-11.json",
-);
+  replay = !!batch || model !== "claude-sonnet-5-5";
+const file = batch
+  ? join(scratch!, "intermediate.json")
+  : join(
+      base,
+      replay
+        ? `results-${model.replace(/^claude-/, "")}-2026-10-11.json`
+        : "results-2026-10-11.json",
+    );
 // An override run replays the stored labels, Jev/deterministic rows and frozen floor; only current rows are re-measured.
 const stored =
   import.meta.main && replay && !(await Bun.file(file).exists())
@@ -74,6 +80,7 @@ const results =
           floor: null,
         };
 const save = () => {
+  if (batch) return batch.save(results.rows.filter((r: Row) => r.arm === "current"));
   const fields = Object.entries(results).map(
     ([k, v]) =>
       `  ${JSON.stringify(k)}: ${
@@ -144,7 +151,7 @@ async function claude(root: string, prompt: string, schema: object, current = fa
       "ANTHROPIC_API_KEY",
       "-u",
       "ANTHROPIC_AUTH_TOKEN",
-      "claude",
+      ...(batch?.cli ?? ["claude"]),
       "-p",
       ...(prompt.length < 100000 ? [prompt] : []),
       "--model",
@@ -403,7 +410,7 @@ export function prediction(raw: any, floor: number): Label {
     ? "unknown"
     : merged(raw.judgments.map((j: any) => (j.confidence < floor ? "unknown" : j.label)));
 }
-function wrongTarget(c: Case, answer: any) {
+export function wrongTarget(c: Case, answer: any) {
   const raw = c.documents[c.canonicalIdentity!] ?? "",
     body = raw.slice(frontmatterLength(raw));
   const literals = topLevelBlocks(body)
@@ -455,7 +462,7 @@ async function main() {
   mkdirSync(join(scratch, "bin"), { recursive: true });
   writeFileSync(
     join(scratch, "bin/brain"),
-    `#!/bin/sh\nexec bun '${join(repo, "packages/core/src/cli/brain.ts")}' "$@"\n`,
+    `#!/bin/sh\nexec bun --no-install '${join(repo, "packages/core/src/cli/brain.ts")}' "$@"\n`,
     { mode: 0o755 },
   );
   if (process.argv.includes("--labels")) {
@@ -513,6 +520,7 @@ async function main() {
     throw new Error("Every golden needs a label check first");
   if (!replay && !client.enabled) throw new Error("TYPESAFE_API_KEY required");
   const active = input.cases.filter((c) => !results.dropped?.includes(c.id));
+  batch?.plan(active);
   for (const split of ["tuning", "held-out"]) {
     const cases = active.filter((c) => c.split === split);
     // Two Claude workers (one on an override replay), each processing its cases sequentially. Jev uses the shipped client.
@@ -522,7 +530,7 @@ async function main() {
         for (;;) {
           const c = cases[next++];
           if (!c) break;
-          for (let rep = 0; rep < 3; rep++) {
+          for (const rep of batch ? [batch.rep] : [0, 1, 2]) {
             if (
               results.rows.some((r: Row) => r.id === c.id && r.arm === "current" && r.rep === rep)
             )
@@ -580,6 +588,7 @@ async function main() {
         }
       }),
     );
+    if (batch) continue;
     for (const c of cases)
       for (let rep = 0; rep < 3; rep++) {
         if (results.rows.some((r: Row) => r.id === c.id && r.arm === "candidate" && r.rep === rep))
@@ -626,6 +635,10 @@ async function main() {
       save();
       console.log(`Tuning-only frozen floor: ${results.floor}`);
     }
+  }
+  if (batch) {
+    const rows = results.rows.filter((r: Row) => r.arm === "current");
+    return batch.save(rows, metrics(rows.filter((r: Row) => r.split === "held-out")));
   }
   summarize();
 }

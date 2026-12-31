@@ -27,7 +27,7 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
 import { runCli } from "../../core/tests/cli-harness.ts";
 import { createFixtureApp } from "./helpers/native-app-fixture.js";
 import { httpContractApp } from "./helpers/http-contract-app";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 const brain = "/srv/odysseus/brain";
@@ -311,14 +311,7 @@ test("marks survive a restart and brain index --force; reading a marked file tai
         output: "A fictional message for Penelope.",
         isError: false,
       });
-      request.bridge.emit({
-        type: "result",
-        sessionId,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
     },
   });
   const start = () =>

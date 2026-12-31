@@ -1,0 +1,39 @@
+{
+  "id": "846-speaking-lifecycle",
+  "title": "Speaking lifecycle",
+  "purpose": "Field correctness and effects of speaking updates.",
+  "decision": "docs/decisions/speaking-lifecycle.md",
+  "adoption": "No-go for unattended Jev speaking lifecycle updates.",
+  "limits": "Explicit ownership changes the task.",
+  "sets": [
+    {
+      "issue": 846,
+      "harness": "evals/846-speaking-lifecycle/run.ts",
+      "cases": [
+        {
+          "path": "evals/846-speaking-lifecycle/cases.json",
+          "sha256": "f86057968faef870e68d7e8213f0369cc3a6c4bde78b11b4c34794536d24fe6f"
+        },
+        {
+          "path": "evals/cases/846-speaking-lifecycle.json",
+          "sha256": "0af6bdb24bbafd03a2d0e29a86081f601f7f97d0e0f386a1a4f8d63ed19ac38b"
+        }
+      ],
+      "tests": ["experiments/lean-speaking-score.test.ts"],
+      "records": [
+        {
+          "path": "evals/846-speaking-lifecycle/results-2026-10-11.json",
+          "sha256": "b44de990aba69ecd122ac54527ac35915adbce37f9e12743d73b6805678be76e",
+          "commit": "b65b960e71d4e13f82f5cef98b21f6773459f3ad"
+        },
+        {
+          "path": "evals/846-speaking-lifecycle/results-haiku-5-5-2026-10-11.json",
+          "sha256": "a7b24fce7f583357012073f14bbfc378d0378d0f6940ba1ff93b53066c146746",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ],
+      "invocation": "bun evals/846-speaking-lifecycle/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
+    }
+  ]
+}

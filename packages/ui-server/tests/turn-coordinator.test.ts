@@ -2,6 +2,7 @@
  * Coordinator ownership (#2515): teardown settles everything a caller awaits,
  * and the session runner never imports the host that runs it for values.
  */
+import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -41,16 +42,8 @@ describe("closing a host settles pending mask requests", () => {
     const bridges: BackendBridge[] = [];
     const backend: AgentBackend = {
       id: "fake",
-      capabilities: {
-        resume: true,
-        permissions: true,
-        thinking: true,
-        attachments: true,
-        askUser: true,
-        costReporting: true,
-        concurrentSessions: true,
-        followUp: false,
-      },
+      bridgeToolPrefix: "",
+      capabilities: interactiveCapabilities(),
       listProfiles: () => [{ id: "default", label: "Default" }],
       async startTurn({ bridge, signal }) {
         bridge.emit({ type: "session_info", sessionId: "aeaea", isNew: true });
@@ -85,7 +78,7 @@ describe("closing a host settles pending mask requests", () => {
   });
 
   test("a mask request whose turn is not running still rejects when the host closes", async () => {
-    setBackendForTests({ id: "fake" } as AgentBackend);
+    setBackendForTests({ id: "fake", bridgeToolPrefix: null } as AgentBackend);
     const host = testHost();
     // A turn no slot owns: before #2515 the test-only reset() dropped such an
     // entry without settling it, and cancelAll() never reached it.

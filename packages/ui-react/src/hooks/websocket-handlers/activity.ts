@@ -4,7 +4,7 @@ type ActivityFrame = "activity_snapshot" | "activity_delta";
 
 export const activityFrameHandlers = {
   activity_snapshot: (msg, context) => {
-    context.stores.activity.getState().applySnapshot(msg);
+    context.stores.activity.applySessionSnapshot(msg);
   },
   activity_delta: (msg, context) => {
     context.stores.activity.getState().applyDelta(msg);

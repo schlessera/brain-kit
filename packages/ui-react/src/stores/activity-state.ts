@@ -1,4 +1,8 @@
-import type { ActivityTurnLifecycle } from "@schlessera/brain-ui-sdk/protocol";
+import { activityRunSpansSchema } from "@schlessera/brain-ui-sdk/schemas";
+import type {
+  ActivityTurnLifecycle,
+  ServerActivitySnapshot,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { createStore } from "zustand/vanilla";
 import type { StoreEnvironment } from "./store-environment.js";
 import type { ActivityState, MirrorMaps } from "./activity-store-types.js";
@@ -93,6 +97,7 @@ export function createActivityStore(env: StoreEnvironment) {
     highWater: {},
     deltaSeq: {},
     spanRun: {},
+    payloadSeq: {},
 
     inbox: [],
 
@@ -148,6 +153,7 @@ export function createActivityStore(env: StoreEnvironment) {
           highWater: { ...s.highWater },
           deltaSeq: { ...s.deltaSeq },
           spanRun: { ...s.spanRun },
+          payloadSeq: { ...s.payloadSeq },
         };
         // Staleness guard: a run whose incoming high-water is strictly below
         // what is held (snapshot floor or an applied delta) carries older
@@ -232,9 +238,16 @@ export function createActivityStore(env: StoreEnvironment) {
             highWater: { ...prev.highWater },
             deltaSeq: { ...prev.deltaSeq },
             spanRun: { ...prev.spanRun },
+            payloadSeq: { ...prev.payloadSeq },
           };
           if (pruneTerminalRuns(maps)) set(maps);
         }
+      } else if (msg.payloadSpanId) {
+        const id = msg.payloadSpanId;
+        if (s.spanRun[id] !== msg.runId || msg.seq <= (s.payloadSeq[id] ?? 0)) return;
+        // A hint does not carry the event. Never use it to discard an
+        // outstanding full snapshot or advance the shared stream floor.
+        set({ payloadSeq: { ...s.payloadSeq, [id]: msg.seq } });
       } else if (msg.event) {
         const event = msg.event;
         set((prev) => ({
@@ -253,8 +266,16 @@ export function createActivityStore(env: StoreEnvironment) {
     clear: () => {
       generation++;
       loadedHistorySessions.clear();
-      payloadLoadedRuns.clear();
-      set({ lifecycles: {}, spans: {}, events: {}, highWater: {}, deltaSeq: {}, spanRun: {} });
+      payloadReads.clear();
+      set({
+        lifecycles: {},
+        spans: {},
+        events: {},
+        highWater: {},
+        deltaSeq: {},
+        spanRun: {},
+        payloadSeq: {},
+      });
     },
   }));
 
@@ -291,7 +312,7 @@ export function createActivityStore(env: StoreEnvironment) {
     refreshInbox();
   }
 
-  /** Runs whose history has been fetched already (per page lifetime). */
+  /** Sessions whose finished runs have been fetched (until a snapshot shows that one was missed). */
   const loadedHistorySessions = new Set<string>();
 
   /**
@@ -306,67 +327,132 @@ export function createActivityStore(env: StoreEnvironment) {
     if (loadedHistorySessions.has(sessionId)) return;
     loadedHistorySessions.add(sessionId);
     try {
-      const { history } = await api.activityRuns({ session: sessionId, limit: HISTORY_RUN_LIMIT });
+      const { history, details } = await api.activityRuns({
+        session: sessionId,
+        limit: HISTORY_RUN_LIMIT,
+        includeSpans: true,
+      });
+      if (disposed || generation !== epoch) return;
+      const embedded = new Map(
+        (Array.isArray(details) ? details : []).flatMap((detail) => {
+          const parsed = activityRunSpansSchema.safeParse(detail);
+          if (
+            !parsed.success ||
+            parsed.data.detailPruned ||
+            parsed.data.spans.some((span) => span.runId !== parsed.data.runId)
+          )
+            return [];
+          return [[parsed.data.runId, parsed.data] as const];
+        }),
+      );
       const state = store.getState();
-      const details = await Promise.all(
+      let missing = false;
+      await Promise.all(
         history
           .slice(0, HISTORY_RUN_LIMIT)
           .filter((run) => !run.detailPruned)
-          .map((run) => api.activityRun(run.runId)),
+          .map(async (run) => {
+            const detail =
+              embedded.get(run.runId) ??
+              (await api.activityRun(run.runId).catch(() => {
+                missing = true;
+                return null;
+              }));
+            if (disposed || epoch !== generation || !detail || detail.detailPruned || !detail.spans)
+              return;
+            state.applySnapshot({
+              type: "activity_snapshot",
+              view: "run",
+              runId: detail.runId,
+              spans: detail.spans,
+              events: detail.events ?? [],
+              highWaterSeq: { [detail.runId]: detail.highWaterSeq ?? 0 },
+            });
+          }),
       );
-      if (disposed || epoch !== generation) return;
-      for (const detail of details) {
-        if (detail.detailPruned || !detail.spans) continue;
-        state.applySnapshot({
-          type: "activity_snapshot",
-          view: "run",
-          runId: detail.runId,
-          spans: detail.spans,
-          events: detail.events ?? [],
-          highWaterSeq: { [detail.runId]: detail.highWaterSeq ?? 0 },
-        });
-      }
+      if (missing && epoch === generation) loadedHistorySessions.delete(sessionId);
     } catch {
       // History timing is an enhancement; the transcript renders without it.
       if (epoch === generation) loadedHistorySessions.delete(sessionId);
     }
   }
 
-  /** Runs whose payload events have been backfilled over REST (per page lifetime). */
-  const payloadLoadedRuns = new Set<string>();
-
   /**
-   * Backfill one finished run's tool payload events into the mirror. The
-   * history fetch above and the run-list default deliberately skip payload
-   * bodies — they exist for duration badges, not drill-ins — so the first
-   * expanded payload view of a history span pulls the full detail
-   * (`include=payloads`) and merges it. Live runs never need this: their
-   * payload events ride the delta stream. The merge is safe because a snapshot
-   * at the same high-water still applies and events insert-if-absent.
+   * A snapshot carries a session's open runs, so its finished ones are read over
+   * REST. Read before the snapshot, a run that ends between the two is in neither.
+   * A later connection reads again only when a turn ended while the page was away.
    */
+  function applySessionSnapshot(msg: ServerActivitySnapshot): void {
+    const held = store.getState();
+    held.applySnapshot(msg);
+    const { sessionId } = msg;
+    if (!sessionId) return;
+    const missed = msg.lifecycles?.some(
+      ({ turnId, endedAt }) =>
+        endedAt !== null &&
+        !held.lifecycles[turnId]?.endedAt &&
+        rootSpanOf(held.spans[turnId] ?? {})?.outcome === undefined,
+    );
+    if (missed) loadedHistorySessions.delete(sessionId);
+    void loadSessionActivityHistory(sessionId);
+  }
+
+  // One read per span at a time. A completion or reconnect during a read
+  // needs a fresh result even if the earlier response included some input.
+  const payloadReads = new Map<string, { at: string; done: Promise<void> }>();
   async function loadSpanPayloads(spanId: string): Promise<void> {
     const epoch = generation;
     const state = store.getState();
     const runId = state.spanRun[spanId];
-    if (!runId || payloadLoadedRuns.has(runId)) return;
-    const root = rootSpanOf(state.spans[runId] ?? {});
-    if (!root || root.outcome === undefined) return;
-    payloadLoadedRuns.add(runId);
-    try {
-      const detail = await api.activityRun(runId, { includePayloads: true });
-      if (disposed || epoch !== generation || detail.detailPruned || !detail.spans) return;
-      store.getState().applySnapshot({
-        type: "activity_snapshot",
-        view: "run",
-        runId,
-        spans: detail.spans,
-        events: detail.events ?? [],
-        highWaterSeq: { [runId]: detail.highWaterSeq ?? 0 },
-      });
-    } catch {
-      // Payloads are an enhancement; the row keeps its no-payload notice.
-      if (epoch === generation) payloadLoadedRuns.delete(runId);
+    if (disposed || !runId || !state.spans[runId]?.[spanId]) return;
+    const connection = state.connectionEpoch;
+    const at = JSON.stringify([
+      runId,
+      connection,
+      state.payloadSeq[spanId],
+      state.spans[runId][spanId].outcome,
+    ]);
+    const active = payloadReads.get(spanId);
+    if (active) {
+      if (active.at === at) return active.done;
+      await active.done.catch(() => {});
+      if (generation === epoch && store.getState().spanRun[spanId] === runId)
+        return loadSpanPayloads(spanId);
+      return;
     }
+    const done = api
+      .activityRun(runId, { includePayloads: true, payloadSpanId: spanId })
+      .then((detail) => {
+        if (
+          disposed ||
+          epoch !== generation ||
+          detail.runId !== runId ||
+          detail.detailPruned ||
+          !detail.spans
+        )
+          return;
+        // These events are immutable. Never apply a REST floor, span or
+        // lifecycle here: a newer delta may already be visible. Never revive
+        // rows evicted or cleared while this read was in flight.
+        store.setState((current) => {
+          if (current.connectionEpoch !== connection || !current.spans[runId]) return current;
+          const events = { ...current.events };
+          for (const event of detail.events ?? []) {
+            if (
+              (event.eventType === "tool_input" || event.eventType === "tool_output") &&
+              current.spanRun[event.spanId] === runId &&
+              current.spans[runId]?.[event.spanId]
+            )
+              events[event.spanId] = insertEvent(events[event.spanId], event);
+          }
+          return { events };
+        });
+      })
+      .finally(() => {
+        if (payloadReads.get(spanId)?.done === done) payloadReads.delete(spanId);
+      });
+    payloadReads.set(spanId, { at, done });
+    return done;
   }
   function stopInboxPolling() {
     if (!watching) return;
@@ -381,12 +467,13 @@ export function createActivityStore(env: StoreEnvironment) {
   }
   return Object.assign(store, {
     loadSessionActivityHistory,
+    applySessionSnapshot,
     loadSpanPayloads,
     dispose() {
       disposed = true;
       stopInboxPolling();
       loadedHistorySessions.clear();
-      payloadLoadedRuns.clear();
+      payloadReads.clear();
     },
   });
 }

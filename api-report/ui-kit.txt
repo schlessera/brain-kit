@@ -712,6 +712,7 @@ export "." (./src/index.ts)
   githubHref
   googleActionWords
   googleApprovalKeys
+  googleOperationModes
   googleOperationWords
   googleUnknownCount
   invisibleSegments
@@ -753,6 +754,7 @@ export "./brand" (./src/brand.ts)
 export "./brand/*" (./assets/brand/*) [asset]
 
 export "./internal" (./src/internal.ts)
+  AskDraftOwner
   type CloseRequestOptions
   type CloseRequestWatch
   GoogleField
@@ -778,6 +780,7 @@ export "./internal" (./src/internal.ts)
   mapViewBounds
   networkAllowKeyChoice
   printThemeCss
+  useAskDraft
   watchCloseRequests
 
 export "./links" (./src/links.ts)
@@ -2582,7 +2585,7 @@ signatures (every public export and the types it is made of)
   GoogleMailTrashProps (packages/ui-kit/src/google/GoogleMailApprovalCard.tsx)
     export interface GoogleMailTrashProps extends Shared {
         operation: "gmail.trash";
-        effect?: "irreversible";
+        effect?: GoogleEffect;
         messages: readonly GoogleMailTarget[];
         threads?: number | null;
     }
@@ -2951,6 +2954,7 @@ signatures (every public export and the types it is made of)
             reason: GoogleUnknownSetAsideReason;
             at: GmailDate;
         };
+        reads?: readonly GoogleUndoAnsweredRead[];
     }
   GoogleUnknownChanges (packages/ui-kit/src/google/GoogleUnknownChanges.tsx)
     export function GoogleUnknownChanges({ changes, headingLevel = 3 }: GoogleUnknownChangesProps): import("react").JSX.Element | null;
@@ -5723,10 +5727,12 @@ signatures (every public export and the types it is made of)
         mono?: string;
     };
   googleApprovalKeys (packages/ui-kit/src/google/mail-approval.ts)
-    export function googleApprovalKeys(effect: GoogleEffect): {
+    export function googleApprovalKeys(effect: GoogleEffect, operation?: string): {
         allow?: "a";
         deny: "d";
     };
+  googleOperationModes (packages/ui-kit/src/google/google-settings.ts)
+    const googleOperationModes: (operation: Pick<GoogleOperationOverrideView, "base" | "id">) => readonly GooglePolicyModeView[];
   googleOperationWords (packages/ui-kit/src/google/GoogleJournalCalls.tsx)
     export function googleOperationWords(operation: string): {
         text: string;

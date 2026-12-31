@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   listArchivedSessions,
   removeClaudeSession,
@@ -16,18 +17,23 @@ import type {
   SessionHistoryMessage,
   UnavailableProfile,
 } from "@schlessera/brain-ui-sdk/server";
-import { compileConfirmPatterns, createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import {
+  brainApplicationPolicyFor,
+  compileConfirmPatterns,
+  createKeyedLock,
+} from "@schlessera/brain-ui-sdk/server";
 import { DEFAULT_ALLOWED_TOOLS, VOICE_ALLOWED_TOOLS } from "./tool-policy.js";
 import { DEFAULT_CONFIRM_BASH_PATTERNS } from "@schlessera/brain-ui-sdk/server";
 
+import { applicationGrantNames } from "./application-tool-names.js";
 import { createHistory } from "./history.js";
-import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
+import type { BackendLogFn, ClaudeBackendOptions, TurnClocks } from "./options.js";
 import { resolveClaudeProfiles } from "./options.js";
 import {
   createSessionRetirement,
   resolveTurnTempLimits,
   resolveWorkerStateLimits,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 import { projectConversationGuidance } from "@schlessera/brain-ui-sdk/server";
 import { isSessionId } from "./worker-state.js";
 import { getProfile, listProfiles, listUnavailableProfiles } from "./profiles.js";
@@ -48,6 +54,14 @@ export type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
  * routes permission / ask-user / location round-trips through the host bridge.
  */
 export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend {
+  return createClaudeBackendWithTimers(options, {});
+}
+
+/** Internal construction for tests that own a turn timer. Neither package entry exports it. */
+export function createClaudeBackendWithTimers(
+  options: ClaudeBackendOptions,
+  timers: TurnClocks,
+): AgentBackend {
   options = {
     ...options,
     ...(options.exec !== undefined ? { exec: { ...options.exec } } : {}),
@@ -102,6 +116,7 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
       console[level === "debug" ? "log" : level](`[claude-backend] ${message}`, attrs ?? ""));
   const writeLock = options.writeLock ?? createKeyedLock();
   const { startTurn, followUp, forget } = createClaudeTurnRunner({
+    timers,
     retirement,
     backend: options,
     resolveProfiles,
@@ -137,6 +152,7 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
 
   return {
     id: BACKEND_ID,
+    bridgeToolPrefix: BRIDGE_MCP_PREFIX,
     conversationGuidance: projectConversationGuidance(
       options.systemPromptAppend ?? "",
       "configured systemPromptAppend",
@@ -158,26 +174,12 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
           options.allowedTools ??
           DEFAULT_ALLOWED_TOOLS,
       );
-      const names = {
-        add: ["mcp__brain-ui__brain_add", "mcp__brain__brain_add"],
-        update: ["mcp__brain-ui__brain_update", "mcp__brain__brain_update"],
-        archive: ["mcp__brain-ui__brain_archive", "mcp__brain__brain_archive"],
-        write: ["mcp__brain-ui__write_file", "Write"],
-        edit: ["mcp__brain-ui__edit_file", "Edit"],
-        staged: ["mcp__brain-ui__apply_staged_changes"],
-      };
-      const autoAllowed = (Object.keys(names) as (keyof typeof names)[]).filter((op) =>
-        names[op].some((n) => allowed.has(n)),
-      );
-      return {
-        autoAllowed,
-        enforceAllowedTools: req.enforceAllowedTools,
-        available:
-          req.noGrantSurface || req.autonomous
-            ? autoAllowed
-            : (Object.keys(names) as (keyof typeof names)[]),
+      return brainApplicationPolicyFor({
+        allowed,
+        namesFor: applicationGrantNames,
+        req,
         lock: writeLock,
-      };
+      });
     },
     async inferenceOrigin(req) {
       // The same profile and route the turn runner selects (#2695).

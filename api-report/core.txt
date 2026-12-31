@@ -101,6 +101,27 @@ export "." (./src/index.ts)
   resolveReranker
   syncSkills
 
+export "./cli" (./src/cli/brain.ts)
+
+export "./host" (./src/host.ts)
+  type ComputeBudget
+  type ComputeCaller
+  type ComputeJobOutput
+  type ComputePlan
+  type HostedComputeOps
+  type HostedComputeOptions
+  type IngestInput
+  canonicalFindings
+  computeBuiltinInfo
+  createApifySitePermission
+  createHostedComputeOps
+  hygieneReviewRank
+  indexBrain
+  planCapture
+  relevanceOnArchive
+  selectHygieneNext
+  updateDocument
+
 export "./internal" (./src/internal.ts)
   type ArchiveResult
   BRAIN_READ_DEFINITION_VERSION
@@ -236,10 +257,6 @@ export "./internal/graph" (./src/internal-graph.ts)
   computeClusterLayout
   computeMetrics
 
-export "./internal/read-definitions" (./src/internal-read-definitions.ts)
-  BRAIN_READ_DEFINITION_VERSION
-  brainReadDefinitions
-
 export "./module" (./src/module.ts)
   type FrontmatterParseOptions
   GEMINI_FLASH_MODEL
@@ -318,6 +335,10 @@ export "./queries" (./src/queries/index.ts)
   readLinkWalk
   readStorageReferences
   readVoiceVocabulary
+
+export "./read-definitions" (./src/read-definitions.ts)
+  BRAIN_READ_DEFINITION_VERSION
+  brainReadDefinitions
 
 export "./storage" (./src/storage.ts)
   STORAGE_ATTACHMENT_LIMITS
@@ -420,6 +441,8 @@ signatures (every public export and the types it is made of)
         target?: string;
         evidence?: string;
     }
+  BRAIN_READ_DEFINITION_VERSION (packages/core/src/mcp-read-definitions.ts)
+    const BRAIN_READ_DEFINITION_VERSION: 1;
   BUILTIN_EMITTERS (packages/core/src/lib/skills/index.ts)
     const BUILTIN_EMITTERS: Record<string, SkillEmitter>;
   Bound (packages/core/src/queries/bound.ts)
@@ -507,6 +530,7 @@ signatures (every public export and the types it is made of)
         config: C;
         taxonomy: import("./taxonomy.js").Taxonomy;
         completions?: BrainConfig["completions"];
+        geoConfig?(): import("@schlessera/brain-geo").GeoConfig;
         stateDir?(): string;
     }
   CommandHandle (packages/core/src/lib/seams.ts)
@@ -568,6 +592,36 @@ signatures (every public export and the types it is made of)
     }
   CompletionsConfig (packages/core/src/lib/registry.ts)
     type CompletionsConfig = NonNullable<BrainConfig["completions"]>;
+  ComputeActiveState (packages/core/src/lib/compute/types.ts)
+    type ComputeActiveState = "admitted" | "allocating" | "staging" | "running" | "collecting" | "releasing" | "uncertain";
+  ComputeApproval (packages/core/src/lib/compute/types.ts)
+    export type ComputeApproval = "approved" | "required" | "denied";
+  ComputeArtifactRecord (packages/core/src/lib/compute/types.ts)
+    interface ComputeArtifactRecord {
+        path: string;
+        maxBytes: number;
+        status: "pending" | "collected" | "missing" | "too_large" | "not_collected";
+        bytes: number | null;
+        sha256: string | null;
+    }
+  ComputeBudget (packages/core/src/lib/compute/types.ts)
+    export interface ComputeBudget {
+        reserve(jobId: string, usd: number | null, caller: ComputeCaller): Promise<"ok" | "exceeded"> | "ok" | "exceeded";
+        settle(jobId: string, actualUsd: number | null, reservedUsd: number | null): Promise<void> | void;
+    }
+  ComputeCaller (packages/core/src/lib/compute/types.ts)
+    export type ComputeCaller = {
+        kind: "cli";
+        principal: string;
+    } | {
+        kind: "mcp";
+        principal: string;
+    } | {
+        kind: "hosted";
+        principal: string;
+        session: string;
+        turn: string;
+    };
   ComputeCapabilities (packages/core/src/lib/seams.ts)
     export interface ComputeCapabilities {
         commands: true;
@@ -587,6 +641,32 @@ signatures (every public export and the types it is made of)
         remoteExpiry: boolean;
         usage: "actual" | "none";
     }
+  ComputeCleanupState (packages/core/src/lib/compute/types.ts)
+    type ComputeCleanupState = "none" | "pending" | "released" | "release_failed" | "retained" | "unknown";
+  ComputeCollectEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputeCollectEnvelope = {
+        ok: true;
+        job: ComputeJobOutput;
+        output: ComputeCollection["output"];
+        artifacts: ComputeCollection["artifacts"];
+    } | ComputeErrorEnvelope;
+  ComputeCollection (packages/core/src/lib/compute/service.ts)
+    export interface ComputeCollection {
+        ok: true;
+        job: ComputeJobView;
+        output: {
+            stdout: string | null;
+            stderr: string | null;
+            truncated: boolean;
+        };
+        artifacts: {
+            path: string;
+            status: string;
+            bytes: number | null;
+            sha256: string | null;
+            file: string | null;
+        }[];
+    }
   ComputeContext (packages/core/src/lib/seams.ts)
     export interface ComputeContext {
         instanceId: string;
@@ -596,6 +676,14 @@ signatures (every public export and the types it is made of)
         deadline: number;
         fetch: typeof fetch;
         log: ComputeLogger;
+    }
+  ComputeErrorEnvelope (packages/core/src/lib/ops/compute.ts)
+    export interface ComputeErrorEnvelope {
+        ok: false;
+        error: {
+            code: ComputeRefusalCode;
+            message: string;
+        };
     }
   ComputeExitReason (packages/core/src/lib/seams.ts)
     export type ComputeExitReason = "exited" | "signal" | "oom" | "provider_error" | "killed";
@@ -612,6 +700,125 @@ signatures (every public export and the types it is made of)
         kind: "unavailable";
         reason: string;
     };
+  ComputeHealthEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputeHealthEnvelope = {
+        ok: true;
+        enabled: boolean;
+        instances: {
+            id: string;
+            provider: string | null;
+            status: ComputeHealthReport["instances"][number]["status"];
+            reason: string | null;
+            capabilities: ComputeCapabilities | null;
+        }[];
+    } | ComputeErrorEnvelope;
+  ComputeHealthInput (packages/core/src/lib/compute-schemas.ts)
+    export type ComputeHealthInput = z.infer<typeof computeHealthInput>;
+  ComputeHealthReport (packages/core/src/lib/compute/service.ts)
+    export interface ComputeHealthReport {
+        ok: true;
+        enabled: boolean;
+        instances: ComputeInstanceHealth[];
+    }
+  ComputeInstanceHealth (packages/core/src/lib/compute/service.ts)
+    export interface ComputeInstanceHealth {
+        id: string;
+        provider: string | null;
+        status: "ready" | "provider_unknown" | "provider_unavailable";
+        reason: string | null;
+        capabilities: ComputeCapabilities | null;
+    }
+  ComputeJobEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputeJobEnvelope = {
+        ok: true;
+        job: ComputeJobOutput;
+    } | ComputeErrorEnvelope;
+  ComputeJobExitReason (packages/core/src/lib/compute/types.ts)
+    type ComputeJobExitReason = ComputeExitReason | "unknown";
+  ComputeJobInput (packages/core/src/lib/compute-schemas.ts)
+    export type ComputeJobInput = z.infer<typeof computeJobInput>;
+  ComputeJobOutput (packages/core/src/lib/ops/compute.ts)
+    export interface ComputeJobOutput {
+        id: string;
+        instance: string;
+        provider: string;
+        state: ComputeJobView["state"];
+        createdAt: string;
+        updatedAt: string;
+        lease: {
+            seconds: number;
+            deadline: string;
+        };
+        source: {
+            hash: string;
+            files: number;
+        };
+        exit: ComputeJobView["exit"];
+        artifacts: ComputeJobView["artifacts"];
+        cleanup: {
+            state: ComputeJobView["cleanup"]["state"];
+            retainedUntil: string | null;
+            lastError: string | null;
+        };
+        cost: JobCost;
+        cancelRequested: boolean;
+        uncertain: ComputeJobView["uncertain"];
+        terminal: {
+            state: NonNullable<ComputeJobView["terminal"]>["state"];
+            at: string;
+            reason: string;
+        } | null;
+        blocked: string | null;
+        settled: boolean;
+    }
+  ComputeJobState (packages/core/src/lib/compute/types.ts)
+    type ComputeJobState = ComputeActiveState | ComputeTerminalState;
+  ComputeJobView (packages/core/src/lib/compute/types.ts)
+    export interface ComputeJobView {
+        id: string;
+        instance: string;
+        provider: string;
+        state: ComputeJobState;
+        createdAt: number;
+        updatedAt: number;
+        lease: {
+            seconds: number;
+            deadline: number;
+        };
+        source: {
+            hash: string;
+            files: number;
+        };
+        exit: {
+            code: number | null;
+            signal: string | null;
+            reason: ComputeJobExitReason;
+        } | null;
+        artifacts: {
+            path: string;
+            status: ComputeArtifactRecord["status"];
+            bytes: number | null;
+            sha256: string | null;
+        }[];
+        cleanup: {
+            state: ComputeCleanupState;
+            retainedUntil: number | null;
+            lastError: string | null;
+        };
+        cost: JobCost;
+        cancelRequested: boolean;
+        uncertain: {
+            step: "allocate" | "exec";
+            reason: string;
+        } | null;
+        terminal: {
+            state: ComputeTerminalState;
+            at: number;
+            reason: string;
+        } | null;
+        blocked: string | null;
+        settled: boolean;
+    }
   ComputeJsonValue (packages/core/src/lib/seams.ts)
     export type ComputeJsonValue = null | boolean | number | string | ComputeJsonValue[] | {
         [key: string]: ComputeJsonValue;
@@ -637,6 +844,38 @@ signatures (every public export and the types it is made of)
             };
         };
     }
+  ComputePlan (packages/core/src/lib/compute/types.ts)
+    export interface ComputePlan {
+        instance: string;
+        provider: string;
+        lease: {
+            seconds: number;
+            releaseAllowanceSeconds: number;
+        };
+        source: {
+            files: {
+                path: string;
+                sha256: string;
+                bytes: number;
+            }[];
+            hash: string;
+        };
+        artifacts: {
+            path: string;
+            maxBytes: number;
+        }[];
+        estimate: JobCost["estimate"];
+        retain: boolean;
+        slots: {
+            used: number;
+            max: number;
+        };
+    }
+  ComputePlanEnvelope (packages/core/src/lib/ops/compute.ts)
+    export type ComputePlanEnvelope = {
+        ok: true;
+        plan: ComputePlan;
+    } | ComputeErrorEnvelope;
   ComputeProvider (packages/core/src/lib/seams.ts)
     export interface ComputeProvider {
         readonly id: string;
@@ -680,6 +919,14 @@ signatures (every public export and the types it is made of)
         code: ComputeRefusalCode;
         reason: string;
     }
+  ComputeRequestInput (packages/core/src/lib/compute-schemas.ts)
+    export type ComputeRequestInput = z.infer<typeof computeRequestInput>;
+  ComputeRunHooks (packages/core/src/lib/compute/service.ts)
+    export interface ComputeRunHooks {
+        onCreated?(jobId: string): void | "cancel";
+    }
+  ComputeTerminalState (packages/core/src/lib/compute/types.ts)
+    export type ComputeTerminalState = "succeeded" | "failed" | "cancelled" | "expired" | "abandoned";
   ComputeUncertain (packages/core/src/lib/seams.ts)
     export interface ComputeUncertain {
         kind: "uncertain";
@@ -761,6 +1008,8 @@ signatures (every public export and the types it is made of)
         truncated?: true;
         warnings: string[];
     }
+  DocumentType (packages/core/src/lib/types.ts)
+    export type DocumentType = string;
   DynamicEnvReadSpec (packages/common/src/env-core.ts)
     export interface DynamicEnvReadSpec {
         source: string;
@@ -847,6 +1096,50 @@ signatures (every public export and the types it is made of)
         } | null;
         layoutSkipped?: boolean;
     }
+  HostedComputeOps (packages/core/src/lib/ops/compute.ts)
+    export interface HostedComputeOps {
+        health(input: ComputeHealthInput): Promise<ComputeHealthEnvelope>;
+        plan(input: ComputeRequestInput): Promise<ComputePlanEnvelope>;
+        run(input: ComputeRequestInput, hooks?: ComputeRunHooks): Promise<ComputeJobEnvelope>;
+        status(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
+        cancel(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
+        collect(input: ComputeJobInput): Promise<ComputeCollectEnvelope>;
+        abandonHosted?(input: ComputeJobInput, authorize: () => Promise<boolean>): Promise<ComputeJobEnvelope>;
+    }
+  HostedComputeOptions (packages/core/src/host.ts)
+    export interface HostedComputeOptions {
+        root: string;
+        config: {
+            compute: NonNullable<BrainConfig["compute"]>;
+        };
+        caller: ComputeCaller;
+        env: NodeJS.ProcessEnv;
+        serviceOptions: {
+            stateDir: string;
+        };
+        hosted: {
+            sourcePolicy: {
+                providers: Array<{
+                    paths: string[];
+                    types?: string[];
+                    allow: string[];
+                }>;
+            };
+            approve: (plan: ComputePlan, caller: ComputeCaller) => Promise<ComputeApproval> | ComputeApproval;
+            budget: ComputeBudget;
+            recheck?: (caller: ComputeCaller) => boolean | Promise<boolean>;
+        };
+    }
+  HygieneCandidate (packages/core/src/lib/hygiene.ts)
+    export interface HygieneCandidate {
+        category: string;
+        path: string;
+        evidence: string;
+        message: string;
+        source?: HygieneSource;
+        urgency?: string;
+        facts?: Record<string, string>;
+    }
   HygieneCheck (packages/core/src/lib/module-types.ts)
     export type HygieneCheck<C = unknown> = {
         bivariantHygieneCheck(ctx: HygieneContext<C>): AuditIssue[] | Promise<AuditIssue[]>;
@@ -856,6 +1149,133 @@ signatures (every public export and the types it is made of)
         queries: ContentIndexQueries;
         root: string;
         config: C;
+    }
+  HygieneFinding (packages/core/src/lib/hygiene.ts)
+    export interface HygieneFinding {
+        id: string;
+        category: string;
+        path: string;
+        evidence: string;
+        message: string;
+        severity: HygieneSeverity | null;
+        urgency: string | null;
+        sources: HygieneSource[];
+        fingerprint: string;
+        fingerprintFields: Record<string, string>;
+    }
+  HygieneLogEntry (packages/core/src/lib/hygiene.ts)
+    export interface HygieneLogEntry {
+        id: string;
+        state: HygieneState;
+        path: string | null;
+        issue: string | null;
+        firstSeen: string | null;
+        lastSeen: string | null;
+        until: string | null;
+        dueAt: string | null;
+        resolvedBy: string | null;
+        resolvedOn: string | null;
+        sources: HygieneSource[];
+        severity: HygieneSeverity | null;
+        fingerprint: string | null;
+        disposition: {
+            kind: "dismissed" | "snoozed" | "kept";
+            on: string | null;
+            reason: string | null;
+            fingerprint: string | null;
+        } | null;
+        invalidation: {
+            on: string;
+            disposition: "dismissed" | "snoozed" | "kept";
+            dispositionOn: string | null;
+            changed: string[];
+            previousId: string | null;
+        } | null;
+        copy: string | null;
+        copySha256: string | null;
+        keptOn: string | null;
+    }
+  HygieneMediaDetail (packages/core/src/lib/hygiene-next.ts)
+    interface HygieneMediaDetail {
+        source: "content" | "scratch";
+        classes: MediaClass[];
+        bytes: number;
+        sha256: string;
+        links: {
+            state: PinSnapshotState;
+            conversations: number;
+        };
+    }
+  HygieneMediaSummary (packages/core/src/lib/hygiene-next.ts)
+    interface HygieneMediaSummary {
+        awaitingReview: number;
+        setAside: number;
+        kept: number;
+        links: MediaLinks;
+    }
+  HygieneNextFinding (packages/core/src/lib/hygiene-next.ts)
+    interface HygieneNextFinding extends HygieneFinding {
+        title: string;
+        line: number | null;
+        field: string | null;
+        excerpt: string | null;
+        handler: "manual";
+        firstSeen: string | null;
+        invalidation: HygieneLogEntry["invalidation"];
+        priorityReason: HygienePriorityReason;
+        media?: HygieneMediaDetail;
+    }
+  HygieneNextResult (packages/core/src/lib/hygiene-next.ts)
+    export interface HygieneNextResult {
+        finding: HygieneNextFinding | null;
+        counts: {
+            eligibleRemaining: number;
+            fixed: number;
+            dismissed: number;
+            snoozed: number;
+            nextSnoozeDueAt: string | null;
+            informationalNotShown: number;
+            kept: number;
+        };
+        media: HygieneMediaSummary;
+    }
+  HygienePriorityReason (packages/core/src/lib/hygiene-next.ts)
+    interface HygienePriorityReason {
+        severity: ReviewSeverity;
+        urgency: ReviewUrgency;
+        ageDays: number | null;
+        newerWithSameRank: number;
+        tieBreak: "only-finding" | "severity" | "urgency" | "age" | "identity";
+    }
+  HygieneSeverity (packages/core/src/lib/hygiene.ts)
+    export type HygieneSeverity = "error" | "warning" | "info";
+  HygieneSource (packages/core/src/lib/hygiene.ts)
+    export interface HygieneSource {
+        source: HygieneSourceKind;
+        name: string;
+        severity: HygieneSeverity | null;
+    }
+  HygieneSourceKind (packages/core/src/lib/hygiene.ts)
+    export type HygieneSourceKind = "audit" | "hygiene" | "module" | "skill" | "validation";
+  HygieneState (packages/core/src/lib/hygiene.ts)
+    export type HygieneState = "open" | "snoozed" | "dismissed" | "resolved" | "kept";
+  IngestInput (packages/core/src/lib/types.ts)
+    export interface IngestInput {
+        content: string;
+        type?: DocumentType;
+        title?: string;
+        tags?: string[];
+        path?: string;
+        smart?: boolean;
+    }
+  IngestOutcome (packages/core/src/lib/ingestion.ts)
+    export interface IngestOutcome {
+        action: "created" | "appended";
+        path: string;
+        title: string;
+        type: DocumentType;
+        indexed: boolean;
+        indexError?: string;
     }
   JevChoiceQuestion (packages/core/src/lib/jev.ts)
     export interface JevChoiceQuestion {
@@ -937,6 +1357,16 @@ signatures (every public export and the types it is made of)
         line: number;
         start: number;
         end: number;
+    }
+  MediaClass (packages/core/src/lib/media-inventory.ts)
+    export type MediaClass = "MEDIA" | "LARGE";
+  MediaLinks (packages/core/src/lib/media-inventory.ts)
+    export interface MediaLinks {
+        state: PinSnapshotState;
+        observed: number;
+        limit: number;
+        tooLarge: boolean;
+        symlinks: number;
     }
   ModuleContribution (packages/core/src/lib/module-types.ts)
     export interface ModuleContribution<C = unknown> {
@@ -1116,6 +1546,8 @@ signatures (every public export and the types it is made of)
     }
   ParsedFrontmatter (packages/common/src/frontmatter-parse.ts)
     export type ParsedFrontmatter = matter.GrayMatterFile<string>;
+  PinSnapshotState (packages/core/src/lib/media-inventory.ts)
+    export type PinSnapshotState = "complete" | "incomplete" | "unknown";
   PropagationRule (packages/core/src/lib/config.ts)
     export type PropagationRule = z.infer<typeof propagationRuleSchema>;
   QueryCode (packages/core/src/queries/types.ts)
@@ -1212,12 +1644,16 @@ signatures (every public export and the types it is made of)
         owner: "core" | `module:${string}` | "user";
         prefixes: string[];
     }
+  ReviewSeverity (packages/core/src/lib/hygiene-next.ts)
+    type ReviewSeverity = "error" | "warning" | "unknown" | "info";
+  ReviewUrgency (packages/core/src/lib/hygiene-next.ts)
+    type ReviewUrgency = "immediate" | "overdue" | "due" | "upcoming" | "unknown";
   Root (packages/core/src/queries/types.ts)
     export interface Root {
         brainPath: string;
     }
   SCHEMA_VERSION (packages/core/src/lib/db.ts)
-    const SCHEMA_VERSION: 17;
+    const SCHEMA_VERSION: 18;
   SCRATCH_DIR (packages/core/src/lib/scratch.ts)
     const SCRATCH_DIR: ".brain/scratch";
   STORAGE_ATTACHMENT_LIMITS (packages/core/src/lib/storage-attachments.ts)
@@ -1874,6 +2310,239 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>>>;
         }, z.core.$strict>>;
     }, z.core.$strict>;
+  brainReadDefinitions (packages/core/src/mcp-read-definitions.ts)
+    export function brainReadDefinitions(typeList?: string): {
+        brain_context: {
+            _meta: {
+                "anthropic/alwaysLoad": boolean;
+            };
+            annotations: {
+                readOnlyHint: boolean;
+            };
+            description: string;
+            inputSchema: {
+                exclude: z.ZodOptional<z.ZodArray<z.ZodString>>;
+                include: z.ZodOptional<z.ZodArray<z.ZodString>>;
+                include_current_focus: z.ZodDefault<z.ZodBoolean>;
+                include_identity: z.ZodDefault<z.ZodBoolean>;
+                max_tokens: z.ZodDefault<z.ZodNumber>;
+                query: z.ZodString;
+            };
+            outputSchema: {
+                context: z.ZodString;
+                coverage: z.ZodOptional<z.ZodObject<{
+                    budgetExhausted: z.ZodBoolean;
+                    excerpts: z.ZodArray<z.ZodObject<{
+                        form: z.ZodEnum<{
+                            cut: "cut";
+                            section: "section";
+                            snippet: "snippet";
+                            summary: "summary";
+                            whole: "whole";
+                        }>;
+                        lane: z.ZodEnum<{
+                            focus: "focus";
+                            identity: "identity";
+                            related: "related";
+                            search: "search";
+                        }>;
+                        lines: z.ZodOptional<z.ZodTuple<[z.ZodNumber, z.ZodNumber], null>>;
+                        path: z.ZodString;
+                    }, z.core.$strip>>;
+                    exclude: z.ZodArray<z.ZodString>;
+                    exhaustive: z.ZodLiteral<false>;
+                    include: z.ZodNullable<z.ZodArray<z.ZodString>>;
+                    omitted: z.ZodArray<z.ZodObject<{
+                        path: z.ZodString;
+                        reason: z.ZodEnum<{
+                            budget: "budget";
+                            excluded: "excluded";
+                            not_ranked: "not_ranked";
+                            unavailable: "unavailable";
+                        }>;
+                    }, z.core.$strip>>;
+                    omittedMore: z.ZodNumber;
+                }, z.core.$strip>>;
+                warnings: z.ZodArray<z.ZodString>;
+            };
+        };
+        brain_graph: {
+            annotations: {
+                readOnlyHint: boolean;
+            };
+            description: string;
+            inputSchema: {
+                depth: z.ZodDefault<z.ZodNumber>;
+                direction: z.ZodDefault<z.ZodEnum<{
+                    both: "both";
+                    incoming: "incoming";
+                    outgoing: "outgoing";
+                }>>;
+                path: z.ZodString;
+            };
+            outputSchema: {
+                edges: z.ZodArray<z.ZodObject<{
+                    resolved: z.ZodBoolean;
+                    source: z.ZodString;
+                    target: z.ZodString;
+                }, z.core.$strip>>;
+                nodes: z.ZodArray<z.ZodObject<{
+                    path: z.ZodString;
+                    summary: z.ZodNullable<z.ZodString>;
+                    title: z.ZodString;
+                    type: z.ZodString;
+                    updated: z.ZodNullable<z.ZodString>;
+                }, z.core.$strip>>;
+                warnings: z.ZodArray<z.ZodString>;
+            };
+        };
+        brain_list: {
+            _meta: {
+                "anthropic/alwaysLoad": boolean;
+            };
+            annotations: {
+                readOnlyHint: boolean;
+            };
+            description: string;
+            inputSchema: {
+                cursor: z.ZodOptional<z.ZodString>;
+                limit: z.ZodDefault<z.ZodNumber>;
+                overview: z.ZodOptional<z.ZodBoolean>;
+                path_prefix: z.ZodOptional<z.ZodString>;
+                relevance: z.ZodOptional<z.ZodString>;
+                status: z.ZodOptional<z.ZodString>;
+                tag: z.ZodOptional<z.ZodString>;
+                type: z.ZodOptional<z.ZodString>;
+            };
+            outputSchema: {
+                documents: z.ZodArray<z.ZodObject<{
+                    clipped: z.ZodOptional<z.ZodArray<z.ZodString>>;
+                    deadline: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    indexed_at: z.ZodOptional<z.ZodString>;
+                    indexed_body_bytes: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+                    path: z.ZodString;
+                    relevance: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    status: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    summary: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    tags: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    title: z.ZodString;
+                    type: z.ZodString;
+                    updated: z.ZodOptional<z.ZodString>;
+                }, z.core.$strip>>;
+                next_cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                total: z.ZodOptional<z.ZodNumber>;
+                truncated: z.ZodOptional<z.ZodLiteral<true>>;
+                warnings: z.ZodArray<z.ZodString>;
+            };
+        };
+        brain_read: {
+            _meta: {
+                "anthropic/alwaysLoad": boolean;
+            };
+            annotations: {
+                readOnlyHint: boolean;
+            };
+            description: string;
+            inputSchema: {
+                max_tokens: z.ZodOptional<z.ZodNumber>;
+                path: z.ZodString;
+                section: z.ZodOptional<z.ZodString>;
+            };
+        };
+        brain_read_many: {
+            _meta: {
+                "anthropic/alwaysLoad": boolean;
+            };
+            annotations: {
+                readOnlyHint: boolean;
+            };
+            description: string;
+            inputSchema: {
+                max_item_chars: z.ZodOptional<z.ZodNumber>;
+                max_total_chars: z.ZodOptional<z.ZodNumber>;
+                requests: z.ZodArray<z.ZodObject<{
+                    column: z.ZodOptional<z.ZodNumber>;
+                    expected_sha256: z.ZodOptional<z.ZodString>;
+                    offset: z.ZodOptional<z.ZodNumber>;
+                    path: z.ZodString;
+                    section: z.ZodOptional<z.ZodString>;
+                }, z.core.$strict>>;
+            };
+        };
+        brain_search: {
+            _meta: {
+                "anthropic/alwaysLoad": boolean;
+            };
+            annotations: {
+                readOnlyHint: boolean;
+            };
+            description: string;
+            inputSchema: {
+                assets_only: z.ZodDefault<z.ZodBoolean>;
+                deadline_from: z.ZodOptional<z.ZodString>;
+                deadline_to: z.ZodOptional<z.ZodString>;
+                include_archived: z.ZodDefault<z.ZodBoolean>;
+                limit: z.ZodDefault<z.ZodNumber>;
+                mode: z.ZodDefault<z.ZodEnum<{
+                    "semantic-grep": "semantic-grep";
+                    fts: "fts";
+                    grep: "grep";
+                    hybrid: "hybrid";
+                    vector: "vector";
+                }>>;
+                query: z.ZodString;
+                regex: z.ZodDefault<z.ZodBoolean>;
+                relevance: z.ZodOptional<z.ZodString>;
+                rerank: z.ZodOptional<z.ZodEnum<{
+                    heuristic: "heuristic";
+                    jev: "jev";
+                    none: "none";
+                }>>;
+                sort: z.ZodOptional<z.ZodEnum<{
+                    deadline: "deadline";
+                    score: "score";
+                    updated: "updated";
+                }>>;
+                tag: z.ZodOptional<z.ZodString>;
+                type: z.ZodOptional<z.ZodString>;
+                upcoming: z.ZodDefault<z.ZodBoolean>;
+                updated_before: z.ZodOptional<z.ZodString>;
+                updated_since: z.ZodOptional<z.ZodString>;
+            };
+            outputSchema: {
+                matches: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    after: z.ZodArray<z.ZodString>;
+                    before: z.ZodArray<z.ZodString>;
+                    line: z.ZodNumber;
+                    path: z.ZodString;
+                    text: z.ZodString;
+                }, z.core.$strip>>>;
+                passages: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    content: z.ZodString;
+                    end_line: z.ZodNullable<z.ZodNumber>;
+                    heading: z.ZodString;
+                    path: z.ZodString;
+                    score: z.ZodNumber;
+                    start_line: z.ZodNullable<z.ZodNumber>;
+                }, z.core.$strip>>>;
+                results: z.ZodArray<z.ZodObject<{
+                    deadline: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    path: z.ZodString;
+                    relevance: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    score: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+                    snippet: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    status: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    summary: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    supersededBy: z.ZodOptional<z.ZodString>;
+                    tags: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                    title: z.ZodString;
+                    type: z.ZodString;
+                    updated: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                }, z.core.$strip>>;
+                warnings: z.ZodArray<z.ZodString>;
+            };
+        };
+    };
   brainRelativeArgument (packages/core/src/lib/safe-path.ts)
     export function brainRelativeArgument(root: string, arg: string): string;
   buildPathMatcher (packages/core/src/lib/reranker.ts)
@@ -1885,10 +2554,43 @@ signatures (every public export and the types it is made of)
     }): Taxonomy;
   candidateKey (packages/core/src/lib/reranker.ts)
     export function candidateKey(c: RerankCandidate): string;
+  canonicalFindings (packages/core/src/lib/hygiene.ts)
+    export function canonicalFindings(candidates: HygieneCandidate[]): Map<string, HygieneFinding>;
+  computeBuiltinInfo (packages/core/src/host.ts)
+    export function computeBuiltinInfo(name: string): Promise<{
+        remoteExpiry: boolean;
+        defaultKeyEnv: string | null;
+    } | undefined>;
+  computeHealthInput (packages/core/src/lib/compute-schemas.ts)
+    const computeHealthInput: z.ZodObject<{
+        provider: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>;
+  computeJobInput (packages/core/src/lib/compute-schemas.ts)
+    const computeJobInput: z.ZodObject<{
+        job: z.ZodString;
+    }, z.core.$strict>;
+  computeRequestInput (packages/core/src/lib/compute-schemas.ts)
+    const computeRequestInput: z.ZodObject<{
+        argv: z.ZodArray<z.ZodString>;
+        artifacts: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            max_bytes: z.ZodOptional<z.ZodNumber>;
+            path: z.ZodString;
+        }, z.core.$strict>>>;
+        cwd: z.ZodOptional<z.ZodString>;
+        env: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        lease_seconds: z.ZodOptional<z.ZodNumber>;
+        provider: z.ZodString;
+        retain: z.ZodOptional<z.ZodBoolean>;
+        source: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    }, z.core.$strict>;
   configurationRoot (packages/core/src/lib/config.ts)
     export function configurationRoot(root: string): string;
+  createApifySitePermission (packages/core/src/host.ts)
+    const createApifySitePermission: () => (url: string, signal?: AbortSignal) => Promise<boolean>;
   createEnrichment (packages/core/src/lib/enrichment.ts)
     export function createEnrichment(provider: CompletionProvider): Enrichment;
+  createHostedComputeOps (packages/core/src/host.ts)
+    export function createHostedComputeOps(options: HostedComputeOptions): HostedComputeOps;
   defineAgentRunner (packages/core/src/lib/seams.ts)
     export function defineAgentRunner(runner: AgentRunner): AgentRunner;
   defineCompletionProvider (packages/core/src/lib/seams.ts)
@@ -1930,6 +2632,13 @@ signatures (every public export and the types it is made of)
     export function geminiCompletions(config?: GeminiCompletionConfig): CompletionProvider;
   getMarkdownFiles (packages/core/src/lib/indexer/scan.ts)
     export function getMarkdownFiles(root: string, taxonomy: Taxonomy): string[];
+  hygieneReviewRank (packages/core/src/host.ts)
+    export function hygieneReviewRank(severity: string | null, urgency: string | null): [
+        number,
+        number
+    ];
+  indexBrain (packages/core/src/host.ts)
+    export function indexBrain(root: string, paths?: readonly string[]): Promise<void>;
   inertGeneratedText (packages/core/src/lib/generated-regions.ts)
     export function inertGeneratedText(text: string): string;
   inspectStorageAttachment (packages/core/src/lib/storage-attachments.ts)
@@ -1971,6 +2680,13 @@ signatures (every public export and the types it is made of)
     export function parseFrontmatter(input: string, options?: FrontmatterParseOptions): ParsedFrontmatter;
   partitionForRerank (packages/core/src/lib/reranker.ts)
     export function partitionForRerank<T>(candidates: readonly T[], isExcluded: ((candidate: T) => boolean) | undefined): RerankPartition<T>;
+  planCapture (packages/core/src/host.ts)
+    export function planCapture(root: string, input: IngestInput, readDocument: (path: string) => string | null, readonlyIndex?: boolean): Promise<{
+        path: string;
+        content: string;
+        baseContent: string | null;
+        outcome: Omit<IngestOutcome, "indexed" | "indexError">;
+    }>;
   propagationRuleSchema (packages/core/src/lib/config.ts)
     const propagationRuleSchema: z.ZodObject<{
         derivatives: z.ZodString;
@@ -2046,6 +2762,8 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>]>>;
         where: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodNumber, z.ZodBoolean]>>>>;
     }, z.core.$strict>;
+  relevanceOnArchive (packages/core/src/lib/archiver.ts)
+    export function relevanceOnArchive(raw: string, requested?: string): "historical" | undefined;
   removeStorageAttachment (packages/core/src/lib/storage-attachments.ts)
     export function removeStorageAttachment(root: string, path: string, expected: StorageAttachmentVersion, signal?: AbortSignal, assertCurrent?: () => void): Promise<void>;
   renderHtmlArtifact (packages/core/src/lib/render-artifact.ts)
@@ -2091,6 +2809,8 @@ signatures (every public export and the types it is made of)
     export function safeResolve(root: string, relPath: string): string | null;
   scratchName (packages/core/src/lib/scratch.ts)
     export function scratchName(stem: string, ext: string, now?: Date): string;
+  selectHygieneNext (packages/core/src/host.ts)
+    export function selectHygieneNext(root: string, findings: Map<string, HygieneFinding>, entries: HygieneLogEntry[], now: Date, findingId?: string): HygieneNextResult;
   splitFrontmatterBlock (packages/core/src/lib/generated-regions.ts)
     export function splitFrontmatterBlock(raw: string): {
         frontmatter: string;
@@ -2218,6 +2938,8 @@ signatures (every public export and the types it is made of)
             warning: "warning";
         }>>;
     }, z.core.$strict>;
+  updateDocument (packages/core/src/lib/frontmatter-edit.ts)
+    export function updateDocument(raw: string, updates: Record<string, FrontmatterValue>, append?: string): string;
   writeFileSafely (packages/core/src/lib/safe-path.ts)
     export function writeFileSafely(abs: string, data: string | Uint8Array, { replace = true, mode, beforePublish }?: WriteFileSafelyOptions): void;
   writeScratchFile (packages/core/src/lib/scratch.ts)

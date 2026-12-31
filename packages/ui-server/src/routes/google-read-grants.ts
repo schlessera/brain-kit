@@ -11,6 +11,8 @@ export function createGoogleReadGrantRoutes(deps: {
   store: GoogleReadGrants;
   authorized(principalId: string): boolean;
   owns(principalId: string, sessionId: string): boolean;
+  /** The caller's own new chat, until its row is written (`announcedSession`, #6829); nothing to wait for otherwise. */
+  announced?(principalId: string, sessionId: string): Promise<void> | undefined;
   context(principalId: string, sessionId: string): Promise<GoogleReadGrantContext | null>;
 }): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
@@ -21,6 +23,13 @@ export function createGoogleReadGrantRoutes(deps: {
     if (!principal) return c.json({ error: "Authentication required." }, 401);
     if (!deps.authorized(principal.id))
       return c.json({ error: "Google read grants require owner access." }, 403);
+    const pending =
+      c.req.method === "GET" ? deps.announced?.(principal.id, c.req.param("id")!) : undefined;
+    if (pending) {
+      await pending;
+      if (!deps.authorized(principal.id))
+        return c.json({ error: "Google read grants require owner access." }, 403);
+    }
     if (!deps.owns(principal.id, c.req.param("id")!))
       return c.json({ error: "Session unavailable." }, 404);
     await next();

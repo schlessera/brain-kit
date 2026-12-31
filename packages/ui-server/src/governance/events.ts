@@ -614,7 +614,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
             withheld: z.literal(true).optional(),
           }),
         )
-        .max(26)
+        // Two per message of a trash's undo, and one asked again (#6003): it was 26.
+        .max(51)
         .optional(),
       omitted: z
         .strictObject({
@@ -733,6 +734,17 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         .min(1)
         .max(20),
       fatal: z.boolean(),
+    }),
+  ),
+  /** Owner decision outside a turn. Cleanup is reported separately in Activity. */
+  compute_abandon: kind(
+    1,
+    z.strictObject({
+      jobId: z.string().min(1).max(128),
+      principalId: z.string().min(1).max(200),
+      reason: z.string().trim().min(1).max(500).transform(redactCredentials),
+      /** The owner accepted that the job's durable record is permanently lost. */
+      lostRecord: z.literal(true).optional(),
     }),
   ),
   /** One classified roadblock episode in a turn (#1671). */
@@ -989,6 +1001,31 @@ export function insertGovernanceEvent(
       const recordId = appendSafetyEvent(db, { ...row, sessionId }, safetyReserved);
       if (row.kind === "taint")
         db.query("INSERT INTO safety_legacy_events VALUES(?,?)").run(stored.id, recordId!);
+      // This write authorizes irreversible cleanup. RETURNING is evaluated
+      // before AFTER triggers, so verify the surviving redacted decision
+      // inside the same transaction before the job lock holder can proceed.
+      if (
+        row.kind === "compute_abandon" &&
+        !db
+          .query(`SELECT 1 FROM governance_events
+          WHERE id = ? AND kind = ? AND schema_version = ? AND at = ? AND actor = ?
+            AND session_id IS ? AND turn_id IS ? AND model IS ? AND profile IS ?
+            AND payload = ? AND dedupe_key IS ?`)
+          .get(
+            stored.id,
+            row.kind,
+            row.version,
+            row.at,
+            row.actor,
+            sessionId,
+            row.turnId,
+            row.model,
+            row.profile,
+            row.payload,
+            row.dedupeKey,
+          )
+      )
+        throw new GovernanceEventError("Missing or inconsistent compute abandonment decision");
       return { id: stored.id, recorded: true };
     }
     if (!existing) throw new GovernanceEventError("Conflicting occurrence retry");

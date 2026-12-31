@@ -5,6 +5,7 @@
  * an ERROR for it. Unifying these rules is a separate ruling (#2773); this
  * test pins the current behaviour so the coordinator refactor cannot move it.
  */
+import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, BackendBridge } from "@schlessera/brain-ui-sdk/server";
@@ -83,16 +84,8 @@ async function setup() {
   const bridges: BackendBridge[] = [];
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge, signal }) {
       bridge.emit({ type: "session_info", sessionId: `aeaea-${bridges.length + 1}`, isNew: true });

@@ -5,8 +5,10 @@ import { Database, type SQLQueryBindings } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import { readFileSync, writeFileSync } from "node:fs";
 import { restoreInboxSnapshot, writeInboxSnapshot } from "../../src/inbox/snapshot.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines";
 
-const [mode, dbPath, brainRoot, backup, ready, at, publication = "complete"] = process.argv.slice(2);
+const [mode, dbPath, brainRoot, backup, ready, at, publication = "complete", acknowledgementMs = "30000"] =
+  process.argv.slice(2);
 Date.now = () => Number(at);
 function barrier() {
   if (publication !== "complete") {
@@ -14,7 +16,10 @@ function barrier() {
     // regression controls do not depend on process scheduling or a delay.
     const token = publication === "empty" ? "" : mode!.slice(0, -1);
     writeFileSync(ready!, token);
-    const deadline = performance.now() + 10_000;
+    // A hang bound, scaled once here for a run under load. It ends before the
+    // parent's own bound, so a missing acknowledgement is named by this process.
+    const bound = watchdogMs(Number(acknowledgementMs)),
+      deadline = performance.now() + bound;
     while (true) {
       let observed: string | undefined;
       try { observed = readFileSync(`${ready}.observed`, "utf8"); }
@@ -22,7 +27,7 @@ function barrier() {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
       }
       if (observed === token) break;
-      if (performance.now() >= deadline) throw new Error(`Parent did not observe incomplete ${mode} readiness`);
+      if (performance.now() >= deadline) throw new Error(`Parent did not observe incomplete ${mode} readiness within ${bound} ms`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }

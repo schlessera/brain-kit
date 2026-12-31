@@ -1,9 +1,8 @@
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { AccountInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk/server";
-import { VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/internal";
+import { subscriptionAuthAction, VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/server";
 
-import type { BackendLogFn } from "./options.js";
+import type { BackendLogFn, TurnTimers } from "./options.js";
 import { directFastRouteRefusal, type ClaudeSdkTurn } from "./sdk-options.js";
 import {
   settingsRefusal,
@@ -17,6 +16,7 @@ import type { TurnTerminal } from "./turn-terminal.js";
 import type { claudeRuntimeRequirements } from "./version-requirements.js";
 
 export interface PromptGateInputs {
+  timers?: TurnTimers;
   /** The SDK query, once `query()` has been called. */
   queryHandle: Promise<Query>;
   /** The CLI's one initialization handshake, shared with the per-turn report. */
@@ -157,7 +157,8 @@ export function promptGateCheck(inputs: PromptGateInputs): () => Promise<boolean
         const getSettings = (cli as { getSettings?: () => Promise<CliSettingsReport> }).getSettings;
         settings = getSettings ? await getSettings.call(cli) : undefined;
       };
-      if (runtimeRequirements.length) await startupDeadline(check(), abortController.signal);
+      if (runtimeRequirements.length)
+        await startupDeadline(check(), abortController.signal, inputs.timers);
       else await check();
     } catch (error) {
       // A handshake the host cancelled is a cancelled turn, not a failed one.
@@ -217,14 +218,18 @@ export function promptGateCheck(inputs: PromptGateInputs): () => Promise<boolean
 }
 
 /** Startup settlement is bounded even if an injected/older SDK ignores abort. */
-export async function startupDeadline<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+export async function startupDeadline<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+  timers: TurnTimers = globalThis,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
     return await Promise.race([
       operation,
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
+        timer = timers.setTimeout(
           () =>
             reject(new Error(`SDK startup timed out after ${VERSION_PROBE_TIMEOUT_MS / 1000} s`)),
           VERSION_PROBE_TIMEOUT_MS,
@@ -235,7 +240,7 @@ export async function startupDeadline<T>(operation: Promise<T>, signal: AbortSig
       }),
     ]);
   } finally {
-    clearTimeout(timer);
+    timers.clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }

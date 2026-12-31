@@ -135,109 +135,42 @@ changes.
 
 <a id="braindb-direct-sql-reads"></a>
 
-## brain.db (direct SQL reads)
+## brain.db and supported index reads
 
-Prefer the CLI/MCP. If reading directly:
+The index lives at `<brain>/.brain-index/brain.db` alongside its SQLite
+sidecars. A root-level `brain.db` from before 0.44.0 is a stale copy.
+Markdown is authoritative. `brain index --force` regenerates all indexed
+content. Never write the database from outside core.
 
-- The database is `<brain>/.brain-index/brain.db` (breaking in 0.44.0, #1668;
-  it was `<brain>/brain.db` before). Its SQLite sidecars sit beside it in the
-  same directory, which holds nothing authoritative: `brain index --force`
-  regenerates all of it. A root-level `brain.db` is a stale copy from an
-  earlier release that nothing updates.
+[Mechanical-edit acknowledgements](cli.md#mechanical-edit-checkpoints)
+are the only exception to the disposable-index rule. Erasing the index
+directory can lose accepts, revocations and causal metadata recorded since
+the last committed sync checkpoint. Both `brain index` on a fresh clone
+and `brain index --force` restore operations from the checkpoint committed
+at `HEAD`.
 
-- Check `index_metadata` first: `schema_version` (currently **17**),
-  `embedding_model`, `embedding_dimensions`, `vec_schema`, and `fts_tokenizer`
-  (additive in 0.38.0): the FTS5 tokenizer `documents_fts` was built with,
-  `porter unicode61` for `search.language: english` (the default) or
-  `unicode61 remove_diacritics 2` for `none`. It can be absent on an index no
-  run has touched since it was added; the table's own definition in
-  `sqlite_master` is then the answer. A rebuild for another language writes
-  the new table, all its rows and `fts_tokenizer` in one transaction. Schema 9 adds only
-  an index on `links(target_id)`; no table or column changed from 8, so a
-  reader that accepts 8 reads 9 unchanged. Schema 10 (0.38.0) adds only the
-  column `documents.chunker_version`: the chunker version a markdown
-  document's chunks came from, `NULL` for assets and for rows written before
-  it existed. A reader that accepts 9 reads 10 unchanged.
-  Schema 11 (0.38.0) adds only the nullable `documents.generated_from`
-  column, so a reader that accepts 10 reads 11 unchanged. The migration also
-  clears the markdown rows' `content_hash`, so the next index run re-reads
-  every file and fills it. Schema 12 (0.38.0) adds only the table
-  `supersedes` (source_id, target, target_id): a document's `supersedes`
-  targets as written, and the document each resolves to (`NULL` when none),
-  rebuilt by every index run like `links`. A reader that accepts 11 reads 12
-  unchanged. Its migration clears `content_hash` the same way.
-  Schema 13 (0.38.0) adds only the FTS5 table `chunks_fts` (heading,
-  content), an external-content index over `chunks` kept in step by the
-  triggers `chunks_fts_insert`, `chunks_fts_delete` and `chunks_fts_update`,
-  and built from the existing chunk rows when a writable open migrates the
-  database. No table or column a reader selects changed, so a reader that
-  accepts 12 reads 13 unchanged. A writer that inserts, updates or deletes
-  `chunks` rows keeps the index current through those triggers; it must not
-  drop them. `chunks_fts` uses the same tokenizer as `documents_fts`, and a
-  `search.language` rebuild recreates it from `chunks` in the same
-  transaction. Schema 14 (0.38.0) recreates `documents_fts` with a fifth
-  column, `aliases` (a document's aliases, one per line), and no longer
-  writes them into its `tags` column. No table or column a reader selects
-  changed, so a reader that accepts 13 reads 14 unchanged. The migration
-  refills the table from `documents` and clears the markdown rows'
-  `content_hash`, so the next index run writes each row again with its
-  aliases. It also adds `name_keys` (key, document_id): each markdown
-  document's title and aliases, case-folded with whitespace collapsed, the
-  lookup exact-name search uses. Titles are keyed at migration; the next index
-  run adds the aliases. Schema 15 (0.40.0) adds only the nullable
-  `documents.verification` column: a markdown document's `verification`
-  frontmatter as written when it is a non-empty string, else `NULL`. A reader
-  that accepts 14 reads 15 unchanged. Its migration clears the markdown rows'
-  `content_hash`, as schema 11's did, so the next index run fills it.
-  Schema 16 (0.45.0) adds only an index on `documents(indexed_at)`, built
-  from the rows already there; no table or column changed from 15, so a
-  reader that accepts 15 reads 16 unchanged and an upgraded brain needs no
-  reindex.
-  Schema 17 (0.45.0, #3683) adds only the nullable `chunks.start_line` and
-  `chunks.end_line` columns: a chunk's first and last source lines, 1-based
-  in the text after the frontmatter, for a chunk made of whole sections;
-  `NULL` for a chunk holding a piece of a section split over several chunks,
-  for asset chunks and for rows written before them. A reader that accepts 16
-  reads 17 unchanged. The chunker version that records them is new, so the
-  next index run re-chunks every markdown document; a chunk whose heading and
-  text are unchanged keeps its row and vector, with its lines updated.
-- Semi-stable tables: `documents` (path, title, type, status, relevance,
-  content, deadline, next_review, …), `chunks`, `tags`/`document_tags`,
-  `links`, and the derived graph tables `graph_metrics` (document_id,
-  in_degree, out_degree, component, pagerank, community), `graph_communities`
-  (community, size, label, top_terms JSON), `graph_root_distances`
-  (document_id, distance, parent_id) and `graph_layouts` (mode, document_id,
-  x, y). Columns are only ever ADDED within a schema_version line.
-- The `graph_*` tables are **derived cache, rebuilt wholesale when graph inputs
-  change** — they may be empty until the first index run on schema 8, and an
-  older CLI writing to a v8 database leaves them stale rather than wrong.
-  Unchanged index runs may reuse the graph and preserve its provenance and
-  layout; `brain graph compute` and `brain index --force` always rebuild it.
-  Internal input fingerprints are disposable and are not a consumer API.
-  Their provenance lives in `index_metadata`: `graph_computed_at` (ISO),
-  `graph_algo` (JSON parameters), `graph_root` (a document path, or
-  `virtual:AGENTS.md` for an index-excluded entry file), `graph_root_links`
-  (JSON array of document ids seeded by a virtual root), `graph_node_count`,
-  and `graph_layout_skipped` (`"1"` when the corpus was over the layout cap).
-  `graph_root` and `graph_root_links` are absent together when no root could be
-  resolved, and `graph_layout_skipped` is absent unless the cap was hit — read
-  every key as optional.
-  A virtual root has no `documents` row; consumers synthesize a node with
-  `id: 0` for it. Compare `graph_computed_at` against the newest
-  `documents.indexed_at` to detect staleness.
-- `vec_chunks` is a sqlite-vec virtual table — unreadable without loading the
-  extension; do not depend on it externally. Its dimension is the width the
-  stored vectors were produced at, recorded in
-  `index_metadata.embedding_dimensions` (1536 on a fresh brain). Changing the
-  configured provider does not re-declare the table; a re-embedding run does.
-- Open read-only. Writers must set `PRAGMA busy_timeout` (core uses 5000ms).
-- **Do not write to brain.db from outside** — markdown is the source of truth.
+Use the CLI, MCP or [supported queries](../content-index-queries.md).
+The [query contract](package-api.md#content-index-query-api) covers the
+options, results, errors, reachable types and snapshot behavior. The
+[SQL retirement](../decisions/index-sql-retirement.md) ends compatibility
+guarantees for direct SQL, including tables, columns, indexes and metadata
+keys. [Migrate a direct reader](../content-index-queries.md#migrate-a-direct-reader)
+before upgrading.
 
-Everything above is enforced by `tests/brain-db-contract.test.ts`, which indexes
-the fixture corpus with the real CLI and then reads it back with the shipped
-`ui-server` readers. `schema_version` has exactly one source — `SCHEMA_VERSION`,
-exported from `@schlessera/brain` — and that test fails when this document, the
-`brain doctor` check, or a reader floor disagrees with it.
+`SCHEMA_VERSION` from `@schlessera/brain` reports the writer's
+`schema_version` (currently **18**). It remains a supported diagnostic,
+as do the observed `schemaVersion` fields on query snapshots and graph
+results. Core checks compatibility for each operation. A version number
+alone cannot establish that the requested data is readable.
+
+On upgrade to schema 18, existing mtime-only baselines stay local. The
+migration never infers an accepted hash from a date. Markdown files with
+invalid UTF-8 bytes are indexed again once.
+
+An unchanged index run can reuse a previously computed graph. Check
+`readGraphMeta` for availability, provenance and staleness. `brain graph compute`
+and `brain index --force` rebuild it. Existing CLI, MCP and HTTP results,
+including index publication diagnostics, keep their contracts.
 
 <a id="file-layer-contracts"></a>
 
@@ -284,6 +217,9 @@ exported from `@schlessera/brain` — and that test fails when this document, th
   `relevance: primary`.
 - The configured inbox dir (default `notes/`) with `status: active` =
   unprocessed inbox (capture targets this).
+- `.brain-cache/mtime-acknowledgements.json` is the
+  [mechanical-edit checkpoint](cli.md#mechanical-edit-checkpoints), not a
+  cache. Only sync writes it.
 - Committed sidecars `.brain-cache/contexts.jsonl` /
   `.brain-cache/assets.jsonl` (breaking in 0.44.0, #2725; before it, the
   root-level `.context-cache.jsonl` / `.asset-cache.jsonl`):

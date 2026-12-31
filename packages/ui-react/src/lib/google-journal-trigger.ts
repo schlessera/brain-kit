@@ -1,11 +1,12 @@
 import { CALENDAR_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ChatMessage } from "../stores/chat-state.js";
+import { bridgeToolOf } from "./tool-names.js";
 
 /**
- * The Gmail write tools that spend or grant a chat allowance: the reversible
- * ones, `modify` and `draft` (`GMAIL_TOOL_NAMES`,
- * `packages/common/src/google/catalog.ts`). Trash and send are
- * irreversible and never standing. Restated, as the limit is, because this
+ * The Gmail write tools that spend or grant a chat allowance: the ones a
+ * standing choice covers, `modify` and `draft` (`GMAIL_TOOL_NAMES`,
+ * `packages/common/src/google/catalog.ts`). Trash and send
+ * have none. Restated, as the limit is, because this
  * package does not depend on common; a unit test holds them to the source.
  */
 export const GOOGLE_ALLOWANCE_WRITE_TOOLS: readonly string[] = [
@@ -23,9 +24,10 @@ export function completedAllowanceWrites(messages: readonly ChatMessage[] | unde
   return completedWrites(messages, GOOGLE_ALLOWANCE_WRITE_TOOLS);
 }
 
-// The journal also tracks Calendar receipts. These never spend a Gmail allowance.
+// The journal also tracks a trash's undo (#6003) and Calendar receipts. These never spend a Gmail allowance.
 const journalWrites = [
   ...GOOGLE_ALLOWANCE_WRITE_TOOLS,
+  "brain_google_gmail_trash",
   CALENDAR_TOOL_NAMES.event,
   CALENDAR_TOOL_NAMES.respond,
 ];
@@ -55,12 +57,8 @@ export function googleJournalTrigger(messages: readonly ChatMessage[] | undefine
 
 function calendarCard(tool: ChatMessage["toolCalls"][number]) {
   if (tool.approvalKind !== "google") return false;
-  const name = bareName(tool.name);
+  const name = bridgeToolOf(tool);
   return name === CALENDAR_TOOL_NAMES.event || name === CALENDAR_TOOL_NAMES.respond;
-}
-
-function bareName(name: string) {
-  return name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
 }
 
 function completedWrites(
@@ -70,8 +68,8 @@ function completedWrites(
   let count = 0;
   for (const message of messages ?? []) {
     for (const tool of message.toolCalls) {
-      const bare = bareName(tool.name);
-      if (tool.output !== undefined && names.includes(bare)) count++;
+      const name = bridgeToolOf(tool);
+      if (tool.output !== undefined && name !== null && names.includes(name)) count++;
     }
   }
   return count;

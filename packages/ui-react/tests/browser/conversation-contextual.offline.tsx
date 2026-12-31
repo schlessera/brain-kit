@@ -180,27 +180,44 @@ async function contextualScene(
   await pump();
   const click = (label: string, target: Parameters<typeof userEvent.click>[0] = s.button(label)) =>
     during(`click ${label}`, () => userEvent.click(target));
-  if (missingSession || holdOpening)
-    return {
-      ...s,
-      mic,
-      pump,
-      click,
-      upstream,
-      downstream,
-      manualDraftId,
-      evidence: () => evidence,
-    };
-  await expect
-    .poll(async () => {
-      await pump();
-      return s.client.state.getState().profile;
-    })
-    .not.toBe(null);
-  await expect.poll(() => s.client.state.getState().micOn).toBe(true);
-  await expect.poll(() => s.socket.frames("conversation_audio").length).toBeGreaterThan(0);
-  await pump();
-  return { ...s, mic, pump, click, upstream, downstream, manualDraftId, evidence: () => evidence };
+  if (!missingSession && !holdOpening) {
+    await expect
+      .poll(async () => {
+        await pump();
+        return s.client.state.getState().profile;
+      })
+      .not.toBe(null);
+    await expect.poll(() => s.client.state.getState().micOn).toBe(true);
+    await expect.poll(() => s.socket.frames("conversation_audio").length).toBeGreaterThan(0);
+    await pump();
+  }
+  // A short reply can start and drain between delivery and the next poll.
+  // Observe the transition itself. A reply we interrupt must still be live
+  // when we press Stop, so that case checks the current state instead.
+  const playReply = async (frames: unknown[]) => {
+    expect(s.client.state.getState().playing, "no preceding reply is playing").toBe(false);
+    let began = false;
+    const unsubscribe = s.client.state.subscribe((state) => {
+      if (state.playing) began = true;
+    });
+    try {
+      await pump(frames);
+      await expect.poll(() => began, { message: "the scripted reply began playing" }).toBe(true);
+    } finally {
+      unsubscribe();
+    }
+  };
+  return {
+    ...s,
+    mic,
+    pump,
+    playReply,
+    click,
+    upstream,
+    downstream,
+    manualDraftId,
+    evidence: () => evidence,
+  };
 }
 
 /** Progress appends retain the binding; only a later outcome is a task result. */
@@ -340,8 +357,7 @@ for (const provider of ["gemini", "gpt"] as const)
         n,
         n === 1 ? "Tell me about the route while we wait." : "And the harbour watch?",
       );
-      await s.pump(reply(n, `Still waiting for the research ${n}.`));
-      await expect.poll(() => s.client.state.getState().playing).toBe(true);
+      await s.playReply(reply(n, `Still waiting for the research ${n}.`));
       await expect
         .poll(async () => {
           await s.pump();
@@ -408,8 +424,7 @@ for (const provider of ["gemini", "gpt"] as const)
       s.client.state.getState().outputs.some((o) => o.generated.includes(fact)),
       "backend rendering does not synthesize voice output",
     ).toBe(false);
-    await s.pump(reply(3, fact));
-    await expect.poll(() => s.client.state.getState().playing).toBe(true);
+    await s.playReply(reply(3, fact));
     await expect
       .poll(async () => {
         await s.pump();
@@ -447,8 +462,7 @@ for (const provider of ["gemini", "gpt"] as const)
     expect(s.client.state.getState().micOn).toBe(true);
     expect(s.socket.frames("conversation_stop")).toHaveLength(0);
     await expect.poll(() => s.client.state.getState().outputRecovery).toBe("audible");
-    await s.pump(reply(6, "The conversation continues after the local cut."));
-    await expect.poll(() => s.client.state.getState().playing).toBe(true);
+    await s.playReply(reply(6, "The conversation continues after the local cut."));
     await expect.poll(() => s.client.state.getState().playing).toBe(false);
     // #3142's historical Stop/Resume receipts characterize the old client.
     // A real provider closure now supplies the independent replacement witness;
@@ -624,11 +638,10 @@ for (const provider of ["gemini", "gpt"] as const)
         }
         s.mic.quiet();
         await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(turn + 1);
-        await s.pump(reply(turn, `Continuing the voyage conversation ${turn + 1}.`));
+        await s.playReply(reply(turn, `Continuing the voyage conversation ${turn + 1}.`));
         await expect
           .poll(() => s.host.textContent)
           .toContain(`Continuing the voyage conversation ${turn + 1}.`);
-        await expect.poll(() => s.client.state.getState().playing).toBe(true);
         await expect
           .poll(async () => {
             await s.pump();
@@ -732,14 +745,13 @@ for (const provider of ["gemini", "gpt"] as const)
         expect(returned).toMatchObject({ scheduling: "WHEN_IDLE", willContinue: false });
       const facts = provider === "gemini" ? returned.response.output : returned.content;
       expect(facts).toContain("bronze owl");
-      await s.pump(reply(5, facts)); // scripted provider incorporation; no claim of live model NLU
+      await s.playReply(reply(5, facts)); // scripted provider incorporation; no claim of live model NLU
       await expect
         .poll(() =>
           s.client.state.getState().outputs.some((o) => o.generated.includes("bronze owl")),
         )
         .toBe(true);
       await expect.poll(() => s.host.textContent).toContain("bronze owl");
-      await expect.poll(() => s.client.state.getState().playing).toBe(true);
       await expect
         .poll(async () => {
           await s.pump();
@@ -824,7 +836,7 @@ for (const provider of ["gemini", "gpt"] as const)
         s.mic.quiet();
         await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(turn + 1);
         const output = `The conversation continues while the screen decision waits, ${turn + 1}.`;
-        await s.pump(
+        await s.playReply(
           provider === "gemini"
             ? [
                 {
@@ -850,7 +862,6 @@ for (const provider of ["gemini", "gpt"] as const)
                 { type: "session.output_audio.delta", delta: outputPcm(0.15) },
               ],
         );
-        await expect.poll(() => s.client.state.getState().playing).toBe(true);
         await expect
           .poll(async () => {
             await s.pump();
@@ -1002,7 +1013,7 @@ for (const provider of ["gemini", "gpt"] as const)
     expect(s.evidence().tasks.every((task: any) => task.applied.ok)).toBe(true);
     s.mic.quiet();
     await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(1);
-    await s.pump(
+    await s.playReply(
       provider === "gemini"
         ? [
             {
@@ -1028,7 +1039,6 @@ for (const provider of ["gemini", "gpt"] as const)
             { type: "session.output_audio.delta", delta: outputPcm(0.15) },
           ],
     );
-    await expect.poll(() => s.client.state.getState().playing).toBe(true);
     await expect
       .poll(async () => {
         await s.pump();
@@ -1222,12 +1232,12 @@ test("mixed transcript window, reading anchor, history resync and session isolat
   const output = (id: string, text: string, epoch = 1) =>
     s.event({ kind: "output_transcript", outputId: id, sequence: 0, text }, epoch);
   for (let i = 0; i < 45; i++) output(`voyage-${i}`, `Voyage exchange ${i}.`);
-  await expect.poll(() => s.host.querySelectorAll("[data-conversation-output]").length).toBe(40);
+  await expect.poll(() => s.host.querySelectorAll("[data-conversation-output]").length).toBe(8);
   const scroll = s.host.querySelector("[data-conversation-output]")!.parentElement!
     .parentElement as HTMLElement;
   scroll.scrollTop = 0;
   scroll.dispatchEvent(new Event("scroll"));
-  const anchor = s.host.querySelector('[data-output-id="voyage-5"]')!;
+  const anchor = s.host.querySelector('[data-output-id="voyage-37"]')!;
   const top = anchor.getBoundingClientRect().top;
   await userEvent.click(page.getByRole("button", { name: /Show .*earlier/ }));
   await expect.poll(() => s.host.querySelectorAll("[data-conversation-output]").length).toBe(45);
@@ -1641,14 +1651,14 @@ for (const format of ["png", "pdf"] as const)
           sessionId: SESSION,
           turnId: "raft-projection-turn",
           toolUseId: "watch-block",
-          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
         });
         s.deliver({
           type: "tool_use_complete",
           sessionId: SESSION,
           turnId: "raft-projection-turn",
           toolUseId: "watch-block",
-          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+          toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
           input: {},
         });
         s.deliver({
@@ -1819,14 +1829,14 @@ for (const contextual of [false, true])
       sessionId: SESSION,
       turnId: "raft-projection-turn",
       toolUseId: "watch-next",
-      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
     });
     s.deliver({
       type: "tool_use_complete",
       sessionId: SESSION,
       turnId: "raft-projection-turn",
       toolUseId: "watch-next",
-      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude"),
+      toolName: visibleToolName(SHOW_BLOCK_CONTRACT.name, "mcp__brain-ui__"),
       input: {},
     });
     s.deliver({
@@ -2089,6 +2099,7 @@ for (const provider of ["gemini", "gpt"] as const)
       .toBe(true);
     await expect.poll(() => s.host.textContent).toContain("bronze owl");
     await s.pump([recognize(4, "Explain that comparison.")]);
+    await userEvent.click(page.getByRole("button", { name: /Show .*earlier/ }));
     const rows = [
       ...s.host.querySelectorAll(
         "[data-conversation-recognition],[data-conversation-output],.chat-message-body",
@@ -2199,7 +2210,7 @@ for (const theme of ["light", "dark"] as const)
         path: `../../.vitest-attachments/conversation/inline-enlarged-${theme}-${width}.png`,
       });
       enlarged.remove();
-      // End active qualifier reading before measuring the ordinary 40-row tail.
+      // End active qualifier reading before measuring the ordinary eight-row tail.
       trigger.closest<HTMLElement>("[data-reading-column]")!.focus();
       for (let n = 2; n < 47; n++) {
         s.event({
@@ -2210,7 +2221,7 @@ for (const theme of ["light", "dark"] as const)
         });
         input(n, `Repeated question ${n}.`);
       }
-      await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(40);
+      await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(8);
       const scroll =
         s.host.querySelector<HTMLElement>("[data-arrival-key]")!.parentElement!.parentElement!;
       scroll.scrollTop = 0;

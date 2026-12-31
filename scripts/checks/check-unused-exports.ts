@@ -335,25 +335,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: "asserted by board-fixtures and scheduled-scrape contract tests",
   },
   {
-    file: "packages/module-jobs/src/jsonld.ts",
-    name: "jobsFromJsonLd",
-    kind: "test-only",
-    reason: "exercised directly by jsonld-mapper and enrichment unit tests",
-  },
-  {
-    file: "packages/module-jobs/src/salary.ts",
-    name: "parseSalaryRange",
-    kind: "test-only",
-    reason: "exercised directly by jobs-salary.test.ts",
-  },
-  {
-    file: "packages/ui-backend-pi/src/extension-cache.ts",
-    name: "invalidateExtensionCache",
-    kind: "test-only",
-    reason:
-      "invoked dynamically by packages/ui-server/src/routes/web-search.ts via optional module property",
-  },
-  {
     file: "packages/ui-sdk/src/classification/catalogue.ts",
     name: "CANDIDATE_KINDS",
     kind: "test-only",
@@ -437,13 +418,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
   },
 
   // #5227 removes the unused Pi config-dir helper unmasked when #5161 deleted scripts/measure-real-provider-dispatch.ts.
-  {
-    file: "packages/ui-server/src/config/env.ts",
-    name: "resolvePiConfigDir",
-    kind: "test-only",
-    owner: "#5227",
-    reason: "no production caller; #5227 removes it",
-  },
 
   // Staged for the in-process schedule runner (#915), which wires them.
   {

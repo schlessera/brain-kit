@@ -1,5 +1,25 @@
-import type { AskUserExchange, MessagePart, ToolCall } from "../stores/chat-state.js";
+import type { AskUserExchange, MessagePart, SessionChat, ToolCall } from "../stores/chat-state.js";
 import { isAskExchangeTool } from "./tool-names.js";
+
+export function sameAskKind(a: AskUserExchange, b: AskUserExchange): boolean {
+  return !!a.list === !!b.list && !!a.rank === !!b.rank && !!a.form === !!b.form;
+}
+
+/** Read the same occurrence for the card, its reply and its receipt. A page
+ * can contain a previous use of the tool id in another turn. */
+export function currentAsk(chat: SessionChat, requestId: string) {
+  const slot = chat.askUser?.requestId === requestId ? chat.askUser : null;
+  for (let at = chat.messages.length - 1; at >= 0; at--) {
+    const row = chat.messages[at]!;
+    const exchange = row.askUserExchanges?.findLast(
+      (e) =>
+        e.requestId === requestId &&
+        (!slot || (sameAskKind(slot, e) && (!slot.turnId || slot.turnId === e.turnId))),
+    );
+    if (exchange) return { at, exchange };
+  }
+  return { at: -1, exchange: slot };
+}
 
 /**
  * Pair each ask tool part with its exchange. By request id first: the
@@ -20,7 +40,7 @@ export function matchAskExchanges(
   parts.forEach((part, index) => {
     if (part.kind !== "tool") return;
     const tool = toolCalls[part.toolIndex];
-    if (tool && isAskExchangeTool(tool.name)) askParts.push({ index, id: tool.id });
+    if (tool && isAskExchangeTool(tool)) askParts.push({ index, id: tool.id });
   });
   const callIds = new Set(askParts.map((p) => p.id));
   const used = new Set<AskUserExchange>();

@@ -1215,6 +1215,10 @@ describe("uncertain answers, continued", () => {
     ui.connection.reconnectNow();
     const next = FixtureSocket.last!;
     next.open();
+    expect(ui.connection.drafts.resend("req-1")).toBe(false);
+    expect(ui.stores.trackers.getState().unconfirmed[ITHACA]).toBe("req-1");
+    expect(drafts().sends["req-1"]?.state).toBe("unconfirmed");
+    expect(next.frames("chat_message")).toHaveLength(0);
     next.deliver({ type: "server_hello", protocolRev: 5, capabilities: { chatRequestAck: true } });
     expect(ui.connection.drafts.resend("req-1")).toBe(true);
     const sent = next.frames("chat_message").at(-1)!;
@@ -2275,4 +2279,46 @@ describe("check again (#3155, rev 5 §1)", () => {
     expect(await ui.connection.drafts.checkSave(id)).toBe("none");
     expect(host.calls.length).toBe(before);
   });
+});
+
+test("cold draft batches reuse matched revisions, recover omissions, and keep warm refreshes summary-only", async () => {
+  const host = fakeHost();
+  for (const id of ["ship", "sea", "harbour"]) {
+    host.rows.set(id, {
+      draftId: id,
+      sessionId: id,
+      revision: 2,
+      text: id,
+      updatedAt: 1,
+      attachments: [],
+    });
+  }
+  const transport = host.request;
+  const lists: string[] = [];
+  host.request = async (url, init) => {
+    const response = await transport(url, init);
+    if (!new URL(url).pathname.endsWith("/drafts")) return response;
+    lists.push(url);
+    if (!url.includes("include=body")) return response;
+    return Response.json({
+      ...(await response.json()),
+      draftCount: 3,
+      bodies: [host.rows.get("ship"), { ...host.rows.get("sea"), revision: 1, text: "old" }],
+      omittedDraftIds: ["harbour"],
+    });
+  };
+  const { drafts, socket } = boot(host);
+  await settle();
+  for (const id of ["ship", "sea", "harbour"]) expect(drafts().drafts[id]?.text).toBe(id);
+  expect(host.calls.filter((call) => call.startsWith("GET /drafts/"))).toEqual([
+    "GET /drafts/sea",
+    "GET /drafts/harbour",
+  ]);
+  socket.deliver({
+    type: "server_hello",
+    protocolRev: 5,
+    capabilities: { chatRequestAck: true, sessionDrafts: true },
+  });
+  await settle();
+  expect(lists.map((url) => new URL(url).search)).toEqual(["?include=body", ""]);
 });

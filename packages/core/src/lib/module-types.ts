@@ -10,6 +10,7 @@ import type { ContentIndexQueries } from "../queries/bound.js";
  * with a schema, `config` is the parsed type, no cast needed. `queries` reads
  * the content index through core's supported results, bound by core to this
  * brain's root; there is no raw database handle (#699).
+ * @experimental Until 1.0; follows the shared integration contract.
  */
 export interface HygieneContext<C = unknown> {
   /** Core-bound content-index queries; each call reads its own snapshot. */
@@ -19,14 +20,18 @@ export interface HygieneContext<C = unknown> {
   config: C;
 }
 
-/** A CLI command contributed by core or a module. */
+/** A CLI command contributed by core or a module.
+ * @experimental Until 1.0; follows the shared integration contract.
+ */
 export interface CommandModule<C = unknown> {
   summary: string;
   helpBlock?: string;
   run(args: string[], ctx: CommandContext<C>): Promise<number | void>;
 }
 
-/** Passed to every module command's run(). */
+/** Passed to every module command's run().
+ * @experimental Until 1.0; follows the shared integration contract.
+ */
 export interface CommandContext<C = unknown> {
   root: string;
   json: boolean;
@@ -48,6 +53,8 @@ export interface CommandContext<C = unknown> {
    * @experimental Until 1.0; follows the shared integration contract.
    */
   completions?: BrainConfig["completions"];
+  /** Resolve the CLI's validated geo settings and contained cache path on demand. */
+  geoConfig?(): import("@schlessera/brain-geo").GeoConfig;
   /**
    * The module's durable state directory, `.brain-ui/modules/<module-name>/`
    * under `root`, created on first call (#3380). It is gitignored by its own
@@ -118,11 +125,13 @@ export function defineModuleTool<
  * loader guarantees at runtime that a check only ever receives its own
  * module's validated config. `CommandModule.run` gets the same treatment for
  * free from method syntax.
+ * @experimental Until 1.0; follows the shared integration contract.
  */
 export type HygieneCheck<C = unknown> = {
   bivariantHygieneCheck(ctx: HygieneContext<C>): AuditIssue[] | Promise<AuditIssue[]>;
 }["bivariantHygieneCheck"];
 
+/** @experimental Until 1.0; follows the shared integration contract. */
 export interface ModuleCronEntry {
   name: string;
   /** Standard 5-field cron expression. Advisory: consumed by container entrypoints and `brain doctor`. */
@@ -131,7 +140,9 @@ export interface ModuleCronEntry {
   command: string;
 }
 
-/** Package exports implementing one content renderer. */
+/** Package exports implementing one content renderer.
+ * @experimental Until 1.0; follows the shared integration contract.
+ */
 export interface ModuleRenderer {
   fences?: string[];
   extensions?: string[];
@@ -145,6 +156,7 @@ export interface ModuleRenderer {
  * (e.g. a taxonomy dir that follows a configured directory). `C` flows into
  * the command and hygiene contexts, so contributed functions see the module's
  * own config type.
+ * @experimental Until 1.0; follows the shared integration contract.
  */
 export interface ModuleContribution<C = unknown> {
   /** Package-owned exports; bundled by consumers, never runtime browser imports. */
@@ -181,6 +193,7 @@ export interface ModuleContribution<C = unknown> {
  * `setup(config)` building the contribution from the ALREADY-VALIDATED user
  * config block. Config-independent modules simply ignore the argument. No
  * lifecycle beyond load-time registration.
+ * @experimental Until 1.0; follows the shared integration contract.
  */
 export interface ModuleManifest<C = unknown> {
   name: string;
@@ -196,16 +209,19 @@ export interface ModuleManifest<C = unknown> {
 }
 
 /**
- * Identity helper — gives module authors typing + a stable authoring surface.
+ * Identity helper — gives module authors typing for the two-phase manifest.
  * `C` is inferred from `configSchema`, so `setup(config)`, contributed
  * commands (`ctx.config` in `run()`), and hygiene checks all see the parsed
  * config type end to end, with no explicit type argument and no cast.
+ * @experimental Until 1.0; follows the shared integration contract.
  */
 export function defineModule<C = unknown>(manifest: ModuleManifest<C>): ModuleManifest<C> {
   return manifest;
 }
 
-/** The contribution as stored after setup(), tagged with the module's name. */
+/** The contribution as stored after setup(), tagged with the module's name.
+ * @experimental Until 1.0; follows the shared integration contract.
+ */
 export type ResolvedManifest<C = unknown> = ModuleContribution<C> & {
   name: string;
   canBeDormant?: boolean;
@@ -216,6 +232,7 @@ export type ResolvedManifest<C = unknown> = ModuleContribution<C> & {
  * A loaded module: resolved contribution + where it came from. The loader
  * works on dynamically imported manifests, so at rest `C` is `unknown`; the
  * parameter exists for embedders that know which module they hold.
+ * @experimental Until 1.0; follows the shared integration contract.
  */
 export interface LoadedModule<C = unknown> {
   /** The key used in brain.config `modules:` (package name or local path). */

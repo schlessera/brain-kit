@@ -104,7 +104,8 @@ if (process.argv[2] === "--index-child") {
   if (sharedPhase === "fresh-controls" || sharedPhase === "fresh-git") {
     childStage("fresh-git:start");
     const { captureSharedGitMaintenance } = await import("../shared-git-maintenance.native.js");
-    await captureSharedGitMaintenance(brain, "fresh");
+    // The private phase before this one ran the first maintenance operation.
+    await captureSharedGitMaintenance(brain, "fresh", "prepared");
     childStage("fresh-git:done");
     if (sharedPhase === "fresh-controls") {
       const { captureMaintenanceStage } = await import("../maintenance-stage-provenance.native.js");

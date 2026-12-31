@@ -354,13 +354,13 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       const tool =
         typeof renderer?.label === "function"
           ? renderer.label(call)
-          : (renderer?.label ?? getToolLabel(call.name));
+          : (renderer?.label ?? getToolLabel(call));
       const path = typeof call.input?.path === "string" ? call.input.path : null;
       const argument = [renderer?.summary?.(call) ?? null, path].filter(Boolean).join(" ");
       return { tool, argument: argument || undefined };
     } catch {
       // A renderer that fails here fails in the chat too, where its boundary says so.
-      return { tool: getToolLabel(call.name) };
+      return { tool: getToolLabel(call) };
     }
   };
   // Each turn's number in the transcript, for the rows of inputs per turn.
@@ -373,7 +373,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     return numbers;
   }, [messages]);
   const turnOf = (g: PolicyGroup) =>
-    g.host ? undefined : turnNumbers.get(g.inputs[0]!.entry.occurrence.turnId);
+    g.host || p.earlier ? undefined : turnNumbers.get(g.inputs[0]!.entry.occurrence.turnId);
 
   const groups = useMemo(() => policyGroups(entries, openEpochs), [entries, openEpochs]);
   const { total, counts } = policyCounts(groups);
@@ -1174,6 +1174,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         stepOf={stepOf}
         turn={turnOf(viewGroup)}
         attribution={(entry) => unknownAttribution(attribution, entry)}
+        earlier={open ? p.earlier : undefined}
         canShow={p.canShow}
         onShow={show}
         byInput={byInput}
@@ -1515,6 +1516,7 @@ function HostDetail(p: {
   /** The group's turn number in the transcript, for a row of inputs that is not a host's. */
   turn?: number;
   attribution(entry: SafetyEvidence): "id" | "turn" | undefined;
+  earlier?: ChatPolicyControlProps["earlier"];
   canShow(turnId: string): boolean;
   onShow(entry: SafetyEvidence): void;
   byInput: ReadonlyMap<string, NamedOutcome>;
@@ -1555,6 +1557,16 @@ function HostDetail(p: {
   const reviewer = useDetailReviewer(p.scope, group.key, p.reportForScope);
   const kept = group.inputs.filter((i) => drawn.has(i.entry.occurrence.id));
   const inputs = kept.length ? kept : group.inputs;
+  // Look only while this detail is open. An earlier page may contain
+  // the input's turn and its actual tool step. A fully loaded transcript
+  // remains the authority for whether Show in chat is possible.
+  const earlier =
+    p.earlier && inputs.some((i) => !p.canShow(i.entry.occurrence.turnId)) ? p.earlier : undefined;
+  const load = earlier?.load;
+  const statusEarlier = earlier?.status;
+  useEffect(() => {
+    if (statusEarlier === "ready") load?.();
+  }, [statusEarlier, load]);
   // Bound even a single very large group. Keep the whole named decision
   // visible up to the host ceiling, whichever rows a mark or a pin adds, and
   // never commit an input off the page.
@@ -1962,6 +1974,16 @@ function HostDetail(p: {
     <PolicyInnerView backLabel="Inputs" onBack={p.onBack} status={status} statusTone={tone}>
       {p.live}
       <div ref={detailNode} style={{ display: "contents" }} />
+      {earlier &&
+        (earlier.status === "failed" ? (
+          <TextButton label="Retry earlier messages" onClick={earlier.load} />
+        ) : (
+          <p role="status" className="text-sm">
+            {earlier.status === "offline"
+              ? "Reconnect to find these inputs in earlier messages."
+              : "Looking for these inputs in earlier messages…"}
+          </p>
+        ))}
       <PolicyHostDetail
         source={
           group.host ? (egressOnly ? "Network" : sourceOf(first)) : perInput ? "Inputs" : "Input"

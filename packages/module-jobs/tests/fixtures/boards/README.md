@@ -174,12 +174,14 @@ how often each one bites.
 - **`remotelyde`** — two independent defects. The JSON-LD script carries
   `id="collection-page-jsonld"`, which the bare-tag regex at
   [capture-era source](https://github.com/schlessera/brain-kit/blob/ba98283cb5fcce90cd7e1bf83cba60672fef48c7/packages/module-jobs/src/adapters/remotelyde.ts#L53) does not match; and the `ListItem`s inside it
-  carry only `@id` and `name`, so `mapJobPosting` would skip them even if the
-  regex matched. The [capture-era fallback](https://github.com/schlessera/brain-kit/blob/ba98283cb5fcce90cd7e1bf83cba60672fef48c7/packages/module-jobs/src/adapters/remotelyde.ts#L102) then stores `/remote-jobs/<slug>`
+  carry only `@id` and `name`, so the capture-era `mapJobPosting` would skip
+  them even if the regex matched. The [capture-era fallback](https://github.com/schlessera/brain-kit/blob/ba98283cb5fcce90cd7e1bf83cba60672fef48c7/packages/module-jobs/src/adapters/remotelyde.ts#L102) then stores `/remote-jobs/<slug>`
   category chrome — real jobs are `/job/<slug>`.
   **Repaired in #35** by parsing the `/job/<slug>` cards, which carry the
   company in both of the listing's two card layouts; the JSON-LD on this page
-  has no company and no description to give, whatever reads it.
+  has no company and no description to give, whatever reads it. The shared
+  `JobPosting` mapper introduced in #34 had no board adopter after #1713 and
+  was retired in #4696.
   Fixtures: `remotelyde/listing.html`, `remotelyde/listing-row-cards.html`.
 - **`remoteineurope`** — the board no longer exists. Every configured URL
   answers 301 to `weworkremotely.com`, so the adapter parses We Work Remotely's

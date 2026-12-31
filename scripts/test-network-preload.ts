@@ -1,7 +1,7 @@
 import { afterAll, afterEach } from "bun:test";
 import { cleanupCliUtilities, setCliUtilityRoot } from "../packages/core/tests/cli-harness";
 import { installNetworkGuard } from "./test-network-guard";
-import { installTestAdmission, installTestHome } from "./test-home";
+import { installTestAdmission, installTestHome, setTestHomeRoot } from "./test-home";
 import { resolve } from "node:path";
 import { rmSync } from "node:fs";
 import { ensureWorkspaceLease, processIdentity, workspaceTestAccess } from "./workspace-lease.mjs";
@@ -21,6 +21,7 @@ const resourceRoot = process.env.BRAIN_TEST_RESOURCE_ROOT;
 delete process.env.BRAIN_TEST_RESOURCE_ROOT;
 const testHome = installTestHome(resourceRoot);
 setCliUtilityRoot(testHome.root);
+setTestHomeRoot(testHome.root);
 // Commands a test spawns use its PID/start private ledger, including descendants
 // with replaced environments. Only the same identity may reuse it on watch.
 const privateAdmission = installTestAdmission(admissionIdentity, resourceRoot);

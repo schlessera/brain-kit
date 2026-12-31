@@ -1,3 +1,6 @@
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath } from "./fixtures/runtime-host";
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * Answer delivery (#910) in real Chrome, on the public ChatPage, against the
@@ -16,7 +19,6 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
  */
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -42,31 +44,13 @@ import { installPausedLivenessClock } from "./fixtures/liveness-clock";
 import { installReceiptWatchdogObserver } from "./fixtures/receipt-watchdog-observer";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Answer delivery runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING answer delivery runtime proof: no Chrome; delivery recovery is unverified locally.",
-  );
+const executablePath = chromePath("answer-delivery-runtime.test.ts");
 
 type Kind = "ask_user" | "ask_user_list" | "ask_user_rank" | "ask_user_form";
 const KINDS: Kind[] = ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"];
-const TOOL: Record<Kind, string> = {
-  ask_user: "mcp__brain-ui__ask_user",
-  ask_user_list: "mcp__brain-ui__ask_user_list",
-  ask_user_rank: "mcp__brain-ui__ask_user_rank",
-  ask_user_form: "mcp__brain-ui__ask_user_form",
-};
+const SHIPPED_PREFIX = "mcp__brain-ui__";
+/** What this backend declares and spells its bridge tools with; one case swaps it. */
+let toolPrefix = SHIPPED_PREFIX;
 const HARBOUR = "Ithaca — Ἰθάκη";
 const NOTE = "Timber and rope, σχεδία for the raft";
 const EXPECTED_RESULTS = {
@@ -181,16 +165,10 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "answers-scripted",
-    capabilities: {
-      resume: true,
-      permissions: false,
-      thinking: false,
-      attachments: false,
-      askUser: true,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
+    get bridgeToolPrefix() {
+      return toolPrefix;
     },
+    capabilities: fakeCapabilities({ askUser: true }),
     listProfiles: () => [{ id: "answers-scripted", label: "Local fixture" }],
     listSessions: async () => [],
     getHistory: async (sessionId) => histories.get(sessionId) ?? [],
@@ -207,18 +185,18 @@ beforeAll(async () => {
         type: "tool_use_start",
         sessionId,
         toolUseId: requestId,
-        toolName: TOOL[kind],
+        toolName: toolPrefix + kind,
       });
       bridge.emit({
         type: "tool_use_complete",
         sessionId,
         toolUseId: requestId,
-        toolName: TOOL[kind],
+        toolName: toolPrefix + kind,
         input,
       });
       const call = {
         id: requestId,
-        name: TOOL[kind],
+        name: toolPrefix + kind,
         input,
       } as SessionHistoryMessage["toolCalls"][number];
       histories.set(sessionId, [
@@ -393,7 +371,7 @@ async function newContext(
       for (const c of this.live) c.blackholed = true;
     },
   };
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     if (net.mode === "refuse") {
       void route.close({ code: 4001, reason: "offline" });
       return;
@@ -405,14 +383,10 @@ async function newContext(
     route.onMessage((message) => {
       if (entry.blackholed) return;
       try {
-        const frame = JSON.parse(String(message));
-        net.frames.push({
-          dir: "up",
-          type: frame.type,
-          requestId: frame.requestId,
-          submissionId: frame.submissionId,
-          at: Date.now(),
-        });
+        for (const { type, requestId, submissionId } of carriedFrames<Net["frames"][number]>(
+          message,
+        ))
+          net.frames.push({ dir: "up", type, requestId, submissionId, at: Date.now() });
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }
@@ -784,6 +758,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     try {
       const page = await openPage(context, true);
       await page.waitForFunction("window.__answers.principalReadWaiting()");
+      // The hello's own read of the login it recorded must not stand in for the
+      // startup read, which is the one held here.
+      await page.waitForFunction("window.__answers.laterPrincipalRead()");
       expect(await page.evaluate("window.__answers.storedPrincipal()")).toBeNull();
       const requestId = await ask(page, "ask_user");
       await page.evaluate("window.__answers.finishPrincipalRead()");
@@ -1312,6 +1289,107 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     }
   });
 
+  // The roster names the prefix that says which calls are questions, and it can
+  // arrive after the replay. Held here, so the order is the test's.
+  test.each([
+    ["the shipped", SHIPPED_PREFIX],
+    ["its backend's own", "odyssey_"],
+  ])(
+    "two tabs: a replayed question with %s prefix keeps its card and its answer when the backend roster arrives after it",
+    async (_, prefix) => {
+      const { context } = await newContext();
+      const roster = Promise.withResolvers<void>();
+      toolPrefix = prefix;
+      try {
+        const a = await openPage(context);
+        const requestId = await ask(a, "ask_user");
+        const held = Promise.withResolvers<void>();
+        await context.route(/\/api\/bootstrap(\?|$)/, async (route) => {
+          held.resolve();
+          await roster.promise;
+          await route.continue();
+        });
+        const b = await openPage(context);
+        await held.promise;
+        const active = () => b.evaluate<string[]>("window.__answers.activeCardRequestIds()");
+        await b.waitForFunction("window.__answers.activeCardTurns().some(Boolean)");
+        expect(await active()).toEqual([requestId]);
+        expect(await b.evaluate<boolean>("window.__answers.rosterKnown()"), "ROSTER_HELD").toBe(
+          false,
+        );
+        const turns = await b.evaluate<string[]>("window.__answers.activeCardTurns()");
+        roster.resolve();
+        await b.waitForFunction("window.__answers.rosterKnown()");
+        expect(await active(), "LATE_ROSTER_KEEPS_CARD").toEqual([requestId]);
+        expect(
+          await b.evaluate<string[]>("window.__answers.activeCardTurns()"),
+          "LATE_ROSTER_KEEPS_TURN",
+        ).toEqual(turns);
+        await answer(b, "ask_user");
+        await waitForState(b, requestId, "answered");
+        expect(settlements.get(requestId)).toEqual([EXPECTED_RESULTS.ask_user]);
+      } finally {
+        toolPrefix = SHIPPED_PREFIX;
+        roster.resolve();
+        await context.close();
+      }
+    },
+  );
+
+  test("two tabs: a delayed cancellation reaches the mirror after an empty takeover read", async () => {
+    const { context, net } = await newContext();
+    const b = await context.newPage();
+    try {
+      const a = await openPage(context);
+      const requestId = await ask(a, "ask_user");
+      await b.goto(`${origin}/?takeover=b`);
+      await b.waitForFunction(
+        "window.__answers?.connected() && window.__answers.activeCardRequestIds().length===1",
+      );
+      net.mode = "refuse";
+      net.cut();
+      await a.waitForFunction("!window.__answers.connected()");
+      await answer(a, "ask_user");
+      await waitForState(a, requestId, "queued");
+      await waitForState(b, requestId, "queued");
+      await b.evaluate((id) => {
+        const api = (
+          window as unknown as {
+            __answers: {
+              deliveries(): Record<string, { submissionId: string }>;
+              takeover: import("./fixtures/answer-takeover-control").TakeoverControl;
+            };
+          }
+        ).__answers;
+        api.takeover.arm(id, api.deliveries()[id]!.submissionId, true);
+      }, requestId);
+      await a.getByRole("button", { name: "Cancel sending" }).click();
+      await waitForState(a, requestId, "cancelled");
+      await b.waitForFunction(
+        "window.__answers.takeover.status().takeoverDone && window.__answers.takeover.status().removedCaptured",
+      );
+      expect(await b.evaluate<string>("window.__answers.takeover.status().error")).toBe("");
+      await b.evaluate<unknown>("window.__answers.takeover.releaseAll()");
+      expect(
+        await b.evaluate<unknown>(
+          "Object.values(window.__answers.deliveries()).map(d => [d.state,d.mirror])",
+        ),
+      ).toEqual([["cancelled", true]]);
+      expect(net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response")).toEqual(
+        [],
+      );
+    } finally {
+      try {
+        const result = await b
+          .evaluate<{ restored: boolean } | undefined>("window.__answers?.takeover?.dispose()")
+          .catch(() => undefined);
+        if (result) expect(result.restored).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   test("two tabs: a forgotten takeover cannot regress the host's answered outcome", async () => {
     let contextDeadline: ReturnType<typeof setTimeout> | undefined;
     const { context, net } = await newContext(false, (owned) => {
@@ -1571,7 +1649,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
           override send(data: Parameters<WebSocket["send"]>[0]) {
             if (typeof data === "string") {
               const frame = JSON.parse(data);
-              frames.push({ dir: "up", type: frame.type, probeId: frame.probeId, at: Date.now() });
+              // A hello's requests are answered like frames of their own (#6278).
+              for (const { type, probeId } of [frame, ...(frame.bootstrap?.requests ?? [])])
+                frames.push({ dir: "up", type, probeId, at: Date.now() });
             }
             super.send(data);
           }
@@ -1709,6 +1789,123 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
       );
     } finally {
       await context.close();
+    }
+  }, 60_000);
+
+  test("Liveness B: a half-open socket replaced after a stable recovery retries at 1 s, not at the old 30 s delay", async () => {
+    // A second listener for the same host, with no WebSocket route in the
+    // page: drops, refused handshakes and closes are Chromium's own.
+    const sockets = new Set<Bun.ServerWebSocket<never>>();
+    const host = app!.websocket as unknown as Bun.WebSocketHandler<never>;
+    let refuse = false;
+    let deaf = false;
+    const front = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, listener) =>
+        refuse && new URL(request.url).pathname === "/ws"
+          ? new Response(null, { status: 503 })
+          : app!.fetch(request, listener),
+      websocket: {
+        ...host,
+        open(ws) {
+          sockets.add(ws);
+          return host.open?.(ws);
+        },
+        message(ws, message) {
+          if (!deaf) return host.message(ws, message as never);
+        },
+        close(ws, code, reason) {
+          sockets.delete(ws);
+          return host.close?.(ws, code, reason);
+        },
+      } as Bun.WebSocketHandler<never>,
+    });
+    const own = `http://127.0.0.1:${front.port}`;
+    const context = await browser!.newContext({ serviceWorkers: "block" });
+    try {
+      await context.route("**/*", (route) =>
+        new URL(route.request().url()).origin === own ? route.continue() : route.abort(),
+      );
+      const page = await context.newPage();
+      await installPausedLivenessClock(page);
+      await page.addInitScript(() => {
+        const seen = { attempts: 0, hellos: 0, closes: [] as number[] };
+        const NativeSocket = WebSocket;
+        class ObservedSocket extends NativeSocket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols);
+            seen.attempts++;
+            // Read by later page evaluations, after the client's own handlers.
+            this.addEventListener("message", (event) => {
+              if (JSON.parse(event.data).type === "server_hello") seen.hellos++;
+            });
+            this.addEventListener("close", (event) => seen.closes.push(event.code));
+          }
+        }
+        Object.assign(window, { WebSocket: ObservedSocket, __sockets: seen });
+      });
+      const seen = () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __sockets: { attempts: number; hellos: number; closes: number[] };
+              }
+            ).__sockets,
+        );
+      const reaches = async (field: "hellos" | "closes", count: number) => {
+        const deadline = Date.now() + watchdogMs(5_000);
+        for (;;) {
+          const value = (await seen())[field];
+          if ((typeof value === "number" ? value : value.length) >= count) return;
+          if (Date.now() >= deadline) throw new Error(`Socket ${field} did not reach ${count}`);
+          await Bun.sleep(10);
+        }
+      };
+      const retriesAt = async (delay: number, attempts: number) => {
+        await page.clock.runFor(delay - 1);
+        expect((await seen()).attempts, `BROWSER_RETRY_NOT_BEFORE_${delay}`).toBe(attempts - 1);
+        await page.clock.runFor(1);
+        expect((await seen()).attempts, `BROWSER_RETRY_AT_${delay}`).toBe(attempts);
+      };
+      await page.goto(own);
+      await page.waitForFunction("window.__answers?.connected()");
+      await reaches("hellos", 1);
+
+      refuse = true;
+      for (const ws of sockets) ws.terminate();
+      await reaches("closes", 1);
+      expect((await seen()).closes).toEqual([1006]);
+      for (const [index, delay] of [150, 1000, 2000, 4000, 8000, 16_000].entries()) {
+        await retriesAt(delay, index + 2);
+        await reaches("closes", index + 2);
+      }
+      refuse = false;
+      await retriesAt(30_000, 8);
+      await reaches("hellos", 2);
+      await page.clock.runFor(10_000);
+
+      // The host stops answering but its socket stays open; then it is gone.
+      deaf = true;
+      refuse = true;
+      await online(page);
+      await page.clock.runFor(4_999);
+      expect((await seen()).attempts, "BROWSER_REPLACEMENT_NOT_EARLY").toBe(8);
+      await page.clock.runFor(1);
+      expect((await seen()).attempts, "BROWSER_REPLACED_AT_ONCE").toBe(9);
+      // The six refused attempts and the drop came before the deliberate
+      // close of the deaf socket and this refusal.
+      await reaches("closes", 9);
+      deaf = false;
+      refuse = false;
+      await retriesAt(1000, 10);
+      await reaches("hellos", 3);
+      expect(await page.evaluate<boolean>("window.__answers.connected()")).toBe(true);
+      expect(sockets.size, "ONE_LIVE_SOCKET").toBe(1);
+    } finally {
+      await context.close();
+      await front.stop(true);
     }
   }, 60_000);
 });

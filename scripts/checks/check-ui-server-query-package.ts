@@ -3,12 +3,17 @@
  * packed optional core peer, in an installed consumer (#697).
  *
  * Proves, against a CLI-produced index and the tarball installs:
+ * - both server builds omit the retired SQL exports and publish readable indexes;
  * - the first-party internal `buildKeyterms` resolves the peer through its real loader
  *   (identity, range and operation checks) and returns core's terms;
  * - the packed graph routes, both the shipped TypeScript source and the
  *   compiled default JavaScript, serve populated results through the peer;
+ * - capture and index run through the new host entry in both server builds;
  * - Storage removal reports unavailable without core, and available with it
  *   on an otherwise qualified Linux host, through both shipped entry paths;
+ * - without the optional pi backend the server still loads, the web-search
+ *   routes answer as not configured, and say so when pi is configured; with it
+ *   they answer from its own configuration adapter (#1374);
  * - no published ui-server declaration names `@schlessera/brain`, so a
  *   consumer that does not install the optional peer can still typecheck it.
  */
@@ -139,13 +144,46 @@ for (const variant of ["src", "dist"]) {
 console.log("packed ui-server: source/default Storage removal capability with core " + (expectedPeer ? "present" : "absent"));
 `,
   );
+  const piProbe = join(probeDir, "pi-peer.ts");
+  await Bun.write(
+    piProbe,
+    `
+import { createRequire } from "node:module";
+const present = process.argv[2] === "present";
+let found = false;
+try { createRequire(import.meta.url).resolve("@schlessera/brain-backend-pi/package.json"); found = true; } catch {}
+if (found !== present) throw new Error("PI_OPTIONAL_PEER_FIXTURE");
+await import("@schlessera/brain-ui-server");
+for (const path of ${JSON.stringify([join(server, "src/routes/web-search.ts"), join(server, "dist/routes/web-search.js")])}) {
+  const { createWebSearchRoutes } = await import(path);
+  const get = async (agent) => {
+    const res = await createWebSearchRoutes({ agent, env: {}, configPath: ${JSON.stringify(join(probeDir, "web-search.json"))} }).request("/web-search");
+    return [res.status, await res.json()];
+  };
+  const [idle, hidden] = await get({ backend: "claude" });
+  if (idle !== 200 || hidden.configured !== false) throw new Error("PI_NOT_CONFIGURED: " + path + " " + idle);
+  const [status, body] = await get({ backend: "pi" });
+  if (present ? status !== 200 || body.providers[0]?.id !== "exa" : status !== 503 || !body.error.includes("is not installed"))
+    throw new Error((present ? "PI_PEER_SETTINGS" : "PI_PEER_MISSING") + ": " + path + " " + status + " " + JSON.stringify(body));
+}
+console.log("packed ui-server: source/default web-search settings with pi " + (present ? "present" : "absent"));
+`,
+  );
   renameSync(corePeer, heldCorePeer);
   try {
     await settled([run([policyProbe]), run([storageProbe, "absent"])]);
   } finally {
     renameSync(heldCorePeer, corePeer);
   }
-  const presentCheck = run([storageProbe, "present"]);
+  const piPeer = join(consumer, "node_modules/@schlessera/brain-backend-pi");
+  const heldPiPeer = join(probeDir, "held-pi-peer");
+  renameSync(piPeer, heldPiPeer);
+  try {
+    await run([piProbe, "absent"]);
+  } finally {
+    renameSync(heldPiPeer, piPeer);
+  }
+  const presentCheck = settled([run([storageProbe, "present"]), run([piProbe, "present"])]);
   try {
     // 1. Declarations: no reference to the optional peer, value or type.
     // A module reference — import/export from, import(), require() or a types
@@ -186,22 +224,40 @@ console.log("packed ui-server: source/default Storage removal capability with co
     await Bun.write(
       probe,
       `
+import { SCHEMA_VERSION } from "@schlessera/brain";
+import { readGraphMeta } from "@schlessera/brain/queries";
 import { buildKeyterms } from "@schlessera/brain-ui-server/internal";
 const brainPath = ${JSON.stringify(brainPath)};
 const cache = buildKeyterms({ brainPath, cacheDir: brainPath + "/.brain-ui", limit: 50 });
 if (cache.degraded || !cache.keyterms.includes("Ithaca")) throw new Error("Packed keyterms did not come from core: " + JSON.stringify(cache));
 for (const variant of ["src", "dist"]) {
+  const root = ${JSON.stringify(server)} + "/" + variant;
+  const extension = variant === "src" ? ".ts" : ".js";
+  const entry = await import(root + "/index" + extension);
+  const retired = ["openBrainDb", "withBrainDb", "BrainDbUnavailableError", "MIN_BRAIN_SCHEMA_VERSION"];
+  const leaked = retired.filter(name => name in entry);
+  if (leaked.length) throw new Error(variant + " still exports: " + leaked.join(", "));
+  const application = root + "/brain/application" + extension;
+  const { inProcessPlanner } = await import(application);
+  const plan = await inProcessPlanner.planAdd(brainPath, { content: "Return to Ithaca", path: "notes/raft.md" }, () => null, new AbortController().signal);
+  if (plan.path !== "notes/raft.md" || !plan.content.includes("Return to Ithaca") || plan.baseContent !== null)
+    throw new Error(variant + " packed capture did not use the installed host entry");
+  await inProcessPlanner.index(brainPath, undefined, ["notes/ithaca.md"]);
+  const { publishedIndexMiss } = await import(root + "/brain/client" + extension);
+  if (await publishedIndexMiss(brainPath) !== null) throw new Error(variant + " rejected a fresh index");
+  const result = readGraphMeta({ brainPath });
+  if (!result.ok || result.snapshot.schemaVersion !== SCHEMA_VERSION) throw new Error(variant + " missing index diagnostic");
   const { createGraphRoutes } = await import(variant === "src" ? ${JSON.stringify(routesFor("src"))} : ${JSON.stringify(routesFor("dist"))});
   const routes = createGraphRoutes({ brainRoot: brainPath });
   const meta = await (await routes.request("/graph/meta")).json();
-  if (!meta.available || meta.nodeCount !== 2 || meta.edgeCount !== 2) throw new Error(variant + " packed graph meta: " + JSON.stringify(meta));
+  if (!meta.available || meta.schemaVersion !== SCHEMA_VERSION || meta.nodeCount !== 2 || meta.edgeCount !== 2) throw new Error(variant + " packed graph meta: " + JSON.stringify(meta));
   const hood = await routes.request("/graph/neighborhood?center=notes/odysseus.md");
   const body = await hood.json();
   if (hood.status !== 200 || body.nodes.length !== 2) throw new Error(variant + " packed neighborhood: " + JSON.stringify(body));
   const broken = await (await routes.request("/graph/maintenance")).json();
   if (!broken.brokenLinks.some((l) => l.target === "Unknown Harbour")) throw new Error(variant + " packed maintenance: " + JSON.stringify(broken));
 }
-console.log("packed ui-server: keyterms and source/default graph routes read through the core peer");
+console.log("packed ui-server: keyterms and source/default capture, index and graph use the core peer");
 `,
     );
     await settled([presentCheck, run([probe])]);

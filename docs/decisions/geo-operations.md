@@ -1,5 +1,8 @@
 # Shared geo ownership and track evidence
 
+> 2026-12-29: the SDK compatibility exports described under "Shared SDK geometry
+> ownership" are removed; see [geo aliases leave the SDK](sdk-geo-aliases-removed.md).
+
 ## Ownership — 2026-10-01
 
 The [#525 ownership ruling](https://github.com/schlessera/brain-kit/issues/525#issuecomment-5927878544)

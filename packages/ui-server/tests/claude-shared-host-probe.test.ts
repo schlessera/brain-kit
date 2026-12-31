@@ -5,6 +5,9 @@ import type { query } from "@anthropic-ai/claude-agent-sdk";
 import * as hostRuntime from "@schlessera/brain-host-runtime/internal";
 import {
   consumeWorkerHostQualification,
+  invalidateWorkerHostOnLaunchFailure,
+} from "@schlessera/brain-host-runtime";
+import {
   prepareWorkerSandbox,
   workerHostBoundary,
   WorkerHostError,
@@ -743,8 +746,7 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
         preTeardownObserved = true;
         preTeardownProbeCount = probeCalls.length;
         preTeardownStatus = f.runtime.snapshot().workerHost;
-        preTeardownResidualReprobe =
-          await hostRuntime.invalidateWorkerHostOnLaunchFailure(handoffSeen);
+        preTeardownResidualReprobe = await invalidateWorkerHostOnLaunchFailure(handoffSeen);
       },
     });
     const host = new WsHost({
@@ -840,6 +842,7 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
     let receivedHandoff: unknown = "unset";
     const piBackend = {
       id: "pi",
+      bridgeToolPrefix: "",
       capabilities: {
         autonomous: true,
         restrictedAutonomous: true,

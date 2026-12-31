@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
+import { createWorkerFileObserver } from "@schlessera/brain-host-runtime";
 import * as worker from "@schlessera/brain-host-runtime/internal";
 import { createKeyedLock, type ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend } from "../src/backend";
@@ -42,7 +43,7 @@ async function evidence(
       stderr: child.stderr!,
       exited,
       kill: () => child.kill(),
-      observeFile: worker.createWorkerFileObserver({ brain, configurationRoot: brain, areas: [] }),
+      observeFile: createWorkerFileObserver({ brain, configurationRoot: brain, areas: [] }),
       limitReport: () => ({ hits: [], fatal: false }),
     } as unknown as ReturnType<typeof worker.launchAgentWorker>;
   });

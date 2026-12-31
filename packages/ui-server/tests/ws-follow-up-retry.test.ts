@@ -13,6 +13,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const SESSION = "sess-ithaca";
 const FAILURE = { errorClass: "server_error" as const, status: 500, message: "Provider failed" };
@@ -52,6 +53,7 @@ test("a failed queued follow-up saves its own retry request and prompt, not the 
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
   });

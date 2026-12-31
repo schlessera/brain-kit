@@ -15,27 +15,86 @@ import type {
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
+import { sameAskKind } from "../../lib/ask-exchanges.js";
+import { isAskExchangeTool } from "../../lib/tool-names.js";
+import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
 
 /**
- * History rebuilds an exchange from its tool call, which names no turn. When
- * the buffer it replaces had already learned the turn from the live request,
- * keep it: the answer must be sent with that binding.
+ * A request re-sent after a cold resume can precede its tool's page. Until
+ * then addExchange draws it on the last answer, or in a shell. Older reads
+ * have no following request replay, so move that card (including any
+ * intervening receipt or dismissal) onto the tool. A reconnect can also bring
+ * the tool of a question drawn on a running turn's empty answer. Otherwise it
+ * learns only the binding. The host still says which questions await answers.
  */
-function withKnownTurns(next: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
-  const turns = new Map<string, string>();
-  for (const m of previous)
-    for (const e of m.askUserExchanges ?? []) if (e.turnId) turns.set(e.requestId, e.turnId);
-  if (turns.size === 0) return next;
-  return next.map((m) =>
-    m.askUserExchanges?.some((e) => !e.turnId && turns.has(e.requestId))
-      ? {
-          ...m,
-          askUserExchanges: m.askUserExchanges.map((e) =>
-            !e.turnId && turns.has(e.requestId) ? { ...e, turnId: turns.get(e.requestId)! } : e,
-          ),
-        }
-      : m,
+export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: SessionChat) {
+  let slot = page?.askUser ?? null;
+  const known = new Map<string, AskUserExchange>();
+  // Drawn on a row that does not hold its tool yet, such as a running turn's empty answer.
+  const loose = new Set<AskUserExchange>();
+  for (const m of previous) {
+    for (const e of m.askUserExchanges ?? []) {
+      if (!e.turnId) continue;
+      known.set(e.requestId, e);
+      if (!m.toolCalls.some((t) => t.id === e.requestId)) loose.add(e);
+    }
+  }
+  if (page?.askUser && !known.has(page.askUser.requestId))
+    known.set(page.askUser.requestId, page.askUser);
+  if (!known.size) return slot;
+
+  const temporary = new Map<AskUserExchange, number>();
+  let turn: string | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    // A split answer can carry the turn only on its final step.
+    turn = row.role === "assistant" ? (row.turnId ?? row.streamTurnId ?? turn) : undefined;
+    if (!row.askUserExchanges) continue;
+    const exchanges = row.askUserExchanges.map((saved) => {
+      const live = known.get(saved.requestId);
+      if (!live || !sameAskKind(live, saved)) return saved;
+      if (!row.toolCalls.some((t) => t.id === saved.requestId && isAskExchangeTool(t))) {
+        if (saved === live) temporary.set(live, i);
+        return saved;
+      }
+      const binding = saved.turnId ?? turn;
+      if (binding && live.turnId && binding !== live.turnId) return saved;
+      known.delete(saved.requestId);
+      const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
+      // Moving onto its tool remounts the card, and its exchange owns the
+      // unsent answer. A saved outcome or deferral still wins.
+      const moving = loose.has(live) && !saved.terminal;
+      const card = (page || moving) && !isSettledExchange(saved) ? live : bound;
+      if (slot?.requestId === live.requestId && slot.turnId === live.turnId) slot = card;
+      return card;
+    });
+    if (exchanges.some((e, at) => e !== row.askUserExchanges![at]))
+      rows[i] = { ...row, askUserExchanges: exchanges };
+  }
+  for (const [live, at] of temporary) {
+    if (known.has(live.requestId)) continue;
+    const owner = rows[at]!;
+    rows[at] = { ...owner, askUserExchanges: owner.askUserExchanges!.filter((e) => e !== live) };
+  }
+  // Its turn can have put an approval, a failure or a notice in the shell since.
+  const shell = rows.findIndex(
+    (m) =>
+      m.turnShell &&
+      m.askUserExchanges?.length === 0 &&
+      !m.parts.length &&
+      !m.failure &&
+      !m.runtimeNotice,
   );
+  if (shell >= 0) rows.splice(shell, 1);
+  // A changed range can omit an unpublished tool and the temporary row.
+  // Leave the request where addExchange would draw it until it is published.
+  if (page) {
+    for (const live of known.values()) {
+      if (temporary.has(live) || isSettledExchange(live) || live.terminal) continue;
+      drawPagedAsk(rows, live);
+    }
+  }
+  return slot;
 }
 
 /**
@@ -543,6 +602,222 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
   };
 }
 
+/** Some backends publish an answer in steps, with the turn ID only on
+ * the last one. Remove the already published steps from the single live
+ * row before merging its still-growing tail. */
+function afterPublishedSteps(live: ChatMessage, steps: ChatMessage[]): ChatMessage {
+  if (!steps.length) return live;
+  const text = steps.map(drawnText).join("");
+  const thinking = steps.map((m) => m.thinking ?? "").join("");
+  const skip = {
+    text: drawnText(live).startsWith(text) ? text.length : 0,
+    thinking: live.thinking?.startsWith(thinking) ? thinking.length : 0,
+  };
+  const ids = new Set(steps.flatMap((m) => m.toolCalls.map((t) => t.id)));
+  const toolCalls = live.toolCalls.filter((t) => !ids.has(t.id));
+  const parts: MessagePart[] = [];
+  for (const part of live.parts) {
+    if (part.kind === "tool") {
+      const index = toolCalls.indexOf(live.toolCalls[part.toolIndex]!);
+      if (index >= 0) parts.push({ kind: "tool", toolIndex: index });
+    } else {
+      const remaining = part.text.slice(skip[part.kind]);
+      skip[part.kind] -= part.text.length - remaining.length;
+      if (remaining) parts.push({ ...part, text: remaining });
+    }
+  }
+  return {
+    ...live,
+    parts,
+    content: parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join(""),
+    thinking: parts.flatMap((p) => (p.kind === "thinking" ? [p.text] : [])).join(""),
+    toolCalls,
+    askUserExchanges: live.askUserExchanges?.filter((e) => !ids.has(e.requestId)),
+  };
+}
+
+/** History carries counts, never the local image bytes. Keep the host's
+ * message, including any file metadata, when restoring a matching prompt. */
+function keepPagePrompt(saved: ChatMessage, local: ChatMessage): ChatMessage {
+  if (saved.role !== "user" || saved.content !== local.content || saved.source !== local.source)
+    return saved;
+  if (local.attachments) {
+    if (saved.attachmentCount !== local.attachments.length) return saved;
+    const files = local.attachmentFiles;
+    const received = saved.attachmentFiles;
+    if (
+      files &&
+      received &&
+      (files.length !== received.length || files.some((f, i) => f.fileId !== received[i]?.fileId))
+    )
+      return saved;
+  }
+  return { ...saved, id: local.id, timestamp: local.timestamp, attachments: local.attachments };
+}
+
+/** A range replacement is authoritative for completed turns. Only the
+ * outstanding exchange can extend it. Local commands, other clients and
+ * split answers make the old row count unreliable beyond the saved range. */
+function reconcilePage(
+  messages: ChatMessage[],
+  existing: SessionChat,
+  base: NonNullable<SessionChat["historyPage"]>,
+) {
+  const prior = existing.messages;
+  // Follow-up prompts can be drawn behind the streaming answer.
+  const liveAt = existing.isStreaming
+    ? prior.findLastIndex((m) => m.role === "assistant" && m.isStreaming)
+    : -1;
+  const live = prior[liveAt];
+  const followUps = live ? prior.slice(liveAt + 1) : [];
+  const count = Math.min(base.totalMessages - base.startIndex, live ? liveAt : prior.length);
+  const prefix = messages.slice(0, base.startIndex);
+  const next = keepDrawnMessages(
+    messages,
+    { messages: [...prefix, ...prior.slice(0, count)], isStreaming: false },
+    false,
+    prefix,
+  ).messages;
+  // The host can identify an answer on its final step. Index the prompt
+  // before those steps, stopping at any intervening turn.
+  const turns = new Map<string, number>();
+  let promptAt = -1;
+  for (const [i, row] of next.entries()) {
+    if (row.role === "user") promptAt = i;
+    if (row.turnId) {
+      if (!turns.has(row.turnId)) turns.set(row.turnId, promptAt);
+      promptAt = -1;
+    }
+  }
+  const pending = new Set(next.flatMap((m) => (m.localExchange ? [m.localExchange.id] : [])));
+  for (let i = count; i < prior.length; i++) {
+    const row = prior[i]!;
+    if (row === live || row.role !== "assistant") continue;
+    const id = row.turnId ?? row.streamTurnId;
+    const user = prior[i - 1];
+    if (i > count && user?.role === "user" && !row.localExchange) {
+      const owner = id ? turns.get(id) : undefined;
+      const at = owner ?? base.startIndex + i - 1;
+      const answer = next[at + 1];
+      // Without a turn binding, require the same exchange at its original
+      // position. Never search for an image by prompt text alone.
+      const aligned =
+        answer?.role === "assistant" &&
+        !(id && answer.turnId) &&
+        drawnText(answer) === drawnText(row) &&
+        compatibleToolOrder(answer.toolCalls, row.toolCalls);
+      if (at >= base.startIndex + count && (owner !== undefined || aligned)) {
+        const saved = next[at]!;
+        if (user.attachments?.length) next[at] = keepPagePrompt(saved, user);
+        // This answer may have ended during transfer. An unlabelled
+        // matching copy is already on screen too.
+        if (saved.role === "user" && saved.content === user.content) continue;
+      }
+    }
+    // An answer may have ended while byte chunks were still arriving. A
+    // later full replay can settle it, but this older snapshot cannot.
+    const exchange = row.localExchange;
+    if (
+      exchange
+        ? exchange.saved !== "pending" || pending.has(exchange.id)
+        : i < (base.liveFrom ?? prior.length) ||
+          (id ? turns.has(id) : next.length > base.totalMessages)
+    )
+      continue;
+    if (user?.role === "user" && i > count) {
+      const last = next.at(-1);
+      if (last?.role === "user" && last.content === user.content)
+        next[next.length - 1] = keepPagePrompt(last, user);
+      else next.push(user);
+    }
+    next.push(row);
+  }
+  const prompt = live ? prior[liveAt - 1] : prior.at(-1);
+  const turn = live?.turnId ?? live?.streamTurnId;
+  const last = next.at(-1);
+  const sameTurn = !!turn && turn === last?.turnId;
+  const conflict = turn && last?.turnId && turn !== last.turnId;
+  const start = next.findLastIndex((m) => m.role === "user");
+  const samePrompt =
+    !conflict &&
+    prompt?.role === "user" &&
+    start >= base.startIndex + count &&
+    (next[start]!.content === prompt.content || replacesAskReceipt(next[start]!, prompt));
+  if (samePrompt) next[start] = keepPagePrompt(next[start]!, prompt);
+  if (
+    live &&
+    last?.role === "assistant" &&
+    !conflict &&
+    (sameTurn || samePrompt || next.length > base.startIndex + count)
+  ) {
+    const steps = next.slice(Math.max(start + 1, base.startIndex + count), -1);
+    const remaining = afterPublishedSteps(live, steps);
+    const match = keepDrawnMessages([last], { messages: [remaining], isStreaming: true }, false);
+    if (match.isStreaming) {
+      next[next.length - 1] = match.messages[0]!;
+      return next.concat(followUps);
+    }
+  }
+  if (prompt?.role === "user" && prior.indexOf(prompt) >= count && !samePrompt && !sameTurn)
+    next.push(prompt);
+  if (live) next.push(live, ...followUps);
+  return next;
+}
+
+/** Unlike a reconnect, an older read has no following approval replay.
+ * Preserve the existing card on its own row or the same host turn. Tool
+ * IDs alone can repeat in the newly loaded prefix. */
+function keepPageApprovals(next: ChatMessage[], prior: ChatMessage[]) {
+  for (const owner of prior) {
+    for (const card of owner.toolCalls) {
+      if (card.status !== "pending_approval") continue;
+      const turn = card.approvalTurnId ?? owner.turnId ?? owner.streamTurnId;
+      let at = next.findLastIndex((m) => m.id === owner.id);
+      if (at < 0 && turn) at = next.findLastIndex((m) => m.turnId === turn);
+      if (at < 0) {
+        // The host may not have published the answer yet. Keep only
+        // the card in a shell, without inventing transcript evidence.
+        next.push(
+          owner.turnShell
+            ? owner
+            : {
+                id: owner.id,
+                timestamp: owner.timestamp,
+                role: "assistant",
+                content: "",
+                isStreaming: false,
+                turnShell: true,
+                toolCalls: [card],
+                parts: [{ kind: "tool", toolIndex: 0 }],
+              },
+        );
+        continue;
+      }
+      // Split answers may name the turn only on the final step. Look
+      // backwards within this answer, stopping at any other turn.
+      for (let i = at; i >= 0; i--) {
+        const part = next[i]!;
+        if (part.role !== "assistant" || (i !== at && (part.turnId || part.streamTurnId))) break;
+        if (part.toolCalls.some((t) => t.id === card.id)) {
+          at = i;
+          break;
+        }
+      }
+      const row = next[at]!;
+      const index = row.toolCalls.findLastIndex((t) => t.id === card.id);
+      if (index < 0) {
+        next[at] = {
+          ...row,
+          toolCalls: [...row.toolCalls, card],
+          parts: [...row.parts, { kind: "tool", toolIndex: row.toolCalls.length }],
+        };
+      } else if (row.toolCalls[index]!.output === undefined) {
+        next[at] = { ...row, toolCalls: row.toolCalls.with(index, card) };
+      }
+    }
+  }
+}
+
 type TranscriptSliceSlice = Pick<
   ChatState,
   | "historySettles"
@@ -551,6 +826,7 @@ type TranscriptSliceSlice = Pick<
   | "noteHistoryChunk"
   | "historyLoads"
   | "noteHistoryLoaded"
+  | "applyOlderHistory"
   | "setMessages"
   | "appendMessages"
   | "finishHistoryReplay"
@@ -605,7 +881,22 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           : { historyReplaying: { ...state.historyReplaying, [sessionId]: true } },
       ),
 
-    setMessages: (key, messages) =>
+    applyOlderHistory: (key, messages, replace, historyPage) =>
+      mutateBuffer(key, (existing) => {
+        const base = existing.historyPage;
+        if (!base) return {};
+        const next = replace
+          ? reconcilePage(messages, existing, base)
+          : [...messages, ...existing.messages];
+        if (replace) {
+          keepPageApprovals(next, existing.messages);
+          revokeAttachmentUrls(existing.messages, next);
+        }
+        const askUser = reconcileAsks(next, existing.messages, existing);
+        return { messages: next, askUser, historyPage };
+      }),
+
+    setMessages: (key, messages, historyPage) =>
       set((state) => {
         if (key === null) {
           if (state.draft) revokeAttachmentUrls(state.draft.messages);
@@ -630,11 +921,15 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         }
         const existing = state.buffers[key];
         const base = existing
-          ? { messages: existing.messages, isStreaming: existing.isStreaming }
+          ? {
+              messages: existing.historyPage
+                ? [...messages.slice(0, existing.historyPage.startIndex), ...existing.messages]
+                : existing.messages,
+              isStreaming: existing.isStreaming,
+            }
           : null;
-        const drawn = base
-          ? keepDrawnMessages(withKnownTurns(messages, base.messages), base)
-          : { messages, isStreaming: false };
+        const drawn = base ? keepDrawnMessages(messages, base) : { messages, isStreaming: false };
+        if (existing) reconcileAsks(drawn.messages, existing.messages);
         if (existing) revokeAttachmentUrls(existing.messages, drawn.messages);
         const restoredApprovals = markRestoredNetworkApprovals(existing?.networkApprovals);
         const networkState = existing
@@ -664,10 +959,17 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ...emptyChat(),
                 ...networkState,
                 ...drawn,
+                historyPage,
                 replay: { base, received: messages },
                 historyConfirmed: true as const,
               }
-            : { ...emptyChat(), ...networkState, messages, historyConfirmed: true as const },
+            : {
+                ...emptyChat(),
+                ...networkState,
+                messages,
+                historyPage,
+                historyConfirmed: true as const,
+              },
         };
         const restoreFailures = { ...state.restoreFailures };
         delete restoreFailures[key];
@@ -706,11 +1008,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             base.isStreaming &&
             (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
           const kept = existing.messages.slice(0, held ? boundary : received.length);
-          const next = [
-            ...all.slice(0, kept.length),
-            ...withKnownTurns(all.slice(kept.length), current.messages),
-          ];
-          const drawn = keepDrawnMessages(next, current, true, kept);
+          const drawn = keepDrawnMessages(all, current, true, kept);
+          reconcileAsks(drawn.messages, current.messages);
           revokeAttachmentUrls(existing.messages, drawn.messages);
           return {
             buffers: {
@@ -761,11 +1060,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         ) {
           return { replay: undefined };
         }
-        const drawn = keepDrawnMessages(
-          withKnownTurns(received, existing.messages),
-          existing,
-          false,
-        );
+        const drawn = keepDrawnMessages(received, existing, false);
+        reconcileAsks(drawn.messages, existing.messages);
         revokeAttachmentUrls(existing.messages, drawn.messages);
         return { ...drawn, replay: undefined };
       }),

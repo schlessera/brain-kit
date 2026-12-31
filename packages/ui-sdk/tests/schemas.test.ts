@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   clientMessageSchema,
+  serverSessionHistorySchema,
   parseClientMessage,
   serverToolApprovalRequestSchema,
   serverGoogleReadAnsweredSchema,
@@ -533,4 +534,32 @@ test("google read wire carries the mail a thread or message read is for, bounded
       `GOOGLE_ITEM_REFUSED: ${label}`,
     ).toBe(false);
   }
+});
+
+test("history pages reject unsafe offsets, unbounded sizes and invalid metadata", () => {
+  const request = { type: "session_resume", sessionId: "ithaca", limit: 100, pageId: "first" };
+  expect(clientMessageSchema.safeParse(request).success).toBe(true);
+  for (const bad of [
+    { limit: 0 },
+    { limit: 101 },
+    { limit: 2.5 },
+    { beforeIndex: 0 },
+    { beforeIndex: Number.MAX_SAFE_INTEGER + 1 },
+    { pageId: "" },
+    { rangeDigest: "bad" },
+  ])
+    expect(clientMessageSchema.safeParse({ ...request, ...bad }).success, JSON.stringify(bad)).toBe(
+      false,
+    );
+  for (const bad of [
+    { mode: "append" },
+    { startIndex: -1 },
+    { totalMessages: 1.2 },
+    { chunkIndex: -1 },
+    { hasMore: 0 },
+  ])
+    expect(
+      serverSessionHistorySchema.safeParse({ type: "session_history", messages: [], ...bad })
+        .success,
+    ).toBe(false);
 });

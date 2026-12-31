@@ -593,7 +593,6 @@ test("the whole cross-workspace source class retains every independently discove
   );
   for (const pair of [
     "core -> module-images",
-    "geo -> ui-sdk",
     "render-template -> ui-kit",
     "ui-backend-claude -> module-jobs",
     "ui-backend-claude -> ui-server",

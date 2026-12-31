@@ -128,8 +128,7 @@ export type ComputeEnvelope =
   | ComputeCollectEnvelope
   | ComputeReconcileEnvelope;
 
-export interface ComputeOps {
-  readonly caller: ComputeCaller;
+export interface HostedComputeOps {
   health(input: ComputeHealthInput): Promise<ComputeHealthEnvelope>;
   plan(input: ComputeRequestInput): Promise<ComputePlanEnvelope>;
   /** `hooks.onCreated` hears the job id as soon as its record exists, before the provider is called. */
@@ -137,6 +136,15 @@ export interface ComputeOps {
   status(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
   cancel(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
   collect(input: ComputeJobInput): Promise<ComputeCollectEnvelope>;
+  /** A separate entry so a host with an older optional peer cannot skip the audit. */
+  abandonHosted?(
+    input: ComputeJobInput,
+    authorize: () => Promise<boolean>,
+  ): Promise<ComputeJobEnvelope>;
+}
+
+export interface ComputeOps extends HostedComputeOps {
+  readonly caller: ComputeCaller;
   /** CLI only: accept an unresolved `uncertain` outcome. */
   abandon(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
   /** CLI only: visit every unfinished job of this brain not held by a live process. */
@@ -348,6 +356,13 @@ export function createComputeOps(options: ComputeOpsOptions): ComputeOps {
       const result = await service().abandon(caller, input.job);
       return result.ok ? { ok: true, job: jobOutput(result.job) } : refusal(result);
     },
+
+    ...(hosted && {
+      async abandonHosted(input: ComputeJobInput, authorize: () => Promise<boolean>) {
+        const result = await service().abandon(caller, input.job, authorize);
+        return result.ok ? { ok: true, job: jobOutput(result.job) } : refusal(result);
+      },
+    }),
 
     async reconcile() {
       const report = await service().reconcile();

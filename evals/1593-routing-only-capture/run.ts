@@ -1,5 +1,6 @@
 // Opt-in live spike for #1593. Run: bun run evals/1593-routing-only-capture/run.ts <measure|summarize|apply-reviews FILE>.
 // Set EVAL_SCRATCH outside this checkout and load TYPESAFE_API_KEY before launch.
+import { currentRun } from "../current";
 import {
   mkdirSync,
   cpSync,
@@ -41,6 +42,7 @@ type Judgment = {
   model: string;
   inputTokens: number | null;
 };
+const batch = currentRun(1593);
 const REPS = [0, 1, 2];
 const MAX_JEV_REQUESTS = Number(process.env.MAX_JEV_REQUESTS ?? 260);
 const fixture = await Bun.file(
@@ -48,6 +50,7 @@ const fixture = await Bun.file(
 ).json();
 const old839 = await Bun.file(new URL("../cases/839-smart-capture.json", import.meta.url)).json();
 const cases: Case[] = fixture.cases;
+batch?.plan(cases);
 const docs: Doc[] = fixture.documents;
 const vocabulary: string[] = fixture.config.taxonomy.tags.vocabulary;
 const taxonomy = buildTaxonomy({ user: fixture.config as BrainConfig });
@@ -189,7 +192,7 @@ async function claude(prompt: string, cwd: string, name: string, tools: boolean)
     },
   };
   const args = [
-    "claude",
+    ...(batch?.cli ?? ["claude"]),
     "-p",
     prompt,
     "--model",
@@ -274,6 +277,7 @@ async function claude(prompt: string, cwd: string, name: string, tools: boolean)
       const suspicious = accesses.filter((b: { input: unknown }) =>
         /evals\/|1593-routing|results-2026|worktrees/.test(JSON.stringify(b.input)),
       );
+      if (batch && suspicious.length) throw Error("Current arm accessed evaluation evidence");
       state.transcriptChecks.push({
         name,
         toolCalls: accesses.length,
@@ -454,6 +458,7 @@ function regressionSummary() {
   };
 }
 function save() {
+  if (batch) return batch.save(state.runs, summary("current", "held-out"));
   state.source ??= Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: here })
     .stdout.toString()
     .trim();
@@ -523,6 +528,12 @@ function rescore() {
 async function measure() {
   if (!relative(here, scratch).startsWith(".."))
     throw new Error("Scratch must be outside checkout");
+  if (batch) {
+    mkdirSync(join(scratch, "raw"), { recursive: true });
+    mkdirSync(join(scratch, "brains"), { recursive: true });
+    await buildProduct();
+    return currentRuns();
+  }
   if (!process.env.TYPESAFE_API_KEY) throw new Error("TYPESAFE_API_KEY is required");
   mkdirSync(join(scratch, "raw"), { recursive: true });
   mkdirSync(join(scratch, "brains"), { recursive: true });
@@ -571,29 +582,7 @@ async function measure() {
     }
   save();
 
-  // 3. Product CLI for the current arm, pinned to the corpus date.
-  mkdirSync(join(scratch, "bin"), { recursive: true });
-  writeFileSync(
-    join(scratch, "bin/entry.ts"),
-    `globalThis.Date=new Proxy(Date,{construct(target,args,newTarget){return Reflect.construct(target,args.length?args:["2026-07-12T12:00:00.000Z"],newTarget);}}); await import(${JSON.stringify(join(here, "packages/core/src/cli/brain.ts"))});`,
-  );
-  const built = await command(
-    [
-      process.execPath,
-      "build",
-      "--compile",
-      join(scratch, "bin/entry.ts"),
-      "--outfile",
-      join(scratch, "bin/brain-product"),
-    ],
-    here,
-  );
-  if (built.code !== 0) throw new Error("Standalone product CLI build failed");
-  writeFileSync(
-    join(scratch, "bin/brain"),
-    '#!/bin/sh\ncase "$1" in add|search|tags|--help) ;; *) exit 2 ;; esac\nfor arg in "$@"; do case "$arg" in --root*|--smart|--config*) exit 2 ;; esac; done\nexec "$(dirname "$0")/brain-product" "$@"\n',
-    { mode: 0o755 },
-  );
+  await buildProduct();
 
   // 4. Candidate: routing, the LLM tag handoff for new documents without explicit tags, then the deterministic writer.
   const routed = cases.flatMap((c) =>
@@ -697,9 +686,37 @@ async function measure() {
   baselineDb.close();
   save();
 
+  return currentRuns();
+}
+async function buildProduct() {
+  // 3. Product CLI for the current arm, pinned to the corpus date.
+  mkdirSync(join(scratch, "bin"), { recursive: true });
+  writeFileSync(
+    join(scratch, "bin/entry.ts"),
+    `globalThis.Date=new Proxy(Date,{construct(target,args,newTarget){return Reflect.construct(target,args.length?args:["2026-07-12T12:00:00.000Z"],newTarget);}}); await import(${JSON.stringify(join(here, "packages/core/src/cli/brain.ts"))});`,
+  );
+  const built = await command(
+    [
+      process.execPath,
+      "build",
+      "--compile",
+      join(scratch, "bin/entry.ts"),
+      "--outfile",
+      join(scratch, "bin/brain-product"),
+    ],
+    here,
+  );
+  if (built.code !== 0) throw new Error("Standalone product CLI build failed");
+  writeFileSync(
+    join(scratch, "bin/brain"),
+    '#!/bin/sh\ncase "$1" in add|search|tags|--help) ;; *) exit 2 ;; esac\nfor arg in "$@"; do case "$arg" in --root*|--smart|--config*) exit 2 ;; esac; done\nexec "$(dirname "$0")/brain-product" "$@"\n',
+    { mode: 0o755 },
+  );
+}
+async function currentRuns() {
   // 6. Current shipped skill, at most two subscription sessions at once. Inputs and labels never enter a current brain.
   const jobs = cases
-    .flatMap((c) => REPS.map((rep) => ({ c, rep })))
+    .flatMap((c) => (batch ? [batch.rep] : REPS).map((rep) => ({ c, rep })))
     .filter(
       ({ c, rep }) =>
         !state.runs.some((r) => r.arm === "current" && r.id === c.id && r.rep === rep),

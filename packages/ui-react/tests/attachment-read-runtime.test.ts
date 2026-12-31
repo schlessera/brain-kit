@@ -1,22 +1,18 @@
-import { runtimePackageBuild } from "./fixtures/runtime-package-build";
-import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath, startRuntimeHost, type RuntimeHost } from "./fixtures/runtime-host";
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { chromium, type Browser } from "playwright";
-import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
-import { createStaticBackendRegistry } from "@schlessera/brain-ui-server";
+import type { Browser } from "playwright";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { handleReadAttachment, type AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
-import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import { ithacaPermitPdf, PERMIT_FACT } from "../../ui-server/tests/helpers/odysseus-pdf.js";
-import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
 // One mounted-app run of an on-demand attachment read (#3155 acceptance):
 // the public ChatPage in real Chrome picks an Odysseus PDF through the
@@ -28,30 +24,12 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 // the sent row shows the read the host recorded. The backend's id is "pi"
 // because the bridge offers reads to the two first-party backends only; the
 // backends' own provider-history guards prove the native tool loops.
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Attachment read runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING attachment read runtime proof: no Chrome; on-demand reads are unverified in a browser locally.",
-  );
+const executablePath = chromePath("attachment-read-runtime.test.ts");
 
-const repo = resolve(import.meta.dir, "../../..");
 const PERMIT = ithacaPermitPdf();
 const QUESTION = "Which berth does the Ithaca permit reserve?";
 let browser: Browser | undefined;
-let app: Awaited<ReturnType<typeof createApp>> | undefined;
-let server: ReturnType<typeof Bun.serve> | undefined;
-let scratch: string | undefined;
+let app: RuntimeHost["app"];
 let brain = "";
 let origin = "";
 let sequence = 0;
@@ -82,159 +60,88 @@ function quoteFrom(toolText: string): string | null {
   );
 }
 
-const hook = runtimeHookPhases("attachment-read-runtime.test.ts");
-beforeAll(
-  () =>
-    hook.phase("setup", async () => {
-      if (!executablePath) return;
-      const [out, err, code] = await runtimePackageBuild(
-        repo,
-        ["ui-react", "ui-server", "core"],
-        hook,
-      );
-      if (code !== 0)
-        throw new Error(`Attachment read fixture package build failed (${code}): ${out}\n${err}`);
-      scratch = await mkdtemp(resolve(tmpdir(), "odysseus-attachment-read-"));
-      brain = resolve(scratch, "brain");
-      await hook.phase("fixture-files", () => createFixtureBrain(repo, brain));
-      const assets = resolve(scratch, "client");
-      await mkdir(assets);
-      // The drafts fixture client is the public ChatPage on a real root.
-      const bundle = Bun.spawn(
-        [
-          process.execPath,
-          "-e",
-          'const result = await Bun.build({entrypoints:[process.argv[1]],target:"browser",outdir:process.argv[2],naming:"client.js"}); if(!result.success){console.error(result.logs);process.exit(1);}',
-          resolve(import.meta.dir, "fixtures/draft-runtime-client.ts"),
-          assets,
-        ],
-        { cwd: repo, stdout: "pipe", stderr: "pipe" },
-      );
-      const [bundleOut, bundleErr, bundleCode] = await hook.child("client-build", bundle);
-      if (bundleCode !== 0)
-        throw new Error(
-          `Attachment read client build failed (${bundleCode}): ${bundleOut}\n${bundleErr}`,
-        );
-      await hook.phase("fixture-assets", async () => {
-        await writeFile(
-          resolve(assets, "index.html"),
-          '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
-        );
-        for (const [file, pkg] of [
-          ["kit.css", "ui-kit"],
-          ["app.css", "ui-react"],
-        ]) {
-          await writeFile(
-            resolve(assets, file!),
-            await readFile(resolve(repo, `packages/${pkg}/dist/styles.css`)),
-          );
-        }
-      });
-      const backend: AgentBackend = {
-        id: "pi",
-        capabilities: {
-          resume: true,
-          permissions: false,
-          thinking: false,
-          attachments: true,
-          askUser: false,
-          costReporting: false,
-          concurrentSessions: true,
-          followUp: false,
-        },
-        listProfiles: () => [{ id: "pi", label: "Local fixture" }],
-        listSessions: async () => [],
-        getHistory: async () => [],
-        async startTurn({ prompt, bridge, sessionId: resumed }) {
-          const sessionId = resumed ?? `odysseus-permit-${++sequence}`;
-          bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
-          // A provider conversation is appended to, never rewritten: the host's
-          // first message, then each tool call and its result at the tail.
-          const turn: Turn = { sessionId, prompt, history: [prompt], reads: [], reply: "" };
-          turns.push(turn);
-          const ids = [...prompt.matchAll(/"id":"([a-f0-9-]{36})"/g)].map((m) => m[1]!);
-          for (const id of new Set(ids)) {
-            const input = { id, pages: "2" };
-            turn.history.push(JSON.stringify({ tool_use: "read_attachment", input }));
-            bridge.emit({
-              type: "tool_use_start",
-              sessionId,
-              toolUseId: `read-${id}`,
-              toolName: "read_attachment",
-            });
-            bridge.emit({
-              type: "tool_use_complete",
-              sessionId,
-              toolUseId: `read-${id}`,
-              toolName: "read_attachment",
-              input,
-            });
-            const result = await handleReadAttachment(input, bridge);
-            turn.reads.push(result);
-            turn.history.push(result.text);
-            bridge.emit({
-              type: "tool_result",
-              sessionId,
-              toolUseId: `read-${id}`,
-              output: result.text,
-              isError: result.isError,
-            });
-          }
-          const quote = turn.reads.map((r) => (r.isError ? null : quoteFrom(r.text))).find(Boolean);
-          turn.reply = quote ? `The permit says: “${quote}”` : "I could not read the permit.";
-          bridge.emit({ type: "text_delta", sessionId, text: turn.reply });
-          bridge.emit({
-            type: "result",
-            sessionId,
-            outcome: "success",
-            durationMs: 0,
-            numTurns: 1,
-            isError: false,
-          });
-        },
-      };
-      app = await hook.phase("host-start", () =>
-        createApp({
-          config: testServerConfig({ brain, db: resolve(scratch!, "ui.db") }),
-          staticRoot: assets,
-          registry: createStaticBackendRegistry([backend], backend.id),
-          turnTimeoutMs: 60_000,
-        }),
-      );
-      server = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch: app.fetch,
-        websocket: app.websocket,
-      });
-      origin = `http://127.0.0.1:${server.port}`;
-      browser = await hook.phase("chrome-launch", () =>
-        launchTestBrowser(chromium, {
-          executablePath,
-          headless: true,
-          args: ["--no-sandbox", "--disable-dev-shm-usage"],
-          timeout: 120_000,
-        }),
-      );
-    }),
-  180_000,
-);
+let host: RuntimeHost | undefined;
 
-afterAll(() =>
-  hook.phase("cleanup", async () => {
-    await browser?.close();
-    server?.stop(true);
-    app?.cancelActiveTurns();
-    await app?.close();
-    if (scratch) await rm(scratch, { recursive: true, force: true });
-  }),
-);
+beforeAll(async () => {
+  if (!executablePath) return;
+  const backend: AgentBackend = {
+    id: "pi",
+    bridgeToolPrefix: "",
+    capabilities: fakeCapabilities({ attachments: true }),
+    listProfiles: () => [{ id: "pi", label: "Local fixture" }],
+    listSessions: async () => [],
+    getHistory: async () => [],
+    async startTurn({ prompt, bridge, sessionId: resumed }) {
+      const sessionId = resumed ?? `odysseus-permit-${++sequence}`;
+      bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
+      // A provider conversation is appended to, never rewritten: the host's
+      // first message, then each tool call and its result at the tail.
+      const turn: Turn = { sessionId, prompt, history: [prompt], reads: [], reply: "" };
+      turns.push(turn);
+      const ids = [...prompt.matchAll(/"id":"([a-f0-9-]{36})"/g)].map((m) => m[1]!);
+      for (const id of new Set(ids)) {
+        const input = { id, pages: "2" };
+        turn.history.push(JSON.stringify({ tool_use: "read_attachment", input }));
+        bridge.emit({
+          type: "tool_use_start",
+          sessionId,
+          toolUseId: `read-${id}`,
+          toolName: "read_attachment",
+        });
+        bridge.emit({
+          type: "tool_use_complete",
+          sessionId,
+          toolUseId: `read-${id}`,
+          toolName: "read_attachment",
+          input,
+        });
+        const result = await handleReadAttachment(input, bridge);
+        turn.reads.push(result);
+        turn.history.push(result.text);
+        bridge.emit({
+          type: "tool_result",
+          sessionId,
+          toolUseId: `read-${id}`,
+          output: result.text,
+          isError: result.isError,
+        });
+      }
+      const quote = turn.reads.map((r) => (r.isError ? null : quoteFrom(r.text))).find(Boolean);
+      turn.reply = quote ? `The permit says: “${quote}”` : "I could not read the permit.";
+      bridge.emit({ type: "text_delta", sessionId, text: turn.reply });
+      bridge.emit({
+        type: "result",
+        sessionId,
+        outcome: "success",
+        durationMs: 0,
+        numTurns: 1,
+        isError: false,
+      });
+    },
+  };
+  host = await startRuntimeHost({
+    file: "attachment-read-runtime.test.ts",
+    executablePath,
+    packages: ["ui-react", "ui-server", "core"],
+    scratchPrefix: "odysseus-attachment-read-",
+    client: resolve(import.meta.dir, "fixtures/draft-runtime-client.ts"),
+    page: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
+    app: {
+      backend,
+      config: ({ brain, db }) => testServerConfig({ brain, db }),
+      turnTimeoutMs: 60_000,
+    },
+  });
+  ({ browser, origin, brain, app } = host);
+}, 180_000);
+
+afterAll(() => host?.close());
 
 type Wire = {
   type: string;
   text?: string;
   draftId?: string;
-  draftRef?: { draftId: string; revision: number };
+  ifMatch?: number;
   attachmentRefs?: Array<{ kind: string; fileId: string }>;
 };
 
@@ -257,7 +164,7 @@ describe.skipIf(!executablePath)("mounted on-demand attachment read", () => {
       }> = [];
       const uploads: Array<{ path: string; status: number }> = [];
       page.on("websocket", (socket) => {
-        socket.on("framesent", ({ payload }) => sent.push(JSON.parse(String(payload))));
+        socket.on("framesent", ({ payload }) => sent.push(...carriedFrames<Wire>(payload)));
         socket.on("framereceived", ({ payload }) => received.push(JSON.parse(String(payload))));
       });
       page.on("response", (res) => {
@@ -335,8 +242,10 @@ describe.skipIf(!executablePath)("mounted on-demand attachment read", () => {
       );
       const chat = sent.find((f) => f.type === "chat_message")!;
       expect(chat.attachmentRefs).toEqual([{ kind: "attachment", fileId }]);
-      expect(chat.draftRef?.draftId).toBe(draftId);
-      expect(chat.draftRef!.revision).toBeGreaterThan(0);
+      // The save goes with the message, over the revision that admitted the file; the host names the new one.
+      const command = sent.find((f) => f.type === "draft_save_and_send")!;
+      expect(command.draftId).toBe(draftId);
+      expect(command.ifMatch).toBeGreaterThan(0);
 
       // 3–4. The turn read the original on demand; the reply depends on its contents.
       await until('f.lastAssistant() !== null && f.sends().at(-1)?.state === "accepted"', 30_000);

@@ -197,6 +197,7 @@ async function openRuleHarness(
     const bridge: BackendBridge = await makeBridge(host, turn, {
       promptText: "Odysseus sails.",
       backendId: backend.id,
+      bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
     });
     bridge.emit({ type: "session_info", sessionId, isNew: true });
     turn.sessionId = sessionId;

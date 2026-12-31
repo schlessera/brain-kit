@@ -31,6 +31,7 @@
     "captures": "bun scripts/capture.ts",
     "capture:fonts": "bun scripts/capture.ts --prepare-fonts",
     "capture:verify": "bun scripts/captures/verify.ts",
+    "evals:view": "bun evals/viewer/serve.ts",
     "website:build": "bun website/scripts/build.ts",
     "website:check": "bun website/scripts/build.ts --check",
     "website:preview": "bun website/scripts/preview.ts",

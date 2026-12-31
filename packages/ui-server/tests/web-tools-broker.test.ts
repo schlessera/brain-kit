@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WebToolCall, WebToolEnvelope } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { WEB_SEARCH_PROVIDERS } from "@schlessera/brain-ui-sdk/internal";
+import { WEB_SEARCH_PROVIDERS } from "../../ui-backend-pi/src/web-search.js";
 import { WEB_TOOL_PROVIDERS } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   createWebBroker,

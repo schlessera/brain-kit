@@ -167,6 +167,27 @@ describe('addressPolicy "public-only"', () => {
     expect(attempts).toEqual([]);
   });
 
+  test("tells a name that did not resolve from an address it refuses", async () => {
+    const failed = Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" });
+    const refusal = (lookup: () => Promise<ResolvedAddress[]>) =>
+      new ScrapeClient({ respectRobots: false, addressPolicy: "public-only", lookup })
+        .getText("https://ithaca.example/", { retries: 0 })
+        .then(
+          () => expect.unreachable("the request must be refused"),
+          (error: NonPublicAddressError) => error,
+        );
+    const unresolved = await refusal(() => Promise.reject(failed));
+    expect(unresolved).toBeInstanceOf(NonPublicAddressError);
+    expect(unresolved.message).toContain("could not be resolved");
+    expect(unresolved.cause).toBe(failed);
+    for (const addresses of [[], [{ address: "10.0.0.1", family: 4 }]]) {
+      const refused = await refusal(async () => addresses);
+      expect(refused).toBeInstanceOf(NonPublicAddressError);
+      expect(refused.cause).toBeUndefined();
+    }
+    expect(seen).toEqual([]);
+  });
+
   test("connects to the checked address, keeping the host name for Host and TLS", async () => {
     let answers = 0;
     // A rebinding resolver: public the first time it is asked, loopback after.

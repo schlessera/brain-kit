@@ -52,7 +52,23 @@ const escalated: GoogleDecisionCall = {
   operation: "gmail.modify",
   input: { message_ids: [M1], add_label_ids: ["SPAM"] },
 };
-const trash: GoogleDecisionCall = { operation: "gmail.trash", input: { message_ids: [M1] } };
+/** A trash as the host decides it: the labels each message carried, as it read them. */
+const trashOf = (labels: string[], ids: string[] = [M1]): GoogleDecisionCall => ({
+  operation: "gmail.trash",
+  input: { message_ids: ids },
+  facts: {
+    gmail: { trash: ids.map((id) => ({ message_id: id, thread_id: THREAD, label_ids: labels })) },
+  },
+});
+/** An undo can put these labels back, so this trash is reversible (#6003). */
+const restorableTrash = trashOf(["INBOX", "UNREAD"], [M1, M2]);
+/** No call adds SPAM, so no undo restores this message: its trash is irreversible. */
+const trash = trashOf(["SPAM"]);
+/** A trash the host has read nothing for yet. */
+const unreadTrash: GoogleDecisionCall = {
+  operation: "gmail.trash",
+  input: { message_ids: [M1] },
+};
 const threadRead: GoogleDecisionCall = {
   operation: "gmail.thread.get",
   input: { target: "thread", id: THREAD },
@@ -152,7 +168,7 @@ const refusal = (decision: GoogleDecision) => {
 // ------------------------------------------------------------------ the decision table
 
 type Mode = "deny" | "ask" | "allow";
-type Kind = "read" | "reversible" | "irreversible" | "escalated";
+type Kind = "read" | "reversible" | "irreversible" | "escalated" | "trash" | "escalated_trash";
 type Taint = boolean | undefined;
 type Standing = "none" | "remembered" | "allowance" | "both";
 type Posture = GoogleDecisionFacts["posture"];
@@ -176,8 +192,10 @@ interface Scenario {
 /**
  * The representative call of each kind, its class and its base class, from
  * the plan's §4 table: a thread read is a read, an archive is reversible,
- * trash is irreversible, and a modify that adds SPAM escalates from
- * reversible to irreversible. Each acts on the items given here.
+ * a send is irreversible, and a modify that adds SPAM or a trash no undo can
+ * restore escalates from reversible to irreversible. A trash an undo can
+ * restore is reversible, nothing is ever remembered for it, and
+ * `modes.irreversible` governs it whichever it is (#6003, ruling Q38).
  */
 const KINDS: Record<
   Kind,
@@ -186,11 +204,26 @@ const KINDS: Record<
     computed: "read" | "reversible" | "irreversible";
     base: "read" | "reversible" | "irreversible";
     entity: string | null;
+    governs?: "irreversible";
   }
 > = {
   read: { call: threadRead, computed: "read", base: "read", entity: null },
   reversible: { call: archive(), computed: "reversible", base: "reversible", entity: "archive" },
-  irreversible: { call: trash, computed: "irreversible", base: "irreversible", entity: null },
+  irreversible: { call: send, computed: "irreversible", base: "irreversible", entity: null },
+  trash: {
+    call: restorableTrash,
+    computed: "reversible",
+    base: "reversible",
+    entity: null,
+    governs: "irreversible",
+  },
+  escalated_trash: {
+    call: trash,
+    computed: "irreversible",
+    base: "reversible",
+    entity: null,
+    governs: "irreversible",
+  },
   escalated: {
     call: escalated,
     computed: "irreversible",
@@ -211,17 +244,23 @@ function expected(s: Scenario): Verdict {
     step: PLAN_STEP[cause],
     cause,
   });
-  const { computed, base } = KINDS[s.kind];
+  const { base, entity, governs } = KINDS[s.kind];
+  // A terminal has no snapshot store, so no host fact proves a trash reversible there (§10).
+  const computed =
+    s.kind === "trash" && s.posture === "standalone" ? "irreversible" : KINDS[s.kind].computed;
   // §6 step 1: the caller is the brain's owner (Q9).
   if (s.principal === "not_owner") return refuse("not_owner");
   if (s.principal !== "owner") return refuse("no_principal");
   // §5: an override replaces the class mode while the class is the operation's
   // base; a call that escalated uses the escalated class's mode, or the
   // override if that is deny. Deny refuses before any card (§6 step 5).
-  let mode: Mode = s.modes[computed];
+  // A trash follows modes.irreversible at either class, and its ask or deny
+  // override replaces that mode at either; allow holds only where an undo can
+  // restore it (Q38).
+  let mode: Mode = s.modes[governs ?? computed];
   let fromOverride = false;
   if (s.override !== null) {
-    if (computed === base) {
+    if (computed === base || (governs && s.override !== "allow")) {
       mode = s.override;
       fromOverride = true;
     } else if (s.override === "deny") {
@@ -234,8 +273,10 @@ function expected(s: Scenario): Verdict {
   const withinTurn = s.turnUsed !== undefined && s.turnUsed + ITEMS <= PER_TURN;
   // A standalone call has no session (§10); in a session, unknown taint counts as tainted.
   const tainted = s.posture === "standalone" ? false : s.taint !== false;
-  const remembered = s.standing === "remembered" || s.standing === "both";
-  const allowance = s.standing === "allowance" || s.standing === "both";
+  // An operation without an entity has no standing approval to hold or to offer (§4).
+  const standable = entity !== null;
+  const remembered = standable && (s.standing === "remembered" || s.standing === "both");
+  const allowance = standable && (s.standing === "allowance" || s.standing === "both");
   // §6 step 8 and §10: reads run on policy; irreversible calls always ask;
   // a reversible call is admitted untainted by allow or a remembered approval,
   // tainted only by a session allowance, standalone only under
@@ -271,8 +312,8 @@ function expected(s: Scenario): Verdict {
       outcome: "needs_card",
       cause: cardCause,
       offers: {
-        allow_always: computed === "reversible" && !tainted,
-        allow_for_session: computed === "reversible" && tainted,
+        allow_always: computed === "reversible" && standable && !tainted,
+        allow_for_session: computed === "reversible" && standable && tainted,
       },
     };
   }
@@ -291,9 +332,11 @@ function run(s: Scenario): GoogleDecision {
       modes: s.modes,
       ...(s.override ? { operations: { [call.operation]: s.override } } : {}),
       standalone: { reversible: s.standaloneReversible },
+      gmail: { send_to: [PENELOPE] },
     }),
     call,
     {
+      ...(call === send ? { recipients: [PENELOPE] } : {}),
       principal: s.principal,
       posture: s.posture,
       card_available: s.card,
@@ -320,6 +363,8 @@ const OVERRIDES: Record<Kind, (Mode | null)[]> = {
   read: [null, "deny", "allow"],
   reversible: [null, "deny", "ask", "allow"],
   irreversible: [null, "deny", "ask"],
+  trash: [null, "deny", "ask", "allow"],
+  escalated_trash: [null, "deny", "ask", "allow"],
   escalated: [null, "deny", "ask", "allow"],
 };
 const POSTURES: Posture[] = ["interactive", "voice", "autonomous", "standalone"];
@@ -555,6 +600,90 @@ describe("an operation override is capped by the computed class", () => {
     expect(refusal(decideGoogleCall(opened, threadRead, facts()))).toMatchObject({
       cause: "class_denied",
       code: "policy_denied",
+    });
+  });
+
+  // The mode and class overrides 0.46.0 accepted, with what each did to a trash there: a card, or a refusal.
+  const ACCEPTED_TRASH_POLICIES = (["deny", "ask", "allow"] as const).flatMap((reversible) =>
+    (["deny", "ask"] as const).flatMap((irreversible) =>
+      ([null, "deny", "ask"] as const).map((override) => ({
+        block: {
+          modes: { reversible, irreversible },
+          ...(override ? { operations: { "gmail.trash": override } } : {}),
+        },
+        before:
+          (override ?? irreversible) === "ask"
+            ? ("needs_card" as const)
+            : override
+              ? ("operation_denied" as const)
+              : ("class_denied" as const),
+      })),
+    ),
+  );
+  const outcomeOf = (decision: GoogleDecision) =>
+    decision.outcome === "refused" ? decision.cause : decision.outcome;
+
+  test("every policy accepted before a trash could be undone still asks or denies as it did, restorable or not (#6003)", () => {
+    for (const { block, before } of ACCEPTED_TRASH_POLICIES)
+      for (const [label, call] of [
+        ["restorable", restorableTrash],
+        ["irreversible", trash],
+        ["unproven", unreadTrash],
+      ] as const)
+        for (const tainted of [false, true])
+          expect(
+            outcomeOf(decideGoogleCall(policy(block), call, facts({ tainted }))),
+            `TRASH_POLICY_KEPT ${label} ${JSON.stringify(block)} tainted=${tainted}`,
+          ).toBe(before);
+  });
+
+  test("only gmail.trash: allow runs a trash without a card, and only one an undo can restore (#6003)", () => {
+    const asks = (cause: string) => ({
+      outcome: "needs_card" as const,
+      cause,
+      offers: { allow_always: false, allow_for_session: false },
+    });
+    for (const reversible of ["deny", "ask", "allow"] as const)
+      for (const irreversible of ["deny", "ask"] as const) {
+        const modes = { reversible, irreversible };
+        const label = JSON.stringify(modes);
+        const allowed = policy({ modes, operations: { "gmail.trash": "allow" } });
+        expect(
+          decideGoogleCall(allowed, restorableTrash, facts()),
+          `TRASH_ALLOW_OPTS_IN ${label}`,
+        ).toMatchObject({ outcome: "admitted", admission: "policy", mode_source: "operation" });
+        // What no undo restores, and what the host could not prove, keeps the class's card or denial.
+        for (const call of [trash, unreadTrash])
+          expect(
+            outcomeOf(decideGoogleCall(allowed, call, facts())),
+            `TRASH_ALLOW_NEVER_IRREVERSIBLE ${label}`,
+          ).toBe(irreversible === "deny" ? "class_denied" : "needs_card");
+        // Untrusted content in the session asks, with nothing to allow for the session.
+        expect(
+          verdict(decideGoogleCall(allowed, restorableTrash, facts({ tainted: true }))),
+          `TRASH_TAINTED_ASKS ${label}`,
+        ).toEqual(asks("tainted"));
+        expect(
+          verdict(decideGoogleCall(allowed, restorableTrash, facts({ turn_reversible_items: 25 }))),
+          `TRASH_TURN_LIMIT_ASKS ${label}`,
+        ).toEqual(asks("turn_limit"));
+      }
+    expect(
+      verdict(decideGoogleCall(policy(), restorableTrash, facts())),
+      "TRASH_DEFAULT_ASKS",
+    ).toEqual(asks("mode_ask"));
+  });
+
+  test("a denied restorable trash names the class mode that denied it (#6003)", () => {
+    const denied = decideGoogleCall(
+      policy({ modes: { reversible: "allow", irreversible: "deny" } }),
+      restorableTrash,
+      facts(),
+    );
+    expect(refusal(denied), "TRASH_DENIAL_NAMES_MODE").toMatchObject({
+      cause: "class_denied",
+      message:
+        "The governance policy denies irreversible Google calls (google.modes.irreversible: deny); nothing was changed.",
     });
   });
 
@@ -1362,7 +1491,8 @@ describe("postures", () => {
       gmail: { send_to: [], hidden_labels: ["Label_7"] },
       standalone: { reversible: "allow" },
     });
-    for (const call of [send, trash, threadTrash]) {
+    // A trash the terminal has read nothing for is one no fact proves reversible (#6003).
+    for (const call of [send, unreadTrash, threadTrash]) {
       const decision = decideGoogleCall(hidden, call, facts({ posture: "standalone" }));
       expect(
         refusal(decision),
@@ -1822,7 +1952,50 @@ describe("what refuses a call before its pre-reads, whatever they find", () => {
       // The draft's facts decide its class: reversible if brain-kit wrote it, irreversible otherwise.
       ["reversible deny, update", { modes: { reversible: "deny" } }, unreadUpdate, null],
       ["irreversible deny, update", { modes: { irreversible: "deny" } }, unreadUpdate, null],
-      ["irreversible deny, trash", { modes: { irreversible: "deny" } }, trash, "class_denied"],
+      // A trash's labels decide its class, and modes.irreversible governs either (#6003).
+      ["reversible deny, trash", { modes: { reversible: "deny" } }, unreadTrash, null],
+      [
+        "irreversible deny, trash",
+        { modes: { reversible: "allow", irreversible: "deny" } },
+        unreadTrash,
+        "class_denied",
+      ],
+      [
+        "irreversible deny, trash operation ask",
+        { modes: { irreversible: "deny" }, operations: { "gmail.trash": "ask" } },
+        unreadTrash,
+        null,
+      ],
+      // Only its labels tell whether an undo can restore it.
+      [
+        "irreversible deny, trash operation allow",
+        { modes: { irreversible: "deny" }, operations: { "gmail.trash": "allow" } },
+        unreadTrash,
+        null,
+      ],
+      [
+        "trash operation deny",
+        { operations: { "gmail.trash": "deny" } },
+        unreadTrash,
+        "operation_denied",
+      ],
+      ["irreversible deny, send", { modes: { irreversible: "deny" } }, send, "class_denied"],
+      [
+        "irreversible deny, send operation ask",
+        {
+          modes: { irreversible: "deny" },
+          operations: { "gmail.draft.send": "ask" },
+          gmail: { send_to: ["self"] },
+        },
+        send,
+        null,
+      ],
+      [
+        "send operation deny",
+        { operations: { "gmail.draft.send": "deny" } },
+        send,
+        "operation_denied",
+      ],
     ];
     for (const [label, block, call, expected] of cases)
       expect(cause(before(block, call)), `BEFORE_DENY ${label}`).toBe(expected);
@@ -1869,7 +2042,7 @@ describe("what refuses a call before its pre-reads, whatever they find", () => {
         ["reply", reply],
         ["forward", forward],
         ["send", send],
-        ["trash", trash],
+        ["trash", unreadTrash],
         ["thread", threadArchive],
       ] as const) {
         const refused = before({ gmail: { send_to: [PENELOPE] } }, call, { routing });
@@ -2023,7 +2196,7 @@ describe("what refuses a call before its pre-reads, whatever they find", () => {
       archive([M1, M2, M3]),
       threadArchive,
       escalated,
-      trash,
+      unreadTrash,
       unreadUpdate,
       reply,
       forward,
@@ -2081,6 +2254,10 @@ describe("what refuses a call before its pre-reads, whatever they find", () => {
                       {
                         ...call,
                         ...(draft && call === unreadUpdate ? { facts: draftUpdate.facts } : {}),
+                        // The labels it read: the first and third an undo puts back, the second it cannot (#6003).
+                        ...(call === unreadTrash
+                          ? { facts: trashOf([draft ? "INBOX" : "SPAM"]).facts }
+                          : {}),
                       },
                       facts({ ...host, ...more }),
                     ),

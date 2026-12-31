@@ -1,16 +1,16 @@
-import { workerExecHelpers } from "@schlessera/brain-host-runtime";
+import {
+  workerExecHelpers,
+  NativeFileVersions,
+  TURN_TEMP_LEFT_FACT,
+  turnTempLeftFact,
+  turnTempLeftovers,
+} from "@schlessera/brain-host-runtime";
 import {
   DEPLOYMENT_CAPABILITIES,
   sessionPromptContext,
   describeClient,
   type DeploymentCapability,
 } from "@schlessera/brain-ui-sdk/server";
-import {
-  NativeFileVersions,
-  TURN_TEMP_LEFT_FACT,
-  turnTempLeftFact,
-  turnTempLeftovers,
-} from "@schlessera/brain-host-runtime/internal";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -110,6 +110,12 @@ export async function piInferenceOrigin(
   }
 }
 
+/** Only the worker readiness deadline. Abort and stdio release keep their own clocks. */
+export interface InitializationTimers {
+  setTimeout(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clearTimeout(timer: ReturnType<typeof setTimeout>): void;
+}
+
 export async function openPiWorkerSession(
   backend: CreatePiBackendOptions,
   sessionDir: string,
@@ -117,6 +123,7 @@ export async function openPiWorkerSession(
   profileId?: string,
   resumeId?: string,
   nativeSessions = new Map<string, NativeFileVersions>(),
+  initTimers: InitializationTimers = globalThis,
 ) {
   const startupStarted = performance.now();
   env = { ...env, startupTiming: safeStartupTiming(env.startupTiming) };
@@ -507,14 +514,14 @@ export async function openPiWorkerSession(
       `${admission.initJson.slice(0, -1)},"sandboxNote":${JSON.stringify(sandboxNote)}}\n`,
       "init",
     );
-    const timeout = setTimeout(
+    const timeout = initTimers.setTimeout(
       () => fail(new BackendRequestError("Pi worker initialization timed out")),
       30_000,
     );
     try {
       await ready.promise;
     } finally {
-      clearTimeout(timeout);
+      initTimers.clearTimeout(timeout);
     }
   } catch (error) {
     claimTurnTempClose();

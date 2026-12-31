@@ -14,7 +14,6 @@ export "." (./src/index.ts)
   type AuthorizationContext
   type BackendRegistry
   type BrainClient
-  BrainDbUnavailableError
   type BrainSyncAgent
   BrainSyncError
   type BrainSyncOutput
@@ -39,7 +38,6 @@ export "." (./src/index.ts)
   MARKUP_UPLOAD_MAX_BODY_BYTES
   MAX_ARCHIVE_BYTES
   MIN_BRAIN_CLI_VERSION
-  MIN_BRAIN_SCHEMA_VERSION
   type MetricPoint
   type MetricSnapshot
   type MetricsReader
@@ -76,16 +74,13 @@ export "." (./src/index.ts)
   createSilentObservability
   createStaticBackendRegistry
   normaliseLabel
-  openBrainDb
   resolveServerConfig
   websocket
-  withBrainDb
 
 export "./internal" (./src/internal.ts)
   type SessionCatalog
   buildKeyterms
   createSessionCatalog
-  createUiDb
 
 export "./package.json" (./package.json) [asset]
 
@@ -163,7 +158,7 @@ signatures (every public export and the types it is made of)
             span: SpanRow;
         }>;
         latestChangeCursor(): number;
-        snapshotRun(runId: string, rootOnly?: boolean): RunSnapshot | null;
+        snapshotRun(runId: string, rootOnly?: boolean, includeEvents?: boolean): RunSnapshot | null;
         runHighWaterSeq(runId: string): number;
         getSpan(spanId: string): SpanRow | null;
         previousSessionRoot?(spanId: string, sessionId: string): SpanRow | null;
@@ -299,6 +294,7 @@ signatures (every public export and the types it is made of)
         getBackendsInfo(): Promise<Record<string, {
             id: string;
             capabilities: BackendCapabilities;
+            bridgeToolPrefix: string | null;
             stateRoomAllowance?: {
                 bytes: number;
                 observedAt: number;
@@ -377,17 +373,6 @@ signatures (every public export and the types it is made of)
         log?: Logger;
         exec?: ExecWrapperConfig;
     }
-  BrainDbHandle (packages/ui-server/src/db/brain-db.ts)
-    export interface BrainDbHandle {
-        db: Database;
-        schemaVersion: number;
-    }
-  BrainDbUnavailableError (packages/ui-server/src/db/brain-db.ts)
-    export class BrainDbUnavailableError extends Error {
-        constructor(readonly reason: BrainDbUnavailableReason, readonly schemaVersion: number);
-    }
-  BrainDbUnavailableReason (packages/ui-server/src/db/brain-db.ts)
-    export type BrainDbUnavailableReason = "missing" | "schema";
   BrainDocument (packages/ui-server/src/brain/types.ts)
     export interface BrainDocument {
         path: string;
@@ -719,6 +704,15 @@ signatures (every public export and the types it is made of)
                     tokens: "tokens";
                     usd: "usd";
                 }>;
+            }, z.core.$strict>;
+            version: number;
+        };
+        readonly compute_abandon: {
+            payload: z.ZodObject<{
+                jobId: z.ZodString;
+                lostRecord: z.ZodOptional<z.ZodLiteral<true>>;
+                principalId: z.ZodString;
+                reason: z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>;
             }, z.core.$strict>;
             version: number;
         };
@@ -2066,8 +2060,6 @@ signatures (every public export and the types it is made of)
     const MAX_ARCHIVE_BYTES: number;
   MIN_BRAIN_CLI_VERSION (packages/ui-server/src/brain/client.ts)
     const MIN_BRAIN_CLI_VERSION: "0.45.0";
-  MIN_BRAIN_SCHEMA_VERSION (packages/ui-server/src/db/brain-db.ts)
-    const MIN_BRAIN_SCHEMA_VERSION: 3;
   MaintenanceHost (packages/ui-sdk/src/server/host-types.ts)
     export interface MaintenanceHost {
         tempLimits?: WorkerStateLimits;
@@ -2106,17 +2098,6 @@ signatures (every public export and the types it is made of)
     }
   ModelDiscoverySource (packages/ui-server/src/agent/backend.ts)
     export type ModelDiscoverySource = BackendModelSource;
-  NativeCheckpoint (packages/host-runtime/src/server/native-brain-manager-protocol.ts)
-    export interface NativeCheckpoint {
-        id: string;
-        sourceUuid: string;
-        path: string;
-        fsid: string;
-        rootId: string;
-        uuid: string;
-        transaction: string;
-        readOnly: true;
-    }
   NativeCheckpointFile (packages/host-runtime/src/server/native-brain-manager-client.ts)
     export interface NativeCheckpointFile {
         workerUid: number;
@@ -2400,10 +2381,6 @@ signatures (every public export and the types it is made of)
         loggerProvider?: LoggerProvider;
         meterProvider?: MeterProvider;
         minSeverity?: Severity;
-    }
-  OpenBrainDbOptions (packages/ui-server/src/db/brain-db.ts)
-    export interface OpenBrainDbOptions {
-        minSchemaVersion?: number;
     }
   Operation (packages/ui-server/src/google/read-grants.ts)
     type Operation = (typeof GOOGLE_READ_OPERATIONS)[number];
@@ -3049,7 +3026,9 @@ signatures (every public export and the types it is made of)
     };
   WSContext (packages/ui-server/src/ws/clients.ts)
     export type WSContext = {
-        send: (data: string) => void;
+        send: (data: string, options?: {
+            compress: boolean;
+        }) => void;
         close?: (code?: number, reason?: string) => void;
         raw?: unknown;
     };
@@ -3599,8 +3578,6 @@ signatures (every public export and the types it is made of)
     function maintain(): Promise<void>;
   normaliseLabel (packages/ui-server/src/labels/normalise.ts)
     export function normaliseLabel(raw: string): string | null;
-  openBrainDb (packages/ui-server/src/db/brain-db.ts)
-    export function openBrainDb(brainPath: string, options?: OpenBrainDbOptions): BrainDbHandle;
   resolveGovernancePolicy (packages/common/src/governance-policy.ts)
     export function resolveGovernancePolicy(policy: GovernancePolicyInput): {
         apify: {
@@ -3745,6 +3722,5 @@ signatures (every public export and the types it is made of)
     }> & {
         principalId: string;
     }>;
-  websocket re-exported from hono
-  withBrainDb (packages/ui-server/src/db/brain-db.ts)
-    export function withBrainDb<T>(brainPath: string, options: OpenBrainDbOptions, fn: (db: Database, schemaVersion: number) => T): T;
+  websocket (packages/ui-server/src/ws/connection.ts)
+    const websocket: typeof honoWebsocket;

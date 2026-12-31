@@ -480,6 +480,13 @@ describe("GooglePolicyControls: per operation", () => {
       radios(row("gmail.search")).map((radio) => radio.textContent),
       "a read is never offered Ask",
     ).toEqual(["Default", "Deny", "Allow"]);
+    expect(
+      radios(row("gmail.trash")).map((radio) => radio.textContent),
+      "TRASH_OFFERS_ALLOW: only its own row may let a trash skip the card (#6003)",
+    ).toEqual(["Default", "Deny", "Ask", "Allow"]);
+    expect(row("gmail.trash").textContent, "TRASH_ALLOW_SAYS_ITS_LIMIT").toContain(
+      "Allow skips the card only for mail Brain can put back. Any other trash follows its class.",
+    );
     expect($("[data-google-operation-now]", row("gmail.modify")).textContent).toBe(
       "Now: Allow, set here",
     );

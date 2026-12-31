@@ -156,14 +156,17 @@
     ]
   },
   {
-    "owner": "packages/ui-server/src/core-queries.ts",
+    "owner": "packages/ui-server/src/core-peer.ts",
     "inputs": [
       {
         "expression": "createRequire(import.meta.url)",
         "scope": "defaultLoader",
         "targets": [
           "packages/core/package.json",
-          "packages/core/src/queries/index.ts"
+          "packages/core/src/queries/index.ts",
+          "packages/core/src/module.ts",
+          "packages/core/src/storage.ts",
+          "packages/core/src/host.ts"
         ]
       },
       {
@@ -171,15 +174,21 @@
         "scope": "defaultLoader",
         "targets": [
           "packages/core/package.json",
-          "packages/core/src/queries/index.ts"
+          "packages/core/src/queries/index.ts",
+          "packages/core/src/module.ts",
+          "packages/core/src/storage.ts",
+          "packages/core/src/host.ts"
         ]
       },
       {
-        "expression": "require(specifier)",
+        "expression": "require(resolved)",
         "scope": "defaultLoader",
         "targets": [
           "packages/core/package.json",
-          "packages/core/src/queries/index.ts"
+          "packages/core/src/queries/index.ts",
+          "packages/core/src/module.ts",
+          "packages/core/src/storage.ts",
+          "packages/core/src/host.ts"
         ]
       }
     ]
@@ -201,8 +210,6 @@
         "expression": "import(specifier)",
         "scope": "loadBackendInternal",
         "targets": [
-          "packages/ui-backend-claude/package.json",
-          "packages/ui-backend-claude/src/internal.ts",
           "packages/ui-backend-pi/package.json",
           "packages/ui-backend-pi/src/internal.ts"
         ]
@@ -235,33 +242,6 @@
           "packages/ui-backend-claude/src/index.ts",
           "packages/ui-backend-pi/package.json",
           "packages/ui-backend-pi/src/index.ts"
-        ]
-      }
-    ]
-  },
-  {
-    "owner": "packages/ui-server/src/storage/process.ts",
-    "inputs": [
-      {
-        "expression": "import.meta.resolve(`@schlessera/brain/${subpath}`)",
-        "scope": "coreReader",
-        "targets": [
-          "packages/core/package.json",
-          "packages/core/src/storage.ts",
-          "packages/core/src/queries/index.ts"
-        ]
-      }
-    ]
-  },
-  {
-    "owner": "packages/ui-server/src/storage/removal.ts",
-    "inputs": [
-      {
-        "expression": "createRequire(import.meta.url)(coreReader(brain, \"storage\"))",
-        "scope": "createStorageRemoval/attachments",
-        "targets": [
-          "packages/core/package.json",
-          "packages/core/src/storage.ts"
         ]
       }
     ]

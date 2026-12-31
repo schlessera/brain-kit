@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, FollowUpRequest } from "@schlessera/brain-ui-sdk/server";
-import { resultFrame } from "./helpers/fake-backend";
+import { interactiveCapabilities, resultFrame } from "./helpers/fake-backend";
 import { fakeClient } from "./helpers/fake-socket";
 import {
   addClient,
@@ -34,16 +34,11 @@ function makeFakeBackend(caps: { concurrentSessions: boolean; followUp: boolean 
 
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
+    bridgeToolPrefix: "",
+    capabilities: interactiveCapabilities({
       concurrentSessions: caps.concurrentSessions,
       followUp: caps.followUp,
-    },
+    }),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn(req) {
       const sessionId = req.sessionId ?? `s${++counter}`;

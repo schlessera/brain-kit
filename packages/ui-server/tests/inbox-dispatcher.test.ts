@@ -1,3 +1,4 @@
+import { autonomousCapabilities } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 /**
@@ -72,18 +73,8 @@ function fixture(
   const scripts: Script[] = [];
   const backend: AgentBackend = {
     id: "pi",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -337,13 +328,13 @@ test("a proposal outside the envelope offers only cancellation and cannot be app
 
 test("the envelope admits only non-destructive bounded Markdown application on its named target", () => {
   const ok = { toolName: "write_file", input: WRITE, targetPath: NOTE };
-  expect(inboxOperationAllowed("pi", ok)).toBe(true);
-  expect(inboxOperationAllowed("claude", ok)).toBe(false);
-  expect(inboxOperationAllowed("claude", { ...ok, toolName: "mcp__brain-ui__write_file" })).toBe(
-    true,
-  );
-  expect(inboxOperationAllowed("pi", { ...ok, targetPath: "notes/other.md" })).toBe(false);
-  expect(inboxOperationAllowed("pi", { ...ok, toolName: "bash" })).toBe(false);
+  expect(inboxOperationAllowed("", ok)).toBe(true);
+  expect(inboxOperationAllowed("mcp__brain-ui__", ok)).toBe(false);
+  expect(
+    inboxOperationAllowed("mcp__brain-ui__", { ...ok, toolName: "mcp__brain-ui__write_file" }),
+  ).toBe(true);
+  expect(inboxOperationAllowed("", { ...ok, targetPath: "notes/other.md" })).toBe(false);
+  expect(inboxOperationAllowed("", { ...ok, toolName: "bash" })).toBe(false);
   for (const path of [
     "context/policies/crew.md",
     "Context/Policies/crew.md",
@@ -351,21 +342,21 @@ test("the envelope admits only non-destructive bounded Markdown application on i
     "notes/loom.txt",
   ])
     expect(
-      inboxOperationAllowed("pi", {
+      inboxOperationAllowed("", {
         toolName: "write_file",
         input: { ...WRITE, path },
         targetPath: path,
       }),
     ).toBe(false);
   expect(
-    inboxOperationAllowed("pi", {
+    inboxOperationAllowed("", {
       toolName: "brain_archive",
       input: { operation: "archive", path: NOTE, expectedBaseHash: null },
       targetPath: NOTE,
     }),
   ).toBe(false);
   expect(
-    inboxOperationAllowed("pi", {
+    inboxOperationAllowed("", {
       toolName: "brain_update",
       input: { operation: "update", path: NOTE, expectedBaseHash: null, status: "archived" },
       targetPath: NOTE,

@@ -2,18 +2,15 @@
  * FROZEN BASELINE, not production code: the pre-#697 ui-server reader, kept
  * verbatim from 33af7e29 apart from this header and its import path, so parity
  * tests and route measurements can compare core's supported query results
- * with what the server used to compute through its own SQL. Do not fix or
- * extend it; it goes with the direct-SQL guarantees it mirrors (#701).
+ * with what the server used to compute through its own SQL. This is an
+ * internal comparison fixture after the SQL retirement (#701).
  */
 import type { Logger } from "@opentelemetry/api-logs";
 import type { Database } from "bun:sqlite";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { join, dirname } from "path";
 import type { Keyterm, PronunciationOverride } from "@schlessera/brain-ui-sdk/protocol";
-import {
-  BrainDbUnavailableError,
-  withBrainDb,
-} from "../../../packages/ui-server/src/db/brain-db.js";
+import { BrainDbUnavailableError, withBrainDb } from "./brain-db.js";
 
 /**
  * Everything the keyterm builder needs to know about its surroundings —

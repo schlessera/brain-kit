@@ -17,8 +17,8 @@ import {
   type ScrapeContext,
   type AdapterRunOptions,
   type AdapterResult,
+  hostOf,
 } from "@schlessera/brain-scrape";
-import { hostOf } from "@schlessera/brain-scrape/internal";
 
 import type { RawJob, JobAdapter, Source, SourceStatus } from "../types.js";
 
@@ -29,6 +29,76 @@ import type { RawJob, JobAdapter, Source, SourceStatus } from "../types.js";
  * bound leaves room for them. Past it the page fails, not the run.
  */
 const LISTING_MAX_BYTES = 32 * 1024 * 1024;
+
+/** What a card with no company on it is stored under. */
+export const UNKNOWN_COMPANY = "Unknown";
+
+/**
+ * A board's date as ISO, or nothing when it is not one.
+ *
+ * A date and time with no zone is read as UTC, so what is stored does not
+ * depend on the machine that scraped it.
+ */
+export function isoDate(value: unknown): string | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  const zoneless =
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value);
+  const parsed = new Date(zoneless ? `${value.replace(" ", "T")}Z` : value);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  const iso = parsed.toISOString();
+  // A year past 9999 is written with a sign, which no reader here sorts.
+  return /^\d{4}-/.test(iso) ? iso : undefined;
+}
+
+/**
+ * The latest publication date in `jobs`, or `cursor` when none is later.
+ *
+ * The cursor is compared as ISO, whatever form it was stored in: other text can
+ * sort after every real date, and the board would keep it for good.
+ */
+export function newestPublished(jobs: readonly RawJob[], cursor: string): string {
+  const since = isoDate(cursor) ?? "";
+  return jobs.reduce(
+    (newest, job) => (job.published_at && job.published_at > newest ? job.published_at : newest),
+    since,
+  );
+}
+
+/**
+ * Readers for the fields of a feed record, whose JSON promises no type (#6863).
+ *
+ * A value of the wrong type that gets past the mapping throws later, in
+ * enrichment, ingestion or scoring, where it ends the run for every board. So
+ * it throws here, where it costs that record alone. A record type declares its
+ * fields `unknown`, so the compiler asks for a reader. Anything falsy is a
+ * field the record does not have.
+ */
+export function text(field: string, value: unknown): string | undefined {
+  if (!value) return undefined;
+  if (typeof value !== "string") throw new TypeError(`its ${field} is not text`);
+  return value;
+}
+
+/** Text that a feed may send as a bare number, such as an id. */
+export function textOrNumber(field: string, value: unknown): string | undefined {
+  return text(field, typeof value === "number" && value ? String(value) : value);
+}
+
+export function textList(field: string, value: unknown): string[] | undefined {
+  if (!value) return undefined;
+  if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) return value;
+  throw new TypeError(`its ${field} is not a list of text`);
+}
+
+/** An amount above zero, sent as a number or as the digits of one. */
+export function amount(field: string, value: unknown): number | undefined {
+  if (!value) return undefined;
+  const digits = typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value);
+  const read = typeof value === "number" || digits ? Number(value) : NaN;
+  if (!Number.isFinite(read)) throw new TypeError(`its ${field} is not an amount`);
+  return read > 0 ? read : undefined;
+}
 
 /** What one page an adapter attempted turned out to be. */
 type PageReading = "parsed" | "empty" | "unrecognised" | "failed";
@@ -132,6 +202,78 @@ class PageLedger {
       `${this.board} ${url}: parsed 0 jobs from a page that does not say it is empty — ` +
         `selector drift, a challenge page, or markup that is not this board's`,
     );
+  }
+
+  /**
+   * Map one page of feed records, and account for the ones that cannot be
+   * stored (#6863).
+   *
+   * `ingestJobs` skips a row with no `source_id`, title or company, so a
+   * record that lacks one is dropped here, before it is counted as found, and
+   * each missing field is named with its count. A record that throws while it
+   * is mapped, as the field readers do over a wrong type, costs that record and
+   * not the ones after it.
+   *
+   * `toJob` gets `date`, which reads a feed's date as ISO. An unreadable one
+   * is counted and left off the posting.
+   */
+  postings<T>(
+    url: string,
+    records: readonly T[],
+    toJob: (record: T, date: (value: unknown) => string | undefined) => RawJob,
+  ): RawJob[] {
+    const missing = { id: 0, title: 0, company: 0 };
+    const jobs: RawJob[] = [];
+    let badDates = 0;
+    let unreadable = 0;
+    let firstCause: unknown;
+
+    const date = (value: unknown): string | undefined => {
+      if (value === undefined || value === null || value === "") return undefined;
+      const iso = isoDate(value);
+      if (!iso) badDates++;
+      return iso;
+    };
+
+    for (const record of records) {
+      try {
+        const job = toJob(record, date);
+        const lacks = {
+          id: !job.source_id.trim(),
+          title: !job.title.trim(),
+          company: !job.company.trim(),
+        };
+        if (lacks.id) missing.id++;
+        if (lacks.title) missing.title++;
+        if (lacks.company) missing.company++;
+        if (!lacks.id && !lacks.title && !lacks.company) jobs.push(job);
+      } catch (err) {
+        firstCause ??= err;
+        unreadable++;
+      }
+    }
+
+    if (unreadable > 0) {
+      this.note(`${this.board} ${url}: ${unreadable} posting(s) could not be read: ${firstCause}`);
+    }
+    for (const [field, count] of Object.entries(missing)) {
+      if (count > 0) this.note(`${this.board} ${url}: ${count} posting(s) carried no ${field}`);
+    }
+    if (badDates > 0) this.note(`${this.board} ${url}: ${badDates} date(s) could not be read`);
+    return jobs;
+  }
+
+  /**
+   * Name the cards that were stored as `UNKNOWN_COMPANY` (#6863). The row is
+   * kept, because ingest never lets that value replace a known company.
+   */
+  namelessCards(url: string, jobs: readonly RawJob[]): void {
+    const count = jobs.filter((job) => job.company === UNKNOWN_COMPANY).length;
+    if (count > 0) {
+      this.note(
+        `${this.board} ${url}: ${count} card(s) carried no company (stored as "${UNKNOWN_COMPANY}")`,
+      );
+    }
   }
 
   /**

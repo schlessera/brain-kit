@@ -15,6 +15,7 @@ import { resolve } from "path";
 
 import { matchesAnyPattern } from "../tool-leftovers.js";
 import { git } from "./git.js";
+import { keepCheckpoint } from "./kept-checkpoint.js";
 
 /** One `brain sync assess` entry, the shape `assess` in lib/sync/assess.ts returns. */
 export interface AssessedFile {
@@ -260,6 +261,7 @@ export function applyIgnores(root: string, plan: IgnorePlan): IgnoreResult {
     result.commit = { status: "failed", reason: committed.stderr || committed.stdout };
     return result;
   }
+  keepCheckpoint(root);
   result.commit = { status: "committed", sha: git(root, ["rev-parse", "HEAD"]).stdout };
   return result;
 }

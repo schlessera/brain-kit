@@ -5,6 +5,7 @@
  * will use: authenticated CLI intake, the `BRAIN_UI_INBOX_POKE_TOKEN_FILE`
  * cron poke, WebSocket resolution from two devices, and a supervisor restart.
  */
+import { autonomousCapabilities } from "../helpers/fake-backend.js";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,18 +71,8 @@ function world() {
   const applied: unknown[] = [];
   const backend: AgentBackend = {
     id: "pi",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [{ id: "fixture", label: "Fixture" }],
     listSessions: async () => [],
     getHistory: async () => [],

@@ -31,6 +31,8 @@ export interface ActivityState {
   deltaSeq: Record<string, number>;
   /** spanId -> runId reverse index, for timing lookups by toolUseId. */
   spanRun: Record<string, string>;
+  /** Most recent omitted payload per span on the slim stream. */
+  payloadSeq: Record<string, number>;
 
   /** Unacknowledged notification intents — the guaranteed-tier inbox. */
   inbox: ActivityIntent[];
@@ -47,11 +49,13 @@ export interface ActivityState {
   clear: () => void;
 }
 
-/** The five indexes that make up the mirror, mutated together during merges. */
+/** The indexes that make up the mirror, mutated together during merges. */
 export interface MirrorMaps {
   spans: Record<string, Record<string, ActivitySpan>>;
   events: Record<string, ActivitySpanEvent[]>;
   highWater: Record<string, number>;
   deltaSeq: Record<string, number>;
   spanRun: Record<string, string>;
+  /** Most recent omitted payload per span on the slim stream. */
+  payloadSeq: Record<string, number>;
 }

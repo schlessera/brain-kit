@@ -7,7 +7,7 @@
 export { defaultAsrClientRegistry, speechUiHints } from "./client/asr.js";
 export { createToolRendererRegistry, defaultToolRendererRegistry } from "./client/renderers.js";
 export { countNetworkTurnEntry, type NetworkTurnEntry } from "./network-turns.js";
-export { canonicalModelId, describeRetry, resolveThinkingLevel } from "./protocol-helpers.js";
+export { describeRetry, resolveThinkingLevel } from "./protocol-helpers.js";
 export {
   pruneStoredShares,
   bindStoredShare,

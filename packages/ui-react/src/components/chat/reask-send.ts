@@ -15,18 +15,23 @@ export function sendReask(
   sessionId: string | null,
   text: string,
   send: (msg: ClientMessage) => void | boolean,
-): void {
+): boolean {
+  if (stores.connection.getState().awaitingFirstFrame) return false;
   const chat = stores.chat.getState();
   const requestId = stores.connection.getState().chatRequestAck ? crypto.randomUUID() : undefined;
+  if (
+    send({
+      type: "chat_message",
+      text,
+      sessionId: sessionId ?? undefined,
+      source: "typed",
+      ...(requestId ? { requestId } : {}),
+    }) === false
+  )
+    return false;
   chat.addUserMessage(sessionId, text, "typed", undefined, requestId ? { requestId } : undefined);
   if (!(sessionId === null ? chat.draft : chat.buffers[sessionId])?.isStreaming) {
     chat.startAssistantMessage(sessionId, undefined, requestId);
   }
-  send({
-    type: "chat_message",
-    text,
-    sessionId: sessionId ?? undefined,
-    source: "typed",
-    ...(requestId ? { requestId } : {}),
-  });
+  return true;
 }

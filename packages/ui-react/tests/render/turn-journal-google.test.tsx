@@ -354,7 +354,7 @@ const chatTurn = (...calls: ToolCall[]): ChatMessage => ({
 /** A Gmail label change the model asked for in the chat, with its result once `output` is given. */
 const gmailWrite = (output?: string): ToolCall => ({
   id: "gmail-write-1",
-  name: "mcp__brain__brain_google_gmail_modify",
+  name: "mcp__brain-ui__brain_google_gmail_modify",
   input: {},
   inputJson: "{}",
   status: output === undefined ? "streaming" : "complete",
@@ -483,13 +483,14 @@ test("a refusal shows the host's message under its row, and Undo stays offered",
     routes,
   );
   fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
-  await waitFor(() =>
+  // The refusal can render before the request settles and releases the button.
+  await waitFor(() => {
     expect(
       view.container.querySelector("[data-google-undo-refusal]")?.textContent,
       "UNDO_REFUSAL_SHOWN",
-    ).toBe(refused),
-  );
-  expect(button(view, "Undo this Gmail label change").getAttribute("aria-disabled")).toBeNull();
+    ).toBe(refused);
+    expect(button(view, "Undo this Gmail label change").getAttribute("aria-disabled")).toBeNull();
+  });
 });
 
 test("a request the host turned away shows why; a lost answer may have run", async () => {
@@ -503,9 +504,10 @@ test("a request the host turned away shows why; a lost answer may have run", asy
   const refusal = () =>
     view.container.querySelector("[data-google-undo-refusal]")?.textContent ?? null;
   fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
-  await waitFor(() =>
-    expect(refusal(), "UNDO_TURNED_AWAY_SHOWN").toBe("Google undo requires owner access."),
-  );
+  await waitFor(() => {
+    expect(refusal(), "UNDO_TURNED_AWAY_SHOWN").toBe("Google undo requires owner access.");
+    expect(button(view, "Undo this Gmail label change").getAttribute("aria-disabled")).toBeNull();
+  });
   answer = () => Promise.reject(new TypeError("network down"));
   fireEvent.click(button(view, "Undo this Gmail label change"));
   await waitFor(() => expect(refusal(), "UNDO_LOST_MAY_HAVE_RUN").toBe(UNDO_ANSWER_LOST));
@@ -1996,6 +1998,163 @@ test("an undo's own answer draws the reads it answered under its row, though the
   expect(view.container.querySelector("[data-google-undo-refusal]")?.textContent).toBe(refused);
 });
 
+/** One declined read of `target`, as an undo's answer and the listing name it, and the line it draws. */
+const declinedRead = (tool: "get_thread" | "get_message") =>
+  ({ tool, target: HALL, answer: "declined", reason: "not_undo_target" }) as const;
+const THREAD_LINE = "Google asked to read a thread: not allowed",
+  MESSAGE_LINE = "Google asked to read an email: not allowed";
+const refusedUndo = (inverseId: string, tool: "get_thread" | "get_message") =>
+  Response.json({
+    ok: false,
+    inverseId,
+    error: { code: "policy_denied", reason: "denied", message: "Nothing was changed." },
+    reads: [declinedRead(tool)],
+  } satisfies GoogleUndoResult);
+const oneModify = { googleActions: [reversible(1, "gmail.modify", "allowed", "gmail.modify")] };
+const linesIn = (view: Awaited<ReturnType<typeof openJournals>>) =>
+  readLinesBy(view, "Reversible Google calls")[0];
+
+test("a used inverse shows only the reads the listing names, never an earlier refused attempt's (#5968)", async () => {
+  for (const reason of [
+    "undone",
+    "undone_partly",
+    "undo_outcome_unknown",
+    "undo_running",
+  ] as const) {
+    let listed = listing([future("call-1", "inv-1")]);
+    const { routes } = undoHost([listed], (inverseId) => refusedUndo(inverseId, "get_thread"));
+    routes.list = () => Response.json(listed);
+    const root = journalRoot(oneModify, routes);
+    const first = await openJournals(root, [turnId]);
+    fireEvent.click(await waitFor(() => button(first, "Undo this Gmail label change")));
+    await waitFor(() => expect(linesIn(first), "OWN_ANSWER_READS").toEqual([THREAD_LINE]));
+    cleanup();
+    // Another tab's undo used it, and Google asked that one nothing: the listing leaves its reads out.
+    listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable(reason) }]);
+    const again = await openJournals(root, [turnId]);
+    await waitFor(() =>
+      expect(
+        again.container.querySelector("[data-google-undo]")?.getAttribute("data-google-undo"),
+      ).toBe(reason),
+    );
+    expect(linesIn(again), `USED_READS_FROM_LISTING_ONLY ${reason}`).toEqual([]);
+    cleanup();
+  }
+});
+
+test("a change another tab undid drops this screen's earlier refusal, and any other row keeps it (#6840)", async () => {
+  const shown = (view: Awaited<ReturnType<typeof openJournals>>) =>
+    view.container.querySelector("[data-google-undo-refusal]")?.textContent;
+  for (const reason of ["undone", "undone_partly", "undo_outcome_unknown", null] as const) {
+    let listed = listing([future("call-1", "inv-1")]);
+    const { routes } = undoHost([listed], (inverseId) => refusedUndo(inverseId, "get_thread"));
+    routes.list = () => Response.json(listed);
+    const root = journalRoot(oneModify, routes);
+    const first = await openJournals(root, [turnId]);
+    fireEvent.click(await waitFor(() => button(first, "Undo this Gmail label change")));
+    await waitFor(() => expect(shown(first), "OWN_REFUSAL").toBe("Nothing was changed."));
+    cleanup();
+    if (reason) listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable(reason) }]);
+    const again = await openJournals(root, [turnId]);
+    await waitFor(() =>
+      expect(
+        again.container.querySelector("[data-google-undo]")?.getAttribute("data-google-undo"),
+      ).toBe(reason ?? "available"),
+    );
+    expect(shown(again), `UNDONE_DROPS_REFUSAL ${reason}`).toBe(
+      reason === "undone" ? undefined : "Nothing was changed.",
+    );
+    cleanup();
+  }
+});
+
+test("a refused undo's reads survive a listing that settled its hold first (#5968)", async () => {
+  let listed = listing([future("call-1", "inv-1")]),
+    answer!: (response: Response) => void;
+  const { host, routes } = undoHost(
+    [listed],
+    () => new Promise<Response>((resolve) => (answer = resolve)),
+  );
+  routes.list = () => Response.json(listed);
+  const root = journalRoot(oneModify, routes);
+  const first = await openJournals(root, [turnId]);
+  fireEvent.click(await waitFor(() => button(first, "Undo this Gmail label change")));
+  await waitFor(() => expect(host.undos).toEqual(["inv-1"]));
+  cleanup();
+  // It expired while the undo read its precondition: the listing says so before the answer comes.
+  listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable("expired") }]);
+  const again = await openJournals(root, [turnId]);
+  await waitFor(() => expect(again.queryByText("Undo expired after seven days.")).not.toBeNull());
+  expect(linesIn(again), "NO_READS_BEFORE_ANSWER").toEqual([]);
+  answer(refusedUndo("inv-1", "get_thread"));
+  await waitFor(() => expect(linesIn(again), "LATE_ANSWER_KEEPS_READS").toEqual([THREAD_LINE]));
+  expect(
+    again.container.querySelector("[data-google-undo]")?.getAttribute("data-google-undo"),
+    "LISTING_WORD_STANDS",
+  ).toBe("expired");
+});
+
+test("an older undo's late answer never puts its reads under a newer one, and a new undo drops the earlier ones (#5968)", async () => {
+  let listed = listing([future("call-1", "inv-1")]);
+  const answers: Array<(response: Response) => void> = [];
+  const { host, routes } = undoHost(
+    [listed],
+    () => new Promise<Response>((resolve) => answers.push(resolve)),
+  );
+  routes.list = () => Response.json(listed);
+  const root = journalRoot(oneModify, routes);
+  const press = async (view: Awaited<ReturnType<typeof openJournals>>, undos: number) => {
+    fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
+    await waitFor(() => expect(host.undos).toHaveLength(undos));
+  };
+  await press(await openJournals(root, [turnId]), 1);
+  cleanup();
+  // A listing settles the first undo's hold, and the next offers the change again.
+  listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable("expired") }]);
+  const expired = await openJournals(root, [turnId]);
+  await waitFor(() => expect(expired.queryByText("Undo expired after seven days.")).not.toBeNull());
+  cleanup();
+  listed = listing([future("call-1", "inv-1")]);
+  const view = await openJournals(root, [turnId]);
+  await press(view, 2);
+  answers[1]!(refusedUndo("inv-1", "get_message"));
+  await waitFor(() => expect(linesIn(view), "NEWER_ANSWER_READS").toEqual([MESSAGE_LINE]));
+  answers[0]!(refusedUndo("inv-1", "get_thread"));
+  await settle();
+  expect(linesIn(view), "OLDER_ANSWER_DROPPED").toEqual([MESSAGE_LINE]);
+  await press(view, 3);
+  await waitFor(() => expect(linesIn(view), "NEW_UNDO_DROPS_EARLIER_READS").toEqual([]));
+  answers[2]!(refusedUndo("inv-1", "get_thread"));
+  await waitFor(() => expect(linesIn(view)).toEqual([THREAD_LINE]));
+});
+
+test("the chat's list draws an unknown undo's reads, for a change no journal row reaches (#5968)", async () => {
+  const unknownUndo = { ...unknownWrite, cause: "undo" } as const;
+  const { routes } = undoHost([
+    listing(
+      [],
+      [
+        { ...unknownUndo, reads: [declinedRead("get_thread")] },
+        { ...unknownUndo, inverseId: "inv-2", callId: "call-2" },
+      ],
+    ),
+  ]);
+  const panel = render(
+    <BrainUiProvider root={withGoogleRow(journalRoot({}, routes))}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  await waitFor(() =>
+    expect(panel.container.querySelectorAll("[data-google-unknown-change]")).toHaveLength(2),
+  );
+  expect(
+    [...panel.container.querySelectorAll("[data-google-unknown-change]")].map((el) =>
+      [...el.querySelectorAll("[data-google-answered-toggle]")].map((line) => line.textContent),
+    ),
+    "CHAT_UNKNOWN_READS",
+  ).toEqual([[THREAD_LINE], []]);
+});
+
 const approvalId = "00000000-0000-4000-8000-000000000001";
 function compensation(remove: boolean) {
   const card = calendarApproval(remove ? "delete" : "update");
@@ -2334,6 +2493,20 @@ test("a Calendar result refreshes the open chat and keeps uncertain Gmail change
   expect(heading()).toHaveLength(1);
   expect(heading()[0]?.closest("section")?.textContent).not.toContain("Calendar RSVP");
   expect(host.reads).toBe(2);
+});
+
+test("a Gmail trash result refreshes the open chat's undo list", async () => {
+  const { routes, host } = undoHost([
+    listing([], [unknownWrite]),
+    listing([], [unknownWrite, { ...unknownWrite, operation: "gmail.trash", callId: "call-2" }]),
+  ]);
+  const root = journalRoot({}, routes);
+  const { heading } = unknownChanges(root);
+  await waitFor(() => expect(heading()).toHaveLength(1));
+  const before = host.reads;
+  const result = { ...gmailWrite("{}"), name: "mcp__brain-ui__brain_google_gmail_trash" };
+  act(() => root.stores.chat.getState().setMessages(sessionId, [chatTurn(result)]));
+  await waitFor(() => expect(host.reads, "TRASH_RESULT_REREADS").toBe(before + 1));
 });
 
 test("Calendar journal identifies the separate permission and reports the result on its original entry", async () => {

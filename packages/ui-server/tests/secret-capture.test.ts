@@ -38,6 +38,7 @@ import {
 import type { GoogleHomeLayout } from "../src/google/home.js";
 import type { RunningTurn } from "../src/ws/turns.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const KEY = "odysseus-secrets-key-0123456789abcdefghij";
@@ -149,6 +150,7 @@ async function fixture(
   const store = options.store ?? realStore();
   const db = createUiDb(":memory:");
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: backendId })], backendId),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => true,
@@ -228,6 +230,7 @@ async function fixture(
   const bridge = (await makeBridge(host, turn, {
     promptText: "Odysseus wires the harbour skill",
     backendId,
+    bridgeToolPrefix: backendId === "claude" ? "mcp__brain-ui__" : "",
   })) as BackendBridge;
   cleanups.push(() => {
     live.release();

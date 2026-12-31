@@ -14,6 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { StatusIndicator, type StatusIndicatorOperation } from "../src/chrome/StatusIndicator.js";
 import { TranscriptQualifiers } from "../src/conversation/TranscriptQualifiers.js";
+import { holdHintClock } from "./hint-clock.js";
 
 /**
  * happy-dom computes no `color-scheme`, so this stands in for the cascade: an
@@ -246,6 +247,27 @@ const hover = (element: Element) =>
       }) as unknown as Event,
     );
   });
+
+test.each([
+  ["status", draft("visible")],
+  ["transcript", qualifiers],
+])("a %s tooltip whose hover timer wakes early waits out the 300 ms (#6857)", (_, node) => {
+  render(node);
+  const clock = holdHintClock();
+  try {
+    hover(indicatorTrigger());
+    act(() => clock.wakeEarlyAt(298.7));
+    expect(
+      document.body.querySelector("[role=tooltip]")?.outerHTML ?? null,
+      "NO_TOOLTIP_ON_AN_EARLY_WAKE",
+    ).toBeNull();
+    act(() => clock.wakeEarlyAt(299));
+    act(() => clock.advanceTo(300));
+    expect(document.body.querySelector("[role=tooltip]"), "TOOLTIP_AT_300_MS").not.toBeNull();
+  } finally {
+    clock.release();
+  }
+});
 
 test("a status tooltip shown on hover after the trigger's scope changed theme takes its scheme as it is now (#5481)", () => {
   vi.useFakeTimers();

@@ -34,6 +34,7 @@ export function answerTakeoverControl(storage: AnswerStorage) {
   let armed: { requestId: string; submissionId: string } | undefined;
   let removeEntered = false, removeCommitted = false, loadCaptured = false, granted = false;
   let removed: TabMessage | undefined, removedDelivered = false, error = "";
+  let cancellation = false;
   let releasing = false, takeoverDone = false, disposed = false;
   let publications = 0, statusQueries = 0, acceptedReceipts = 0;
   const removeGate = gate(), loadGate = gate(), removeDone = gate(), channelDone = gate();
@@ -173,6 +174,11 @@ export function answerTakeoverControl(storage: AnswerStorage) {
     async load() {
       if (role !== "b" || !armed || !granted || loadCaptured) return storage.load();
       const records = await storage.load();
+      if (cancellation) {
+        if (records.length !== 0) error = "Cancellation must commit before takeover";
+        loadCaptured = true;
+        return records;
+      }
       const item = records[0] as { requestId?: string; submissionId?: string; sent?: boolean } | undefined;
       if (records.length !== 1 || item?.requestId !== armed.requestId || item.submissionId !== armed.submissionId || item.sent !== true)
         error = "Native takeover read must capture exactly the matching sent record";
@@ -182,7 +188,8 @@ export function answerTakeoverControl(storage: AnswerStorage) {
     },
   };
   const api = {
-    arm(requestId: string, submissionId: string) {
+    arm(requestId: string, submissionId: string, cancelled = false) {
+      cancellation = cancelled;
       if (armed) throw new Error("Already armed");
       armed = { requestId, submissionId };
       safety = setNativeTimer(() => { error = "Control hold deadline expired"; releaseAll(); }, 20_000);

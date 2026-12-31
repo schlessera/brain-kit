@@ -2,10 +2,11 @@
  * The Gmail writes over Google's Workspace MCP server (plan §4, §7): the
  * reversible `gmail.modify` through `update_message_labels`, one call per
  * message, and `gmail.draft.save` through `create_draft` and `update_draft`
- * (#4213); the irreversible `gmail.draft.send` through `send_message` and
- * `gmail.trash` through `trash_message`, one call per message (#4214).
- * Shared by the host's write factories and the standalone CLI, which runs
- * only the reversible ones.
+ * (#4213); `gmail.trash` through `trash_message`, one call per message
+ * (#4214), reversible while its undo can restore every label its messages
+ * held (#6003); and the irreversible `gmail.draft.send` through
+ * `send_message` (#4214). Shared by the host's write factories and the
+ * standalone CLI, which runs only modifies and drafts.
  *
  * Callers hold the account's write lock across preparation and execution,
  * decide the call with the facts a preparation returns, record its inverse
@@ -29,11 +30,12 @@ import {
   type GmailTrashInput,
   type GoogleError,
 } from "../catalog.js";
-import type { GoogleCallFacts } from "../classify.js";
+import { classifyGoogleCall, type GmailTrashFacts, type GoogleCallFacts } from "../classify.js";
 import { GOOGLE_NOT_FOUND_MESSAGE, gmailItemsPerCallError } from "../decision.js";
 import {
   GMAIL_REVERSIBLE_SYSTEM_LABELS,
   gmailLabelKind,
+  gmailLabelsRestorableFromTrash,
   isGmailDraftId,
   isGmailMessageId,
   isGmailThreadId,
@@ -89,10 +91,10 @@ export interface GmailWriteHooks extends McpWriteHooks {
    */
   check(): GoogleError | null;
   /**
-   * A modify's message whose call Google confirmed: the caller records it as
-   * changed, durably, before the modify makes its next call (#5520), so a
-   * process that dies between calls keeps the undo of what it changed. A
-   * record that fails stops the modify before its next call.
+   * A modify's or a reversible trash's message whose call Google confirmed:
+   * the caller records it as changed, durably, before the next call goes
+   * (#5520, #6003), so a process that dies between calls keeps the undo of
+   * what it changed. A record that fails stops the write before its next call.
    */
   changed(messageId: string): Promise<void>;
 }
@@ -120,7 +122,7 @@ interface GmailComposedMessage {
   body_text: string;
 }
 
-/** What a modify changed before its first failed call, and what it did not. */
+/** What a modify or a trash changed before its first failed call, and what it did not. */
 export interface GmailModifyPartial {
   changed_message_ids: string[];
   /** Not changed: the failed call was refused, or no call was made. */
@@ -135,7 +137,7 @@ type GmailWriteOutcome<R> =
       ok: false;
       error: GoogleError;
       notDispatched?: true;
-      /** A modify or trash that stopped at a failed call; a modify adds the inverse of exactly what changed, a trash has none. */
+      /** A modify or trash that stopped at a failed call; one with an inverse adds the inverse of exactly what changed. */
       partial?: { result: GmailModifyPartial; inverse?: Record<string, unknown> };
       /** The draft Google answered with, though what it holds could not be verified: a known target, never executable. */
       unverified?: { id: string };
@@ -175,6 +177,14 @@ interface GmailPreparedCall<P, R> {
 /** A reversible write also carries the inverse its caller records before it runs. */
 interface GmailPrepared<P, R> extends GmailPreparedCall<P, R> {
   inverse: GmailPreparedInverse;
+}
+
+/** A trash's inverse is null when an undo could not restore its messages' labels: the trash is then irreversible (#6003). */
+interface GmailPreparedTrash extends GmailPreparedCall<
+  { message_ids: string[] },
+  { message_ids: string[] }
+> {
+  inverse: GmailPreparedInverse | null;
 }
 
 /** What brain-kit's own records say about the draft an update targets. */
@@ -236,7 +246,7 @@ const UNCONFIRMED: GoogleError = {
   message:
     "The write may have happened, but its result could not be confirmed. Check before trying again.",
 };
-/** A modify's changed message whose record failed: no further call goes without one (#5520). */
+/** A modify's or a trash's changed message whose record failed: no further call goes without one (#5520). */
 const UNRECORDED: GoogleError = {
   code: "unavailable",
   reason: "state_unavailable",
@@ -1213,15 +1223,19 @@ export async function prepareGmailSend(
  * A trash (plan §4, #4214): the message ids (a thread resolved to its
  * messages, at most 25 and the policy's `items_per_call`, #6053), each
  * pre-read like a modify's, with the same hidden-label and hidden-thread
- * refusals, and one `trash_message` call per message. Irreversible until an
- * inverse is proven (#4214 scope 3), so it records none. A failed call stops
- * the rest: the messages already trashed are reported changed, and the rest
- * unchanged, or unknown when the failed call may have run.
+ * refusals, and one `trash_message` call per message. The call's class, from
+ * the facts of this pre-read, decides its undo too (`classifyGoogleCall`,
+ * #6003): a reversible trash has an inverse that names each message's labels
+ * as this pre-read saw them; for an irreversible one `inverse` is null and no
+ * change is recorded. A failed call stops the rest: the messages already
+ * trashed are reported changed and keep their inverses, and the rest
+ * unchanged, or unknown when the failed call may have run. Each message a
+ * reversible trash moved is recorded (`hooks.changed`) before the next call.
  */
 export async function prepareGmailTrash(
   ctx: GmailIdsWriteContext,
   input: GmailTrashInput,
-): Promise<GmailPreparedCall<{ message_ids: string[] }, { message_ids: string[] }>> {
+): Promise<GmailPreparedTrash> {
   const read = reader(ctx);
   let ids = [...(input.message_ids ?? [])];
   const threadLabels = new Map<string, string[]>();
@@ -1248,11 +1262,17 @@ export async function prepareGmailTrash(
   }
   if (ids.length === 0 || !ids.every(isGmailMessageId)) shape();
   const targetLabels: string[] = [];
+  const messages: GmailTrashFacts[] = [];
   let draft = false;
   for (const id of ids) {
     const found = await read.message(id, "MINIMAL");
     const thread = found.threadId ? threadLabels.get(found.threadId) : undefined;
     targetLabels.push(...(thread ?? (await read.targetLabels(found.labelIds, found.threadId))));
+    messages.push({
+      message_id: id,
+      thread_id: found.threadId ?? null,
+      label_ids: sorted(found.labelIds),
+    });
     draft ||= found.labelIds.includes("DRAFT");
   }
   // After every hidden-label check, so a hidden draft still reads as missing. Whether trashing a
@@ -1264,11 +1284,38 @@ export async function prepareGmailTrash(
       "A target is a draft's message, and trash takes no drafts: whether it would delete the draft is not proven. Trash the other messages by id. Nothing was changed.",
     );
   const payload = { message_ids: ids };
+  const before = messages.map(({ message_id, label_ids }) => ({
+    message_id,
+    label_ids: [...label_ids],
+  }));
+  const classificationFacts: GoogleCallFacts = { gmail: { trash: messages } };
+  // The class the caller decides, shows and records: a caller keeps no inverse of an irreversible trash, so it could
+  // record no change either, and a verdict of its own here would stop that trash after its first message.
+  const reversible = classifyGoogleCall("gmail.trash", input, classificationFacts) === "reversible";
+  /** The inverse of exactly the messages moved so far, with the one a failed call may have moved. */
+  const earned = (trashed: readonly string[], unknown: readonly string[]) =>
+    reversible
+      ? {
+          inverse: {
+            kind: "gmail.trash",
+            changes: before.filter((item) => trashed.includes(item.message_id)),
+            unknown_message_ids: [...unknown],
+          },
+        }
+      : {};
   return {
     payload,
-    classificationFacts: {},
+    classificationFacts,
     dispatches: ids.length,
     facts: { items: ids.length, target_label_ids: sorted(targetLabels) },
+    inverse: reversible
+      ? {
+          inverse: { kind: "gmail.trash", changes: before },
+          snapshot: null,
+          // An undo runs only while each message still carries TRASH.
+          precondition: { before, after: { label_ids: ["TRASH"] } },
+        }
+      : null,
     async execute(hooks) {
       const trashed: string[] = [];
       for (const id of ids) {
@@ -1280,6 +1327,25 @@ export async function prepareGmailTrash(
         );
         if (answer.ok) {
           trashed.push(id);
+          if (!reversible) continue;
+          // Durable before the next call, as a modify's is (#5520). After the last one, the caller's confirmation records the whole inverse.
+          const recorded = await hooks.changed(id).then(
+            () => true,
+            () => false,
+          );
+          if (!recorded && trashed.length < ids.length)
+            return {
+              ok: false,
+              error: UNRECORDED,
+              partial: {
+                result: {
+                  changed_message_ids: trashed,
+                  unchanged_message_ids: ids.filter((item) => !trashed.includes(item)),
+                  unknown_message_ids: [],
+                },
+                ...earned(trashed, []),
+              },
+            };
           continue;
         }
         if (trashed.length === 0 && !answer.dispatched)
@@ -1296,6 +1362,7 @@ export async function prepareGmailTrash(
               ),
               unknown_message_ids: unknown,
             },
+            ...earned(trashed, unknown),
           },
         };
       }
@@ -1322,15 +1389,22 @@ export interface GmailUndoChange {
   remove_label_ids: string[];
 }
 
+/** One trashed message's labels as the pre-read saw them, as a trash's inverse records them (#6003). */
+interface GmailUndoTrashed {
+  message_id: string;
+  label_ids: string[];
+}
+
 /**
  * What an undo restores (#4217, plan §7), read from the host's inverse
  * record: the opposite label delta on exactly the messages a modify changed,
- * or the snapshot of the draft an update overwrote, with the fingerprint the
+ * the labels of exactly the messages a trash moved, or the snapshot of the draft an update overwrote, with the fingerprint the
  * update left (its precondition). A draft create has no undo: Google's Gmail
  * MCP server has no draft-delete tool.
  */
 export type GmailUndoTarget =
   | { kind: "gmail.modify"; changes: GmailUndoChange[] }
+  | { kind: "gmail.trash"; changes: GmailUndoTrashed[] }
   | {
       kind: "gmail.draft.restore";
       draft_id: string;
@@ -1358,7 +1432,7 @@ export type GmailUndoOutcome =
 
 /** One write request an undo sends: the tool and its arguments, exactly as they go to Google. */
 interface GmailUndoRequest {
-  tool: "update_message_labels" | "update_draft";
+  tool: "update_message_labels" | "untrash_message" | "update_draft";
   arguments: Readonly<Record<string, unknown>>;
 }
 
@@ -1368,22 +1442,32 @@ export interface GmailPreparedUndo {
   classificationFacts: GoogleCallFacts;
   /** The messages or the draft it restores. */
   targets: string[];
-  /** One write call per target, each with its own final admission. */
-  dispatches: number;
-  /** Its write requests, in the order `execute` sends them, one per dispatch: what Google's confirmation of each must name (#4217). */
-  requests: readonly GmailUndoRequest[];
+  /**
+   * How many write calls are decided, each with its own final admission: one
+   * per target, known before the undo runs. A trash's undo decides each call
+   * as it reaches it (the labels a message needs back are known only once it
+   * left Trash), so its count grows with `requests` while it runs (#6003).
+   */
+  readonly dispatches: number;
+  /**
+   * Its decided write requests, in the order `execute` sends them, one per
+   * dispatch: what Google's confirmation of each must name (#4217).
+   */
+  readonly requests: readonly GmailUndoRequest[];
   execute(hooks: McpWriteHooks): Promise<GmailUndoOutcome>;
 }
 
 /**
  * The undo as the decision function reads it (#4217): a modify of exactly the
  * changed messages, adding what the modify removed and removing what it
- * added, or a draft update that sends the snapshot's non-empty fields back.
+ * added; a trash's own messages, under the trash's class and mode (#6003); or
+ * a draft update that sends the snapshot's non-empty fields back.
  */
 export function gmailUndoCall(
   target: GmailUndoTarget,
 ):
   | { operation: "gmail.modify"; input: GmailModifyInput }
+  | { operation: "gmail.trash"; input: GmailTrashInput }
   | { operation: "gmail.draft.save"; input: GmailDraftInput } {
   if (target.kind === "gmail.modify") {
     const add = sorted(target.changes.flatMap((change) => change.add_label_ids)),
@@ -1397,6 +1481,11 @@ export function gmailUndoCall(
       },
     };
   }
+  if (target.kind === "gmail.trash")
+    return {
+      operation: "gmail.trash",
+      input: { message_ids: target.changes.map((change) => change.message_id) },
+    };
   const { to, cc, bcc, subject, body } = target.snapshot;
   return {
     operation: "gmail.draft.save",
@@ -1492,6 +1581,12 @@ function holdsSnapshot(draft: McpDraft, snapshot: GmailDraftSnapshot): boolean {
  *   Spam. Only the labels the modify changed are compared, so a later change
  *   to any other label (the message read since an archive, say) is kept.
  *   It runs one `update_message_labels` call per message, the opposite delta.
+ * - A trash's undo reads each message: it must still carry `TRASH`, and not
+ *   `SPAM`. For each message it runs `untrash_message`, reads the message
+ *   again, and puts back the labels the trash's pre-read saw that are still
+ *   missing (an untrash does not restore `INBOX`) with one
+ *   `update_message_labels`. A label the message gained since is kept. Once a
+ *   message's untrash went, anything not confirmed leaves it unknown (#6003).
  * - A draft update's undo reads the draft: its fingerprint must equal the one
  *   the update left. Messages are immutable and every draft update replaces
  *   the draft's message, whose id the fingerprint covers, so an unchanged
@@ -1548,6 +1643,7 @@ export async function prepareGmailUndo(
       );
     }
   };
+  if (target.kind === "gmail.trash") return prepareTrashUndo(ctx, read, readTarget, target.changes);
   if (target.kind === "gmail.modify") {
     const changes = target.changes;
     if (
@@ -1767,6 +1863,156 @@ export async function prepareGmailUndo(
       if (after.value.id !== draftId || !holdsSnapshot(after.value, target.snapshot))
         return unknown;
       return { ok: true, restored: [draftId] };
+    },
+  };
+}
+
+/**
+ * The labels a trashed message holds once its untrash went, from the undo's own re-read; null when the
+ * answer does not show them. Google documents `labelIds` as the labels attached to the message and does not
+ * say what a message with none answers; ProtoJSON leaves an empty repeated field out, so an answer without
+ * the field reads as no labels, but only here. The untrash just succeeded, the answer names the same message
+ * and, by a valid id, the thread the undo's first read named (two reads that name none prove nothing), and a
+ * label is still to be put back, so nothing is confirmed by the absence itself: Google's answer to that label
+ * write must show every label. A target's pre-read keeps refusing the absence.
+ */
+function labelsAfterUntrash(
+  after: McpMessage,
+  change: GmailUndoTrashed,
+  threadId: string | null,
+): readonly string[] | null {
+  if (after.labelIds !== undefined) return after.labelIds;
+  const sameThread = isGmailThreadId(after.threadId) && after.threadId === threadId;
+  return sameThread && change.label_ids.length > 0 ? [] : null;
+}
+
+/** A trash's undo ({@link prepareGmailUndo}): `readTarget` turns a target's failed read into the undo's refusal. */
+async function prepareTrashUndo(
+  ctx: GmailWriteContext,
+  read: ReturnType<typeof reader>,
+  readTarget: <T>(what: string, work: () => Promise<T>) => Promise<T>,
+  changes: readonly GmailUndoTrashed[],
+): Promise<GmailPreparedUndo> {
+  if (
+    changes.length === 0 ||
+    changes.length > GMAIL_LIMITS.idsPerCall ||
+    !changes.every(
+      (change) =>
+        isGmailMessageId(change.message_id) &&
+        gmailLabelsRestorableFromTrash(change.label_ids, GMAIL_LIMITS.labelChangesPerCall),
+    )
+  )
+    fail(
+      "invalid_input",
+      "undo_record_unreadable",
+      "This undo's record cannot be read, so it cannot run. Nothing was changed.",
+    );
+  const holds = (now: readonly string[], change: GmailUndoTrashed) =>
+    change.label_ids.every((id) => now.includes(id)) &&
+    !now.includes("TRASH") &&
+    !now.includes("SPAM");
+  const labels: string[] = [],
+    drifted: string[] = [],
+    facts: GmailTrashFacts[] = [],
+    threads = new Map<string, string | null>();
+  let restoredAlready = 0;
+  for (const change of changes) {
+    const found = await readTarget(`Message ${change.message_id}`, () =>
+      read.message(change.message_id, "MINIMAL"),
+    );
+    labels.push(
+      // The labels it puts back count too: one the policy hides now makes the message a hidden target.
+      ...change.label_ids,
+      ...(await readTarget(`Message ${change.message_id}`, () =>
+        read.targetLabels(found.labelIds, found.threadId),
+      )),
+    );
+    facts.push({
+      message_id: change.message_id,
+      thread_id: found.threadId ?? null,
+      label_ids: change.label_ids,
+    });
+    threads.set(change.message_id, found.threadId ?? null);
+    if (holds(found.labelIds, change)) restoredAlready++;
+    const words = [
+      ...(found.labelIds.includes("TRASH") ? [] : ["left Trash"]),
+      ...(found.labelIds.includes("SPAM") ? ["is in Spam"] : []),
+    ];
+    if (words.length) drifted.push(`message ${change.message_id} ${joinWords(words)}`);
+  }
+  if (restoredAlready === changes.length)
+    fail(
+      "invalid_input",
+      "already_restored",
+      "These messages already hold the labels this undo would restore. Nothing was changed.",
+    );
+  if (drifted.length) fail("invalid_input", "precondition_failed", explainDrift(drifted));
+  /** Decided as the undo reaches them: what Google's confirmation of the request in flight must name. */
+  const requests: GmailUndoRequest[] = [];
+  return {
+    facts: { items: changes.length, target_label_ids: sorted(labels) },
+    classificationFacts: { gmail: { trash: facts } },
+    targets: changes.map((change) => change.message_id),
+    get dispatches() {
+      return requests.length;
+    },
+    requests,
+    async execute(hooks) {
+      const restored: string[] = [];
+      /** Puts back what the untrash left missing; null once Google's answer shows every label is there. */
+      const relabel = async (change: GmailUndoTrashed): Promise<GoogleError | null> => {
+        const unconfirmed = (cause: GoogleError) =>
+          refusalStandsFor({ ...UNDO_UNCONFIRMED }, cause);
+        const after = await ctx.client.execute(
+          "gmail.message.get",
+          { messageId: change.message_id, messageFormat: "MINIMAL" },
+          ctx.signal,
+        );
+        if (!after.ok) return unconfirmed(after.error);
+        const now = labelsAfterUntrash(after.value, change, threads.get(change.message_id) ?? null);
+        if (after.value.id !== change.message_id || now === null) return UNDO_UNCONFIRMED;
+        const lost = change.label_ids.filter((id) => !now.includes(id));
+        // Nothing to put back, back in Trash or Spam, or a label no call can add: what was read is the answer.
+        if (
+          lost.length === 0 ||
+          now.includes("TRASH") ||
+          now.includes("SPAM") ||
+          lost.includes("SENT")
+        )
+          return holds(now, change) ? null : UNDO_UNCONFIRMED;
+        const input = { messageId: change.message_id, addLabelIds: lost };
+        requests.push({ tool: "update_message_labels", arguments: structuredClone(input) });
+        const answer = await ctx.client.write("update_message_labels", input, ctx.signal, hooks);
+        if (!answer.ok) return unconfirmed(answer.error);
+        return answer.value.messageId === change.message_id &&
+          holds(answer.value.labelIds ?? [], change)
+          ? null
+          : UNDO_UNCONFIRMED;
+      };
+      for (const change of changes) {
+        const input = { messageId: change.message_id };
+        requests.push({ tool: "untrash_message", arguments: structuredClone(input) });
+        const answer = await ctx.client.write("untrash_message", input, ctx.signal, hooks);
+        const error = answer.ok ? await relabel(change) : answer.error;
+        if (error === null) {
+          restored.push(change.message_id);
+          continue;
+        }
+        // Once its untrash went, the message is out of Trash without its labels confirmed: never unchanged.
+        const unknown =
+          answer.ok || (answer.dispatched && !definite(answer.error)) ? [change.message_id] : [];
+        return {
+          ok: false,
+          error: restored.length > 0 ? noFurtherChanges(error) : error,
+          state: unknown.length > 0 ? "unknown" : restored.length > 0 ? "partial" : "unchanged",
+          restored,
+          unchanged: changes
+            .map((item) => item.message_id)
+            .filter((id) => !restored.includes(id) && !unknown.includes(id)),
+          unknown,
+        };
+      }
+      return { ok: true, restored };
     },
   };
 }

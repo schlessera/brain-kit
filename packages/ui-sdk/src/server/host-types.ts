@@ -397,7 +397,7 @@ export interface WorkerEgress {
 /**
  * Opaque, unforgeable single-turn worker-host qualification handoff issued by
  * an admitting host after a real probe passes (#4398). Validated strictly
- * against private module state in `@schlessera/brain-host-runtime/internal`;
+ * against private module state in `@schlessera/brain-host-runtime`;
  * plain objects and unscoped flags never qualify. Never serialized to workers
  * or model providers.
  */

@@ -689,6 +689,36 @@ describe("Send while photos are on their way", () => {
     await turn();
     expect(outcome.sent).toEqual([""]);
   });
+
+  test("it waits for the first frame of a new connection, and takes the text of that moment (#6276)", async () => {
+    const s = scene();
+    const last = gate();
+    s.host.hold.set("PUT 2", last);
+    s.type(ITHACA, "List every label");
+    const photos = await s.photograph(ITHACA, 2);
+    photos.close();
+    const outcome = send(s, ITHACA);
+    s.root.stores.connection.setState({ wsStatus: "disconnected" });
+    s.root.stores.connection.setState({ wsStatus: "connected", awaitingFirstFrame: true });
+    last.open();
+    await turn();
+    expect(outcome, "the host has not said what it can do").toEqual({ sent: [], refused: [] });
+    expect(photosFor(s.root, s.id(ITHACA))!.summary, "the photos are ready").toMatchObject({
+      waiting: 0,
+      send: "ready",
+      held: true,
+    });
+    expect(draftSnapshots(s.draft(ITHACA)!)).toEqual([]);
+    s.type(ITHACA, "List every label with its pier.");
+    await turn();
+    expect(outcome.sent).toEqual([]);
+
+    s.root.stores.connection.setState({ awaitingFirstFrame: false });
+    await turn();
+    expect(outcome).toEqual({ sent: ["List every label with its pier."], refused: [] });
+    const [snapshot] = draftSnapshots(s.draft(ITHACA)!);
+    expect(snapshot!.files.map(({ file }) => file!.photoSet!.count)).toEqual([2]);
+  });
 });
 
 describe("when the photos leave the message", () => {
@@ -739,6 +769,72 @@ describe("when the photos leave the message", () => {
     await turn();
     expect(photoSetOf(s.draft(ITHACA))).toBeUndefined();
     expect(livePictures()).toBe(0);
+  });
+
+  test("a late list stays out of the draft but the reopen revision still takes effect", async () => {
+    const s = scene();
+    s.type(ITHACA, "List every label");
+    const photos = await s.photograph(ITHACA, 2);
+    photos.close();
+    await turn();
+    expect(photoSetOf(s.draft(ITHACA))!.photoSet?.state).toBe("finished");
+    disposePhotos(s.root);
+    const list = gate();
+    const reopen = gate();
+    s.host.hold.set("list", list);
+    s.host.hold.set("reopen", reopen);
+    const more = await s.photograph(ITHACA, 1);
+    more.close();
+    await turn();
+    expect(s.host.calls.slice(-2)).toEqual(["list", "reopen"]);
+    const id = s.id(ITHACA);
+    const revision = s.host.drafts.get(id)!.revision;
+    removePhotos(s.root, id);
+    expect(photoSetOf(s.draft(ITHACA))).toBeUndefined();
+    list.open();
+    await turn();
+    expect(photoSetOf(s.draft(ITHACA)), "NO_RETURN_FROM_A_LATE_LIST").toBeUndefined();
+    s.type(ITHACA, "Which jar is cracked?");
+    reopen.open();
+    await turn();
+    await s.typingPause();
+    expect(s.host.conflicts).toBe(0);
+    expect(s.host.drafts.get(id)).toMatchObject({
+      fileIds: [],
+      text: "Which jar is cracked?",
+      revision: revision + 2,
+    });
+  });
+
+  test("a late create cannot claim another page's set after removal", async () => {
+    const s = scene();
+    s.type(ITHACA, "List every label");
+    await s.typingPause();
+    const create = gate();
+    s.host.hold.set("create", create);
+    const photos = await s.photograph(ITHACA, 1);
+    photos.close();
+    expect(s.host.calls.at(-1)).toBe("create");
+    const id = s.id(ITHACA);
+    removePhotos(s.root, id);
+    const remote = s.host.drafts.get(id)!;
+    const fileId = crypto.randomUUID();
+    remote.set = { fileId, numbers: new Set([1]), lastNumber: 1, finished: true };
+    remote.fileIds = [fileId];
+    remote.revision++;
+    const shown: string[] = [];
+    const stop = s.drafts.subscribe(() => {
+      const file = photoSetOf(s.draft(ITHACA));
+      if (file) shown.push(file.fileId);
+    });
+    create.open();
+    await turn();
+    stop();
+    await s.typingPause();
+    expect(shown, "NO_PREVIEW_FROM_A_LATE_CREATE").toEqual([]);
+    expect(s.host.calls).toEqual(['save "List every label"', "create"]);
+    expect(s.host.drafts.get(id)?.fileIds).toEqual([fileId]);
+    expect(s.host.conflicts).toBe(0);
   });
 
   test("a set the message no longer lists is let go of", async () => {
@@ -937,13 +1033,18 @@ test("a camera that waits for its code does not start after an ended sign-in", (
   expect(s.capture(ITHACA).state()).toMatchObject({ open: false, camera: "off" });
 });
 
-test("the lock lets go of a picture whose removed set still waits for the host", async () => {
+test("removal releases the preview and the lock aborts the pending first upload", async () => {
   const s = scene();
+  const put = spyOn(s.host.photoApi, "put");
   s.host.hold.set("PUT 1", gate());
   await s.photograph(ITHACA, 1);
+  const signal = put.mock.calls[0]![3];
+  expect(livePictures()).toBe(1);
   removePhotos(s.root, s.id(ITHACA));
   await turn();
-  expect(livePictures(), "the host may have it, so it is asked first").toBe(1);
+  expect(livePictures()).toBe(0);
+  expect(signal.aborted, "the host may have it, so it is asked first").toBe(false);
   disposePhotos(s.root);
+  expect(signal.aborted).toBe(true);
   expect(livePictures()).toBe(0);
 });

@@ -24,7 +24,7 @@ import { createInboxRuntime } from "../src/inbox/runtime.js";
 import { failInboxWork } from "../src/inbox/actions.js";
 import { createInteractiveShares } from "../src/inbox/interactive-share.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { createProviderMaskGuard } from "../src/brain/provider-mask-refusal.js";
 import { queryGovernanceEvents, recordGovernanceEvent } from "../src/governance/events.js";
 import { createTestApp } from "./helpers/test-app.js";
@@ -54,13 +54,7 @@ async function fixture() {
       const sid = req.sessionId ?? `odysseus-share-${++count}`;
       req.bridge.emit({ type: "session_info", sessionId: sid, isNew: !req.sessionId });
       await scripts.shift()!(req);
-      req.bridge.emit({
-        type: "result",
-        sessionId: sid,
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame(sid, { outcome: undefined, costUsd: undefined }));
     },
   });
   backend.brainApplicationPolicy = () => ({

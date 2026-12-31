@@ -359,9 +359,11 @@ const ATTACH = '[role="button"][aria-label^="Attach"]';
 export const Composer = memo(function Composer({
   send,
   handle,
+  onSendIntent,
 }: {
   send: (msg: ClientMessage) => void | boolean;
   handle?: Ref<ComposerHandle>;
+  onSendIntent?: () => void;
 }) {
   const root = useBrainUiRoot();
   // Two flags of the live-conversation store, never the whole store: its
@@ -614,6 +616,7 @@ export const Composer = memo(function Composer({
   });
   const handoffEntry = useHandoffEntry(sessionId, hasSettledTurn);
   const wsStatus = useConnectionStore((s) => s.wsStatus);
+  const awaitingFirstFrame = useConnectionStore((s) => s.awaitingFirstFrame);
   // Image originals' frames (#3155): page state the chips and Send read.
   const [frameVersion, updateFrames] = useReducer((n: number) => n + 1, 0);
   useEffect(() => subscribeFrames(root, updateFrames), [root]);
@@ -1169,6 +1172,7 @@ export const Composer = memo(function Composer({
       photosTaken > 0;
     if (
       (!text && !hasAttachments) ||
+      root.stores.connection.getState().awaitingFirstFrame ||
       wsStatus !== "connected" ||
       waiting ||
       sessionProfile.saving ||
@@ -1176,6 +1180,8 @@ export const Composer = memo(function Composer({
     )
       return;
     if (restorationOf(root.stores.chat.getState())) return;
+    // The press belongs to this view, even when uploads delay the send.
+    onSendIntent?.();
 
     // A host that keeps outgoing snapshots (#3155): Send writes one, durably,
     // in the save that clears the composer. A draft with legacy inline
@@ -1488,7 +1494,7 @@ export const Composer = memo(function Composer({
     if (hold.kind === "blocked") {
       setHeldSend(false);
       setEffortNotice(hold.sentence);
-    } else if (hold.kind === "send" && wsStatus === "connected") {
+    } else if (hold.kind === "send" && wsStatus === "connected" && !awaitingFirstFrame) {
       setHeldSend(false);
       submitHeldDraft.current();
     }
@@ -1502,6 +1508,7 @@ export const Composer = memo(function Composer({
     draftFailure,
     draftFiles,
     wsStatus,
+    awaitingFirstFrame,
     frameVersion,
   ]);
 
@@ -1717,6 +1724,7 @@ export const Composer = memo(function Composer({
   // A send while a session is running is a follow-up (not blocked by streaming).
   const canSend =
     hasDraft &&
+    !awaitingFirstFrame &&
     wsStatus === "connected" &&
     !waiting &&
     restorePhase === null &&
@@ -1914,11 +1922,12 @@ export const Composer = memo(function Composer({
             // live, offline disables it and keeps the draft. While dictation
             // captures, the voice field stands in for all of it.
             state={
-              wsStatus === "connected" &&
-              (restorePhase !== null ||
-                sessionProfile.saving ||
-                sessionProfile.awaitingDraftFacts ||
-                (outgoingFull !== null && !isStreaming))
+              awaitingFirstFrame ||
+              (wsStatus === "connected" &&
+                (restorePhase !== null ||
+                  sessionProfile.saving ||
+                  sessionProfile.awaitingDraftFacts ||
+                  (outgoingFull !== null && !isStreaming)))
                 ? // The kit's disabled send, with its own reason (#1328).
                   "offline"
                 : wsStatus === "connected"
@@ -1956,21 +1965,23 @@ export const Composer = memo(function Composer({
                           : `${followUpHint} · a follow-up is being edited`
             }
             blockedWhy={
-              wsStatus === "connected" &&
-              outgoingFull !== null &&
-              restorePhase === null &&
-              !sessionProfile.saving &&
-              !sessionProfile.awaitingDraftFacts
-                ? `${outgoingFull.limit} messages waiting · your text stays here`
-                : wsStatus === "connected" && sessionProfile.saving
-                  ? "saving this chat profile · your draft is kept"
-                  : wsStatus === "connected" && sessionProfile.awaitingDraftFacts
-                    ? "waiting for this chat profile · open chat policy to retry"
-                    : wsStatus === "connected" && restorePhase !== null
-                      ? `${restorePhase === "failed" ? "this conversation could not be restored" : "restoring this conversation"} · your draft is kept`
-                      : wsStatus === "connected"
-                        ? undefined
-                        : `${connectionIssue === "capacity" ? "the host is full" : connectionIssue === "refused" ? "the host refused the connection" : "needs the host"} · your draft is kept`
+              awaitingFirstFrame
+                ? "waiting for the host to be ready · your draft is kept"
+                : wsStatus === "connected" &&
+                    outgoingFull !== null &&
+                    restorePhase === null &&
+                    !sessionProfile.saving &&
+                    !sessionProfile.awaitingDraftFacts
+                  ? `${outgoingFull.limit} messages waiting · your text stays here`
+                  : wsStatus === "connected" && sessionProfile.saving
+                    ? "saving this chat profile · your draft is kept"
+                    : wsStatus === "connected" && sessionProfile.awaitingDraftFacts
+                      ? "waiting for this chat profile · open chat policy to retry"
+                      : wsStatus === "connected" && restorePhase !== null
+                        ? `${restorePhase === "failed" ? "this conversation could not be restored" : "restoring this conversation"} · your draft is kept`
+                        : wsStatus === "connected"
+                          ? undefined
+                          : `${connectionIssue === "capacity" ? "the host is full" : connectionIssue === "refused" ? "the host refused the connection" : "needs the host"} · your draft is kept`
             }
             paletteOpen={showCommandPalette}
             palette={

@@ -5,10 +5,13 @@ import type { query } from "@anthropic-ai/claude-agent-sdk";
 import * as internal from "@schlessera/brain-host-runtime/internal";
 import {
   consumeWorkerHostQualification,
+  invalidateWorkerHostOnLaunchFailure,
+  WorkerHostError,
+} from "@schlessera/brain-host-runtime";
+import {
   prepareWorkerSandbox,
   qualifyWorkerHostForTurnAsync,
   workerHostBoundary,
-  WorkerHostError,
   type WorkerHostProbe,
   type WorkerHostProbeOptions,
 } from "@schlessera/brain-host-runtime/internal";
@@ -429,7 +432,7 @@ describe("Claude backend single-turn host-qualification handoff (#4398)", () => 
               // deleted the handoff record from host-runtime's WeakMap.
               preCleanupObserved = true;
               preCleanupRecorded = [...recordedFailures];
-              preCleanupResidualReprobe = await internal.invalidateWorkerHostOnLaunchFailure(
+              preCleanupResidualReprobe = await invalidateWorkerHostOnLaunchFailure(
                 qualified1.handoff,
               );
               throw error;

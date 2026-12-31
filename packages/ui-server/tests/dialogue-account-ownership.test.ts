@@ -51,6 +51,7 @@ import type { AppEnv } from "../src/app-env";
 import { createSessionRoutes } from "../src/routes/sessions";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { fakeLiveProvider } from "./helpers/live-conversation";
+import { hostBrain } from "./helpers/host-brain.js";
 
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "odysseus-dialogue-account-")),
@@ -1340,6 +1341,7 @@ test("live start: another owner login opens voice on the retained history; a for
     store: createOffloopActivityStore(f.db, f.writer),
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "fake" })], "fake"),
     catalog,
     conversationProvider: live.provider,

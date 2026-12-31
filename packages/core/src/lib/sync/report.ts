@@ -14,6 +14,13 @@ export function renderReport(run: RunEnvelope): string {
   const { steps, leftovers } = run;
   const lines: string[] = [`brain sync: ${run.status}${run.reason ? ` — ${run.reason}` : ""}`];
 
+  if (run.checkpoint)
+    lines.push(
+      `Mechanical-edit checkpoint: ${run.checkpoint.boundary} (${run.checkpoint.operations} operations)`,
+    );
+  if (run.checkpoint?.contentSynced)
+    lines.push("Content synced; only acknowledgements were withheld");
+
   const commits: string[] = [];
   for (const assess of steps.assess) {
     if ("skipped" in assess) continue;

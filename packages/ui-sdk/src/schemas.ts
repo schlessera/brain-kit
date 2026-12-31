@@ -80,6 +80,8 @@ import type {
   Draft,
   DraftAttachment,
   DraftListResponse,
+  BootstrapResponse,
+  ActivityRunSpans,
   DraftRef,
   DraftSaveResponse,
   PhotoSetPhoto,
@@ -109,6 +111,9 @@ import type {
   InboxActionItem,
   InboxActionStatus,
   InboxChange,
+  InboxCatchUp,
+  ClientDraftSaveAndSend,
+  ServerDraftSaveReceipt,
   InboxDelta,
   InboxDismissReason,
   InboxItem,
@@ -349,6 +354,8 @@ import {
   serverHelloSchema as raw_serverHelloSchema,
   draftSummarySchema as raw_draftSummarySchema,
   draftListResponseSchema as raw_draftListResponseSchema,
+  bootstrapResponseSchema as raw_bootstrapResponseSchema,
+  activityRunSpansSchema as raw_activityRunSpansSchema,
   draftAttachmentSchema as raw_draftAttachmentSchema,
   draftSchema as raw_draftSchema,
   draftSaveResponseSchema as raw_draftSaveResponseSchema,
@@ -415,6 +422,9 @@ import {
   inboxItemSchema as raw_inboxItemSchema,
   inboxChangeSchema as raw_inboxChangeSchema,
   inboxSnapshotSchema as raw_inboxSnapshotSchema,
+  inboxCatchUpSchema as raw_inboxCatchUpSchema,
+  clientDraftSaveAndSendSchema as raw_clientDraftSaveAndSendSchema,
+  draftSaveReceiptSchema as raw_draftSaveReceiptSchema,
   inboxDeltaSchema as raw_inboxDeltaSchema,
   conversationEvidenceSchema as raw_conversationEvidenceSchema,
   conversationCapabilitiesSchema as raw_conversationCapabilitiesSchema,
@@ -654,6 +664,8 @@ export const sessionDraftLimitsSchema: z.ZodType<SessionDraftLimits> = raw_sessi
 export const attachmentLimitsSchema: z.ZodType<AttachmentLimits> = raw_attachmentLimitsSchema;
 export const serverHelloSchema: z.ZodType<ServerHello> = raw_serverHelloSchema;
 export const draftSummarySchema: z.ZodType<DraftSummary> = raw_draftSummarySchema;
+export const bootstrapResponseSchema: z.ZodType<BootstrapResponse> = raw_bootstrapResponseSchema;
+export const activityRunSpansSchema: z.ZodType<ActivityRunSpans> = raw_activityRunSpansSchema;
 export const draftListResponseSchema: z.ZodType<DraftListResponse> = raw_draftListResponseSchema;
 export const draftAttachmentSchema: z.ZodType<DraftAttachment> = raw_draftAttachmentSchema;
 export const draftSchema: z.ZodType<Draft> = raw_draftSchema;
@@ -755,6 +767,10 @@ export const hygieneWorktreeDetailsReadSchema: z.ZodType<HygieneWorktreeDetailsR
 export const inboxItemSchema: z.ZodType<InboxItem> = raw_inboxItemSchema;
 export const inboxChangeSchema: z.ZodType<InboxChange> = raw_inboxChangeSchema;
 export const inboxSnapshotSchema: z.ZodType<InboxSnapshot> = raw_inboxSnapshotSchema;
+export const clientDraftSaveAndSendSchema: z.ZodType<ClientDraftSaveAndSend> =
+  raw_clientDraftSaveAndSendSchema;
+export const draftSaveReceiptSchema: z.ZodType<ServerDraftSaveReceipt> = raw_draftSaveReceiptSchema;
+export const inboxCatchUpSchema: z.ZodType<InboxCatchUp> = raw_inboxCatchUpSchema;
 export const inboxDeltaSchema: z.ZodType<InboxDelta> = raw_inboxDeltaSchema;
 export const conversationEvidenceSchema: z.ZodType<ConversationEvidence> =
   raw_conversationEvidenceSchema;

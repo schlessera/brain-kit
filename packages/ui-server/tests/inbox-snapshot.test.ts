@@ -1,7 +1,7 @@
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   existsSync,
@@ -55,10 +55,12 @@ import {
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 import { until } from "../../../tests/helpers/until";
+import { DEADLINE_FACTOR_ENV } from "../../../scripts/test-deadlines";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import * as modelPricing from "../src/pricing/model-pricing.js";
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -69,6 +71,8 @@ const operation: InboxOperation = {
   targetPath: "notes/harbor.md",
   input: { path: "notes/harbor.md", content: "Odysseus returned." },
 };
+// First, so a capped case's body ends before its database, directories and clock go (#6805).
+const test = installSettledCases();
 beforeEach(() => {
   const clock = spyOn(Date, "now").mockReturnValue(AT);
   cleanup.push(() => clock.mockRestore());
@@ -104,6 +108,8 @@ const pricing = {
     source: "snapshot" as const,
   }),
 };
+// The populated fixture can take over 30 s under disk contention (#6748).
+// Bun scales this raw test timeout once, including a cold refusal baseline.
 async function world(owner = cleanup) {
   const root = directory(owner),
     path = join(root, "ui.sqlite"),
@@ -619,7 +625,7 @@ test("populated image restores all logical tables, staging, principals and settl
       .query("SELECT * FROM inbox_budget_reservations WHERE status = 'settled' ORDER BY id")
       .all(),
   );
-});
+}, 120_000);
 
 test("restored resolution replay mints no second follow-up and a fixture dispatch cannot repeat a completed write", async () => {
   const f = await world();
@@ -645,18 +651,8 @@ test("restored resolution replay mints no second follow-up and a fixture dispatc
     writes = 0;
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -666,14 +662,7 @@ test("restored resolution replay mints no second follow-up and a fixture dispatc
         writes++;
         writeFileSync(join(target, "duplicate-effect.md"), "An unwanted repeated write.");
       }
-      request.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      request.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   const id = f.records.get("claimed")!.itemId;
@@ -717,7 +706,7 @@ test("restored resolution replay mints no second follow-up and a fixture dispatc
   expect(writes).toBe(0);
   expect(existsSync(join(target, "duplicate-effect.md"))).toBe(false);
   expect(store.exportState().inbox_resolutions).toHaveLength(1);
-});
+}, 120_000);
 
 test.each([
   ["unsupported", "inbox_snapshot_version"],
@@ -734,65 +723,69 @@ test.each([
   ["schema", "inbox_snapshot_schema"],
   ["interactive-binding", "inbox_snapshot_interactive_share"],
   ["interactive-receipt", "inbox_snapshot_interactive_share"],
-])("refuses %s snapshot before writing a target", async (kind, error) => {
-  let snapshot = await refusalSnapshot();
-  if (kind === "unsupported") snapshot = { ...snapshot, version: 2 } as unknown as InboxBackup;
-  if (kind === "database") snapshot.database.data = snapshot.database.data.slice(0, -4);
-  if (kind === "staging") snapshot.files[0]!.data = Buffer.from("tampered").toString("base64");
-  if (kind === "outer-checksum") snapshot.createdAt--;
-  if (kind === "missing-staging")
-    snapshot = resign({
-      ...snapshot,
-      files: snapshot.files.filter((file) => !file.path.endsWith("harbor.png")),
-    });
-  if (kind === "relation")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec(
-        "PRAGMA foreign_keys = OFF; DELETE FROM inbox_threads WHERE id = (SELECT thread_id FROM inbox_items LIMIT 1)",
-      );
-    });
-  if (kind === "reservation")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec("DELETE FROM inbox_budget_reservations WHERE status = 'active'");
-    });
-  if (kind === "follow-up")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec("DELETE FROM inbox_items WHERE type = 'execute'");
-    });
-  if (kind === "sequence")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec("UPDATE inbox_thread_sequences SET seq = seq + 1");
-    });
-  if (kind === "missing-sequence")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec("DELETE FROM inbox_thread_sequences");
-    });
-  if (kind === "missing-resolution")
-    snapshot = editImage(snapshot, (db) => {
-      const trigger = db
-        .query("SELECT sql FROM sqlite_master WHERE name = 'inbox_resolution_no_delete'")
-        .get() as { sql: string };
-      db.exec("DROP TRIGGER inbox_resolution_no_delete; DELETE FROM inbox_resolutions");
-      db.exec(trigger.sql);
-    });
-  if (kind === "interactive-binding")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec("UPDATE inbox_interactive_shares SET principal_id = 'unrelated-principal'");
-    });
-  if (kind === "interactive-receipt")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec("UPDATE inbox_share_applications SET operation_key = 'forged-operation'");
-    });
-  if (kind === "schema")
-    snapshot = editImage(snapshot, (db) => {
-      db.exec("DROP TRIGGER inbox_thread_provenance_immutable");
-    });
-  const target = directory(),
-    path = join(target, "ui.sqlite");
-  await expect(restoreInboxSnapshot(snapshot, path, target, AT)).rejects.toThrow(error);
-  expect(existsSync(path)).toBe(false);
-  expect(existsSync(join(target, SHARE_STAGING_DIR))).toBe(false);
-});
+])(
+  "refuses %s snapshot before writing a target",
+  async (kind, error) => {
+    let snapshot = await refusalSnapshot();
+    if (kind === "unsupported") snapshot = { ...snapshot, version: 2 } as unknown as InboxBackup;
+    if (kind === "database") snapshot.database.data = snapshot.database.data.slice(0, -4);
+    if (kind === "staging") snapshot.files[0]!.data = Buffer.from("tampered").toString("base64");
+    if (kind === "outer-checksum") snapshot.createdAt--;
+    if (kind === "missing-staging")
+      snapshot = resign({
+        ...snapshot,
+        files: snapshot.files.filter((file) => !file.path.endsWith("harbor.png")),
+      });
+    if (kind === "relation")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec(
+          "PRAGMA foreign_keys = OFF; DELETE FROM inbox_threads WHERE id = (SELECT thread_id FROM inbox_items LIMIT 1)",
+        );
+      });
+    if (kind === "reservation")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec("DELETE FROM inbox_budget_reservations WHERE status = 'active'");
+      });
+    if (kind === "follow-up")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec("DELETE FROM inbox_items WHERE type = 'execute'");
+      });
+    if (kind === "sequence")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec("UPDATE inbox_thread_sequences SET seq = seq + 1");
+      });
+    if (kind === "missing-sequence")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec("DELETE FROM inbox_thread_sequences");
+      });
+    if (kind === "missing-resolution")
+      snapshot = editImage(snapshot, (db) => {
+        const trigger = db
+          .query("SELECT sql FROM sqlite_master WHERE name = 'inbox_resolution_no_delete'")
+          .get() as { sql: string };
+        db.exec("DROP TRIGGER inbox_resolution_no_delete; DELETE FROM inbox_resolutions");
+        db.exec(trigger.sql);
+      });
+    if (kind === "interactive-binding")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec("UPDATE inbox_interactive_shares SET principal_id = 'unrelated-principal'");
+      });
+    if (kind === "interactive-receipt")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec("UPDATE inbox_share_applications SET operation_key = 'forged-operation'");
+      });
+    if (kind === "schema")
+      snapshot = editImage(snapshot, (db) => {
+        db.exec("DROP TRIGGER inbox_thread_provenance_immutable");
+      });
+    const target = directory(),
+      path = join(target, "ui.sqlite");
+    await expect(restoreInboxSnapshot(snapshot, path, target, AT)).rejects.toThrow(error);
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(join(target, SHARE_STAGING_DIR))).toBe(false);
+  },
+  120_000,
+);
 
 test("corruption fixture copies keep nested bytes and metadata private after a dirty copy", async () => {
   const pristine = await refusalSnapshot(),
@@ -817,7 +810,7 @@ test("corruption fixture copies keep nested bytes and metadata private after a d
   });
   for (const file of pristine.files)
     expect(hash(readFileSync(join(target, SHARE_STAGING_DIR, file.path)))).toBe(file.sha256);
-});
+}, 120_000);
 
 test("nonempty targets and staging symlinks are refused without changing existing bytes", async () => {
   const f = await world(),
@@ -836,7 +829,7 @@ test("nonempty targets and staging symlinks are refused without changing existin
   );
   expect(existsSync(path)).toBe(false);
   expect(await fs.readdir(foreign)).toEqual([]);
-});
+}, 120_000);
 
 // A link swapped in while the restore runs (#3476) neither receives, loses nor
 // redirects bytes: the restore refuses with its existing code instead.
@@ -908,6 +901,7 @@ test.each(["staging", "arrival"])(
     await swappedRestore(snapshot, path, target, foreign);
     expect(swapped).toBe(true);
   },
+  120_000,
 );
 
 test("REAP_SWAP_REFUSED: an arrival swapped for a link while leftovers are reaped removes nothing behind it", async () => {
@@ -929,7 +923,7 @@ test("REAP_SWAP_REFUSED: an arrival swapped for a link while leftovers are reape
   cleanup.push(() => swap.mockRestore());
   await swappedRestore(snapshot, path, target, foreign);
   expect(swapped).toBe(true);
-});
+}, 120_000);
 
 test("LINKED_ARRIVAL_RESUME_REFUSED: a resumed restore refuses an arrival planted as a link and reaps nothing behind it", async () => {
   const f = await world(),
@@ -957,7 +951,7 @@ test("LINKED_ARRIVAL_RESUME_REFUSED: a resumed restore refuses an arrival plante
   await swappedRestore(snapshot, path, target, foreign);
   const db = connect(path);
   expect(db.query("SELECT status FROM inbox_recovery_state").get()).toEqual({ status: "pending" });
-});
+}, 120_000);
 
 test("a populated UI target and an edited pending database are both preserved on refusal", async () => {
   const f = await world(),
@@ -991,7 +985,7 @@ test("a populated UI target and an edited pending database are both preserved on
   );
   expect(createInboxStore(edited).exportState()).toEqual(prior);
   expect(existsSync(join(interrupted, SHARE_STAGING_DIR))).toBe(false);
-});
+}, 120_000);
 
 test("an absent database with surviving SQLite sidecars is not an empty restore target", async () => {
   const f = await world(),
@@ -1007,7 +1001,7 @@ test("an absent database with surviving SQLite sidecars is not an empty restore 
     expect(existsSync(path)).toBe(false);
     expect(readFileSync(sidecar, "utf8")).toBe("Odysseus's existing SQLite sidecar");
   }
-});
+}, 120_000);
 
 test("expired leases and legacy runless reservations reconcile without moving admission days or erasing charges", async () => {
   const f = await world();
@@ -1064,7 +1058,7 @@ test("expired leases and legacy runless reservations reconcile without moving ad
     status: "ready",
     attempts: 1,
   });
-});
+}, 120_000);
 
 test("missing source staging and concurrent database/staging writes never replace the last good backup", async () => {
   const f = await world(),
@@ -1099,7 +1093,7 @@ test("missing source staging and concurrent database/staging writes never replac
   expect(changed).toBe(true);
   expect(readFileSync(output)).toEqual(previous);
   expect(statSync(output).mode & 0o777).toBe(0o600);
-});
+}, 120_000);
 
 test.each(["database", "staging"])(
   "export refuses a %s destination reached through a directory alias",
@@ -1118,6 +1112,7 @@ test.each(["database", "staging"])(
     );
     expect(readFileSync(join(parent, name))).toEqual(original);
   },
+  120_000,
 );
 
 test("export protects both a linked source entry and its physical database", async () => {
@@ -1132,7 +1127,7 @@ test("export protects both a linked source entry and its physical database", asy
     );
   expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
   expect(f.store.exportState().inbox_completed_tool_calls).toHaveLength(1);
-});
+}, 120_000);
 
 test("interrupted staging holds runtime, claim and acquisition gates, then resumes exactly once", async () => {
   const f = await world();
@@ -1214,7 +1209,7 @@ test("interrupted staging holds runtime, claim and acquisition gates, then resum
   const cleaner = createInboxCleanup(db, target);
   cleanup.push(() => cleaner.close());
   expect(await cleaner.sweep()).toBe(0);
-});
+}, 120_000);
 
 test("app boot closes a pending restore database before allocating pricing or background resources", async () => {
   const f = await world();
@@ -1263,7 +1258,7 @@ test("app boot closes a pending restore database before allocating pricing or ba
     closing.mockRestore();
     factory.mockRestore();
   }
-});
+}, 120_000);
 
 test("an app boot refused on an interrupted restore leaves it resumable (#5262)", async () => {
   const f = await world(),
@@ -1302,7 +1297,7 @@ test("an app boot refused on an interrupted restore leaves it resumable (#5262)"
     await restoreInboxSnapshot(snapshot, path, target, AT),
     "REFUSED_BOOT_LEAVES_THE_RESTORE_RESUMABLE",
   ).toEqual({ resumed: true, recovered: 1 });
-});
+}, 120_000);
 
 test("a pending gate stops a live drain and compensation before changing ledgers or staged bytes", async () => {
   const f = await world(),
@@ -1343,18 +1338,24 @@ test("a pending gate stops a live drain and compensation before changing ledgers
   await expect(cleaner.sweep()).rejects.toThrow("inbox_restore_pending");
   expect(readFileSync(file)).toEqual(bytes);
   expect(f.store.exportState()).toEqual(before);
-});
+}, 120_000);
 
 const crashBoundaries = ["export", "restore-image", "staging", "reconcile", "committed"];
 const crashPublications = crashBoundaries.flatMap((mode) =>
   ["complete", "empty", "partial"].map((publication) => [mode, publication] as const),
 );
 
+/**
+ * Hang bound for the whole handshake: the child's start and work up to the
+ * boundary, then the acknowledgement of incomplete bytes. `until` scales it for
+ * a run under load. The child ends its own wait for that acknowledgement
+ * first, after 30 seconds, and the case's cap stays above both.
+ */
 async function waitForCrashBoundary(
   child: Bun.Subprocess<"ignore", "pipe", "pipe">,
   ready: string,
   mode: string,
-  timeoutMs = 10_000,
+  timeoutMs = 60_000,
   observed?: string,
 ) {
   const incomplete = new Set<string>();
@@ -1392,8 +1393,11 @@ async function waitForCrashBoundary(
   const reason = exited ? "child exited" : "deadline exceeded";
   if (!exited) child.kill("SIGKILL");
   const exit = await child.exited;
+  // Which half of the handshake was pending: a child that never got to the
+  // boundary, or one that published something else and never the full token.
+  const phase = token === undefined && !incomplete.size ? "first publication" : "complete token";
   throw new Error(
-    `Crash boundary ${mode} not reached (${reason}; token=${JSON.stringify(token) ?? "missing"}; exit=${exit}; signal=${child.signalCode}): ${await new Response(child.stderr).text()}`,
+    `Crash boundary ${mode} not reached (${reason}; token=${JSON.stringify(token) ?? "missing"}; waiting for ${phase}; exit=${exit}; signal=${child.signalCode}): ${await new Response(child.stderr).text()}`,
   );
 }
 
@@ -1425,7 +1429,7 @@ test.each(["empty", "wrong", "missing"])(
     );
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(
-      `Crash boundary reconcile not reached (deadline exceeded; token=${publication === "missing" ? "missing" : JSON.stringify(publication === "empty" ? "" : "export")}`,
+      `Crash boundary reconcile not reached (deadline exceeded; token=${publication === "missing" ? "missing" : JSON.stringify(publication === "empty" ? "" : "export")}; waiting for ${publication === "missing" ? "first publication" : "complete token"}; `,
     );
     expect((error as Error).message).toContain("exit=137; signal=SIGKILL): readiness-control");
     expect(await child.exited).toBe(137);
@@ -1451,10 +1455,57 @@ test.each(["exit", "signal"])(
     const exit = failure === "exit" ? 23 : 137,
       signal = failure === "exit" ? "null" : "SIGKILL";
     await expect(waitForCrashBoundary(child, ready, "reconcile")).rejects.toThrow(
-      `Crash boundary reconcile not reached (child exited; token="reconcile"; exit=${exit}; signal=${signal}): boundary child failed`,
+      `Crash boundary reconcile not reached (child exited; token="reconcile"; waiting for complete token; exit=${exit}; signal=${signal}): boundary child failed`,
     );
     expect(await child.exited).toBe(exit);
   },
+);
+
+test.each([1, 3])(
+  "a crash child whose incomplete bytes are never acknowledged stops by itself (load factor %i)",
+  async (factor) => {
+    const f = await world(),
+      target = directory(),
+      ready = join(target, "ready");
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "fixtures/inbox-snapshot-worker.ts"),
+        "export",
+        f.path,
+        f.root,
+        join(target, "backup.json"),
+        ready,
+        String(AT),
+        "partial",
+        "200",
+      ],
+      {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, [DEADLINE_FACTOR_ENV]: String(factor) },
+      },
+    );
+    cleanup.push(async () => {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+    });
+    // No `observed` file: the parent sees the bytes and never acknowledges them.
+    const error = await waitForCrashBoundary(child, ready, "export").then(
+      () => undefined,
+      (error: unknown) => error as Error,
+    );
+    expect(error?.message, "THE_PENDING_PHASE_IS_NAMED").toContain(
+      'Crash boundary export not reached (child exited; token="expor"; waiting for complete token; exit=1; signal=null)',
+    );
+    expect(error?.message, "THE_LOAD_FACTOR_APPLIES_ONCE").toContain(
+      `Parent did not observe incomplete export readiness within ${200 * factor} ms`,
+    );
+    expect(await child.exited).toBe(1);
+    expect(readFileSync(ready, "utf8"), "NO_COMPLETE_TOKEN_WITHOUT_ACKNOWLEDGEMENT").toBe("expor");
+  },
+  120_000,
 );
 
 test.each(crashPublications)(
@@ -1491,10 +1542,10 @@ test.each(crashPublications)(
       child,
       ready,
       mode,
-      10_000,
+      60_000,
       publication === "complete" ? undefined : `${ready}.observed`,
     );
-    expect(readFileSync(ready, "utf8")).toBe(mode);
+    expect(readFileSync(ready, "utf8"), "ONLY_THE_COMPLETE_TOKEN_PERMITS_THE_KILL").toBe(mode);
     if (publication !== "complete")
       expect(incomplete.has(publication === "empty" ? "" : mode.slice(0, -1))).toBe(true);
     child.kill("SIGKILL");
@@ -1559,6 +1610,7 @@ test.each(crashPublications)(
         expect(hash(readFileSync(join(target, SHARE_STAGING_DIR, file.path)))).toBe(file.sha256);
     }
   },
+  120_000,
 );
 
 test("recovery export CLI waits for a short exclusive database lock", async () => {
@@ -1648,4 +1700,4 @@ test("backup refuses a hygiene attempt naming another Action and a missing pendi
       restoreInboxSnapshot(corrupt, join(target, "ui.sqlite"), target, AT),
     ).rejects.toThrow("inbox_snapshot_hygiene_relations");
   }
-});
+}, 120_000);

@@ -1,23 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { chromium, type Browser } from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import { installPausedLivenessClock } from "./fixtures/liveness-clock";
 
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Liveness clock regression requires real Chrome");
-if (!executablePath)
-  console.warn("SKIPPING liveness clock runtime regression: real Chrome unavailable.");
+const executablePath = chromePath("liveness-clock.test.ts");
 describe.skipIf(!executablePath)("liveness clock in a real browser", () => {
   let browser: Browser;
   beforeAll(async () => {
