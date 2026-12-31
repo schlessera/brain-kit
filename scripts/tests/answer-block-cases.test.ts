@@ -18,6 +18,7 @@ import {
   requestDigest,
 } from "../../evals/922-answer-blocks/run";
 import { sha256 } from "../../evals/catalog";
+import { deriveLikenesses, likenessTable } from "../measure/joined-groups";
 import {
   CANDIDATE_KINDS,
   planClassification,
@@ -110,6 +111,17 @@ describe("the cases", () => {
     expect(used.get("table criteria_first")).toEqual(new Set([true, false]));
     for (const own of ["table recommended", "kv_run subject"])
       expect(used.get(own)!.size).toBeGreaterThan(1);
+  });
+
+  test("the README's stricter counts follow from the cases it names", async () => {
+    const readme = await Bun.file(
+      new URL("../../evals/922-answer-blocks/README.md", import.meta.url),
+    ).text();
+    const table = likenessTable(readme, "`held-` cases alike");
+    const groupOf = new Map(held.map((c) => [c.id.slice("held-".length), c.group]));
+    expect(table).toHaveLength(2);
+    expect(table).toEqual(deriveLikenesses(table, groupOf));
+    expect(table.at(-1)!.cumulative).toStartWith("60: ");
   });
 
   test("the splits share no case, text or group", () => {

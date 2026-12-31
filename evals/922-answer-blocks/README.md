@@ -79,15 +79,26 @@ depends on how many cases the better one loses:
 | 68 groups | 11.4 points | 15.6 points | 18.4 points |
 
 It counts groups, not the 80 candidates: the two halves of a minimal pair are
-not independent. Read strictly, the callouts `held-50`, `62` and `64` are one item
-and so are the glossaries `held-78` and `80`. That leaves 65 groups, and the limits
-become 11.9, 16.1 and 19.0 points.
+not independent. Read strictly, three callouts are one item (`50+62+64`) and so are two
+glossaries (`78+80`).
+The last reader named more likenesses: tables with the options as columns (`03+05+07`),
+two lists of stages (`23+27`), two voyages to Pylos (`23+42`) and two lists quoted in
+another language (`26+42`). None repeats a tuning case. They share a layout, a subject or
+what the question asks, so they stay separate groups.
 
-The last reader named more likenesses: tables with the options as columns, two lists of
-stages, two tables that recommend bronze, two lists quoted in another language and two
-voyages to Pylos. None repeats a tuning case. They share a layout, a subject or what the
-question asks, so they stay separate. Joining all of them to those above leaves 60
-groups, and limits of 12.9, 17.2 and 20.1 points.
+This is what remains when they are joined. `23+27` joins the groups of `held-23` and
+`held-27`, and joins that meet in a group chain into one item. Each cell gives the groups
+left, then the smallest detectable difference in points at 0, 2.5 and 5% lost. "Alone"
+joins that line only; the last column also joins the line above it. A test derives both
+from the cases (`scripts/measure/joined-groups.ts`).
+
+| `held-` cases alike | Joined rows | Alone | With the lines above |
+| --- | --- | --- | --- |
+| callouts, and glossaries | 50+62+64, 78+80 | 65: 11.9 / 16.1 / 19.0 | 65: 11.9 / 16.1 / 19.0 |
+| last reader | 03+05+07, 23+27, 23+42, 26+42 | 63: 12.3 / 16.5 / 19.4 | 60: 12.9 / 17.2 / 20.1 |
+
+The reader saw one version of the split, and other likenesses may exist. A difference
+below the limits for 60 groups needs a look at the cases that made it.
 
 `held-03` and `held-05` are the closest. `held-05` has a verdict row that ranks every
 option. `held-03` states a preference inside a cell about weight, and `held-04` is the
