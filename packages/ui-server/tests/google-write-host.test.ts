@@ -1005,7 +1005,7 @@ test("google write records a changed message only into its own prepared modify i
   const held = f.call();
   await paused.promise;
   expect(early, "GOOGLE_CHANGE_BEFORE_DISPATCH_REFUSED").toEqual([
-    "No prepared modify inverse records this change",
+    "No prepared inverse records this change",
   ]);
   // The second call runs as another account, so the account lock does not wait for the first; both plan the same next message.
   f.identity("penelope@example.com");
@@ -1026,7 +1026,7 @@ test("google write records a changed message only into its own prepared modify i
   ]);
   await expectRejection(
     retained!(message),
-    "No prepared modify inverse records this change",
+    "No prepared inverse records this change",
     "GOOGLE_CHANGE_AFTER_SETTLE_REFUSED",
   );
 });

@@ -8,8 +8,9 @@
  * undo's own write (the same tool and arguments the undo sends), Allow once
  * answers it, once (`googleUndoConfirmations`); when Google asks to approve a
  * precondition read of the undo's own targets, Allow once answers it, once
- * each, and so does the one read-back of a draft update's undo, of its own
- * draft (`answerUndoRead`). Anything else Google asks during the undo is
+ * each, and so does each read-back the undo makes of its own target: a draft
+ * update's draft, and each message a trash's undo took out of Trash (#6003,
+ * `answerUndoRead`). Anything else Google asks during the undo is
  * declined. It passes, in order:
  *
  * 1. Owner authority, before anything is read: the principal is the brain's
@@ -449,6 +450,19 @@ const modifyInverse = z.looseObject({
     .max(25),
   unknown_message_ids: ids.optional(),
 });
+/** A trash's (#6003): each message it moved, with the labels the message held before. */
+const trashInverse = z.looseObject({
+  kind: z.literal("gmail.trash"),
+  changes: z
+    .array(
+      z.looseObject({
+        message_id: z.string().min(1).max(2048),
+        label_ids: z.array(z.string().min(1).max(2048)).max(25),
+      }),
+    )
+    .max(25),
+  unknown_message_ids: ids.optional(),
+});
 const draftInverse = z.looseObject({
   kind: z.enum(["gmail.draft.delete", "gmail.draft.restore"]),
   draft_id: z.string().max(2048).optional(),
@@ -530,6 +544,20 @@ function targetOf(row: InverseRow): { target: GmailUndoTarget } | { reason: Goog
       },
     };
   }
+  if (row.operation === "gmail.trash") {
+    const parsed = trashInverse.safeParse(inverse);
+    if (!parsed.success) return { reason: "record_unreadable" };
+    if (parsed.data.changes.length === 0) return { reason: "nothing_to_undo" };
+    return {
+      target: {
+        kind: "gmail.trash",
+        changes: parsed.data.changes.map((change) => ({
+          message_id: change.message_id,
+          label_ids: [...change.label_ids],
+        })),
+      },
+    };
+  }
   if (row.operation === "gmail.draft.save") {
     const parsed = draftInverse.safeParse(inverse);
     if (!parsed.success) return { reason: "record_unreadable" };
@@ -602,8 +630,10 @@ function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
   let messageIds: string[] = [],
     draftIds: string[] = [],
     unnamedDraft = false;
-  if (row.operation === "gmail.modify") {
-    const parsed = modifyInverse.safeParse(inverse);
+  if (row.operation === "gmail.modify" || row.operation === "gmail.trash") {
+    const parsed = (row.operation === "gmail.trash" ? trashInverse : modifyInverse).safeParse(
+      inverse,
+    );
     if (parsed.success)
       messageIds = sorted([
         ...parsed.data.changes.map((change) => change.message_id),
@@ -766,8 +796,13 @@ const hash = (value: unknown) => createHash("sha256").update(canonical(value)).d
 type ConfirmationAudit = NonNullable<GoogleCallAudit["confirmations"]>[number];
 /** One write request of an undo, as it sends it. */
 type UndoRequest = GmailPreparedUndo["requests"][number];
-/** At most this many confirmations are kept with one undo's audit: one per call of a modify's 25, and one asked again. */
-const CONFIRMATIONS_AUDITED = 26;
+/**
+ * At most this many confirmations are kept with one undo's audit: one per call of a trash's undo, two for each of its
+ * 25 messages (#6003), and one asked again.
+ */
+const CONFIRMATIONS_AUDITED = 51;
+/** At most this many read approvals are kept with one undo's audit line (`approvals`, `../governance/events.ts`). */
+const APPROVALS_AUDITED = 128;
 const NO_PENDING_CONFIRMATION = refusal(
   "missing_confirmation",
   "No allowed confirmation is waiting for its answer. Nothing was changed.",
@@ -789,7 +824,7 @@ export function googleUndoConfirmations(options: {
   current(): { index: number; request: UndoRequest } | null;
   /** The live checks; null lets the answer go. */
   live(): GoogleError | null;
-  /** Where each confirmation is kept, at most 26. */
+  /** Where each confirmation is kept, at most 51. */
   audit: ConfirmationAudit[];
 }): Pick<McpWriteHooks, "confirm" | "answer" | "unanswered" | "unsent"> {
   let pending: ConfirmationAudit | null = null;
@@ -871,8 +906,8 @@ export function googleUndoConfirmations(options: {
  * Undo click approves the precondition read of each of the undo's own targets
  * (the messages or the draft its inverse names, and a target's own thread,
  * which the precondition reads while the policy hides labels), once each.
- * While it runs, it approves a draft update's read-back of its own draft,
- * once (#5599). Before, between and after, and for anything else, Google's
+ * While it runs, it approves a draft update's read-back of its own draft
+ * (#5599), or a trash's undo's of each of its own messages (#6003), once each. Before, between and after, and for anything else, Google's
  * approval is declined.
  * Nothing read this way reaches a model. Every request of every read the
  * undo sends, an approval's answer included, passes the undo's live checks
@@ -880,7 +915,7 @@ export function googleUndoConfirmations(options: {
  */
 export interface GoogleUndoReads {
   /**
-   * Open while the precondition is read, and while a draft update's undo runs: each read still approvable by its key,
+   * Open while the precondition is read, and while a draft update's or a trash's undo runs: each read still approvable by its key,
    * with how many times. `threads`: a target's own read names its thread, which becomes approvable (the precondition's).
    */
   open: { remaining: Map<string, number>; threads: boolean } | null;
@@ -986,7 +1021,7 @@ export function answerUndoRead(
     choice: null,
     reason: null,
   };
-  audit.push(entry);
+  if (audit.length < APPROVALS_AUDITED) audit.push(entry);
   const tool = googleUndoReadsSchema.element.shape.tool.safeParse(request.tool);
   if (!tool.success) {
     entry.reason = "not_undo_target";
@@ -1072,18 +1107,15 @@ export function unsentUndoRead(read: GoogleUndoRead, failure: GoogleError): void
  */
 export function openUndoReads(reads: GoogleUndoReads, target: GmailUndoTarget): void {
   const remaining = new Map<string, number>();
-  if (target.kind === "gmail.modify") {
-    for (const change of target.changes)
-      count(
-        remaining,
-        readKey("gmail.message.get", "get_message", {
-          messageId: change.message_id,
-          messageFormat: "MINIMAL",
-        }),
-      );
+  if (target.kind !== "gmail.draft.restore") {
+    for (const change of target.changes) count(remaining, messageRead(change.message_id));
   } else count(remaining, draftRead(target.draft_id));
   reads.open = { remaining, threads: true };
 }
+
+/** A message's read as the undo sends it, for its precondition and a trash's read-back alike. */
+const messageRead = (messageId: string) =>
+  readKey("gmail.message.get", "get_message", { messageId, messageFormat: "MINIMAL" });
 
 /** A draft's read as the undo sends it, for its precondition and its read-back alike. */
 const draftRead = (draftId: string) =>
@@ -1091,13 +1123,16 @@ const draftRead = (draftId: string) =>
 
 /**
  * Opens an undo's reads while it runs (#5599): a draft update's undo reads its
- * own draft back once its write went, and that read is approvable once. A
+ * own draft back once its write went, and a trash's undo reads each message
+ * back once its untrash went (#6003); each such read is approvable once. A
  * modify's undo reads nothing while it runs, so nothing is approvable. No
  * thread becomes approvable.
  */
 export function openUndoReadBack(reads: GoogleUndoReads, target: GmailUndoTarget): void {
   const remaining = new Map<string, number>();
-  if (target.kind !== "gmail.modify") count(remaining, draftRead(target.draft_id));
+  if (target.kind === "gmail.draft.restore") count(remaining, draftRead(target.draft_id));
+  else if (target.kind === "gmail.trash")
+    for (const change of target.changes) count(remaining, messageRead(change.message_id));
   reads.open = { remaining, threads: false };
 }
 
@@ -1115,7 +1150,7 @@ export function namingTargetThreads(
 ): GoogleMcpClient {
   const isTarget = (operation: McpReadOperation, input: unknown): boolean => {
     const args = input as Record<string, unknown>;
-    return target.kind === "gmail.modify"
+    return target.kind !== "gmail.draft.restore"
       ? operation === "gmail.message.get" &&
           target.changes.some((change) => change.message_id === args.messageId)
       : operation === "gmail.draft.get" && args.draftId === target.draft_id;
@@ -1611,7 +1646,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         }),
       };
       let outcome: Awaited<ReturnType<GmailPreparedUndo["execute"]>>;
-      // The owner's Undo click approves a draft update's read-back of its own draft, once, only while the undo runs.
+      // The owner's Undo click approves the undo's read-backs of its own targets, once each, only while the undo runs.
       openUndoReadBack(reads, target);
       try {
         outcome = await prepared.execute(hooks);

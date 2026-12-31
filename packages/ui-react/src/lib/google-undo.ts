@@ -42,28 +42,6 @@ import { ApiRequestError, requestJson } from "./api-client.js";
  */
 
 const ids = z.array(z.string());
-const UNKNOWN_CHANGE = z.object({
-  // Keep the warning and any surviving call ID even if the inverse ID was damaged.
-  inverseId: z.string().catch(""),
-  operation: z.string().catch("unknown"),
-  callId: z.string().optional().catch(undefined),
-  cause: z.enum(["write", "undo"]),
-  expired: z.boolean(),
-  messageIds: ids,
-  draftIds: ids,
-  unnamedDraft: z.boolean(),
-  /**
-   * Why and when host start set the change aside (#5604). One this screen cannot read, a reason a newer host added
-   * or a time no date can hold included, is left out: the change is still listed, and the listing still read.
-   */
-  setAside: z
-    .object({
-      reason: z.enum(["write_record_unreadable", "undo_record_unreadable"]),
-      at: z.number().int().nonnegative().max(8_640_000_000_000_000),
-    })
-    .optional()
-    .catch(undefined),
-});
 /** One read request an undo answered (#5774), as the host names it: ids and host tokens only. */
 const ANSWERED_READ = z.object({
   tool: z.enum(["get_message", "get_thread", "get_draft", "search_threads", "list_labels"]),
@@ -88,6 +66,30 @@ const ANSWERED_READS = z
     });
     return readable.length ? readable : undefined;
   });
+const UNKNOWN_CHANGE = z.object({
+  // Keep the warning and any surviving call ID even if the inverse ID was damaged.
+  inverseId: z.string().catch(""),
+  operation: z.string().catch("unknown"),
+  callId: z.string().optional().catch(undefined),
+  cause: z.enum(["write", "undo"]),
+  expired: z.boolean(),
+  messageIds: ids,
+  draftIds: ids,
+  unnamedDraft: z.boolean(),
+  /**
+   * Why and when host start set the change aside (#5604). One this screen cannot read, a reason a newer host added
+   * or a time no date can hold included, is left out: the change is still listed, and the listing still read.
+   */
+  setAside: z
+    .object({
+      reason: z.enum(["write_record_unreadable", "undo_record_unreadable"]),
+      at: z.number().int().nonnegative().max(8_640_000_000_000_000),
+    })
+    .optional()
+    .catch(undefined),
+  /** The reads its undo answered (#5774). */
+  reads: ANSWERED_READS,
+});
 const INVERSE = z
   .object({
     inverseId: z.string().min(1),
@@ -221,7 +223,8 @@ export interface GoogleUndoView {
   refusals: Readonly<Record<string, string>>;
   /**
    * The reads each inverse's last undo on this screen answered, as its answer named them (#5774), by inverse id:
-   * the listing names them only for a used inverse, and an undo refused before it ran gives its inverse back.
+   * the listing names them only for a used inverse, and an undo refused before it ran gives its inverse back. Never
+   * drawn for a used one (#5968): another screen's attempt may have used it since. A new undo of it drops them.
    */
   reads: Readonly<Record<string, readonly GoogleUndoReadView[]>>;
   /**
@@ -272,6 +275,8 @@ interface ChatUndo {
   /** A Gmail write's result came after the read in flight left: one more read follows it once it settles. */
   trailing: boolean;
   undos: Map<string, Hold>;
+  /** Each inverse's newest undo on this screen, its hold released or not: only its answer's reads are kept (#5968). */
+  latest: Map<string, Hold>;
   timer: (() => void) | null;
   /** Consecutive checks for a pending host result. */
   runningChecks: number;
@@ -297,6 +302,7 @@ function chatUndo(root: BrainUiRoot, sessionId: string): ChatUndo {
       reading: null,
       trailing: false,
       undos: new Map(),
+      latest: new Map(),
       timer: null,
       runningChecks: 0,
       retryListing: false,
@@ -569,7 +575,7 @@ async function undoAnswer(
  * Posts one undo and settles once its hold is released: once a listing read
  * after its answer came (or was given up on) has settled, its refusal then
  * kept for its row, or once any listing shows it finished, the listing's word
- * then standing for it and a later answer ignored. While it runs, every
+ * then standing for it and a later answer giving only the reads it named (#5968). While it runs, every
  * journal of the chat shows the inverse running; a second press anywhere joins
  * it rather than posting again.
  */
@@ -598,10 +604,18 @@ function holdChange(
   });
   const hold: Hold = { done, release, after: null, refusal: null, reads: [] };
   chat.undos.set(inverseId, hold);
-  update(chat, { running: [...chat.undos.keys()] });
+  chat.latest.set(inverseId, hold);
+  // An earlier attempt's reads never show under this one (#5968).
+  const { [inverseId]: _earlier, ...kept } = chat.view.reads;
+  update(chat, { reads: kept, running: [...chat.undos.keys()] });
   void run().then(({ refusal, reads }) => {
-    // A listing already showed it finished: that word stands.
-    if (chat.undos.get(inverseId) !== hold) return;
+    if (chat.undos.get(inverseId) !== hold) {
+      // A listing already showed it finished: that word stands. It names no reads for an inverse a refused undo gave
+      // back, so this answer's are kept (#5968), unless a newer undo of it started here.
+      if (reads.length && chat.latest.get(inverseId) === hold)
+        update(chat, { reads: { ...chat.view.reads, [inverseId]: reads } });
+      return;
+    }
     hold.refusal = refusal;
     hold.reads = reads;
     hold.after = readGoogleUndo(root, sessionId, { fresh: true });

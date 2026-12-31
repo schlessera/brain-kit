@@ -288,7 +288,7 @@ test("google state refuses missing sessions and expired incoming locks without c
 for (const kind of ["other_operation", "declined", "refused"] as const)
   test(`google inverse gate refuses outward ${kind}`, async () => {
     const f = fixture();
-    // A trash records no inverse (#4214): its approved outward event carries none.
+    // A trash with an inverse is a reversible action (#6003): an approved outward event carries none.
     const operation =
       kind === "other_operation" ? ("gmail.trash" as const) : ("gmail.draft.save" as const);
     const event: GoogleDecisionEvent = {
@@ -354,21 +354,21 @@ test("google modify inverse records each changed message in call order, settles 
   await commit("interrupted");
   await expectRejection(
     state.recordInverseChange("ithaca", "interrupted", "loom"),
-    "A modify records only its next planned message as changed",
+    "A write records only its next planned message as changed",
     "MODIFY_RECORD_ONLY_NEXT",
   );
   await state.recordInverseChange("ithaca", "interrupted", "hall");
   await state.recordInverseChange("ithaca", "interrupted", "loom");
   await expectRejection(
     state.recordInverseChange("ithaca", "interrupted", "loom"),
-    "A modify records only its next planned message as changed",
+    "A write records only its next planned message as changed",
     "MODIFY_RECORD_ONCE",
   );
   await commit("untouched");
   await commit("draft", "gmail.draft.save");
   await expectRejection(
     state.recordInverseChange("ithaca", "draft", "hall"),
-    "Only a prepared, live modify inverse records a change",
+    "Only a prepared, live modify or trash inverse records a change",
     "MODIFY_RECORD_MODIFY_ONLY",
   );
   // Every prepared write settles, one with no recorded call included: its first call may have run. A draft save keeps
@@ -405,7 +405,7 @@ test("google modify inverse records each changed message in call order, settles 
   });
   await expectRejection(
     state.recordInverseChange("ithaca", "interrupted", "swine"),
-    "Only a prepared, live modify inverse records a change",
+    "Only a prepared, live modify or trash inverse records a change",
     "MODIFY_SETTLED_RECORDS_NOTHING",
   );
   // A confirmed modify keeps its whole inverse, without its record of the calls.
@@ -1863,6 +1863,93 @@ test("host start's count line names interrupted writes and interrupted undos apa
       line === null ? [] : [`Google writes: host start ${line}`],
     );
   }
+});
+
+test("google trash inverse records, narrows, settles and expires as a modify's does, and only to its own kind (#6003)", async () => {
+  const { db, state, event, inverse } = fixture();
+  const held = (id: string) => ({ message_id: id, label_ids: ["INBOX", "Label_12"] });
+  const commit = (inverseId: string, over: Record<string, unknown> = {}) =>
+    state.commitGoogleDecision(
+      {
+        ...event,
+        payload: { ...event.payload, callId: inverseId, inverseId, operation: "gmail.trash" },
+      } as GoogleDecisionEvent,
+      {
+        ...inverse,
+        callId: inverseId,
+        inverseId,
+        operation: "gmail.trash",
+        snapshot: null,
+        inverse: { kind: "gmail.trash", changes: ["hall", "loom", "swine"].map(held) },
+        precondition: { before: [], after: { label_ids: ["TRASH"] } },
+        ...over,
+      },
+    );
+  const row = (id: string) => {
+    const found = db
+      .query("SELECT state,inverse_json FROM google_inverses WHERE inverse_id=?")
+      .get(id) as { state: string; inverse_json: string } | null;
+    return found && [found.state, JSON.parse(found.inverse_json)];
+  };
+  // Seven days, as every other inverse: well inside the thirty Gmail keeps a trashed message.
+  await expectRejection(
+    commit("long", { expiresAt: inverse.createdAt + 604_800_001 }),
+    "inverse lifetime exceeded",
+    "TRASH_INVERSE_SEVEN_DAYS",
+  );
+  expect(row("long")).toBeNull();
+  // The host stopped between two calls: exactly the recorded one is known, the rest may have moved.
+  await commit("interrupted");
+  await state.recordInverseChange("ithaca", "interrupted", "hall");
+  await expectRejection(
+    state.recordInverseChange("ithaca", "interrupted", "swine"),
+    "A write records only its next planned message as changed",
+    "TRASH_RECORD_ONLY_NEXT",
+  );
+  expect(await state.settleInterruptedInversesAtHostStart(), "TRASH_SETTLED_COUNT").toMatchObject({
+    settled: 1,
+    unreadable: [],
+  });
+  expect(row("interrupted"), "TRASH_SETTLED_AT_HOST_START").toEqual([
+    "unknown",
+    { kind: "gmail.trash", changes: [held("hall")], unknown_message_ids: ["loom", "swine"] },
+  ]);
+  // A trash that stopped at a refused call keeps what it moved, live; its record narrows to a trash's only.
+  await commit("stopped");
+  await expectRejection(
+    state.narrowInverse("ithaca", "stopped", {
+      kind: "gmail.modify",
+      changes: [{ message_id: "hall", add_label_ids: ["INBOX"], remove_label_ids: [] }],
+    }),
+    "Only a prepared modify or trash inverse narrows, to its own kind",
+    "TRASH_NARROWS_TO_ITS_OWN_KIND",
+  );
+  await state.narrowInverse("ithaca", "stopped", {
+    kind: "gmail.trash",
+    changes: [held("hall")],
+    unknown_message_ids: [],
+  });
+  expect(row("stopped"), "TRASH_NARROWED_CONFIRMED").toEqual([
+    "confirmed",
+    expect.objectContaining({ kind: "gmail.trash", changes: [held("hall")] }),
+  ]);
+  // One whose outcome turned unknown in the running process keeps only the calls it recorded.
+  await commit("lost");
+  await state.recordInverseChange("ithaca", "lost", "hall");
+  await state.markInverseUnknown("ithaca", "lost");
+  expect(row("lost"), "TRASH_UNKNOWN_TO_RECORDED").toEqual([
+    "unknown",
+    { kind: "gmail.trash", changes: [held("hall")], unknown_message_ids: ["loom", "swine"] },
+  ]);
+  // A whole one confirms with its whole inverse and no record of the calls.
+  await commit("whole");
+  for (const id of ["hall", "loom", "swine"])
+    await state.recordInverseChange("ithaca", "whole", id);
+  await state.confirmInverse("ithaca", "whole");
+  expect(row("whole"), "TRASH_CONFIRMED_WHOLE").toEqual([
+    "confirmed",
+    { kind: "gmail.trash", changes: ["hall", "loom", "swine"].map(held) },
+  ]);
 });
 
 /* ── The last inline reader and narrowing's probes (#5599 items 54 and 56) ── */

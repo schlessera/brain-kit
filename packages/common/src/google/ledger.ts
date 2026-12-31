@@ -53,53 +53,58 @@ export interface GoogleStandaloneInverse {
 }
 
 /**
- * A prepared modify inverse's record of the messages its calls changed, in
+ * A prepared modify's or trash's inverse's record of the messages its calls changed, in
  * call order (#5520): each is added once Google confirms its call and before
  * the next call goes, so a process that dies between calls leaves that prefix
  * durable. Only a prepared inverse carries it.
  */
 const RECORDED_CHANGES = "changed_message_ids";
-const modifyChange = z.looseObject({ message_id: z.string().min(1).max(2048) });
-const preparedModify = z.looseObject({
-  kind: z.literal("gmail.modify"),
-  changes: z.array(modifyChange).max(25),
+const messageChange = z.looseObject({ message_id: z.string().min(1).max(2048) });
+/** The operations whose inverse names messages, one call each: its `kind` is the operation (#6003). */
+const MESSAGE_OPERATIONS = ["gmail.modify", "gmail.trash"] as const;
+type GmailMessageOperation = (typeof MESSAGE_OPERATIONS)[number];
+export const isGmailMessageOperation = (operation: unknown): operation is GmailMessageOperation =>
+  (MESSAGE_OPERATIONS as readonly unknown[]).includes(operation);
+const preparedMessages = z.looseObject({
+  kind: z.enum(MESSAGE_OPERATIONS),
+  changes: z.array(messageChange).max(25),
   [RECORDED_CHANGES]: z.array(z.string()).max(25).optional(),
 });
 
 /**
- * The prepared modify inverse with one more message recorded as changed
+ * The prepared modify or trash inverse with one more message recorded as changed
  * (#5520). The calls run in the inverse's order, so only the next planned
  * message can be recorded; anything else throws and records nothing.
  */
-export function recordGmailModifyChange(
+export function recordGmailMessageChange(
   inverse: unknown,
   messageId: string,
 ): Record<string, unknown> {
-  const parsed = preparedModify.parse(inverse);
+  const parsed = preparedMessages.parse(inverse);
   const recorded = parsed[RECORDED_CHANGES] ?? [];
   if (parsed.changes[recorded.length]?.message_id !== messageId)
-    throw new Error("A modify records only its next planned message as changed");
+    throw new Error("A write records only its next planned message as changed");
   return { ...parsed, [RECORDED_CHANGES]: [...recorded, messageId] };
 }
 
 /**
- * The inverse of a modify whose outcome became unknown before it settled
- * (#5520): the opposite delta on exactly the messages its calls recorded as
+ * The inverse of a modify or trash whose outcome became unknown before it
+ * settled (#5520, #6003): its changes on exactly the messages its calls recorded as
  * changed, and every other planned message reported unknown. `confirmed`
  * adds the messages the caller knows Google confirmed changed whose record
  * may be missing, as after a write Google confirmed whose own record then
- * failed (#5592). Null when the inverse is not a prepared modify's, which
- * then stays as it is.
+ * failed (#5592). Null when the inverse is not a prepared modify's or
+ * trash's, which then stays as it is.
  */
-export function unknownGmailModifyInverse(
+export function unknownGmailMessagesInverse(
   inverse: unknown,
   confirmed: readonly string[] = [],
-): { kind: "gmail.modify"; changes: unknown[]; unknown_message_ids: string[] } | null {
-  const parsed = preparedModify.safeParse(inverse);
+): { kind: GmailMessageOperation; changes: unknown[]; unknown_message_ids: string[] } | null {
+  const parsed = preparedMessages.safeParse(inverse);
   if (!parsed.success) return null;
   const recorded = new Set([...(parsed.data[RECORDED_CHANGES] ?? []), ...confirmed]);
   return {
-    kind: "gmail.modify",
+    kind: parsed.data.kind,
     changes: parsed.data.changes.filter((change) => recorded.has(change.message_id)),
     unknown_message_ids: parsed.data.changes
       .map((change) => change.message_id)
@@ -127,11 +132,11 @@ export function storedRecord(text: string): Record<string, unknown> | null {
 }
 
 /**
- * An orphaned row's settlement (#5520, #5577, #5592): the modify inverse it
+ * An orphaned row's settlement (#5520, #5577, #5592): the modify or trash inverse it
  * settles to, or null for a row kept exactly as stored. `unreadable` when its
  * `inverse_json` has no one reading (`storedRecord`: it does not parse, is not
  * an object, or names a key twice, #5599 items 39 and 54), a draft's included,
- * or a modify's fails the prepared shape: that row is kept as stored too, and
+ * or a modify's or trash's fails the prepared shape or names the other: that row is kept as stored too, and
  * stops no other row's settlement.
  */
 export function settledGmailInverse(
@@ -140,9 +145,11 @@ export function settledGmailInverse(
 ): { inverse: Record<string, unknown> | null; unreadable: boolean } {
   const stored = storedRecord(json);
   if (stored === null) return { inverse: null, unreadable: true };
-  if (operation !== "gmail.modify") return { inverse: null, unreadable: false };
-  const inverse = unknownGmailModifyInverse(stored);
-  return { inverse, unreadable: inverse === null };
+  if (!isGmailMessageOperation(operation)) return { inverse: null, unreadable: false };
+  const inverse = unknownGmailMessagesInverse(stored);
+  return inverse?.kind === operation
+    ? { inverse, unreadable: false }
+    : { inverse: null, unreadable: true };
 }
 
 const STANDALONE_OPERATIONS = ["gmail.modify", "gmail.draft.save"] as const;
@@ -606,7 +613,7 @@ export function openGoogleLedger(
             // A modify whose outcome is unknown keeps the inverse of only the calls it recorded (#5520).
             const unknown =
               state === "unknown" && !result && prepared?.operation === "gmail.modify" && record
-                ? unknownGmailModifyInverse(record)
+                ? unknownGmailMessagesInverse(record)
                 : null;
             const replacement = inverse ?? unknown ?? undefined;
             // A confirmed modify drops its record of the calls; a whole or narrowed inverse is what it keeps.
@@ -680,7 +687,7 @@ export function openGoogleLedger(
             if (record === null) throw new Error("Standalone inverse record is unreadable");
             db.query(
               "UPDATE standalone_inverses SET inverse_json=? WHERE id=? AND state='prepared'",
-            ).run(JSON.stringify(recordGmailModifyChange(record, messageId)), id);
+            ).run(JSON.stringify(recordGmailMessageChange(record, messageId)), id);
             return true;
           })
           .immediate(),
