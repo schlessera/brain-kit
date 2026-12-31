@@ -33,16 +33,18 @@ CREATE VIEW google_inverse_key_values AS
     CASE WHEN type = 'text' AND length(CAST(value AS BLOB)) <= 8192 THEN value ELSE '' END AS key
   FROM held WHERE typeof(value) = 'text';
 
+-- An ordinary table: resuming an interrupted restore compares every table by rowid.
 CREATE TABLE google_inverse_keys (
   session_id TEXT NOT NULL,
   inverse_id TEXT NOT NULL,
   brain_id TEXT NOT NULL,
-  key TEXT NOT NULL,
-  PRIMARY KEY (session_id, inverse_id, key)
-) WITHOUT ROWID;
+  key TEXT NOT NULL
+);
 INSERT INTO google_inverse_keys (session_id, inverse_id, brain_id, key)
   SELECT session_id, inverse_id, brain_id, key FROM google_inverse_key_values;
-CREATE INDEX google_inverse_keys_value ON google_inverse_keys(brain_id, key);
+CREATE INDEX google_inverse_keys_value
+  ON google_inverse_keys(brain_id, key, session_id, inverse_id);
+CREATE INDEX google_inverse_keys_record ON google_inverse_keys(session_id, inverse_id);
 
 CREATE TRIGGER google_inverse_keys_add AFTER INSERT ON google_inverses
 BEGIN
