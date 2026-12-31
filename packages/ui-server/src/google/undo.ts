@@ -166,6 +166,8 @@ export interface GoogleUndoListing {
   truncated: boolean;
   /** Every unknown change of the chat, expired ones included, until its chat is deleted or disconnect purges it. */
   unknown: { count: number; changes: GoogleUnknownChange[] };
+  /** Present only while an undo or a Calendar review is held back, Google being disconnected or not known to be connected (#5974). */
+  withheld?: true;
 }
 
 /** `reads`: each read request Google asked this undo to approve, and its answer (#5774); absent when it asked none. */
@@ -1257,36 +1259,48 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     }
   };
 
-  function list(sessionId: string): GoogleUndoListing {
+  /**
+   * `connected` false, the host's Google being disconnected or that not known (#5974): nothing is offered, and
+   * `withheld` says so. An Undo that would be is left out. A Calendar change whose review would be is still listed,
+   * without the review: its row is what says the change was confirmed, which this host's own record knows either way.
+   * What was used, or may have changed, is listed as ever.
+   */
+  function list(sessionId: string, connected = true): GoogleUndoListing {
     const at = now();
     const { recent, unknown } = options.inverses.rows(sessionId, options.brainId, 1000);
+    let withheld = false;
     const inverses = recent
       .slice(0, 1000)
       .reverse()
-      .map((row): GoogleUndoEntry => {
+      .flatMap((row): GoogleUndoEntry[] => {
         const verdict = availability(row, at);
-        return {
+        const review = "reason" in verdict && verdict.reason === "separate_approval";
+        if (!connected && (review || !("reason" in verdict))) {
+          withheld = true;
+          if (!review) return [];
+        }
+        const entry: GoogleUndoEntry = {
           inverseId: row.inverse_id,
           callId: row.call_id,
           turnId: row.turn_id,
           operation: row.operation,
           createdAt: row.created_at,
           expiresAt: row.expires_at,
-          ...(row.operation.startsWith("calendar.")
-            ? { compensation: "reason" in verdict && verdict.reason === "separate_approval" }
-            : {}),
+          ...(row.operation.startsWith("calendar.") ? { compensation: review && connected } : {}),
           undo:
             "reason" in verdict
               ? { available: false, reason: verdict.reason }
               : { available: true, reason: null },
           ...readsOf(row),
         };
+        return [entry];
       });
     const changes = unknown.map((row) => unknownChange(row, at));
     return {
       inverses,
       truncated: recent.length > 1000,
       unknown: { count: changes.reduce((sum, change) => sum + change.count, 0), changes },
+      ...(withheld ? { withheld: true as const } : {}),
     };
   }
 

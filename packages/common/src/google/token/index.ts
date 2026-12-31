@@ -87,6 +87,7 @@ export {
   GOOGLE_DISCONNECT_FILE,
   GOOGLE_DISCONNECT_PATHS,
   googleDisconnectPendingLedger,
+  googleDisconnectPurge,
   googleDisconnectUnfinished,
   readGoogleDisconnectIntent,
   removeGoogleDisconnectIntent,
@@ -96,6 +97,7 @@ export {
   type GoogleDisconnectIntent,
   type GoogleDisconnectIntentRead,
   type GoogleDisconnectPath,
+  type GoogleDisconnectPurge,
 } from "./disconnect-intent.js";
 export {
   GOOGLE_HOME_FILES,

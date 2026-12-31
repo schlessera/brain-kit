@@ -217,7 +217,9 @@ function googleSettingsAccount(
     revocation: status.revocation ? { ...status.revocation } : null,
     disconnect: status.disconnect
       ? {
-          ...status.disconnect,
+          phase: status.disconnect.phase,
+          cause: status.disconnect.cause,
+          at: status.disconnect.at,
           // A revocation the disconnect could not make still stands at Google until the owner ends it (#5599 part C, review F1).
           manualStep:
             status.disconnect.cause === "revocation_failed" ? GOOGLE_DISCONNECT_MANUAL_STEP : null,

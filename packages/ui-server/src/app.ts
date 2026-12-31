@@ -2896,11 +2896,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         // The recorder and its recovery are the host's owner's, by the Google tools' rule (#5945).
         hostOwner: googleOwner,
         log: authLog,
-        getGoogle: async (principalId) => {
-          if (
-            googlePrincipalKind(resolvePrincipal(db, principalId), authMode, Date.now()) !== "owner"
-          )
-            return undefined;
+        getGoogle: async () => {
           const status = await google.status();
           return {
             state: status.state,

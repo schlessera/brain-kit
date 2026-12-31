@@ -20,6 +20,7 @@ import {
 } from "../src/google/state-writes.js";
 import type { Every } from "../src/cron/scratch-prune.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
+import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
 import {
   GOOGLE_HOST_LEASE_RENEW_MS,
   GOOGLE_HOST_LEASE_TTL_MS,
@@ -106,6 +107,49 @@ test("google send locks are unique across sessions and release matches the ownin
   expect(await state.acquireSendLock({ ...lock, cardId: "new" })).toBe("acquired");
   await state.releaseSendLock("ithaca", "card");
   expect(db.query("SELECT card_id FROM google_send_locks").get()).toEqual({ card_id: "new" });
+});
+test("google decision store: once the write receipts were emptied, a decision of an earlier generation keeps neither its receipt nor its inverse, in a kept chat too (#5974)", async () => {
+  const { db, writer, state, inverse, event } = fixture();
+  const store = createGoogleDisconnectStore(db, writer);
+  const decision = (callId: string, epoch: number, host = "ithaca-host") =>
+    state.commitGoogleDecision(
+      { ...event, payload: { ...event.payload, callId, inverseId: callId } } as GoogleDecisionEvent,
+      { ...inverse, callId, inverseId: callId },
+      { writer: host, epoch },
+    );
+  const kept = () => [
+    (
+      db
+        .query(
+          "SELECT json_extract(payload,'$.callId') AS id FROM governance_events WHERE kind='google_reversible_action' ORDER BY id",
+        )
+        .all() as { id: string }[]
+    ).map((row) => row.id),
+    (
+      db.query("SELECT inverse_id AS id FROM google_inverses ORDER BY inverse_id").all() as {
+        id: string;
+      }[]
+    ).map((row) => row.id),
+  ];
+  await decision("bow", 0);
+  expect(kept(), "DECISION_BEFORE_THE_PURGE_KEPT").toEqual([["bow"], ["bow"]]);
+  // This step alone, as when the audit store's own could not run.
+  expect(
+    await store.purge("google_write_receipts", ["ithaca"], null, {
+      writer: "ithaca-host",
+      epoch: 1,
+    }),
+    "RECEIPTS_PURGED",
+  ).toBe(0);
+  await expectRejection(decision("loom", 0), "a disconnect purged after its call was admitted");
+  expect(kept(), "LATE_DECISION_KEEPS_NOTHING").toEqual([["bow"], ["bow"]]);
+  // A call admitted after the purge, and another host's, record as before.
+  await decision("oar", 1);
+  await decision("raft", 0, "aeaea-host");
+  expect(kept(), "LATER_AND_OTHER_DECISIONS_KEPT").toEqual([
+    ["bow", "oar", "raft"],
+    ["bow", "oar", "raft"],
+  ]);
 });
 test("google card cleanup still works after its chat is retired, and withdraws only prepared inverses", async () => {
   const { db, state, lock, event, inverse } = fixture();

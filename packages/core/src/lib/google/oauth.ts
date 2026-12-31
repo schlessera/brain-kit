@@ -30,7 +30,7 @@ import {
   googleConnectionDigest,
   googleConnectionMarker,
   googleDisconnectPendingLedger,
-  googleDisconnectUnfinished,
+  googleDisconnectPurge,
   openGoogleEnvelope,
   readGoogleDisconnectIntent,
   readGoogleTokenFile,
@@ -38,6 +38,7 @@ import {
   removeGoogleRevocation,
   sealGoogleEnvelope,
   writeGoogleTokenFile,
+  type GoogleDisconnectIntentRead,
   type GoogleTokenFetch,
   type GoogleTokenRecord,
 } from "@schlessera/brain-common/internal/google-token";
@@ -481,31 +482,40 @@ export function googleLedgerRun(path: string | null): string {
 }
 
 /**
+ * Where the owner confirms a kept disconnect again so that its purge finishes (#5775, #5974), as connect's refusal and
+ * `brain google status` both name it: each unfinished path, or, when that is unknown, wherever it was started. Null
+ * when its purge is complete.
+ */
+export function googleConfirmDisconnectAgain(
+  kept: Exclude<GoogleDisconnectIntentRead, { state: "none" }>,
+): string | null {
+  const purge = googleDisconnectPurge(kept);
+  if (purge.state === "complete") return null;
+  if (purge.state === "unknown")
+    return `where it was started: ${CONFIRM_AGAIN.host}, or ${CONFIRM_AGAIN.cli}`;
+  // The CLI's purge waiting for a ledger finishes only in a run with that ledger set.
+  const ledger = kept.state === "kept" ? googleDisconnectPendingLedger(kept.intent, null) : null;
+  return purge.confirm
+    .map((path) =>
+      path === "cli" && ledger ? `with ${googleLedgerRun(ledger.path)}` : CONFIRM_AGAIN[path],
+    )
+    .join(" and ");
+}
+
+/**
  * Refuses `disconnect_unfinished` while the kept disconnect's purge has not completed (#5775): a connect now would
  * remove the record and bring back what the purge left (remembered approvals, undo records, training confirmations).
  * The record stays, so Google stays closed. `stored` says the new token is already in the home.
  */
 function refuseUnfinishedDisconnect(home: string, stored = false): void {
   const kept = readGoogleDisconnectIntent(home);
-  if (!googleDisconnectUnfinished(kept)) return;
-  const unfinished =
-    kept.state === "kept"
-      ? (Object.keys(CONFIRM_AGAIN) as (keyof typeof CONFIRM_AGAIN)[]).filter(
-          (path) => kept.intent.purges[path] === "unfinished",
-        )
-      : [];
-  const why = unfinished.length
-    ? "The last Google disconnect did not finish its purge, so connecting now would bring back what it left: remembered approvals, undo records and training confirmations."
-    : "The recorded disconnect in the Google home (disconnect.json) cannot be read, or was kept before it recorded its purge, so whether its purge finished is unknown.";
-  // The CLI's purge waiting for a ledger finishes only in a run with that ledger set.
-  const ledger = kept.state === "kept" ? googleDisconnectPendingLedger(kept.intent, null) : null;
-  const where = unfinished.length
-    ? unfinished
-        .map((path) =>
-          path === "cli" && ledger ? `with ${googleLedgerRun(ledger.path)}` : CONFIRM_AGAIN[path],
-        )
-        .join(" and ")
-    : `where it was started: ${CONFIRM_AGAIN.host}, or ${CONFIRM_AGAIN.cli}`;
+  if (kept.state === "none") return;
+  const where = googleConfirmDisconnectAgain(kept);
+  if (where === null) return;
+  const why =
+    googleDisconnectPurge(kept).state === "unfinished"
+      ? "The last Google disconnect did not finish its purge, so connecting now would bring back what it left: remembered approvals, undo records and training confirmations."
+      : "The recorded disconnect in the Google home (disconnect.json) cannot be read, or was kept before it recorded its purge, so whether its purge finished is unknown.";
   refuse(
     "disconnect_unfinished",
     `${why} Confirm the disconnect again ${where}, then connect. ${
