@@ -40,9 +40,10 @@ import {
   rowToRunRollup,
   summarizeRollups,
   type AwaitableActivityStore,
-  type RunRollupDbRow,
   type SpanRow,
 } from "./store.js";
+import { runRollupRow } from "./rollup-helpers.js";
+import { skippedRows } from "../db/skipped-rows.js";
 
 /**
  * The turn that calls `query_activity` (#5942): the principal that started
@@ -122,14 +123,17 @@ export function runActivityQuery(
         ROLLUP_ROW_PRINCIPAL,
         visiblePrincipals(viewer, store, "rollups"),
       );
-      const rows = (
-        db
-          .query(
-            `SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}
+      const rows = runRollupRow
+        .readable(
+          db
+            .query(
+              `SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}
              ORDER BY started_at DESC LIMIT ?`,
-          )
-          .all(since, ...visible.params, limit) as RunRollupDbRow[]
-      ).map(rowToRunRollup);
+            )
+            .all(since, ...visible.params, limit),
+          skippedRows(log),
+        )
+        .map(rowToRunRollup);
       return {
         windowHours: hoursBack,
         running: running(),
@@ -172,9 +176,9 @@ export function runActivityQuery(
         // frozen triple for a finished run without waiting for detail
         // pruning. Explicit nulls (AE3): a still-running run has no rollup
         // yet, and unknown must never read as $0.
-        const rollupRow = db
-          .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-          .get(query.runId) as RunRollupDbRow | null;
+        const rollupRow = runRollupRow.maybe(
+          db.query("SELECT * FROM activity_run_rollups WHERE run_id = ?").get(query.runId),
+        );
         const liveRollup = rollupRow ? rowToRunRollup(rollupRow) : null;
         return {
           runId: query.runId,
@@ -205,9 +209,9 @@ export function runActivityQuery(
         };
       }
       const row = runShown
-        ? (db
-            .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-            .get(query.runId) as RunRollupDbRow | null)
+        ? runRollupRow.maybe(
+            db.query("SELECT * FROM activity_run_rollups WHERE run_id = ?").get(query.runId),
+          )
         : null;
       if (!row) return lifecycle ? { runId: query.runId } : unknown;
       const rollup = rowToRunRollup(row);
@@ -239,11 +243,13 @@ export function runActivityQuery(
         ROLLUP_ROW_PRINCIPAL,
         visiblePrincipals(viewer, store, "rollups"),
       );
-      const rows = (
-        db
-          .query(`SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`)
-          .all(since, ...visible.params) as RunRollupDbRow[]
-      ).map(rowToRunRollup);
+      const rows = runRollupRow
+        .all(
+          db
+            .query(`SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`)
+            .all(since, ...visible.params),
+        )
+        .map(rowToRunRollup);
       const digest = viewer.sees(HOST_MATERIAL) ? latestActivityDigest(db) : null;
       const summary = summarizeRollups(rows);
       return {

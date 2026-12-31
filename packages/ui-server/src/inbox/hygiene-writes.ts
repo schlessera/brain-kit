@@ -122,6 +122,10 @@ export class HygieneAuthorityError extends Error {}
 
 import { procedureCaller, registerWireError } from "../db/write-worker.js";
 import { inboxWriter } from "./write-runtime.js";
+import { rowShape, text as textColumn } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const reviewRow = rowShape("hygiene review", { data_json: textColumn });
+const priorAttemptRow = rowShape("hygiene attempt", { request_json: textColumn });
 
 export const url = import.meta.url;
 registerWireError("HygieneAuthorityError", (error) => new HygieneAuthorityError(error.message));
@@ -146,9 +150,9 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
       throw new HygieneAuthorityError("Human review authority is required");
   }
   function state(): HygieneReviewState {
-    const row = db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get() as {
-      data_json: string;
-    } | null;
+    const row = reviewRow.maybe(
+      db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get(),
+    );
     return row ? hygieneReviewStateSchema.parse(JSON.parse(row.data_json)) : IDLE_REVIEW;
   }
   function save(review: HygieneReviewState) {
@@ -733,11 +737,13 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
             e.fingerprint !== item.hygiene.fingerprint
           )
             throw new Error("Effect does not name this finding");
-          const prior = db
-            .query(
-              "SELECT request_json FROM hygiene_effect_attempts WHERE item_id = ? ORDER BY rowid DESC LIMIT 1",
-            )
-            .get(item.id) as { request_json: string } | null;
+          const prior = priorAttemptRow.maybe(
+            db
+              .query(
+                "SELECT request_json FROM hygiene_effect_attempts WHERE item_id = ? ORDER BY rowid DESC LIMIT 1",
+              )
+              .get(item.id),
+          );
           if (["resolved", "dismissed", "snoozed"].includes(item.status)) {
             if (prior?.request_json !== JSON.stringify(request))
               throw new Error("Action was already resolved differently");

@@ -39,6 +39,24 @@ import { journalCheck, journalStatement, JournalStatementRefused } from "../brai
 import { processAlive, SELF } from "../brain/process-identity.js";
 import type { WriterGate } from "../brain/writer-gate.js";
 import { restoreJournalPath } from "../brain/revert-files.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const mediaEffectRow = rowShape<Row>("media effect", {
+  id: text,
+  principal_id: text,
+  finding_id: text,
+  fingerprint: text,
+  action: text,
+  source_id: nullable(text),
+  journal_turn_id: text,
+  state: text,
+  pid: number,
+  pid_start: text,
+  requested_at: number,
+  plan: text,
+  versions: text,
+  receipt: text,
+});
 
 type PlanFile = HygieneMediaPlan["files"][number];
 type Row = {
@@ -151,7 +169,9 @@ export function createMediaEffects(
   const runningHere = new Set<string>();
   // Reads use the UI connection the journal file is attached to; every write is an accounted journal write.
   const rowOf = (id: string) =>
-    db.query("SELECT * FROM turn_journal_media_operations WHERE id=?").get(id) as Row | null;
+    mediaEffectRow.maybe(
+      db.query("SELECT * FROM turn_journal_media_operations WHERE id=?").get(id),
+    );
   const save = async (
     row: Row,
     state: string,
@@ -692,11 +712,13 @@ export function createMediaEffects(
    * the same per-file rule. Each runs once, under the writer gate.
    */
   async function recover(): Promise<void> {
-    const rows = db
-      .query(
-        `SELECT * FROM turn_journal_media_operations WHERE state IN (${ACTIVE.map((s) => `'${s}'`).join(",")}) ORDER BY requested_at,rowid`,
-      )
-      .all() as Row[];
+    const rows = mediaEffectRow.all(
+      db
+        .query(
+          `SELECT * FROM turn_journal_media_operations WHERE state IN (${ACTIVE.map((s) => `'${s}'`).join(",")}) ORDER BY requested_at,rowid`,
+        )
+        .all(),
+    );
     for (const row of rows) {
       if (
         runningHere.has(row.id) ||

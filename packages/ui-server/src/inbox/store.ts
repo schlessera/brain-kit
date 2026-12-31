@@ -28,6 +28,55 @@ import {
 } from "@schlessera/brain-ui-sdk/schemas";
 import { assertInboxTransition, clampInboxStakes, inboxPriority } from "./state.js";
 import { recordActionEpisode } from "./notify.js";
+import {
+  nullable,
+  number,
+  oneOf,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const threadDbRow = rowShape<ThreadRow>("inbox thread", {
+  id: text,
+  trust_class: oneOf("trusted", "untrusted"),
+  source: oneOf("share", "cli"),
+  status: oneOf("open", "closed"),
+  stakes: number,
+  deadline: nullable(number),
+  created_at: number,
+  last_seen_at: number,
+  state_md: text,
+  projection_seq: number,
+  compaction_pending: number,
+  deleted_at: nullable(number),
+});
+const itemDbRow = rowShape<ItemRow>("inbox item", {
+  id: text,
+  thread_id: text,
+  dedup_key: text,
+  data_json: text,
+  deleted_at: nullable(number),
+});
+const threadSeqRow = rowShape("thread sequence", { seq: number });
+const checkpointRow = rowShape<CheckpointRow>("checkpoint", {
+  id: text,
+  thread_id: text,
+  item_id: nullable(text),
+  run_id: nullable(text),
+  seq: number,
+  created_at: number,
+  kind: oneOf("run", "compaction"),
+  state_md: text,
+  facts_json: text,
+});
+const highWaterRow = rowShape("thread sequence", { thread_id: text, seq: number });
+const cursorRow = rowShape("change cursor", { cursor: number });
+const changeRow = rowShape("inbox change", {
+  change_id: number,
+  thread_id: text,
+  seq: number,
+  data_json: text,
+});
 
 export type InboxStoreSnapshot = Pick<
   InboxSnapshot,
@@ -338,14 +387,14 @@ export class InboxStore {
     return this.db.transaction(fn).immediate();
   }
   private threadRow(id: string): ThreadRow {
-    const row = this.db
-      .query("SELECT * FROM inbox_threads WHERE id = ?")
-      .get(id) as ThreadRow | null;
+    const row = threadDbRow.maybe(
+      this.db.query("SELECT * FROM inbox_threads WHERE id = ?").get(id),
+    );
     if (!row) throw new Error("Inbox thread not found");
     return row;
   }
   private itemRow(id: string): ItemRow {
-    const row = this.db.query("SELECT * FROM inbox_items WHERE id = ?").get(id) as ItemRow | null;
+    const row = itemDbRow.maybe(this.db.query("SELECT * FROM inbox_items WHERE id = ?").get(id));
     if (!row) throw new Error("Inbox item not found");
     return row;
   }
@@ -362,9 +411,9 @@ export class InboxStore {
         "INSERT INTO inbox_thread_sequences (thread_id, seq) VALUES (?, 1) ON CONFLICT(thread_id) DO UPDATE SET seq = seq + 1",
       )
       .run(threadId);
-    const { seq } = this.db
-      .query("SELECT seq FROM inbox_thread_sequences WHERE thread_id = ?")
-      .get(threadId) as { seq: number };
+    const { seq } = threadSeqRow.one(
+      this.db.query("SELECT seq FROM inbox_thread_sequences WHERE thread_id = ?").get(threadId),
+    );
     this.db
       .query(
         "INSERT INTO inbox_changes (thread_id, item_id, seq, kind, data_json) VALUES (?, ?, ?, ?, ?)",
@@ -474,9 +523,9 @@ export class InboxStore {
     if (input.source !== "share" && input.source !== "cli")
       throw new Error("Unsupported inbox source");
     return this.write(() => {
-      const existing = this.db
-        .query("SELECT * FROM inbox_items WHERE dedup_key = ?")
-        .get(input.dedupKey) as ItemRow | null;
+      const existing = itemDbRow.maybe(
+        this.db.query("SELECT * FROM inbox_items WHERE dedup_key = ?").get(input.dedupKey),
+      );
       const now = this.now();
       assertTime(now);
       if (existing) {
@@ -527,23 +576,25 @@ export class InboxStore {
   }
 
   getThread(id: string): InboxThread | null {
-    const row = this.db
-      .query("SELECT * FROM inbox_threads WHERE id = ? AND deleted_at IS NULL")
-      .get(id) as ThreadRow | null;
+    const row = threadDbRow.maybe(
+      this.db.query("SELECT * FROM inbox_threads WHERE id = ? AND deleted_at IS NULL").get(id),
+    );
     return row ? wireThread(row) : null;
   }
   getItem(id: string): InboxItem | null {
-    const row = this.db
-      .query("SELECT * FROM inbox_items WHERE id = ? AND deleted_at IS NULL")
-      .get(id) as ItemRow | null;
+    const row = itemDbRow.maybe(
+      this.db.query("SELECT * FROM inbox_items WHERE id = ? AND deleted_at IS NULL").get(id),
+    );
     return row ? wireItem(row) : null;
   }
   checkpoints(threadId: string): InboxCheckpoint[] {
-    return (
-      this.db
-        .query("SELECT * FROM inbox_checkpoints WHERE thread_id = ? ORDER BY seq")
-        .all(threadId) as CheckpointRow[]
-    ).map(checkpoint);
+    return checkpointRow
+      .all(
+        this.db
+          .query("SELECT * FROM inbox_checkpoints WHERE thread_id = ? ORDER BY seq")
+          .all(threadId),
+      )
+      .map(checkpoint);
   }
   projectionForRun(threadId: string): {
     thread: InboxThread;
@@ -919,26 +970,26 @@ export class InboxStore {
 
   snapshot(): InboxStoreSnapshot {
     const read = (): InboxStoreSnapshot => {
-      const threads = (
-        this.db
-          .query("SELECT * FROM inbox_threads WHERE deleted_at IS NULL ORDER BY id")
-          .all() as ThreadRow[]
-      ).map(wireThread);
-      const items = (
-        this.db
-          .query("SELECT * FROM inbox_items WHERE deleted_at IS NULL ORDER BY id")
-          .all() as ItemRow[]
-      ).map(wireItem);
+      const threads = threadDbRow
+        .all(
+          this.db.query("SELECT * FROM inbox_threads WHERE deleted_at IS NULL ORDER BY id").all(),
+        )
+        .map(wireThread);
+      const items = itemDbRow
+        .all(this.db.query("SELECT * FROM inbox_items WHERE deleted_at IS NULL ORDER BY id").all())
+        .map(wireItem);
       const highWaterSeq = Object.fromEntries(
-        (
-          this.db
-            .query("SELECT thread_id, seq FROM inbox_thread_sequences ORDER BY thread_id")
-            .all() as { thread_id: string; seq: number }[]
-        ).map((row) => [row.thread_id, row.seq]),
+        highWaterRow
+          .all(
+            this.db
+              .query("SELECT thread_id, seq FROM inbox_thread_sequences ORDER BY thread_id")
+              .all(),
+          )
+          .map((row) => [row.thread_id, row.seq]),
       );
-      const { cursor } = this.db
-        .query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes")
-        .get() as { cursor: number };
+      const { cursor } = cursorRow.one(
+        this.db.query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes").get(),
+      );
       return { threads, items, highWaterSeq, cursor };
     };
     return readSnapshot(this.db, read);
@@ -947,14 +998,11 @@ export class InboxStore {
     assertTime(cursor);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000)
       throw new Error("Invalid inbox change limit");
-    const rows = this.db
-      .query("SELECT * FROM inbox_changes WHERE change_id > ? ORDER BY change_id LIMIT ?")
-      .all(cursor, limit) as {
-      change_id: number;
-      thread_id: string;
-      seq: number;
-      data_json: string;
-    }[];
+    const rows = changeRow.all(
+      this.db
+        .query("SELECT * FROM inbox_changes WHERE change_id > ? ORDER BY change_id LIMIT ?")
+        .all(cursor, limit),
+    );
     return rows.map((row) =>
       inboxChangeSchema.parse({
         ...JSON.parse(row.data_json),
@@ -972,9 +1020,9 @@ export class InboxStore {
   catchUp(cursor: number, limit: number): InboxStoreCatchUp | null {
     return readSnapshot(this.db, () => {
       const changes = this.changesSince(cursor, limit + 1);
-      const last = this.db
-        .query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes")
-        .get() as { cursor: number };
+      const last = cursorRow.one(
+        this.db.query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes").get(),
+      );
       if (changes.length > limit || last.cursor < cursor) return null;
       const highWaterSeq: Record<string, number> = Object.create(null);
       for (const change of changes) highWaterSeq[change.threadId] = change.seq;

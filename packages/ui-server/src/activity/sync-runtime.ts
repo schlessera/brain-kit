@@ -12,7 +12,22 @@
  */
 import type { Database } from "bun:sqlite";
 
+import { spanOutcome } from "./rollup-helpers.js";
 import type { SpanOutcome } from "./store.js";
+import {
+  nullable,
+  number,
+  rowShape,
+  text as textColumn,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const syncSpanRow = rowShape<SpanRecord>("sync span", {
+  run_id: textColumn,
+  started_at: number,
+  ended_at: nullable(number),
+  outcome: spanOutcome,
+  attrs: nullable(textColumn),
+});
 
 /** How the latest sync run stands on invoking an agent. */
 type SyncAgentState =
@@ -81,16 +96,18 @@ function agentState(row: SpanRecord, attrs: Record<string, unknown>): SyncAgentS
 
 /** The sync runtime status, from the activity store behind `db`. */
 export function readSyncRuntime(db: Database): SyncRuntimeStatus {
-  const latestRow = db
-    .query(`${SYNC_ROOTS} ORDER BY started_at DESC LIMIT 1`)
-    .get() as SpanRecord | null;
-  const observedRow = db
-    .query(
-      `${SYNC_ROOTS} AND json_extract(attrs, '$."brain.runtime.version"') IS NOT NULL
+  const latestRow = syncSpanRow.maybe(
+    db.query(`${SYNC_ROOTS} ORDER BY started_at DESC LIMIT 1`).get(),
+  );
+  const observedRow = syncSpanRow.maybe(
+    db
+      .query(
+        `${SYNC_ROOTS} AND json_extract(attrs, '$."brain.runtime.version"') IS NOT NULL
        AND json_extract(attrs, '$."brain.runtime.name"') IS NOT NULL
        ORDER BY started_at DESC LIMIT 1`,
-    )
-    .get() as SpanRecord | null;
+      )
+      .get(),
+  );
 
   let latest: SyncRunRuntime | null = null;
   if (latestRow) {

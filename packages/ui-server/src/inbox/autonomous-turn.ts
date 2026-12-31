@@ -85,6 +85,9 @@ import { ProviderThreadRefusedError } from "../brain/provider-mask-refusal.js";
 import { admitOriginThread, type OriginThreadAdmission } from "./provenance.js";
 import { protectedPaths } from "@schlessera/brain-common/internal/protected-paths";
 import { clipUtf8 } from "../clip-utf8.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const originThreadRow = rowShape("origin item", { thread_id: text });
 
 export type AutonomousEscalation = {
   runId: string;
@@ -296,11 +299,13 @@ async function executeAutonomousTurn(
     providerTypeSelectors(policy.policy).length > 0;
   // Activity-linked items may share a run id. Only the admitted budget item
   // selects the origin; a model-authored record is never a scope grant.
-  const origin = deps.db
-    .query(`SELECT i.thread_id FROM inbox_budget_reservations r
+  const origin = originThreadRow.maybe(
+    deps.db
+      .query(`SELECT i.thread_id FROM inbox_budget_reservations r
     JOIN inbox_items i ON i.id = r.item_id WHERE r.run_id = ? AND r.principal_id = ?
     AND r.status = 'active' AND r.runtime_acquired_at IS NOT NULL AND i.deleted_at IS NULL`)
-    .get(input.turnId, principalId) as { thread_id: string } | null;
+      .get(input.turnId, principalId),
+  );
   if (!origin) throw new BackendRequestError("Autonomous inbox origin is unavailable.");
   // Own immutable request policy for the attempt; callbacks cannot widen it.
   // Governance events (#1651) and roadblocks (#1671) go to the same database as the attempt.

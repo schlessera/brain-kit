@@ -13,12 +13,21 @@ import {
 } from "../share/staging.js";
 import { AuthorityHeld, retryHeld, type AuthorityHold } from "../brain/authority-hold.js";
 import { publishedArrival, stagedArrivalDigest } from "./arrival.js";
-import { inboxIntakeWrites, IntakeAuthorizationError } from "./intake-writes.js";
+import {
+  inboxIntakeWrites,
+  IntakeAuthorizationError,
+  receiptRow,
+  type Receipt,
+} from "./intake-writes.js";
 export { IntakeAuthorizationError, IntakeKeyConflictError } from "./intake-writes.js";
 import {
   createProtectedTargetCheck,
   ProtectedTargetRefusedError,
 } from "../brain/protected-target.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const stagingIdRow = rowShape("intake receipt", { staging_id: text });
+const receiptStateRow = rowShape("intake receipt", { state: text });
 
 /**
  * Refuses a staging directory in a turn's admitted protection set (#2876),
@@ -51,16 +60,6 @@ class CompensationHeld extends Error {
   }
 }
 
-interface Receipt {
-  staging_id: string;
-  source: "share" | "cli";
-  principal_id: string;
-  dedup_key: string;
-  content_hash: string;
-  state: "preparing" | "committed" | "cleanup";
-  result_json: string | null;
-}
-
 /** Concrete intake for this UI store. It stages bytes and never dispatches work. */
 export function createInboxIntake(db: Database, brainRoot: string, log?: Logger) {
   const write = inboxIntakeWrites(db);
@@ -76,9 +75,11 @@ export function createInboxIntake(db: Database, brainRoot: string, log?: Logger)
       throw new IntakeAuthorizationError("Intake credential is no longer usable");
   }
   function committed(key: string): Receipt | null {
-    return db
-      .query("SELECT * FROM inbox_intake_receipts WHERE dedup_key = ? AND state = 'committed'")
-      .get(key) as Receipt | null;
+    return receiptRow.maybe(
+      db
+        .query("SELECT * FROM inbox_intake_receipts WHERE dedup_key = ? AND state = 'committed'")
+        .get(key),
+    );
   }
   /** `run` admits the removal at a turn's write boundary (#2869); without one it runs at once. */
   async function clean(
@@ -105,19 +106,21 @@ export function createInboxIntake(db: Database, brainRoot: string, log?: Logger)
     guard?: StagingGuard,
     run?: (remove: () => void) => Promise<void>,
   ): Promise<void> {
-    const rows = db
-      .query(
-        "SELECT staging_id FROM inbox_intake_receipts WHERE state = 'cleanup' OR (state = 'preparing' AND reconcile_after <= ?)",
-      )
-      .all(Date.now()) as { staging_id: string }[];
+    const rows = stagingIdRow.all(
+      db
+        .query(
+          "SELECT staging_id FROM inbox_intake_receipts WHERE state = 'cleanup' OR (state = 'preparing' AND reconcile_after <= ?)",
+        )
+        .all(Date.now()),
+    );
     for (const { staging_id: id } of rows) {
       if (active.has(id)) continue;
       await write("reconcile", id, Date.now());
       // Another process may have committed a later row while this sweep awaited
       // cleanup of an earlier one. Never compensate a newly committed receipt.
-      const row = db
-        .query("SELECT state FROM inbox_intake_receipts WHERE staging_id = ?")
-        .get(id) as { state: string } | null;
+      const row = receiptStateRow.maybe(
+        db.query("SELECT state FROM inbox_intake_receipts WHERE staging_id = ?").get(id),
+      );
       if (row?.state !== "cleanup") continue;
       try {
         await clean(id, guard, run);
@@ -346,11 +349,11 @@ export function createInboxIntake(db: Database, brainRoot: string, log?: Logger)
       }),
     protectedIds: () =>
       new Set(
-        (
-          db
-            .query("SELECT staging_id FROM inbox_intake_receipts WHERE state != 'cleanup'")
-            .all() as { staging_id: string }[]
-        ).map((row) => row.staging_id),
+        stagingIdRow
+          .all(
+            db.query("SELECT staging_id FROM inbox_intake_receipts WHERE state != 'cleanup'").all(),
+          )
+          .map((row) => row.staging_id),
       ),
     // An intake's owned cleanup may start as the intake settles: wait for that too.
     close: async () => {

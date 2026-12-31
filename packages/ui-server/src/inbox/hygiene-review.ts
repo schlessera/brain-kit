@@ -49,6 +49,22 @@ import {
   type Result,
   type Attempt,
 } from "./hygiene-writes.js";
+import {
+  nullable,
+  number,
+  rowShape,
+  text as textColumn,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const reviewRow = rowShape("hygiene review", { data_json: textColumn });
+const attemptRow = rowShape<Attempt>("hygiene attempt", {
+  id: textColumn,
+  item_id: textColumn,
+  principal_id: textColumn,
+  request_json: textColumn,
+  effect_json: textColumn,
+  wait_until: nullable(number),
+});
 export { HygieneAuthorityError } from "./hygiene-writes.js";
 
 const id = z.string().min(1).max(256),
@@ -133,9 +149,9 @@ export function createHygieneReview(
     return host.merge(listed as never, (await own) as never);
   }
   function state(): HygieneReviewState {
-    const row = db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get() as {
-      data_json: string;
-    } | null;
+    const row = reviewRow.maybe(
+      db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get(),
+    );
     return row ? hygieneReviewStateSchema.parse(JSON.parse(row.data_json)) : IDLE_REVIEW;
   }
   function action(itemId: string): InboxActionItem {
@@ -532,11 +548,13 @@ export function createHygieneReview(
   ): Promise<HygieneReviewRead & { mediaUndo: HygieneMediaReceipt }> {
     authority(principalId);
     if (!media) throw new Error("Media effects are unavailable");
-    const attempts = db
-      .query(
-        "SELECT * FROM hygiene_effect_attempts WHERE status = 'finished' AND principal_id = ? ORDER BY rowid DESC",
-      )
-      .all(principalId) as Attempt[];
+    const attempts = attemptRow.all(
+      db
+        .query(
+          "SELECT * FROM hygiene_effect_attempts WHERE status = 'finished' AND principal_id = ? ORDER BY rowid DESC",
+        )
+        .all(principalId),
+    );
     const attempt = attempts.find((a) => mediaOperationId(a.id) === journalId);
     if (!attempt) throw new Error("Media receipt unavailable");
     const item = action(attempt.item_id),
@@ -803,9 +821,11 @@ export function createHygieneReview(
     return { replay: false, followUpId: undefined };
   }
   async function recover(itemId?: string) {
-    const attempts = db
-      .query("SELECT * FROM hygiene_effect_attempts WHERE status = 'started' ORDER BY rowid")
-      .all() as Attempt[];
+    const attempts = attemptRow.all(
+      db
+        .query("SELECT * FROM hygiene_effect_attempts WHERE status = 'started' ORDER BY rowid")
+        .all(),
+    );
     for (const attempt of attempts) {
       if ((itemId && attempt.item_id !== itemId) || inFlight.has(attempt.item_id)) continue;
       const e = hygieneEffectSchema.parse(JSON.parse(attempt.effect_json));

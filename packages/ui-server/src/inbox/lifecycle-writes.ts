@@ -8,6 +8,10 @@ import { reconcileInboxBudgets } from "./budget.js";
 import { failInboxWork, sweepInboxLifecycle } from "./actions.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { inboxRunIsLive, inboxThreadAwaitingSettlement } from "./lifetime.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const expiredClaimRow = rowShape("claimed item", { id: text, run_id: nullable(text) });
+const cursorRow = rowShape("change cursor", { cursor: number });
 
 export const url = import.meta.url;
 export function setup(db: Database) {
@@ -19,11 +23,13 @@ export function setup(db: Database) {
     return db
       .transaction(() => {
         reconcileInboxBudgets(db, now());
-        const rows = db
-          .query(
-            "SELECT id, run_id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND status = 'claimed' AND lease_until <= ? ORDER BY id",
-          )
-          .all(now()) as { id: string; run_id: string | null }[];
+        const rows = expiredClaimRow.all(
+          db
+            .query(
+              "SELECT id, run_id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND status = 'claimed' AND lease_until <= ? ORDER BY id",
+            )
+            .all(now()),
+        );
         let recovered = 0;
         for (const { id, run_id } of rows) {
           if (run_id && inboxRunIsLive(db, run_id)) continue;
@@ -37,9 +43,9 @@ export function setup(db: Database) {
 
   function heartbeat(): void {
     db.transaction(() => {
-      const { cursor } = db
-        .query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes")
-        .get() as { cursor: number };
+      const { cursor } = cursorRow.one(
+        db.query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes").get(),
+      );
       store.commit([
         { kind: "heartbeat", name: HEARTBEAT_NAME, tickAt: now(), changeCursor: cursor },
       ]);

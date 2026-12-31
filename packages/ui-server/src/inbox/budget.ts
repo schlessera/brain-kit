@@ -8,6 +8,50 @@ import { createInboxStore, type InboxReservation } from "./store.js";
 import { createInboxAction } from "./actions.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { inboxRunIsLive } from "./lifetime.js";
+import {
+  nullable,
+  number,
+  oneOf,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const reservationRow = rowShape<ReservationRow>("budget reservation", {
+  id: text,
+  item_id: text,
+  run_id: nullable(text),
+  attempt: number,
+  principal_id: text,
+  model: text,
+  billing_mode: oneOf("subscription", "api"),
+  local_day: text,
+  reserve_kind: oneOf("normal", "emergency"),
+  reserved_cost_usd: number,
+  reserved_turns: number,
+  charged_cost_usd: nullable(number),
+  charged_turns: nullable(number),
+  observed_cost_usd: nullable(number),
+  pricing_json: nullable(text),
+  status: text,
+  runtime_acquired_at: nullable(number),
+});
+const ownerThreadRow = rowShape("inbox item", { threadId: text });
+const unreservedRunRow = rowShape("autonomous run", {
+  started_at: number,
+  effective_cost_usd: nullable(number),
+});
+const activeCountRow = rowShape("active count", { active: number });
+const rootUsageRow = rowShape("root span", {
+  attrs: nullable(text),
+  cost_usd: nullable(number),
+  origin: text,
+});
+const rollupCostRow = rowShape("rollup", {
+  effective_cost_usd: nullable(number),
+  billing_mode: nullable(oneOf("subscription", "api")),
+  origin: text,
+  ended_at: nullable(number),
+});
 
 export interface InboxBudgetConfig {
   spendUsd: number;
@@ -131,9 +175,9 @@ function tokenCost(
   return { cost, unpriced };
 }
 function reservation(db: Database, runId: string): ReservationRow | null {
-  const rows = db
-    .query("SELECT * FROM inbox_budget_reservations WHERE run_id = ?")
-    .all(runId) as ReservationRow[];
+  const rows = reservationRow.all(
+    db.query("SELECT * FROM inbox_budget_reservations WHERE run_id = ?").all(runId),
+  );
   // Preserve legacy rows, but never execute/settle an ambiguous ownership join.
   if (rows.length > 1) throw new Error("Ambiguous autonomous reservation");
   return rows[0] ?? null;
@@ -154,10 +198,12 @@ function notice(
   // An item may already be tombstoned during lease recovery. Its retained
   // thread can still receive a notice; a removed/closed thread stays removed.
   // Display lifecycle must never prevent conservative spend reconciliation.
-  const owner = db
-    .query(`SELECT i.thread_id AS threadId FROM inbox_items i
+  const owner = ownerThreadRow.maybe(
+    db
+      .query(`SELECT i.thread_id AS threadId FROM inbox_items i
     JOIN inbox_threads t ON t.id = i.thread_id WHERE i.id = ? AND t.deleted_at IS NULL AND t.status = 'open'`)
-    .get(itemId) as { threadId: string } | null;
+      .get(itemId),
+  );
   if (!owner) return;
   const store = createInboxStore(db, { now: () => now });
   const id = `budget-${createHash("sha256").update(classKey).digest("hex")}`;
@@ -241,9 +287,9 @@ export function createInboxBudget(
   const store = createInboxStore(db, { now });
 
   function totals(day: string) {
-    const rows = db
-      .query("SELECT * FROM inbox_budget_reservations WHERE local_day = ?")
-      .all(day) as ReservationRow[];
+    const rows = reservationRow.all(
+      db.query("SELECT * FROM inbox_budget_reservations WHERE local_day = ?").all(day),
+    );
     const normal = { cost: 0, turns: 0 },
       emergency = { cost: 0, turns: 0 };
     let unpricedRuns = 0;
@@ -271,18 +317,17 @@ export function createInboxBudget(
       throw new Error("Invalid autonomous budget day");
     // Existing/unaccounted autonomous Activity is not a free hole. Restrict by
     // origin and omit reservation-backed runs to avoid counting them twice.
-    const history = db
-      .query(`SELECT run_id, started_at, effective_cost_usd FROM activity_run_rollups
+    const history = unreservedRunRow.all(
+      db
+        .query(`SELECT run_id, started_at, effective_cost_usd FROM activity_run_rollups
       WHERE origin = 'autonomous' AND started_at >= ? AND started_at < ?
       AND NOT EXISTS (SELECT 1 FROM inbox_budget_reservations r WHERE r.run_id = activity_run_rollups.run_id)
       UNION ALL SELECT run_id, started_at, NULL FROM activity_spans s WHERE origin = 'autonomous' AND parent_span_id IS NULL
       AND started_at >= ? AND started_at < ?
       AND NOT EXISTS (SELECT 1 FROM activity_run_rollups h WHERE h.run_id = s.run_id)
       AND NOT EXISTS (SELECT 1 FROM inbox_budget_reservations r WHERE r.run_id = s.run_id)`)
-      .all(utcDay - DAY_MS, utcDay + 2 * DAY_MS, utcDay - DAY_MS, utcDay + 2 * DAY_MS) as Array<{
-      started_at: number;
-      effective_cost_usd: number | null;
-    }>;
+        .all(utcDay - DAY_MS, utcDay + 2 * DAY_MS, utcDay - DAY_MS, utcDay + 2 * DAY_MS),
+    );
     for (const run of history) {
       if (inboxBudgetDay(run.started_at, config.timeZone) !== day) continue;
       normal.cost += money(run.effective_cost_usd ?? config.spendUsd + config.emergencySpendUsd);
@@ -328,9 +373,13 @@ export function createInboxBudget(
         // Reservation and lease admission share this immediate transaction.
         // Count operations rather than batch items. Terminal settlement occurs
         // after backend unwind, so an in-flight writer cannot free its slot early.
-        const { active } = db
-          .query("SELECT COUNT(*) AS active FROM inbox_budget_reservations WHERE status = 'active'")
-          .get() as { active: number };
+        const { active } = activeCountRow.one(
+          db
+            .query(
+              "SELECT COUNT(*) AS active FROM inbox_budget_reservations WHERE status = 'active'",
+            )
+            .get(),
+        );
         if (active >= maxAutonomousRuns) return null;
         const bounded = op.maximumTokens ? tokens(op.maximumTokens, true) : null;
         if (op.maximumTokens && !bounded) throw new Error("Invalid autonomous token bounds");
@@ -484,25 +533,20 @@ export function settleInboxBudgetRun(
   const row = reservation(db, runId);
   if (!row || row.status !== "active") return false;
   if (inboxRunIsLive(db, runId)) return false;
-  const root = db
-    .query(
-      "SELECT attrs, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd, origin FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
-    )
-    .get(runId) as {
-    attrs: string | null;
-    cost_usd: number | null;
-    origin: string;
-  } | null;
-  const rollup = db
-    .query(
-      "SELECT effective_cost_usd, billing_mode, origin, ended_at FROM activity_run_rollups WHERE run_id = ?",
-    )
-    .get(runId) as {
-    effective_cost_usd: number | null;
-    billing_mode: BillingMode | null;
-    origin: string;
-    ended_at: number | null;
-  } | null;
+  const root = rootUsageRow.maybe(
+    db
+      .query(
+        "SELECT attrs, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd, origin FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
+      )
+      .get(runId),
+  );
+  const rollup = rollupCostRow.maybe(
+    db
+      .query(
+        "SELECT effective_cost_usd, billing_mode, origin, ended_at FROM activity_run_rollups WHERE run_id = ?",
+      )
+      .get(runId),
+  );
   if (status === "settled" && rollup?.ended_at == null) return false;
   if ((root && root.origin !== "autonomous") || (rollup && rollup.origin !== "autonomous"))
     throw new Error("Budget run has a non-autonomous origin");
@@ -611,10 +655,12 @@ export function releaseInboxBudgetWithoutRun(db: Database, id: string, now: numb
 export function reconcileInboxBudgets(db: Database, now = Date.now()): number {
   return db
     .transaction(() => {
-      const rows = db
-        .query(`SELECT r.* FROM inbox_budget_reservations r JOIN inbox_items i ON i.id = r.item_id
+      const rows = reservationRow.all(
+        db
+          .query(`SELECT r.* FROM inbox_budget_reservations r JOIN inbox_items i ON i.id = r.item_id
       WHERE r.status = 'active' AND (i.deleted_at IS NOT NULL OR i.status != 'claimed' OR i.lease_until <= ? OR i.attempts != r.attempt)`)
-        .all(now) as ReservationRow[];
+          .all(now),
+      );
       let recovered = 0;
       for (const row of rows) {
         if (row.run_id && settleInboxBudgetRun(db, row.run_id, "released", now)) recovered++;

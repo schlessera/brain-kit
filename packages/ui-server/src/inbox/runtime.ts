@@ -7,6 +7,10 @@ import { failInboxWork } from "./actions.js";
 import { createInboxCleanup } from "./cleanup.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { inboxLifecycleWrites } from "./lifecycle-writes.js";
+import { number, rowShape } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const readyCountRow = rowShape("ready count", { count: number });
+const heartbeatRow = rowShape("scheduler heartbeat", { tick_at: number });
 
 export const INBOX_TICK_MS = 60_000;
 export const INBOX_STALE_MS = 180_000;
@@ -113,11 +117,13 @@ export function createInboxRuntime(
       // whole engine is wired, never for the recovery-only app.
       if (dispatchEnabled && deps.route) await deps.route(controller.signal);
       const at = now();
-      const { count } = db
-        .query(
-          "SELECT COUNT(*) AS count FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND type != 'cleanup_pending' AND status = 'ready' AND expires_at > ? AND (wait_until IS NULL OR wait_until <= ?) AND attempts < max_attempts",
-        )
-        .get(at, at) as { count: number };
+      const { count } = readyCountRow.one(
+        db
+          .query(
+            "SELECT COUNT(*) AS count FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND type != 'cleanup_pending' AND status = 'ready' AND expires_at > ? AND (wait_until IS NULL OR wait_until <= ?) AND attempts < max_attempts",
+          )
+          .get(at, at),
+      );
       // Empty ticks never construct a recorder or call inference. An absent
       // dispatcher also leaves ready work untouched until the full-v1 gates.
       if (count === 0 || !dispatchEnabled) return pass;
@@ -193,9 +199,11 @@ export function createInboxRuntime(
     tick,
     async poke() {
       if (closed) return { ...result(), rearmed: false, closed: true };
-      const row = db
-        .query("SELECT tick_at FROM inbox_scheduler_heartbeats WHERE name = ?")
-        .get(HEARTBEAT_NAME) as { tick_at: number } | null;
+      const row = heartbeatRow.maybe(
+        db
+          .query("SELECT tick_at FROM inbox_scheduler_heartbeats WHERE name = ?")
+          .get(HEARTBEAT_NAME),
+      );
       const rearmed = !row || now() - row.tick_at >= INBOX_STALE_MS;
       if (rearmed) arm();
       return { ...(await tick()), rearmed, closed: false };

@@ -4,6 +4,9 @@ import { inboxLifecycleWrites } from "./lifecycle-writes.js";
 import { removeStagedArrival } from "../share/staging-fs.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { reapInboxThreadLifetimes } from "./lifetime.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const cleanupItemRow = rowShape("cleanup item", { id: text });
 
 interface CleanupItemOutcome {
   id: string;
@@ -51,11 +54,13 @@ export function createInboxCleanup(
     request?.signal?.throwIfAborted();
     request?.assertAuthorized?.();
     assertInboxRecoveryReady(db);
-    const rows = db
-      .query(
-        "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND type = 'cleanup_pending' AND status IN ('ready','claimed') ORDER BY id LIMIT ?",
-      )
-      .all(request ? 200 : -1) as { id: string }[];
+    const rows = cleanupItemRow.all(
+      db
+        .query(
+          "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND type = 'cleanup_pending' AND status IN ('ready','claimed') ORDER BY id LIMIT ?",
+        )
+        .all(request ? 200 : -1),
+    );
     const report: CleanupReport = {
       cleaned: 0,
       failed: 0,
