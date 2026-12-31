@@ -17,15 +17,19 @@ import { tempDirs } from "../../../tests/helpers/temp";
 import { ADAPTERS } from "../src/scrape";
 import {
   BROWSER_BOARDS,
+  ENTITY_HTML,
   LITERAL_HTML,
   LITERAL_TEXT,
   UNKNOWN_PAY,
   type BoardAudit,
   answers,
   auditRun,
+  entityBoard,
+  entityRows,
   expectedRows,
   fixture,
   jobPage,
+  keptEntities,
   keptLiteral,
   literalBoard,
   literalRows,
@@ -281,6 +285,18 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
       expect(literalRows(rows, db)).toEqual(board.rows.map((row) => keptLiteral(row.source_id)));
     },
   );
+
+  test.each(each)("%s: HTML entities are stored as a reader sees them (#6911)", async (_, b) => {
+    const board = entityBoard(b);
+    const captured = page(Object.values(board.listing)[0]);
+    const listing = board.detail
+      ? captured
+      : captured.replace(/(?<="description": ")Architect and operate[^"]*/, () => ENTITY_HTML);
+    expect(listing.includes(ENTITY_HTML)).toBe(!board.detail);
+    const { rows, db } = await run(board, { listing, detail: jobPage(ENTITY_HTML) });
+
+    expect(entityRows(rows, db)).toEqual(board.rows.map((row) => keptEntities(row.source_id)));
+  });
 
   test.each(each)("%s: a stored description when the job is listed again (#1816)", async (_, b) => {
     const board = literalBoard(b);

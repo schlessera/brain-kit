@@ -440,17 +440,22 @@ export const literalBoard = (board: BoardAudit): BoardAudit => ({
   rows: board.rows.map((row) => ({ ...row, describedBy: "<navigator>" })),
 });
 
-/** The rows that hold `LITERAL_TEXT`: what is stored, scored and found by search. */
-export function literalRows(rows: StoredRow[], dbPath: string) {
+/**
+ * The rows that hold `LITERAL_TEXT`: what is stored, scored and found by search.
+ * `lt` is a word of the text only while `&lt;` is still written out.
+ */
+export const literalRows = (rows: StoredRow[], dbPath: string) =>
+  foundRows(rows, dbPath, "navigator AND lt");
+
+function foundRows(rows: StoredRow[], dbPath: string, words: string) {
   const db = openDatabase(dbPath);
   try {
-    // `lt` is a word of the text only while `&lt;` is still written out.
     const found = db
       .query(
         `SELECT source_id FROM jobs WHERE id IN
-           (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH 'description_text:(navigator AND lt)')`,
+           (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ?)`,
       )
-      .all() as Array<{ source_id: string }>;
+      .all(`description_text:(${words})`) as Array<{ source_id: string }>;
     const ids = new Set(found.map((row) => row.source_id));
     return rows.map((row) => ({
       source_id: row.source_id,
@@ -467,6 +472,28 @@ export function literalRows(rows: StoredRow[], dbPath: string) {
 export const keptLiteral = (source_id: string) => ({
   source_id,
   text: LITERAL_TEXT,
+  scored: true,
+  found: true,
+});
+
+/** A sentence in HTML with a named, a decimal and a hexadecimal entity in its words (#6911). */
+export const ENTITY_HTML =
+  "K&uuml;ste &#8211; Fl&#246;&szlig;er &#x26; Stra&#xDF;e: the crew&rsquo;s &amp;uuml;";
+export const ENTITY_TEXT =
+  "K\u00fcste \u2013 Fl\u00f6\u00dfer & Stra\u00dfe: the crew\u2019s &uuml;";
+
+/** The board, scored on a word that only the decoded sentence holds. */
+export const entityBoard = (board: BoardAudit): BoardAudit => ({
+  ...board,
+  rows: board.rows.map((row) => ({ ...row, describedBy: "k\u00fcste" })),
+});
+
+export const entityRows = (rows: StoredRow[], dbPath: string) =>
+  foundRows(rows, dbPath, "k\u00fcste AND fl\u00f6\u00dfer AND stra\u00dfe");
+
+export const keptEntities = (source_id: string) => ({
+  source_id,
+  text: ENTITY_TEXT,
   scored: true,
   found: true,
 });

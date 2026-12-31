@@ -13,15 +13,19 @@ import { ADAPTERS, runScrape } from "../src/scrape";
 import { ALL_SOURCES, RETIRED_SOURCES, SOURCES } from "../src/types";
 import {
   BROWSER_BOARDS,
+  ENTITY_HTML,
   HTTP_BOARDS,
   LITERAL_HTML,
   LITERAL_TEXT,
   UNKNOWN_PAY,
   answers,
   auditRun,
+  entityBoard,
+  entityRows,
   expectedRows,
   fixture,
   jobPage,
+  keptEntities,
   keptLiteral,
   literalBoard,
   literalRows,
@@ -1099,6 +1103,73 @@ describe("a description that writes tags and entities as text (#1816)", () => {
     const { rows } = await auditRun(remotely, teased(teaser), dbPath());
 
     expect(rows[0].description_text).toBe(text);
+  });
+});
+
+describe("a description with HTML entities (#6911)", () => {
+  test.each(HTTP_BOARDS.map((entry) => [entry.source, entry] as const))(
+    "%s: it is stored, scored and found as a reader sees it",
+    async (_, entry) => {
+      const board = entityBoard(entry);
+      const [url, path] = Object.entries(board.listing)[0];
+      const captured = page(path);
+      const listing = captured
+        .replace(/<p>Lead the hull review.*?<\/p>/, () => ENTITY_HTML)
+        .replace(/Werden Sie Audio Transcriber[^<]*/, () => ENTITY_HTML);
+      expect(listing.includes(ENTITY_HTML)).toBe(!board.detail || board.source === "remotelyde");
+      const base = answers(board, { detail: jobPage(ENTITY_HTML) });
+      const db = dbPath();
+      const { rows } = await auditRun(
+        board,
+        (asked) => (asked === url ? listing : base(asked)),
+        db,
+      );
+
+      // A feed's second posting keeps its own description.
+      const kept = board.detail ? board.rows : board.rows.slice(0, 1);
+      expect(entityRows(rows, db).slice(0, kept.length)).toEqual(
+        kept.map((row) => keptEntities(row.source_id)),
+      );
+    },
+  );
+
+  test("weworkremotely: escaped for XML, it is stored the same", async () => {
+    const board = entityBoard(HTTP_BOARDS.find((entry) => entry.source === "weworkremotely")!);
+    const [url, path] = Object.entries(board.listing)[0];
+    const listing = page(path).replace(/<!\[CDATA\[<p>Lead the hull review.*?\]\]>/, () =>
+      Bun.escapeHTML(ENTITY_HTML),
+    );
+    expect(listing).toContain("K&amp;uuml;ste");
+    const base = answers(board);
+    const db = dbPath();
+    const { rows } = await auditRun(board, (asked) => (asked === url ? listing : base(asked)), db);
+
+    expect(entityRows(rows, db)[0]).toEqual(keptEntities(board.rows[0].source_id));
+  });
+
+  test("a job page with only an entity space is no description", async () => {
+    const board = HTTP_BOARDS.find((entry) => entry.source === "simplyhired")!;
+    const { rows, result } = await auditRun(
+      board,
+      answers(board, { detail: jobPage("<p>&#160;&#xA0;</p>") }),
+      dbPath(),
+    );
+
+    expect(rows.map((row) => row.description_text)).toEqual([null]);
+    expect(result).toMatchObject({ jobs_enriched: 0, enrichment_failed: 1 });
+  });
+
+  test("simplyhired: a card's title and company are read the same way", async () => {
+    const board = HTTP_BOARDS.find((entry) => entry.source === "simplyhired")!;
+    const [row] = board.rows;
+    const listing = page(Object.values(board.listing)[0])
+      .replaceAll(row.title, "K&uuml;sten&shy;wache &#8211; Pylos")
+      .replaceAll(row.company, "Odysseus&rsquo; Crew");
+    const { rows } = await auditRun(board, answers(board, { listing }), dbPath());
+
+    expect(rows.map(({ source_id, title, company }) => [source_id, title, company])).toEqual([
+      [row.source_id, "K\u00fcstenwache \u2013 Pylos", "Odysseus\u2019 Crew"],
+    ]);
   });
 });
 

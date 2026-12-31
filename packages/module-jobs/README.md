@@ -318,6 +318,9 @@ description is never replaced and a row described by an earlier run is not
 fetched again. `builtin` reads its descriptions off its own listing's
 structured data and needs no detail page.
 
+A description is stored as text, for search and scoring: tags are removed and
+each HTML entity is decoded once. An unknown entity stays as written.
+
 When a job is listed again, a description in the listing replaces the stored
 one. A description taken from a job page stays as it was first stored.
 
