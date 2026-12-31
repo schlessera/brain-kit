@@ -13,7 +13,7 @@ type LedgerChild = {
   stdout: ReadableStream<Uint8Array>;
   stderr: ReadableStream<Uint8Array>;
   exited: Promise<number>;
-  readonly signalCode: string | null;
+  readonly signalCode?: string | null;
   readonly pid?: number;
   readonly exitCode?: number | null;
 };
