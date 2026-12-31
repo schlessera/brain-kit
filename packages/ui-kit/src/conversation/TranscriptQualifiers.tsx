@@ -222,9 +222,8 @@ export function TranscriptQualifiers(p: TranscriptQualifiersProps) {
         aria-controls={`${id}-details`}
         aria-describedby={shown ? `${id}-tooltip` : undefined}
         {...triggerProps}
-        onPointerEnter={(event) => {
+        onPointerEnter={() => {
           if (trigger.current) takeScheme(trigger.current);
-          triggerProps.onPointerEnter(event);
         }}
         onFocus={() => {
           if (trigger.current) {

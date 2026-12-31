@@ -126,7 +126,7 @@ export interface GoogleSettingsPolicyRead {
     reversible: "deny" | "ask" | "allow";
     irreversible: "deny" | "ask";
   };
-  /** Every catalog operation, in catalog order, with its base class and its override. */
+  /** Every catalog operation, in catalog order, with the class whose mode it follows (`base`) and its override. */
   operations: Array<{
     id: string;
     base: "read" | "reversible" | "irreversible";

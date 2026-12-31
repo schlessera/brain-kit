@@ -474,7 +474,6 @@ test("google refuses irreversible allow, allow on an irreversible operation and 
   for (const [yaml, path] of [
     ["google: { modes: { irreversible: allow } }", "google.modes.irreversible"],
     ["google: { modes: { read: ask } }", "google.modes.read"],
-    ["google: { operations: { gmail.trash: allow } }", 'google.operations["gmail.trash"]'],
     // Draft delete left the catalog (#4214): its id is no operation, whatever its mode.
     ["google: { operations: { gmail.draft.delete: deny } }", "google.operations"],
     [
@@ -495,6 +494,8 @@ test("google refuses irreversible allow, allow on an irreversible operation and 
   for (const yaml of [
     "google: { operations: { gmail.trash: ask, gmail.draft.send: deny, gmail.modify: allow, gmail.draft.save: ask, gmail.search: deny } }",
     "google: { modes: { read: deny, reversible: deny, irreversible: deny } }",
+    // A trash an undo can restore may skip its card, only by its own name (#6003).
+    "google: { operations: { gmail.trash: allow } }",
   ]) {
     expect(parse(yaml).ok, `GOOGLE_MODE_ACCEPTED: ${yaml}`).toBe(true);
   }

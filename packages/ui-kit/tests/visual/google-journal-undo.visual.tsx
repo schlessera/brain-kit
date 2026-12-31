@@ -15,7 +15,8 @@
  * the answered lines under an undone row, allowed once and not allowed, and
  * the row beside it whose undo answered none; ReadsWithheld owns a withheld
  * answer's line under a refusal; ReceiptReads owns the answered lines under
- * the escalated draft update's receipt (#5774). The focus
+ * the escalated draft update's receipt (#5774). UnknownReads owns no baseline:
+ * its lines are the ones Reads paints, in the list Unknown paints (#5968). The focus
  * stories (FocusAfterUndo, FocusAfterDropped) own no baseline. Each story's play
  * runs before its capture, so each baseline is the state the play ends in.
  * Review captures include every scenario at both widths.
@@ -123,6 +124,8 @@ describe("review captures", () => {
       "UndoNarrow",
       "Unknown",
       "UnknownNarrow",
+      "UnknownReads",
+      "UnknownReadsNarrow",
       "UnknownSetAside",
       "UnknownSetAsideNarrow",
       "Unverified",

@@ -5,8 +5,8 @@
  * real board served on 2026-09-22, captured in
  * `packages/module-jobs/tests/fixtures/jsonld/`. What is short here is the
  * BODY, because these tests are about the wrapper and the walk rather than
- * about job vocabulary — that half is proved against the whole captured
- * documents in `packages/module-jobs/tests/jsonld-mapper.test.ts`.
+ * about job vocabulary — detail-page `JobPosting` extraction against the whole
+ * captured documents is proved in `packages/module-jobs/tests/enrichment.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
 

@@ -49,7 +49,7 @@ import {
   googleBrainId,
   googleLedgerPath,
   openGoogleLedger,
-  unknownGmailModifyInverse,
+  unknownGmailMessagesInverse,
 } from "@schlessera/brain-common/internal/google-ledger";
 import { acquireLock } from "../compute/lock.js";
 import {
@@ -706,7 +706,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
      * changed recorded before its next call (#5520). A terminal shows no card, so a
      * draft update, which escalates without the host's snapshot store, refuses
      * (plan §10), and Google's confirmation of a write is always declined. A
-     * send and a trash are irreversible, so the decision refuses them
+     * send is irreversible, and so is a trash here, where nothing proves its
+     * undo (#6003), so the decision refuses them
      * (`policy_denied/standalone_irreversible`) before any credential, ledger
      * or request (#4214). The server's home refuses `host_home`, as
      * disconnect does, before the credential, the ledger or any request: an
@@ -1075,7 +1076,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           const draftId = result.inverseResult?.id;
           const earned =
             "message_ids" in result.result
-              ? (unknownGmailModifyInverse(prepared.inverse.inverse, result.result.message_ids) ??
+              ? (unknownGmailMessagesInverse(prepared.inverse.inverse, result.result.message_ids) ??
                 undefined)
               : undefined;
           try {
