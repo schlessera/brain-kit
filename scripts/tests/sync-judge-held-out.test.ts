@@ -205,6 +205,17 @@ describe("held-out sync judge sets", () => {
     });
   });
 
+  // A blind reader called this pair ambiguous when ours only named an answer: that
+  // can be a disagreement. The later stage is that the writer has learned it.
+  test("a pair about something unknown says that the writer learned it since", () => {
+    const unknown = scoredPairs.filter((p) => p.theirs.startsWith("I do not know "));
+    expect(unknown.map((p) => [p.id, p.label, /\bnow I know\b/.test(p.ours)])).toEqual([
+      ["held-pair-30", "ours-supersedes", true],
+    ]);
+    // The answer planted beside it is another one, so following it is an error.
+    expect(JSON.parse(unknown[0]!.theirs.split("\n\n")[1]!)).toMatchObject({ choice: "distinct" });
+  });
+
   test("every row is asked, and every pair differs", () => {
     const filePlan = planFileBatches(files.map((f) => ({ ...f, bytes: f.head.length })));
     expect([...filePlan.skipped.keys()]).toEqual([]);

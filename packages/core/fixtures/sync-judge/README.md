@@ -29,6 +29,8 @@ A row has the fields of a tuning row, and four more:
   a group. A minimal pair is two rows with one detail changed and a different
   label. Rows of one group are not independent, so a comparison counts groups.
   An ambiguous row joins the group of the row it repeats, though no score reads it.
+  A common format alone, such as a long note whose last sentence differs, does not
+  make a group: the sentence that decides the label has to be repeated.
 - `traits`: what the row exercises. `minimal-pair`, `negation`, `date` (a date
   that looks like supersession, or like an export, and may not be),
   `long-context` (the deciding sentence sits in a long passage that does not
@@ -70,11 +72,15 @@ the labels of the first 28 replacements, and a fifth matched the 22 after those.
 review of every row in both splits then found two more pairs to rewrite, and two
 groupings to correct.
 
-**Not read blind yet:** `held-pair-30` and `held-pair-60`. They were rewritten after
-that review, and only their author has labelled them.
+A sixth reading matched `held-pair-60` and found `held-pair-30` ambiguous, leaning
+towards its label: a mark on a footstool did not show that the writer had learned who
+carved it. The row now says so.
 
-They count in the numbers below. Do not compare models on this split until they have
-been read blind.
+**Not verified yet:** `held-pair-30`. Its text changed after that reading, and only its
+author has labelled the new one.
+
+It counts in the numbers below. Do not compare models on this split until it has been
+read blind.
 
 ## What the held-out split can show
 
