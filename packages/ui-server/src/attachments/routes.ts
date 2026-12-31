@@ -8,6 +8,7 @@ import {
   SHARE_MAX_CONCURRENT_INTAKE,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AppEnv } from "../app-env.js";
+import type { Principal } from "../db/principals.js";
 import { DraftAuthError, DraftError, type AwaitableDraftStore } from "../drafts/store.js";
 import { sanitizeFileName } from "../share/staging.js";
 import { detectKind } from "./detect.js";
@@ -108,6 +109,8 @@ interface AttachmentRoutesDeps {
    * chat whose sent message names it (`attachmentReadableBy`). False, and a read that throws, answer as an unknown id.
    */
   readable(fileId: string, principalId: string): boolean;
+  /** Whether the login the request came with is still valid now. */
+  principalValid(principal: Principal): boolean;
   log?: Logger;
 }
 
@@ -304,6 +307,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
       intake,
       run,
       readableRow,
+      principalValid: deps.principalValid,
     }),
   );
 

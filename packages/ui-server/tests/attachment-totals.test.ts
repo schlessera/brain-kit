@@ -9,7 +9,7 @@ import { addRef, draftReferencedBytes, insertAttachment } from "../src/attachmen
 import { reconcileAttachments } from "../src/attachments/sweep";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
-import { createDraftStore } from "../src/drafts/store";
+import { createDraftStore, DraftAuthError } from "../src/drafts/store";
 import { addPhoto, addSheet, openSet } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
@@ -262,6 +262,20 @@ test("every write that reads the charge repairs a lost total and happens once (#
   ).toEqual(seen.map(([name, , sum]) => [name, sum]));
   expect(seen[1]![1]).toBe(50);
   expect(seen[5]![1]).toBe(950);
+});
+
+test("a write that runs again after a repair asks for its login again (#6886)", () => {
+  const { db, store, owner } = setup();
+  lose(db);
+  db.run(
+    "CREATE TRIGGER while_repairing AFTER INSERT ON attachment_pool BEGIN UPDATE principals SET revoked_at = 1; END",
+  );
+  expect(
+    () => store.reserveAttachment(owner, "draft-ithaca", { bytes: 40, instanceId: "test" }),
+    "RETRY_IS_AUTHORIZED_AGAIN",
+  ).toThrow(DraftAuthError);
+  expect(db.query("SELECT COUNT(*) AS n FROM attachment_reservations").get()).toEqual({ n: 0 });
+  expect(pool(db)).toHaveLength(1);
 });
 
 test("boot restores a lost total too, and finds nothing left to correct after a write did (#6886)", async () => {

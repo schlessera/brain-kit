@@ -511,15 +511,49 @@ test("reading a set whose pool total is lost repairs it once and answers as befo
   const before = await read();
   expect(before.status).toBe(200);
   const total = () =>
-    t.app.db.query("SELECT bytes, corrected_at FROM attachment_pool").get() as {
+    t.app.db.query("SELECT bytes, corrected_at, corrected_bytes FROM attachment_pool").get() as {
       bytes: number;
       corrected_at: number | null;
+      corrected_bytes: number | null;
     } | null;
   const { bytes } = total()!;
   seedServingDb(t.app.db, (seeding) => seeding.run("DELETE FROM attachment_pool"));
-  expect(await read(), "READ_ANSWERS_AS_BEFORE").toEqual(before);
+  // Two reads that find it missing together: the second repair finds nothing left to correct.
+  expect(await Promise.all([read(), read()]), "READ_ANSWERS_AS_BEFORE").toEqual([before, before]);
   const repaired = total();
-  expect(repaired).toEqual({ bytes, corrected_at: expect.any(Number) });
+  expect(repaired, "CORRECTION_RECORDED_ONCE").toEqual({
+    bytes,
+    corrected_at: expect.any(Number),
+    corrected_bytes: bytes,
+  });
   expect(await read()).toEqual(before);
   expect(total(), "READ_REPAIRS_ONCE").toEqual(repaired);
 });
+
+// The write worker's repair commits each change with it, so it lands exactly while the read waits.
+test.each([
+  ["the set left its draft", "DELETE FROM attachment_refs", 404],
+  ["the set is being deleted", "UPDATE attachment_files SET state = 'deleting'", 404],
+  ["the login was revoked", "UPDATE principals SET revoked_at = 1", 401],
+])(
+  "a read that waited for a lost total's repair is refused when meanwhile %s (#6886)",
+  async (_name, change, status) => {
+    const { t, call, setOf } = await boot();
+    const setId = await setOf(1);
+    const read = async () => {
+      const response = await call(`/attachments/${setId}/photos`);
+      return { status: response.status, body: await response.json() };
+    };
+    expect((await read()).status).toBe(200);
+    seedServingDb(t.app.db, (seeding) => {
+      seeding.run("DELETE FROM attachment_pool");
+      seeding.run(
+        `CREATE TRIGGER while_waiting AFTER INSERT ON attachment_pool BEGIN ${change}; END`,
+      );
+    });
+    const waited = await read();
+    expect(waited.status, "WAITED_READ_IS_ASKED_AGAIN").toBe(status);
+    expect(waited, "REFUSED_AS_THE_NEXT_READ_IS").toEqual(await read());
+    expect(t.app.db.query("SELECT COUNT(*) AS n FROM attachment_pool").get()).toEqual({ n: 1 });
+  },
+);

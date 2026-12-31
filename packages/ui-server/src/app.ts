@@ -3298,6 +3298,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         store: drafts,
         instanceId: attachmentInstanceId,
         waitForBoot: () => attachmentsReady,
+        principalValid: (principal) => host.isPrincipalValid(principal),
         readable: attachmentReadable,
         log: observability.logger("attachments"),
       }),
