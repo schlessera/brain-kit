@@ -18,6 +18,7 @@ import type { HostOwner } from "../src/activity/audience";
 import { createActivityStore } from "../src/activity/store";
 import type { AppEnv } from "../src/app-env";
 import { createUiDb } from "../src/db/client";
+import { getSetting } from "../src/db/settings";
 import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
 import type { SafetyRecordingStatus, SafetyRecovery } from "../src/governance/safety-store";
 import type { AuthMode } from "../src/middleware/auth";
@@ -48,6 +49,20 @@ const LATCHED: SafetyRecordingStatus = {
   retained: false,
   lastRecovery: null,
 };
+
+/** A connected Google account, as the owner reads it. */
+const GOOGLE = { state: "available", reason: null, revocation: null, disconnect: null } as const;
+
+/** The host-wide aggregates (#5933), each by its method and path. */
+const AGGREGATES = [
+  ["GET", "/api/activity/stats"],
+  ["GET", "/api/activity/inbox"],
+  ["POST", "/api/activity/inbox/ack-all"],
+  ["POST", "/api/activity/inbox/1/ack"],
+  ["POST", "/api/activity/digest/generate"],
+  ["GET", "/api/activity/digest"],
+  ["POST", "/api/activity/digest/dismiss"],
+] as const;
 
 const recover = (): RequestInit => ({
   method: "POST",
@@ -97,6 +112,7 @@ function fixture(authMode: AuthMode, wrap: (rule: HostOwner) => HostOwner = (rul
             recovered.push(actor);
             return { recovered: true, trigger: "owner", actor, at: 8, gapped: 0, cause: null };
           },
+          getGoogle: async () => GOOGLE,
           hostOwner,
           log,
         }),
@@ -278,6 +294,118 @@ test("an owner rule that cannot be read refuses that request alone as requireOwn
     "READABLE_RULE_SAFETY_RECORDING_SHOWN",
   ).toEqual(LATCHED);
   expect(f.logs.records().length, "READABLE_RULE_LOGS_NOTHING").toBe(3);
+});
+
+test("an owner rule that cannot be read refuses each Activity aggregate as requireOwner() does, changes nothing, and logs only the error's class (#5972)", async () => {
+  let unreadable = false;
+  const f = fixture("password", (rule) => (principal) => {
+    if (unreadable)
+      throw Object.assign(new Error("disk I/O error at the suitors' ledger"), {
+        name: "SQLiteError",
+      });
+    return rule(principal);
+  });
+  const owner = f.as(f.odysseus);
+  const generated = await owner.request("/api/activity/digest/generate", { method: "POST" });
+  expect(generated.status, "READABLE_RULE_DIGEST_GENERATED").toBe(200);
+  const { digest } = await generated.json();
+
+  unreadable = true;
+  for (const [method, path] of AGGREGATES) {
+    const before = f.logs.records().length;
+    expect(
+      await said(await owner.request(path, { method })),
+      `UNREADABLE_RULE_${method}_${path}_ANSWERED_AS_REQUIRE_OWNER`,
+    ).toEqual(await requireOwnerAnswer(f.mentor, method));
+    expect(
+      f.logs
+        .records()
+        .slice(before)
+        .map((r) => [r.severity, r.attributes["error.class"], r.attributes["url.path"]]),
+      `UNREADABLE_RULE_${method}_${path}_LOGGED_BY_CLASS`,
+    ).toEqual([["WARN", "SQLiteError", path]]);
+  }
+  expect(JSON.stringify(f.logs.records()), "UNREADABLE_RULE_NO_ERROR_TEXT").not.toContain("ledger");
+  expect(
+    getSetting(f.db, "activity.lastVisitAt", null),
+    "UNREADABLE_RULE_RECORDS_NO_VISIT",
+  ).toBeNull();
+
+  unreadable = false;
+  expect(
+    await (await owner.request("/api/activity/digest")).json(),
+    "UNREADABLE_RULE_DISMISSED_NOTHING",
+  ).toEqual({ digest, dismissedAt: 0 });
+});
+
+test("GET /api/status asks for google for the host's owner only, and an owner rule that cannot be read omits it with one WARN by class (#5972)", async () => {
+  let unreadable = false;
+  const f = fixture("password", (rule) => (principal) => {
+    if (unreadable)
+      throw Object.assign(new Error("disk I/O error at the suitors' ledger"), {
+        name: "SQLiteError",
+      });
+    return rule(principal);
+  });
+  const read = async (principal: Principal) =>
+    (await f.as(principal).request("/api/status")).json();
+  const readable = await read(f.odysseus);
+  expect(readable.google, "OWNER_SEES_GOOGLE").toEqual(GOOGLE);
+  expect("google" in (await read(f.mentor)), "DELEGATED_AGENT_GOOGLE_OMITTED").toBe(false);
+  expect(f.logs.records(), "READABLE_RULE_LOGS_NOTHING").toEqual([]);
+
+  unreadable = true;
+  const answer = await read(f.odysseus);
+  const { google: _google, safetyRecording: _recording, ...rest } = readable;
+  expect(answer, "UNREADABLE_RULE_KEEPS_THE_REST_OF_STATUS").toEqual({
+    ...rest,
+    uptime: expect.any(Number),
+  });
+  expect(
+    f.logs.records().map((r) => [r.severity, r.attributes["error.class"]]),
+    "UNREADABLE_RULE_STATUS_LOGGED_ONCE_BY_CLASS",
+  ).toEqual([["WARN", "SQLiteError"]]);
+  expect(JSON.stringify(f.logs.records()), "UNREADABLE_RULE_STATUS_NO_ERROR_TEXT").not.toContain(
+    "ledger",
+  );
+});
+
+test("an owner rule only the google field of GET /api/status asks for is logged by class when it cannot be read (#5972)", async () => {
+  const f = fixture("password");
+  const hostOwner: HostOwner = () => {
+    throw Object.assign(new Error("disk I/O error at the suitors' ledger"), {
+      name: "SQLiteError",
+    });
+  };
+  // No recorder: no other field's check logs the failure for it.
+  const routes = new Hono<AppEnv>()
+    .use("*", async (c, next) => {
+      c.set("principal", f.odysseus);
+      await next();
+    })
+    .route(
+      "/api",
+      createStatusRoutes({
+        sourceCommit: "dev",
+        getCronStatus: () => [],
+        isTurnActive: () => false,
+        getGoogle: async () => GOOGLE,
+        hostOwner,
+        log: f.logs.getLogger("auth"),
+      }),
+    );
+  const response = await routes.request("/api/status");
+  expect(response.status, "UNREADABLE_RULE_GOOGLE_ONLY_STATUS_ANSWERS").toBe(200);
+  const status = await response.json();
+  expect(status.activeSession, "UNREADABLE_RULE_GOOGLE_ONLY_STATUS_BODY").toBe(false);
+  expect("google" in status, "UNREADABLE_RULE_GOOGLE_ONLY_OMITTED").toBe(false);
+  expect(
+    f.logs.records().map((r) => [r.severity, r.attributes["error.class"]]),
+    "UNREADABLE_RULE_GOOGLE_ONLY_LOGGED_BY_CLASS",
+  ).toEqual([["WARN", "SQLiteError"]]);
+  expect(JSON.stringify(f.logs.records()), "UNREADABLE_RULE_GOOGLE_ONLY_NO_TEXT").not.toContain(
+    "ledger",
+  );
 });
 
 test("a status router built without the host's owner rule has no owner: an owner login neither sees the recorder nor recovers it", async () => {

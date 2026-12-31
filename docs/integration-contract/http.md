@@ -742,8 +742,9 @@ connect completes. So does a marker another connect published for another
 token than the file holds (since #5612). A marker that cannot be read, or
 holds nothing connect writes, closes Google as `connection_marker_unreadable`
 (since #5612), for that home only, until it reads again or a connect completes;
-every call reads it again. Other principals never receive the field; it
-carries no token, secret or mail.
+every call reads it again. Other principals never receive the field, and a
+request whose owner rule cannot be read omits it, which the host logs by its
+error class (since #5972); it carries no token, secret or mail.
 
 <a id="no-google-owner-under-proxy-auth"></a>
 
@@ -1893,7 +1894,9 @@ login and a system principal never are.
 - `GET /api/activity/stats`, `GET /api/activity/inbox`,
   `POST /api/activity/inbox/ack-all`, `POST /api/activity/inbox/:id/ack` and
   `POST /api/activity/digest/generate` answer the host's owner only; any
-  other principal gets `403 { error: "Owner access required" }`. The stats
+  other principal gets `403 { error: "Owner access required" }`, as does a
+  request whose owner rule cannot be read, which the host logs by its error
+  class (since #5972). The stats
   read the whole session catalog and database, and the inbox is one
   acknowledgement per notification shared by every reader, so neither can be
   cut to one account.
@@ -1901,7 +1904,9 @@ login and a system principal never are.
   records the app visit only for the host's owner; any other principal gets
   `digest: null` and `dismissedAt: 0`, and its own `actions`.
   `POST /api/activity/digest/dismiss` dismisses the stored digest only for
-  the host's owner, and the caller's own `actions` for anyone.
+  the host's owner, and the caller's own `actions` for anyone. A request
+  whose owner rule cannot be read gets the same 403 from both, records no
+  visit and dismisses nothing (since #5972).
 - `GET /api/activity/turn-timings/summary` answers the host's owner only
   (#5945); any other principal gets `403 { error: "Owner access required" }`,
   as does a request whose owner rule cannot be read, which the host logs by

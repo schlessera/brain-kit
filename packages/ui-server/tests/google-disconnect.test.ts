@@ -3131,6 +3131,7 @@ describe("the disconnect kept in the home (#5571)", () => {
         sourceCommit: "dev",
         getCronStatus: () => [],
         isTurnActive: () => false,
+        hostOwner: (principal) => principal.id === f.owner,
         getGoogle: async () => {
           const status = await f.credential.status();
           return {
@@ -3674,8 +3675,8 @@ describe("the host's status", () => {
           sourceCommit: "dev",
           getCronStatus: () => [],
           isTurnActive: () => false,
-          getGoogle: async (id) => {
-            if (id !== owner) return undefined;
+          hostOwner: (principal) => principal.id === owner,
+          getGoogle: async () => {
             const status = await f.credential.status();
             return {
               state: status.state,
@@ -3707,6 +3708,7 @@ describe("the host's status", () => {
         sourceCommit: "dev",
         getCronStatus: () => [],
         isTurnActive: () => false,
+        hostOwner: (principal) => principal.id === owner,
         getGoogle: async () => {
           throw new Error("the loom ledger is unreadable");
         },
