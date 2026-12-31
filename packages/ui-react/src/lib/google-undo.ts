@@ -204,6 +204,18 @@ type CalendarAnswer = CalendarSubmission & {
   checkUntil?: number;
 };
 
+/**
+ * One Undo pressed on this screen, kept so its answer still has a row when the listing leaves the change out (#5974):
+ * its ids and how the listing last named it, nothing else. `pressed`: no listing has settled it yet. `gone`: a listing
+ * that holds nothing back has no such change, so its record is deleted.
+ */
+interface PressedUndo {
+  inverseId: string;
+  /** The sign-in it was pressed under: it is drawn under no other. */
+  signIn: number;
+  row: "pressed" | "listed" | "withheld" | "gone";
+}
+
 export interface GoogleUndoView {
   /** The host's latest readable listing, kept when a later read fails; null until one is read. */
   listing: GoogleUndoListingView | null;
@@ -232,6 +244,8 @@ export interface GoogleUndoView {
    * flight, or no listing read since its answer has settled yet.
    */
   running: readonly string[];
+  /** The undos pressed on this screen, by the call each reverses; read through `unlistedUndo`. */
+  pressed: ReadonlyMap<string, PressedUndo>;
 }
 
 const EMPTY: GoogleUndoView = Object.freeze({
@@ -242,6 +256,7 @@ const EMPTY: GoogleUndoView = Object.freeze({
   refusals: Object.freeze({}),
   reads: Object.freeze({}),
   running: Object.freeze([]) as readonly string[],
+  pressed: new Map(),
 });
 
 /** One listing read in flight. */
@@ -429,6 +444,55 @@ function reconcileCalendarAnswers(
 }
 
 /**
+ * What a listing says of each undo pressed on this screen (#5974). One the host holds back keeps its answer until the
+ * host lists it again. One whose record is deleted keeps only the refusal, and only until the next listing, so a press
+ * is answered and nothing of the change outlives its deletion here. One still running waits for its answer.
+ */
+function reconcilePressed(
+  chat: ChatUndo,
+  listing: GoogleUndoListingView,
+  refusals: Record<string, string>,
+  reads: Record<string, readonly GoogleUndoReadView[]>,
+) {
+  const pressed = new Map(chat.view.pressed);
+  for (const [callId, undo] of pressed) {
+    const { inverseId, row } = undo;
+    if (chat.undos.has(inverseId)) continue;
+    if (listing.inverses.some((entry) => entry.inverseId === inverseId))
+      pressed.set(callId, { ...undo, row: "listed" });
+    else if (listing.withheld) pressed.set(callId, { ...undo, row: "withheld" });
+    else {
+      delete reads[inverseId];
+      if (inverseId in refusals && (row === "pressed" || row === "withheld"))
+        pressed.set(callId, { ...undo, row: "gone" });
+      else {
+        delete refusals[inverseId];
+        pressed.delete(callId);
+      }
+    }
+  }
+  return pressed;
+}
+
+/**
+ * The undo pressed on this screen for a call the listing leaves out (#5974), or null: running, or refused and either
+ * held back by the host or `gone` with its record. A change nobody pressed Undo for here stays left out.
+ */
+export function unlistedUndo(
+  root: BrainUiRoot,
+  view: GoogleUndoView,
+  callId: string,
+): { inverseId: string; running: boolean; gone: boolean } | null {
+  const undo = view.pressed.get(callId);
+  if (!undo || undo.signIn !== root.authLock.epoch()) return null;
+  const { inverseId, row } = undo;
+  const running = view.running.includes(inverseId);
+  return running || inverseId in view.refusals
+    ? { inverseId, running, gone: row === "gone" }
+    : null;
+}
+
+/**
  * Applies the latest read's outcome. A listing replaces the last; a read
  * turned away before any listing says undo is not offered here; any other
  * failure keeps the last listing and marks it unverified, and replaces an
@@ -466,6 +530,7 @@ function applyRead(
     chat.undos.delete(inverseId);
     released.push(hold);
   }
+  if (listing) patch.pressed = reconcilePressed(chat, listing, refusals, reads);
   update(chat, { ...patch, refusals, reads, running: [...chat.undos.keys()] });
   for (const hold of released) hold.release();
 }
@@ -577,13 +642,22 @@ async function undoAnswer(
  * kept for its row, or once any listing shows it finished, the listing's word
  * then standing for it and a later answer giving only the reads it named (#5968). While it runs, every
  * journal of the chat shows the inverse running; a second press anywhere joins
- * it rather than posting again.
+ * it rather than posting again. Its call is remembered, so a listing that then
+ * leaves the change out does not take its answer away (#5974).
  */
 export function undoGoogleInverse(
   root: BrainUiRoot,
   sessionId: string,
   inverseId: string,
 ): Promise<void> {
+  const chat = chatUndo(root, sessionId);
+  const entry = chat.view.listing?.inverses.find((candidate) => candidate.inverseId === inverseId);
+  if (entry && !chat.undos.has(inverseId)) {
+    const signIn = root.authLock.epoch();
+    const pressed = new Map(chat.view.pressed);
+    pressed.set(entry.callId, { inverseId, signIn, row: "pressed" });
+    update(chat, { pressed });
+  }
   return holdChange(root, sessionId, inverseId, () => undoAnswer(root, sessionId, inverseId));
 }
 

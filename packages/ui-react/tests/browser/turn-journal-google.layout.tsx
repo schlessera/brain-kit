@@ -238,6 +238,96 @@ for (const width of [320, 1280])
       );
       await shot("offered");
     });
+    test(`${theme} ${width}: an Undo refused while Google is disconnected keeps its answer and focus on its row`, async () => {
+      viewport = { width: innerWidth, height: innerHeight };
+      previousTheme = document.documentElement.dataset.theme;
+      outer = await commands.formViewport(width, 700);
+      await page.viewport(width, 700);
+      document.documentElement.dataset.theme = theme;
+      const refusal =
+        "Google was disconnected on this host, so this call did nothing and nothing from it was kept. Reconnect the account to use Google tools.";
+      const live = {
+        ...undo("call-41", "inv-41", "gmail.trash"),
+        expiresAt: Date.now() + 7 * 86_400_000,
+        undo: { available: true, reason: null },
+      };
+      let connected = true;
+      let undos = 0;
+      root = createBrainUiRoot({
+        storage: null,
+        request: async (input) => {
+          const path = new URL(String(input), location.href).pathname;
+          if (path === "/api/sessions/ithaca/google/inverses")
+            return Response.json({
+              inverses: connected ? [live] : [],
+              truncated: false,
+              unknown: { count: 0, changes: [] },
+              ...(connected ? {} : { withheld: true }),
+            });
+          if (path === "/api/sessions/ithaca/google/inverses/undo") {
+            undos++;
+            return Response.json({
+              ok: false,
+              inverseId: "inv-41",
+              error: { code: "unavailable", reason: "disconnected", message: refusal },
+            });
+          }
+          if (path.endsWith("/journal"))
+            return Response.json({
+              ...details,
+              googleActions: [
+                {
+                  ...details.googleActions![0]!,
+                  id: 41,
+                  callId: "call-41",
+                  operation: "gmail.trash",
+                },
+              ],
+              outwardActions: [],
+            });
+          if (path.endsWith("/plan")) return Response.json({ turnId, action: "revert", paths: [] });
+          throw new Error(`Unexpected journal request: ${path}`);
+        },
+      });
+      root.stores.chat.getState().setActiveSession("ithaca");
+      host = document.createElement("div");
+      host.style.cssText = `width:${width}px;background:var(--bk-color-canvas);color:var(--bk-color-ink)`;
+      document.body.append(host);
+      renderer = createRoot(host);
+      flushSync(() =>
+        renderer!.render(
+          <BrainUiProvider root={root!}>
+            <TurnJournal turnId={turnId} summary={summary} />
+          </BrainUiProvider>,
+        ),
+      );
+      await userEvent.click(page.getByRole("button", { name: /changed file/ }));
+      const press = page.getByRole("button", { name: /^Undo this/ });
+      await expect.element(press).toBeVisible();
+      // Disconnected elsewhere: this open journal still offers Undo.
+      connected = false;
+      await userEvent.click(press);
+      await expect
+        .poll(() => host!.querySelector("[data-google-undo-refusal]")?.textContent)
+        .toBe(refusal);
+      const state = host.querySelector<HTMLElement>("[data-google-undo-state]")!;
+      expect(state.textContent).toBe("Undo is held until Brain can check this change again.");
+      expect(document.activeElement, "focus stays on the row").toBe(state);
+      expect(host.querySelector("[aria-label^='Undo this']"), "no Undo is offered").toBeNull();
+      expect(undos, "the undo is posted once").toBe(1);
+      const row = state.closest("li")!.getBoundingClientRect();
+      for (const line of [state, host.querySelector("[data-google-undo-refusal]")!])
+        expect(line.getBoundingClientRect().right, "the answer fits its row").toBeLessThanOrEqual(
+          row.right + 1,
+        );
+      expect(host.scrollWidth, "journal has no horizontal overflow").toBeLessThanOrEqual(
+        host.clientWidth + 1,
+      );
+      await page.screenshot({
+        element: host,
+        path: `../../.vitest-attachments/turn-journal-google/undo-held-${theme}-${width}.png`,
+      });
+    });
     test(`${theme} ${width}: reversible Google calls sit ahead of the outward receipts and fit`, async () => {
       viewport = { width: innerWidth, height: innerHeight };
       previousTheme = document.documentElement.dataset.theme;

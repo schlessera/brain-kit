@@ -2824,6 +2824,352 @@ test("an open journal offers a Gmail undo again by itself once the host no longe
   expect(reads, "GMAIL_RECOVERED_READS").toBe(2);
 });
 
+/* An Undo pressed in a journal that was open before the host held the change back (#5974). */
+const DISCONNECTED_REFUSAL =
+  "Google was disconnected on this host, so this call did nothing and nothing from it was kept. Reconnect the account to use Google tools.";
+const HELD_WORDS = "Undo is held until Brain can check this change again.";
+const LOST_WORDS =
+  "Brain lost this undo's answer, so it may have run. This row now shows where the host says it stands.";
+const heldListing = (...inverses: GoogleUndoEntry[]): GoogleUndoListing => ({
+  ...listing(inverses),
+  withheld: true,
+});
+const refusedAs = (message: string, reads: GoogleUndoResult["reads"] = []) =>
+  Response.json({
+    ok: false,
+    inverseId: "inv-1",
+    error: { code: "unavailable", reason: "disconnected", message },
+    reads,
+  } satisfies GoogleUndoResult);
+/** What a change's row says of its undo: its state, words, refusal and answered reads. */
+const undoOf = (scope: ParentNode, row = 0) => {
+  const li = [...scope.querySelectorAll("[data-google-row-words]")][row]?.closest("li");
+  const line = li?.querySelector("[data-google-undo]");
+  return {
+    state: line?.getAttribute("data-google-undo") ?? null,
+    words: line?.textContent ?? null,
+    refusal: li?.querySelector("[data-google-undo-refusal]")?.textContent ?? null,
+    reads: li?.querySelectorAll("[data-google-undo-reads] > *").length ?? 0,
+  };
+};
+const NOTHING = { state: null, words: null, refusal: null, reads: 0 };
+/** A host whose listing and undo answer the test changes as it goes. */
+function changingHost(first: GoogleUndoListing) {
+  const host = {
+    listed: first,
+    reads: 0,
+    undos: [] as string[],
+    answer: (): Response | Promise<Response> => refusedAs(DISCONNECTED_REFUSAL),
+  };
+  const routes: UndoRoutes = {
+    list: () => {
+      host.reads++;
+      return Response.json(host.listed);
+    },
+    undo: (inverseId) => {
+      host.undos.push(inverseId);
+      return host.answer();
+    },
+  };
+  return { host, routes };
+}
+/** `count` journals of the chat on the test's clock; `openNext` adds one more, which reads as it opens. */
+async function openEach(root: BrainUiRoot, count: number) {
+  const journals = (turns: number) => (
+    <BrainUiProvider root={root}>
+      {Array.from({ length: turns }, (_, turn) => (
+        <div key={turn} data-turn={turn}>
+          <TurnJournal turnId={`odysseus-${turn}`} summary={summary} />
+        </div>
+      ))}
+    </BrainUiProvider>
+  );
+  const view = render(journals(count));
+  const open = async (from: number) => {
+    for (const trigger of view.getAllByRole("button", { name: /changed file/ }).slice(from))
+      fireEvent.click(trigger);
+    await settle();
+  };
+  await open(0);
+  const openNext = async () => {
+    view.rerender(journals(count + 1));
+    await open(count);
+  };
+  return { container: view.container, openNext };
+}
+const twoModifies = {
+  googleActions: [
+    reversible(1, "gmail.modify", "allowed", "gmail.modify"),
+    reversible(2, "gmail.modify", "allowed", "gmail.modify"),
+  ],
+};
+const pressUndo = async (scope: ParentNode) => {
+  const undo = [...scope.querySelectorAll<HTMLElement>("[role=button]")].find((el) =>
+    el.getAttribute("aria-label")?.startsWith("Undo this"),
+  )!;
+  undo.focus();
+  fireEvent.click(undo);
+  await settle();
+};
+
+test.each<[string, Partial<TurnJournalDetails>, string]>([
+  ["a label change", oneModify, "gmail.modify"],
+  [
+    "a move to trash",
+    { googleActions: [reversible(1, "gmail.trash", "allowed", "gmail.trash")] },
+    "gmail.trash",
+  ],
+  [
+    "a draft update's outward receipt",
+    { outwardActions: [outward(1, "approved", draft, "gmail.draft.save")] },
+    "gmail.draft.save",
+  ],
+])(
+  "an Undo of %s refused because Google was disconnected keeps the refusal on its row while the host holds the change back (#5974)",
+  async (_name, details, operation) => {
+    const clock = ownClock();
+    const live = future("call-1", "inv-1", operation);
+    const { host, routes } = changingHost(listing([live]));
+    const root = journalRoot({ ...details }, routes);
+    const view = await openOnClock(root);
+    expect(undoOf(view.container).state, "HELD_CONTROL").toBe("available");
+    // Disconnected in another tab: this journal still offers Undo.
+    host.listed = heldListing();
+    await pressUndo(view.container);
+    const held = {
+      state: "unverified",
+      words: HELD_WORDS,
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    };
+    expect(undoOf(view.container), "HELD_KEEPS_REFUSAL").toEqual(held);
+    expect(view.queryByRole("button", { name: /^Undo/ }), "HELD_OFFERS_NO_UNDO").toBeNull();
+    expect(document.activeElement?.textContent, "HELD_KEEPS_FOCUS").toBe(HELD_WORDS);
+    // The open journal keeps asking for the listing, and only that.
+    const reads = host.reads;
+    await clock.pass(1_000);
+    expect(host.reads, "HELD_READS_AGAIN").toBe(reads + 1);
+    expect(undoOf(view.container), "HELD_SURVIVES_READS").toEqual(held);
+    // Closed and opened again, it still says so.
+    view.unmount();
+    const again = await openOnClock(root);
+    expect(undoOf(again.container), "HELD_SURVIVES_REOPEN").toEqual(held);
+    // Reconnected: offered again by itself, as after any refused undo, and never posted again.
+    host.listed = listing([live]);
+    await clock.pass(5_000);
+    expect(undoOf(again.container), "HELD_RECONNECTS").toEqual({
+      state: "available",
+      words: "Undo",
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    });
+    expect(host.undos, "HELD_POSTS_ONCE").toEqual(["inv-1"]);
+    // The next press is answered on its own.
+    host.answer = () => {
+      host.listed = listing([{ ...live, undo: unavailable("undone") }]);
+      return Response.json({ ok: true, inverseId: "inv-1", operation, restored: [] });
+    };
+    await pressUndo(again.container);
+    expect(undoOf(again.container), "HELD_THEN_UNDONE").toEqual({
+      ...NOTHING,
+      state: "undone",
+      words: "Undone",
+    });
+  },
+);
+
+test("only the change whose Undo was pressed says anything while the host holds changes back (#5974)", async () => {
+  ownClock();
+  const live = [future("call-1", "inv-1"), future("call-2", "inv-2")];
+  const { host, routes } = changingHost(listing(live));
+  const root = journalRoot(twoModifies, routes);
+  const { container } = await openEach(root, 2);
+  const [one, two] = [...container.querySelectorAll("[data-turn]")] as [Element, Element];
+  host.listed = heldListing();
+  await pressUndo(one);
+  expect(undoOf(one).refusal, "PRESSED_HERE").toBe(DISCONNECTED_REFUSAL);
+  expect(undoOf(two).refusal, "PRESSED_SEEN_BY_OTHER_JOURNAL").toBe(DISCONNECTED_REFUSAL);
+  expect(undoOf(one, 1), "NOT_PRESSED_STAYS_LEFT_OUT").toEqual(NOTHING);
+  expect(undoOf(two, 1), "NOT_PRESSED_STAYS_LEFT_OUT").toEqual(NOTHING);
+});
+
+test("a refused undo's reads and a lost answer stay with it while the host holds the change back (#5974)", async () => {
+  for (const [answer, refusal, reads] of [
+    [
+      () => refusedAs("Nothing was changed.", [declinedRead("get_thread")]),
+      "Nothing was changed.",
+      1,
+    ],
+    [() => Response.json({ error: "Unavailable" }, { status: 502 }), LOST_WORDS, 0],
+    [() => Response.json({ error: "Too many" }, { status: 429 }), "Too many", 0],
+  ] as const) {
+    ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    host.answer = answer;
+    const view = await openOnClock(journalRoot(oneModify, routes));
+    host.listed = heldListing();
+    await pressUndo(view.container);
+    expect(undoOf(view.container), `HELD_ANSWER ${refusal}`).toEqual({
+      state: "unverified",
+      words: HELD_WORDS,
+      refusal,
+      reads,
+    });
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+test.each(["at once", "after it was held back"])(
+  "a change deleted %s after its refused Undo says so without its reads, then nothing once listed again (#5974)",
+  async (when) => {
+    const clock = ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    host.answer = () => refusedAs(DISCONNECTED_REFUSAL, [declinedRead("get_thread")]);
+    const root = journalRoot(oneModify, routes);
+    const view = await openOnClock(root);
+    if (when === "at once") host.listed = listing([]);
+    else host.listed = heldListing();
+    await pressUndo(view.container);
+    if (when !== "at once") {
+      expect(undoOf(view.container).reads, "GONE_CONTROL").toBe(1);
+      host.listed = listing([]);
+      await clock.pass(1_000);
+    }
+    expect(undoOf(view.container), "GONE_KEEPS_REFUSAL_ONLY").toEqual({
+      state: "unavailable",
+      words: "No undo.",
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    });
+    view.unmount();
+    const again = await openOnClock(root);
+    expect(undoOf(again.container), "GONE_ENDS_AT_NEXT_LISTING").toEqual(NOTHING);
+    // Nothing kept in memory brings it back, whatever the host lists later.
+    again.unmount();
+    host.listed = heldListing();
+    const later = await openOnClock(root);
+    expect(undoOf(later.container), "GONE_STAYS_GONE").toEqual(NOTHING);
+    later.unmount();
+    host.listed = listing([future("call-1", "inv-1")]);
+    const listed = await openOnClock(root);
+    expect(undoOf(listed.container), "GONE_DROPS_REFUSAL").toEqual({
+      ...NOTHING,
+      state: "available",
+      words: "Undo",
+    });
+  },
+);
+
+test("a refusal the host's own listing already answered leaves with the change's record (#5974)", async () => {
+  ownClock();
+  const live = future("call-1", "inv-1");
+  const { host, routes } = changingHost(listing([live]));
+  host.answer = () => refusedAs("Nothing was changed.");
+  const root = journalRoot(oneModify, routes);
+  const first = await openOnClock(root);
+  await pressUndo(first.container);
+  expect(undoOf(first.container).refusal, "SETTLED_CONTROL").toBe("Nothing was changed.");
+  first.unmount();
+  host.listed = listing([]);
+  const again = await openOnClock(root);
+  expect(undoOf(again.container), "SETTLED_LEAVES_WITH_RECORD").toEqual(NOTHING);
+});
+
+test("an undo still running keeps its row when a listing leaves the change out, and is answered there (#5974)", async () => {
+  ownClock();
+  const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+  let answer!: (response: Response) => void;
+  host.answer = () => new Promise<Response>((resolve) => (answer = resolve));
+  const root = journalRoot(oneModify, routes);
+  const { container, openNext } = await openEach(root, 1);
+  const first = container.querySelector("[data-turn='0']")!;
+  await pressUndo(first);
+  host.listed = heldListing();
+  // Another journal of the chat opens and reads while the undo runs.
+  await openNext();
+  const second = container.querySelector("[data-turn='1']")!;
+  expect(host.reads, "RUNNING_READ_AGAIN").toBe(2);
+  expect(undoOf(first), "RUNNING_KEEPS_ITS_UNDOING").toEqual({
+    ...NOTHING,
+    state: "available",
+    words: "Undoing…",
+  });
+  expect(undoOf(second), "RUNNING_SEEN_ELSEWHERE").toEqual({
+    ...NOTHING,
+    state: "undo_running",
+    words: "Undo running…",
+  });
+  await pressUndo(first);
+  expect(host.undos, "RUNNING_POSTS_ONCE").toEqual(["inv-1"]);
+  answer(refusedAs(DISCONNECTED_REFUSAL));
+  await settle();
+  for (const row of [first, second])
+    expect(undoOf(row), "RUNNING_ANSWERED").toEqual({
+      state: "unverified",
+      words: HELD_WORDS,
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    });
+});
+
+test("an undo answered after its change's record is deleted still says how; one that ran says nothing (#5974)", async () => {
+  const ran = () =>
+    Response.json({ ok: true, inverseId: "inv-1", operation: "gmail.modify", restored: [] });
+  for (const [answer, expected, listed] of [
+    [
+      refusedAs(DISCONNECTED_REFUSAL),
+      { state: "unavailable", words: "No undo.", refusal: DISCONNECTED_REFUSAL, reads: 0 },
+      listing([]),
+    ],
+    [ran(), NOTHING, listing([])],
+    // The host holds another change back: this one, undone, is not among those.
+    [ran(), NOTHING, heldListing()],
+  ] as const) {
+    ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    let settleUndo!: (response: Response) => void;
+    host.answer = () => new Promise<Response>((resolve) => (settleUndo = resolve));
+    const { container, openNext } = await openEach(journalRoot(oneModify, routes), 1);
+    await pressUndo(container);
+    host.listed = listed;
+    await openNext();
+    expect(host.reads, "DELETED_WHILE_RUNNING_READ").toBe(2);
+    settleUndo(answer);
+    await settle();
+    for (const journal of container.querySelectorAll("[data-turn]"))
+      expect(undoOf(journal), "DELETED_WHILE_RUNNING").toEqual(expected);
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+test("an answer kept for a change held back is not drawn after the sign-in it was given under (#5974)", async () => {
+  ownClock();
+  const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+  const root = journalRoot(oneModify, routes);
+  root.localWork = {
+    snapshotNow: async () => {},
+    lock() {},
+    resume: async () => true,
+    dispose() {},
+  } as unknown as LocalWork;
+  root.stores.connection.getState().setVpnStatus("connected", "odysseus-key");
+  const first = await openOnClock(root);
+  host.listed = heldListing();
+  await pressUndo(first.container);
+  expect(undoOf(first.container).refusal, "SIGN_IN_CONTROL").toBe(DISCONNECTED_REFUSAL);
+  first.unmount();
+  await act(async () => {
+    await root.authLock.expire();
+  });
+  act(() => root.authLock.dropContext());
+  expect(await root.authLock.signedIn("odysseus-key"), "SIGNED_IN_AGAIN").toBe(true);
+  act(() => root.stores.chat.getState().setActiveSession(sessionId));
+  const again = await openOnClock(root);
+  expect(undoOf(again.container), "SIGN_IN_DROPS_ANSWER").toEqual(NOTHING);
+});
+
 test("a Calendar review open when its change is held back closes, and a submitted one stays uncertain (#5974)", async () => {
   const operation = "calendar.event.update";
   const clock = ownClock();
