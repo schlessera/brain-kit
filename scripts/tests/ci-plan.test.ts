@@ -42,6 +42,7 @@ import { unitFiles } from "../ci-proof";
 import { listBrowserSpecs } from "../browser-input-closure";
 import { watchdogMs } from "../test-deadlines";
 
+import { TEST_DIRECTORIES } from "../../tests/helpers/test-edges";
 import { planPartitions } from "../determinism-plan";
 import { FILE_COST_SECONDS } from "../test-shards";
 
@@ -158,7 +159,12 @@ describe("affected CI checks", () => {
     });
     expect(plan.affected, "LEAF_ONLY_OWNERS").toEqual(["ui-sdk"]);
     const tests = [
-      ...new Set([...FAST_TESTS["ui-sdk"]!, ...documentGuards, "tests/release-manifest.test.ts"]),
+      ...new Set([
+        ...FAST_TESTS["ui-sdk"]!,
+        ...documentGuards,
+        "tests/release-manifest.test.ts",
+        "tests/dependency-edges.test.ts",
+      ]),
     ].sort();
     expect(plan.unitTests, "LEAF_ONLY_EXACT_FILES").toEqual([...new Set([file, ...tests])].sort());
     expect(plan.tests).toEqual(tests);
@@ -169,6 +175,58 @@ describe("affected CI checks", () => {
     expect(plan.local.captures).toBe(false);
     expect(plan.local.runtime).toBe(false);
     expect(plan.pack).toBe(false);
+  });
+
+  // The guard reads these files' imports, so any of them can break it alone (#2532).
+  test.each(
+    TEST_DIRECTORIES.flatMap((directory) =>
+      (["added", "changed", "deleted"] as const).map((change) => [change, directory] as const),
+    ),
+  )(
+    "a pull request whose only file is %s under %s/ runs the test-edge guard",
+    (change, directory) => {
+      const f = fixture();
+      const file = `packages/ui-sdk/${directory}/${
+        directory === "tests" ? "independent.test.ts" : "sample.ts"
+      }`;
+      if (change !== "added") f.write(file, 'test("base", () => {});\n');
+      f.write("docs/base.md", "Base.\n");
+      f.git("add", ".");
+      f.git("commit", "-qm", "base");
+      const base = f.git("rev-parse", "HEAD");
+      if (change === "deleted") f.git("rm", "-q", file);
+      else f.write(file, 'import "../../ui-server/src/index";\ntest("next", () => {});\n');
+      f.git("add", ".");
+      f.git("commit", "-qm", change);
+      const plan = planFromEnvironment(f.dir, {
+        GITHUB_EVENT_NAME: "pull_request",
+        BASE_SHA: base,
+        HEAD_SHA: "HEAD",
+      });
+      expect(plan.changed).toEqual([file]);
+      const guard = "tests/dependency-edges.test.ts";
+      expect(plan.tests, "TEST_EDGE_GUARD_IN_FAST_PROOF").toContain(guard);
+      // Undefined means complete discovery, which includes it.
+      if (plan.unitTests) expect(plan.unitTests, "TEST_EDGE_GUARD_IN_UNIT_PROOF").toContain(guard);
+    },
+  );
+
+  test("the test-edge guard is selected for the files it scans and no others", () => {
+    const selects = (path: string) =>
+      FILE_INPUT_TESTS["tests/dependency-edges.test.ts"]?.some((input) => input.test(path)) ??
+      false;
+    for (const directory of TEST_DIRECTORIES)
+      for (const extension of ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"])
+        expect(selects(`packages/core/${directory}/nested/file.${extension}`), extension).toBe(
+          true,
+        );
+    for (const path of [
+      "packages/core/tests/fixtures/note.md",
+      "packages/core/fixtures/corpus/data.json",
+      "packages/core/tests/snapshot.ts.snap",
+      "docs/tests/example.ts",
+    ])
+      expect(selects(path), path).toBe(false);
   });
 
   test("small leaf inventories use nonempty bounded unit partitions", () => {

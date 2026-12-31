@@ -166,6 +166,10 @@ export const FILE_INPUT_TESTS: Readonly<Record<string, readonly RegExp[]>> = {
     /^packages\/module-[^/]+\/package\.json$/,
   ],
   "tests/bin-modes.test.ts": [/^packages\/[^/]+\/package\.json$/],
+  // Reads the imports of test-only files, which no manifest or source change reports (#2532).
+  "tests/dependency-edges.test.ts": [
+    /^packages\/[^/]+\/(?:tests|fixtures|stories)\/.*\.[cm]?[jt]sx?$/,
+  ],
   // Build and check configs mirror the manifests; core's source holds the one exempt edge.
   "tests/build-references.test.ts": [
     /^packages\/[^/]+\/(?:package|tsconfig\.build|tsconfig\.check)\.json$/,
