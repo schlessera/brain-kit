@@ -12,7 +12,12 @@ import {
 import type { JournalOutwardAction, TurnJournalDetails } from "@schlessera/brain-ui-sdk/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBrainUiRoot } from "../../root-context.js";
-import { undoGoogleInverse, unlistedUndo, useGoogleUndo } from "../../lib/google-undo.js";
+import {
+  undoGoogleInverse,
+  unlistedUndo,
+  USED_UNDO,
+  useGoogleUndo,
+} from "../../lib/google-undo.js";
 
 /*
  * The turn journal's Google block (#4216, #4217): the reversible calls and the
@@ -32,16 +37,14 @@ import { undoGoogleInverse, unlistedUndo, useGoogleUndo } from "../../lib/google
  * the listing's alone for a used inverse (#5968), or, for one its refusal gave
  * back, what this screen's last answer named.
  * A change the listing leaves out draws no undo, unless Undo was pressed for
- * it on this screen (#5974): its row then keeps that answer, and offers none.
+ * it on this screen (#5974): its row then keeps that answer, and offers none,
+ * until the listing shows the change used since (#6840).
  */
 
 const KNOWN_REASONS = new Set<string>(Object.keys(GOOGLE_UNDO_WORDS));
 /** A reason this kit has no words for (a newer host's) reads as a plain "No undo.". */
 const reasonOf = (reason: string | null): GoogleUndoReason | null =>
   reason !== null && KNOWN_REASONS.has(reason) ? (reason as GoogleUndoReason) : null;
-
-/** The reasons of an inverse an undo used, or is using: its reads are the listing's alone (#5968). */
-const USED = new Set<string>(["undo_running", "undone", "undone_partly", "undo_outcome_unknown"]);
 
 /** Shown once a read failed: every row keeps what it last said, and nothing offers Undo until a read succeeds. */
 const UNDO_LIST_UNVERIFIED =
@@ -107,7 +110,7 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
     const refusal = entry.undo.reason === "undone" ? undefined : view.refusals[entry.inverseId];
     // The reads its undo answered (#5774): the listing's for a used inverse, even when it names none (#5968), else what
     // this screen's last answer named.
-    const reads = USED.has(entry.undo.reason ?? "")
+    const reads = USED_UNDO.has(entry.undo.reason)
       ? entry.reads
       : (entry.reads ?? view.reads[entry.inverseId]);
     const elsewhere = entry.inverseId !== mine && view.running.includes(entry.inverseId);
