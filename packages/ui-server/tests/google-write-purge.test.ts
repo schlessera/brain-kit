@@ -17,6 +17,7 @@
  * only.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import type { GoogleUndoListing } from "@schlessera/brain-ui-sdk/protocol";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
@@ -30,7 +31,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
+import { googleBrainId, openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import {
   GOOGLE_DISCONNECT_FILE,
   GOOGLE_GENERATION_FILE,
@@ -713,6 +714,61 @@ describe("disconnect purges G2's stores (#5128)", () => {
     });
   }, 60_000);
 
+  test("google disconnect: a chat's undo listing stays withheld for another account's change once the disconnected account's is deleted, and names neither (#5974)", async () => {
+    const h = await host();
+    const at = Date.now();
+    seedServingDb(h.app.db, (db) => {
+      for (const [id, account] of [
+        ["loom", ODYSSEUS],
+        ["web", PENELOPE],
+      ] as const)
+        insertInverse(db, {
+          session: "ithaca",
+          id,
+          account,
+          state: "confirmed",
+          json: {
+            kind: "gmail.modify",
+            changes: [
+              { message_id: `message-${id}`, add_label_ids: ["INBOX"], remove_label_ids: [] },
+            ],
+          },
+          createdAt: at,
+          expiresAt: at + WEEK,
+        });
+      // As the host's own writes name the brain, so its listing finds them.
+      db.query("UPDATE google_inverses SET brain_id=?").run(googleBrainId(h.brain));
+    });
+    const listed = async () => {
+      const answer = await h.app.fetch(
+        new Request("http://localhost/api/sessions/ithaca/google/inverses"),
+      );
+      expect(answer.status).toBe(200);
+      return (await answer.json()) as GoogleUndoListing;
+    };
+    const before = await listed();
+    expect(
+      before.inverses.filter((row) => row.undo.available).map((row) => row.inverseId),
+      "TWO_ACCOUNTS_CONTROL",
+    ).toEqual(expect.arrayContaining(["loom", "web"]));
+    expect(before.withheld, "TWO_ACCOUNTS_CONNECTED").toBeUndefined();
+    const answer = await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] });
+    expect(await answer.json(), "TWO_ACCOUNTS_PURGED").toMatchObject({ status: "complete" });
+    expect(
+      h.app.db
+        .query("SELECT inverse_id AS id FROM google_inverses WHERE session_id='ithaca'")
+        .all(),
+      "ONLY_OTHER_ACCOUNT_SURVIVES",
+    ).toEqual([{ id: "web" }]);
+    // The same answer as with both held back: it cannot say which of the two is deleted.
+    expect(await listed(), "WITHHELD_NAMES_NO_CHANGE").toEqual({
+      inverses: [],
+      truncated: false,
+      unknown: { count: 0, changes: [] },
+      withheld: true,
+    });
+  }, 60_000);
+
   test("google disconnect: an account it cannot name empties every G2 store, as #5124's account-scoped store does", async () => {
     // Without the token key the token never opens, so the disconnected account is unknown.
     const h = await host({ key: false });
@@ -961,6 +1017,19 @@ describe("disconnect purges G2's stores (#5128)", () => {
       [h.inverses(), h.allowances(), h.locks()],
       "LEDGER_FAILURE_STILL_PURGES_THE_DATABASE",
     ).toEqual([[PENELOPE], [PENELOPE], [PENELOPE]]);
+    // The owner's status names the unfinished purge and where to confirm again, and nothing the ledger holds (#5974).
+    const reported = async () =>
+      (
+        (await (await h.app.fetch(new Request("http://localhost/api/status"))).json()) as {
+          google?: { disconnect: unknown };
+        }
+      ).google?.disconnect;
+    expect(await reported(), "STATUS_NAMES_THE_UNFINISHED_PURGE").toEqual({
+      phase: "ended",
+      cause: null,
+      at: expect.any(String),
+      purge: { state: "unfinished", confirm: ["host"] },
+    });
     // A connect of the same account refuses, naming what to do, and stores nothing: Google stays closed.
     const record = readFileSync(join(h.home, GOOGLE_DISCONNECT_FILE));
     const refused = await connectFromShell(h);
@@ -1005,8 +1074,8 @@ describe("disconnect purges G2's stores (#5128)", () => {
     const undo = h.app.wsHost.googleTools?.undo;
     expect(undo, "LEFTOVERS_UNDO_HOST_CONTROL").toBeDefined();
     expect(
-      ["ithaca", "aeaea"]
-        .flatMap((session) => undo!.list(session).inverses.map((entry) => entry.inverseId))
+      (await Promise.all(["ithaca", "aeaea"].map((session) => undo!.list(session))))
+        .flatMap((listing) => listing.inverses.map((entry) => entry.inverseId))
         .filter((id) => ["fleece", "siren", "bow"].includes(id)),
       "LEFTOVERS_NO_UNDO_OFFERED",
     ).toEqual([]);
@@ -1027,6 +1096,9 @@ describe("disconnect purges G2's stores (#5128)", () => {
     ).toMatchObject({
       state: "kept",
       intent: { account: "Odysseus@Example.com", purges: { host: "complete" } },
+    });
+    expect(await reported(), "STATUS_NAMES_THE_COMPLETE_PURGE").toMatchObject({
+      purge: { state: "complete", confirm: [] },
     });
     // Now a connect succeeds, and finds none of the leftovers.
     expect(await connectFromShell(h), "CONNECT_AFTER_FINISHED_PURGE").toMatchObject({
