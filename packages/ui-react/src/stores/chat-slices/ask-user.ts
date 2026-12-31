@@ -11,6 +11,7 @@ import {
   supersededRow,
 } from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
+import { placeAsk } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { deliveryFor, deliveryKey, withDelivery } from "../../lib/answer-delivery/types.js";
 import { currentAsk, keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
@@ -180,6 +181,9 @@ function addExchange(
     drawAsk(msgs, exchange, runningTurn, exchange.awaiting && !runningTurn);
   else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
   retireOthers(msgs, exchange);
+  // Text can have come since the page first drew a question it draws again.
+  const at = prior ? -1 : msgs.findLastIndex((m) => m.askUserExchanges?.includes(exchange));
+  if (at !== -1) msgs[at] = placeAsk(msgs[at]!, exchange.requestId);
   return { messages: msgs, askUser: slotFor(chat.askUser, exchange, awaiting) };
 }
 

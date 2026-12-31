@@ -1708,3 +1708,153 @@ for (const backend of BACKENDS)
         ...(backend === "pi" ? ["[crew]", "Row on. "] : ["[crew]Row on. "]),
       ]);
     });
+
+/** Another client's turn `two` starts while the page misses the end of `one`. */
+async function missTurnEnd(h: ReturnType<typeof voyage>) {
+  h.leave();
+  await h.end();
+  h.prompt("two", "Row", "elsewhere");
+}
+
+for (const backend of BACKENDS) {
+  for (const by of ["a call", "an approval"] as const)
+    test(`#6832 ${by} below two saved calls of a turn whose start was missed stays, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.finish(h.call("oars").id);
+      h.say("Oars out. ");
+      await missTurnEnd(h);
+      h.finish(h.call("mast").id);
+      h.finish(h.call("sail").id);
+      h.greet();
+      h.lag();
+      const call = h.call("wind", "Bash", { command: "row" });
+      if (by === "an approval") h.approval(call);
+      else h.finish("wind");
+      await h.history();
+      const rows = [
+        "> Set sail",
+        ...(backend === "pi" ? ["[oars]", "Oars out. "] : ["[oars]Oars out. "]),
+        "> Row",
+        ...(backend === "pi" ? ["[mast]", "[sail][wind]"] : ["[mast][sail][wind]"]),
+      ];
+      expect(h.drawn(), "UNSAVED_CALL").toEqual(rows);
+      expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+      if (by === "an approval") h.finish("wind");
+      h.catchUp();
+      h.leave();
+      h.greet();
+      await h.history();
+      expect(h.drawn().join(""), "SAVED_ONCE").toBe(rows.join(""));
+    });
+
+  for (const alone of [true, false])
+    for (const text of ["Row. ", "Past the rocks we go again. "])
+      test(`#6832 text below a call left on an ended reply stays, ${alone ? "one chat runs" : "two chats run"}, ${text.trim()}, ${backend}`, async () => {
+        const h = voyage(backend);
+        h.prompt("one", "Set sail");
+        h.leave();
+        h.say("Oars out. ");
+        await h.end();
+        h.prompt("two", "Row", "elsewhere");
+        h.say("Mast up. ");
+        h.approval(h.call("wind", "Bash", { command: "row" }));
+        h.greet(alone);
+        h.finish("wind");
+        await h.history();
+        h.say(text);
+        h.leave();
+        h.greet(alone);
+        await h.history();
+        expect(h.drawn().join(""), "UNSAVED_TEXT").toBe(
+          `> Set sailOars out. > RowMast up. [wind]${text}`,
+        );
+        expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+      });
+
+  for (const below of ["text", "nothing"] as const)
+    test(`#6832 an unsaved call left on an ended reply moves below the next prompt, ${below} below it, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.leave();
+      h.say("Oars out. ");
+      await h.end();
+      h.prompt("two", "Row", "elsewhere");
+      h.finish(h.call("mast").id);
+      h.lag();
+      h.approval(h.call("wind", "Bash", { command: "row" }));
+      h.greet();
+      h.finish("wind");
+      await h.history();
+      if (below === "text") h.say("Past the rocks. ");
+      h.leave();
+      h.greet();
+      await h.history();
+      expect(h.drawn().join(""), "UNSAVED_CALL").toBe(
+        `> Set sailOars out. > Row[mast][wind]${below === "text" ? "Past the rocks. " : ""}`,
+      );
+    });
+
+  test(`#6832 what an ended reply held of the next turn stays when this page has queued a prompt, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.say("Oars out. ");
+    await missTurnEnd(h);
+    h.greet(false);
+    h.say("Past the rocks. ");
+    h.root.stores.chat
+      .getState()
+      .addUserMessage(SESSION, "Beach the ship", "typed", undefined, { requestId: "send-three" });
+    await h.history();
+    expect(h.drawn().join(""), "RUNNING_TEXT").toContain("Oars out. > RowPast the rocks. ");
+  });
+
+  for (const below of ["text", "text and a call"] as const)
+    for (const kind of ["call", "question", "question without its call"] as const)
+      test(`#6832 a short middle piece above a saved ${kind} is drawn once with ${below} below it, ${backend}`, async () => {
+        const h = voyage(backend);
+        h.prompt("one", "Set sail");
+        h.leave();
+        h.say("Oars out. ");
+        h.greet();
+        h.say("Row. ");
+        h.leave();
+        h.say("Mast up. ");
+        const ask = kind !== "call";
+        if (kind !== "question without its call") h.greet();
+        if (ask) {
+          h.ask("sail");
+          h.request("sail");
+          if (kind === "question without its call") h.greet();
+          h.answer("sail");
+        } else h.finish(h.call("sail").id);
+        h.lag();
+        h.say("Past the rocks. ");
+        if (below === "text and a call") h.call("wind");
+        await h.history();
+        expect(h.drawn().join(""), "PIECE_ONCE").toBe(
+          `> Set sailOars out. Row. Mast up. [sail]Past the rocks. ${below === "text" ? "" : "[wind]"}${ask ? "{sail}" : ""}`,
+        );
+      });
+}
+
+for (const backend of BACKENDS)
+  test(`#6832 a short middle piece between two saved calls is drawn once with text below it, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.finish(h.call("oars").id);
+    h.leave();
+    h.say("Aye. ");
+    h.greet();
+    h.say("Row. ");
+    h.leave();
+    h.say("Mast up. ");
+    h.greet();
+    h.finish(h.call("sail").id);
+    h.lag();
+    h.say("Past the rocks. ");
+    await h.history();
+    expect(h.drawn().join(""), "PIECE_ONCE").toBe(
+      "> Set sail[oars]Aye. Row. Mast up. [sail]Past the rocks. ",
+    );
+  });

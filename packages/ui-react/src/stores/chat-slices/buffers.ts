@@ -45,9 +45,22 @@ export function emptyChat(): SessionChat {
 /**
  * A page that missed a turn's end draws the next turn's frames on the same row.
  * `later` is where they start in this part, so that history can part the two
- * turns. Drawing ignores it, and it is never sent.
+ * turns. `asked` are the questions drawn without their call, and how much of
+ * this part was drawn before each: that text is saved above the call. Drawing
+ * ignores both, and they are never sent.
  */
-type DrawnPart = MessagePart & { later?: number };
+type DrawnPart = MessagePart & { later?: number; asked?: { id: string; at: number }[] };
+
+export const askedIn = (part: MessagePart) => (part as DrawnPart).asked ?? [];
+
+/** The row with the place of a question it has just been given. A call has a
+ * place of its own. */
+export function placeAsk(row: ChatMessage, id: string): ChatMessage {
+  const last = row.parts.at(-1);
+  if (!last || last.kind === "tool") return row;
+  const part: DrawnPart = { ...last, asked: [...askedIn(last), { id, at: last.text.length }] };
+  return { ...row, parts: row.parts.with(-1, part) };
+}
 
 export const laterFrom = (part: MessagePart): number | undefined => (part as DrawnPart).later;
 
@@ -68,10 +81,14 @@ export function cutText<P extends Exclude<MessagePart, { kind: "tool" }>>(
   start: number,
   end = part.text.length,
 ): P {
-  const { later, ...rest } = part as P & DrawnPart;
+  const { later, asked, ...rest } = part as P & DrawnPart;
   const text = part.text.slice(start, end);
+  const places = asked?.flatMap(({ id, at }) =>
+    at > start && at <= end ? [{ id, at: at - start }] : [],
+  );
   const from = later === undefined || later >= end ? undefined : Math.max(later - start, 0);
-  return markLater({ ...rest, text } as unknown as P, from);
+  const cut = { ...rest, text, ...(places?.length ? { asked: places } : {}) };
+  return markLater(cut as unknown as P, from);
 }
 
 /** Append text to the last part if it has the same kind, else start a new part. */
@@ -84,7 +101,7 @@ export function appendPart(
   const last = parts[parts.length - 1];
   if (last && last.kind === kind) {
     const from = laterFrom(last) ?? (later ? last.text.length : undefined);
-    return [...parts.slice(0, -1), markLater({ kind, text: last.text + text }, from)];
+    return [...parts.slice(0, -1), markLater({ ...last, text: last.text + text }, from)];
   }
   return [...parts, markLater({ kind, text }, later ? 0 : undefined)];
 }

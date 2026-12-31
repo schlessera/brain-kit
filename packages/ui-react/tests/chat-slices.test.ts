@@ -20,9 +20,13 @@ import {
 import { createApprovalsSlice } from "../src/stores/chat-slices/approvals";
 import { createAskUserSlice, isSettledExchange } from "../src/stores/chat-slices/ask-user";
 import {
+  appendPart,
+  askedIn,
   createChatSliceContext,
+  cutText,
   emptyChat,
   evictStale,
+  placeAsk,
   revokeAttachmentUrls,
   type ChatSliceContext,
 } from "../src/stores/chat-slices/buffers";
@@ -752,4 +756,33 @@ describe("composition", () => {
     const store = createChatStore(environment(), provider().store);
     expect([...owners.keys()].sort()).toEqual(Object.keys(store.getState()).sort());
   });
+});
+
+test("#6832 a cut text keeps the places of the questions drawn in it", () => {
+  const row = (text: string): ChatMessage => ({
+    id: "reply",
+    role: "assistant",
+    content: text,
+    toolCalls: [],
+    parts: [{ kind: "text", text }],
+    isStreaming: true,
+    timestamp: 0,
+  });
+  const more = (m: ChatMessage, text: string): ChatMessage => ({
+    ...m,
+    parts: appendPart(m.parts, "text", text),
+  });
+  const asked = placeAsk(more(placeAsk(row("Oars."), "sail"), " Mast."), "crew");
+  const part = more(asked, " Row.").parts[0]!;
+  if (part.kind === "tool") throw new Error("not a text");
+  const places = (start: number, end?: number) =>
+    askedIn(cutText(part, start, end)).map(({ id, at }) => [id, at]);
+  expect(places(0), "BOTH").toEqual([
+    ["sail", 5],
+    ["crew", 11],
+  ]);
+  expect(places(0, 5), "ABOVE").toEqual([["sail", 5]]);
+  expect(places(5), "BELOW").toEqual([["crew", 6]]);
+  expect(places(11), "NONE").toEqual([]);
+  expect(places(0, 4), "NONE").toEqual([]);
 });
