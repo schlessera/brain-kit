@@ -757,13 +757,13 @@
       "traits": [
         "minimal-pair"
       ],
-      "text": "1. Wine poured\n2. Benches wiped\n3. Lamps filled\n4. Bread sliced",
+      "text": "1. Fill the lamps, any time before dusk\n2. Wipe the benches, whoever has a free hand\n3. Slice the bread, now or later",
       "labels": {
         "shape": "steps",
         "variant": "checklist"
       },
-      "requestSha256": "8ab828a745d0c160065599fa83474718c251469a241c1adad95d3ce490b5f54f",
-      "why": "Things to have ready, in any order."
+      "requestSha256": "df8d073e2e501b83a54af48a9b6237b89b63ee57a9c5704c7fa6ff8d025f04b6",
+      "why": "Jobs that do not depend on each other. Each line leaves open when or by whom it is done."
     },
     {
       "id": "held-20",
@@ -787,12 +787,12 @@
       "kind": "ordered_list",
       "group": "held-21",
       "traits": [],
-      "text": "1. [x] Phone charged\n2. [ ] Spare rope coiled\n3. [x] Net mended\n4. [ ] Figs packed",
+      "text": "1. [x] Phone\n2. [ ] Spare rope, the long one\n3. [x] Net\n4. [ ] Figs for two days",
       "labels": {
         "shape": "steps",
         "variant": "checklist"
       },
-      "requestSha256": "8f188c21f7123cb8a2d0b258d2cb995e1e0a904a7d2ce0da82418cbf4bd3ee7a",
+      "requestSha256": "b6e4fbca74fcae641832d8f20867d04f93e3e7b9ec4fb0ba9a70e9576475fe81",
       "why": "Tick boxes, already partly ticked; the order does not matter."
     },
     {
@@ -891,13 +891,13 @@
       "kind": "ordered_list",
       "group": "held-28",
       "traits": [],
-      "text": "1. Zacynthus\n2. Same\n3. Dulichium\n4. Ithaca",
+      "text": "1. On top, the wool cloaks\n2. Under them, two bronze bowls\n3. At the bottom, the bow nobody may touch",
       "labels": {
         "shape": "plain",
         "variant": null
       },
-      "requestSha256": "34b65ed130d69db50d6b2e0811a1e82b044bfb121c21712b9f296d6314f26684",
-      "why": "A ranking by size."
+      "requestSha256": "80fd6c6fc038de7236a61629ac238b80911c5c39de70653a0896e1291e634a2f",
+      "why": "What lies where in a chest. No action in it."
     },
     {
       "id": "held-29",

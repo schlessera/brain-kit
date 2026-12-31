@@ -14,12 +14,13 @@ matched
 That checks the labels, not a model. A case that changes needs a new blind
 reading.
 
-14 cases that repeated a tuning case were then replaced, and another blind reading
-matched all 41 of their answers. An audit of both splits found further repeats.
-**The 6 cases replaced after it have not been read blind yet**: `held-20`, `27`,
-`36`, `45`, `49` and `61`, with 10 of the 313 answers. Only their author has
-labelled them. Do not compare classifiers on the held-out split until they have
-been read blind.
+Later versions replaced cases that repeated a tuning case. Two more blind readings
+matched every answer on the first 14 replacements and on the 6 after those. A review
+of every case in both splits then found two more repeats, and a third list in the
+form of one of them.
+**These 3 cases have not been read blind yet**: `held-19`, `21` and `28`, with 6 of
+the 313 answers. Only their author has labelled them. Do not compare classifiers on
+the held-out split until they have been read blind.
 
 ## What is in it
 
@@ -36,14 +37,16 @@ every option of `shape`, `variant`, `tone`, `contact_kind` and `value_tone`.
 In the held-out split 24 candidates belong to minimal pairs (the same subject
 as a comparison and as records, as past events and as a plan), 11 mix
 languages and 10 sit inside long prose. The prose is there for the detector: the
-request carries the candidate alone.
+request carries the candidate alone. It is two passages, each around five held-out
+cases, and one of them is also around `tuning-18`.
 
-No text, group, subject or template is in both splits. A translation counts as
-the same text. What a question asks is not a template: both splits have a recipe, a
-callout with a bold label and a list with one stage in progress, because the
-criteria name them. The number, order and wording of those stages are not in the
-criteria, so they have to differ. A test pins the overlaps that were found. It cannot see a new
-translation, so read a new case against both splits.
+Apart from that prose, which no classifier is sent, no text, group, subject or
+template is in both splits. A translation counts as the same text. What a question
+asks is not a template: both splits have a recipe, a callout with a bold label and a
+list with one stage in progress, because the criteria name them. The number, order
+and wording of the lines are not in the criteria, so they have to differ. A test pins
+the overlaps that were found. It cannot see a new one, so read a new case against
+both splits.
 
 Each case in `cases.json` holds:
 

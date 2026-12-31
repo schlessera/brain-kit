@@ -129,6 +129,9 @@ describe("the cases", () => {
       "visitors and their homes": /^\| (Guest|Suitor)\|(From|Island)\|/m,
       "a reading job in four stages": /(all the letters|the archive)[^]*(to come|not started)/,
       "Ithaca, Pylos, Sparta ranked": /^1\. .*Itha[^]*^2\. .*Pylos[^]*^3\. .*Spart/m,
+      "islands and towns ranked by name": /^\d\. Ithaca\b/m,
+      "a thing and what was done to it, four times":
+        /(^\d\. (\[[ x]\] )?[A-Z]\w+( \w+)? (\w+ed|said)$\n?){4}/m,
       "times, each with one figure": /^- [\d:]+ — [\d.]+ (degrees|m|guests|jars of oil)$/m,
       "finished, finished, under way, waiting":
         /^1\. .*(done|finished|fitted)\.?$[^]*^2\. .*(done|finished|fitted)\.?$/m,
@@ -150,12 +153,23 @@ describe("the cases", () => {
     expect(forms.filter((f) => f.held.length > 0)).toEqual([]);
   });
 
-  // Ten held-out cases sit in one of two long passages, one of them also used in
-  // tuning. The classifier is sent the candidate alone, so the prose is not shared
-  // evidence and the cases stay independent.
+  // Ten held-out cases sit in one of two long passages, one of them also used by
+  // a tuning case, as the README says. The classifier is sent the candidate alone,
+  // so the prose is not shared evidence and the cases stay independent.
   test("no request carries the prose around its candidate", () => {
     const long = cases.filter((c) => c.traits.includes("long-prose"));
     expect(long).toHaveLength(11);
+    const opening = (c: Case) => c.text.slice(0, 200);
+    const inTuning = new Set(tuning.map(opening));
+    expect(new Set(held.filter((c) => long.includes(c)).map(opening)).size).toBe(2);
+    expect(long.filter((c) => inTuning.has(opening(c))).map((c) => c.id)).toEqual([
+      "tuning-18",
+      "held-06",
+      "held-31",
+      "held-47",
+      "held-63",
+      "held-71",
+    ]);
     for (const c of long) {
       const prose = c.text.split("\n\n");
       const sent = JSON.stringify(requestOf(c).body);
