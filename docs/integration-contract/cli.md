@@ -2127,7 +2127,17 @@ still work), then non-closing events archive any remaining tracked call dated
 before `on` into Previous calls with a neutral `passed ... (outcome not
 recorded)` note while same-day calls remain upcoming; new or rebooked calls
 dated before `on` remain refused as `past-call`. The earliest remaining call
-sets the next step and deadline. Removed calls move to Previous calls. An
+sets the next step and deadline. Removed calls move to Previous calls. For
+non-closing events, an opportunity in `stage: offer` refuses as `offer-stage`,
+an opportunity in `stage: interviewing` without a tracked call (or a `rebooked`
+or `cancelled` event with a status `deadline` and no tracked call) refuses as
+`untracked-round`, and a `scheduled` booking on a pre-offer stage that already
+carries a `deadline` without a tracked call refuses as `existing-deadline`
+rather than silently replacing a live reminder — attaching `status.md`'s path
+and recovery guidance (move a still-due task and its deadline to another
+Markdown file under `<dir>/<slug>/` and clear `deadline`, note a finished task
+in `## Timeline` and clear `deadline`, or record a call under `## Upcoming
+calls` first) without echoing `next_step` or the deadline value. An
 offer or closure retires deadlines on every non-archived inventoried Markdown
 file under the opportunity's directory regardless of `type` (leaving null or
 blank `""` deadlines, archived files and files outside that directory untouched,

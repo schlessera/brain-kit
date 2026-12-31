@@ -2037,3 +2037,136 @@ test("EROFS exits 2 with read_only_brain before writes, preserves interrupted en
   }
   expect(snapshot()).toEqual(before3);
 });
+
+test("pre-offer existing deadline refuses existing-deadline with recovery and no echo, while interviewing keeps untracked-round and offer refuses offer-stage", async () => {
+  // 1. applied with next_step "Send portfolio" and deadline 2026-07-14 refuses existing-deadline without echoing text.
+  brain();
+  const portfolioStatus = statusText.replace(
+    "stage: applied\n",
+    "stage: applied\nnext_step: Send portfolio\ndeadline: 2026-07-14\n",
+  );
+  write(status, portfolioStatus);
+  const beforePortfolio = snapshot();
+  const refused = await cli(scheduled, undefined, 1);
+  expect(JSON.stringify(refused)).not.toContain("Send portfolio");
+  expect(JSON.stringify(refused)).not.toContain("2026-07-14");
+  expect(refused).toMatchObject({
+    status: "refused",
+    reason: "existing-deadline",
+    path: status,
+    applied: [],
+  });
+  expect(typeof refused.recovery).toBe("string");
+  expect(refused.recovery).toContain(prefix);
+  expect(refused.recovery).toContain("deadline");
+  expect(refused.recovery).toContain("## Timeline");
+  expect(refused.recovery).toContain("## Upcoming calls");
+  expect(snapshot()).toEqual(beforePortfolio);
+
+  // 2. Follow the "still due" recovery: move task + deadline to sibling file, clear deadline in status.md, keep next_step.
+  const taskPath = prefix + "portfolio-task.md";
+  const taskDoc = doc("note", "Send portfolio before voyage.\n", "deadline: 2026-07-14\n");
+  write(taskPath, taskDoc);
+  write(status, portfolioStatus.replace("deadline: 2026-07-14\n", ""));
+  write(focus, raw(focus).replace("Waiting to hear back.", "Send portfolio"));
+  await apply(scheduled);
+  expect(raw(taskPath)).toBe(taskDoc);
+  expect(raw(status)).toContain("Previous step: Send portfolio, deadline: none.");
+
+  // 3. Same dated step in researching and screening (including call-like text) refuses existing-deadline without echo.
+  for (const [stage, step] of [
+    ["researching", "Send portfolio"],
+    ["screening", "Technical interview with Mentor"],
+  ] as const) {
+    cleanup(root);
+    brain();
+    write(
+      status,
+      statusText.replace(
+        "stage: applied\n",
+        `stage: ${stage}\nnext_step: ${step}\ndeadline: 2026-07-14\n`,
+      ),
+    );
+    const before = snapshot();
+    const res = await cli(scheduled, undefined, 1);
+    expect(JSON.stringify(res)).not.toContain(step);
+    expect(res).toMatchObject({
+      status: "refused",
+      reason: "existing-deadline",
+      path: status,
+      applied: [],
+    });
+    expect(typeof res.recovery).toBe("string");
+    expect(res.recovery).toContain("## Upcoming calls");
+    expect(snapshot()).toEqual(before);
+  }
+
+  // 4. interviewing with no tracked call keeps untracked-round with recovery.
+  cleanup(root);
+  brain();
+  write(status, statusText.replace("stage: applied\n", "stage: interviewing\n"));
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "untracked-round",
+    path: status,
+    applied: [],
+    recovery: expect.stringContaining("## Upcoming calls"),
+  });
+
+  // 5. rebooked/cancelled with a deadline and no tracked call keeps untracked-round with recovery.
+  for (const ev of [
+    { ...scheduled, id: "rebook-untracked", kind: "rebooked" },
+    {
+      id: "cancel-untracked",
+      kind: "cancelled",
+      on,
+      opportunity: "ithaca",
+      roundId: "watch",
+      reason: "Rescheduled",
+      resumeStage: "applied",
+    },
+  ]) {
+    cleanup(root);
+    brain();
+    write(status, statusText.replace("stage: applied\n", "stage: applied\ndeadline: 2026-07-14\n"));
+    expect(await cli(ev, undefined, 1)).toMatchObject({
+      status: "refused",
+      reason: "untracked-round",
+      path: status,
+      applied: [],
+      recovery: expect.stringContaining("## Upcoming calls"),
+    });
+  }
+
+  // 6. offer stage refuses offer-stage with recovery.
+  cleanup(root);
+  brain();
+  write(status, statusText.replace("stage: applied\n", "stage: offer\n"));
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "offer-stage",
+    path: status,
+    applied: [],
+    recovery: expect.stringContaining("stage"),
+  });
+
+  // 7. Offer and closure still proceed with an existing status deadline and record it in Timeline.
+  for (const ev of [
+    {
+      id: "offer-with-dl",
+      kind: "offer",
+      on,
+      opportunity: "ithaca",
+      nextStep: "Review",
+      deadline: null,
+    },
+    { id: "close-with-dl", kind: "closed", on, opportunity: "ithaca", reason: "Done" },
+  ]) {
+    cleanup(root);
+    brain();
+    write(status, portfolioStatus);
+    write(focus, raw(focus).replace("Waiting to hear back.", "Send portfolio"));
+    await apply(ev);
+    expect(raw(status)).toContain("Previous step: Send portfolio, deadline: 2026-07-14.");
+  }
+});

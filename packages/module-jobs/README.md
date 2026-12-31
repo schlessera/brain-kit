@@ -85,7 +85,14 @@ other tracked call dated before `on` moves to `## Previous calls` as
 outcome, while same-day calls remain upcoming. Offers and closures retire
 deadlines on every non-archived Markdown file inside the opportunity directory
 regardless of `type`, leaving archived files and notes elsewhere untouched.
-Clarify legacy free-form calls, untracked deadlines and ambiguous focus with
+Non-closing events never silently replace a live deadline on `status.md`:
+`stage: offer` refuses as `offer-stage`, `stage: interviewing` (or rebooking or
+cancelling with a deadline) without a tracked call refuses as `untracked-round`,
+and booking onto a pre-offer stage that already has a `deadline` refuses as
+`existing-deadline` with recovery steps to preserve a still-due reminder in a
+sibling file under the opportunity directory, note a finished task in
+`## Timeline`, or record a call under `## Upcoming calls` first.
+Clarify legacy free-form calls and ambiguous focus with
 the owner first.
 
 A refusal changes nothing. Per-file refusals include the root-relative `path`

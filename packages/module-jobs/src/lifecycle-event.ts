@@ -480,13 +480,30 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
       "inconsistent-status",
       statusPath,
     );
-  if (!closing)
-    requireFact(
-      before.stage !== "offer" &&
-        (calls.length || (before.stage !== "interviewing" && beforeDeadline === undefined)),
-      "untracked-round",
-      statusPath,
-    );
+  if (!closing) {
+    if (before.stage === "offer") {
+      throw new Refusal(
+        "offer-stage",
+        statusPath,
+        `Correct \`stage\` in ${statusPath} first if interviews have resumed, then preview again.`,
+      );
+    }
+    if (!calls.length) {
+      const untrackedRecovery = `Record the known round under \`## Upcoming calls\` in ${prepPath} and match \`next_step\` and \`deadline\` in ${statusPath}, or correct \`stage\` if no call is outstanding, then preview again.`;
+      if (before.stage === "interviewing")
+        throw new Refusal("untracked-round", statusPath, untrackedRecovery);
+      if (beforeDeadline !== undefined) {
+        if (kind === "scheduled") {
+          throw new Refusal(
+            "existing-deadline",
+            statusPath,
+            `If the existing task is still due, move it and its deadline to another Markdown file in ${prefix} and clear \`deadline\` in ${statusPath}; if finished, note it in \`## Timeline\` and clear \`deadline\`; if it is a call, record it as a tracked round under \`## Upcoming calls\` in ${prepPath} first.`,
+          );
+        }
+        throw new Refusal("untracked-round", statusPath, untrackedRecovery);
+      }
+    }
+  }
   const retired: string[] = [];
   let description: string;
   if (kind === "scheduled" || kind === "rebooked" || kind === "cancelled") {
