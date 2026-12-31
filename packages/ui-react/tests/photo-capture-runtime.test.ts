@@ -42,6 +42,8 @@ interface Scene {
   page: Page;
   /** `METHOD path` of every call to the photo routes, in order. */
   calls: string[];
+  /** Every full photo GET, including repeats and requests outside image elements. */
+  downloads: { url: string; destination: string | null }[];
   /** Holds these calls before the host sees them, until `release`. Files of the app as well. */
   hold(call: RegExp): void;
   /** How many are held now. */
@@ -49,7 +51,13 @@ interface Scene {
   release(): void;
 }
 /** The scene whose requests come in now: the tests of this file run one after another. */
-let current: { calls: string[]; held: RegExp | null; waiting: (() => void)[]; signedOut: boolean };
+let current: Pick<Scene, "calls" | "downloads"> & {
+  held: RegExp | null;
+  waiting: (() => void)[];
+  signedOut: boolean;
+};
+
+const isPhotoRead = (call: string) => /^GET .*\/photos\/\d+$/.test(call);
 
 beforeAll(async () => {
   if (!executablePath) return;
@@ -81,7 +89,14 @@ beforeAll(async () => {
         const photos = /\/photo-set$|^\/api\/attachments\/[^/]+\/(photos|finish|reopen)/.test(
           pathname,
         );
-        if (photos) calls.push(call);
+        if (photos) {
+          calls.push(call);
+          if (isPhotoRead(call))
+            current.downloads.push({
+              url: request.url,
+              destination: request.headers.get("sec-fetch-dest"),
+            });
+        }
         if ((photos || pathname.endsWith(".js")) && held?.test(call))
           await new Promise<void>((resolve) => waiting.push(resolve));
         if (signedOut && pathname.startsWith("/api/"))
@@ -117,7 +132,13 @@ async function withPhone(
   run: (scene: Scene) => Promise<void>,
   browser = host.browser,
 ): Promise<void> {
-  const own = { calls: [], held: null, waiting: [], signedOut: false } as typeof current;
+  const own: typeof current = {
+    calls: [],
+    downloads: [],
+    held: null,
+    waiting: [],
+    signedOut: false,
+  };
   current = own;
   const { context, page } = await openPhone(browser);
   try {
@@ -125,6 +146,7 @@ async function withPhone(
       context,
       page,
       calls: own.calls,
+      downloads: own.downloads,
       hold: (call) => {
         own.held = call;
       },
@@ -179,7 +201,7 @@ const readBack = (scene: Scene, since = 0) => [
   ...new Set(
     scene.calls
       .slice(since)
-      .filter((call) => /^GET .*\/photos\/\d+$/.test(call))
+      .filter(isPhotoRead)
       .map((call) => Number(call.split("/").at(-1))),
   ),
 ];
@@ -1285,8 +1307,54 @@ const stagePhotos = (page: Page) =>
   page.locator(".bk-photo-stage").evaluate(async (el) => {
     const images = [...el.querySelectorAll("img")];
     await Promise.all(images.map((img) => img.decode()));
-    return images.map((img) => img.alt);
+    return images.map((img) => ({
+      photo: img.alt,
+      selected: !img.parentElement!.inert,
+      source: img.currentSrc.startsWith("blob:") ? "local" : img.currentSrc,
+    }));
   });
+
+/** Back may reuse each stored image or request it once when its slot mounts
+ * again. The strip and locally held photos never need a download here. */
+async function restoreReview(
+  scene: Scene,
+  selected: number,
+  numbers: number[],
+  local?: { number: number; url: string },
+) {
+  const { page } = scene;
+  const { fileId } = (await set(page))!;
+  const expected = numbers.map((number) => ({
+    photo: `Photo ${number}`,
+    selected: number === selected,
+    source:
+      number === local?.number
+        ? "local"
+        : `${host.origin}/api/attachments/${fileId}/photos/${number}`,
+  }));
+  expect(await stagePhotos(page), "STAGE_BEFORE_BACK").toEqual(expected);
+  await page.evaluate(() => photosPage.watchReview());
+  const start = scene.downloads.length;
+  const departure = await leaveAndReturn(scene, local?.url);
+  const restored = await stagePhotos(page);
+  const history = await page.evaluate(() => photosPage.reviewHistory());
+  // Match each host GET to a single decoded slot of this set. A duplicate,
+  // another set's photo with the same number, or a local preview has no match.
+  const available = new Set(expected.filter((p) => p.source !== "local").map((p) => p.source));
+  const reads = scene.downloads.slice(start);
+  const unexpected = reads.filter(
+    ({ url, destination }) => destination !== "image" || !available.delete(url),
+  );
+  expect(unexpected, "NO_OFFSCREEN_DOWNLOAD_ON_BACK").toEqual([]);
+  expect(restored, "STAGE_AFTER_BACK").toEqual(expected);
+  const labels = expected.map((p) => p.photo);
+  expect(history, "SAME_SELECTION_THROUGH_BACK").toEqual({
+    removed: labels,
+    mounted: labels,
+    changes: [],
+  });
+  return departure;
+}
 
 async function uploadElsewhere(page: Page, number: number) {
   const { fileId } = (await set(page))!;
@@ -1300,7 +1368,9 @@ async function uploadElsewhere(page: Page, number: number) {
   expect(remote.status()).toBe(201);
 }
 
-async function leaveAndReturn(page: Page, original?: string) {
+async function leaveAndReturn(scene: Scene, original?: string) {
+  const { page } = scene;
+  const start = scene.downloads.length;
   await page.evaluate(() => {
     sessionStorage.removeItem("departure");
     sessionStorage.removeItem("returned");
@@ -1338,6 +1408,12 @@ async function leaveAndReturn(page: Page, original?: string) {
     }),
     original,
   );
+  expect(departure, "SUSPENDED_ON_DEPARTURE").toMatchObject({
+    persisted: true,
+    urls: { now: 0 },
+    reviewImages: 0,
+  });
+  expect(scene.downloads.slice(start), "NO_DOWNLOAD_ON_DEPARTURE").toEqual([]);
   await page.goBack({ waitUntil: "commit" });
   await page.waitForFunction(() => sessionStorage.getItem("returned") !== null);
   expect(await page.evaluate(() => sessionStorage.getItem("returned"))).toBe("true");
@@ -1366,7 +1442,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const original = await last.locator("img").evaluate(decoded);
           expect(original).toStartWith("blob:");
           await keepDrawingHeld(thumbnail);
-          const departure = await leaveAndReturn(page, original);
+          const departure = await leaveAndReturn(scene, original);
           expect(departure, "REVOKE_ON_REAL_PAGEHIDE").toEqual({
             persisted: true,
             reviewImages: 0,
@@ -1442,7 +1518,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const third = await last.evaluate(decoded);
           expect(third).toStartWith("data:");
           expect(readBack(scene)).toEqual([]);
-          const departure = await leaveAndReturn(page, original);
+          const departure = await leaveAndReturn(scene, original);
           expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, readable: false });
           const restored = await preview.evaluate(decoded);
           expect(restored).toStartWith("blob:");
@@ -1514,8 +1590,6 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             });
           await stage.locator('img[alt="Photo 12"]').evaluate(decoded);
           await page.getByRole("radio", { name: "Photo 10", exact: true }).click();
-          const neighbours = ["Photo 9", "Photo 10", "Photo 11"];
-          expect(await stagePhotos(page)).toEqual(neighbours);
           expect(readBack(scene)).not.toContain(3);
           // First leave while drawing 13, then with the finished strip scrolled by hand.
           for (const url of [original, undefined]) {
@@ -1529,12 +1603,14 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             }
             const before = await shown();
             expect(before).toMatchObject({ numbers: upTo(13).slice(url ? 4 : 3), selected: "10" });
-            const start = scene.calls.length;
-            const departure = await leaveAndReturn(page, url);
-            expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, reviewImages: 0 });
-            expect(await stagePhotos(page)).toEqual(neighbours);
+            const departure = await restoreReview(
+              scene,
+              10,
+              [9, 10, 11],
+              url ? { number: 13, url } : undefined,
+            );
+            const start = scene.downloads.length;
             const after = await shown();
-            expect(readBack(scene, start), "NO_OFFSCREEN_DOWNLOAD_ON_BACK").toEqual([]);
             expect(after).toEqual(before);
             if (url) {
               expect(departure.readable).toBe(false);
@@ -1544,7 +1620,9 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
               await page.evaluate(() => dispatchEvent(new Event("draw-thumbnail")));
               await page.waitForFunction(() => photosPage.thumbnails() === 12);
             }
+            expect(scene.downloads.slice(start), "NO_DOWNLOAD_AFTER_STAGE_DECODE").toEqual([]);
           }
+          expect(readBack(scene)).not.toContain(3);
           expect(scene.calls.filter((call) => call.endsWith("/finish"))).toEqual([]);
           expect(await cameras(page)).toEqual(["ended"]);
           expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
@@ -1590,8 +1668,8 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
         await page.mouse.up();
         const panned = await transform();
         expect(panned).not.toBe(zoom);
-        const start = scene.calls.length;
-        expect(await leaveAndReturn(page)).toMatchObject({ persisted: true, urls: { now: 0 } });
+        await restoreReview(scene, 3, [2, 3]);
+        const start = scene.downloads.length;
         await photo.evaluate(decoded);
         expect(await selected.getAttribute("aria-label")).toBe("Photo 3");
         expect(await transform(), "SAME_VIEW_ON_BACK").toBe(panned);
@@ -1599,7 +1677,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
         expect(await transform()).toBe(fit);
         await stage.dblclick();
         await page.locator(".bk-photo-stage[data-zoomed]").waitFor();
-        expect(readBack(scene, start)).toEqual([]);
+        expect(scene.downloads.slice(start), "NO_READ_BEFORE_SELECTION").toEqual([]);
         expect(await cameras(page)).toEqual(["ended"]);
         await page.getByRole("radio", { name: "Photo 2", exact: true }).click();
         await page.getByRole("radio", { name: "Photo 3", exact: true }).click();
@@ -1643,24 +1721,35 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const selected = page.getByRole("radio", { checked: true });
           // Opening 3 mounts 2 and 3. Treating 3's temporary absence as deletion
           // would select 2 and fetch 1. Also return to an earlier selection.
+          let since = 0;
           for (const number of [3, 2]) {
-            if (number === 2)
+            if (number === 2) {
+              expect(scene.downloads.slice(since), "NO_READ_BEFORE_SELECTION").toEqual([]);
               await page.getByRole("radio", { name: "Photo 2", exact: true }).click();
-            const expected =
-              number === 3 ? ["Photo 2", "Photo 3"] : ["Photo 1", "Photo 2", "Photo 3"];
-            expect(await stagePhotos(page)).toEqual(expected);
+            }
             const original = await pending.evaluate(decoded);
-            if (number === 3) expect(readBack(scene)).toEqual([2]);
             expect(original).toStartWith("blob:");
-            const before = scene.calls.length;
-            const departure = await leaveAndReturn(page, original);
-            expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, readable: false });
-            expect(await stagePhotos(page)).toEqual(expected);
+            const next = number === 3 ? 2 : 1;
+            await stage.locator(`img[alt="Photo ${next}"]`).evaluate(decoded);
+            expect(scene.downloads.slice(since)).toEqual([
+              {
+                url: `${host.origin}/api/attachments/${(await set(page))!.fileId}/photos/${next}`,
+                destination: "image",
+              },
+            ]);
+            const departure = await restoreReview(
+              scene,
+              number,
+              number === 3 ? [2, 3] : [1, 2, 3],
+              { number: 3, url: original },
+            );
+            since = scene.downloads.length;
+            expect(departure.readable).toBe(false);
             expect(await selected.getAttribute("aria-label")).toBe(`Photo ${number}`);
             const restored = await pending.evaluate(decoded);
             expect(restored).toStartWith("blob:");
             expect(restored).not.toBe(original);
-            expect(readBack(scene, before), "NO_DOWNLOAD_ON_REVIEW_RETURN").toEqual([]);
+            expect(scene.downloads.slice(since), "NO_DOWNLOAD_AFTER_STAGE_DECODE").toEqual([]);
           }
           expect(await cameras(page)).toEqual(["ended"]);
           expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
@@ -1674,6 +1763,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             revocations: [1, 1, 1, 1, 1],
           });
           expect(stored(scene)).toEqual([1, 2, 3]);
+          expect(scene.downloads.slice(since)).toEqual([]);
           expect(readBack(scene)).toEqual([2, 1]);
         }, browser);
       } finally {
