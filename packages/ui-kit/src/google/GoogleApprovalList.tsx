@@ -92,7 +92,7 @@ export interface GoogleApprovalListProps {
 
 const HEADING_TEXT = "Remembered Gmail approvals";
 const EXPLAINER_TEXT =
-  "These run without asking while a chat is normal. In a restricted chat every change asks again. Sending, trashing and deleting always ask. Revoke one to be asked again.";
+  "These run without asking while a chat is normal. In a restricted chat every change asks again. Sending, trashing and deleting are never remembered. Revoke one to be asked again.";
 const EMPTY_TEXT =
   "None yet. Every Gmail change asks first. Choose “Allow always” on a card to remember one.";
 const UNAVAILABLE_TEXT =
