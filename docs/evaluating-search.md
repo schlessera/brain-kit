@@ -345,22 +345,25 @@ The same model flipping its own answers counts as churn, so a measured spread
 raises the limit along the second table. To measure it, stage the set as the
 [fixture guide](../packages/core/fixtures/README.md#retrieval-goldens-corpusevals)
 shows, set `reranker: { enabled: true, model: "jev-1.13.0" }` and a TypeSafe key,
-then score the unchanged set three times and compare the saved files:
+then score the unchanged set three times and compare the saved files. Run all four
+commands from the brain-kit checkout, with `BRAIN_ROOT` still set to the staged
+brain. `--out` is relative to the brain, but the comparison reads ordinary paths:
 
 ```sh
-brain eval --mode fts --rerank jev --out evals/jev-1.json
-brain eval --mode fts --rerank jev --out evals/jev-2.json
-brain eval --mode fts --rerank jev --out evals/jev-3.json
-bun scripts/measure/eval-spread.ts evals/jev-1.json evals/jev-2.json evals/jev-3.json
+bun ./packages/core/src/cli/brain.ts eval --mode fts --rerank jev --out evals/jev-1.json
+bun ./packages/core/src/cli/brain.ts eval --mode fts --rerank jev --out evals/jev-2.json
+bun ./packages/core/src/cli/brain.ts eval --mode fts --rerank jev --out evals/jev-3.json
+bun scripts/measure/eval-spread.ts "$BRAIN_ROOT/evals/jev-1.json" \
+  "$BRAIN_ROOT/evals/jev-2.json" "$BRAIN_ROOT/evals/jev-3.json"
 ```
 
 Each run sends 117 requests, 351 for all three. That is one per query, except the
 three tuning queries for which search finds a single document and has nothing to
-rerank. The last command sends none: it reads the saved files, from a brain-kit
-checkout, and compares all three pairs. `--baseline` would score a new run for
-each. For each pair it names the queries lost and gained at hit@1, with their
-share of each split, and for each run it gives hit@1 and MRR@10. The held-out
-rows are the spread. It refuses runs that differ in set, model or date.
+rerank. The last command sends none: it reads the saved files and compares all
+three pairs. `--baseline` would score a new run for each. For each pair it names
+the queries lost and gained at hit@1, with their share of each split, and for
+each run it gives hit@1 and MRR@10. The held-out rows are the spread. It refuses
+runs that differ in set, model or date.
 
 ## Output
 

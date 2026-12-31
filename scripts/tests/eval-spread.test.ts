@@ -1,15 +1,16 @@
 /**
  * The spread procedure of docs/evaluating-search.md, run as written over the
- * fixture set: three `brain eval --rerank jev` runs, then the comparison of the
- * saved files. The built-in jev reranker sends its real requests, to a server
- * on this machine that answers from a script. No key and no model: the ranks
- * below say nothing about Jev.
+ * fixture set: a shell in this checkout, with `BRAIN_ROOT` on a brain elsewhere,
+ * gets the documented lines unedited. Three `brain eval --rerank jev` runs, then
+ * the comparison of the saved files. The built-in jev reranker sends its real
+ * requests, to a server on this machine that answers from a script. No key and
+ * no model: the ranks below say nothing about Jev.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { cleanup, makeEvalBrain, runCli } from "../../packages/core/tests/cli-harness";
+import { cleanup, keylessEnv, makeEvalBrain, runCli } from "../../packages/core/tests/cli-harness";
 import { parseEvalSet } from "../../packages/core/src/lib/retrieval-eval";
 import { render, spread, type Spread } from "../measure/eval-spread";
 
@@ -19,20 +20,38 @@ const { queries } = parseEvalSet(
   readFileSync(join(ROOT, "packages/core/fixtures/corpus/evals/retrieval.jsonl"), "utf8"),
 );
 const RUNS = ["evals/jev-1.json", "evals/jev-2.json", "evals/jev-3.json"];
+const KEY = { BRAIN_TEST_JEV_KEY: "stub" };
 
 /** Queries whose first two candidates the stub swaps, in each run. All are first otherwise. */
 const SWAPPED = [["door-key"], ["oar-length"], ["oar-length", "raft-pegs", "sail-hem"]];
 
-/** The commands of the documented procedure, in order. */
-const commands = [
-  ...DOC.matchAll(/^(?:brain eval .*--out evals\/jev-|bun \S*eval-spread).*$/gm),
-].map(([line]) => line);
+/** The commands of the documented procedure, in order: its one block of shell. */
+const commands = [...DOC.matchAll(/^```sh\n([^`]*eval-spread[^`]*)```$/gm)].flatMap(([, block]) =>
+  block!.trim().split(/(?<!\\)\n/),
+);
 
 let root: string;
 let server: ReturnType<typeof Bun.serve>;
 let sent: string[] = [];
 const perRun: string[][] = [];
 const file = (name: string) => join(root, name);
+
+/** Runs one documented line where the fixture guide leaves the reader. */
+async function shell(line: string) {
+  const proc = Bun.spawn(["/bin/sh", "-c", line], {
+    cwd: ROOT,
+    env: { ...keylessEnv(root), ...KEY },
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { stdout, stderr, code };
+}
 
 beforeAll(async () => {
   let swapped = new Set<string>();
@@ -70,10 +89,10 @@ export default defineConfig({
     ),
   );
   expect((await runCli(root, ["index", "--json"])).code).toBe(0);
-  for (const [i, line] of commands.filter((c) => c.startsWith("brain eval")).entries()) {
+  for (const [i, line] of commands.slice(0, 3).entries()) {
     swapped = new Set(SWAPPED[i]!.map((id) => queries.find((q) => q.id === id)!.q));
     sent = [];
-    const run = await runCli(root, line.split(" ").slice(1), { BRAIN_TEST_JEV_KEY: "stub" });
+    const run = await shell(line);
     expect({ line, code: run.code, stderr: run.stderr }).toEqual({ line, code: 0, stderr: "" });
     perRun.push(sent);
   }
@@ -88,14 +107,12 @@ afterAll(async () => {
 describe("the documented spread procedure", () => {
   test("three saved runs, and nothing asked again, give all three pairs", async () => {
     expect(commands).toHaveLength(4);
-    const [, script, ...args] = commands[3]!.split(" ");
-    expect(args).toEqual(RUNS);
-    const proc = Bun.spawnSync(["bun", join(ROOT, script!), ...args, "--json"], { cwd: root });
-    expect(proc.stderr.toString()).toBe("");
-    const result = JSON.parse(proc.stdout.toString()) as Spread;
+    const compared = await shell(`${commands[3]!} --json`);
+    expect({ ...compared, stdout: "" }).toEqual({ stdout: "", stderr: "", code: 0 });
+    const result = JSON.parse(compared.stdout) as Spread;
     expect(sent).toEqual([]);
 
-    const [one, two, three] = RUNS as [string, string, string];
+    const [one, two, three] = RUNS.map(file) as [string, string, string];
     const pair = (a: string, b: string, split: string, lost: string[], gained: string[]) => ({
       a,
       b,
@@ -117,7 +134,7 @@ describe("the documented spread procedure", () => {
 
     // The scores are the ones each run printed for itself.
     for (const row of result.runs) {
-      const saved = JSON.parse(readFileSync(file(row.run), "utf8")) as {
+      const saved = JSON.parse(readFileSync(row.run, "utf8")) as {
         rows: { split?: string; class: string | null; n: number; [k: string]: unknown }[];
       };
       const own = saved.rows.find((r) => r.split === row.split && r.class === null)!;
