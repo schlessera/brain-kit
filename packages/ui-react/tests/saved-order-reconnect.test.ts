@@ -13,6 +13,7 @@ import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { buildSessionHistory } from "../../ui-backend-claude/src/history.js";
 import { normalizeMessages } from "../../ui-backend-pi/src/history.js";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { draftOwner } from "../src/lib/ask-exchanges.js";
 import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
@@ -2323,6 +2324,131 @@ for (const backend of BACKENDS) {
     await h.history();
     expect(h.drawn().join(""), "CALL_ONCE").toBe(`> Set sail[mast]Oars out. > Row[sail]{sail}`);
   });
+
+  test(`#6832 a missed step fills this page's empty reply below an ended turn saved in steps, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.finish(h.call("mast").id);
+    h.say("Oars out. ");
+    await h.end();
+    h.prompt("two", "Row");
+    h.leave();
+    h.say("Mast up. ");
+    h.ask("sail");
+    h.request("sail");
+    h.defer("sail");
+    h.greet(false);
+    await h.history();
+    const rows = [
+      "> Set sail",
+      ...(backend === "pi" ? ["[mast]", "Oars out. "] : ["[mast]Oars out. "]),
+    ];
+    expect(h.drawn(), "NO_EMPTY_ROW").toEqual([...rows, "> Row", "Mast up. [sail]{sail}"]);
+    h.say("Past the rocks. ");
+    expect(h.drawn(), "SAME_REPLY").toEqual([
+      ...rows,
+      "> Row",
+      "Mast up. [sail]Past the rocks. {sail}",
+    ]);
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+  });
+
+  test(`#6832 live text of a third turn stays when history brings two missed prompts, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.leave();
+    h.say("Oars out. ");
+    h.lag();
+    h.greet();
+    await h.history();
+    await h.end();
+    h.lag();
+    h.prompt("two", "Row", "elsewhere");
+    h.say("Mast up. ");
+    const wind = h.call("wind", "Bash", { command: "row" });
+    h.approval(wind);
+    h.leave();
+    h.finish("wind");
+    await h.end();
+    h.prompt("three", "Rest", "elsewhere");
+    h.greet();
+    h.say("Anchor down. ");
+    h.lag();
+    await h.history();
+    expect(h.drawn().join(""), "LIVE_TEXT").toBe(
+      "> Set sailOars out. > RowMast up. [wind]> RestAnchor down. ",
+    );
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+  });
+
+  test(`#6832 a question answered while the page was away stays its turn's when the turn goes on, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.ask("sail");
+    h.request("sail");
+    h.leave();
+    h.answer("sail");
+    h.finish(h.call("wind").id);
+    h.greet();
+    await h.history();
+    expect(h.drawn().join(""), "ONE_CARD").toBe(
+      backend === "pi" ? "> Set sail[sail]{sail}[wind]" : "> Set sail[sail][wind]{sail}",
+    );
+    expect(h.cards(), "ANSWERED_ON_ITS_TURN").toMatchObject([
+      { requestId: "sail", turnId: "one", answers: { "Which harbour first?": "Pylos" } },
+    ]);
+    expect(h.buffer().askUser, "NOTHING_WAITS").toBeNull();
+  });
+
+  test(`#6832 a question deferred while the page was away keeps its draft when its step grows, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.ask("sail");
+    h.request("sail");
+    const draft = draftOwner(h.cards()[0]!);
+    h.leave();
+    h.defer("sail");
+    h.say("Oars out. ");
+    h.finish(h.call("wind").id);
+    h.greet();
+    await h.history();
+    expect(h.cards(), "WAITS_ON_ITS_TURN").toMatchObject([
+      { requestId: "sail", turnId: "one", deferred: true, awaiting: true },
+    ]);
+    expect(draftOwner(h.cards()[0]!), "SAME_DRAFT").toBe(draft);
+    expect(h.buffer().askUser, "ANSWERS_GO_TO_IT").toBe(h.cards()[0]!);
+  });
+
+  // The page cannot tell whether the short piece it drew is one that history
+  // has, so this says nothing about how often that piece is drawn. Claude saves
+  // these steps as one row, and its new text is still lost here (#6934).
+  if (backend === "pi")
+    test(`#6832 new text stays and its reply runs when a short piece above it may be saved, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.leave();
+      h.prompt("one", "Set sail", "elsewhere");
+      h.say("Past the rocks we go. ");
+      h.greet();
+      h.say("Aye. ");
+      h.leave();
+      h.say("Oars out. ");
+      const mast = h.call("mast", "Bash", { command: "row" });
+      h.approval(mast);
+      h.finish("mast");
+      const wind = h.call("wind");
+      h.greet();
+      h.finish(wind.id);
+      h.lag();
+      h.say("The harbour is in sight now. ");
+      await h.history();
+      const last = h.drawn().at(-1)!;
+      expect(last.split("The harbour is in sight now. "), "NEW_TEXT_ONCE").toHaveLength(2);
+      expect(last.endsWith("The harbour is in sight now. "), "NEW_TEXT_LAST").toBe(true);
+      expect(h.drawn().join(""), "SAVED_FIRST").toStartWith(
+        "> Set sailPast the rocks we go. Aye. Oars out. [mast][wind]",
+      );
+      expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+    });
 
   for (const kind of KINDS)
     test(`#6832 the second ${kind} of one step is drawn once when it is asked again, ${backend}`, async () => {

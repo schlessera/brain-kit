@@ -2074,8 +2074,9 @@ describe("a reconnect while the turn in view runs", () => {
 
   test("thinking after a newly replayed tool stays after that tool", () => {
     const { root, socket } = running();
-    root.stores.chat.getState().appendText("s1", " More drawn text.");
     const next = reconnect(root, socket);
+    // The turn called the tool and thought while the page was away.
+    root.stores.chat.getState().appendText("s1", " More drawn text.");
     next.deliver({
       type: "session_history",
       sessionId: "s1",
