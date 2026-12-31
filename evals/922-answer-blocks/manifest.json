@@ -4,7 +4,7 @@
   "purpose": "Turning markdown the model typed into answer blocks, or leaving it alone.",
   "decision": "docs/decisions/design-kit/answer-blocks.md",
   "adoption": "Progressive enhancement, never a dependency.",
-  "limits": "No model has been measured on this set. An independent reviewer answered all 313 questions without seeing the labels. Every answer matched. Each message has one authored candidate. Detection is not under test. The set cannot say how often each kind occurs in real answers.",
+  "limits": "No model has been measured on this set. An independent reviewer matched every answer of the first version without seeing the labels. 14 of the 110 cases were replaced since and await that reading. Each message has one authored candidate. Detection is not under test. The set cannot say how often each kind occurs in real answers.",
   "sets": [
     {
       "issue": 922,
@@ -12,7 +12,7 @@
       "cases": [
         {
           "path": "evals/922-answer-blocks/cases.json",
-          "sha256": "0a5b527016f285078379546db8eeb9bd2c910d88cc95137c19f1c694e0285bcb"
+          "sha256": "4bf3d9a762496327c35ff2394070bb1cbb081ffc3fb64bf78dccc1c90e24239c"
         }
       ],
       "tests": [

@@ -7,11 +7,18 @@ and decides whether each becomes an answer block. This set says what the right
 answer to each of its questions is, so that classifiers can be compared on it.
 
 **No model has been measured on this set.** One author wrote the texts and the
-labels together. A reviewer from a different model family then answered the same
-questions without seeing the labels, and all 313 answers matched
+labels together. A reviewer from a different model family then answered the
+questions of the first version without seeing the labels, and all 313 answers
+matched
 ([the record](https://github.com/schlessera/brain-kit/issues/922#issuecomment-8237548602)).
 That checks the labels, not a model. A case that changes needs a new blind
 reading.
+
+**14 cases have not been read blind yet**, with 41 of the 313 answers. They
+replaced cases that repeated a tuning case, two of them in translation, and only
+their author has labelled them: `held-03`, `04`, `12`, `23`, `26`, `44`, `47`,
+`51`, `54`, `57`, `60`, `70`, `76` and `77`. Do not compare classifiers on the
+held-out split until they have been read blind.
 
 ## What is in it
 
@@ -27,7 +34,14 @@ question in the catalogue has a labelled answer in both splits, and so does
 every option of `shape`, `variant`, `tone`, `contact_kind` and `value_tone`.
 In the held-out split 24 candidates belong to minimal pairs (the same subject
 as a comparison and as records, as past events and as a plan), 11 mix
-languages and 10 sit inside long prose. No text or group is in both splits.
+languages and 10 sit inside long prose. The prose is there for the detector: the
+request carries the candidate alone.
+
+No text, group, subject or template is in both splits. A translation counts as
+the same text. What a question asks is not a template: both splits have a recipe, a
+callout with a bold label and a list with one stage in progress, because the
+criteria name them. A test pins the overlaps that were found. It cannot see a new
+translation, so read a new case against both splits.
 
 Each case in `cases.json` holds:
 

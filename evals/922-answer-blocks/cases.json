@@ -495,34 +495,34 @@
       "id": "held-03",
       "split": "held-out",
       "kind": "table",
-      "group": "h-fuel",
+      "group": "h-lamp",
       "traits": [
         "minimal-pair"
       ],
-      "text": "| |Pine|Olive (recommended) |\n| --- | --- | --- |\n| Burns|fast|slowly |\n| Smoke|a lot|little |",
+      "text": "| |Clay lamp|Bronze lamp (recommended) |\n| --- | --- | --- |\n| If dropped|shatters|dents |\n| Weight|light|heavy |",
       "labels": {
         "shape": "comparison",
-        "recommended": "Olive (recommended)",
+        "recommended": "Bronze lamp (recommended)",
         "criteria_first": true
       },
-      "requestSha256": "c736d885509bd160b4f10611f4a335a815be968b4dcb4d2c417bb26d2d02f59b",
+      "requestSha256": "35dcc514972059253bbb6c18881339042da7f833ae7c8567b1f2914fb224ec01",
       "why": "The header marks one column as recommended."
     },
     {
       "id": "held-04",
       "split": "held-out",
       "kind": "table",
-      "group": "h-fuel",
+      "group": "h-lamp",
       "traits": [
         "minimal-pair"
       ],
-      "text": "| |Pine|Olive |\n| --- | --- | --- |\n| Burns|fast|slowly |\n| Smoke|a lot|little |",
+      "text": "| |Clay lamp|Bronze lamp |\n| --- | --- | --- |\n| If dropped|shatters|dents |\n| Weight|light|heavy |",
       "labels": {
         "shape": "comparison",
         "recommended": "none",
         "criteria_first": true
       },
-      "requestSha256": "2dc49950dcfb13680a57d536792c0f51816e7c24697f1d3646472c76f3cc97d2",
+      "requestSha256": "2674406a6fdea9bc84e39751e13e5a47d6b997dead1819047fa83c531bd6abae",
       "why": "The same table without the mark: no column is singled out."
     },
     {
@@ -646,13 +646,13 @@
       "traits": [
         "minimal-pair"
       ],
-      "text": "| Suitor|Island|Gift |\n| --- | --- | --- |\n| Antinous|Ithaca|a robe |\n| Eurymachus|Ithaca|a gold chain |\n| Amphinomus|Dulichium|nothing yet |",
+      "text": "| Suitor|Bench|Gift |\n| --- | --- | --- |\n| Antinous|left|a robe |\n| Eurymachus|right|a gold chain |\n| Amphinomus|right|nothing yet |",
       "labels": {
         "shape": "data",
         "recommended": "none",
         "criteria_first": false
       },
-      "requestSha256": "648f5a313390bb9e366bda1183be94a28e0b850bba392aa59e6358d19968c5e4",
+      "requestSha256": "022e8e5dc033ea1862a16b0496975f57fba5ff7d1ce77db8a8b523a6496df893",
       "why": "One suitor per row, with facts about each."
     },
     {
@@ -815,12 +815,12 @@
       "kind": "ordered_list",
       "group": "held-23",
       "traits": [],
-      "text": "1. Searched the archive for the treaty (done)\n2. Compared the two versions (done)\n3. Checking the list of witnesses (in progress)\n4. Draft for you to sign (not started)",
+      "text": "1. Booked your ferry to Pylos (done)\n2. Finding you a bed there (in progress)\n3. Hiring the horses (not started)\n4. Telling Nestor when you arrive (not started)",
       "labels": {
         "shape": "steps",
         "variant": "progress"
       },
-      "requestSha256": "c8207dde193269dee91f15d642252b3e9c9b34f46438736f6f812c88a4470511",
+      "requestSha256": "1c16efda402cd0ab7e6c05d838f92e5e299a199c818c62ea3de91231e8140571",
       "why": "Work being done for the reader, with one stage in progress."
     },
     {
@@ -863,13 +863,13 @@
       "traits": [
         "mixed-language"
       ],
-      "text": "Her ranking, in her words:\n\n1. Le miel d'Ithaque\n2. Le miel de Pylos\n3. Le miel de Sparte, trop sucré",
+      "text": "The puppies in the order they were born, as she wrote it down:\n\n1. Un mâle noir\n2. Une femelle blanche\n3. Un mâle roux, le plus petit",
       "labels": {
         "shape": "plain",
         "variant": null
       },
-      "requestSha256": "cd56205832c4587b30754577c347b2dd76b46c3d6bf42c1d7407c6410170cc50",
-      "why": "A French ranking with no action in it."
+      "requestSha256": "8b7491ae3de42dc448786edfea98417a14d8121534323f2f684434da236ffeeb",
+      "why": "A French enumeration with no action in it."
     },
     {
       "id": "held-27",
@@ -1124,12 +1124,12 @@
       "kind": "timed_list",
       "group": "held-44",
       "traits": [],
-      "text": "- 04:00 — 0.3 m\n- 10:00 — 1.1 m\n- 16:00 — 0.4 m\n- 22:00 — 1.2 m",
+      "text": "- 2019 — the dry wine, goes with fish\n- 2021 — the sweet one, for guests\n- 2022 — the thin one, for the kitchen",
       "labels": {
         "shape": "plain"
       },
-      "requestSha256": "68465a0883f69354850e1e9cdefe46d324d699fcec09de6f05d29f68e164eea9",
-      "why": "Tide heights: data labelled by time."
+      "requestSha256": "6c593f4b98b405b992b8b5f6e90a6558f7f8deaf0507c5bcba35f8c4295427d7",
+      "why": "Years as the names of three wines, not as events."
     },
     {
       "id": "held-45",
@@ -1165,11 +1165,11 @@
       "traits": [
         "long-prose"
       ],
-      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n- 2016 — left Troy with twelve ships\n- 2017 — lost eleven of them in one harbour\n- 2018 — lost the last one off Thrinacia\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
+      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n- 2021 — built the new sheepfold\n- 2023 — lost its roof in a gale\n- 2024 — roofed it again with slate\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
       "labels": {
         "shape": "timeline"
       },
-      "requestSha256": "3e22042dad338fc282bb97b116ce520544ca968521d0cceeca72bce64c840ad2",
+      "requestSha256": "3e7cd36db85814694a3406ef8be76a4b14a7d2abdb1d243c156b0a5ec40ab797",
       "why": "Past years in the middle of a long answer."
     },
     {
@@ -1225,12 +1225,12 @@
       "traits": [
         "minimal-pair"
       ],
-      "text": "> High water at the harbour mouth is given in local time.\n\n— Harbour Authority of Ithaca, tide tables 2026",
+      "text": "> High water at the harbour mouth is given in local time.\n\n— Institute of Navigation, Pylos: tide tables 2026",
       "labels": {
         "shape": "quote",
         "tone": "blue"
       },
-      "requestSha256": "2db2fdcbec76010159b261b64cfa049c006aa2313cfc9e1f8dc264b0ffb74b44",
+      "requestSha256": "53e4dad1c81b47638d04ec7259f02600bb2ebf62ee116a8fd13105f69ba32960",
       "why": "A clause of an official table."
     },
     {
@@ -1269,13 +1269,13 @@
       "kind": "blockquote",
       "group": "held-54",
       "traits": [],
-      "text": "> I need a yes or a no from you today, or I will give the land to my cousin.\n\n— Eupeithes, letter of 11 July 2026",
+      "text": "> The well rope is almost worn through. Replace it before anybody draws water again.\n\n— Dolius, message left at the door this morning",
       "labels": {
         "shape": "quote",
         "tone": "amber"
       },
-      "requestSha256": "412c71d5a8bc3a4730d4950bbbe7fd3042abaa2468d35e5665a4ee09426e0e48",
-      "why": "It asks the reader for a decision today."
+      "requestSha256": "b313b5ca070dd40550f4f4a0854fde623ab86ac6464bd9a8e41bc679ed063d56",
+      "why": "It asks the reader to do something now."
     },
     {
       "id": "held-55",
@@ -1311,13 +1311,13 @@
       "kind": "blockquote",
       "group": "held-57",
       "traits": [],
-      "text": "> Pass this on to ten kings or your ships will sink.\n\n— chain message, unknown sender",
+      "text": "> Rub in this oil and your hair will never turn grey.\n\n— leaflet from a travelling pedlar",
       "labels": {
         "shape": "quote",
         "tone": "purple"
       },
-      "requestSha256": "a87bbf83b0e8ddfb317cf7707eb7572b6f5cadc71b2ca17abb66bb3e6933f738",
-      "why": "A chain message from an unknown sender."
+      "requestSha256": "2febde889b24047476c9583d85d0fd8f21c28abaa8fb25616857910caaf5ce15",
+      "why": "Advertising from a stranger."
     },
     {
       "id": "held-58",
@@ -1355,12 +1355,12 @@
       "traits": [
         "mixed-language"
       ],
-      "text": "The line you were trying to remember:\n\n> ἄνδρα μοι ἔννεπε, μοῦσα, πολύτροπον",
+      "text": "The line you were trying to remember:\n\n> τέτλαθι δή, κραδίη· καὶ κύντερον ἄλλο ποτ’ ἔτλης",
       "labels": {
         "shape": "quote",
         "tone": "neutral"
       },
-      "requestSha256": "ab86308b6822c54933d44326239edf09f5a02cd0e4f7c2857b60331ae4e6752f",
+      "requestSha256": "476374a28253c1735b838ad0d8c7a6feaff83e2b51c954aaab928bca647cd275",
       "why": "A Greek line, cited without its source."
     },
     {
@@ -1536,7 +1536,7 @@
       "traits": [
         "mixed-language"
       ],
-      "text": "**Aufgabe:** Briefe sichern\n**Kopiert:** alle 42, geprüft\n**Fotos:** fehlgeschlagen, kein Platz",
+      "text": "**Gebaut:** am 3. Juli\n**Probebrand:** gelungen, kein Riss\n**Deckel:** beim Abkühlen zerbrochen",
       "labels": {
         "shape": "receipt",
         "subject": "none",
@@ -1545,8 +1545,8 @@
         "value_tone_1": "teal",
         "value_tone_2": "red"
       },
-      "requestSha256": "bf3d4c224aac26c8f031acc961a3513f5f8eec1f60027fc2d9d5109de5090770",
-      "why": "German field names; a record of one backup."
+      "requestSha256": "1c4a6826d0dca01cf3da98938da9b1a7e0671b8c78cffb66c683ce9bb62f0012",
+      "why": "German field names; a record of one kiln."
     },
     {
       "id": "held-71",
@@ -1650,7 +1650,7 @@
       "kind": "kv_run",
       "group": "held-76",
       "traits": [],
-      "text": "**Company:** Phoenician Bead House\n**Trades in:** beads, oil\n**Contact:** unknown",
+      "text": "**Company:** Phoenician Bead House\n**Founded by:** three brothers from Sidon\n**Contact:** unknown",
       "labels": {
         "shape": "contact",
         "subject": "Company",
@@ -1659,7 +1659,7 @@
         "value_tone_1": "none",
         "value_tone_2": "dim"
       },
-      "requestSha256": "983556e32aa867eb7dd2875e62ccafa429a2cb80787db030253014cef8bce0c1",
+      "requestSha256": "ae7bfcac9e1e8f8d21f01f5082b5069c62819206462ccfe2a01f10e9c466e47c",
       "why": "One named business; no contact is known."
     },
     {
@@ -1670,7 +1670,7 @@
       "traits": [
         "long-prose"
       ],
-      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n**Project:** Terrace Irrigation\n**Lead:** Laertes\n**First channel:** finished and holding water\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
+      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n**Project:** Terrace Irrigation\n**Waters:** the two lower terraces\n**First channel:** finished and holding water\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
       "labels": {
         "shape": "contact",
         "subject": "Project",
@@ -1679,7 +1679,7 @@
         "value_tone_1": "none",
         "value_tone_2": "teal"
       },
-      "requestSha256": "20f11bf06ec7bc8778affdb9c004ccc4f2c7367ea4d30da541c75a79b32916f0",
+      "requestSha256": "75fa028ebed24716bfc44be969cab13049b9f49bbb9d491c9aded61defe25901",
       "why": "One named effort, in the middle of a long answer."
     },
     {

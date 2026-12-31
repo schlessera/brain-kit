@@ -121,6 +121,46 @@ describe("the cases", () => {
     expect(new Set(cases.map((c) => c.text)).size).toBe(cases.length);
   });
 
+  // The subjects and templates the two splits once had in common, translations
+  // included. This pins what a reading found: it cannot find a new translation.
+  test("no held-out case repeats the subject and template of a tuning case", () => {
+    const shared: Record<string, RegExp> = {
+      "two woods compared": /^\| \|(Ash|Pine)\|/m,
+      "visitors and their homes": /^\| (Guest|Suitor)\|(From|Island)\|/m,
+      "a reading job in four stages": /(all the letters|the archive)[^]*(to come|not started)/,
+      "Ithaca, Pylos, Sparta ranked": /^1\. .*Itha[^]*^2\. .*Pylos[^]*^3\. .*Spart/m,
+      "six-hourly readings": /^- 1\d:00 — [\d.]+ (degrees|m)$/m,
+      "the voyage by year": /^- 2016 — /m,
+      "a harbour office of Ithaca": /— Harbour \w+ of Ithaca/,
+      "answer by a day or else": /(Send your answer|I need a yes)[^]*, letter of/,
+      "an unknown sender": /— .*(sender unknown|unknown sender)/,
+      "the first line of the Odyssey": /of the man, Muse|ἄνδρα μοι ἔννεπε/,
+      "42 letters copied, photos failed": /42[^]*(failed|fehlgeschlagen)/,
+      "a company and its goods": /^\*\*(Sells|Trades in):/m,
+      "a project and its owner": /^\*\*(Owner|Lead):/m,
+    };
+    const forms = Object.entries(shared).map(([form, regex]) => {
+      const using = (list: Case[]) => list.filter((c) => regex.test(c.text)).map((c) => c.id);
+      return { form, tuning: using(tuning), held: using(held) };
+    });
+    expect(forms.filter((f) => f.tuning.length !== 1)).toEqual([]);
+    expect(forms.filter((f) => f.held.length > 0)).toEqual([]);
+  });
+
+  // Ten held-out cases sit in one of two long passages, one of them also used in
+  // tuning. The classifier is sent the candidate alone, so the prose is not shared
+  // evidence and the cases stay independent.
+  test("no request carries the prose around its candidate", () => {
+    const long = cases.filter((c) => c.traits.includes("long-prose"));
+    expect(long).toHaveLength(11);
+    for (const c of long) {
+      const prose = c.text.split("\n\n");
+      const sent = JSON.stringify(requestOf(c).body);
+      expect(prose[0].length).toBeGreaterThan(200);
+      for (const part of [prose[0], prose.at(-1)!]) expect(sent).not.toContain(part.slice(0, 40));
+    }
+  });
+
   test("every minimal pair disagrees about the outcome, inside one split", () => {
     const pairs = Map.groupBy(
       cases.filter((c) => c.traits.includes("minimal-pair")),
