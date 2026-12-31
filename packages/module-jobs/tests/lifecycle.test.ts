@@ -310,7 +310,7 @@ for (const [name, damage] of Object.entries({
   "malformed calls": () =>
     write(prep, doc("opportunity", "## Upcoming calls\n\n- Watch, perhaps.\n")),
   "unclosed Markdown fence": () => write(status, raw(status) + "\n~~~\n"),
-  "malformed pipeline": () => write(pipeline, doc("index", "", "registry: { columns: [stage] }\n")),
+  "malformed pipeline": () => write(pipeline, doc("index", "", "registry: { columns: [] }\n")),
   "malformed status": () =>
     write(status, raw(status).replace("stage: applied", "stage: [applied]")),
   "prep symlink": () => symlinkSync(join(root, focus), join(root, prep)),
@@ -1228,4 +1228,144 @@ test("relative, root, short, display, heading, markdown and alias links to the o
       expect(snapshot()).toEqual(beforeBoth);
     }
   }
+});
+
+// --- F4: Valid custom pipeline registries regenerate with parity to brain jobs pipeline ---
+
+test("valid custom pipeline specs regenerate with byte-for-byte parity to brain jobs pipeline", async () => {
+  // 1. Custom columns with no `where` includes non-stage research.md.
+  brain();
+  write(status, raw(status).replace("stage: applied\n", "stage: applied\nfit: strong\n"));
+  write(
+    pipeline,
+    [
+      "---",
+      "type: index",
+      "title: Custom fit view",
+      "status: active",
+      "created: 2026-07-01",
+      "updated: '2026-07-05' # keep comment",
+      "registry:",
+      "  columns: [link, fit]",
+      "---",
+      "",
+      "Owner intro stays verbatim.",
+      "",
+      "| Note | Kind |",
+      "| --- | --- |",
+      "| Hand table | kept |",
+      "",
+    ].join("\n"),
+  );
+  await apply(scheduled);
+  const afterFit = raw(pipeline);
+  expect(afterFit).toContain("updated: '2026-07-12' # keep comment");
+  expect(afterFit).toContain("Owner intro stays verbatim.");
+  expect(afterFit).toContain("| Hand table | kept |");
+  expect(afterFit).toContain("| link | fit |");
+  expect(afterFit).toContain("ithaca/research");
+  expect(afterFit).toContain("<!-- brain:generated:registry -->");
+  const pipeFit = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+  expect(pipeFit.code, pipeFit.stderr).toBe(0);
+  expect(raw(pipeline)).toBe(afterFit);
+
+  // 2. Custom where, sort and split with CRLF line endings matches brain jobs pipeline byte-for-byte.
+  cleanup(root);
+  brain();
+  const crlfIndex = [
+    "---",
+    "type: index",
+    "title: Active stages",
+    "status: active",
+    "created: 2026-07-01",
+    "updated: 2026-07-05",
+    "registry:",
+    "  columns: [link, stage, updated]",
+    "  where: { stage: [interviewing, applied] }",
+    "  sort: path",
+    "  split: stage",
+    "---",
+    "",
+    "CRLF prose stays intact.",
+    "",
+  ].join("\r\n");
+  write(pipeline, crlfIndex);
+  await apply(scheduled);
+  const afterCustom = raw(pipeline);
+  expect(afterCustom).toContain("\r\n");
+  expect(afterCustom).toContain("CRLF prose stays intact.");
+  expect(afterCustom).toContain("**stage: interviewing**");
+  const pipeCustom = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+  expect(pipeCustom.code, pipeCustom.stderr).toBe(0);
+  expect(raw(pipeline)).toBe(afterCustom);
+
+  // 3. Excluded child files stay out of custom registries with parity to brain jobs pipeline.
+  cleanup(root);
+  brain();
+  const cfg = JSON.parse(raw("brain.config.json"));
+  cfg.exclude = { files: [prefix + "ignored.md"] };
+  write("brain.config.json", JSON.stringify(cfg));
+  write(prefix + "ignored.md", doc("note", "Excluded note.\n", "fit: hidden\n"));
+  write(pipeline, doc("index", "Custom excluded view.\n", "registry:\n  columns: [link, fit]\n"));
+  await apply(scheduled);
+  const afterExcluded = raw(pipeline);
+  expect(afterExcluded).not.toContain("ignored");
+  expect(afterExcluded).toContain("ithaca/research");
+  const pipeExcluded = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+  expect(pipeExcluded.code, pipeExcluded.stderr).toBe(0);
+  expect(raw(pipeline)).toBe(afterExcluded);
+});
+
+test("editing custom registry spec after preview is stale, and invalid specs or malformed markers refuse with path and recovery", async () => {
+  brain();
+  write(pipeline, doc("index", "Custom view.\n", "registry:\n  columns: [link, stage]\n"));
+  const plan = await cli(scheduled);
+  expect(plan.status).toBe("preview");
+  // Editing the spec after preview must refuse stale-preview with no writes.
+  write(
+    pipeline,
+    raw(pipeline).replace("columns: [link, stage]", "columns: [link, stage, updated]"),
+  );
+  const beforeStale = snapshot();
+  expect(await cli(scheduled, plan.previewToken, 1)).toMatchObject({
+    status: "refused",
+    reason: "stale-preview",
+    applied: [],
+  });
+  expect(snapshot()).toEqual(beforeStale);
+
+  // Invalid spec refuses unsupported-registry with path and brain registry --check recovery.
+  cleanup(root);
+  brain();
+  write(pipeline, doc("index", "Broken spec.\n", "registry:\n  columns: []\n"));
+  const beforeBadSpec = snapshot();
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "unsupported-registry",
+    path: pipeline,
+    applied: [],
+    recovery: expect.stringContaining("brain registry --check"),
+  });
+  expect(snapshot()).toEqual(beforeBadSpec);
+
+  // Duplicate region markers refuse invalid-registry-region with path and brain registry --check recovery.
+  cleanup(root);
+  brain();
+  write(
+    pipeline,
+    doc(
+      "index",
+      "<!-- brain:generated:registry -->\n\n<!-- brain:generated:registry -->\n\n<!-- /brain:generated:registry -->\n",
+      "registry:\n  columns: [link, stage]\n",
+    ),
+  );
+  const beforeBadMarkers = snapshot();
+  expect(await cli(scheduled, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "invalid-registry-region",
+    path: pipeline,
+    applied: [],
+    recovery: expect.stringContaining("brain registry --check"),
+  });
+  expect(snapshot()).toEqual(beforeBadMarkers);
 });

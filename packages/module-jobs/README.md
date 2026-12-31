@@ -82,7 +82,13 @@ the owner first.
 
 A refusal changes nothing. Per-file refusals include the root-relative `path`
 (without echoing file content); for `invalid-source`, run `brain validate` to
-inspect and repair that file before previewing again. An interruption lists
+inspect and repair that file before previewing again. Valid custom `registry:`
+specs on `<opportunitiesDir>/_index.md` are kept and regenerated from all
+eligible Markdown children under `<opportunitiesDir>` with the same layout as
+`brain jobs pipeline` (a custom `where` filter may hide the opportunity, and
+parent-directory registries are not refreshed); an invalid spec refuses as
+`unsupported-registry` and malformed region markers refuse as
+`invalid-registry-region`, each pointing to `brain registry --check`. An interruption lists
 completed paths in `applied` and the failing `path` when applicable. Inspect
 those files and preserve newer edits when reconciling, then request a fresh
 preview. There is no multi-file rollback. See the

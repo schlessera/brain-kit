@@ -2139,7 +2139,15 @@ byte-identical. Known limits: a bare `[[<slug>]]` wiki link is conservatively
 refused even if another document shares that basename (use full paths), bare
 `[[status]]` is not detected, and plain unlinked prose is not detected. The generated pipeline `_index.md` accepts an existing
 `updated` date later than `on` and preserves `max(updated, on)`, while
-authored files keep the `on` ceiling. See the
+authored files keep the `on` ceiling. A valid custom `registry:` spec on
+`<dir>/_index.md` is kept and regenerated from every non-excluded Markdown
+child under `<dir>` (including non-stage siblings) with parity to
+`brain jobs pipeline`, preserving owner prose, comments, CRLF and tables
+outside the generated region; a custom `where` filter may hide the updated
+opportunity, and parent-directory registries above `<dir>` are not refreshed.
+An invalid `registry:` spec refuses as `unsupported-registry` and malformed
+region markers refuse as `invalid-registry-region`, each naming `<dir>/_index.md`
+and pointing to `brain registry --check`. See the
 [supported Markdown](../../packages/module-jobs/README.md#confirmed-lifecycle-events).
 
 Success exits 0 with `{status: "preview" | "applied", kind, opportunity,
@@ -2154,7 +2162,8 @@ ambiguous targets or focus, malformed or unsupported sources and stale
 previews exit 1 with `{status: "refused", reason: string, path?: string,
 recovery?: string, applied: []}`. Per-file failures attach the root-relative
 `path` without echoing file or YAML content (pointing to `brain validate` on
-`invalid-source` and showing the relink line on `unlinked-focus`); event-input
+`invalid-source`, `brain registry --check` on `unsupported-registry` or
+`invalid-registry-region`, and showing the relink line on `unlinked-focus`); event-input
 and configuration refusals omit `path`. Publication errors can also carry the
 preview fields and optional `path`. The command checks sources again before
 each file replacement. A later failure exits 1 with the preview fields,

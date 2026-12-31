@@ -109,21 +109,29 @@ function key(value: unknown): string {
   return value === undefined || value === null ? "" : String(value);
 }
 
-interface Child {
+export interface RegistryChild {
   /** Repo-relative path. */
   path: string;
   data: Record<string, unknown>;
 }
 
-function columnValue(child: Child, column: string, indexDir: string): unknown {
+export type RegenerateRegistryResult =
+  | { ok: true; next: string | null }
+  | { ok: false; code: "invalid-spec" | "invalid-region"; error: string };
+
+function columnValue(child: RegistryChild, column: string, indexDir: string): unknown {
   if (column === "path") return posix.relative(indexDir, child.path);
   if (column === "link") return `[[${child.path.replace(/\.md$/, "")}]]`;
   return child.data[column];
 }
 
 /** Render the region content for one index: one table, or one per `split` value. */
-export function renderRegistry(spec: RegistrySpec, children: Child[], indexDir: string): string {
-  let rows = children;
+export function renderRegistry(
+  spec: RegistrySpec,
+  children: readonly RegistryChild[],
+  indexDir: string,
+): string {
+  let rows: readonly RegistryChild[] = children;
   if (spec.where) {
     const where = Object.entries(spec.where).map(
       ([k, values]) => [k, new Set(values.map(String))] as const,
@@ -148,7 +156,7 @@ export function renderRegistry(spec: RegistrySpec, children: Child[], indexDir: 
     return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
   });
 
-  const table = (group: Child[]): string =>
+  const table = (group: readonly RegistryChild[]): string =>
     [
       `| ${spec.columns.map(inert).join(" | ")} |`,
       `| ${spec.columns.map(() => "---").join(" | ")} |`,
@@ -164,7 +172,7 @@ export function renderRegistry(spec: RegistrySpec, children: Child[], indexDir: 
   const splitKey = typeof spec.split === "string" ? spec.split : spec.split.key;
   const named = typeof spec.split === "string" ? [] : Object.entries(spec.split.tables);
   const sections: string[] = [];
-  const claimed = new Set<Child>();
+  const claimed = new Set<RegistryChild>();
   // Named tables first, in the order the spec lists them; an empty one is left out.
   for (const [label, values] of named) {
     const accepted = new Set(values.map(String));
@@ -175,7 +183,7 @@ export function renderRegistry(spec: RegistrySpec, children: Child[], indexDir: 
     if (group.length > 0) sections.push(`**${inert(label)}**\n\n${table(group)}`);
   }
   // Then one table per value no named table took.
-  const groups = new Map<string, Child[]>();
+  const groups = new Map<string, RegistryChild[]>();
   for (const child of rows) {
     if (claimed.has(child)) continue;
     const value = key(child.data[splitKey]) || "—";
@@ -187,6 +195,50 @@ export function renderRegistry(spec: RegistrySpec, children: Child[], indexDir: 
     sections.push(`**${inert(splitKey)}: ${inert(value)}**\n\n${table(groups.get(value)!)}`);
   }
   return sections.join("\n\n");
+}
+
+/**
+ * Validate the `registry:` spec in `raw`, render its tables from `children`,
+ * and rewrite the `registry` generated region with `asOf`. Pure: reads and
+ * writes nothing. Returns `{ ok: true, next: null }` when the region is
+ * already current.
+ */
+export function regenerateRegistry(
+  raw: string,
+  children: readonly RegistryChild[],
+  indexDir: string,
+  asOf: string,
+): RegenerateRegistryResult {
+  let data: Record<string, unknown>;
+  try {
+    splitFrontmatterBlock(raw);
+    data = parseFrontmatter(raw, { dataOnly: true }).data as Record<string, unknown>;
+  } catch (error) {
+    return {
+      ok: false,
+      code: "invalid-spec",
+      error: `frontmatter does not parse: ${firstLine(error)}`,
+    };
+  }
+  const parsed = registrySpecSchema.safeParse(data.registry);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: "invalid-spec",
+      error: parsed.error.issues
+        .map((i) => `${i.path.join(".") || "registry"}: ${i.message}`)
+        .join("; "),
+    };
+  }
+  try {
+    const content = renderRegistry(parsed.data, children, indexDir);
+    return {
+      ok: true,
+      next: rewriteGeneratedRegion(raw, REGISTRY_REGION, content, asOf),
+    };
+  } catch (error) {
+    return { ok: false, code: "invalid-region", error: firstLine(error) };
+  }
 }
 
 /** A file as read for planning: its text and parsed frontmatter, or why it could not be read. */
@@ -261,7 +313,7 @@ export function planRegistry(
     }
     const indexDir = dirname(path) === "." ? "" : dirname(path);
     const prefix = indexDir ? `${indexDir}/` : "";
-    const children: Child[] = [];
+    const children: RegistryChild[] = [];
     const broken: string[] = [];
     for (const p of files) {
       if (p === path || !p.startsWith(prefix) || posix.basename(p) === "_index.md") continue;
@@ -273,16 +325,16 @@ export function planRegistry(
       problems.push({ path, error: `child ${broken.join("; child ")}` });
       continue;
     }
-    try {
-      const content = renderRegistry(parsed.data, children, indexDir);
-      indexes.push({
-        path,
-        raw: index.raw,
-        next: rewriteGeneratedRegion(index.raw, REGISTRY_REGION, content, asOf),
-      });
-    } catch (error) {
-      problems.push({ path, error: firstLine(error) });
+    const regenerated = regenerateRegistry(index.raw, children, indexDir, asOf);
+    if (!regenerated.ok) {
+      problems.push({ path, error: regenerated.error });
+      continue;
     }
+    indexes.push({
+      path,
+      raw: index.raw,
+      next: regenerated.next,
+    });
   }
   return { indexes, problems };
 }

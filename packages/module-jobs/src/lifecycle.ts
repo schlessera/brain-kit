@@ -8,8 +8,8 @@ import {
   configurationRoot,
   getMarkdownFiles,
   parseFrontmatter,
-  renderRegistry,
-  rewriteGeneratedRegion,
+  regenerateRegistry,
+  type RegistryChild,
   safeResolve,
   splitFrontmatterBlock,
   writeFileSafely,
@@ -73,11 +73,11 @@ function pipeline(files: Map<string, string>, dir: string, path: string, on: str
   }
   // Generated pipeline updated dates record when the registry ran, not an authored fact date.
   const data = activeDocument(index, null, "index", path);
-  requireFact(isDeepStrictEqual(data.registry, PIPELINE_SPEC), "unsupported-registry", path);
+  const isDefaultPipeline = isDeepStrictEqual(data.registry, PIPELINE_SPEC);
   const currentUpdated =
     data.updated instanceof Date ? data.updated.toISOString().slice(0, 10) : String(data.updated);
   const indexDate = currentUpdated > on ? currentUpdated : on;
-  const children = [];
+  const children: RegistryChild[] = [];
   for (const [p, raw] of files) {
     if (posix.basename(p) === "_index.md" || posix.relative(dir, p).startsWith("../")) continue;
     let fields: Record<string, unknown>;
@@ -87,23 +87,32 @@ function pipeline(files: Map<string, string>, dir: string, path: string, on: str
     } catch {
       throw invalidSource(p);
     }
-    if (fields.stage === undefined) continue;
-    requireFact(
-      posix.basename(p) === "status.md" &&
-        fields.type === "opportunity" &&
-        typeof fields.stage === "string" &&
-        PIPELINE_SPEC.where!.stage.includes(fields.stage),
-      "invalid-pipeline-child",
-      p,
-    );
+    if (isDefaultPipeline && fields.stage !== undefined) {
+      requireFact(
+        posix.basename(p) === "status.md" &&
+          fields.type === "opportunity" &&
+          typeof fields.stage === "string" &&
+          PIPELINE_SPEC.where.stage.includes(fields.stage),
+        "invalid-pipeline-child",
+        p,
+      );
+    }
     children.push({ path: p, data: fields });
   }
-  const table = renderRegistry(PIPELINE_SPEC, children, dir);
-  const generated = rewriteGeneratedRegion(index, "registry", table, indexDate);
-  if (!generated) return index;
+  const regenerated = regenerateRegistry(index, children, dir, indexDate);
+  if (!regenerated.ok) {
+    const reason =
+      regenerated.code === "invalid-spec" ? "unsupported-registry" : "invalid-registry-region";
+    throw new Refusal(
+      reason,
+      path,
+      `Run \`brain registry --check\` to inspect and repair ${path} before previewing again.`,
+    );
+  }
+  if (regenerated.next === null) return index;
   // Keep the index author's scalar style and comments, including the updated line.
   return updateFields(
-    splitFrontmatterBlock(index).frontmatter + splitFrontmatterBlock(generated).body,
+    splitFrontmatterBlock(index).frontmatter + splitFrontmatterBlock(regenerated.next).body,
     { updated: indexDate },
     path,
   );

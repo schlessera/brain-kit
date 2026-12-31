@@ -2798,8 +2798,12 @@ This is a minor addition; existing button APIs are unchanged.
 jobs lifecycle command. `editFrontmatter(text, updates)` returns surgically
 edited Markdown or null for unsupported layouts. A null value removes a key.
 `topLevelBlocks(body)` reports Markdown block types, optional heading depths
-and start and end offsets. `renderRegistry(spec, children, indexDir)` renders
-a registry from supplied child paths and frontmatter. None writes a file.
+and start and end offsets. `regenerateRegistry(raw, children, indexDir, asOf)`
+(with `RegistryChild` and `RegenerateRegistryResult`) validates the `registry:`
+spec in `raw`, renders its tables from `children` and rewrites the `registry`
+generated region with `asOf`, returning `{ ok: true, next: null }` when current
+or `{ ok: false, code: "invalid-spec" | "invalid-region", error }` on malformed
+specs or markers. None writes a file.
 
 `askJevChoices(model, state, questions)` accepts explicitly requested Choice
 questions (instructions and named criteria), uses the core TypeSafe client

@@ -265,6 +265,8 @@ export "./module" (./src/module.ts)
   type MarkdownFence
   ModuleStateError
   type ParsedFrontmatter
+  type RegenerateRegistryResult
+  type RegistryChild
   type RegistryProblem
   type RegistryRun
   SCRATCH_DIR
@@ -290,8 +292,8 @@ export "./module" (./src/module.ts)
   moduleStatePath
   parseFrontmatter
   pruneScratch
+  regenerateRegistry
   renderHtmlArtifact
-  renderRegistry
   resolveCompletionProvider
   resolveWritable
   rewriteGeneratedRegion
@@ -486,11 +488,6 @@ signatures (every public export and the types it is made of)
     export interface CanonicalPolicy {
         maxTokens?: number;
         reviewDays?: number;
-    }
-  Child (packages/core/src/lib/index-registry.ts)
-    interface Child {
-        path: string;
-        data: Record<string, unknown>;
     }
   ChunkMatch (packages/core/src/lib/types.ts)
     export interface ChunkMatch {
@@ -1569,6 +1566,20 @@ signatures (every public export and the types it is made of)
         item: C;
         score: number;
     }
+  RegenerateRegistryResult (packages/core/src/lib/index-registry.ts)
+    export type RegenerateRegistryResult = {
+        ok: true;
+        next: string | null;
+    } | {
+        ok: false;
+        code: "invalid-spec" | "invalid-region";
+        error: string;
+    };
+  RegistryChild (packages/core/src/lib/index-registry.ts)
+    export interface RegistryChild {
+        path: string;
+        data: Record<string, unknown>;
+    }
   RegistryProblem (packages/core/src/lib/index-registry.ts)
     export interface RegistryProblem {
         path: string;
@@ -1581,8 +1592,6 @@ signatures (every public export and the types it is made of)
         stale: string[];
         invalid: RegistryProblem[];
     }
-  RegistrySpec (packages/core/src/lib/index-registry.ts)
-    type RegistrySpec = z.infer<typeof registrySpecSchema>;
   ReleaseOutcome (packages/core/src/lib/seams.ts)
     export type ReleaseOutcome = {
         kind: "released";
@@ -2752,16 +2761,8 @@ signatures (every public export and the types it is made of)
     export function readVoiceVocabulary(opts: Root & {
         limit: number;
     }): QueryResult<VoiceVocabulary>;
-  registrySpecSchema (packages/core/src/lib/index-registry.ts)
-    const registrySpecSchema: z.ZodObject<{
-        columns: z.ZodArray<z.ZodString>;
-        sort: z.ZodOptional<z.ZodString>;
-        split: z.ZodOptional<z.ZodUnion<readonly [z.ZodString, z.ZodObject<{
-            key: z.ZodString;
-            tables: z.ZodRecord<z.ZodString, z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodNumber, z.ZodBoolean]>>>;
-        }, z.core.$strict>]>>;
-        where: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodNumber, z.ZodBoolean]>>>>;
-    }, z.core.$strict>;
+  regenerateRegistry (packages/core/src/lib/index-registry.ts)
+    export function regenerateRegistry(raw: string, children: readonly RegistryChild[], indexDir: string, asOf: string): RegenerateRegistryResult;
   relevanceOnArchive (packages/core/src/lib/archiver.ts)
     export function relevanceOnArchive(raw: string, requested?: string): "historical" | undefined;
   removeStorageAttachment (packages/core/src/lib/storage-attachments.ts)
@@ -2772,8 +2773,6 @@ signatures (every public export and the types it is made of)
         format: "png" | "pdf";
         width?: number;
     }): Promise<Uint8Array>;
-  renderRegistry (packages/core/src/lib/index-registry.ts)
-    export function renderRegistry(spec: RegistrySpec, children: Child[], indexDir: string): string;
   repoRelativePathSchema (packages/core/src/lib/config.ts)
     const repoRelativePathSchema: z.ZodString;
   resolveCompletionProvider (packages/core/src/lib/registry.ts)

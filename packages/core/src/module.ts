@@ -49,7 +49,8 @@ export {
 // Source-preserving document operations for module-owned projections.
 export { editFrontmatter } from "./lib/frontmatter-edit.js";
 export { topLevelBlocks } from "./lib/document-parts.js";
-export { renderRegistry } from "./lib/index-registry.js";
+export { regenerateRegistry } from "./lib/index-registry.js";
+export type { RegistryChild, RegenerateRegistryResult } from "./lib/index-registry.js";
 export { askJevChoices } from "./lib/module-choices.js";
 
 // Frontmatter and generated regions

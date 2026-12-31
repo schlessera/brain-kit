@@ -130,7 +130,12 @@ export function pipelineSource(path: string, raw: string | null, today: string):
 /** The registry spec as the pipeline index should read it back. */
 export const PIPELINE_SPEC = parseFrontmatter(`---\n${PIPELINE_REGISTRY_YAML}\n---\n`, {
   dataOnly: true,
-}).data.registry as Parameters<typeof import("@schlessera/brain/module").renderRegistry>[0];
+}).data.registry as {
+  columns: string[];
+  where: { stage: string[] };
+  sort: string;
+  split: { key: string; tables: Record<string, string[]> };
+};
 
 /**
  * Whether `next` parses to `raw`'s frontmatter plus exactly the pipeline
